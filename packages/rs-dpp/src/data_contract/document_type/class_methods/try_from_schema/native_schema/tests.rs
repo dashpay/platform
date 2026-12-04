@@ -29,7 +29,7 @@ use crate::data_contract::document_type::schema::{
 };
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
 use crate::data_contract::document_type::ContractSchemaDefinitions;
-use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::{DataContract, TokenConfiguration, TokenContractPosition};
@@ -2748,6 +2748,7 @@ fn refused_from_its_definition(
             &case.tokens,
             &case.config,
             full_validation,
+            ContestedPatterns::CompiledOnBuild,
             &mut vec![],
             platform_version,
         ) {
@@ -2803,6 +2804,7 @@ fn built_both_ways(case: &Case, full_validation: bool) -> Option<(bool, Option<S
         &case.tokens,
         &case.config,
         full_validation,
+        ContestedPatterns::CompiledOnBuild,
         &mut vec![],
         platform_version,
     );
@@ -6328,6 +6330,7 @@ fn should_refuse_a_definition_whose_ref_names_no_definition_of_the_contract() {
                 &BTreeMap::new(),
                 &config,
                 true,
+                ContestedPatterns::CompiledOnBuild,
                 &mut vec![],
                 platform_version,
             )
@@ -8435,6 +8438,7 @@ fn built_from_definition(
         &case.tokens,
         &case.config,
         full_validation,
+        ContestedPatterns::CompiledOnBuild,
         &mut operations,
         platform_version,
     );

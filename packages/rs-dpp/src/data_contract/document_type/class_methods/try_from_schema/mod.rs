@@ -40,7 +40,7 @@ use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::{
     is_path_listed, is_referenced_system_agreement_property,
     is_referring_system_agreement_property, is_transient, property_at_path, property_names,
-    ChooseFirstOrder, ContractReferenceModeration, ContractReferenceOwner,
+    ChooseFirstOrder, ContestedPatterns, ContractReferenceModeration, ContractReferenceOwner,
     ContractReferenceRequirements, ContractSchemaDefinitions, DistinctFrom, DocumentProperty,
     DocumentPropertyReferenceTarget, DocumentPropertyType, DocumentPropertyTypeParsingOptions,
     DocumentReferenceDeclaration, DocumentReferenceKind, DocumentReferenceLookup, DocumentType,
@@ -5402,6 +5402,7 @@ fn declared_source<'a>(
             Some(TypedSource {
                 definition,
                 definitions,
+                contested_patterns: ContestedPatterns::CompiledOnBuild,
             }),
         ),
     }
@@ -6022,6 +6023,7 @@ impl<'a> ContractDefinitions<'a> {
         Ok(TypedSource {
             definition,
             definitions: self.definitions,
+            contested_patterns: ContestedPatterns::CompiledOnBuild,
         })
     }
 }

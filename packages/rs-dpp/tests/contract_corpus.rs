@@ -8,7 +8,9 @@ use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use dpp::data_contract::document_type::schema::validation_schema::SchemaKeyword;
 use dpp::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
-use dpp::data_contract::document_type::{ContractSchemaDefinitions, DocumentType};
+use dpp::data_contract::document_type::{
+    ContestedPatterns, ContractSchemaDefinitions, DocumentType,
+};
 use dpp::data_contract::schema::DataContractSchemaMethodsV0;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::DataContract;
@@ -649,6 +651,7 @@ fn should_build_every_corpus_document_type_from_its_definition_as_from_its_schem
                     loaded.tokens(),
                     loaded.config(),
                     full_validation,
+                    ContestedPatterns::CompiledOnBuild,
                     &mut vec![],
                     platform_version,
                 );

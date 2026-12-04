@@ -1,0 +1,183 @@
+//! The contract a reader builds from stored bytes nothing has authenticated yet.
+//!
+//! A node reads a stored contract from its own state, and a client from a proof of that
+//! state. The client decodes a proof's item before it has checked the proof against a signed
+//! root, so the bytes it builds a contract from may be anyone's. A contract stored as typed
+//! definitions (format version 3, from protocol version 16) holds no compiled document type:
+//! each is built from its definition, and what a build makes of the bytes is not bounded by
+//! their length. [`DataContract::try_from_unauthenticated_stored_format`] is the build for
+//! such a reader, bounded so that bytes no node stored cost it no more than the bytes of a
+//! contract a node could have stored.
+//!
+//! A mempool and a block build a transition's contract, and a node reads its state, through
+//! [`DataContract::try_from_platform_versioned`], as before.
+
+use crate::data_contract::document_type::definition::v0::index::MAX_INDEX_PROPERTIES;
+use crate::data_contract::document_type::definition::DocumentTypeDefinition;
+use crate::data_contract::document_type::serialized_version::CompiledSizeFloorBudget;
+use crate::data_contract::serialized_version::DataContractInSerializationFormat;
+use crate::data_contract::v1::DataContractV1;
+use crate::data_contract::DataContract;
+use crate::version::PlatformVersion;
+use crate::ProtocolError;
+use thiserror::Error;
+
+/// Why a contract was not built from stored bytes nothing has authenticated.
+#[derive(Debug, Error)]
+pub enum UnauthenticatedContractError {
+    /// Its typed definitions fail the depth, `$ref` cycle and reference walk of registration,
+    /// which ran before any document type was built from them. Registration ran the same
+    /// walk, so no node stored the contract.
+    #[error(
+        "its typed definitions fail the walk of registration, which ran before any document \
+         type was built from them: {0}"
+    )]
+    DefinitionsWalk(ProtocolError),
+
+    /// An index lists more properties than registration admits, so no node stored the
+    /// contract. Nothing was built: a document type's index structure is as deep as its
+    /// longest index, and is built, compared and dropped by recursion.
+    #[error(
+        "the index {index} of its document type {document_type} lists {properties} \
+         properties, and a registered index lists at most {max_properties}"
+    )]
+    IndexListsTooManyProperties {
+        /// The document type declaring the index.
+        document_type: String,
+        /// The index's name.
+        index: String,
+        /// How many properties it lists.
+        properties: usize,
+        /// The most a registered index lists.
+        max_properties: usize,
+    },
+
+    /// The document types built so far compile to more than `max_compiled_contract_size`,
+    /// which registration and Drive hold every stored contract to, so no node stored the
+    /// contract. The build stopped there.
+    #[error(
+        "its first {document_types_built} document types compile to at least \
+         {compiled_size_floor} bytes, over the {max_compiled_size} bytes the largest \
+         registered contract compiles to"
+    )]
+    BuildsPastCompiledSizeCap {
+        /// How many document types were built before the build stopped.
+        document_types_built: usize,
+        /// A lower bound of the bytes those document types compile to.
+        compiled_size_floor: u64,
+        /// The most a registered contract compiles to.
+        max_compiled_size: u32,
+    },
+
+    /// The build's own error, as [`DataContract::try_from_platform_versioned`] gives it.
+    #[error(transparent)]
+    Build(ProtocolError),
+}
+
+impl DataContract {
+    /// The contract `value` holds, built without the rules of registration from stored bytes
+    /// nothing has authenticated yet: a proof's item, decoded before the proof is checked
+    /// against a signed root. The contract built is the one
+    /// [`Self::try_from_platform_versioned`] builds from `value` without full validation, or
+    /// a refusal of bytes no node stored.
+    ///
+    /// A contract in format version 0, 1 or 2 is built as it always was: 0 and 1 parse their
+    /// schemas, and 2 reads its document types back from their compiled forms, which are in
+    /// the bytes and so bounded by them.
+    ///
+    /// A contract in format version 3 holds typed definitions alone, and its build is bounded
+    /// in four ways:
+    ///
+    /// 1. The definitions pass the depth, `$ref` cycle and reference walk of registration
+    ///    before anything is built
+    ///    ([`DataContractInSerializationFormat::ensure_definitions_walk_before_unvalidated_build`]).
+    ///    It is linear in the definitions, and holds each document type to reaching each of
+    ///    the contract's definitions once, so one document type is built in time linear in
+    ///    the definitions.
+    /// 2. The document types are built one at a time, and a lower bound of what each
+    ///    compiles to is added to a running sum ([`CompiledSizeFloorBudget`]). Once the sum
+    ///    is over `max_compiled_contract_size` the build stops: registration and Drive hold a
+    ///    stored contract's bytes plus its compiled document types to that cap
+    ///    ([`Self::serialize_to_storage_bytes_with_capped_sizes`]), and the sum never exceeds
+    ///    the compiled document types, so no stored contract is refused.
+    /// 3. No pattern of a contested index is compiled: each is left to its first match.
+    /// 4. No index lists more properties than registration admits
+    ///    ([`MAX_INDEX_PROPERTIES`]), checked before anything is built: the index structure
+    ///    of a document type is as deep as its longest index and is built, compared and
+    ///    dropped by recursion, which thousands of properties would take past the stack.
+    ///
+    /// The steps before this one are the caller's: the bytes held to the size of their
+    /// format, decoded under a memory budget, and read to their last byte.
+    pub fn try_from_unauthenticated_stored_format(
+        value: DataContractInSerializationFormat,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, UnauthenticatedContractError> {
+        value
+            .ensure_definitions_walk_before_unvalidated_build(platform_version)
+            .map_err(UnauthenticatedContractError::DefinitionsWalk)?;
+        if let Some(refusal) = first_index_listing_too_many_properties(&value) {
+            return Err(refusal);
+        }
+        match (
+            value,
+            platform_version
+                .dpp
+                .contract_versions
+                .contract_structure_version,
+        ) {
+            (DataContractInSerializationFormat::V3(definitions), 1) => {
+                let mut budget = CompiledSizeFloorBudget::new(platform_version);
+                DataContractV1::try_from_platform_versioned_v3(
+                    definitions,
+                    false,
+                    Some(&mut budget),
+                    &mut vec![],
+                    platform_version,
+                )
+                .map(DataContract::from)
+                .map_err(|error| match budget.exceeded_cap() {
+                    Some(max_compiled_size) => {
+                        UnauthenticatedContractError::BuildsPastCompiledSizeCap {
+                            document_types_built: budget.document_types_built(),
+                            compiled_size_floor: budget.compiled_size_floor(),
+                            max_compiled_size,
+                        }
+                    }
+                    None => UnauthenticatedContractError::Build(error),
+                })
+            }
+            // Any other format, and a contract structure that builds no contract from
+            // definitions and refuses format version 3 itself
+            (value, _) => {
+                Self::try_from_platform_versioned(value, false, &mut vec![], platform_version)
+                    .map_err(UnauthenticatedContractError::Build)
+            }
+        }
+    }
+}
+
+/// The refusal of the first index of `value`'s typed definitions, in the order of the document
+/// types' names, that lists more properties than registration admits. `None` where every
+/// index is within it, and for a contract of schemas, whose document types are parsed or read
+/// back as they always were.
+fn first_index_listing_too_many_properties(
+    value: &DataContractInSerializationFormat,
+) -> Option<UnauthenticatedContractError> {
+    value.document_definitions()?.iter().find_map(
+        |(document_type, DocumentTypeDefinition::V0(definition))| {
+            definition
+                .indices
+                .iter()
+                .flatten()
+                .find(|index| index.properties_count() > MAX_INDEX_PROPERTIES)
+                .map(
+                    |index| UnauthenticatedContractError::IndexListsTooManyProperties {
+                        document_type: document_type.clone(),
+                        index: index.name.clone(),
+                        properties: index.properties_count(),
+                        max_properties: MAX_INDEX_PROPERTIES,
+                    },
+                )
+        },
+    )
+}

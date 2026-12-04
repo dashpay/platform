@@ -1037,12 +1037,13 @@ mod tests {
         }
 
         /// From protocol version 16 a created contract is carried as typed definitions and
-        /// stored as them alone, so it is held to `max_serialized_size` on the bytes it is
-        /// stored as, in check_tx, which parses without full validation, as in a block: a
-        /// lowered cap stands for a contract over it. Nothing compiled is stored for it, so a
-        /// lowered compiled cap refuses nothing.
+        /// stored as them alone. It is held to `max_serialized_size` on the bytes it is stored
+        /// as, and to `max_compiled_contract_size` on those bytes plus the bytes its document
+        /// types compile to, though nothing compiled is stored for it: in check_tx, which
+        /// parses without full validation, as in a block. A lowered cap stands for a contract
+        /// over it, and over both the contract is refused for the first.
         #[test]
-        fn should_refuse_in_check_tx_a_contract_stored_as_definitions_over_the_serialized_cap() {
+        fn should_refuse_in_check_tx_a_contract_stored_as_definitions_over_either_size_cap() {
             let identity_nonce = IdentityNonce::default();
             let data_contract = get_data_contract_fixture(
                 None,
@@ -1075,6 +1076,8 @@ mod tests {
                 .dpp
                 .contract_versions
                 .max_serialized_size = 100;
+            let mut both_caps_lowered = serialized_cap_lowered.clone();
+            both_caps_lowered.system_limits.max_compiled_contract_size = Some(100);
             for validation_mode in [ValidationMode::CheckTx, ValidationMode::Validator] {
                 let transform = |platform_version: &PlatformVersion| {
                     let mut execution_context =
@@ -1092,7 +1095,8 @@ mod tests {
                         .expect("failed to transform the transition")
                 };
 
-                let result = transform(&compiled_cap_lowered);
+                // At the caps of the version the contract is admitted
+                let result = transform(PlatformVersion::latest());
                 assert!(result.errors.is_empty(), "{validation_mode:?}: {result:?}");
                 assert_matches!(
                     result.data,
@@ -1100,18 +1104,33 @@ mod tests {
                     "{validation_mode:?}"
                 );
 
-                let result = transform(&serialized_cap_lowered);
+                let result = transform(&compiled_cap_lowered);
                 assert_matches!(
                     result.errors.as_slice(),
                     [ConsensusError::BasicError(
-                        BasicError::DataContractMaxSerializedSizeExceededError(error)
-                    )] if error.max_serialized_size() == 100,
+                        BasicError::DataContractCompiledMaxSizeExceededError(error)
+                    )] if error.max_compiled_size() == 100,
                     "{validation_mode:?}"
                 );
                 assert_matches!(
                     result.data,
                     Some(StateTransitionAction::BumpIdentityNonceAction(action)) if action.identity_id() == identity_id
                 );
+
+                for platform_version in [&serialized_cap_lowered, &both_caps_lowered] {
+                    let result = transform(platform_version);
+                    assert_matches!(
+                        result.errors.as_slice(),
+                        [ConsensusError::BasicError(
+                            BasicError::DataContractMaxSerializedSizeExceededError(error)
+                        )] if error.max_serialized_size() == 100,
+                        "{validation_mode:?}"
+                    );
+                    assert_matches!(
+                        result.data,
+                        Some(StateTransitionAction::BumpIdentityNonceAction(action)) if action.identity_id() == identity_id
+                    );
+                }
             }
         }
 

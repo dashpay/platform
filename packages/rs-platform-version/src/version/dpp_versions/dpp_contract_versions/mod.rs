@@ -94,8 +94,11 @@ pub struct DataContractMethodVersions {
     /// `max_serialized_size`: from 16 a transition carries typed definitions, which encode to
     /// far fewer bytes than the schemas they write back to. Where a contract held as typed
     /// definitions is stored as them (`contract_storage_serialization_version` 3) that form is
-    /// the bytes it is stored as, format version 3, and it is held to no compiled cap: nothing
-    /// compiled is stored for it.
+    /// the bytes it is stored as, format version 3. It holds every contract to
+    /// `max_compiled_contract_size` too: one stored compiled on the bytes stored, as 0 does,
+    /// and one stored as definitions on its stored bytes plus the bytes its compiled document
+    /// types encode to, which are measured and stored nowhere, since a definition shared
+    /// through `$defs` is built into every document type that refers to it.
     pub validate_compiled_size: FeatureVersion,
 }
 

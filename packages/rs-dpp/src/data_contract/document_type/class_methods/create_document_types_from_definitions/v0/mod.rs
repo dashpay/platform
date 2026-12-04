@@ -18,7 +18,8 @@ use crate::data_contract::document_type::class_methods::try_from_schema::{
     schema_not_read, ContractDefinitions,
 };
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
-use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::document_type::serialized_version::CompiledSizeFloorBudget;
+use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
 use crate::data_contract::{DocumentName, TokenConfiguration, TokenContractPosition};
 #[cfg(feature = "validation")]
 use crate::prelude::DataContract;
@@ -40,10 +41,16 @@ impl DocumentType {
         data_contact_config: &DataContractConfig,
         full_validation: bool,
         has_tokens: bool,
+        mut unauthenticated: Option<&mut CompiledSizeFloorBudget>,
         validation_operations: &mut Vec<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<BTreeMap<String, DocumentType>, ProtocolError> {
         let mut contract_document_types: BTreeMap<String, DocumentType> = BTreeMap::new();
+        // A build of bytes nothing has authenticated compiles no pattern they name
+        let contested_patterns = match unauthenticated {
+            Some(_) => ContestedPatterns::CompiledOnFirstMatch,
+            None => ContestedPatterns::CompiledOnBuild,
+        };
 
         if document_definitions.is_empty() && !has_tokens {
             return Err(consensus_or_protocol_data_contract_error(
@@ -114,6 +121,7 @@ impl DocumentType {
                     token_configurations,
                     data_contact_config,
                     full_validation,
+                    contested_patterns,
                     validation_operations,
                     platform_version,
                 )?,
@@ -126,6 +134,13 @@ impl DocumentType {
                     })
                 }
             };
+
+            // Built from bytes nothing has authenticated, the document types may not compile
+            // to more than a registered contract does: counted as each is built, so the
+            // build stops at most one document type past the cap
+            if let Some(budget) = unauthenticated.as_deref_mut() {
+                budget.charge(document_type.as_ref(), platform_version)?;
+            }
 
             contract_document_types.insert(name.clone(), document_type);
         }

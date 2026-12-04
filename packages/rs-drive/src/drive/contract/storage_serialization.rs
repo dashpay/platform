@@ -6,54 +6,58 @@ use dpp::data_contract::DataContract;
 use dpp::version::PlatformVersion;
 
 /// The bytes Drive stores `contract` as at `platform_version`
-/// (`contract_storage_serialization_version`), refusing a contract whose bytes without
-/// compiled document types are over `max_serialized_size`. Through protocol version 14 those
-/// are the stored bytes; at protocol version 15 the contract in format version 1, the base of
-/// format version 2; from protocol version 16 they follow the form the contract is held in.
-/// A contract held as JSON schemas is stored in format version 2, as protocol version 15
-/// stores it, and measured in format version 1, its schemas. A contract held as typed
-/// definitions is stored as them alone, in format version 3, and its stored bytes are the
-/// ones measured. A contract stored compiled (`DataContract::is_stored_compiled`) is also
-/// refused over `max_compiled_contract_size`; one stored as definitions holds nothing
-/// compiled and is not held to that cap. Registration, update and token configuration update
-/// refuse both first as consensus errors (`DataContract::validate_compiled_size`).
+/// (`contract_storage_serialization_version`), refusing a contract over either size a stored
+/// contract is held to. Both are measured by DPP, once, with the bytes
+/// (`DataContract::serialize_to_storage_bytes_with_capped_sizes`), and checked here in the
+/// order validation checks them.
 ///
-/// No schema is read as a definition here.
+/// `max_serialized_size` holds the contract's bytes without compiled document types. Through
+/// protocol version 14 those are the stored bytes; at protocol version 15 the contract in
+/// format version 1, the base of format version 2; from protocol version 16 they follow the
+/// form the contract is held in. A contract held as JSON schemas is stored in format version
+/// 2, as protocol version 15 stores it, and measured in format version 1, its schemas. A
+/// contract held as typed definitions is stored as them alone, in format version 3, and its
+/// stored bytes are the ones measured.
+///
+/// `max_compiled_contract_size` holds the contract with its compiled document types, from the
+/// protocol version that stores contracts compiled. For a contract stored compiled that is
+/// the bytes stored. For one stored as its definitions it is the stored bytes plus the bytes
+/// its compiled document types encode to, which DPP compiles to measure and Drive stores
+/// nowhere: a definition shared through `$defs` is stored once and built into every document
+/// type that refers to it, so only this cap bounds what a stored contract builds to.
+/// Registration, update and token configuration update refuse both first as consensus errors
+/// (`DataContract::validate_compiled_size`).
 pub(crate) fn serialize_contract_for_storage(
     contract: &DataContract,
     platform_version: &PlatformVersion,
 ) -> Result<Vec<u8>, Error> {
     let max_serialized_size = platform_version.dpp.contract_versions.max_serialized_size;
-    let (stored, capped_size) =
-        contract.serialize_to_storage_bytes_with_carried_size(platform_version)?;
-    if capped_size as u64 > u64::from(max_serialized_size) {
+    let stored = contract.serialize_to_storage_bytes_with_capped_sizes(platform_version)?;
+    if stored.carried_size as u64 > u64::from(max_serialized_size) {
         // This should normally be caught by DPP, but there is a rare possibility that the
         // re-serialized size is bigger than the original serialized data contract.
         return Err(Error::DataContract(DataContractError::ContractTooBig(
             format!(
                 "Trying to insert a data contract of size {} that is over the max allowed insertion size {}",
-                capped_size, max_serialized_size
+                stored.carried_size, max_serialized_size
             ),
         )));
     }
-    // Through protocol version 15 every contract stored where the cap applies is stored
-    // compiled, so this holds each of them to it as before. From protocol version 16 a
-    // contract stored as its typed definitions holds nothing compiled
-    if let Some(max_compiled_size) =
-        compiled_contract_size_cap(platform_version).filter(|max_compiled_size| {
-            contract.is_stored_compiled(platform_version)
-                && stored.len() as u64 > u64::from(*max_compiled_size)
-        })
+    // Through protocol version 15 the compiled size is the length of the bytes stored, and
+    // every contract stored where the cap applies is stored compiled, so this holds each of
+    // them to it as before. From protocol version 16 it also counts the compiled document
+    // types of a contract stored without them, as its typed definitions
+    if let Some(max_compiled_size) = compiled_contract_size_cap(platform_version)
+        .filter(|max_compiled_size| stored.compiled_size as u64 > u64::from(*max_compiled_size))
     {
         return Err(Error::DataContract(DataContractError::ContractTooBig(
             format!(
                 "Trying to insert a data contract compiled to {} bytes, over the max allowed compiled size {}",
-                stored.len(),
-                max_compiled_size
+                stored.compiled_size, max_compiled_size
             ),
         )));
     }
-    Ok(stored)
+    Ok(stored.bytes)
 }
 
 /// The most a contract stored compiled takes at `platform_version`
@@ -89,10 +93,15 @@ mod tests {
     use crate::drive::Drive;
     use crate::error::contract::DataContractError;
     use crate::error::Error;
-    use crate::util::test_helpers::held_as_definitions::held_as_definitions;
+    use crate::util::test_helpers::held_as_definitions::{
+        held_as_definitions, object_of_integers, object_of_objects_of_integers,
+        stored_definitions_referring_to_shared,
+    };
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use dpp::bincode::encode_to_vec;
     use dpp::block::block_info::BlockInfo;
+    use dpp::consensus::basic::BasicError;
+    use dpp::consensus::ConsensusError;
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contract::config::v0::DataContractConfigSettersV0;
     use dpp::data_contract::schema::DataContractSchemaMethodsV0;
@@ -246,9 +255,9 @@ mod tests {
         assert!(carried_size <= max_serialized_size);
         assert_eq!(
             contract
-                .serialize_to_storage_bytes_with_carried_size(platform_version)
+                .serialize_to_storage_bytes_with_capped_sizes(platform_version)
                 .expect("expected to serialize the contract for storage")
-                .1,
+                .carried_size,
             carried_size
         );
 
@@ -283,17 +292,21 @@ mod tests {
     /// A contract held as typed definitions is stored as them alone, so its stored bytes are
     /// the ones held to `max_serialized_size`: the bytes of format version 3, which are also
     /// what a transition carries it as. Stored and proved, it reads back as the contract
-    /// applied; with a cap one byte under its stored bytes it is refused; and it is held to no
-    /// compiled cap, having nothing compiled.
+    /// applied; with a cap one byte under its stored bytes it is refused. It is also held to
+    /// the compiled size cap, on its stored bytes plus the bytes its document types compile
+    /// to, though nothing compiled is stored: at that size it is stored, and one byte under
+    /// it refused.
     #[test]
-    fn should_hold_a_contract_stored_as_definitions_to_the_serialized_size_cap_alone() {
+    fn should_hold_a_contract_stored_as_definitions_to_both_size_caps() {
         let platform_version = PlatformVersion::latest();
         let contract = held_as_definitions(&fixture_contract(platform_version), platform_version);
-        let (bytes, measured) = contract
-            .serialize_to_storage_bytes_with_carried_size(platform_version)
+        let measured = contract
+            .serialize_to_storage_bytes_with_capped_sizes(platform_version)
             .expect("expected to serialize the contract for storage");
+        let bytes = measured.bytes;
         assert_eq!(bytes[0], 3);
-        assert_eq!(measured, bytes.len());
+        assert_eq!(measured.carried_size, bytes.len());
+        assert!(measured.compiled_size > bytes.len());
         assert_eq!(
             bytes,
             encode_to_vec(
@@ -306,7 +319,6 @@ mod tests {
             )
             .expect("expected to encode the contract")
         );
-        assert!(!contract.is_stored_compiled(platform_version));
 
         let drive = setup_drive_with_initial_state_structure(None);
         apply(&drive, &contract, platform_version);
@@ -337,16 +349,183 @@ mod tests {
             serialize_contract_for_storage(&contract, &capped),
             Err(Error::DataContract(DataContractError::ContractTooBig(_)))
         ));
-        // A compiled cap under its stored bytes does not refuse it, and refuses the same
-        // contract held as schemas, which is stored compiled
+        // At a compiled cap of its stored bytes plus its compiled document types it is
+        // stored, and one byte under it refused, though its stored bytes are far under it
         let mut capped = platform_version.clone();
-        capped.system_limits.max_compiled_contract_size = Some(100);
+        capped.system_limits.max_compiled_contract_size = Some(measured.compiled_size as u32);
         assert_eq!(
             serialize_contract_for_storage(&contract, &capped).expect("expected to store"),
             bytes
         );
+        capped.system_limits.max_compiled_contract_size = Some(measured.compiled_size as u32 - 1);
+        let refusal = serialize_contract_for_storage(&contract, &capped);
+        assert!(
+            matches!(
+                &refusal,
+                Err(Error::DataContract(DataContractError::ContractTooBig(message)))
+                    if message.contains(&format!(
+                        "compiled to {} bytes, over the max allowed compiled size {}",
+                        measured.compiled_size,
+                        measured.compiled_size - 1
+                    ))
+            ),
+            "{refusal:?}"
+        );
+    }
+
+    /// A definition shared through `$defs` is stored once and built into every document type
+    /// that refers to it. 200 document types each referring to an object of 8 objects of 100
+    /// integers are stored in a fraction of `max_serialized_size`, build 160,000 properties,
+    /// and compile to several times `max_compiled_contract_size`: Drive refuses to store the
+    /// contract, as it refuses one stored compiled over the cap.
+    #[test]
+    fn should_refuse_to_store_definitions_that_build_over_the_compiled_size_cap() {
+        let platform_version = PlatformVersion::latest();
+        let format = stored_definitions_referring_to_shared(
+            200,
+            object_of_objects_of_integers(8, 100),
+            platform_version,
+        );
+        let contract =
+            DataContract::try_from_platform_versioned(format, false, &mut vec![], platform_version)
+                .expect("expected the contract to build");
+        assert!(contract.is_held_as_definitions());
+        let measured = contract
+            .serialize_to_storage_bytes_with_capped_sizes(platform_version)
+            .expect("expected to measure the contract");
+        assert_eq!(measured.bytes[0], 3);
+        assert!(
+            measured.carried_size * 4
+                < platform_version.dpp.contract_versions.max_serialized_size as usize,
+            "{} stored bytes",
+            measured.carried_size
+        );
+        let max_compiled_size = platform_version
+            .system_limits
+            .max_compiled_contract_size
+            .expect("expected the latest version to cap compiled contracts");
+        assert!(measured.compiled_size > 4 * max_compiled_size as usize);
+
+        let refusal = serialize_contract_for_storage(&contract, platform_version);
+        assert!(
+            matches!(
+                &refusal,
+                Err(Error::DataContract(DataContractError::ContractTooBig(message)))
+                    if message.contains(&format!(
+                        "compiled to {} bytes, over the max allowed compiled size \
+                         {max_compiled_size}",
+                        measured.compiled_size
+                    ))
+            ),
+            "{refusal:?}"
+        );
+        let drive = setup_drive_with_initial_state_structure(None);
         assert!(matches!(
-            serialize_contract_for_storage(&fixture_contract(platform_version), &capped),
+            drive.apply_contract(
+                &contract,
+                BlockInfo::default(),
+                true,
+                None,
+                None,
+                platform_version,
+            ),
+            Err(Error::DataContract(DataContractError::ContractTooBig(_)))
+        ));
+    }
+
+    /// The most document types, each referring to one shared object of 100 integers, whose
+    /// contract registration admits: with one more the contract is over the compiled size
+    /// cap. Registered under the rules of registration, it passes the size check, is stored
+    /// as its definitions alone, and is proved and verified, which builds it from the proof's
+    /// bytes under the bound of a build nothing has authenticated: a contract just under the
+    /// cap is not refused by that bound.
+    #[test]
+    fn should_store_and_prove_definitions_that_build_just_under_the_compiled_size_cap() {
+        let platform_version = PlatformVersion::latest();
+        let max_compiled_size = platform_version
+            .system_limits
+            .max_compiled_contract_size
+            .expect("expected the latest version to cap compiled contracts")
+            as usize;
+        let registered = |types: usize| {
+            DataContract::try_from_platform_versioned(
+                stored_definitions_referring_to_shared(
+                    types,
+                    object_of_integers(100),
+                    platform_version,
+                ),
+                true,
+                &mut vec![],
+                platform_version,
+            )
+            .expect("expected the contract to register")
+        };
+        let compiled_size = |contract: &DataContract| {
+            contract
+                .serialize_to_storage_bytes_with_capped_sizes(platform_version)
+                .expect("expected to measure the contract")
+                .compiled_size
+        };
+        // Each document type compiles to about the same bytes: as many as fit the cap
+        let one = compiled_size(&registered(1));
+        let per_type = compiled_size(&registered(2)) - one;
+        let mut types = 1 + (max_compiled_size - one) / per_type;
+        while compiled_size(&registered(types)) > max_compiled_size {
+            types -= 1;
+        }
+        while compiled_size(&registered(types + 1)) <= max_compiled_size {
+            types += 1;
+        }
+        let contract = registered(types);
+        let measured = contract
+            .serialize_to_storage_bytes_with_capped_sizes(platform_version)
+            .expect("expected to measure the contract");
+        assert!(measured.compiled_size <= max_compiled_size);
+        assert!(measured.compiled_size + per_type + per_type / 2 > max_compiled_size);
+        assert!(measured.carried_size < measured.compiled_size / 20);
+
+        // Admitted by the size check, and stored as its definitions alone
+        assert!(contract
+            .validate_compiled_size(&mut vec![], platform_version)
+            .expect("expected to validate")
+            .is_valid());
+        let drive = setup_drive_with_initial_state_structure(None);
+        apply(&drive, &contract, platform_version);
+        let stored = stored_bytes(&drive, &contract);
+        assert_eq!(stored[0], 3);
+        assert_eq!(stored, measured.bytes);
+        // Proved and verified: the verifier builds the contract from the proof's bytes
+        let proof = drive
+            .prove_contract(contract.id().to_buffer(), None, platform_version)
+            .expect("expected to prove the contract");
+        let (_, verified) = Drive::verify_contract(
+            &proof,
+            Some(false),
+            false,
+            false,
+            contract.id().to_buffer(),
+            platform_version,
+        )
+        .expect("expected the proof to verify");
+        assert_eq!(verified, Some(contract));
+
+        // One more document type and the contract is refused, by the size check and by Drive
+        let over = registered(types + 1);
+        let result = over
+            .validate_compiled_size(&mut vec![], platform_version)
+            .expect("expected to validate");
+        assert!(
+            matches!(
+                result.errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::DataContractCompiledMaxSizeExceededError(_)
+                )]
+            ),
+            "{:?}",
+            result.errors
+        );
+        assert!(matches!(
+            serialize_contract_for_storage(&over, platform_version),
             Err(Error::DataContract(DataContractError::ContractTooBig(_)))
         ));
     }

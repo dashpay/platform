@@ -49,6 +49,7 @@ use crate::serialization::{
     PlatformSerializableWithPlatformVersion,
 };
 use crate::system_data_contracts::{load_system_data_contract, SystemDataContract};
+use crate::validation::operations::ProtocolValidationOperation;
 use crate::version::PlatformVersion;
 use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use platform_value::string_encoding::{decode, Encoding};
@@ -1225,6 +1226,212 @@ fn should_store_definitions_in_the_format_a_transition_carries_them_in() {
     ));
 }
 
+/// From protocol version 16 the compiled size cap holds a contract stored as its definitions
+/// to the bytes it is stored as plus the bytes its compiled document types encode to, as the
+/// map by name a contract stored compiled holds beside its base. For every contract that
+/// number is measured once, by the function validation and Drive both read
+/// (`serialize_to_storage_bytes_with_capped_sizes`), and it is what the size check charges.
+/// The compiled types are stored nowhere, and no held definition is asked for its schema to
+/// measure them (`write_backs` counts the schemas written back for a holder). The
+/// same contract held as schemas is measured as protocol version 15 measures it: the length of
+/// the bytes stored, which hold the same compiled types.
+#[test]
+fn should_measure_every_contract_stored_as_definitions_with_its_compiled_document_types() {
+    let platform_version = PlatformVersion::latest();
+    let mut contracts = 0;
+    for (label, contract) in every_contract() {
+        let (_, stored) = stored(&label, &contract);
+        let before = write_backs();
+        let measured = stored
+            .from_definitions
+            .serialize_to_storage_bytes_with_capped_sizes(platform_version)
+            .unwrap_or_else(|error| panic!("{label} is not measured: {error}"));
+        let mut operations = vec![];
+        let result = stored
+            .from_definitions
+            .validate_compiled_size(&mut operations, platform_version)
+            .unwrap_or_else(|error| panic!("{label} is not validated: {error}"));
+        assert_eq!(
+            write_backs(),
+            before,
+            "{label} was asked for a schema to be measured"
+        );
+        assert!(!stored.from_definitions.has_written_back_schema());
+
+        let compiled_types = compiled(&stored.from_definitions);
+        let compiled_types_size = bincode::encode_to_vec(&compiled_types, PLATFORM_BINCODE_CONFIG)
+            .expect("expected the compiled document types to encode")
+            .len();
+        // The stored bytes are the definitions alone, and the carried size is theirs
+        assert_eq!(measured.bytes, stored.bytes, "{label}");
+        assert_eq!(measured.bytes[0], 3, "{label}");
+        assert_eq!(measured.carried_size, stored.bytes.len(), "{label}");
+        // The compiled size is the stored bytes with the compiled document types
+        assert_eq!(
+            measured.compiled_size,
+            stored.bytes.len() + compiled_types_size,
+            "{label}"
+        );
+        assert_eq!(
+            operations,
+            vec![ProtocolValidationOperation::ContractCompiledSizeValidation(
+                measured.compiled_size as u64
+            )],
+            "{label}"
+        );
+        assert!(result.is_valid(), "{label}: {:?}", result.errors);
+
+        // Held as schemas the same contract is stored with those compiled types, and the
+        // compiled size is the length of what is stored: the stored definitions give way
+        // to the schemas, and the compiled types are the same bytes
+        if !stored.from_schemas.is_held_as_definitions() {
+            let with_schemas = stored
+                .from_schemas
+                .serialize_to_storage_bytes_with_capped_sizes(platform_version)
+                .unwrap_or_else(|error| panic!("{label} is not measured: {error}"));
+            assert_eq!(with_schemas.bytes, stored.schema_bytes, "{label}");
+            assert_eq!(
+                with_schemas.compiled_size,
+                stored.schema_bytes.len(),
+                "{label}"
+            );
+            assert_eq!(
+                with_schemas.compiled_size - with_schemas.carried_size,
+                compiled_types_size,
+                "{label}"
+            );
+        }
+        contracts += 1;
+    }
+    assert_eq!(contracts, CORPUS_CONTRACTS + 12 + 2);
+}
+
+/// Contracts written for the floor of a compiled document type: objects nested in objects,
+/// names of one byte and of 300, which take three bytes to write their length, typed arrays
+/// with the values they allow, strings with every bound, a byte array and a reference.
+fn floor_contracts() -> Vec<(String, DataContract)> {
+    let long_name = "n".repeat(300);
+    let mut nested = json!({
+        "type": "object",
+        "properties": {
+            "a": { "type": "integer", "position": 0 },
+            "list": {
+                "type": "array",
+                "items": { "type": "string", "maxLength": 8, "enum": ["one", "two", "three"] },
+                "minItems": 0,
+                "maxItems": 12,
+                "uniqueItems": true,
+                "position": 1
+            },
+            "text": { "type": "string", "minLength": 1, "maxLength": 300, "position": 2 },
+            "bytes": { "type": "array", "byteArray": true, "minItems": 1, "maxItems": 64, "position": 3 },
+            "who": identifier(4, None),
+            "inner": {
+                "type": "object",
+                "properties": {
+                    "b": { "type": "boolean", "position": 0 },
+                    "innermost": {
+                        "type": "object",
+                        "properties": {
+                            "c": { "type": "number", "position": 0 },
+                            "shared": { "$ref": "#/$defs/shared", "position": 1 }
+                        },
+                        "additionalProperties": false,
+                        "position": 1
+                    }
+                },
+                "additionalProperties": false,
+                "position": 5
+            }
+        },
+        "additionalProperties": false,
+    });
+    nested["properties"][long_name.as_str()] = json!({ "type": "integer", "position": 6 });
+    let shared = json!({
+        "shared": {
+            "type": "object",
+            "properties": {
+                "x": { "type": "integer", "position": 0 },
+                "y": { "type": "string", "maxLength": 4, "position": 1 }
+            },
+            "additionalProperties": false
+        }
+    });
+    vec![(
+        "written nested".to_string(),
+        written_contract(
+            42,
+            vec![("nested", nested.clone()), ("again", nested)],
+            Some(shared),
+        ),
+    )]
+}
+
+/// A reader of a stored contract's bytes that nothing has authenticated bounds the build by a
+/// floor of what each document type compiles to, since it cannot compile them. The floor is
+/// a lower bound: for every document type of every contract it is no more than the bytes the
+/// type compiles to, so the sum over a contract is no more than its compiled document types,
+/// which registration and Drive hold, with its stored bytes, to the compiled size cap. So the
+/// bound refuses no contract a node stored, and the bounded build builds each of them to the
+/// contract the node holds, which holds no schema written back.
+#[test]
+fn should_never_bound_the_build_of_a_stored_contract_past_what_it_compiles_to() {
+    let platform_version = PlatformVersion::latest();
+    let mut document_types = 0;
+    let mut with_a_floor = 0;
+    for (label, contract) in every_contract().into_iter().chain(floor_contracts()) {
+        let (_, stored) = stored(&label, &contract);
+        let compiled_types = compiled(&stored.from_definitions);
+        let mut floor_of_the_contract = 0u64;
+        for (name, document_type) in stored.from_definitions.document_types() {
+            let floor = DocumentTypeInSerializationFormat::compiled_size_floor(
+                document_type.as_ref(),
+                platform_version,
+            )
+            .unwrap_or_else(|error| panic!("{label} {name} has no floor: {error}"));
+            let compiled_size =
+                bincode::encode_to_vec(&compiled_types[name], PLATFORM_BINCODE_CONFIG)
+                    .expect("expected the compiled document type to encode")
+                    .len() as u64;
+            assert!(
+                floor <= compiled_size,
+                "{label} {name}: a floor of {floor} bytes, compiled to {compiled_size}"
+            );
+            // The floor counts every property, so it is nothing only for a type of none
+            assert_eq!(
+                floor == 0,
+                document_type.properties().is_empty(),
+                "{label} {name}"
+            );
+            floor_of_the_contract += floor;
+            document_types += 1;
+            with_a_floor += usize::from(floor > 0);
+        }
+        let measured = stored
+            .from_definitions
+            .serialize_to_storage_bytes_with_capped_sizes(platform_version)
+            .unwrap_or_else(|error| panic!("{label} is not measured: {error}"));
+        assert!(
+            floor_of_the_contract <= (measured.compiled_size - measured.bytes.len()) as u64,
+            "{label}"
+        );
+
+        // Built from its stored bytes under the bound, it is the contract the node holds
+        let (format, _) = bincode::decode_from_slice::<DataContractInSerializationFormat, _>(
+            &stored.bytes,
+            PLATFORM_BINCODE_CONFIG,
+        )
+        .unwrap_or_else(|error| panic!("{label} does not decode: {error}"));
+        let before = write_backs();
+        let built = DataContract::try_from_unauthenticated_stored_format(format, platform_version)
+            .unwrap_or_else(|error| panic!("{label} is refused by the bounded build: {error}"));
+        assert_eq!(write_backs(), before, "{label} was asked for a schema");
+        assert_eq!(built, stored.built, "{label}");
+        assert!(!built.has_written_back_schema(), "{label}");
+    }
+    assert!(document_types > CORPUS_CONTRACTS && with_a_floor > CORPUS_CONTRACTS / 2);
+}
+
 /// A contract held as schemas is stored in the format the storage selector names through
 /// selector 2, and in format version 2 from the selector that stores definitions: at every
 /// protocol version as before contracts were stored as definitions. Only a version whose
@@ -1252,24 +1459,40 @@ fn should_store_as_definitions_only_from_the_protocol_version_that_selects_it() 
             "protocol version {}",
             version.protocol_version
         );
+        // Held as schemas, the contract is measured as it always was: the size the compiled
+        // cap holds is the length of the bytes stored, at every protocol version, and the
+        // carried size is theirs too until contracts are stored compiled
+        let measured = stored
+            .from_schemas
+            .serialize_to_storage_bytes_with_capped_sizes(version)
+            .unwrap_or_else(|error| panic!("{label} is not measured: {error}"));
+        assert_eq!(measured.bytes, with_schemas);
         assert_eq!(
-            stored.from_schemas.is_stored_compiled(version),
-            selector >= 2
+            measured.compiled_size,
+            with_schemas.len(),
+            "protocol version {}",
+            version.protocol_version
         );
+        if selector < 2 {
+            assert_eq!(measured.carried_size, with_schemas.len());
+        } else {
+            assert!(measured.carried_size < with_schemas.len());
+        }
         if selector < 3 {
             continue;
         }
         storing_definitions += 1;
         assert_eq!(selector, 3);
         assert!(version.protocol_version >= 16);
-        assert!(!stored.built.is_stored_compiled(version));
-        assert_eq!(
-            stored
-                .built
-                .serialize_to_storage_bytes(version)
-                .unwrap_or_else(|error| panic!("{label} is not stored: {error}"))[0],
-            3
-        );
+        // Held as definitions it is stored as them alone, and measured with the document
+        // types they compile to
+        let measured = stored
+            .built
+            .serialize_to_storage_bytes_with_capped_sizes(version)
+            .unwrap_or_else(|error| panic!("{label} is not stored: {error}"));
+        assert_eq!(measured.bytes[0], 3);
+        assert_eq!(measured.carried_size, measured.bytes.len());
+        assert!(measured.compiled_size > measured.bytes.len());
     }
     assert!(storing_definitions >= 1);
 }

@@ -1,5 +1,7 @@
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_required_fields_error;
-use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
+use crate::data_contract::document_type::serialized_version::{
+    CompiledSizeFloorBudget, DocumentTypeInSerializationFormat,
+};
 use crate::data_contract::document_type::validate_required_since_within_contract_version;
 use crate::data_contract::document_type::{
     ContractSchemaDefinitions, DocumentType, HeldSchemaDefs,
@@ -104,6 +106,7 @@ impl DataContractV1 {
                 let data_contract = DataContractV1::try_from_platform_versioned_v3(
                     serialization_format_v3,
                     full_validation,
+                    None,
                     validation_operations,
                     platform_version,
                 )?;
@@ -124,10 +127,15 @@ impl DataContractV1 {
     /// state holds no compiled document type, so each is built here, by the generations
     /// `platform_version`, the reading version, selects. The contract read is the one the
     /// create or update that stored it built, held as definitions.
+    ///
+    /// `unauthenticated` is the bound of a build from stored bytes nothing has authenticated
+    /// yet, and `None` for every other build
+    /// ([`DocumentType::create_document_types_from_definitions`]).
     #[cfg(feature = "json-conversion")]
     pub(in crate::data_contract) fn try_from_platform_versioned_v3(
         data_contract_data: DataContractInSerializationFormatV3,
         full_validation: bool,
+        unauthenticated: Option<&mut CompiledSizeFloorBudget>,
         validation_operations: &mut Vec<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
@@ -159,6 +167,7 @@ impl DataContractV1 {
             &config,
             full_validation,
             !tokens.is_empty(),
+            unauthenticated,
             validation_operations,
             platform_version,
         )?;
@@ -193,6 +202,7 @@ impl DataContractV1 {
     pub(in crate::data_contract) fn try_from_platform_versioned_v3(
         _data_contract_data: DataContractInSerializationFormatV3,
         _full_validation: bool,
+        _unauthenticated: Option<&mut CompiledSizeFloorBudget>,
         _validation_operations: &mut Vec<ProtocolValidationOperation>,
         _platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {

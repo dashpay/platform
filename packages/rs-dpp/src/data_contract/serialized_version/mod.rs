@@ -68,6 +68,9 @@ pub(crate) mod reader_parity;
 #[cfg(test)]
 pub(crate) mod test_storage;
 
+mod unauthenticated;
+pub use unauthenticated::UnauthenticatedContractError;
+
 pub mod property_names {
     pub const ID: &str = "id";
     pub const OWNER_ID: &str = "ownerId";

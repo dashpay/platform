@@ -13,6 +13,7 @@ use derive_more::From;
 
 use bincode::config::{BigEndian, Config, Configuration, Limit, NoLimit, Varint};
 use bincode::enc::write::SizeWriter;
+use bincode::Encode;
 use once_cell::sync::Lazy;
 
 pub mod errors;
@@ -64,6 +65,7 @@ use crate::ProtocolError::{PlatformDeserializationError, PlatformSerializationEr
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 pub use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
 use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
 use crate::data_contract::group::Group;
 use crate::data_contract::v0::DataContractV0;
 use crate::data_contract::v1::DataContractV1;
@@ -217,59 +219,89 @@ impl DataContract {
             })
     }
 
-    /// [`Self::serialize_to_storage_bytes`], with the length of the contract's bytes without
-    /// compiled document types, the bytes the protocol caps at `max_serialized_size`. Stored
-    /// compiled (format version 2), a contract holds those bytes' fields as its base, format
-    /// version 1, so they are measured rather than serialized again. Stored in any other
-    /// format they are the stored bytes: those of the format `contract_serialization_version`
-    /// selects through protocol version 14, and from protocol version 16 those of format
-    /// version 3, the typed definitions a contract held as definitions is stored as.
-    pub fn serialize_to_storage_bytes_with_carried_size(
+    /// [`Self::serialize_to_storage_bytes`], with the two sizes the protocol holds a stored
+    /// contract to, each measured once, here, for validation and for Drive
+    /// ([`StoredContractBytes`]).
+    ///
+    /// The carried size, capped at `max_serialized_size`, is the length of the contract's
+    /// bytes without compiled document types. Stored compiled (format version 2), a contract
+    /// holds those bytes' fields as its base, format version 1, so they are measured rather
+    /// than serialized again. Stored in any other format they are the stored bytes: those of
+    /// the format `contract_serialization_version` selects through protocol version 14, and
+    /// from protocol version 16 those of format version 3, the typed definitions a contract
+    /// held as definitions is stored as.
+    ///
+    /// The compiled size, capped at `max_compiled_contract_size` where contracts are stored
+    /// compiled, is the length of the contract with its compiled document types. Stored in
+    /// format version 2 that is the stored bytes. Stored as its typed definitions alone
+    /// (format version 3, a contract held as definitions from protocol version 16) it is the
+    /// stored bytes plus the bytes its compiled document types encode to, as the map by name
+    /// format version 2 holds beside its base: the types are compiled here to be measured and
+    /// stored nowhere. A definition shared through `$defs` is stored once and built into every
+    /// document type that refers to it, so the stored bytes alone do not bound what a contract
+    /// builds to, and this size does. Compiling a document type needs the `validation`
+    /// feature: without it a contract held as definitions is refused here from protocol
+    /// version 16, as storing a contract compiled is.
+    pub fn serialize_to_storage_bytes_with_capped_sizes(
         &self,
         platform_version: &PlatformVersion,
-    ) -> Result<(Vec<u8>, usize), ProtocolError> {
+    ) -> Result<StoredContractBytes, ProtocolError> {
         let serialization_format =
             DataContractInSerializationFormat::try_from_data_contract_for_storage(
                 self,
                 platform_version,
             )?;
-        let carried_size = match &serialization_format {
+        let (carried_size, compiled_document_types_size) = match &serialization_format {
             // Format version 1 bytes are the format version, one byte, then the base's fields
             DataContractInSerializationFormat::V2(compiled) => {
                 let mut size = SizeWriter::default();
-                bincode::encode_into_writer(&compiled.base, &mut size, no_limit_config()).map_err(
-                    |e| {
-                        PlatformSerializationError(format!("unable to measure DataContract: {}", e))
-                    },
-                )?;
-                Some(1 + size.bytes_written)
+                measure(&compiled.base, &mut size)?;
+                (Some(1 + size.bytes_written), 0)
             }
-            _ => None,
+            // Only `contract_storage_serialization_version` 3, protocol version 16, stores a
+            // contract in this format, so no earlier version compiles anything here
+            DataContractInSerializationFormat::V3(_) => {
+                (None, self.compiled_document_types_size(platform_version)?)
+            }
+            DataContractInSerializationFormat::V0(_) | DataContractInSerializationFormat::V1(_) => {
+                (None, 0)
+            }
         };
         let bytes =
             bincode::encode_to_vec(serialization_format, no_limit_config()).map_err(|e| {
                 PlatformSerializationError(format!("unable to serialize DataContract: {}", e))
             })?;
-        let carried_size = carried_size.unwrap_or(bytes.len());
-        Ok((bytes, carried_size))
+        Ok(StoredContractBytes {
+            carried_size: carried_size.unwrap_or(bytes.len()),
+            compiled_size: bytes.len() + compiled_document_types_size,
+            bytes,
+        })
     }
 
-    /// Whether a node stores the contract with its compiled document types at
-    /// `platform_version` (`contract_storage_serialization_version`), in format version 2:
-    /// every contract at protocol version 15, and from protocol version 16 a contract held as
-    /// JSON schemas. A contract held as typed definitions is stored from protocol version 16
-    /// as them alone, in format version 3, and no contract is stored compiled before protocol
-    /// version 15. Only a contract stored compiled is held to `max_compiled_contract_size`.
-    pub fn is_stored_compiled(&self, platform_version: &PlatformVersion) -> bool {
-        match platform_version
-            .dpp
-            .contract_versions
-            .contract_storage_serialization_version
-        {
-            0 | 1 => false,
-            2 => true,
-            _ => !self.is_held_as_definitions(),
+    /// The bytes the contract's document types encode to compiled, as the map by name a
+    /// contract stored compiled holds beside its base: the count of the document types, then
+    /// each name with its compiled type ([`DocumentTypeInSerializationFormat`]). Each type is
+    /// compiled, measured and dropped, so the compiled types are never all held at once. A
+    /// type held as a typed definition is compiled from it, and is not asked for the schema
+    /// its definition writes back to.
+    fn compiled_document_types_size(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<usize, ProtocolError> {
+        let contract_definitions = self.contract_definitions();
+        let document_types = self.document_types();
+        let mut size = SizeWriter::default();
+        measure(&(document_types.len() as u64), &mut size)?;
+        for (name, document_type) in document_types {
+            let compiled = DocumentTypeInSerializationFormat::try_from_document_type(
+                document_type.as_ref(),
+                contract_definitions,
+                platform_version,
+            )?;
+            measure(name, &mut size)?;
+            measure(&compiled, &mut size)?;
         }
+        Ok(size.bytes_written)
     }
 
     /// The bytes [`PlatformSerializableWithPlatformVersion::serialize_to_bytes_with_platform_version`]
@@ -291,6 +323,28 @@ impl DataContract {
             PlatformSerializationError(format!("unable to serialize DataContract: {}", e))
         })
     }
+}
+
+/// A contract serialized as a node stores it, with the two sizes the protocol holds a stored
+/// contract to ([`DataContract::serialize_to_storage_bytes_with_capped_sizes`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredContractBytes {
+    /// The bytes a node stores.
+    pub bytes: Vec<u8>,
+    /// The length of the contract's bytes without compiled document types, which
+    /// `max_serialized_size` caps.
+    pub carried_size: usize,
+    /// The length of the contract with its compiled document types, which
+    /// `max_compiled_contract_size` caps where contracts are stored compiled: the stored
+    /// bytes, plus the bytes of the compiled document types where the contract is stored
+    /// without them, as its typed definitions alone.
+    pub compiled_size: usize,
+}
+
+/// Adds the bytes `value` encodes to as a node stores it to `size`, without writing them.
+fn measure(value: &impl Encode, size: &mut SizeWriter) -> Result<(), ProtocolError> {
+    bincode::encode_into_writer(value, size, no_limit_config())
+        .map_err(|e| PlatformSerializationError(format!("unable to measure DataContract: {}", e)))
 }
 
 /// Decodes the stored serialization format with the ordinary decoder: bytes

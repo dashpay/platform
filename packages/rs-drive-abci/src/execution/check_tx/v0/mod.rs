@@ -785,7 +785,9 @@ mod tests {
             // definitions encode to, not the values of its schema
             // and the contract is stored as those definitions alone (format version 3), with
             // no schema and no compiled document type: far fewer byte-billed bytes
-            26002992200
+            // and its size is checked, and charged per byte, on its stored bytes plus the
+            // bytes its document types compile to, which are measured and not stored
+            26003039190
         );
 
         let check_result = platform
@@ -1474,7 +1476,9 @@ mod tests {
             // definitions encode to, not the values of its schema
             // and the contract is stored as those definitions alone (format version 3), with
             // no schema and no compiled document type: far fewer byte-billed bytes
-            26005984400
+            // and its size is checked, and charged per byte, on its stored bytes plus the
+            // bytes its document types compile to, which are measured and not stored
+            26006078380
         );
 
         let check_result = platform
@@ -1969,7 +1973,9 @@ mod tests {
             // definitions encode to, not the values of its schema
             // and the contract is stored as those definitions alone (format version 3), with
             // no schema and no compiled document type: far fewer byte-billed bytes
-            26002992200
+            // and its size is checked, and charged per byte, on its stored bytes plus the
+            // bytes its document types compile to, which are measured and not stored
+            26003039190
         );
 
         platform
@@ -2076,7 +2082,9 @@ mod tests {
             // definitions encode to, not the values of its schema
             // and the contract is stored as those definitions alone (format version 3), with
             // no schema and no compiled document type: far fewer byte-billed bytes
-            31002968410
+            // and its size is checked, and charged per byte, on its stored bytes plus the
+            // bytes its document types compile to, which are measured and not stored
+            31003021690
         );
 
         let check_result = platform

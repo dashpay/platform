@@ -165,6 +165,63 @@ pub(super) enum StoredStringTransformation {
     Uppercase,
 }
 
+/// The fewest bytes a stored property takes beside its name and what its type holds: its
+/// eight fields ([`StoredProperty`]), each at least one byte. The type is an enum, whose
+/// variant is written in at least one byte; `required` and `transient` are one byte each;
+/// and each of the five optional fields writes at least the byte saying whether it is there.
+const STORED_PROPERTY_FIELDS_SIZE_FLOOR: u64 = 8;
+
+/// A lower bound of the bytes `properties` encode to as a stored property map
+/// ([`stored_properties`]), computed without building the stored form.
+///
+/// It never exceeds the bytes the map encodes to. The stored form writes a property map as a
+/// list of its entries, each a name followed by a [`StoredProperty`]. A name is written as its
+/// length, at least one byte, then its bytes: at least its length plus one. The property after
+/// it takes at least [`STORED_PROPERTY_FIELDS_SIZE_FLOOR`] bytes, and then what its type
+/// holds: an object writes its members as a property map of its own, bounded the same way.
+/// Each of those parts is written once, in bytes of its own, and every part left out here
+/// (the length of each list, the bounds of a string, a reference, the element type of a
+/// typed array and the values it allows) takes no fewer than the zero bytes it is counted
+/// as.
+pub(super) fn stored_properties_size_floor(properties: &IndexMap<String, DocumentProperty>) -> u64 {
+    properties.iter().fold(0u64, |floor, (name, property)| {
+        floor
+            .saturating_add(name.len() as u64)
+            .saturating_add(1 + STORED_PROPERTY_FIELDS_SIZE_FLOOR)
+            .saturating_add(stored_property_type_size_floor(&property.property_type))
+    })
+}
+
+/// A lower bound of the bytes `property_type` writes beside the variant of its type, which
+/// the property holding it is counted with: the members of an object. Every other type is
+/// counted as nothing; the elements of a typed array are scalars, never objects.
+fn stored_property_type_size_floor(property_type: &DocumentPropertyType) -> u64 {
+    match property_type {
+        DocumentPropertyType::Object(members) => stored_properties_size_floor(members),
+        DocumentPropertyType::U128
+        | DocumentPropertyType::I128
+        | DocumentPropertyType::U64
+        | DocumentPropertyType::I64
+        | DocumentPropertyType::U32
+        | DocumentPropertyType::I32
+        | DocumentPropertyType::U16
+        | DocumentPropertyType::I16
+        | DocumentPropertyType::U8
+        | DocumentPropertyType::I8
+        | DocumentPropertyType::F64
+        | DocumentPropertyType::String(_)
+        | DocumentPropertyType::ByteArray(_)
+        | DocumentPropertyType::Identifier
+        | DocumentPropertyType::Boolean
+        | DocumentPropertyType::Date
+        | DocumentPropertyType::Array(_)
+        | DocumentPropertyType::VariableTypeArray(_)
+        | DocumentPropertyType::IdentifierWithReference(_)
+        | DocumentPropertyType::TypedArray(_)
+        | DocumentPropertyType::KeyIdWithReference(_) => 0,
+    }
+}
+
 /// `properties` in order.
 pub(super) fn stored_properties(
     properties: &IndexMap<String, DocumentProperty>,

@@ -5,7 +5,7 @@ use crate::data_contract::document_type::definition::v0::support::OrderedMap;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
 use crate::data_contract::document_type::ContractSchemaDefinitions;
-use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
 use crate::serialization::PlatformSerializable;
 use crate::validation::operations::ProtocolValidationOperation;
 use crate::version::PlatformVersion;
@@ -61,6 +61,7 @@ fn from_definition(
         &BTreeMap::new(),
         &config,
         true,
+        ContestedPatterns::CompiledOnBuild,
         &mut vec![],
         platform_version,
     )
@@ -186,6 +187,7 @@ fn should_refuse_a_definition_too_deep_to_write_as_registration_refuses_a_contra
                     &BTreeMap::new(),
                     &config,
                     full_validation,
+                    ContestedPatterns::CompiledOnBuild,
                     &mut operations,
                     platform_version,
                 )
@@ -269,6 +271,7 @@ fn should_bill_a_definition_the_bytes_it_and_the_definitions_encode_to() {
                 &BTreeMap::new(),
                 &config,
                 full_validation,
+                ContestedPatterns::CompiledOnBuild,
                 &mut operations,
                 platform_version,
             )

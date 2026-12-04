@@ -157,9 +157,26 @@ async fn create_at(
     memberships: Vec<ContractGroupMembership>,
     edit_carried: impl FnOnce(&mut DataContractInSerializationFormat),
 ) -> Created {
+    create_with_balance_at(
+        protocol_version,
+        dash_to_credits!(1.0),
+        data_contract,
+        memberships,
+        edit_carried,
+    )
+    .await
+}
+
+/// [`create_at`], the owner holding `balance`.
+async fn create_with_balance_at(
+    protocol_version: ProtocolVersion,
+    balance: Credits,
+    data_contract: impl FnOnce(Identifier) -> DataContract,
+    memberships: Vec<ContractGroupMembership>,
+    edit_carried: impl FnOnce(&mut DataContractInSerializationFormat),
+) -> Created {
     let platform_version = platform_version(protocol_version);
-    let (platform, owner, signer, key) =
-        platform_with_identity(protocol_version, 7101, dash_to_credits!(1.0));
+    let (platform, owner, signer, key) = platform_with_identity(protocol_version, 7101, balance);
     let mut state_transition =
         DataContractCreateTransition::new_from_data_contract_with_contract_group(
             data_contract(owner.id()),
@@ -983,6 +1000,76 @@ async fn should_refuse_too_many_patterns_in_check_tx_as_in_a_schema() {
     );
 }
 
+/// A document type with a contested index whose one field match is `pattern`.
+fn contested_schema(pattern: &str) -> Value {
+    platform_value!({
+        "type": "object",
+        "documentsMutable": false,
+        "canBeDeleted": true,
+        "properties": {
+            "label": { "type": "string", "maxLength": 63, "position": 0 },
+        },
+        "required": ["label"],
+        "indices": [{
+            "name": "byLabel",
+            "properties": [{ "label": "asc" }],
+            "unique": true,
+            "contested": {
+                "fieldMatches": [{ "field": "label", "regexPattern": pattern }],
+                "resolution": 0,
+                "description": "a contested label",
+            },
+        }],
+        "additionalProperties": false,
+    })
+}
+
+/// A create carrying a definition whose contested index pattern does not compile is refused
+/// in `check_tx` and in a block with the same error, the pattern rule's, which reads the
+/// carried definitions before anything is built from them. The build of a proof's contract
+/// leaves such a pattern uncompiled (`decode_proof_data_contract`); what `check_tx` and a
+/// block refuse is not that build's to change, and this holds it.
+#[tokio::test]
+async fn should_refuse_an_invalid_contested_pattern_in_check_tx_as_in_a_block() {
+    // A contested index costs more to register than the usual owner holds
+    let created = create_with_balance_at(
+        DEFINITIONS_VERSION,
+        dash_to_credits!(10.0),
+        |owner_id| fixture_contract(owner_id, DEFINITIONS_VERSION),
+        vec![],
+        |carried| {
+            edit_carried_schemas(
+                carried,
+                |schemas, _| {
+                    schemas.insert("item".to_string(), contested_schema("("));
+                },
+                platform_version(DEFINITIONS_VERSION),
+            )
+        },
+    )
+    .await;
+    assert!(carries_definitions(&created.carried));
+    let refused_pattern = |error: &ConsensusError| {
+        matches!(
+            error,
+            ConsensusError::BasicError(BasicError::ContractError(
+                DataContractError::InvalidContractStructure(message)
+            )) if message == "the `regexPattern` `(` is not a regular expression that \
+                              compiles within 131072 bytes"
+        )
+    };
+    assert_matches!(
+        created.outcome.check_tx.as_deref(),
+        Ok([error]) if refused_pattern(error),
+        "check_tx: {:?}",
+        created.outcome.check_tx
+    );
+    // The block refuses it with the same error, and charges for it
+    let (paid, error) = refusal_of(&created.outcome);
+    assert!(paid);
+    assert!(refused_pattern(&error), "{error:?}");
+}
+
 /// The stack the deep contracts below are checked on: a test thread's 2 MiB is less than an
 /// unoptimized build takes to read, write and check a definition nested this deep, where a
 /// node's workers have 8 MiB and an optimized build.
@@ -1514,9 +1601,9 @@ fn registered_at_16(carried: &DataContractInSerializationFormat) -> DataContract
 /// a node adds its time fields.
 fn stored_definitions_size(carried: &DataContractInSerializationFormat) -> usize {
     registered_at_16(carried)
-        .serialize_to_storage_bytes_with_carried_size(platform_version(DEFINITIONS_VERSION))
+        .serialize_to_storage_bytes_with_capped_sizes(platform_version(DEFINITIONS_VERSION))
         .expect("expected to measure the contract")
-        .1
+        .carried_size
 }
 
 /// The bytes the contract built from `carried` takes in schema form (format version 1), what

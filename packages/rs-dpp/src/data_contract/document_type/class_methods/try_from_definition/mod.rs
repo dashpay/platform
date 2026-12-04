@@ -30,7 +30,7 @@ pub(in crate::data_contract::document_type::class_methods) use v0::{
 
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
-use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
 use crate::data_contract::{TokenConfiguration, TokenContractPosition};
 use crate::validation::operations::ProtocolValidationOperation;
 use crate::version::PlatformVersion;
@@ -49,6 +49,12 @@ impl DocumentType {
     /// full validation without it, this refuses, where it would otherwise answer for rules it
     /// did not apply.
     ///
+    /// `contested_patterns` says whether the patterns of the type's contested indexes are
+    /// compiled, and one that does not compile refused, as the indexes are read
+    /// ([`ContestedPatterns`]): every caller names [`ContestedPatterns::CompiledOnBuild`] but
+    /// the build of a contract from stored bytes nothing has authenticated, which compiles
+    /// none.
+    ///
     /// Not present before protocol version 16.
     #[allow(clippy::too_many_arguments)]
     pub fn try_from_definition(
@@ -61,6 +67,7 @@ impl DocumentType {
         token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
         data_contact_config: &DataContractConfig,
         full_validation: bool,
+        contested_patterns: ContestedPatterns,
         validation_operations: &mut impl Extend<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
@@ -89,6 +96,7 @@ impl DocumentType {
                 token_configurations,
                 data_contact_config,
                 full_validation,
+                contested_patterns,
                 validation_operations,
                 platform_version,
             ),

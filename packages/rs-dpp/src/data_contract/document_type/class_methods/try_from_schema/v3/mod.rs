@@ -49,6 +49,8 @@ use crate::data_contract::document_type::reference_lookup::{
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::ContestedPatterns;
 use crate::data_contract::document_type::{DocumentType, DocumentTypeRef};
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::{TokenConfiguration, TokenContractPosition};
@@ -1752,6 +1754,7 @@ impl DocumentTypeV2 {
                 Some(TypedSource {
                     definition,
                     definitions,
+                    contested_patterns: ContestedPatterns::CompiledOnBuild,
                 }),
                 platform_version,
             ),

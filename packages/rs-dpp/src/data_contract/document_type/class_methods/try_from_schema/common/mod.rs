@@ -63,7 +63,7 @@ use crate::data_contract::document_type::token_costs::TokenCosts;
 use crate::data_contract::document_type::v1::DocumentTypeV1;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::DocumentTypeRef;
-use crate::data_contract::document_type::{property_names, DocumentType};
+use crate::data_contract::document_type::{property_names, ContestedPatterns, DocumentType};
 use crate::data_contract::document_type::{PrivateDocumentConfig, PRIVATE_DOCUMENT_TYPE_KEYWORDS};
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
@@ -543,6 +543,10 @@ struct CoreParseContext<'a> {
     /// The typed definitions of the contract, when the document type is built from its
     /// definition and the contract has any: what a property's `$ref` refers to.
     definitions: Option<&'a SortedMap<DefinedProperty>>,
+    /// When the patterns of the contested indexes a typed definition declares are compiled.
+    /// Read where an index is read from a definition; a document type built from its schema
+    /// reads its indexes as it always did, and never reads this.
+    contested_patterns: ContestedPatterns,
     generation: &'a ParserGeneration,
     platform_version: &'a PlatformVersion,
 }
@@ -621,6 +625,9 @@ pub(super) fn parse_document_type_core(
         deleted_only_when_consumed,
         definition: typed.map(|typed| typed.definition),
         definitions: typed.and_then(|typed| typed.definitions),
+        contested_patterns: typed.map_or(ContestedPatterns::CompiledOnBuild, |typed| {
+            typed.contested_patterns
+        }),
         generation,
         platform_version,
     };
@@ -1305,6 +1312,7 @@ fn parse_defined_properties(
     let source = TypedSource {
         definition,
         definitions: ctx.definitions,
+        contested_patterns: ctx.contested_patterns,
     };
     for (property_key, _, property) in ordered {
         let typed = typed_properties::TypedProperty::of_the_document_type(source, property);
@@ -1449,6 +1457,7 @@ fn parse_indices(
                             Index::try_from_definition_for_platform_version(
                                 index,
                                 admissions,
+                                ctx.contested_patterns,
                                 ctx.platform_version,
                             )?
                         }

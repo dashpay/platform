@@ -22,6 +22,7 @@ mod storage;
 mod validation_schema;
 
 use crate::data_contract::config::moderation::SettledDeletionRule;
+use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::property::{DocumentProperty, GeneratedFrom};
 use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
@@ -38,7 +39,9 @@ use index::{StoredDerivedIndexProperty, StoredIndex};
 use indexmap::IndexMap;
 use platform_value::{Identifier, Value};
 use platform_version::version::PlatformVersion;
-use property::{properties_from_stored, stored_properties, StoredProperties};
+use property::{
+    properties_from_stored, stored_properties, stored_properties_size_floor, StoredProperties,
+};
 use rules::StoredRule;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -304,6 +307,18 @@ impl DocumentTypeInSerializationFormatV0 {
                 .collect(),
             validation,
         })
+    }
+
+    /// A lower bound of the bytes `document_type` compiles to in this generation, computed
+    /// from the type as built, without compiling it and in every build of this crate: the
+    /// floor of its nested properties plus that of its flattened ones, which this generation
+    /// stores as two property maps ([`stored_properties_size_floor`], which says why neither
+    /// exceeds the bytes its map encodes to). Everything else a compiled type holds, its
+    /// indexes, rules and validation schema among it, is counted as nothing.
+    pub(super) fn compiled_size_floor(document_type: DocumentTypeRef) -> u64 {
+        stored_properties_size_floor(document_type.properties()).saturating_add(
+            stored_properties_size_floor(document_type.flattened_properties()),
+        )
     }
 
     /// Whether this stored form is what `document_type`, of a contract whose `$defs` are

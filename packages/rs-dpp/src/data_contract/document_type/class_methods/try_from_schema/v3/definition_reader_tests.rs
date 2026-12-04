@@ -118,6 +118,7 @@ fn from_definitions(contract: &Contract, full_validation: bool) -> Built {
         &contract.config,
         full_validation,
         false,
+        None,
         &mut operations,
         platform_version,
     );

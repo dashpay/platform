@@ -29,7 +29,7 @@ use crate::data_contract::document_type::held_definition::HeldDefinition;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::property::DocumentPropertyType;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
-use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
 #[cfg(feature = "validation")]
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::{TokenConfiguration, TokenContractPosition};
@@ -158,7 +158,8 @@ impl DocumentType {
 
     /// The generation-4 parse for a document type built from its typed definition: every stage
     /// reads `definition` and the contract's `definitions`, and is handed no schema and no
-    /// `$defs`. The document type keeps `definition` and holds no schema.
+    /// `$defs`. The document type keeps `definition` and holds no schema. `contested_patterns`
+    /// says whether the patterns of its contested indexes are compiled as they are read.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::data_contract::document_type::class_methods) fn try_from_definition_through_generation_4(
         data_contract_id: Identifier,
@@ -170,6 +171,7 @@ impl DocumentType {
         token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
         data_contact_config: &DataContractConfig,
         full_validation: bool,
+        contested_patterns: ContestedPatterns,
         validation_operations: &mut impl Extend<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
@@ -184,6 +186,7 @@ impl DocumentType {
             Some(TypedSource {
                 definition,
                 definitions,
+                contested_patterns,
             }),
             token_configurations,
             data_contact_config,

@@ -4,7 +4,9 @@ use crate::error::drive::DriveError;
 use crate::error::proof::ProofError;
 use crate::error::Error;
 use dpp::bincode;
-use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+use dpp::data_contract::serialized_version::{
+    DataContractInSerializationFormat, UnauthenticatedContractError,
+};
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::prelude::DataContract;
 use dpp::voting::emergency_switch::{EmergencySwitchFlip, EmergencySwitchStatus};
@@ -45,20 +47,30 @@ const DEFINITIONS_CONTRACT_FORMAT_TAG: u8 = 3;
 /// byte a node writes, since that byte is what the gate and the size cap are read from.
 ///
 /// A contract in format version 3 holds no compiled document type: each is built here from
-/// its typed definition. A build without validation parses each definition and follows its
-/// `$defs`, and a `$defs` graph that reaches one definition along many paths expands
-/// exponentially there, so the build is bounded in three steps, in this order:
+/// its typed definition, and what a build makes of the bytes is not bounded by their length.
+/// A `$defs` graph that reaches one definition along many paths expands exponentially in a
+/// build without validation, and a definition shared through `$defs` is built into every
+/// document type that refers to it. So the build is bounded in these steps, in this order:
 ///
 /// 1. the bytes are held to `max_serialized_size`, as those of any contract without
 ///    compiled document types;
 /// 2. the decoded definitions pass the depth, `$ref` cycle and reference walk a mempool
-///    runs before its own build without validation
-///    (`DataContractInSerializationFormat::ensure_definitions_walk_before_unvalidated_build`),
-///    which is linear in the definitions and refuses what would expand;
-/// 3. only then are the document types built.
+///    runs before its own build without validation, which is linear in the definitions,
+///    refuses what would expand, and holds each document type to reaching each definition
+///    once;
+/// 3. the document types are then built one at a time, each adding a lower bound of what
+///    it compiles to, and the build stops once they compile to more than
+///    `max_compiled_contract_size`, which registration and Drive hold a stored contract's
+///    bytes plus its compiled document types to;
+/// 4. no pattern of a contested index is compiled: each is left to its first match;
+/// 5. no index lists more properties than registration admits, checked before the build:
+///    the index structure of a document type is as deep as its longest index, and is built,
+///    compared and dropped by recursion.
 ///
-/// Registration ran the same walk under full validation, so a contract in state passes it and
-/// an honest proof decodes; an item that fails it is no contract a node stored.
+/// DPP runs steps 2 to 5 (`DataContract::try_from_unauthenticated_stored_format`).
+/// Registration ran the same walk under full validation and the same cap, so a contract in
+/// state passes both and an honest proof decodes; an item that fails either is no contract a
+/// node stored, and is refused as a corrupted proof.
 pub(super) fn decode_proof_data_contract(
     serialized_contract: &[u8],
     platform_version: &PlatformVersion,
@@ -145,26 +157,32 @@ pub(super) fn decode_proof_data_contract(
         .into());
     }
 
-    // Before any document type is built from a definition: the walk that bounds the build.
-    // It reads nothing of a contract of schemas, whose build was always as it is
-    serialized_format
-        .ensure_definitions_walk_before_unvalidated_build(platform_version)
-        .map_err(|error| {
-            Error::Proof(ProofError::CorruptedProof(format!(
-                "proof data contract holds typed definitions no node stores, refused before \
-                 any document type is built from them: {error}"
-            )))
-        })?;
-
-    DataContract::try_from_platform_versioned(
-        serialized_format,
-        // Contract semantics were validated before insertion into authenticated
-        // Platform state; proof decoding only reconstructs that stored object.
-        false,
-        &mut vec![],
-        platform_version,
-    )
-    .map_err(Error::from)
+    // Contract semantics were validated before insertion into authenticated Platform state;
+    // proof decoding only reconstructs that stored object, without validation. The bytes are
+    // not authenticated yet, so the build is the bounded one. It reads nothing more of a
+    // contract of schemas, whose build is as it always was
+    DataContract::try_from_unauthenticated_stored_format(serialized_format, platform_version)
+        .map_err(|error| match error {
+            UnauthenticatedContractError::DefinitionsWalk(error) => {
+                Error::Proof(ProofError::CorruptedProof(format!(
+                    "proof data contract holds typed definitions no node stores, refused \
+                     before any document type is built from them: {error}"
+                )))
+            }
+            error @ UnauthenticatedContractError::IndexListsTooManyProperties { .. } => {
+                Error::Proof(ProofError::CorruptedProof(format!(
+                    "proof data contract holds an index no registered contract has, so no \
+                     node stores it: {error}"
+                )))
+            }
+            error @ UnauthenticatedContractError::BuildsPastCompiledSizeCap { .. } => {
+                Error::Proof(ProofError::CorruptedProof(format!(
+                    "proof data contract builds larger than any registered contract, so no \
+                     node stores it: {error}"
+                )))
+            }
+            UnauthenticatedContractError::Build(error) => Error::from(error),
+        })
 }
 
 pub(super) fn decode_vote_reference(
@@ -226,7 +244,10 @@ fn decode_bounded_vote_reference<T: bincode::de::DecodeUntrusted<()>>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::util::test_helpers::held_as_definitions::held_as_definitions;
+    use crate::util::test_helpers::held_as_definitions::{
+        held_as_definitions, object_of_integers, object_of_objects_of_integers,
+        stored_definitions_referring_to_shared,
+    };
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
     use dpp::data_contract::document_type::definition::{
@@ -696,6 +717,354 @@ mod tests {
                 "registration: {registration_error}, the walk: {walk_error}"
             );
         }
+    }
+
+    /// The refusal of a proof contract whose document types build past what a registered
+    /// contract compiles to: a proof error naming the bound, with how many document types
+    /// were built before the build stopped.
+    fn refused_by_the_compiled_size_bound(bytes: &[u8]) -> usize {
+        let platform_version = PlatformVersion::latest();
+        match decode_proof_data_contract(bytes, platform_version) {
+            Err(Error::Proof(ProofError::CorruptedProof(message))) => {
+                assert!(
+                    message.contains("builds larger than any registered contract"),
+                    "{message}"
+                );
+                assert!(
+                    message.contains("document types compile to at least"),
+                    "{message}"
+                );
+            }
+            other => panic!("expected the bound to refuse the proof contract, got {other:?}"),
+        }
+        // The same build, asked directly, says where it stopped
+        let (format, _) = bincode::borrow_decode_from_slice_untrusted::<
+            DataContractInSerializationFormat,
+            _,
+        >(bytes, PLATFORM_BINCODE_CONFIG)
+        .expect("expected the bytes to decode");
+        match DataContract::try_from_unauthenticated_stored_format(format, platform_version) {
+            Err(UnauthenticatedContractError::BuildsPastCompiledSizeCap {
+                document_types_built,
+                compiled_size_floor,
+                max_compiled_size,
+            }) => {
+                assert_eq!(
+                    Some(max_compiled_size),
+                    platform_version.system_limits.max_compiled_contract_size
+                );
+                assert!(compiled_size_floor > u64::from(max_compiled_size));
+                document_types_built
+            }
+            other => panic!("expected the bound to refuse the contract, got {other:?}"),
+        }
+    }
+
+    /// A proof's item within `max_serialized_size` can hold one large definition and many
+    /// document types that each refer to it: 600 document types and an object of 2,400
+    /// integers are under 50,000 bytes and would build 1.44 million properties. No node
+    /// stores such a contract, since registration and Drive hold a contract's compiled
+    /// document types to `max_compiled_contract_size`. The decoder passes the walk, since
+    /// each document type reaches the definition once, and then stops the build at the first
+    /// document type past that cap: after a few of the 600, not all of them.
+    #[test]
+    fn should_stop_building_a_proof_contract_whose_definitions_expand_past_the_compiled_cap() {
+        let platform_version = PlatformVersion::latest();
+        let format = stored_definitions_referring_to_shared(
+            600,
+            object_of_integers(2_400),
+            platform_version,
+        );
+        let bytes = encoded(&format);
+        assert_eq!(bytes[0], DEFINITIONS_CONTRACT_FORMAT_TAG);
+        assert!(
+            bytes.len() < 50_000
+                && bytes.len()
+                    <= platform_version.dpp.contract_versions.max_serialized_size as usize,
+            "{} bytes",
+            bytes.len()
+        );
+        // The walk admits it: the refusal is the bound's
+        format
+            .ensure_definitions_walk_before_unvalidated_build(platform_version)
+            .expect("expected the walk to admit the definitions");
+
+        let document_types_built = refused_by_the_compiled_size_bound(&bytes);
+        assert!(
+            (1..60).contains(&document_types_built),
+            "{document_types_built} document types were built"
+        );
+    }
+
+    /// The contract registration refuses for its compiled size, 200 document types each
+    /// referring to an object of 8 objects of 100 integers, is refused as a proof's item too,
+    /// before all of it is built: no node stores it.
+    #[test]
+    fn should_refuse_a_proof_contract_that_registration_refuses_for_its_compiled_size() {
+        let platform_version = PlatformVersion::latest();
+        let format = stored_definitions_referring_to_shared(
+            200,
+            object_of_objects_of_integers(8, 100),
+            platform_version,
+        );
+        // Registration builds it, and its size check refuses it
+        let registered = DataContract::try_from_platform_versioned(
+            format.clone(),
+            true,
+            &mut vec![],
+            platform_version,
+        )
+        .expect("expected the contract to register");
+        assert!(!registered
+            .validate_compiled_size(&mut vec![], platform_version)
+            .expect("expected to validate")
+            .is_valid());
+
+        let document_types_built = refused_by_the_compiled_size_bound(&encoded(&format));
+        assert!(
+            (1..200).contains(&document_types_built),
+            "{document_types_built} document types were built"
+        );
+    }
+
+    /// A document type with a contested index whose one field match is `pattern`.
+    fn contested_schema(pattern: &str) -> Value {
+        platform_value!({
+            "type": "object",
+            "properties": {
+                "label": { "type": "string", "maxLength": 63, "position": 0 },
+            },
+            "required": ["label"],
+            "indices": [{
+                "name": "byLabel",
+                "properties": [{ "label": "asc" }],
+                "unique": true,
+                "contested": {
+                    "fieldMatches": [{ "field": "label", "regexPattern": pattern }],
+                    "resolution": 0,
+                    "description": "a contested label",
+                },
+            }],
+            "additionalProperties": false,
+        })
+    }
+
+    /// The contested patterns of `contract`.
+    fn contested_patterns(contract: &DataContract) -> Vec<&LazyRegex> {
+        contract
+            .document_types()
+            .values()
+            .flat_map(|document_type| document_type.indexes().values())
+            .filter_map(|index| index.contested_index.as_ref())
+            .flat_map(|contested| contested.field_matches.values())
+            .filter_map(|field_match| match field_match {
+                ContestedIndexFieldMatch::Regex(regex) => Some(regex),
+                ContestedIndexFieldMatch::PositiveIntegerMatch(_) => None,
+            })
+            .collect()
+    }
+
+    /// Decoding a proof's contract stored as definitions compiles none of its contested
+    /// patterns, not even to check that they compile: a pattern that does not compile is
+    /// decoded as it is written, and matches nothing. The build a mempool and a node's state
+    /// run on the same definitions compiles each pattern as it reads the index and refuses
+    /// this one, so the decode would fail here if it compiled it. No node stores such a
+    /// pattern, since registration refuses it; the bytes of a proof are not yet known to be
+    /// a node's.
+    #[test]
+    fn should_decode_a_proof_contract_stored_as_definitions_without_compiling_any_pattern() {
+        let platform_version = PlatformVersion::latest();
+        let fixture = get_data_contract_fixture(None, 0, platform_version.protocol_version)
+            .data_contract_owned();
+        let invalid = "(";
+        let format = stored_definitions_with(
+            &fixture,
+            vec![
+                ("broken", contested_schema(invalid)),
+                ("sound", contested_schema("^[a-z]{3,19}$")),
+            ],
+            None,
+        );
+        // The build of a transition's contract and of a node's state compiles the pattern
+        let build_error = DataContract::try_from_platform_versioned(
+            format.clone(),
+            false,
+            &mut vec![],
+            platform_version,
+        )
+        .expect_err("expected the build that compiles patterns to refuse the contract");
+        assert!(
+            build_error
+                .to_string()
+                .contains("invalid field match regex"),
+            "{build_error}"
+        );
+
+        let decoded = decode_proof_data_contract(&encoded(&format), platform_version)
+            .expect("expected the proof contract to decode with its patterns uncompiled");
+        let patterns = contested_patterns(&decoded);
+        assert_eq!(patterns.len(), 2);
+        assert!(patterns.iter().all(|pattern| !pattern.is_compiled()));
+        let broken = patterns
+            .iter()
+            .find(|pattern| pattern.as_str() == invalid)
+            .expect("expected the pattern as it was written");
+        assert!(!broken.is_match("anything"));
+        assert!(!broken.is_compiled());
+        let sound = patterns
+            .iter()
+            .find(|pattern| pattern.as_str() != invalid)
+            .expect("expected the other pattern");
+        assert!(sound.is_match("dash"));
+        assert!(sound.is_compiled());
+    }
+
+    /// A document type of `properties` integers with one index over all of them, in order.
+    fn schema_with_an_index_over(properties: usize) -> Value {
+        platform_value!({
+            "type": "object",
+            "properties": Value::Map(
+                (0..properties)
+                    .map(|position| {
+                        (
+                            Value::Text(format!("a{position}")),
+                            platform_value!({ "type": "integer", "position": position as u64 }),
+                        )
+                    })
+                    .collect(),
+            ),
+            "indices": [{
+                "name": "all",
+                "properties": Value::Array(
+                    (0..properties)
+                        .map(|position| {
+                            Value::Map(vec![(
+                                Value::Text(format!("a{position}")),
+                                Value::Text("asc".to_string()),
+                            )])
+                        })
+                        .collect(),
+                ),
+            }],
+            "additionalProperties": false,
+        })
+    }
+
+    /// The index structure of a document type is as deep as its longest index, and is built,
+    /// compared and dropped by recursion. Registration holds an index to 10 properties; a
+    /// proof's item is held to the same before anything is built from it, so an index of
+    /// thousands of properties, which a build without validation takes past the stack, is
+    /// refused unbuilt: this test runs on a test thread's 2 MiB. An index of 10 properties,
+    /// the most a registered contract has, decodes.
+    #[test]
+    fn should_refuse_a_proof_contract_whose_index_lists_more_properties_than_a_registered_one() {
+        let platform_version = PlatformVersion::latest();
+        let fixture = get_data_contract_fixture(None, 0, platform_version.protocol_version)
+            .data_contract_owned();
+
+        // The most registration admits: registered, stored and decoded from a proof
+        let widest = stored_definitions_with(
+            &fixture,
+            vec![("item", schema_with_an_index_over(10))],
+            None,
+        );
+        let registered = DataContract::try_from_platform_versioned(
+            widest.clone(),
+            true,
+            &mut vec![],
+            platform_version,
+        )
+        .expect("expected an index of 10 properties to register");
+        assert_eq!(
+            decode_proof_data_contract(&encoded(&widest), platform_version)
+                .expect("expected an index of 10 properties to decode"),
+            registered
+        );
+
+        for properties in [11, 2_000] {
+            let format = stored_definitions_with(
+                &fixture,
+                vec![("item", schema_with_an_index_over(properties))],
+                None,
+            );
+            // Registration refuses it, so no node stores it
+            assert!(DataContract::try_from_platform_versioned(
+                format.clone(),
+                true,
+                &mut vec![],
+                platform_version,
+            )
+            .is_err());
+            let bytes = encoded(&format);
+            assert!(
+                bytes.len() <= platform_version.dpp.contract_versions.max_serialized_size as usize
+            );
+            match decode_proof_data_contract(&bytes, platform_version) {
+                Err(Error::Proof(ProofError::CorruptedProof(message))) => {
+                    assert!(
+                        message.contains("holds an index no registered contract has")
+                            && message.contains(&format!(
+                                "the index all of its document type item lists {properties} \
+                                 properties, and a registered index lists at most 10"
+                            )),
+                        "{message}"
+                    );
+                }
+                other => panic!("expected the index to be refused, got {other:?}"),
+            }
+        }
+    }
+
+    /// The number of indexes a document type declares bounds nothing by depth: each adds its
+    /// own levels beside the others, and the build of the index structure is linear in them.
+    /// A proof's item of 2,000 indexes of one property each, more than registration admits,
+    /// is built without validation as any contract of schemas always was, on a test thread's
+    /// 2 MiB.
+    #[test]
+    fn should_decode_a_proof_contract_of_many_indexes_of_one_property_each() {
+        let platform_version = PlatformVersion::latest();
+        let fixture = get_data_contract_fixture(None, 0, platform_version.protocol_version)
+            .data_contract_owned();
+        let indexes = 2_000usize;
+        let schema = platform_value!({
+            "type": "object",
+            "properties": Value::Map(
+                (0..indexes)
+                    .map(|position| {
+                        (
+                            Value::Text(format!("a{position}")),
+                            platform_value!({ "type": "integer", "position": position as u64 }),
+                        )
+                    })
+                    .collect(),
+            ),
+            "indices": Value::Array(
+                (0..indexes)
+                    .map(|position| {
+                        platform_value!({
+                            "name": format!("i{position}"),
+                            "properties": [{ format!("a{position}"): "asc" }],
+                        })
+                    })
+                    .collect(),
+            ),
+            "additionalProperties": false,
+        });
+        let format = stored_definitions_with(&fixture, vec![("item", schema)], None);
+        let bytes = encoded(&format);
+        assert!(bytes.len() <= platform_version.dpp.contract_versions.max_serialized_size as usize);
+        let decoded = decode_proof_data_contract(&bytes, platform_version)
+            .expect("expected the contract to decode");
+        assert_eq!(
+            decoded
+                .document_type_for_name("item")
+                .expect("expected the document type")
+                .indexes()
+                .len(),
+            indexes
+        );
+        // Compared and dropped without recursing past the stack
+        assert_eq!(decoded.clone(), decoded);
     }
 
     /// A contract stored as definitions is held to `max_serialized_size`, the cap of a
