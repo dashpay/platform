@@ -379,9 +379,9 @@ sealed class DashSdkError(
          * before the broadcast, so the row was removed and its inputs
          * released. Nothing was sent and nothing can send it: a new call
          * builds another lock and cannot pay twice. The external top-up
-         * reports its built outpoint as all zero for it. [isRetryable] stays
-         * the default: the wallet's own retry decision reaches Kotlin once
-         * the JNI carries it (dashpay/platform#6381), not from this code.
+         * reports its built outpoint as all zero for it. [isRetryable] is the
+         * wallet's answer: `true` only when the store's failure was transient,
+         * so the same call may get past it.
          */
         class AssetLockAbandonedBeforeSend(message: String, cause: Throwable? = null) :
             PlatformWallet(message, cause)

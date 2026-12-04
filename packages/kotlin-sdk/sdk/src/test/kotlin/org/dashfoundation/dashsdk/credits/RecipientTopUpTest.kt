@@ -9,12 +9,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.IdentityTopUpNativeResult
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -225,6 +227,43 @@ class RecipientTopUpTest {
             assertEquals(9, call[3])
             assertEquals(2L, call[4])
         }
+    }
+
+    /**
+     * A resume whose recorded identity could not be looked up keeps the lock
+     * held: the error carries Rust's `LockHeld` class, the held outpoint and
+     * no retry, so the app resumes that lock and never funds a second one.
+     * The same code (80) from a fresh top-up that built nothing is retryable;
+     * only the native result tells them apart.
+     */
+    @Test
+    fun shouldCarryAHeldLockAndNoRetryWhenAResumesLookupFails() = runTest {
+        val held = lockTxid + byteArrayOf(9, 0, 0, 0)
+        val native = FakeNative(
+            failure = DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 80,
+                "identity lookup failed",
+                0,
+                0,
+                3, // LockHeld
+                false,
+                held,
+            ),
+        )
+        val failure = runCatching {
+            IdentityCredits(native = native).resumeTopUpToRecordedRecipient(
+                1L,
+                lock(TrackedAssetLock.FundingType.IDENTITY_TOP_UP_NOT_BOUND),
+                2L,
+            )
+        }.exceptionOrNull()
+
+        assertTrue(failure is DashSdkError.PlatformWallet.IdentityLookupFailed)
+        val error = failure as DashSdkError
+        assertEquals(PaymentDelivery.LOCK_HELD, error.delivery)
+        assertFalse(error.isRetryable)
+        assertArrayEquals(lockTxid, error.heldAssetLock!!.txid)
+        assertEquals(9, error.heldAssetLock!!.vout)
     }
 
     @Test
