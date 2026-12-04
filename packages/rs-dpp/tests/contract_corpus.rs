@@ -716,7 +716,8 @@ fn should_build_every_corpus_document_type_from_its_definition_as_from_its_schem
 /// definitions, from each form a node stores it in before that version: its schemas alone, as
 /// it was stored through protocol version 14, and its schemas with its compiled document
 /// types, as protocol version 15 stores it. Both give the same bytes, a node reads them back
-/// as a contract held as definitions, and rewriting them again changes nothing.
+/// as a contract held as definitions, and rewriting them again changes nothing. The one
+/// contract that is not rewritten from one of its forms is named.
 #[test]
 fn should_rewrite_every_corpus_contract_stored_before_protocol_version_16_as_definitions() {
     let platform_version = PlatformVersion::latest();
@@ -760,12 +761,16 @@ fn should_rewrite_every_corpus_contract_stored_before_protocol_version_16_as_def
             assert_eq!(from_schemas, from_compiled, "{origin}");
         }
     }
-    assert!(
-        kept.is_empty(),
-        "{} of {} stored contracts are not rewritten:\n{}",
-        kept.len(),
-        kept.len() + rewritten,
-        kept.join("\n")
+    // One contract is kept as stored, in one of its two stored forms. It declares tokens
+    // alone and its `$defs` are empty: as definitions it takes one byte more than its schemas
+    // do, and the rewrite never grows a stored contract. Stored compiled it takes more bytes
+    // than that, and is rewritten.
+    assert_eq!(
+        kept,
+        [
+            "Mainnet contract 41jfTtvL4jV5WW7CxLv2Ftn7zjkESL1mxmokQSKwG7bw from schemas: \
+             Kept(TakesMoreBytes { size: 355, stored_size: 354 })"
+        ]
     );
-    assert_eq!(rewritten, 2 * (55 + 694));
+    assert_eq!(rewritten, 2 * (55 + 694) - 1);
 }

@@ -92,6 +92,19 @@ pub enum ContractKeptAsStored {
     #[error("the contract read back from its typed definitions is not stored as it was rewritten{}", .0.as_ref().map(|error| format!(": {error}")).unwrap_or_default())]
     NotStoredAsRewritten(Option<String>),
 
+    /// The contract's definitions take more bytes than the bytes it is stored in. The element
+    /// a contract is stored in keeps its storage flags through the rewrite, and they account
+    /// for the bytes it was stored in.
+    #[error(
+        "its typed definitions take {size} bytes, more than the {stored_size} it is stored in"
+    )]
+    TakesMoreBytes {
+        /// The bytes the contract's definitions are stored in.
+        size: u64,
+        /// The bytes the contract is stored in.
+        stored_size: u64,
+    },
+
     /// The contract's definitions take more bytes than a stored contract may.
     #[error("its typed definitions take {size} bytes, and a stored contract at most {max_size}")]
     PastSerializedSizeCap {
@@ -138,6 +151,11 @@ impl DataContract {
     /// 7. Storing the contract read back gives the bytes written, within the two sizes a
     ///    stored contract is held to (`max_serialized_size`, `max_compiled_contract_size`):
     ///    a contract stored before protocol version 15 was never held to the second.
+    /// 8. The definitions take no more bytes than `stored`: the rewrite keeps the storage
+    ///    flags of the element a contract is stored in, which account for the bytes it was
+    ///    stored in. Definitions take about half the bytes of the schemas they stand for,
+    ///    and more only where there is next to nothing to declare: a contract with no
+    ///    document type whose `$defs` are empty takes one byte more.
     ///
     /// No step returns an error for what a stored contract holds: a contract is rewritten or
     /// kept. The one error is a `platform_version` that does not store a contract as typed
@@ -245,6 +263,12 @@ fn rewritten(
         return Err(ContractKeptAsStored::PastCompiledSizeCap {
             size: stored_again.compiled_size as u64,
             max_size: max_compiled_size,
+        });
+    }
+    if bytes.len() > stored.len() {
+        return Err(ContractKeptAsStored::TakesMoreBytes {
+            size: bytes.len() as u64,
+            stored_size: stored.len() as u64,
         });
     }
     Ok(Some(bytes))

@@ -58,8 +58,8 @@ impl Drive {
     /// walk: an error here is one of reading or writing state.
     ///
     /// A rewritten contract keeps its element flags. Its definitions never take more bytes
-    /// than the bytes they replace (a contract whose definitions would is left as stored), so
-    /// the flags account for at least the bytes now stored, and no fee is charged or
+    /// than the bytes they replace (DPP leaves a contract whose definitions would as stored),
+    /// so the flags account for at least the bytes now stored, and no fee is charged or
     /// refunded for the difference. The reference to the latest revision of a contract
     /// keeping its history is written again after its revisions, so that it follows the
     /// rewritten one.
@@ -258,16 +258,6 @@ impl Drive {
             }
             StoredContractAsDefinitions::Rewritten(definitions) => definitions,
         };
-        // The element keeps its flags, which account for the bytes it was stored in: they
-        // must not come to stand for fewer bytes than the element holds
-        if definitions.len() > stored.len() {
-            keep(format!(
-                "its typed definitions take {} bytes, more than the {} it is stored in",
-                definitions.len(),
-                stored.len()
-            ));
-            return Ok(false);
-        }
 
         outcome.rewritten += 1;
         outcome.bytes_before += stored.len() as u64;

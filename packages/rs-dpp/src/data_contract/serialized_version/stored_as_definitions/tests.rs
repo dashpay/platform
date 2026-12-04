@@ -1,4 +1,6 @@
 use super::{ContractKeptAsStored, StoredContractAsDefinitions};
+use crate::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
+use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
@@ -319,4 +321,40 @@ fn should_keep_a_contract_over_a_size_a_stored_contract_is_held_to() {
             max_size,
         }) if max_size == rewritten.len() as u64 && size > max_size
     );
+}
+
+/// The rewrite never grows a stored contract: the element it is stored in keeps its storage
+/// flags, which account for the bytes it was stored in. Definitions take more bytes only
+/// where there is next to nothing to declare. A contract with no document type whose `$defs`
+/// are empty, as one mainnet contract of tokens alone is, takes one byte more as definitions
+/// and is kept as stored. Without the empty `$defs` it holds no schema at all and is
+/// rewritten to the same number of bytes.
+#[test]
+fn should_keep_a_contract_whose_definitions_take_more_bytes_than_it_is_stored_in() {
+    let of_a_token_alone = |schema_defs: Option<BTreeMap<String, Value>>| {
+        let DataContractInSerializationFormat::V1(mut format) =
+            decoded(&stored_with_schemas(BTreeMap::new(), schema_defs))
+        else {
+            panic!("expected format version 1");
+        };
+        format.tokens.insert(
+            0,
+            TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive()),
+        );
+        encoded(DataContractInSerializationFormat::V1(format))
+    };
+    let with_empty_defs = of_a_token_alone(Some(BTreeMap::new()));
+    assert_eq!(
+        kept(&with_empty_defs),
+        ContractKeptAsStored::TakesMoreBytes {
+            size: with_empty_defs.len() as u64 + 1,
+            stored_size: with_empty_defs.len() as u64,
+        }
+    );
+
+    let without_defs = of_a_token_alone(None);
+    let StoredContractAsDefinitions::Rewritten(rewritten) = outcome_of(&without_defs) else {
+        panic!("expected a contract that declares nothing to be rewritten");
+    };
+    assert_eq!(rewritten.len(), without_defs.len());
 }
