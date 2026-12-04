@@ -2386,11 +2386,12 @@ const RULE_SOURCES: [(&str, &str); 4] = [
     ),
 ];
 
-/// The name of `rule`. A rule of the comparison of what two contracts declare is named by its
-/// keyword, read where the rule is written, and its case: `document type `ttl`: replace`. Any
-/// other is named by its file and what its line says.
+/// The name of `rule`. A rule of the comparison of what two contracts declare is named by the
+/// keyword it judges, which the rule is given, and its case: `document type `ttl`: replace`.
+/// Any other is named by the name it is written with (`refuses_as`), or, for the report only,
+/// by its file and what its line says.
 fn rule_name(rule: &Rule) -> String {
-    let (file, line, _, case) = *rule;
+    let (file, line, _, case, keyword) = *rule;
     let Some((end, source)) = RULE_SOURCES
         .iter()
         .find(|(end, _)| file.replace('\\', "/").ends_with(end))
@@ -2398,7 +2399,6 @@ fn rule_name(rule: &Rule) -> String {
         return format!("{file}:{line} {case}");
     };
     let lines: Vec<&str> = source.lines().collect();
-    let written = |index: usize| lines.get(index).copied().unwrap_or_default();
     let index = line as usize - 1;
     if !end.ends_with("schema_compatibility.rs") {
         let file = end.rsplit('/').nth(1).unwrap_or(end);
@@ -2407,31 +2407,13 @@ fn rule_name(rule: &Rule) -> String {
         if !case.is_empty() {
             return format!("{file}: {case}");
         }
-        return format!("{file}: {}", written(index).trim());
+        return format!(
+            "{file}: {}",
+            lines.get(index).copied().unwrap_or_default().trim()
+        );
     }
-    // The keyword is the first text written on the rule's line, or on the lines after it
-    // where the call is written over several, or on the line before it
-    let keyword = [
-        ("self.identifier(", "$id"),
-        ("self.element(", "items"),
-        ("self.allowed_values(", "enum"),
-        ("self.dependent_required(", "dependentRequired"),
-        ("self.property_members(", "properties"),
-    ]
-    .into_iter()
-    .find_map(|(call, keyword)| written(index).contains(call).then_some(keyword))
-    .or_else(|| {
-        [
-            index,
-            index + 1,
-            index + 2,
-            index + 3,
-            index.saturating_sub(1),
-        ]
-        .into_iter()
-        .find_map(|index| written(index).split('"').nth(1))
-    })
-    .unwrap_or("?");
+    // Whether the rule is one of a document type's own keywords or of a property's: where it
+    // is written, in the function that walks the one or the other
     let starts = |what: &str| lines.iter().position(|line| line.contains(what));
     let scope = match (starts("fn property("), starts("fn document_type(")) {
         (_, Some(document_type)) if index > document_type => "document type",

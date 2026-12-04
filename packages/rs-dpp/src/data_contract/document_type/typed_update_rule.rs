@@ -14,21 +14,24 @@ use std::panic::Location;
 /// Where a rule is written.
 pub(in crate::data_contract) type RuleSite = &'static Location<'static>;
 
-/// Whether the rule written at `site` refuses, which `refuses` says: `case` tells apart the
-/// refusals one line makes (a keyword added, removed or changed).
+/// Whether the rule written at `site` refuses, which `refuses` says: `keyword` is the keyword
+/// of the grammar the rule judges, empty for a rule of no single keyword, and `case` tells
+/// apart the refusals one line makes (a keyword added, removed or changed). The tests name a
+/// rule by its keyword and its case, so its name stays when its line is reworded.
 #[inline]
 pub(in crate::data_contract) fn refuses_at(
     site: RuleSite,
+    keyword: &'static str,
     case: &'static str,
     refuses: bool,
 ) -> bool {
     #[cfg(test)]
     {
-        harness::judged(site, case, refuses)
+        harness::judged(site, keyword, case, refuses)
     }
     #[cfg(not(test))]
     {
-        let _ = (site, case);
+        let _ = (site, keyword, case);
         refuses
     }
 }
@@ -37,7 +40,7 @@ pub(in crate::data_contract) fn refuses_at(
 #[track_caller]
 #[inline]
 pub(in crate::data_contract) fn refuses(refuses: bool) -> bool {
-    refuses_at(Location::caller(), "", refuses)
+    refuses_at(Location::caller(), "", "", refuses)
 }
 
 /// [`refuses`], for a rule the tests name: `name` names it there, and stays when the line the
@@ -46,7 +49,7 @@ pub(in crate::data_contract) fn refuses(refuses: bool) -> bool {
 #[track_caller]
 #[inline]
 pub(in crate::data_contract) fn refuses_as(name: &'static str, refuses: bool) -> bool {
-    refuses_at(Location::caller(), name, refuses)
+    refuses_at(Location::caller(), "", name, refuses)
 }
 
 #[cfg(test)]
@@ -55,8 +58,9 @@ pub(in crate::data_contract) mod harness {
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
 
-    /// A rule: the file, line and column it is written at, and which of its refusals.
-    pub(in crate::data_contract) type Rule = (&'static str, u32, u32, &'static str);
+    /// A rule: the file, line and column it is written at, which of its refusals, and the
+    /// keyword it judges, empty for a rule of no single keyword.
+    pub(in crate::data_contract) type Rule = (&'static str, u32, u32, &'static str, &'static str);
 
     /// How often a rule was asked, and how often it refused.
     #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -73,8 +77,13 @@ pub(in crate::data_contract) mod harness {
         static RULE_LEFT_OUT: Cell<Option<Rule>> = const { Cell::new(None) };
     }
 
-    pub(super) fn judged(site: RuleSite, case: &'static str, refuses: bool) -> bool {
-        let rule = (site.file(), site.line(), site.column(), case);
+    pub(super) fn judged(
+        site: RuleSite,
+        keyword: &'static str,
+        case: &'static str,
+        refuses: bool,
+    ) -> bool {
+        let rule = (site.file(), site.line(), site.column(), case, keyword);
         RULES_ASKED.with(|asked| {
             let mut asked = asked.borrow_mut();
             let asked = asked.entry(rule).or_default();

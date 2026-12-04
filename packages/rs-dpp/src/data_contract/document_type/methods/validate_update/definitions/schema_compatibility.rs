@@ -47,6 +47,7 @@ use crate::data_contract::errors::DataContractError;
 use crate::ProtocolError;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 use std::panic::Location;
 
 type Compared = Result<(), ProtocolError>;
@@ -81,7 +82,7 @@ impl SchemaDefinitions {
     ) -> Result<Vec<IncompatibleJsonSchemaOperation>, ProtocolError> {
         let (SchemaDefinitions::V0(old), SchemaDefinitions::V0(new)) = (self, new);
         let mut comparison = Comparison::default();
-        comparison.at("$defs", |comparison| {
+        comparison.at_keyword("$defs", |comparison| {
             comparison.members(
                 Location::caller(),
                 old.iter().collect(),
@@ -186,6 +187,9 @@ struct Comparison {
     /// The entries refused for being removed from each object being compared, innermost last:
     /// the schema comparison reports what an object loses after what it gains and changes.
     removed: Vec<Vec<IncompatibleJsonSchemaOperation>>,
+    /// The keyword of the grammar whose value is in hand, innermost: what its rules are named
+    /// by. Empty before the first.
+    keyword: &'static str,
 }
 
 impl Comparison {
@@ -202,6 +206,15 @@ impl Comparison {
         }
         let compared = compare(self);
         self.path.truncate(length);
+        compared
+    }
+
+    /// Runs `compare` on the value of `keyword`, a keyword of the grammar, in the value in
+    /// hand: [`Self::at`], with the rules judged there named by the keyword.
+    fn at_keyword<T>(&mut self, keyword: &'static str, compare: impl FnOnce(&mut Self) -> T) -> T {
+        let enclosing = mem::replace(&mut self.keyword, keyword);
+        let compared = self.at(keyword, compare);
+        self.keyword = enclosing;
         compared
     }
 
@@ -237,7 +250,7 @@ impl Comparison {
     /// [`Self::refuse`], for a rule whose line makes several refusals with one operation:
     /// `case` tells this one from the others.
     fn refuse_as(&mut self, site: RuleSite, case: &'static str, name: &str, refused: bool) {
-        if refuses_at(site, case, refused) {
+        if refuses_at(site, self.keyword, case, refused) {
             let operation = self.operation(name);
             self.refused.push(operation);
         }
@@ -246,7 +259,7 @@ impl Comparison {
     /// Refuses the entry in hand as removed from its object, when `refused` and the rule at
     /// `site` is in force.
     fn refuse_removal(&mut self, site: RuleSite, refused: bool) {
-        if refuses_at(site, REMOVE, refused) {
+        if refuses_at(site, self.keyword, REMOVE, refused) {
             let operation = self.operation(REMOVE);
             match self.removed.last_mut() {
                 Some(removed) => removed.push(operation),
@@ -261,12 +274,12 @@ impl Comparison {
     #[track_caller]
     fn frozen<T: PartialEq + Serialize>(
         &mut self,
-        keyword: &str,
+        keyword: &'static str,
         old: &Option<T>,
         new: &Option<T>,
     ) -> Compared {
         let site = Location::caller();
-        self.at(keyword, |comparison| {
+        self.at_keyword(keyword, |comparison| {
             comparison.refuse(site, ADD, old.is_none() && new.is_some());
             comparison.refuse_removal(site, old.is_some() && new.is_none());
             let differs = match (old, new) {
@@ -284,14 +297,14 @@ impl Comparison {
     #[track_caller]
     fn bound<T: Copy>(
         &mut self,
-        keyword: &str,
+        keyword: &'static str,
         old: Option<T>,
         new: Option<T>,
         same: impl FnOnce(T, T) -> bool,
         admits_more: impl FnOnce(T, T) -> bool,
     ) {
         let site = Location::caller();
-        self.at(keyword, |comparison| {
+        self.at_keyword(keyword, |comparison| {
             comparison.refuse(site, ADD, old.is_none() && new.is_some());
             let narrowed = match (old, new) {
                 (Some(old), Some(new)) => !same(old, new) && !admits_more(old, new),
@@ -305,7 +318,7 @@ impl Comparison {
     #[track_caller]
     fn count_bound(
         &mut self,
-        keyword: &str,
+        keyword: &'static str,
         old: Option<u64>,
         new: Option<u64>,
         admits_more: impl FnOnce(u64, u64) -> bool,
@@ -319,7 +332,7 @@ impl Comparison {
     #[track_caller]
     fn number_bound(
         &mut self,
-        keyword: &str,
+        keyword: &'static str,
         old: Option<Number>,
         new: Option<Number>,
         admits_more: impl FnOnce(f64, f64) -> bool,
@@ -333,12 +346,12 @@ impl Comparison {
     #[track_caller]
     fn removable<T: PartialEq + Serialize>(
         &mut self,
-        keyword: &str,
+        keyword: &'static str,
         old: &Option<T>,
         new: &Option<T>,
     ) -> Compared {
         let site = Location::caller();
-        self.at(keyword, |comparison| {
+        self.at_keyword(keyword, |comparison| {
             comparison.refuse(site, ADD, old.is_none() && new.is_some());
             let differs = match (old, new) {
                 (Some(old), Some(new)) => written_differently(old, new)?,
@@ -353,9 +366,14 @@ impl Comparison {
     /// name at the same place. It gains and loses none, and a name is replaced only by one the
     /// old list held.
     #[track_caller]
-    fn required_names(&mut self, keyword: &str, old: Option<&[String]>, new: Option<&[String]>) {
+    fn required_names(
+        &mut self,
+        keyword: &'static str,
+        old: Option<&[String]>,
+        new: Option<&[String]>,
+    ) {
         let site = Location::caller();
-        self.at(keyword, |comparison| {
+        self.at_keyword(keyword, |comparison| {
             comparison.refuse(site, ADD, old.is_none() && new.is_some());
             comparison.refuse_removal(site, old.is_some() && new.is_none());
             if let (Some(old), Some(new)) = (old, new) {
@@ -399,7 +417,7 @@ impl Comparison {
     #[track_caller]
     fn frozen_name_set(
         &mut self,
-        keyword: &str,
+        keyword: &'static str,
         old: &Option<Vec<String>>,
         new: &Option<Vec<String>>,
     ) {
@@ -410,7 +428,7 @@ impl Comparison {
             names.dedup();
             names
         }
-        self.at(keyword, |comparison| {
+        self.at_keyword(keyword, |comparison| {
             comparison.refuse(site, ADD, old.is_none() && new.is_some());
             comparison.refuse_removal(site, old.is_some() && new.is_none());
             let (Some(old), Some(new)) = (old, new) else {
@@ -450,7 +468,7 @@ impl Comparison {
         new: &Option<OrderedMap<Vec<String>>>,
     ) {
         let site = Location::caller();
-        self.at("dependentRequired", |comparison| {
+        self.at_keyword("dependentRequired", |comparison| {
             comparison.refuse(site, ADD, old.is_none() && new.is_some());
             let (Some(old), Some(new)) = (old, new) else {
                 return;
@@ -478,7 +496,7 @@ impl Comparison {
         new: &Option<Vec<Literal>>,
     ) -> Compared {
         let site = Location::caller();
-        self.at("enum", |comparison| {
+        self.at_keyword("enum", |comparison| {
             comparison.refuse(site, ADD, old.is_none() && new.is_some());
             let (Some(old), Some(new)) = (old, new) else {
                 return Ok(());
@@ -657,7 +675,7 @@ impl Comparison {
         new_inline_object: bool,
     ) -> Compared {
         let site = Location::caller();
-        self.at("properties", |comparison| {
+        self.at_keyword("properties", |comparison| {
             comparison.refuse(
                 site,
                 ADD,
@@ -688,7 +706,7 @@ impl Comparison {
     fn element(&mut self, old: &Property, new: &Property) -> Compared {
         let site = Location::caller();
         let held = |items: &Option<Box<Nested<Property>>>| items.is_some();
-        self.at("items", |comparison| {
+        self.at_keyword("items", |comparison| {
             match (&old.items, &new.items) {
                 (Some(old), Some(new)) => {
                     return comparison
@@ -707,7 +725,7 @@ impl Comparison {
     #[track_caller]
     fn identifier(&mut self, old: &Option<String>, new: &Option<String>) {
         let site = Location::caller();
-        self.at("$id", |comparison| {
+        self.at_keyword("$id", |comparison| {
             comparison.refuse_removal(site, old.is_some() && new.is_none());
             comparison.refuse(
                 site,
@@ -725,7 +743,7 @@ impl Comparison {
         without_can_be_deleted: bool,
     ) -> Compared {
         // `type` and `additionalProperties` take one value each
-        self.at("properties", |comparison| {
+        self.at_keyword("properties", |comparison| {
             comparison.members(
                 Location::caller(),
                 old.properties.iter().collect(),
