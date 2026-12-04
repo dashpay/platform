@@ -71,7 +71,6 @@ fn drain_lock_fixture() -> (TrackedAssetLock, BTreeMap<u32, AccountViewingKeys>)
     });
     (
         TrackedAssetLock {
-            platform_address_recipients: None,
             operation_id: Some(OPERATION_ID),
             out_point,
             transaction,
@@ -83,6 +82,7 @@ fn drain_lock_fixture() -> (TrackedAssetLock, BTreeMap<u32, AccountViewingKeys>)
             proof: Some(proof),
             shielded_recipient: None,
             identity_recipient: None,
+            platform_address_recipients: None,
         },
         BTreeMap::from([(0, keys)]),
     )
@@ -213,7 +213,6 @@ impl PlatformWalletPersistence for RecoveryPersistence {
                 (
                     *out_point,
                     TrackedAssetLock {
-                        platform_address_recipients: None,
                         operation_id: row.operation_id,
                         out_point: *out_point,
                         transaction: row.transaction.clone(),
@@ -225,6 +224,7 @@ impl PlatformWalletPersistence for RecoveryPersistence {
                         proof: row.proof.clone(),
                         shielded_recipient: row.shielded_recipient,
                         identity_recipient: row.identity_recipient,
+                        platform_address_recipients: row.platform_address_recipients.clone(),
                     },
                 )
             })

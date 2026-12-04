@@ -1028,7 +1028,6 @@ mod tests {
             info.tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
-                    platform_address_recipients: None,
                     operation_id: None,
                     out_point,
                     transaction,
@@ -1040,6 +1039,7 @@ mod tests {
                     proof: None,
                     shielded_recipient: None,
                     identity_recipient: None,
+                    platform_address_recipients: None,
                 },
             );
         }
@@ -1126,7 +1126,6 @@ mod tests {
             .insert(
                 out_point,
                 TrackedAssetLock {
-                    platform_address_recipients: None,
                     operation_id: None,
                     out_point,
                     transaction,
@@ -1138,6 +1137,7 @@ mod tests {
                     proof: None,
                     shielded_recipient: None,
                     identity_recipient: recorded,
+                    platform_address_recipients: None,
                 },
             );
         out_point

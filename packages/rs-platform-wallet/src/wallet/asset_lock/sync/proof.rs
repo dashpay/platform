@@ -1,6 +1,7 @@
 //! Proof lifecycle: waiting for proofs, validation, and IS-lock to ChainLock upgrade.
 
 use crate::broadcaster::TransactionBroadcaster;
+use std::sync::Arc;
 use std::time::Duration;
 
 use dashcore::{BlockHash, OutPoint, Txid};
@@ -520,46 +521,63 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         timeout: Option<Duration>,
     ) -> Result<dpp::prelude::AssetLockProof, PlatformWalletError> {
-        let chain_proof = self.upgrade_to_chain_lock_proof(out_point, timeout).await?;
+        let chain_proof = match self.upgrade_to_chain_lock_proof(out_point, timeout).await {
+            Ok(proof) => proof,
+            Err(error) => {
+                return Err(self
+                    .after_acceptance(out_point, "its proof was recorded", error)
+                    .await)
+            }
+        };
         // The same advance the shielded and platform-address fallbacks made
         // inline: a consumed row, an untracked one or a removed wallet is an
         // error before the resubmit. A `RecoveredFromChain` row keeps its
         // status, as on a resume: the proof says nothing about Platform-side
         // consumption, and advancing it would list a recipient-less row as an
         // unassigned top-up even when the caller's resume is then refused.
-        // Each status is checked under the write that applies it.
-        let advanced = self
-            .advance_asset_lock_status_if(
-                out_point,
-                |status| *status != AssetLockStatus::RecoveredFromChain,
-                AssetLockStatus::ChainLocked,
-                Some(chain_proof.clone()),
-            )
-            .await?;
-        let cs = match advanced {
-            Some(cs) => cs,
-            None => {
-                let kept = self
-                    .advance_asset_lock_status_if(
+        // Each status is checked under the write that applies it. Every
+        // refusal here follows the lock's acceptance, so it is classed by
+        // `after_acceptance`, as the proof wait's is.
+        let advance = async {
+            let advanced = self
+                .advance_asset_lock_status_if(
+                    out_point,
+                    |status| *status != AssetLockStatus::RecoveredFromChain,
+                    AssetLockStatus::ChainLocked,
+                    Some(chain_proof.clone()),
+                )
+                .await?;
+            if let Some(cs) = advanced {
+                return Ok(cs);
+            }
+            let kept = self
+                .advance_asset_lock_status_if(
+                    out_point,
+                    |status| *status == AssetLockStatus::RecoveredFromChain,
+                    AssetLockStatus::RecoveredFromChain,
+                    Some(chain_proof.clone()),
+                )
+                .await?;
+            match kept {
+                Some(cs) => Ok(cs),
+                // The row left `RecoveredFromChain` in between: advanced as
+                // any other.
+                None => {
+                    self.advance_asset_lock_status(
                         out_point,
-                        |status| *status == AssetLockStatus::RecoveredFromChain,
-                        AssetLockStatus::RecoveredFromChain,
+                        AssetLockStatus::ChainLocked,
                         Some(chain_proof.clone()),
                     )
-                    .await?;
-                match kept {
-                    Some(cs) => cs,
-                    // The row left `RecoveredFromChain` in between: advanced
-                    // as any other.
-                    None => {
-                        self.advance_asset_lock_status(
-                            out_point,
-                            AssetLockStatus::ChainLocked,
-                            Some(chain_proof.clone()),
-                        )
-                        .await?
-                    }
+                    .await
                 }
+            }
+        };
+        let cs = match advance.await {
+            Ok(cs) => cs,
+            Err(error) => {
+                return Err(self
+                    .after_acceptance(out_point, "its proof was recorded", error)
+                    .await)
             }
         };
         // Best-effort like every status advance: a refused store is logged,
@@ -706,7 +724,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// [`LOCATE_RETRY_INTERVAL`]; lookups are throttled by
     /// [`LOCATE_MIN_INTERVAL`]. `timeout` is `Option<Duration>`: `None` waits
     /// **indefinitely** (a ChainLock is guaranteed finality that will
-    /// eventually arrive, so a broadcast lock is pending, not failed).
+    /// eventually arrive, so a broadcast lock is pending, not failed), while
+    /// the wallet and the row are there (see [`Self::ensure_lock_still_tracked`]).
     async fn wait_for_chain_lock(
         &self,
         account_index: u32,
@@ -733,6 +752,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             let notified = self.lock_notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
+
+            self.ensure_lock_still_tracked(out_point).await?;
 
             // Reconstruction attaches a chain proof to the tracked lock from a
             // chain-locked record that the funding accounts may no longer hold.
@@ -832,6 +853,33 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     }
                 }
             }
+        }
+    }
+
+    /// End a proof wait whose wallet was removed, or whose row is gone: no
+    /// proof can be recorded for it any more, so an unbounded wait would never
+    /// return. The caller decides what that means for the lock's outcome.
+    async fn ensure_lock_still_tracked(
+        &self,
+        out_point: &OutPoint,
+    ) -> Result<(), PlatformWalletError> {
+        let wm = self.wallet_manager.read().await;
+        let info = wm
+            .get_wallet_info(&self.wallet_id)
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+        // A wallet removed and created again under the id is another one: its
+        // row is not this wait's.
+        if !Arc::ptr_eq(&info.generation, &self.generation) {
+            return Err(PlatformWalletError::WalletNotFound(hex::encode(
+                self.wallet_id,
+            )));
+        }
+        if info.tracked_asset_locks.contains_key(out_point) {
+            Ok(())
+        } else {
+            Err(PlatformWalletError::AssetLockProofWait(format!(
+                "Asset lock {out_point} is no longer tracked"
+            )))
         }
     }
 
@@ -1219,6 +1267,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             tokio::pin!(notified);
             notified.as_mut().enable();
 
+            self.ensure_lock_still_tracked(out_point).await?;
+
             // Snapshot the wallet's global CL state for diagnostics.
             let (wallet_cl_height, in_memory_tx_ctx, in_memory_tx_height) = {
                 let wm = self.wallet_manager.read().await;
@@ -1350,7 +1400,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
             // Wait for a lock event notification, the lookup's retry tick
             // while it is looking up, or the deadline when one is
-            // configured. The `notified` future is the one we armed above,
+            // configured. Without a deadline the tick also re-checks that the
+            // lock is still tracked: nothing else wakes the wait of a removed
+            // wallet. The `notified` future is the one we armed above,
             // so any IS/CL event since then is already buffered into it.
             let retry_tick = tokio::time::sleep(LOCATE_RETRY_INTERVAL);
             match deadline {
@@ -1371,7 +1423,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 None => {
                     tokio::select! {
                         _ = &mut notified => {}
-                        _ = retry_tick, if look_up => {}
+                        _ = retry_tick => {}
                     }
                     continue;
                 }
@@ -1985,6 +2037,7 @@ mod chain_lock_wait_tests {
     use dashcore::bls_sig_utils::BLSSignature;
     use dashcore::ephemerealdata::chain_lock::ChainLock;
     use dashcore::{BlockHash, InstantLock, Network, OutPoint, Transaction, TxIn, Txid};
+    use dpp::address_funds::PlatformAddress;
     use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
     use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
     use dpp::prelude::AssetLockProof;
@@ -1999,7 +2052,7 @@ mod chain_lock_wait_tests {
     use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
     use tokio::sync::{Notify, RwLock};
 
-    use crate::changeset::PlatformWalletPersistence;
+    use crate::changeset::{PlatformAddressRecipients, PlatformWalletPersistence};
     use crate::error::PlatformWalletError;
     use crate::test_support::AlwaysOkBroadcaster;
     use crate::test_support::{
@@ -2010,6 +2063,7 @@ mod chain_lock_wait_tests {
     use crate::wallet::asset_lock::sync::locate::{HeaderLookup, Located, MinedHeightLocator};
     use crate::wallet::asset_lock::sync::proof::tests::FakeRecordStore;
     use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
+    use crate::wallet::core::WalletGeneration;
     use crate::wallet::persister::WalletPersister;
     use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
     use key_wallet_manager::WalletManager;
@@ -2274,10 +2328,10 @@ mod chain_lock_wait_tests {
             info.tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
-                    platform_address_recipients: None,
                     operation_id: None,
                     shielded_recipient: None,
                     identity_recipient: None,
+                    platform_address_recipients: None,
                     out_point,
                     transaction,
                     account_index: 0,
@@ -2326,6 +2380,23 @@ mod chain_lock_wait_tests {
         proof: Option<AssetLockProof>,
         locator: Option<Arc<dyn MinedHeightLocator>>,
     ) -> OkCtx {
+        ok_ctx_of_type(
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            context,
+            status,
+            proof,
+            locator,
+        )
+        .await
+    }
+
+    async fn ok_ctx_of_type(
+        funding_type: AssetLockFundingType,
+        context: TransactionContext,
+        status: AssetLockStatus,
+        proof: Option<AssetLockProof>,
+        locator: Option<Arc<dyn MinedHeightLocator>>,
+    ) -> OkCtx {
         let (wallet_manager, wallet_id, generation, signer) =
             funded_wallet_manager(StandardAccountType::BIP44Account).await;
         let sdk = Arc::new(
@@ -2351,13 +2422,7 @@ mod chain_lock_wait_tests {
         // credit-output key from its special-transaction payload, so a
         // hand-built transaction cannot stand in here.
         let (transaction, _path) = manager
-            .build_asset_lock_transaction(
-                1_000_000,
-                0,
-                AssetLockFundingType::AssetLockShieldedAddressTopUp,
-                0,
-                &signer,
-            )
+            .build_asset_lock_transaction(1_000_000, 0, funding_type, 0, &signer)
             .await
             .expect("build asset lock");
         let out_point = OutPoint::new(transaction.txid(), 0);
@@ -2382,14 +2447,14 @@ mod chain_lock_wait_tests {
             info.tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
-                    platform_address_recipients: None,
                     operation_id: None,
                     shielded_recipient: None,
                     identity_recipient: None,
+                    platform_address_recipients: None,
                     out_point,
                     transaction,
                     account_index: 0,
-                    funding_type: AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                    funding_type,
                     identity_index: 0,
                     amount: 1_000_000,
                     status,
@@ -2792,6 +2857,172 @@ mod chain_lock_wait_tests {
             .await
             .expect("the row's chain proof resolves the wait");
         assert_eq!(chain_proof_height(proof), 120);
+    }
+
+    /// An unbounded proof wait ends once its wallet or its row is gone: it
+    /// could never resolve, and the caller would hang.
+    #[tokio::test(start_paused = true)]
+    async fn should_end_an_unbounded_wait_when_the_wallet_or_the_row_is_removed() {
+        #[derive(Debug, Clone, Copy)]
+        enum Wait {
+            ChainLock,
+            Persisted,
+            Proof,
+        }
+        for wait in [Wait::ChainLock, Wait::Persisted, Wait::Proof] {
+            for lost in ["row", "wallet", "generation"] {
+                let ctx = ctx(TransactionContext::Mempool, Network::Testnet, None).await;
+                let manager = Arc::clone(&ctx.manager);
+                let out_point = ctx.out_point;
+                let waiting = tokio::spawn(async move {
+                    match wait {
+                        Wait::ChainLock => {
+                            manager.upgrade_to_chain_lock_proof(&out_point, None).await
+                        }
+                        Wait::Persisted => {
+                            manager
+                                .upgrade_to_persisted_chain_lock_proof(&out_point, None)
+                                .await
+                        }
+                        Wait::Proof => manager.wait_for_proof(&out_point, None).await,
+                    }
+                });
+                // A live wallet waits on.
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                assert!(!waiting.is_finished(), "{wait:?}");
+                {
+                    let mut wm = ctx.wallet_manager.write().await;
+                    if lost == "wallet" {
+                        wm.remove_wallet(&ctx.wallet_id).expect("wallet removed");
+                    } else {
+                        let info = wm.get_wallet_info_mut(&ctx.wallet_id).expect("wallet");
+                        if lost == "row" {
+                            info.tracked_asset_locks
+                                .remove(&ctx.out_point)
+                                .expect("tracked");
+                        } else {
+                            info.generation = Arc::new(WalletGeneration::new());
+                        }
+                    }
+                }
+                let error = tokio::time::timeout(Duration::from_secs(120), waiting)
+                    .await
+                    .unwrap_or_else(|_| panic!("{wait:?}, lost={lost}: hangs"))
+                    .expect("join")
+                    .expect_err("no proof can come");
+                let as_expected = match wait {
+                    Wait::Persisted => {
+                        matches!(
+                            error,
+                            PlatformWalletError::TransactionBroadcastUnconfirmed(_)
+                        )
+                    }
+                    Wait::ChainLock | Wait::Proof if lost != "row" => {
+                        matches!(error, PlatformWalletError::WalletNotFound(_))
+                    }
+                    Wait::ChainLock | Wait::Proof => {
+                        matches!(error, PlatformWalletError::AssetLockProofWait(_))
+                    }
+                };
+                assert!(as_expected, "{wait:?}, lost={lost}: {error:?}");
+            }
+        }
+    }
+
+    /// A resume of a `Built` or `Broadcast` lock re-sends it and waits for its
+    /// proof. A wallet or row removed during that wait is the unknown outcome
+    /// (`TransactionBroadcastUnconfirmed`), never the raw lookup error a
+    /// caller could read as "nothing was sent, fund another lock". A wallet
+    /// re-created under the same id (a new generation still holding the row)
+    /// leaves the lock held for the replacement to resume; either way the
+    /// payment is not `NotSent`.
+    #[tokio::test(start_paused = true)]
+    async fn should_report_a_resume_whose_wallet_or_row_is_removed_during_its_wait_as_unknown() {
+        for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+            for lost in ["row", "wallet", "generation"] {
+                let ctx = ok_ctx(TransactionContext::Mempool, status.clone(), None, None).await;
+                let manager = Arc::clone(&ctx.manager);
+                let out_point = ctx.out_point;
+                let resuming =
+                    tokio::spawn(async move { manager.resume_asset_lock(&out_point, None).await });
+                // The re-send went out and the bounded wait is running.
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                assert!(!resuming.is_finished(), "{status:?}");
+                {
+                    let mut wm = ctx.wallet_manager.write().await;
+                    if lost == "wallet" {
+                        wm.remove_wallet(&ctx.wallet_id).expect("wallet removed");
+                    } else {
+                        let info = wm.get_wallet_info_mut(&ctx.wallet_id).expect("wallet");
+                        if lost == "row" {
+                            info.tracked_asset_locks
+                                .remove(&ctx.out_point)
+                                .expect("tracked");
+                        } else {
+                            info.generation = Arc::new(WalletGeneration::new());
+                        }
+                    }
+                }
+                let error = tokio::time::timeout(Duration::from_secs(120), resuming)
+                    .await
+                    .unwrap_or_else(|_| panic!("{status:?}, lost={lost}: hangs"))
+                    .expect("join")
+                    .expect_err("no proof can come");
+                let label = format!("{status:?}, lost={lost}: {error:?}");
+                assert_ne!(
+                    error.payment_delivery(),
+                    crate::PaymentDelivery::NotSent,
+                    "{label}"
+                );
+                if lost != "generation" {
+                    assert!(
+                        matches!(
+                            error.dispatched_source(),
+                            PlatformWalletError::TransactionBroadcastUnconfirmed(_)
+                        ),
+                        "{label}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A proof found for a row this manager no longer owns (its wallet was
+    /// re-created under the same id while the lookup ran) is not written to
+    /// the replacement's row: the status advance refuses another generation.
+    #[tokio::test(start_paused = true)]
+    async fn should_not_advance_the_row_of_a_replacement_wallet_generation() {
+        let ctx = ok_ctx(
+            TransactionContext::Mempool,
+            AssetLockStatus::Built,
+            None,
+            None,
+        )
+        .await;
+        ctx.wallet_manager
+            .write()
+            .await
+            .get_wallet_info_mut(&ctx.wallet_id)
+            .expect("wallet")
+            .generation = Arc::new(WalletGeneration::new());
+        for advance in [
+            ctx.manager
+                .advance_asset_lock_status(&ctx.out_point, AssetLockStatus::InstantSendLocked, None)
+                .await
+                .map(|_| ()),
+            ctx.manager
+                .consume_asset_lock(&ctx.out_point)
+                .await
+                .map(|_| ()),
+        ] {
+            assert!(
+                matches!(advance, Err(PlatformWalletError::WalletNotFound(_))),
+                "{advance:?}"
+            );
+        }
+        let untracked = ctx.manager.untrack_asset_lock(&ctx.out_point).await;
+        assert!(untracked.removed.is_empty());
+        assert_eq!(ok_tracked_row(&ctx).await.status, AssetLockStatus::Built);
     }
 
     /// The record shape a promotion wait can never satisfy: without a
@@ -3700,6 +3931,125 @@ mod chain_lock_wait_tests {
         let row = ok_tracked_row(&ctx).await;
         assert_eq!(row.status, AssetLockStatus::ChainLocked);
         assert_eq!(chain_proof_height(row.proof.expect("proof")), 140);
+    }
+
+    /// The Platform-address fallback checks the row again after the ChainLock
+    /// wait: it hands the proof only to the funding the row records, and never
+    /// for a consumed row or one of another type.
+    #[tokio::test(start_paused = true)]
+    async fn should_reauthorize_a_platform_address_row_after_the_is_timeout_fallback() {
+        let payees = |tag: u8| {
+            PlatformAddressRecipients::new(
+                [
+                    (PlatformAddress::P2pkh([tag; 20]), Some(1_000_000)),
+                    (PlatformAddress::P2pkh([0x01; 20]), None),
+                ]
+                .into(),
+            )
+            .expect("recipients")
+        };
+        let address = AssetLockFundingType::AssetLockAddressTopUp;
+        let shielded = AssetLockFundingType::AssetLockShieldedAddressTopUp;
+        // (row type, row recipients, requested, must be recorded, allowed)
+        let cases = [
+            (address, Some(payees(1)), Some(payees(1)), true, true),
+            (address, None, None, false, true),
+            (address, Some(payees(2)), Some(payees(1)), false, false),
+            (address, Some(payees(2)), None, false, false),
+            (address, None, Some(payees(1)), true, false),
+            (shielded, None, None, false, false),
+        ];
+        for (index, (funding_type, recorded, requested, must_be_recorded, allowed)) in
+            cases.into_iter().enumerate()
+        {
+            for consumed in [false, true] {
+                let locator = ScriptedLocator::new(vec![mined(140)]);
+                let ctx = ok_ctx_of_type(
+                    funding_type,
+                    TransactionContext::Mempool,
+                    AssetLockStatus::Broadcast,
+                    None,
+                    Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+                )
+                .await;
+                set_ok_wallet_chain_lock(&ctx, 150).await;
+                {
+                    let mut wm = ctx.wallet_manager.write().await;
+                    let row = wm
+                        .get_wallet_info_mut(&ctx.wallet_id)
+                        .expect("wallet")
+                        .tracked_asset_locks
+                        .get_mut(&ctx.out_point)
+                        .expect("tracked");
+                    row.platform_address_recipients = recorded.clone();
+                    if consumed {
+                        row.status = AssetLockStatus::Consumed;
+                    }
+                }
+                let result = tokio::time::timeout(
+                    Duration::from_secs(900),
+                    ctx.manager
+                        .resolve_platform_address_chain_proof_after_is_timeout(
+                            &ctx.out_point,
+                            None,
+                            requested.as_ref(),
+                            must_be_recorded,
+                        ),
+                )
+                .await
+                .expect("the fallback returns");
+                assert_eq!(
+                    result.is_ok(),
+                    allowed && !consumed,
+                    "case {index}, consumed={consumed}: {result:?}"
+                );
+            }
+        }
+    }
+
+    /// The lock is out, so a row or wallet removed before the fallback is the
+    /// unknown outcome, never not-found: a new funding would pay twice.
+    #[tokio::test(start_paused = true)]
+    async fn should_report_a_row_lost_before_the_address_fallback_as_unknown() {
+        for remove_wallet in [false, true] {
+            let locator = ScriptedLocator::new(vec![mined(140)]);
+            let ctx = ok_ctx(
+                TransactionContext::Mempool,
+                AssetLockStatus::Broadcast,
+                None,
+                Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+            )
+            .await;
+            set_ok_wallet_chain_lock(&ctx, 150).await;
+            {
+                let mut wm = ctx.wallet_manager.write().await;
+                if remove_wallet {
+                    wm.remove_wallet(&ctx.wallet_id).expect("wallet removed");
+                } else {
+                    wm.get_wallet_info_mut(&ctx.wallet_id)
+                        .expect("wallet")
+                        .tracked_asset_locks
+                        .remove(&ctx.out_point)
+                        .expect("tracked");
+                }
+            }
+            let result = ctx
+                .manager
+                .resolve_platform_address_chain_proof_after_is_timeout(
+                    &ctx.out_point,
+                    Some(Duration::from_secs(60)),
+                    None,
+                    false,
+                )
+                .await;
+            assert!(
+                matches!(
+                    &result,
+                    Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_))
+                ),
+                "remove_wallet={remove_wallet}: {result:?}"
+            );
+        }
     }
 
     /// A resumed row whose record is still in memory but has no height (SPV

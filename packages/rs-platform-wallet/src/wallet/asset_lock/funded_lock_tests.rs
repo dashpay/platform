@@ -136,10 +136,10 @@ async fn track_chain_locked_lock_at(
         .insert(
             out_point,
             TrackedAssetLock {
-                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 identity_recipient: None,
+                platform_address_recipients: None,
                 out_point,
                 transaction,
                 account_index: 0,

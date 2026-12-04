@@ -121,6 +121,16 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .map(TrackedResumeMetadata::of)
     }
 
+    /// Whether the wallet generation this manager was created for still
+    /// tracks `out_point`. A wallet re-created under the same id that tracks
+    /// the same outpoint is not this manager's: its row is another's.
+    pub(crate) async fn tracks_own_lock(&self, out_point: &OutPoint) -> bool {
+        let wm = self.wallet_manager.read().await;
+        wm.get_wallet_info(&self.wallet_id)
+            .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
+            .is_some_and(|info| info.tracked_asset_locks.contains_key(out_point))
+    }
+
     /// The wallet-drain operation a tracked lock belongs to, if any.
     #[cfg(feature = "shielded")]
     pub(crate) async fn tracked_operation_id(&self, out_point: &OutPoint) -> Option<[u8; 16]> {
@@ -338,7 +348,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // against a resume claiming the window under its read guard.
         let cleanup_excluded = self.resume_cleanup_excluded(out_point);
         let mut cs = AssetLockChangeSet::default();
-        if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
+        if let Some(info) = wm
+            .get_wallet_info_mut(&self.wallet_id)
+            .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
+        {
             match info.tracked_asset_locks.get(out_point) {
                 Some(_) if cleanup_excluded => tracing::warn!(
                     outpoint = %out_point,
@@ -428,6 +441,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             let mut wm = self.wallet_manager.write().await;
             let info = wm
                 .get_wallet_info_mut(&self.wallet_id)
+                .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
                 .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
             let mut cs = AssetLockChangeSet::default();
             match info.tracked_asset_locks.get_mut(out_point) {
@@ -505,11 +519,21 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 missing.bits(),
             )));
         }
+        // The marker is stored under the wallet id after the generation check
+        // below: hold the generation's lifecycle gate from that check through
+        // the store, so a replacement wallet cannot take this one's row.
+        // Taken without waiting: a funding may arrive holding `shield_guard`,
+        // which ranks after the gate.
+        let _lifecycle = self
+            .generation
+            .try_payment_guard_owned()
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
 
         let (previous, candidate, cs) = {
             let mut wm = self.wallet_manager.write().await;
             let info = wm
                 .get_wallet_info_mut(&self.wallet_id)
+                .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
                 .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
             let entry = info
                 .tracked_asset_locks
@@ -542,6 +566,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             let mut wm = self.wallet_manager.write().await;
             if let Some(current) = wm
                 .get_wallet_info_mut(&self.wallet_id)
+                .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
                 .and_then(|info| info.tracked_asset_locks.get_mut(out_point))
             {
                 // Do not overwrite a concurrent lifecycle advance. Roll back
@@ -602,6 +627,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let mut wm = self.wallet_manager.write().await;
         let info = wm
             .get_wallet_info_mut(&self.wallet_id)
+            .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
         let entry = info.tracked_asset_locks.get_mut(out_point).ok_or_else(|| {
             PlatformWalletError::AssetLockProofWait(format!(
@@ -671,6 +697,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let mut wm = self.wallet_manager.write().await;
         let info = wm
             .get_wallet_info_mut(&self.wallet_id)
+            .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
         let entry = info.tracked_asset_locks.get_mut(out_point).ok_or_else(|| {
             PlatformWalletError::AssetLockProofWait(format!(
@@ -946,6 +973,7 @@ pub(crate) struct TrackedResumeMetadata {
     pub identity_index: u32,
     pub status: AssetLockStatus,
     pub identity_recipient: Option<Identifier>,
+    pub platform_address_recipients: Option<PlatformAddressRecipients>,
     pub shielded_recipient: Option<ShieldedRecipientRaw>,
 }
 
@@ -956,6 +984,10 @@ impl std::fmt::Debug for TrackedResumeMetadata {
             .field("identity_index", &self.identity_index)
             .field("status", &self.status)
             .field("has_identity_recipient", &self.identity_recipient.is_some())
+            .field(
+                "has_platform_address_recipients",
+                &self.platform_address_recipients.is_some(),
+            )
             .field("has_shielded_recipient", &self.shielded_recipient.is_some())
             .finish()
     }
@@ -968,13 +1000,15 @@ impl TrackedResumeMetadata {
             identity_index: lock.identity_index,
             status: lock.status.clone(),
             identity_recipient: lock.identity_recipient,
+            platform_address_recipients: lock.platform_address_recipients.clone(),
             shielded_recipient: lock.shielded_recipient,
         }
     }
 
     /// Whether `other` is the lock this row was, as far as a resume's
-    /// authorization can tell: same role, same index, same identity or
-    /// shielded recipient. Status is left out; it is what a resume moves.
+    /// authorization can tell: same role, same index, same identity,
+    /// shielded or Platform-address recipients. Status is left out; it is
+    /// what a resume moves.
     /// The transaction is left out too: a row at the same outpoint carries
     /// the same txid, so the same transaction.
     pub(crate) fn same_lock_as(&self, other: &Self) -> bool {
@@ -982,6 +1016,7 @@ impl TrackedResumeMetadata {
             && self.identity_index == other.identity_index
             && self.identity_recipient == other.identity_recipient
             && self.shielded_recipient == other.shielded_recipient
+            && self.platform_address_recipients == other.platform_address_recipients
     }
 }
 
@@ -1014,10 +1049,10 @@ mod tests {
             ),
         ] {
             let lock = TrackedAssetLock {
-                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 identity_recipient: Some(recorded),
+                platform_address_recipients: None,
                 out_point,
                 transaction: dashcore::Transaction {
                     version: 3,
@@ -1056,12 +1091,22 @@ mod tests {
             identity_index: 0,
             status: AssetLockStatus::Built,
             identity_recipient: Some(Identifier::from([0xab; 32])),
+            platform_address_recipients: Some(
+                PlatformAddressRecipients::new(
+                    [(dpp::address_funds::PlatformAddress::P2pkh([0xef; 20]), None)].into(),
+                )
+                .expect("one remainder recipient"),
+            ),
             shielded_recipient: Some([0xcd; SHIELDED_RECIPIENT_SIZE]),
         };
         let shown = format!("{row:?}");
         assert!(shown.contains("has_identity_recipient: true"), "{shown}");
         assert!(shown.contains("has_shielded_recipient: true"), "{shown}");
-        for byte in ["171", "205", "ab", "cd", "AB", "CD"] {
+        assert!(
+            shown.contains("has_platform_address_recipients: true"),
+            "{shown}"
+        );
+        for byte in ["171", "205", "239", "ab", "cd", "ef", "AB", "CD", "EF"] {
             assert!(!shown.contains(byte), "{byte} in {shown}");
         }
     }

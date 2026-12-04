@@ -789,6 +789,23 @@ pub enum PlatformWalletError {
         requested: Identifier,
     },
 
+    /// An external Platform-address funding lock (it recorded the Platform
+    /// addresses it pays) is being resumed through a flow that would pay
+    /// something else: an owned top-up, or an external funding to other
+    /// recipients. Nothing was submitted or paid and the lock stays tracked.
+    /// Resume it with the recorded recipients (see
+    /// `PlatformAddressWallet::resume_platform_address_funding_to_recorded_recipients`).
+    /// The FFI reports it with the same code as
+    /// [`Self::AssetLockRecipientMismatch`].
+    #[error(
+        "Asset lock {out_point} was built to pay recorded Platform addresses and cannot be \
+         resumed to pay anything else"
+    )]
+    AssetLockPlatformAddressRecipientMismatch {
+        out_point: dashcore::OutPoint,
+        recorded: Box<crate::changeset::PlatformAddressRecipients>,
+    },
+
     /// An unbound identity top-up lock records no recipient (it was rebuilt
     /// from the chain or recovered from a host's record, and its credit
     /// output names no identity), so no resume pays it: it may have been
@@ -2103,6 +2120,7 @@ impl PlatformWalletError {
             | Self::AssetLockInputContested { out_point, .. }
             | Self::AssetLockRecipientMismatch { out_point, .. }
             | Self::AssetLockIdentityRecipientMismatch { out_point, .. }
+            | Self::AssetLockPlatformAddressRecipientMismatch { out_point, .. }
             // A bound top-up whose identity the wallet has not loaded yet:
             // nothing was submitted, and the resume goes on once it is.
             | Self::AssetLockIdentityNotLoaded { out_point, .. } => LockHeld(*out_point),
@@ -2445,6 +2463,7 @@ impl PlatformWalletError {
                 | Self::AssetLockInputContested { .. }
                 | Self::AssetLockRecipientMismatch { .. }
                 | Self::AssetLockIdentityRecipientMismatch { .. }
+                | Self::AssetLockPlatformAddressRecipientMismatch { .. }
                 | Self::AssetLockIdentityNotLoaded { .. }
                 | Self::AssetLockProofWait(_)
                 | Self::AssetLockAlreadyConsumed(_)
@@ -3496,7 +3515,7 @@ mod unconfirmed_submission_tests {
 #[cfg(test)]
 mod payment_delivery_tests {
     use super::*;
-    use crate::changeset::PersistenceError;
+    use crate::changeset::{PersistenceError, PlatformAddressRecipients};
     use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationSkipStatus;
     use std::collections::BTreeSet;
 
@@ -3517,7 +3536,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 138;
+    const VARIANT_COUNT: usize = 139;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3664,6 +3683,7 @@ mod payment_delivery_tests {
             E::AssetLockRecipientUnknown(_) => 135,
             E::AssetLockConsumptionUnknown(_) => 136,
             E::AssetLockIdentityNotLoaded { .. } => 137,
+            E::AssetLockPlatformAddressRecipientMismatch { .. } => 138,
         }
     }
 
@@ -3902,6 +3922,18 @@ mod payment_delivery_tests {
                 E::AssetLockIdentityNotLoaded {
                     out_point: out_point(),
                     identity_index: 0,
+                },
+                LockHeld(out_point()),
+            ),
+            (
+                E::AssetLockPlatformAddressRecipientMismatch {
+                    out_point: out_point(),
+                    recorded: Box::new(
+                        PlatformAddressRecipients::new(
+                            [(PlatformAddress::P2pkh([3; 20]), None)].into(),
+                        )
+                        .expect("one remainder recipient"),
+                    ),
                 },
                 LockHeld(out_point()),
             ),
@@ -4364,9 +4396,9 @@ mod payment_delivery_tests {
             .collect();
         assert_eq!(
             held.len(),
-            6,
+            7,
             "FinalityTimeout, contested, recipient mismatch, identity recipient mismatch, \
-             identity not loaded, a refusal after dispatch"
+             Platform-address recipient mismatch, identity not loaded, a refusal after dispatch"
         );
         for (error, _) in held {
             assert!(!error.is_retryable(), "{error:?}");

@@ -59,7 +59,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // bounded to a single hashmap fetch.
         let in_memory_record = {
             let mut wm = self.wallet_manager.blocking_write();
-            let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+            let Some(info) = wm
+                .get_wallet_info_mut(&self.wallet_id)
+                .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
+            else {
                 return;
             };
             if info.tracked_asset_locks.contains_key(&out_point) {
@@ -101,17 +104,20 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // writer wins.
         let cs = {
             let mut wm = self.wallet_manager.blocking_write();
-            let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+            let Some(info) = wm
+                .get_wallet_info_mut(&self.wallet_id)
+                .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
+            else {
                 return;
             };
             if info.tracked_asset_locks.contains_key(&out_point) {
                 return;
             }
             let lock = TrackedAssetLock {
-                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 identity_recipient: None,
+                platform_address_recipients: None,
                 out_point,
                 transaction: tx,
                 account_index,
@@ -991,6 +997,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let result = self
             .resume_asset_lock_with(out_point, timeout, &transport_missed, &recording)
             .await;
+        // The status of the row this resume approved, if it got that far.
+        let approved_status = approved
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|row| row.status.clone());
         if transport_missed.load(Ordering::Relaxed) {
             let approved = approved.lock().unwrap_or_else(|e| e.into_inner()).take();
             if let (Some(approved), Some(current)) =
@@ -1005,7 +1017,33 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // on, whichever step failed: name it, keeping the step's diagnostic.
         match result {
             Ok(resumed) => Ok(resumed),
-            Err(error) => Err(self.resume_error(error, out_point).await),
+            Err(error) => {
+                // The approved row's lock may be on the network: built and
+                // possibly sent, by this resume or an earlier attempt, or
+                // already proven. Its wallet or row gone before the resume
+                // ended (a proof wait that saw the removal, say) is then the
+                // unknown outcome, never a refusal a caller could read as
+                // "fund another" (see `after_acceptance`). A refusal before
+                // the row was approved keeps its own error.
+                let error = match approved_status {
+                    Some(
+                        AssetLockStatus::Built
+                        | AssetLockStatus::Broadcast
+                        | AssetLockStatus::InstantSendLocked
+                        | AssetLockStatus::ChainLocked,
+                    ) => {
+                        self.after_acceptance(out_point, "its resume ended", error)
+                            .await
+                    }
+                    Some(
+                        AssetLockStatus::RecoveredFromChain
+                        | AssetLockStatus::Consumed
+                        | AssetLockStatus::DrainCompleted,
+                    )
+                    | None => error,
+                };
+                Err(self.resume_error(error, out_point).await)
+            }
         }
     }
 
@@ -2054,6 +2092,7 @@ mod tests {
     use dashcore::ephemerealdata::chain_lock::ChainLock;
     use dashcore::prelude::CoreBlockHeight;
     use dashcore::{BlockHash, Network, OutPoint, Transaction, TxIn, Txid};
+    use dpp::address_funds::PlatformAddress;
     use key_wallet::account::account_collection::AccountCollection;
     use key_wallet::account::account_type::StandardAccountType;
     use key_wallet::account::{Account, AccountType};
@@ -2071,8 +2110,8 @@ mod tests {
     use super::{BROADCAST_TRANSPORT_READY_WAIT, DEFERRED_RESUME_TRANSPORT_WAIT};
     use crate::broadcaster::{BroadcastError, TransactionBroadcaster};
     use crate::changeset::{
-        ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-        SHIELDED_RECIPIENT_SIZE,
+        ClientStartState, PersistenceError, PlatformAddressRecipients, PlatformWalletChangeSet,
+        PlatformWalletPersistence, SHIELDED_RECIPIENT_SIZE,
     };
     use crate::error::PlatformWalletError;
     use crate::test_support::{
@@ -2326,10 +2365,10 @@ mod tests {
             info.tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
-                    platform_address_recipients: None,
                     operation_id: None,
                     shielded_recipient: None,
                     identity_recipient: None,
+                    platform_address_recipients: None,
                     out_point,
                     transaction: transaction.clone(),
                     account_index: 0,
@@ -2420,10 +2459,10 @@ mod tests {
             info.tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
-                    platform_address_recipients: None,
                     operation_id: None,
                     shielded_recipient: None,
                     identity_recipient: None,
+                    platform_address_recipients: None,
                     out_point,
                     transaction: transaction.clone(),
                     account_index: 0,
@@ -2560,10 +2599,10 @@ mod tests {
                 .insert(
                     out_point,
                     TrackedAssetLock {
-                        platform_address_recipients: None,
                         operation_id: None,
                         shielded_recipient: None,
                         identity_recipient: None,
+                        platform_address_recipients: None,
                         out_point,
                         transaction,
                         account_index: 0,
@@ -2793,10 +2832,10 @@ mod tests {
         };
         let out_point = OutPoint::new(tx.txid(), 0);
         let lock = TrackedAssetLock {
-            platform_address_recipients: None,
             operation_id: None,
             shielded_recipient: None,
             identity_recipient: None,
+            platform_address_recipients: None,
             out_point,
             transaction: tx,
             account_index: 0,
@@ -3076,10 +3115,10 @@ mod tests {
             info.tracked_asset_locks.insert(
                 self.out_point,
                 TrackedAssetLock {
-                    platform_address_recipients: None,
                     operation_id: None,
                     shielded_recipient: None,
                     identity_recipient: None,
+                    platform_address_recipients: None,
                     out_point: self.out_point,
                     transaction: self.transaction.clone(),
                     account_index: 0,
@@ -4598,10 +4637,10 @@ mod tests {
                 .insert(
                     out_point,
                     TrackedAssetLock {
-                        platform_address_recipients: None,
                         operation_id: None,
                         shielded_recipient: None,
                         identity_recipient: None,
+                        platform_address_recipients: None,
                         out_point,
                         transaction,
                         account_index: 0,
@@ -4764,14 +4803,33 @@ mod tests {
     /// another identity recreated it), the retry sends nothing.
     #[tokio::test(start_paused = true)]
     async fn should_stand_down_a_deferred_retry_when_the_row_was_replaced_meanwhile() {
-        // The replacement records another identity recipient, or another
-        // shielded one.
-        for replace_shielded in [false, true] {
+        // The replacement records another identity recipient, another
+        // shielded one, or other Platform addresses.
+        for replaced in [
+            "identity",
+            "shielded",
+            "platform addresses",
+            "no platform addresses",
+        ] {
             let broadcaster = Arc::new(StartingUpBroadcaster::comes_up_after(
                 TRANSPORT_COMES_UP_AFTER_THE_CEILING,
             ));
             let fixture = tracked_lock_at(broadcaster.clone(), AssetLockStatus::Built).await;
 
+            if replaced == "no platform addresses" {
+                let mut wm = fixture.wallet_manager.write().await;
+                wm.get_wallet_info_mut(&fixture.wallet_id)
+                    .expect("wallet must remain registered")
+                    .tracked_asset_locks
+                    .get_mut(&fixture.out_point)
+                    .expect("tracked")
+                    .platform_address_recipients = Some(
+                    PlatformAddressRecipients::new(
+                        [(PlatformAddress::P2pkh([0x0e; 20]), None)].into(),
+                    )
+                    .expect("recipients"),
+                );
+            }
             let _ = fixture
                 .manager
                 .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(300)))
@@ -4787,10 +4845,22 @@ mod tests {
                     .tracked_asset_locks
                     .get_mut(&fixture.out_point)
                     .expect("tracked");
-                if replace_shielded {
-                    lock.shielded_recipient = Some([0x0c; SHIELDED_RECIPIENT_SIZE]);
-                } else {
-                    lock.identity_recipient = Some(dpp::prelude::Identifier::from([0x0b; 32]));
+                match replaced {
+                    "identity" => {
+                        lock.identity_recipient = Some(dpp::prelude::Identifier::from([0x0b; 32]));
+                    }
+                    "shielded" => {
+                        lock.shielded_recipient = Some([0x0c; SHIELDED_RECIPIENT_SIZE]);
+                    }
+                    "no platform addresses" => lock.platform_address_recipients = None,
+                    _ => {
+                        lock.platform_address_recipients = Some(
+                            PlatformAddressRecipients::new(
+                                [(PlatformAddress::P2pkh([0x0d; 20]), None)].into(),
+                            )
+                            .expect("recipients"),
+                        );
+                    }
                 }
                 assert_eq!(lock.status, AssetLockStatus::Built);
             }
@@ -4799,7 +4869,7 @@ mod tests {
             assert_eq!(
                 broadcaster.attempts().len(),
                 1,
-                "replace_shielded={replace_shielded}: the retry saw another lock at the \
+                "replaced {replaced}: the retry saw another lock at the \
                  outpoint and sent nothing"
             );
             assert!(!fixture.retry_deferred());
@@ -5165,10 +5235,10 @@ mod tests {
             info.tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
-                    platform_address_recipients: None,
                     operation_id: None,
                     shielded_recipient: None,
                     identity_recipient: None,
+                    platform_address_recipients: None,
                     out_point,
                     transaction,
                     account_index: 0,
@@ -5293,10 +5363,10 @@ mod tests {
             info.tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
-                    platform_address_recipients: None,
                     operation_id: None,
                     shielded_recipient: None,
                     identity_recipient: None,
+                    platform_address_recipients: None,
                     out_point,
                     transaction,
                     account_index: 0,
@@ -5809,10 +5879,10 @@ mod tests {
             info.tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
-                    platform_address_recipients: None,
                     operation_id: None,
                     shielded_recipient: None,
                     identity_recipient: None,
+                    platform_address_recipients: None,
                     out_point,
                     transaction,
                     account_index: 0,
@@ -5854,10 +5924,12 @@ mod tests {
         );
     }
 
-    /// Removing a wallet while an offline resume is suspended invalidates
-    /// every claim about its tracked row. The post-rejection refresh must
-    /// preserve that lookup error instead of reporting an unknown broadcast
-    /// outcome whose contract says the row and reservation still exist.
+    /// Removing a wallet while an offline resume of a `Broadcast` lock is
+    /// suspended leaves nothing to resume, but an earlier attempt may have
+    /// sent the lock: the removal is the unknown outcome
+    /// (`TransactionBroadcastUnconfirmed`), never a lookup error a caller
+    /// could read as "fund another". It must not restore the default proof
+    /// wait either.
     #[tokio::test(start_paused = true)]
     async fn offline_broadcast_resume_preserves_wallet_removal_during_refresh() {
         let (wallet_manager, wallet_id, generation, signer) =
@@ -5918,10 +5990,10 @@ mod tests {
             info.tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
-                    platform_address_recipients: None,
                     operation_id: None,
                     shielded_recipient: None,
                     identity_recipient: None,
+                    platform_address_recipients: None,
                     out_point,
                     transaction,
                     account_index: 0,
@@ -5946,8 +6018,11 @@ mod tests {
             "the wallet-removal interleaving must run"
         );
         assert!(
-            matches!(error, PlatformWalletError::WalletNotFound(_)),
-            "a removed wallet must report WalletNotFound, got {error:?}"
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::TransactionBroadcastUnconfirmed(_)
+            ),
+            "a removed wallet must report the unknown outcome, got {error:?}"
         );
         assert_eq!(
             elapsed, BROADCAST_TRANSPORT_READY_WAIT,
@@ -6206,10 +6281,10 @@ mod tests {
             info.tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
-                    platform_address_recipients: None,
                     operation_id: None,
                     shielded_recipient: None,
                     identity_recipient: None,
+                    platform_address_recipients: None,
                     out_point,
                     transaction,
                     account_index: 0,
@@ -6355,10 +6430,10 @@ mod tests {
                 .insert(
                     out_point,
                     TrackedAssetLock {
-                        platform_address_recipients: None,
                         operation_id: None,
                         shielded_recipient: None,
                         identity_recipient: None,
+                        platform_address_recipients: None,
                         out_point,
                         transaction,
                         account_index: 0,
@@ -6553,7 +6628,6 @@ mod tests {
                     .insert(
                         out_point,
                         TrackedAssetLock {
-                            platform_address_recipients: None,
                             operation_id: None,
                             out_point,
                             transaction: transaction.clone(),
@@ -6565,6 +6639,7 @@ mod tests {
                             proof: None,
                             shielded_recipient: None,
                             identity_recipient: None,
+                            platform_address_recipients: None,
                         },
                     );
             }
