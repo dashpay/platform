@@ -196,11 +196,13 @@ final class KeyManagerTests: XCTestCase {
 
     // MARK: - KeyValidator Tests
 
-    func testValidatePrivateKeyInvalidSize() {
+    func testShouldLeaveTheSizeOfAPrivateKeyToRust() {
+        // Swift no longer checks the size; with no public keys the only
+        // outcome is the empty-list error, whatever the key's length.
         let shortKey = Data(repeating: 0x00, count: 16)
         let result = KeyValidator.validatePrivateKey(shortKey, against: [])
         XCTAssertFalse(result.isValid)
-        XCTAssertTrue(result.error?.contains("32 bytes") ?? false)
+        XCTAssertTrue(result.error?.contains("No public keys") ?? false)
     }
 
     func testValidatePrivateKeyNoPublicKeys() {

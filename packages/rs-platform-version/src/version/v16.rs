@@ -159,6 +159,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      holds under another key id (`DuplicatedIdentityPublicKeyStateError`, 40206): an
 ///      identity is listed once under such a key's hash. This holds for the hash key types
 ///      too, where before this version such an update failed when its keys were written.
+///      Each lookup is charged, whether the update goes on or is refused.
 ///
 /// 6. **SLH_DSA_SHA2_128S identity keys**: a second key type whose signatures stay secure
 ///    against a quantum computer, the SLH-DSA-SHA2-128s scheme of FIPS 205, exists from this
