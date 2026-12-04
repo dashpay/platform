@@ -1,5 +1,6 @@
 //! Generation 3 of the document type update check: the typed rules for two types held as
-//! definitions, and generation 2 for every other pair.
+//! definitions, and for a type held as a definition against one held as a schema that reads
+//! as a definition; generation 2 for every other pair.
 
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::serialized_version::test_storage::contract_of_schemas;
@@ -118,9 +119,75 @@ fn should_judge_two_document_types_held_as_definitions_by_the_typed_rules() {
     }
 }
 
+/// A document type held as a definition against a new one held as a schema, as a client
+/// holds a type it fetched and one it built from JSON: the new type is read as the definition
+/// its schema declares, and the two are judged by the typed rules. The verdict is the one the
+/// same pair gets held as definitions, and the type judged keeps its definition unwritten,
+/// where generation 2 would write its schema back to compare the two schemas.
+#[test]
+fn should_judge_a_definition_against_a_schema_that_reads_as_one_by_the_typed_rules() {
+    let platform_version = PlatformVersion::latest();
+    for (case, new_note, admitted) in updates() {
+        let old_contract = held_as_definitions(note(100, false), 1);
+        let old = old_contract.document_types()["note"].as_ref();
+        let as_schema = held_as_schemas(new_note.clone(), NEW_CONTRACT_VERSION);
+        let new = as_schema.document_types()["note"].as_ref();
+        assert!(old.definition().is_some() && new.definition().is_none());
+        let as_definition = held_as_definitions(new_note, NEW_CONTRACT_VERSION);
+
+        let result = old.validate_update(new, NEW_CONTRACT_VERSION, platform_version);
+        assert_eq!(is_accepted(&result), admitted, "{case}: {result:?}");
+        assert_eq!(is_refused(&result), !admitted, "{case}: {result:?}");
+        assert_eq!(
+            shown(result),
+            shown(old.validate_update(
+                as_definition.document_types()["note"].as_ref(),
+                NEW_CONTRACT_VERSION,
+                platform_version,
+            )),
+            "{case}"
+        );
+        // Judged from its definition: generation 2 reads its schema, which writes it back
+        assert!(!old_contract.has_written_back_schema(), "{case}");
+        let by_generation_2 = held_as_definitions(note(100, false), 1);
+        by_generation_2.document_types()["note"]
+            .as_ref()
+            .validate_update_v2(new, NEW_CONTRACT_VERSION, platform_version)
+            .expect("expected generation 2 to judge the pair");
+        assert!(by_generation_2.has_written_back_schema(), "{case}");
+    }
+}
+
+/// A new document type whose schema reads as no definition, here for a keyword no definition
+/// holds, is one no transition carries. Against a type held as a definition it is left to
+/// generation 2, which gives its verdict on the schemas.
+#[test]
+fn should_leave_a_schema_that_reads_as_no_definition_to_generation_2() {
+    let platform_version = PlatformVersion::latest();
+    let old_contract = held_as_definitions(note(100, false), 1);
+    let old = old_contract.document_types()["note"].as_ref();
+    let mut unread = note(100, true);
+    unread["properties"]["tag"]["notAKeyword"] = json!(1);
+    let new_contract = contract_of_schemas(
+        61,
+        NEW_CONTRACT_VERSION,
+        json!({ "note": unread }),
+        None,
+        false,
+    )
+    .expect("expected the contract to load from its schema");
+    assert!(new_contract.holding_definitions(platform_version).is_none());
+    let new = new_contract.document_types()["note"].as_ref();
+
+    assert_eq!(
+        shown(old.validate_update(new, NEW_CONTRACT_VERSION, platform_version)),
+        shown(old.validate_update_v2(new, NEW_CONTRACT_VERSION, platform_version)),
+    );
+}
+
 /// A document type held as a schema, of a contract stored before protocol version 16, against
-/// one held as a definition, and the other way round, and two held as schemas, are judged by
-/// generation 2: the check gives its result, for an admitted update and a refused one.
+/// one held as a definition, and two held as schemas, are judged by generation 2: the check
+/// gives its result, for an admitted update and a refused one.
 #[test]
 fn should_judge_a_document_type_held_as_a_schema_by_generation_2() {
     let platform_version = PlatformVersion::latest();
@@ -130,11 +197,6 @@ fn should_judge_a_document_type_held_as_a_schema_by_generation_2() {
             "a schema against a definition",
             held_as_schemas as Held,
             held_as_definitions as Held,
-        ),
-        (
-            "a definition against a schema",
-            held_as_definitions as Held,
-            held_as_schemas as Held,
         ),
         (
             "a schema against a schema",
@@ -147,10 +209,7 @@ fn should_judge_a_document_type_held_as_a_schema_by_generation_2() {
         for (case, new_note, admitted) in updates() {
             let new_contract = new_held(new_note, NEW_CONTRACT_VERSION);
             let new = new_contract.document_types()["note"].as_ref();
-            assert!(
-                old.definition().is_none() || new.definition().is_none(),
-                "{forms}"
-            );
+            assert!(old.definition().is_none(), "{forms}");
 
             let result = old.validate_update(new, NEW_CONTRACT_VERSION, platform_version);
             assert_eq!(

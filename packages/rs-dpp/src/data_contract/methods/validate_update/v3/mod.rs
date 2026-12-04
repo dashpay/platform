@@ -22,6 +22,16 @@ impl DataContract {
     /// schema can do. This case ends when the contracts stored before protocol version 16
     /// are rewritten as definitions, at which point generation 2 is no longer reached from
     /// here.
+    ///
+    /// # Which contract a client checks an update against
+    ///
+    /// The verdict depends on the form the receiver is held in. A contract fetched with a
+    /// proof at protocol version 16 is held as definitions, as the node holds it, and is
+    /// judged by the typed rules. The same contract rebuilt from JSON, or read from the format
+    /// version 1 bytes a query without proof answers with, is held as schemas and judged by
+    /// generation 2. The two verdicts can differ on updates generation 2 cannot judge as the
+    /// node does, since it reads schemas where the node reads definitions. For a check before
+    /// sending an update, the contract fetched with a proof is the authoritative receiver.
     #[inline(always)]
     pub(super) fn validate_update_v3(
         &self,

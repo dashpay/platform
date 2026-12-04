@@ -9,9 +9,12 @@ use crate::data_contract::document_type::{
 };
 #[cfg(feature = "validation")]
 use crate::data_contract::methods::validate_update::DataContractDefinitions;
-use crate::data_contract::{DataContract, DefinitionName};
-use platform_value::Value;
+#[cfg(feature = "json-conversion")]
+use crate::data_contract::v1::DataContractV1;
+use crate::data_contract::DataContract;
+#[cfg(feature = "json-conversion")]
 use platform_version::version::PlatformVersion;
+#[cfg(feature = "json-conversion")]
 use std::collections::BTreeMap;
 
 #[cfg(all(test, feature = "validation", feature = "json-conversion"))]
@@ -105,29 +108,51 @@ impl DataContract {
     }
 }
 
+#[cfg(feature = "json-conversion")]
 impl DataContract {
     /// Whether the two are the same contract, whichever form each holds its declaration in.
-    /// Two contracts that hold it in the same form are compared as they are (`==`). A contract
-    /// read back from state stored as definitions (from protocol version 16) holds definitions,
-    /// and one built from JSON schemas holds schemas: the two are never equal as held, and are
-    /// the same contract when the schemas read as the definitions
-    /// ([`DocumentType::declares_the_same_as`], and the `$defs` likewise) and every other field
-    /// is equal. A schema that does not read as a definition is no definition's. Nothing is
-    /// written back.
+    ///
+    /// A contract read back from state stored as definitions (from protocol version 16) holds
+    /// definitions, and one built from JSON schemas holds schemas. A contract can also hold
+    /// some of its document types as definitions and some as schemas: a client that replaces
+    /// one schema of a contract it fetched (`set_document_schema`) holds that type's schema
+    /// beside the definitions of the others. So the two are compared by the form each part is
+    /// held in:
+    ///
+    /// * the two have the same document types by name, and each is the same type as the one
+    ///   of that name in the other ([`DocumentType::declares_the_same_as`]): compared as held
+    ///   (`==`) where both hold a schema or both a definition, and otherwise with the schema
+    ///   read as the definition it declares;
+    /// * their `$defs` are the same: compared as held where both hold schemas or both
+    ///   definitions, and otherwise with the schemas read as definitions;
+    /// * every other field is equal.
+    ///
+    /// Two contracts that hold every part in the same form are therefore the same contract
+    /// exactly when they are equal (`==`): reading two schemas as definitions would take a
+    /// schema and another way of writing it (a property type shorthand and its long form)
+    /// for one declaration, which is not what two contracts holding those schemas declare. A
+    /// schema that does not read as a definition is no definition's. Nothing is written back.
+    ///
+    /// Compiled with the `json-conversion` feature, which reads a schema as a definition: a
+    /// build without it cannot tell two forms apart, and has no answer to give.
     pub fn declares_the_same_as(&self, other: &Self, platform_version: &PlatformVersion) -> bool {
-        // Two contracts held in one form are the same contract when they are equal, and only
-        // then: reading two schemas as definitions would take a schema and another way of
-        // writing it (a property type shorthand and its long form) for one declaration
-        if self.is_held_as_definitions() == other.is_held_as_definitions() {
+        let (DataContract::V1(this), DataContract::V1(that)) = (self, other) else {
+            // The structure of protocol versions 1 to 8 holds schemas alone
             return self == other;
-        }
-        match (
-            self.holding_definitions(platform_version),
-            other.holding_definitions(platform_version),
-        ) {
-            (Some(this), Some(other)) => this == other,
-            _ => false,
-        }
+        };
+        this.document_types.len() == that.document_types.len()
+            && this.document_types.iter().zip(&that.document_types).all(
+                |((name, document_type), (other_name, other_document_type))| {
+                    name == other_name
+                        && document_type.declares_the_same_as(other_document_type, platform_version)
+                },
+            )
+            && same_schema_defs(
+                this.schema_defs.as_ref(),
+                that.schema_defs.as_ref(),
+                platform_version,
+            )
+            && without_its_declarations(this) == without_its_declarations(that)
     }
 
     /// This contract holding typed definitions and no JSON schema: itself when it holds
@@ -148,29 +173,72 @@ impl DataContract {
             }
         }
         if let Some(HeldSchemaDefs::Schemas(schema_defs)) = &v1.schema_defs {
-            v1.schema_defs = Some(HeldSchemaDefs::from(schema_definitions_read_from(
-                schema_defs,
-                platform_version,
-            )?));
+            v1.schema_defs = Some(HeldSchemaDefs::of_definitions(
+                SchemaDefinitions::try_from_schema_defs(schema_defs, platform_version).ok()?,
+            ));
         }
         Some(contract)
     }
 }
 
-/// `schema_defs`, a contract's `$defs`, read as definitions, `None` where they do not read.
+/// Whether the `$defs` of two contracts are the same, in the forms they are held in: as held
+/// where both are schemas or both definitions, and otherwise with the schemas read as
+/// definitions. `$defs` that do not read as definitions are no definitions'.
 #[cfg(feature = "json-conversion")]
-fn schema_definitions_read_from(
-    schema_defs: &BTreeMap<DefinitionName, Value>,
+fn same_schema_defs(
+    schema_defs: Option<&HeldSchemaDefs>,
+    other: Option<&HeldSchemaDefs>,
     platform_version: &PlatformVersion,
-) -> Option<SchemaDefinitions> {
-    SchemaDefinitions::try_from_schema_defs(schema_defs, platform_version).ok()
+) -> bool {
+    match (schema_defs, other) {
+        (Some(HeldSchemaDefs::Schemas(schemas)), Some(HeldSchemaDefs::Definitions(held)))
+        | (Some(HeldSchemaDefs::Definitions(held)), Some(HeldSchemaDefs::Schemas(schemas))) => {
+            SchemaDefinitions::try_from_schema_defs(schemas, platform_version)
+                .is_ok_and(|read| read == *held.definitions())
+        }
+        (schema_defs, other) => schema_defs == other,
+    }
 }
 
-/// `$defs` are read as definitions with the `json-conversion` feature only.
-#[cfg(not(feature = "json-conversion"))]
-fn schema_definitions_read_from(
-    _schema_defs: &BTreeMap<DefinitionName, Value>,
-    _platform_version: &PlatformVersion,
-) -> Option<SchemaDefinitions> {
-    None
+/// `contract` without what it declares: every field but its document types and its `$defs`,
+/// which [`DataContract::declares_the_same_as`] compares in the forms they are held in. Each
+/// field is named, so a field added to the contract is compared too or does not compile.
+#[cfg(feature = "json-conversion")]
+fn without_its_declarations(contract: &DataContractV1) -> DataContractV1 {
+    let DataContractV1 {
+        id,
+        version,
+        owner_id,
+        document_types: _,
+        config,
+        schema_defs: _,
+        created_at,
+        updated_at,
+        created_at_block_height,
+        updated_at_block_height,
+        created_at_epoch,
+        updated_at_epoch,
+        groups,
+        tokens,
+        keywords,
+        description,
+    } = contract;
+    DataContractV1 {
+        id: *id,
+        version: *version,
+        owner_id: *owner_id,
+        document_types: BTreeMap::new(),
+        config: config.clone(),
+        schema_defs: None,
+        created_at: *created_at,
+        updated_at: *updated_at,
+        created_at_block_height: *created_at_block_height,
+        updated_at_block_height: *updated_at_block_height,
+        created_at_epoch: *created_at_epoch,
+        updated_at_epoch: *updated_at_epoch,
+        groups: groups.clone(),
+        tokens: tokens.clone(),
+        keywords: keywords.clone(),
+        description: description.clone(),
+    }
 }

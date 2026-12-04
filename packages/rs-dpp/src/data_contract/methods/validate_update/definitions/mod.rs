@@ -7,11 +7,15 @@
 //! its generation calls it. A step that reads what a contract is written as has a form that
 //! reads the definitions the contract was built from:
 //!
-//! * each document type the contract has, against the same type of the update
-//!   ([`DocumentTypeRef::validate_update_from_definitions`](crate::data_contract::document_type::DocumentTypeRef));
+//! * each document type the contract has, against the same type of the update, through the
+//!   document type's dispatcher, whose generation 3 reads two types held as definitions from
+//!   them
+//!   ([`DocumentTypeRef::validate_update`](crate::data_contract::document_type::DocumentTypeRef));
 //! * the contract's `$defs`, compared keyword by keyword
 //!   ([`SchemaDefinitions::incompatible_changes_to`]);
-//! * the `required` lists of what the contract gains
+//! * the `required` lists of what the contract gains, through
+//!   [`DataContract::validate_gained_requirements`], whose generation 1 reads them from the
+//!   definitions
 //!   ([`DocumentTypeRef::first_unmeetable_gained_requirement_of_definitions`](crate::data_contract::document_type::DocumentTypeRef));
 //! * the order an object lists its members in ([`DefinitionMemberPositionOrder`]).
 //!
@@ -112,11 +116,16 @@ impl DataContract {
     /// [`validate_update`](super::DataContractUpdateValidationMethodsV0::validate_update)
     /// generation 2 does, for two contracts held as the definitions they were built from.
     ///
+    /// The two contracts are held as the definitions given
+    /// ([`DataContract::held_definitions`]): the steps that judge a document type and what
+    /// the contract gains go through their own dispatchers, which read the definition each
+    /// document type holds.
+    ///
     /// # Parameters
     ///
-    /// - `definitions`: the definitions this contract, the one stored, was built from.
+    /// - `definitions`: the definitions this contract, the one stored, holds.
     /// - `new_data_contract`: the contract the update writes, built under full validation.
-    /// - `new_definitions`: the definitions `new_data_contract` was built from.
+    /// - `new_definitions`: the definitions `new_data_contract` holds.
     /// - `block_info`: the block the update is judged in.
     ///
     /// # Returns
@@ -149,6 +158,7 @@ impl DataContract {
             definitions,
             new_data_contract,
             new_definitions,
+            platform_version,
         )?;
         if !result.is_valid() {
             return Ok(result);
@@ -194,9 +204,11 @@ impl DataContract {
             return Ok(result);
         }
 
-        // The steps generation 2 adds
-        let result = new_data_contract
-            .validate_gained_requirements_of_definitions(new_definitions, Some(self))?;
+        // The steps generation 2 adds. Through the dispatcher, so the version table selects
+        // the rule: for a contract held as definitions its generation 1 reads the lists from
+        // them, and a version without the rule refuses nothing
+        let result =
+            new_data_contract.validate_gained_requirements(Some(self), platform_version)?;
         if !result.is_valid() {
             return Ok(result);
         }
@@ -210,12 +222,16 @@ impl DataContract {
     }
 
     /// `validate_update_existing_document_types` for contracts held as definitions: a document
-    /// type is never removed, and each is judged against the same type of the update.
+    /// type is never removed, and each is judged against the same type of the update, through
+    /// the document type's own dispatcher ([`DocumentTypeRef::validate_update`](crate::data_contract::document_type::DocumentTypeRef)),
+    /// so the version table selects its rules: generation 3 judges two types that hold their
+    /// definitions by the typed rules.
     fn validate_update_existing_document_types_from_definitions(
         &self,
         definitions: DataContractDefinitions,
         new_data_contract: &DataContract,
         new_definitions: DataContractDefinitions,
+        platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
         for (document_type_name, old_document_type) in self.document_types() {
             // Make sure that existing document aren't removed
@@ -232,15 +248,17 @@ impl DataContract {
                 ));
             };
 
+            // Each type of two contracts held as definitions holds its own: one that does
+            // not is the caller's error, and is not left to the rules of a type of schemas
+            definitions.of_document_type(document_type_name)?;
+            new_definitions.of_document_type(document_type_name)?;
+
             // Validate document type update rules
-            let validate_update_result = old_document_type
-                .as_ref()
-                .validate_update_from_definitions(
-                    definitions.of_document_type(document_type_name)?,
-                    new_document_type,
-                    new_definitions.of_document_type(document_type_name)?,
-                    new_data_contract.version(),
-                )?;
+            let validate_update_result = old_document_type.as_ref().validate_update(
+                new_document_type,
+                new_data_contract.version(),
+                platform_version,
+            )?;
 
             if !validate_update_result.is_valid() {
                 return Ok(SimpleConsensusValidationResult::new_with_errors(

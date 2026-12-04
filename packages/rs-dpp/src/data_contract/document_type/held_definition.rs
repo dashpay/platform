@@ -27,6 +27,7 @@ use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::{DocumentType, DocumentTypeRef};
 use crate::data_contract::DefinitionName;
 use platform_value::Value;
+#[cfg(feature = "json-conversion")]
 use platform_version::version::PlatformVersion;
 use serde::Serialize;
 #[cfg(test)]
@@ -79,8 +80,11 @@ pub struct HeldDefinition {
 }
 
 impl HeldDefinition {
-    /// Holds `definition`, with no schema written.
-    pub fn new(definition: DocumentTypeDefinition) -> Self {
+    /// Holds `definition`, with no schema written. Only this crate holds one: a definition
+    /// that was decoded, read from a schema, or written back once when its document type was
+    /// built, so that [`written_back`] always writes it. A definition built by hand may nest
+    /// deeper than one serializes, which would write back as no schema at all.
+    pub(in crate::data_contract) fn new(definition: DocumentTypeDefinition) -> Self {
         Self {
             definition: Box::new(definition),
             written_back: OnceLock::new(),
@@ -139,12 +143,6 @@ impl fmt::Debug for HeldDefinition {
     }
 }
 
-impl From<DocumentTypeDefinition> for HeldDefinition {
-    fn from(definition: DocumentTypeDefinition) -> Self {
-        Self::new(definition)
-    }
-}
-
 /// The definitions a contract's document types refer to (`$defs`), typed, with the `$defs`
 /// they write back to once something asks for them.
 #[derive(Clone)]
@@ -154,8 +152,9 @@ pub struct HeldSchemaDefinitions {
 }
 
 impl HeldSchemaDefinitions {
-    /// Holds `definitions`, with no `$defs` written.
-    pub fn new(definitions: SchemaDefinitions) -> Self {
+    /// Holds `definitions`, with no `$defs` written. Only this crate holds them, as it alone
+    /// holds a document type's definition ([`HeldDefinition::new`]).
+    pub(in crate::data_contract) fn new(definitions: SchemaDefinitions) -> Self {
         Self {
             definitions,
             written_back: OnceLock::new(),
@@ -217,12 +216,6 @@ impl fmt::Debug for HeldSchemaDefinitions {
     }
 }
 
-impl From<SchemaDefinitions> for HeldSchemaDefinitions {
-    fn from(definitions: SchemaDefinitions) -> Self {
-        Self::new(definitions)
-    }
-}
-
 /// A contract's `$defs` as the contract holds them: the JSON schemas of a contract built from
 /// schemas, or the typed definitions of a contract built from definitions. Never both, so a
 /// reader cannot take one form for the other.
@@ -268,8 +261,10 @@ impl From<BTreeMap<DefinitionName, Value>> for HeldSchemaDefs {
     }
 }
 
-impl From<SchemaDefinitions> for HeldSchemaDefs {
-    fn from(definitions: SchemaDefinitions) -> Self {
+impl HeldSchemaDefs {
+    /// The `$defs` of a contract held as typed definitions, `definitions`. Only this crate
+    /// holds them, as it alone holds a document type's definition ([`HeldDefinition::new`]).
+    pub(in crate::data_contract) fn of_definitions(definitions: SchemaDefinitions) -> Self {
         HeldSchemaDefs::Definitions(HeldSchemaDefinitions::new(definitions))
     }
 }
@@ -407,6 +402,10 @@ impl DocumentType {
     /// (`==`). Of a type holding a schema and one holding a definition, the schema is read as
     /// a definition ([`DocumentTypeDefinition::try_from_schema`]) and the two compared with
     /// it: a schema that does not read is no definition's. Nothing is written back.
+    ///
+    /// Compiled with the `json-conversion` feature, which reads a schema as a definition: a
+    /// build without it cannot tell two forms apart, and has no answer to give.
+    #[cfg(feature = "json-conversion")]
     pub fn declares_the_same_as(&self, other: &Self, platform_version: &PlatformVersion) -> bool {
         match (self.definition(), other.definition()) {
             (Some(_), Some(_)) | (None, None) => self == other,
@@ -426,26 +425,7 @@ impl DocumentType {
         &self,
         platform_version: &PlatformVersion,
     ) -> Option<Self> {
-        let definition =
-            DocumentTypeDefinition::try_from_schema(self.as_ref().schema_lent(), platform_version)
-                .ok()?;
-        let mut v2: DocumentTypeV2 = match self.clone() {
-            DocumentType::V0(v0) => v0.into(),
-            DocumentType::V1(v1) => v1.into(),
-            DocumentType::V2(v2) => v2,
-        };
-        v2.schema = Value::Null;
-        v2.definition = Some(HeldDefinition::new(definition));
-        Some(DocumentType::V2(v2))
-    }
-
-    /// A schema is read as a definition with the `json-conversion` feature only.
-    #[cfg(not(feature = "json-conversion"))]
-    pub(in crate::data_contract) fn holding_its_definition(
-        &self,
-        _platform_version: &PlatformVersion,
-    ) -> Option<Self> {
-        None
+        self.as_ref().holding_its_definition(platform_version)
     }
 }
 
@@ -456,6 +436,26 @@ impl<'a> DocumentTypeRef<'a> {
             DocumentTypeRef::V0(_) | DocumentTypeRef::V1(_) => None,
             DocumentTypeRef::V2(v2) => v2.definition(),
         }
+    }
+
+    /// This type, which holds a schema, as a type of its own holding the definition its
+    /// schema reads as in the schema's place. `None` for a schema that does not read as a
+    /// definition.
+    #[cfg(feature = "json-conversion")]
+    pub(in crate::data_contract) fn holding_its_definition(
+        self,
+        platform_version: &PlatformVersion,
+    ) -> Option<DocumentType> {
+        let definition =
+            DocumentTypeDefinition::try_from_schema(self.schema_lent(), platform_version).ok()?;
+        let mut v2: DocumentTypeV2 = match self {
+            DocumentTypeRef::V0(v0) => v0.clone().into(),
+            DocumentTypeRef::V1(v1) => v1.clone().into(),
+            DocumentTypeRef::V2(v2) => v2.clone(),
+        };
+        v2.schema = Value::Null;
+        v2.definition = Some(HeldDefinition::new(definition));
+        Some(DocumentType::V2(v2))
     }
 
     /// The typed definition the type holds, with the schema it writes back to once asked for.

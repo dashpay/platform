@@ -182,7 +182,7 @@ impl DataContractV1 {
                 keywords,
                 description,
             },
-            definitions.map(HeldSchemaDefs::from),
+            definitions.map(HeldSchemaDefs::of_definitions),
             document_types,
         )
     }

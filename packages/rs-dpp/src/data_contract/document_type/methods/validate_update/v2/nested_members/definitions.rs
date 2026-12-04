@@ -32,6 +32,7 @@ use crate::data_contract::document_type::typed_update_rule::refuses;
 use crate::data_contract::document_type::DocumentTypeRef;
 use crate::validation::SimpleConsensusValidationResult;
 use indexmap::IndexMap;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A document type, or a property of one, as its definition writes it: what the rules of the
@@ -478,11 +479,14 @@ impl<'a> GainedObjects<'a> {
         path: Option<&str>,
     ) -> Option<String> {
         let read = self.schemas_read(schemas);
+        // Built once for the level, on the first member that is an object
+        let properties = OnceCell::new();
         new.iter().find_map(|(name, new_property)| {
             let DocumentPropertyType::Object(new_members) = &new_property.property_type else {
                 return None;
             };
-            let member_schemas = member_schemas(&read, name);
+            let member_schemas =
+                member_schemas(properties.get_or_init(|| properties_of(&read)), name);
             let path = member_path(path, name);
             match old.get(name).map(|property| &property.property_type) {
                 Some(DocumentPropertyType::Object(old_members)) => self
@@ -536,12 +540,14 @@ impl<'a> GainedObjects<'a> {
         if let Some(refusal) = past_max_properties(path, names.len(), read.iter().copied()) {
             return Some(refusal);
         }
+        // Built once for the level, on the first member that is an object
+        let properties = OnceCell::new();
         members.iter().find_map(|(name, member)| {
             let DocumentPropertyType::Object(member_members) = &member.property_type else {
                 return None;
             };
             self.first_unmeetable_list_of_gained_object(
-                member_schemas(&read, name),
+                member_schemas(properties.get_or_init(|| properties_of(&read)), name),
                 member_members,
                 &member_path(Some(path), name),
             )
@@ -575,11 +581,25 @@ impl<'a> GainedObjects<'a> {
     }
 }
 
-/// The schemas written for the member `name` in `read`: the entries of their `properties` under
-/// that name.
-fn member_schemas<'a>(read: &[Written<'a>], name: &str) -> Vec<Written<'a>> {
+/// The `properties` of each schema of `read`, as written, in the order of `read`: what the
+/// members of one object are looked up in. Built once for the object, since each lookup of a
+/// member would otherwise build every one of them again.
+fn properties_of<'a>(read: &[Written<'a>]) -> Vec<BTreeMap<&'a str, Written<'a>>> {
     read.iter()
-        .filter_map(|written| written.properties_as_written().get(name).copied())
+        .map(|written| written.properties_as_written())
+        .collect()
+}
+
+/// The schemas written for the member `name` of an object: the entries under that name of
+/// `properties`, the `properties` of the schemas read for the object ([`properties_of`]), in
+/// their order.
+fn member_schemas<'a>(
+    properties: &[BTreeMap<&'a str, Written<'a>>],
+    name: &str,
+) -> Vec<Written<'a>> {
+    properties
+        .iter()
+        .filter_map(|properties| properties.get(name).copied())
         .collect()
 }
 

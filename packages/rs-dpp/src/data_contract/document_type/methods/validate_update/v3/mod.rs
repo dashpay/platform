@@ -15,6 +15,14 @@ impl DocumentTypeRef<'_> {
     ///
     /// A document type of a contract stored before protocol version 16 holds its JSON schema,
     /// and is judged by generation 2, as it was, against the schema of the new type.
+    ///
+    /// Where this type holds a definition and the new one a schema, the new type is read as
+    /// the definition its schema declares and the two are judged by the typed rules, as the
+    /// contract check does for a contract a client built from JSON
+    /// ([`DataContract::validate_update`] generation 3): the transition the client then builds
+    /// carries that definition, so this is the verdict a node gives. A node never holds the
+    /// two this way, since the contract an update carries is built from definitions. A schema
+    /// that reads as no definition is one no transition carries, and is left to generation 2.
     #[inline(always)]
     pub(super) fn validate_update_v3(
         &self,
@@ -29,7 +37,28 @@ impl DocumentTypeRef<'_> {
                 new_definition,
                 new_contract_version,
             ),
-            _ => self.validate_update_v2(new_document_type, new_contract_version, platform_version),
+            (Some(definition), None) => {
+                let carried = new_document_type.holding_its_definition(platform_version);
+                match carried
+                    .as_ref()
+                    .and_then(|carried| Some((carried.as_ref(), carried.definition()?)))
+                {
+                    Some((carried, new_definition)) => self.validate_update_from_definitions(
+                        definition,
+                        carried,
+                        new_definition,
+                        new_contract_version,
+                    ),
+                    None => self.validate_update_v2(
+                        new_document_type,
+                        new_contract_version,
+                        platform_version,
+                    ),
+                }
+            }
+            (None, _) => {
+                self.validate_update_v2(new_document_type, new_contract_version, platform_version)
+            }
         }
     }
 }

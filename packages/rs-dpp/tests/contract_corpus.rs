@@ -8,7 +8,7 @@ use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use dpp::data_contract::document_type::schema::validation_schema::SchemaKeyword;
 use dpp::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
-use dpp::data_contract::document_type::{ContractSchemaDefinitions, DocumentType, HeldSchemaDefs};
+use dpp::data_contract::document_type::{ContractSchemaDefinitions, DocumentType};
 use dpp::data_contract::schema::DataContractSchemaMethodsV0;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::DataContract;
@@ -599,10 +599,28 @@ fn should_build_every_corpus_document_type_from_its_definition_as_from_its_schem
             SchemaDefinitions::try_from_schema_defs(schema_defs, platform_version)
                 .unwrap_or_else(|error| panic!("{origin} `$defs` do not read: {error}"))
         });
-        // The typed definitions as a contract built from them holds them: a type built from
-        // its definition is compiled with these, and one built from its schema with the
-        // `$defs` of the loaded contract, so neither is compiled from the other's form
-        let held_definitions = definitions.clone().map(HeldSchemaDefs::from);
+        // The contract held as the definitions its schemas read as, built from its format
+        // version 3 as a node builds the contract a transition carries. A type built from its
+        // definition is compiled with the definitions this contract holds, and one built from
+        // its schema with the `$defs` of the loaded contract, so neither is compiled from the
+        // other's form
+        let held_as_definitions = DataContract::try_from_platform_versioned(
+            DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+                &loaded,
+                platform_version,
+            )
+            .unwrap_or_else(|error| panic!("{origin} does not read as definitions: {error}")),
+            false,
+            &mut vec![],
+            platform_version,
+        )
+        .unwrap_or_else(|error| panic!("{origin} does not build from its definitions: {error}"));
+        assert!(held_as_definitions.is_held_as_definitions(), "{origin}");
+        assert_eq!(
+            held_as_definitions.definitions(),
+            definitions.as_ref(),
+            "{origin}"
+        );
 
         for (name, schema) in format.document_schemas() {
             let definition = DocumentTypeDefinition::try_from_schema(schema, platform_version)
@@ -647,10 +665,7 @@ fn should_build_every_corpus_document_type_from_its_definition_as_from_its_schem
                 match (from_schema, from_definition) {
                     (Ok(from_schema), Ok(from_definition)) => {
                         assert_eq!(
-                            compiled(
-                                &from_definition,
-                                ContractSchemaDefinitions::of_held(held_definitions.as_ref())
-                            ),
+                            compiled(&from_definition, held_as_definitions.contract_definitions()),
                             compiled(&from_schema, loaded.contract_definitions()),
                             "{origin} {name} is another document type from its definition \
                              (full validation: {full_validation})"
