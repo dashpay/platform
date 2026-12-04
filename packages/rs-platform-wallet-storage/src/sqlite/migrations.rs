@@ -445,7 +445,8 @@ pub fn embedded_migrations_sql() -> Vec<String> {
 /// Undo V022 and the migrations after it, so the next [`run`] replays them
 /// over the current rows. That includes every request column of `contacts`
 /// (V024 and whatever later migration added one) and V025's DashPay
-/// backfill and outbound-account marker columns; the
+/// backfill, outbound-account marker and contact shielded address columns;
+/// the
 /// requests in them are lost, so only a database with no contact requests
 /// rewinds without loss.
 #[cfg(test)]
@@ -464,6 +465,7 @@ pub(crate) fn rewind_v022(conn: &rusqlite::Connection) {
          ALTER TABLE core_sync_state DROP COLUMN dashpay_backfill_floor; \
          ALTER TABLE account_registrations DROP COLUMN dashpay_covered_from; \
          ALTER TABLE contacts DROP COLUMN external_account_reference; \
+         ALTER TABLE contacts DROP COLUMN contact_shielded_address; \
          {request_columns}\
          DELETE FROM refinery_schema_history WHERE version >= 22;",
     ))

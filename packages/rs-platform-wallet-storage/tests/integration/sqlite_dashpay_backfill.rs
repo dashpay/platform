@@ -704,8 +704,9 @@ fn contact_request(sender: Identifier, recipient: Identifier) -> ContactRequest 
 }
 
 /// An upgraded database holds facts no earlier schema could: every
-/// established contact reads back with no outbound marker (one rebuild) and
-/// every wallet with no backfill recorded (one re-run).
+/// established contact reads back with no outbound marker (one rebuild, which
+/// reads its shielded address again) and every wallet with no backfill
+/// recorded (one re-run).
 #[test]
 fn should_upgrade_a_pre_v025_database_to_no_marker_and_no_backfill() {
     let mut conn = Connection::open_in_memory().expect("open in-memory db");
@@ -768,6 +769,7 @@ fn should_upgrade_a_pre_v025_database_to_no_marker_and_no_backfill() {
         })
         .expect("the established contact survives the upgrade");
     assert_eq!(restored.external_account_reference, None);
+    assert_eq!(restored.contact_shielded_address, None);
     assert!(dashpay_backfill::load_for_wallet(&conn, &w)
         .expect("backfill load")
         .is_empty());

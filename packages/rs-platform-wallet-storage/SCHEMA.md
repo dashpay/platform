@@ -623,6 +623,12 @@ cleared on a superseding rotation. `external_account_reference` (V025) is the
 outbound-account marker — the account reference the contact's outbound
 account was last built for — written only on established rows, NULL when
 absent; a NULL marker makes the next sweep rebuild that account once.
+`contact_shielded_address` (V025) is the 43-byte shielded address the wallet
+read from the incoming request's `encrypted_shielded_address` when it built
+that account, also written only on established rows and NULL when the
+request carries none the wallet accepted. It is stored because a restored
+marker spares the rebuild, which is the only step that reads the address
+again.
 
 A request is stored one column per `ContactRequest` field, as
 `outgoing_<field>` and `incoming_<field>` (V024). All of a side's columns are
@@ -636,15 +642,9 @@ Each BLOB request column is bounded by the crate's blob cap
 (`BLOB_SIZE_LIMIT_BYTES`): a write of a larger field is refused, and a row
 holding one is an unreadable row under the load policy.
 
-Two fields of an established contact have no column, because the wallet
-derives them and does not need them stored: `contact_account_label` and
-`contact_shielded_address` (the shielded address decrypted from the incoming
-request's `encrypted_shielded_address`). A load restores both as absent. A
-contact sweep that has the signer rebuilds the external account of a contact
-it is eligible to rebuild (not one whose payment channel is marked broken)
-and derives them again; the shielded address comes back only if the request
-carries one the wallet accepts. Until then a reloaded contact reports no
-shielded address.
+One field of an established contact has no column, because the wallet
+derives it and does not need it stored: `contact_account_label`. A load
+restores it as absent, and the next contact-info sweep derives it again.
 
 `outgoing_request` and `incoming_request` are retired: before V024 they held
 each request as a bincode record. V024 moved every record it could decode
@@ -969,4 +969,4 @@ table-rebuild migration, as V004 does.
 | V022 | `V022__core_transaction_accounting.rs` | Adds the raw-input index and original-record archive. Backfills all decodable history and repairs accounting from retained TXOs, preserving coins, claims, checkpoints and unrelated wallet state. |
 | V023 | `V023__core_locked_outpoints.rs` | Adds `core_locked_outpoints`, one row per `(wallet_id, outpoint)` the wallet keeps out of coin selection: the collateral of a registered masternode, or an outpoint locked by hand. A table of its own rather than a `core_utxos` column, because a lock can exist before its coin and outlives the coin's spend. Deleting the row unlocks the outpoint. Purely additive; an upgraded database starts with no locks. |
 | V024 | `V024__contact_request_columns.rs` | Adds one nullable column per `ContactRequest` field for each of a row's two requests (`contacts.outgoing_<field>`, `contacts.incoming_<field>`; 22 columns), including `encrypted_shielded_address` (the DashPay v3 `encryptedShieldedAddress` of a contact request), which no stored request has. A typed step (`sqlite::migrations::v024`) then moves each bincode record in `outgoing_request` / `incoming_request` into the columns and sets the record column NULL. A record that does not decode fails the migration under `Strict`; under `Recovery` it is skipped and stays in its record column, and that side of the row reads as having no request. The two record columns are retired, not dropped. |
-| V025 | `V025__dashpay_backfill.rs` | Adds the DashPay coreHeight backfill record as nullable columns: `core_sync_state.dashpay_backfill_floor` / `dashpay_backfill_rewound_from` (its extent, both set or both NULL) and `account_registrations.dashpay_covered_from` (per covered `'dashpay_receiving'` account), plus nullable `contacts.external_account_reference` (outbound-account marker). Purely additive; an upgraded database reads back "no backfill recorded" and no marker for every wallet, so the first launch re-runs the backfill once (dashpay/platform#4302). |
+| V025 | `V025__dashpay_backfill.rs` | Adds the DashPay coreHeight backfill record as nullable columns: `core_sync_state.dashpay_backfill_floor` / `dashpay_backfill_rewound_from` (its extent, both set or both NULL) and `account_registrations.dashpay_covered_from` (per covered `'dashpay_receiving'` account), plus nullable `contacts.external_account_reference` (outbound-account marker) and `contacts.contact_shielded_address` (CHECK: NULL or exactly 43 bytes; the address the wallet read from the incoming request, restored beside the marker). Purely additive; an upgraded database reads back "no backfill recorded" and no marker for every wallet, so the first launch re-runs the backfill once (dashpay/platform#4302). |
