@@ -439,6 +439,58 @@ mod tests {
         .contains(&EmergencySwitch::KeyTypeMlDsa65));
     }
 
+    /// An SLH_DSA_SHA2_128S key has its own switch too, apart from the ML_DSA_65 one: the two
+    /// schemes rest on different assumptions, so the evonodes can stop either and leave the
+    /// other signing.
+    #[test]
+    fn should_gate_an_slh_dsa_sha2_128s_key_with_its_own_switch() {
+        let update_adding = |key_type| {
+            StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(
+                IdentityUpdateTransitionV0 {
+                    add_public_keys: vec![IdentityPublicKeyInCreation::V0(
+                        IdentityPublicKeyInCreationV0 {
+                            key_type,
+                            ..Default::default()
+                        },
+                    )],
+                    ..Default::default()
+                },
+            ))
+        };
+        assert_eq!(EmergencySwitch::KeyTypeSlhDsaSha2128s.id(), 12);
+        assert_eq!(
+            switches(&batch(), Some(KeyType::SLH_DSA_SHA2_128S)),
+            vec![EmergencySwitch::KeyTypeSlhDsaSha2128s]
+        );
+        assert_eq!(
+            switches(
+                &update_adding(KeyType::SLH_DSA_SHA2_128S),
+                Some(KeyType::ECDSA_SECP256K1)
+            ),
+            vec![
+                EmergencySwitch::KeyTypeEcdsaSecp256k1,
+                EmergencySwitch::KeyTypeSlhDsaSha2128s
+            ]
+        );
+        assert_eq!(
+            switches(
+                &update_adding(KeyType::ML_DSA_65),
+                Some(KeyType::SLH_DSA_SHA2_128S)
+            ),
+            vec![
+                EmergencySwitch::KeyTypeMlDsa65,
+                EmergencySwitch::KeyTypeSlhDsaSha2128s
+            ]
+        );
+        for (added, signing) in [
+            (KeyType::ML_DSA_65, KeyType::ML_DSA_65),
+            (KeyType::BLS12_381, KeyType::ECDSA_SECP256K1),
+        ] {
+            assert!(!switches(&update_adding(added), Some(signing))
+                .contains(&EmergencySwitch::KeyTypeSlhDsaSha2128s));
+        }
+    }
+
     #[test]
     fn should_gate_a_spend_from_a_platform_address_and_not_a_transition_without_inputs() {
         let transfer = StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(

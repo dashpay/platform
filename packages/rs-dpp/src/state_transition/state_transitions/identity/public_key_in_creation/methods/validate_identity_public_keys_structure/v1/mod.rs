@@ -10,6 +10,7 @@ use crate::state_transition::public_key_in_creation::accessors::{
 use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use crate::util::ml_dsa_65;
 use crate::util::ml_kem;
+use crate::util::slh_dsa_sha2_128s;
 use crate::validation::SimpleConsensusValidationResult;
 use crate::{ProtocolError, PublicKeyValidationError};
 use platform_version::version::PlatformVersion;
@@ -19,9 +20,10 @@ const HASH_KEY_DATA_SIZE: usize = 20;
 
 impl IdentityPublicKeyInCreation {
     /// v1 runs the v0 checks, then decides which keys may carry a budget or an expiry, then
-    /// refuses an ML_DSA_65, ML_KEM_768 or ML_KEM_1024 key for a purpose it cannot serve, then
-    /// checks the size of each hash key's, each ML_DSA_65 key's and each ML-KEM key's data,
-    /// and that the data of an ML-KEM key is an encapsulation key.
+    /// refuses an ML_DSA_65, SLH_DSA_SHA2_128S, ML_KEM_768 or ML_KEM_1024 key for a purpose it
+    /// cannot serve, then checks the size of each hash key's, each ML_DSA_65 key's, each
+    /// SLH_DSA_SHA2_128S key's and each ML-KEM key's data, and that the data of an ML-KEM key
+    /// is an encapsulation key.
     ///
     /// Limits exist to hand an application a key that can only do so much, so they are only
     /// allowed on AUTHENTICATION keys below the MASTER security level: the master key is what
@@ -50,6 +52,11 @@ impl IdentityPublicKeyInCreation {
     /// a key that fails the check, so such a key is not stored. The check cannot show that
     /// anyone holds the private key, and an ML-KEM key gives no proof of possession: it
     /// carries no signature. Both key types exist from protocol version 16, like ML_DSA_65.
+    ///
+    /// An SLH_DSA_SHA2_128S key is held to the same two rules, for the same reasons: its data
+    /// must be the 32 bytes of an encoded public key, every string of that size being one, and
+    /// it signs, so it is refused for ENCRYPTION and DECRYPTION. It exists from protocol
+    /// version 16 as well and is as unreachable here before it.
     #[inline(always)]
     pub(super) fn validate_identity_public_keys_structure_v1(
         identity_public_keys_with_witness: &[IdentityPublicKeyInCreation],
@@ -104,7 +111,7 @@ impl IdentityPublicKeyInCreation {
                 );
                 match identity_public_key.key_type() {
                     // A key that signs cannot encrypt or decrypt.
-                    KeyType::ML_DSA_65 => for_encryption_or_decryption,
+                    KeyType::ML_DSA_65 | KeyType::SLH_DSA_SHA2_128S => for_encryption_or_decryption,
                     // A key to encrypt to cannot sign.
                     KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => !for_encryption_or_decryption,
                     KeyType::ECDSA_SECP256K1
@@ -147,6 +154,8 @@ impl IdentityPublicKeyInCreation {
                     KeyType::ML_DSA_65 => ml_dsa_65::PUBLIC_KEY_SIZE,
                     KeyType::ML_KEM_768 => ml_kem::ML_KEM_768_ENCAPSULATION_KEY_SIZE,
                     KeyType::ML_KEM_1024 => ml_kem::ML_KEM_1024_ENCAPSULATION_KEY_SIZE,
+                    // Unreachable before protocol version 16, in the same way.
+                    KeyType::SLH_DSA_SHA2_128S => slh_dsa_sha2_128s::PUBLIC_KEY_SIZE,
                     KeyType::ECDSA_SECP256K1 | KeyType::BLS12_381 => return None,
                 };
                 let problem = if data.len() != required_size {
@@ -510,8 +519,114 @@ mod tests {
         assert_eq!(reported_key_ids, vec![0, 2]);
     }
 
-    /// The rule is about the ML_DSA_65 key type alone: a key of a type that could be
-    /// registered for ENCRYPTION or DECRYPTION before still can.
+    /// Every string of 32 bytes is an encoded SLH-DSA-SHA2-128s public key and no other is, so
+    /// data of another size is refused here, before any proof of possession is looked at.
+    #[test]
+    fn should_reject_slh_dsa_sha2_128s_key_data_that_is_not_32_bytes() {
+        for data_len in [0, 16, 20, 31, 33, 48, 64, 1952] {
+            let result = validate(&[key_with_data(1, KeyType::SLH_DSA_SHA2_128S, data_len)]);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::InvalidIdentityPublicKeyDataError(e)
+                    )] if e.public_key_id() == 1
+                ),
+                "{data_len} bytes: {:?}",
+                result.errors
+            );
+        }
+        let result = validate(&[key_with_data(1, KeyType::SLH_DSA_SHA2_128S, 32)]);
+        assert!(result.is_valid(), "{:?}", result.errors);
+    }
+
+    fn slh_dsa_sha2_128s_key(
+        id: u32,
+        purpose: Purpose,
+        security_level: SecurityLevel,
+    ) -> IdentityPublicKeyInCreation {
+        IdentityPublicKeyInCreationV0 {
+            id,
+            key_type: KeyType::SLH_DSA_SHA2_128S,
+            purpose,
+            security_level,
+            contract_bounds: None,
+            read_only: false,
+            data: BinaryData::new(vec![id as u8 + 2; 32]),
+            signature: BinaryData::default(),
+        }
+        .into()
+    }
+
+    /// An SLH_DSA_SHA2_128S key signs and cannot encrypt or decrypt, so one registered for
+    /// either purpose would be a key nobody can use. Every such key of the set is reported,
+    /// together with the ML_DSA_65 keys the same rule refuses.
+    #[test]
+    fn should_reject_an_slh_dsa_sha2_128s_key_for_encryption_or_decryption() {
+        for purpose in [Purpose::ENCRYPTION, Purpose::DECRYPTION] {
+            let result = validate(&[slh_dsa_sha2_128s_key(1, purpose, SecurityLevel::MEDIUM)]);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(e)
+                    )] if e.public_key_id() == 1
+                        && e.key_type() == KeyType::SLH_DSA_SHA2_128S
+                        && e.purpose() == purpose
+                ),
+                "{purpose:?}: {:?}",
+                result.errors
+            );
+        }
+
+        let result = validate(&[
+            slh_dsa_sha2_128s_key(0, Purpose::ENCRYPTION, SecurityLevel::MEDIUM),
+            slh_dsa_sha2_128s_key(1, Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+            ml_dsa_65_key(2, Purpose::DECRYPTION, SecurityLevel::MEDIUM),
+            slh_dsa_sha2_128s_key(3, Purpose::DECRYPTION, SecurityLevel::MEDIUM),
+        ]);
+        let reported: Vec<_> = result
+            .errors
+            .iter()
+            .map(|error| match error {
+                ConsensusError::BasicError(
+                    BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(e),
+                ) => (e.public_key_id(), e.key_type()),
+                other => panic!("unexpected error {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            reported,
+            vec![
+                (0, KeyType::SLH_DSA_SHA2_128S),
+                (2, KeyType::ML_DSA_65),
+                (3, KeyType::SLH_DSA_SHA2_128S)
+            ]
+        );
+    }
+
+    /// An SLH_DSA_SHA2_128S key is good for every purpose a key signs for, at every security
+    /// level open to it, the master key first: it is the key the scheme is meant for.
+    #[test]
+    fn should_accept_an_slh_dsa_sha2_128s_key_at_every_signing_purpose_and_security_level() {
+        for (purpose, security_level) in [
+            (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+            (Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+            (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+            (Purpose::AUTHENTICATION, SecurityLevel::MEDIUM),
+            (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+        ] {
+            let result = validate(&[slh_dsa_sha2_128s_key(1, purpose, security_level)]);
+            assert!(
+                result.is_valid(),
+                "{purpose:?}/{security_level:?}: {:?}",
+                result.errors
+            );
+        }
+    }
+
+    /// The rule is about the ML_DSA_65 and SLH_DSA_SHA2_128S key types alone: a key of a type
+    /// that could be registered for ENCRYPTION or DECRYPTION before still can.
     #[test]
     fn should_leave_encryption_and_decryption_keys_of_other_types_alone() {
         for key_type in [KeyType::ECDSA_SECP256K1, KeyType::BLS12_381] {

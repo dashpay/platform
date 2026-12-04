@@ -88,6 +88,12 @@ impl StateTransition {
                 ))
             }
 
+            // No identity holds a key of this type before protocol version 16, so the versions
+            // before it never reach this arm.
+            KeyType::SLH_DSA_SHA2_128S => self
+                .verify_slh_dsa_sha2_128s_signature_by_public_key(public_key_bytes)
+                .map(|()| true),
+
             // per https://github.com/dashevo/platform/pull/353, signing and verification is not supported
             KeyType::BIP13_SCRIPT_HASH | KeyType::EDDSA_25519_HASH160 => Ok(true),
         }

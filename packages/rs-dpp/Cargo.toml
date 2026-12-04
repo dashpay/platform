@@ -28,6 +28,13 @@ ml-dsa = { version = "=0.1.2", default-features = false, features = ["zeroize"] 
 # ML_KEM_1024 key data is an encapsulation key (the FIPS 203 section 7.2 check), and derives the
 # key pair of a seed; see the pinned vectors in src/util/ml_kem.rs.
 ml-kem = { version = "=0.3.4", default-features = false, features = ["zeroize"] }
+# Consensus-critical exact pin: from protocol version 16 this crate decides which
+# SLH_DSA_SHA2_128S signatures verify, and makes the key pair of a private key; see the pinned
+# vectors in src/util/slh_dsa_sha2_128s.rs.
+slh-dsa = { version = "=0.2.0", default-features = false, features = ["zeroize"] }
+# Expands the 32 byte private key of an SLH_DSA_SHA2_128S key into the three values its key
+# pair is generated from; see src/util/slh_dsa_sha2_128s.rs.
+hkdf = { version = "0.12.4" }
 anyhow = { version = "1.0.81" }
 async-trait = { version = "0.1.79" }
 base64 = "0.22.1"

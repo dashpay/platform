@@ -156,6 +156,36 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      holds under another key id (`DuplicatedIdentityPublicKeyStateError`, 40206): an
 ///      identity is listed once under such a key's hash. This holds for the hash key types
 ///      too, where before this version such an update failed when its keys were written.
+///
+/// 6. **SLH_DSA_SHA2_128S identity keys**: a second key type whose signatures stay secure
+///    against a quantum computer, the SLH-DSA-SHA2-128s scheme of FIPS 205, exists from this
+///    version (`SLH_DSA_SHA2_128S_KEY_INITIAL_PROTOCOL_VERSION`). It rests on SHA-256 alone and
+///    not on the lattice problems ML_DSA_65 does, at the price of a 7,856 byte signature that
+///    is slow to make, so it suits a master key and other keys that sign seldom. Like note 4 it
+///    names no table of its own: the key type is refused while a transition is decoded, so
+///    every method reads it only from this version on.
+///    - `KeyType::SLH_DSA_SHA2_128S` is 8. Its data is the 32 byte public key, and its
+///      signature is 7,856 bytes over the signable bytes themselves:
+///      the pure scheme with the empty context string, as for ML_DSA_65. Like an ML_DSA_65 key
+///      it belongs to one identity and is found by its hash.
+///    - A transition registering one (`IdentityCreate`, `IdentityUpdate`,
+///      `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool`) is not active before
+///      this version and is refused unpaid there (`StateTransitionNotActiveError`, 10603).
+///    - Key structure validation 1 refuses key data that is not 32 bytes
+///      (`InvalidIdentityPublicKeyDataError`, 10511), and a key of the type registered for
+///      ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540).
+///    - A proof of possession that does not verify is `BasicSLHDSAError` (20020), and a
+///      transition signature that does not verify is `InvalidStateTransitionSignatureError`
+///      (20002), as for the other key types.
+///    - No limit is added for the signature's size. `max_state_transition_size` (20,480 bytes)
+///      holds two signatures of the type and not three: a transition signed with such a key
+///      can add one more, and one signed with a smaller key can add two. A larger transition
+///      is refused unpaid while it is decoded (`StateTransitionMaxSizeExceededError`, 10602),
+///      as any oversized transition is.
+///    - Checking one signature costs `verify_signature_slh_dsa_sha2_128s`, 300,000 credits, a
+///      new entry of the signature fee table that no earlier version reads.
+///    - The key type has its own emergency switch, `KeyTypeSlhDsaSha2128s` (id 12, note 2), so
+///      the evonodes can pause or turn off the scheme alone.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)

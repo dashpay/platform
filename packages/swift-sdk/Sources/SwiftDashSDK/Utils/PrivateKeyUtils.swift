@@ -252,6 +252,8 @@ public enum KeySizeValidator {
             return 32  // the seed the key pair expands from
         case .mlKem768, .mlKem1024:
             return 64  // the seed the key pair expands from
+        case .slhDsaSha2128s:
+            return 32  // the seed the key pair is generated from
         }
     }
 
