@@ -28,6 +28,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -162,6 +163,11 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
         }
     }
 
+    // The checker of the wallet shown now. A read launched in `scope` outlives
+    // a wallet or network switch, so it applies its answer only while the
+    // checker that issued it is still this one.
+    val currentChecker by rememberUpdatedState(checker)
+
     fun applyAnswer(answer: OwnProfileChecker.Answer) {
         profileChecked = answer.checked
         profileUnreadable = answer.unreadable
@@ -177,7 +183,7 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
      * read started with the editor closed must not change the mode of a
      * draft opened while it ran.
      */
-    suspend fun loadProfile(applyIf: () -> Boolean = { true }) {
+    suspend fun loadProfile(applyIf: () -> Boolean) {
         val c = checker ?: run {
             if (!applyIf()) return
             // No wallet on the selected network holds this identity (for
@@ -253,8 +259,10 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                                 // read the wallet again now: a profile that
                                 // could not be read before a create may be
                                 // readable, or found, since. Read only, and
-                                // dropped if the editor reopened meanwhile.
-                                scope.launch { loadProfile { !isEditing } }
+                                // dropped if the editor reopened or the
+                                // wallet changed meanwhile.
+                                val issuing = checker
+                                scope.launch { loadProfile { !isEditing && currentChecker === issuing } }
                             }
                             isEditing = !isEditing
                         },
@@ -368,6 +376,9 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                         val avatarUrlUpdate = profileTextFieldUpdate(avatarUrlField, snapshot, snapshot?.avatarUrl)
                         isSaving = true
                         saveError = null
+                        // The wallet this save writes to: answers read for it
+                        // are dropped once another wallet is shown.
+                        val issuing = checker
                         scope.launch {
                             try {
                                 // Before a create, ask the wallet again: a sync
@@ -381,12 +392,14 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                                     } catch (e: Exception) {
                                         // Unknown whether a profile exists:
                                         // never create over it.
+                                        if (currentChecker !== issuing) return@launch
                                         profileUnreadable = true
                                         profileChecked = false
                                         saveError = PROFILE_UNREADABLE_MESSAGE +
                                             " Your profile was not created."
                                         return@launch
                                     }
+                                    if (currentChecker !== issuing) return@launch
                                     val found = parseDashPayProfile(raw)
                                     if (found != null) {
                                         profile = found
@@ -416,7 +429,8 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                                     platformPaymentAddress = updates.getValue(DashPayPaymentAddressKind.PLATFORM),
                                     shieldedAddress = updates.getValue(DashPayPaymentAddressKind.SHIELDED),
                                 )
-                                loadProfile()
+                                // Dropped if the wallet changed meanwhile.
+                                loadProfile { currentChecker === issuing }
                                 addressEditor = null
                                 editSnapshot = null
                                 isEditing = false

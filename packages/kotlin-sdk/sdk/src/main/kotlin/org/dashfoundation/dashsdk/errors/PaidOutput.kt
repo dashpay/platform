@@ -33,9 +33,10 @@ internal inline fun <T> readingPaidOutput(
     } catch (e: DashSdkError) {
         if (e.native != null) throw e
         throw failure(what, e)
-    } catch (e: Exception) {
-        throw failure(what, e)
-    } catch (e: OutOfMemoryError) {
+    } catch (e: Throwable) {
+        // Any other failure, an Error included (an OutOfMemoryError, a class
+        // that fails to load or initialize while decoding): the paid call
+        // already went through.
         throw failure(what, e)
     }
 
@@ -66,9 +67,11 @@ internal inline fun <T> owningPaidHandle(
  * The error for an output of a paid call Kotlin cannot read: the native
  * handback failure ([HandbackNative.throwFailure], Rust's class) mapped into
  * the public hierarchy, with the decode failure kept as a suppressed
- * exception. When the heap cannot hold it, Rust's prepared handback failure
- * ([DashSdkError.preparedHandbackFailure], mapped at load); a prepared error
- * is shared, so it never takes the per-call decode failure.
+ * exception. When it cannot be built (the heap cannot hold it,
+ * [HandbackNative] fails to load, or the export returns without throwing),
+ * Rust's prepared handback failure ([DashSdkError.preparedHandbackFailure],
+ * mapped at load); a prepared error is shared, so it never takes the
+ * per-call decode failure.
  */
 internal fun handbackFailure(what: String, cause: Throwable): DashSdkError =
     try {
@@ -81,6 +84,7 @@ internal fun handbackFailure(what: String, cause: Throwable): DashSdkError =
         DashSdkError.fromNative(native).also {
             if (!DashSdkError.isPrepared(it)) it.addSuppressed(cause)
         }
-    } catch (oom: OutOfMemoryError) {
-        DashSdkError.preparedHandbackFailure ?: throw oom
+    } catch (e: Throwable) {
+        if (e is CancellationException) throw e
+        DashSdkError.preparedHandbackFailure ?: throw e
     }

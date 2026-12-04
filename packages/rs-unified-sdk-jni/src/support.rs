@@ -256,6 +256,15 @@ fn prepare(
         .and_then(|exception| env.new_global_ref(exception));
     // SAFETY: `result` owns its message; it is freed once, here.
     unsafe { platform_wallet_ffi_result_free(&mut result) };
+    // `NewGlobalRef` reports a failed allocation as a null reference, not as
+    // an error: a null one is not cached, so a later preparation retries.
+    let prepared = prepared.and_then(|global| {
+        if global.as_obj().is_null() {
+            Err(JniError::NullPtr("NewGlobalRef"))
+        } else {
+            Ok(global)
+        }
+    });
     match prepared {
         Ok(global) => {
             let _ = slot.set(global);
@@ -507,9 +516,13 @@ fn throw_built_sdk_exception_or<'local>(
     let _ = env.exception_clear();
     if let Fallback::Prepared(slot) = fallback {
         if let Some(prepared) = slot.get() {
-            let rethrown = env
-                .new_local_ref(prepared.as_obj())
-                .and_then(|local| env.throw(JThrowable::from(local)));
+            // Thrown through the global reference itself: a new local one
+            // could fail to allocate (as a null) when the heap is exhausted.
+            // SAFETY: `prepared` is a live, non-null global reference to a
+            // `DashSDKException`, held for the life of the library; the
+            // borrowed `JThrowable` deletes nothing when dropped.
+            let throwable = unsafe { JThrowable::from_raw(prepared.as_obj().as_raw()) };
+            let rethrown = env.throw(throwable);
             if rethrown.is_ok() {
                 return;
             }

@@ -52,6 +52,36 @@ class PaidOutputTest {
         assertEquals(false, error.isRetryable)
     }
 
+    /** Any Error raised while reading takes the class too, not only an OOM. */
+    @Test
+    fun shouldClassAnyErrorWhileReadingAPaidOutput() {
+        for (raised in listOf(ExceptionInInitializerError("decoder"), StackOverflowError("deep"))) {
+            val error = failureOf { throw raised } as DashSdkError
+            assertEquals(PaymentDelivery.MAYBE_SENT, error.delivery)
+            assertSame(raised, error.suppressed.single())
+        }
+    }
+
+    /**
+     * When the native handback failure cannot be built at all (here the
+     * native library is not loaded, as in every JVM test), the error is
+     * Rust's prepared handback failure, not the loading error.
+     */
+    @Test
+    fun shouldFallBackToThePreparedHandbackFailureWhenTheNativeOneCannotBeBuilt() {
+        val prepared = DashSDKException(
+            code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 4,
+            message = "prepared",
+            consensusError = null,
+            paymentDelivery = PaymentDelivery.MAYBE_SENT,
+            retryable = false,
+        )
+        DashSdkError.prepareFallbacks(prepared, arrayOf(null, null, prepared, prepared, null))
+        val error = handbackFailure("the output", IllegalStateException("unreadable"))
+        assertSame(DashSdkError.preparedHandbackFailure, error)
+        assertEquals(PaymentDelivery.MAYBE_SENT, error.delivery)
+    }
+
     @Test
     fun shouldKeepTheClassOfAnErrorMappedFromANativeResult() {
         val native = DashSdkError.fromNative(
