@@ -203,6 +203,8 @@ extension KeyType {
         case "BIP13SCRIPTHASH", "BIP13": self = .bip13ScriptHash
         case "EDDSA25519HASH160", "EDDSA": self = .eddsa25519Hash160
         case "MLDSA65": self = .mlDsa65
+        case "MLKEM768": self = .mlKem768
+        case "MLKEM1024": self = .mlKem1024
         default: return nil
         }
     }
