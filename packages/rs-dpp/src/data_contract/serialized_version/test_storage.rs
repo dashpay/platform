@@ -109,7 +109,9 @@ mod tests {
     use crate::data_contract::accessors::v0::DataContractV0Getters;
     use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
     use crate::data_contract::document_type::definitions_written_back;
-    use crate::data_contract::serialized_version::DataContractInSerializationFormat;
+    use crate::data_contract::serialized_version::{
+        DataContractInSerializationFormat, UnauthenticatedContractError,
+    };
     use crate::data_contract::DataContract;
     use crate::version::PlatformVersion;
     use serde_json::json;
@@ -229,5 +231,58 @@ mod tests {
         DataContract::try_from_platform_versioned(format, true, &mut vec![], platform_version)
             .expect("expected the contract to register");
         assert!(definitions_written_back() - before >= 3);
+    }
+
+    /// The walk a reader of unauthenticated definitions runs before it builds anything holds a
+    /// document type to reaching each of the contract's definitions once, through however
+    /// many definitions it reaches it: a definition two members of another definition refer
+    /// to is refused as one a member refers to twice is. So what one document type builds to
+    /// is no more than the contract's definitions hold, and the budget of the bounded build,
+    /// which counts a document type once it is built, never meets a document type larger
+    /// than the stored bytes.
+    #[test]
+    fn should_refuse_unauthenticated_definitions_that_reach_one_definition_twice_through_another() {
+        let platform_version = PlatformVersion::latest();
+        let leaf = json!({
+            "type": "object",
+            "properties": { "v": { "type": "integer", "position": 0 } },
+            "additionalProperties": false,
+        });
+        let referring = |name: &str, position: u32| json!({ "$ref": format!("#/$defs/{name}"), "position": position });
+        let through_another = contract_of_schemas(
+            63,
+            1,
+            json!({
+                "item": {
+                    "type": "object",
+                    "properties": { "p": referring("twice", 0) },
+                    "additionalProperties": false,
+                },
+            }),
+            Some(json!({
+                "leaf": leaf,
+                "twice": {
+                    "type": "object",
+                    "properties": { "a": referring("leaf", 0), "b": referring("leaf", 1) },
+                    "additionalProperties": false,
+                },
+            })),
+            false,
+        )
+        .expect("expected the contract to load from its schemas");
+        let format = DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+            &through_another,
+            platform_version,
+        )
+        .expect("expected the contract as definitions");
+
+        let refusal = format
+            .ensure_definitions_walk_before_unvalidated_build(platform_version)
+            .expect_err("expected the walk to refuse the definitions");
+        assert!(refusal.to_string().contains("contains cycles"), "{refusal}");
+        assert!(matches!(
+            DataContract::try_from_unauthenticated_stored_format(format, platform_version),
+            Err(UnauthenticatedContractError::DefinitionsWalk(_))
+        ));
     }
 }

@@ -240,8 +240,9 @@ impl DataContract {
     /// stored nowhere. A definition shared through `$defs` is stored once and built into every
     /// document type that refers to it, so the stored bytes alone do not bound what a contract
     /// builds to, and this size does. Compiling a document type needs the `validation`
-    /// feature: without it a contract held as definitions is refused here from protocol
-    /// version 16, as storing a contract compiled is.
+    /// feature: without it a contract held as definitions that has a document type is
+    /// refused here from protocol version 16, as storing a contract compiled is. One with no
+    /// document type has none to compile, and is measured in every build.
     pub fn serialize_to_storage_bytes_with_capped_sizes(
         &self,
         platform_version: &PlatformVersion,

@@ -6,8 +6,17 @@
 //! definitions (format version 3, from protocol version 16) holds no compiled document type:
 //! each is built from its definition, and what a build makes of the bytes is not bounded by
 //! their length. [`DataContract::try_from_unauthenticated_stored_format`] is the build for
-//! such a reader, bounded so that bytes no node stored cost it no more than the bytes of a
-//! contract a node could have stored.
+//! such a reader. It refuses bytes no node stored early, and what it does before it refuses
+//! is bounded:
+//!
+//! * one document type builds to no more than the contract's definitions hold, since the
+//!   walk that runs first holds a document type to reaching each definition once;
+//! * the build stops after the first document type that takes the document types built so
+//!   far, by a lower bound of what they compile to, over the cap a stored contract is held
+//!   to, so it keeps at most that cap and one document type more;
+//! * the walk itself visits the contract's definitions once for each document type, so it
+//!   costs the number of document types times the size of the definitions, both within
+//!   `max_serialized_size`, and keeps nothing.
 //!
 //! A mempool and a block build a transition's contract, and a node reads its state, through
 //! [`DataContract::try_from_platform_versioned`], as before.
@@ -91,12 +100,17 @@ impl DataContract {
     /// 1. The definitions pass the depth, `$ref` cycle and reference walk of registration
     ///    before anything is built
     ///    ([`DataContractInSerializationFormat::ensure_definitions_walk_before_unvalidated_build`]).
-    ///    It is linear in the definitions, and holds each document type to reaching each of
-    ///    the contract's definitions once, so one document type is built in time linear in
-    ///    the definitions.
+    ///    It holds each document type to reaching each of the contract's definitions once,
+    ///    through however many definitions it reaches it, so one document type is built in
+    ///    time linear in the definitions and to no more than they hold. The walk visits the
+    ///    contract's definitions once for each document type, whether or not the document
+    ///    type refers to any: the number of document types times the size of the
+    ///    definitions, both held by the size the caller held the bytes to. It runs before
+    ///    the budget of the next step and is not counted by it.
     /// 2. The document types are built one at a time, and a lower bound of what each
     ///    compiles to is added to a running sum ([`CompiledSizeFloorBudget`]). Once the sum
-    ///    is over `max_compiled_contract_size` the build stops: registration and Drive hold a
+    ///    is over `max_compiled_contract_size` the build stops, after the document type that
+    ///    took it over, which is built whole first: registration and Drive hold a
     ///    stored contract's bytes plus its compiled document types to that cap
     ///    ([`Self::serialize_to_storage_bytes_with_capped_sizes`]), and the sum never exceeds
     ///    the compiled document types, so no stored contract is refused.

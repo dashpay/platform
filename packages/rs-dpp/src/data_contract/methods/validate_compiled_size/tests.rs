@@ -557,11 +557,30 @@ fn should_build_a_contract_just_under_the_compiled_size_cap_from_unauthenticated
         contract
     );
 
-    // One more document type, and the size check refuses the contract
-    assert!(!registered(types + 1)
+    // One more document type, and the size check refuses the contract for what it compiles
+    // to, with its carried bytes still within their own cap
+    let over = registered(types + 1);
+    let measured = over
+        .serialize_to_storage_bytes_with_capped_sizes(platform_version)
+        .expect("expected to measure the contract");
+    assert!(
+        measured.carried_size
+            <= platform_version.dpp.contract_versions.max_serialized_size as usize
+    );
+    assert!(measured.compiled_size > max_compiled_size);
+    let result = over
         .validate_compiled_size(&mut vec![], platform_version)
-        .expect("expected to validate")
-        .is_valid());
+        .expect("expected to validate");
+    assert!(
+        matches!(
+            result.errors.as_slice(),
+            [ConsensusError::BasicError(
+                BasicError::DataContractCompiledMaxSizeExceededError(_)
+            )]
+        ),
+        "{:?}",
+        result.errors
+    );
 }
 
 #[test]
