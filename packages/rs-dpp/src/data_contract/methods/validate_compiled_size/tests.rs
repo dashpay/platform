@@ -658,6 +658,22 @@ fn should_hold_a_contract_of_definitions_read_untrusted_to_the_size_a_node_store
         );
     }
 
+    // Bytes that do not decode are refused with what is wrong with them, not with the size,
+    // however many bytes follow: only a contract that runs out of the window is too long
+    let mut invalid = vec![3u8];
+    invalid.extend(std::iter::repeat_n(0xfc, 2 * bytes.len()));
+    for full_validation in [false, true] {
+        let message =
+            DataContract::versioned_deserialize_untrusted(&invalid, full_validation, &one_under)
+                .expect_err("expected bytes that do not decode to be refused")
+                .to_string();
+        assert!(
+            message.contains("unable to deserialize DataContract")
+                && !message.contains("do not end within"),
+            "{message}"
+        );
+    }
+
     // A contract of schemas is not held to it here: its build is as it always was
     let schemas = fixture_contract()
         .into_schema_holding()

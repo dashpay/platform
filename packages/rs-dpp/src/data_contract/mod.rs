@@ -13,6 +13,7 @@ use derive_more::From;
 
 use bincode::config::{BigEndian, Config, Configuration, Limit, NoLimit, Varint};
 use bincode::enc::write::SizeWriter;
+use bincode::error::DecodeError;
 use bincode::Encode;
 use once_cell::sync::Lazy;
 
@@ -401,7 +402,11 @@ fn decode_serialization_format_untrusted<C: Config>(
     };
     let (format, consumed): (DataContractInSerializationFormat, usize) =
         bincode::borrow_decode_from_slice_untrusted(window, config).map_err(|e| {
-            if window.len() < data.len() {
+            // Only the decoder running out of a window shorter than the bytes says the
+            // contract is longer than the window: any other error is the bytes' own
+            let ran_out_of_the_window =
+                window.len() < data.len() && matches!(e, DecodeError::UnexpectedEnd { .. });
+            if ran_out_of_the_window {
                 PlatformDeserializationError(format!(
                     "unable to deserialize {what}: its typed definitions do not end within \
                      the {max_definitions_size} bytes a node stores a contract in"
@@ -439,6 +444,8 @@ const DEFINITIONS_FORMAT_VERSION: u32 = 3;
 /// refuses to register one, so such a contract is read here without validation, with the
 /// bounded build: a client built without the feature reads the contract a node answers with
 /// from protocol version 16, and what it wrote with one, as it reads a contract of schemas.
+/// The reader with a decoding limit of its own promises validation and does not fall back
+/// ([`build_untrusted_under_registration_rules`]).
 fn build_untrusted(
     format: DataContractInSerializationFormat,
     full_validation: bool,
@@ -447,22 +454,38 @@ fn build_untrusted(
     let registration_rules_apply = full_validation
         && (cfg!(feature = "validation")
             || !matches!(format, DataContractInSerializationFormat::V3(_)));
-    let built = if registration_rules_apply {
-        DataContract::try_from_untrusted_format_under_registration_rules(format, platform_version)
-    } else {
-        DataContract::try_from_unauthenticated_stored_format(
-            format.into_schema_form(),
-            platform_version,
-        )
-    };
-    built.map_err(|error| match error {
+    if registration_rules_apply {
+        return build_untrusted_under_registration_rules(format, platform_version);
+    }
+    DataContract::try_from_unauthenticated_stored_format(
+        format.into_schema_form(),
+        platform_version,
+    )
+    .map_err(untrusted_build_error)
+}
+
+/// The contract an untrusted entry point builds from `format` under the rules of
+/// registration, bounded as [`build_untrusted`] says, and with no other read to fall back
+/// on: in a build without the `validation` feature a contract of typed definitions is
+/// refused as not supported. For a reader whose callers are promised validation.
+fn build_untrusted_under_registration_rules(
+    format: DataContractInSerializationFormat,
+    platform_version: &PlatformVersion,
+) -> Result<DataContract, ProtocolError> {
+    DataContract::try_from_untrusted_format_under_registration_rules(format, platform_version)
+        .map_err(untrusted_build_error)
+}
+
+/// The error an untrusted entry point gives for a contract its bounded build refused.
+fn untrusted_build_error(error: UnauthenticatedContractError) -> ProtocolError {
+    match error {
         UnauthenticatedContractError::Build(error)
         | UnauthenticatedContractError::DefinitionsWalk(error) => error,
         error @ (UnauthenticatedContractError::IndexListsTooManyProperties { .. }
         | UnauthenticatedContractError::BuildsPastCompiledSizeCap { .. }) => {
             PlatformDeserializationError(format!("unable to deserialize DataContract: {error}"))
         }
-    })
+    }
 }
 
 fn no_limit_config() -> Configuration<BigEndian, Varint, NoLimit> {
@@ -603,10 +626,12 @@ impl PlatformLimitDeserializableFromVersionedStructureUntrusted for DataContract
             "DataContract with limit",
             platform_version,
         )?;
-        // we always want to validate when we have a limit, because limit means the data isn't coming from Drive
-        build_untrusted(
+        // we always want to validate when we have a limit, because limit means the data isn't coming from Drive.
+        // With no read to fall back on: a build without the rules of registration refuses a
+        // contract of typed definitions here, where the other untrusted readers read it
+        // without validation
+        build_untrusted_under_registration_rules(
             data_contract_in_serialization_format,
-            true,
             platform_version,
         )
     }

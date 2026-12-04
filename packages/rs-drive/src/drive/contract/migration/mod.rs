@@ -4,7 +4,9 @@ mod rekey_unsigned_integer_index_values;
 mod rewrite_contracts_as_definitions;
 mod strip_unknown_document_schema_properties;
 
-pub use rewrite_contracts_as_definitions::{ContractKeptInState, ContractsRewrittenAsDefinitions};
+pub use rewrite_contracts_as_definitions::{
+    ContractKeptInState, ContractsRewrittenAsDefinitions, KEPT_CONTRACTS_REPORTED,
+};
 
 use crate::drive::contract::DataContractFetchInfo;
 use crate::drive::Drive;

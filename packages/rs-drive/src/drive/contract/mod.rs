@@ -19,7 +19,9 @@ mod insert;
 #[cfg(feature = "server")]
 mod migration;
 #[cfg(feature = "server")]
-pub use migration::{ContractKeptInState, ContractsRewrittenAsDefinitions};
+pub use migration::{
+    ContractKeptInState, ContractsRewrittenAsDefinitions, KEPT_CONTRACTS_REPORTED,
+};
 /// The banlist and the suspension list a moderated contract keeps.
 pub mod moderation;
 #[cfg(feature = "server")]

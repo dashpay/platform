@@ -149,27 +149,30 @@ impl DataContract {
     ///
     /// 1. The bytes decode, and a contract is read from them as a node reads its state.
     /// 2. Each of its schemas reads as a typed definition.
-    /// 3. A node reads a contract back from the definitions' bytes.
-    /// 4. A client reading a proof builds a contract from them too
+    /// 3. The definitions' bytes are within `max_serialized_size`, and are no more than
+    ///    `stored`: the rewrite keeps the storage flags of the element a contract is stored
+    ///    in, which account for the bytes it was stored in. Definitions take about half the
+    ///    bytes of the schemas they stand for, and more only where there is next to nothing
+    ///    to declare: a contract with no document type whose `$defs` are empty takes one
+    ///    byte more. These two need nothing built, and come before anything is.
+    /// 4. A client reading a proof builds a contract from the definitions
     ///    ([`DataContract::try_from_unauthenticated_stored_format`]): a contract a node
-    ///    stores is one a proof of it can be read with.
-    /// 5. Each document type of the contract read back compiles to what the one of the
+    ///    stores is one a proof of it can be read with. That build stops once the document
+    ///    types compile to more than a node stores, so it comes before the next, which
+    ///    builds them all.
+    /// 5. A node reads a contract back from the definitions' bytes.
+    /// 6. Each document type of the contract read back compiles to what the one of the
     ///    stored contract compiles to, in the stored form of a document type, which holds
     ///    everything a node derives from a declaration: properties, indexes, rules, and what
     ///    the type's documents are checked against.
-    /// 6. The two are the same contract in every other field
+    /// 7. The two are the same contract in every other field
     ///    ([`DataContract::declares_the_same_as`]).
-    /// 7. A reader that applies the rules of registration, as a client reading under full
+    /// 8. A reader that applies the rules of registration, as a client reading under full
     ///    validation does, is not refused from the definitions a contract it read from the
     ///    schemas.
-    /// 8. Storing the contract read back gives the bytes written, within the two sizes a
-    ///    stored contract is held to (`max_serialized_size`, `max_compiled_contract_size`):
-    ///    a contract stored before protocol version 15 was never held to the second.
-    /// 9. The definitions take no more bytes than `stored`: the rewrite keeps the storage
-    ///    flags of the element a contract is stored in, which account for the bytes it was
-    ///    stored in. Definitions take about half the bytes of the schemas they stand for,
-    ///    and more only where there is next to nothing to declare: a contract with no
-    ///    document type whose `$defs` are empty takes one byte more.
+    /// 9. Storing the contract read back gives the bytes written, and with its document
+    ///    types compiled it is within `max_compiled_contract_size`: a contract stored before
+    ///    protocol version 15 was never held to that size.
     ///
     /// No step returns an error for what a stored contract holds: a contract is rewritten or
     /// kept. The one error is a `platform_version` that does not store a contract as typed
@@ -225,10 +228,28 @@ fn rewritten(
     let definitions = DataContractInSerializationFormat::V3(definitions);
     let bytes = bincode::encode_to_vec(&definitions, PLATFORM_BINCODE_CONFIG)
         .map_err(|error| ContractKeptAsStored::DefinitionsDoNotBuild(error.to_string()))?;
-    let read_back = DataContract::versioned_deserialize_trusted(&bytes, false, platform_version)
-        .map_err(|error| ContractKeptAsStored::DefinitionsDoNotBuild(error.to_string()))?;
+
+    // The two limits on the bytes come first: they need nothing built
+    let max_serialized_size = u64::from(platform_version.dpp.contract_versions.max_serialized_size);
+    if bytes.len() as u64 > max_serialized_size {
+        return Err(ContractKeptAsStored::PastSerializedSizeCap {
+            size: bytes.len() as u64,
+            max_size: max_serialized_size,
+        });
+    }
+    if bytes.len() > stored.len() {
+        return Err(ContractKeptAsStored::TakesMoreBytes {
+            size: bytes.len() as u64,
+            stored_size: stored.len() as u64,
+        });
+    }
+    // Then the build that stops once the document types compile past what a node stores,
+    // before the one that builds them all: a contract stored before protocol version 15 was
+    // held to no such size
     DataContract::try_from_unauthenticated_stored_format(definitions.clone(), platform_version)
         .map_err(|error| ContractKeptAsStored::NotReadFromAProof(error.to_string()))?;
+    let read_back = DataContract::versioned_deserialize_trusted(&bytes, false, platform_version)
+        .map_err(|error| ContractKeptAsStored::DefinitionsDoNotBuild(error.to_string()))?;
 
     for (name, document_type) in loaded.document_types() {
         let another =
@@ -280,18 +301,14 @@ fn rewritten(
         }
     }
 
+    // The bytes are the ones Drive stores for the contract read back, and the size they are
+    // measured at with the compiled document types, which the bounded build only bounded
+    // from below, is within the cap
     let stored_again = read_back
         .serialize_to_storage_bytes_with_capped_sizes(platform_version)
         .map_err(|error| ContractKeptAsStored::NotStoredAsRewritten(Some(error.to_string())))?;
     if stored_again.bytes != bytes {
         return Err(ContractKeptAsStored::NotStoredAsRewritten(None));
-    }
-    let max_serialized_size = u64::from(platform_version.dpp.contract_versions.max_serialized_size);
-    if stored_again.carried_size as u64 > max_serialized_size {
-        return Err(ContractKeptAsStored::PastSerializedSizeCap {
-            size: stored_again.carried_size as u64,
-            max_size: max_serialized_size,
-        });
     }
     if let Some(max_compiled_size) = platform_version
         .system_limits
@@ -302,12 +319,6 @@ fn rewritten(
         return Err(ContractKeptAsStored::PastCompiledSizeCap {
             size: stored_again.compiled_size as u64,
             max_size: max_compiled_size,
-        });
-    }
-    if bytes.len() > stored.len() {
-        return Err(ContractKeptAsStored::TakesMoreBytes {
-            size: bytes.len() as u64,
-            stored_size: stored.len() as u64,
         });
     }
     Ok(Some(bytes))

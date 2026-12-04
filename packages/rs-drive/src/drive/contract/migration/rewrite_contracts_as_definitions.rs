@@ -31,9 +31,16 @@ pub struct ContractsRewrittenAsDefinitions {
     pub bytes_before: u64,
     /// The bytes the rewritten contracts are stored in now.
     pub bytes_after: u64,
-    /// The stored contracts left in the bytes they were stored in, with why.
-    pub kept: Vec<ContractKeptInState>,
+    /// How many stored contracts were left in the bytes they were stored in.
+    pub kept: usize,
+    /// The first of them, with why: at most [`KEPT_CONTRACTS_REPORTED`]. Each one kept is
+    /// logged as it is met, so the walk holds no more than these however many it keeps.
+    pub first_kept: Vec<ContractKeptInState>,
 }
+
+/// How many of the stored contracts it kept [`Drive::rewrite_contracts_as_definitions`]
+/// reports with their reason.
+pub const KEPT_CONTRACTS_REPORTED: usize = 32;
 
 /// A stored contract [`Drive::rewrite_contracts_as_definitions`] left as it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,7 +117,7 @@ impl Drive {
             contracts = outcome.contracts,
             rewritten = outcome.rewritten,
             already_definitions = outcome.already_definitions,
-            kept = outcome.kept.len(),
+            kept = outcome.kept,
             bytes_before = outcome.bytes_before,
             bytes_after = outcome.bytes_after,
             "rewrote the contracts in state to their typed definitions"
@@ -280,11 +287,14 @@ impl Drive {
                 reason,
                 "left a stored contract with its schemas"
             );
-            outcome.kept.push(ContractKeptInState {
-                contract_id: *contract_id,
-                revision_key: revision_key.map(<[u8]>::to_vec),
-                reason,
-            });
+            outcome.kept += 1;
+            if outcome.first_kept.len() < KEPT_CONTRACTS_REPORTED {
+                outcome.first_kept.push(ContractKeptInState {
+                    contract_id: *contract_id,
+                    revision_key: revision_key.map(<[u8]>::to_vec),
+                    reason,
+                });
+            }
         };
         let definitions = match DataContract::stored_bytes_as_definitions(stored, platform_version)?
         {
@@ -321,7 +331,9 @@ impl Drive {
 
 #[cfg(test)]
 mod tests {
-    use super::{ContractsRewrittenAsDefinitions, HISTORY_REVISIONS_PER_READ};
+    use super::{
+        ContractsRewrittenAsDefinitions, HISTORY_REVISIONS_PER_READ, KEPT_CONTRACTS_REPORTED,
+    };
     use crate::drive::contract::paths::{contract_keeping_history_root_path, contract_root_path};
     use crate::drive::Drive;
     use crate::query::QueryResultType;
@@ -545,7 +557,8 @@ mod tests {
         assert_eq!(outcome.contracts, 8);
         assert_eq!(outcome.rewritten, 12);
         assert_eq!(outcome.already_definitions, 0);
-        assert_eq!(outcome.kept, vec![]);
+        assert_eq!(outcome.kept, 0);
+        assert_eq!(outcome.first_kept, vec![]);
         assert!(outcome.bytes_after < outcome.bytes_before, "{outcome:?}");
         assert_ne!(root_hash(&drive), root_before);
 
@@ -649,7 +662,8 @@ mod tests {
                 outcome.rewritten, revisions as usize,
                 "{revisions} revisions"
             );
-            assert_eq!(outcome.kept, vec![]);
+            assert_eq!(outcome.kept, 0);
+            assert_eq!(outcome.first_kept, vec![]);
 
             let after = stored_items(&drive, contract.id());
             assert_eq!(after.len(), before.len());
@@ -681,15 +695,13 @@ mod tests {
         }
     }
 
-    /// A contract whose schema holds a keyword a node passes over, for which a typed
-    /// definition has no place, is left in the bytes it is stored in, listed with the reason,
-    /// and read as before.
-    #[test]
-    fn should_leave_a_contract_whose_schema_reads_as_no_definition_as_it_is_stored() {
-        let latest = PlatformVersion::latest();
+    /// A fixture contract built at protocol version 15 whose schema holds a keyword a node
+    /// passes over, for which a typed definition has no place.
+    fn contract_reading_as_no_definition(keeps_history: bool) -> DataContract {
         let compiled_version = version(COMPILED_VERSION);
-        let drive = setup_drive_with_initial_state_structure(None);
-        let fixture = get_data_contract_fixture(None, 0, COMPILED_VERSION).data_contract_owned();
+        let mut fixture =
+            get_data_contract_fixture(None, 0, COMPILED_VERSION).data_contract_owned();
+        fixture.config_mut().set_keeps_history(keeps_history);
         let mut format = DataContractInSerializationFormat::try_from_platform_versioned(
             fixture,
             compiled_version,
@@ -704,9 +716,61 @@ mod tests {
             .as_map_mut()
             .expect("expected a schema to be a map")
             .push((Value::Text("notAKeyword".to_string()), Value::Bool(true)));
-        let contract =
-            DataContract::try_from_platform_versioned(format, false, &mut vec![], compiled_version)
-                .expect("expected the contract to build from its schemas");
+        DataContract::try_from_platform_versioned(format, false, &mut vec![], compiled_version)
+            .expect("expected the contract to build from its schemas")
+    }
+
+    /// The walk counts every stored contract it keeps and reports the first of them with
+    /// their reason, no more than a fixed number however many it keeps: a contract keeping
+    /// its history can hold any number of revisions that are kept.
+    #[test]
+    fn should_report_no_more_than_the_first_stored_contracts_it_keeps() {
+        let compiled_version = version(COMPILED_VERSION);
+        let drive = setup_drive_with_initial_state_structure(None);
+        let mut contract = contract_reading_as_no_definition(true);
+        let revisions = KEPT_CONTRACTS_REPORTED as u32 + 5;
+        for revision in 1..=revisions {
+            contract.set_version(revision);
+            drive
+                .apply_contract(
+                    &contract,
+                    BlockInfo {
+                        time_ms: u64::from(revision) * 1_000,
+                        ..Default::default()
+                    },
+                    true,
+                    None,
+                    None,
+                    compiled_version,
+                )
+                .expect("expected to apply the contract");
+        }
+        drive.cache.data_contracts.clear();
+        let root_before = root_hash(&drive);
+
+        let outcome = rewrite(&drive);
+        assert_eq!(outcome.contracts, 1);
+        assert_eq!(outcome.rewritten, 0);
+        assert_eq!(outcome.kept, revisions as usize);
+        assert_eq!(outcome.first_kept.len(), KEPT_CONTRACTS_REPORTED);
+        // The first revisions, in the order of their keys
+        let stored = stored_items(&drive, contract.id());
+        for (kept, (key, ..)) in outcome.first_kept.iter().zip(&stored) {
+            assert_eq!(kept.contract_id, contract.id().to_buffer());
+            assert_eq!(kept.revision_key.as_ref(), Some(key));
+        }
+        assert_eq!(root_hash(&drive), root_before);
+    }
+
+    /// A contract whose schema holds a keyword a node passes over, for which a typed
+    /// definition has no place, is left in the bytes it is stored in, listed with the reason,
+    /// and read as before.
+    #[test]
+    fn should_leave_a_contract_whose_schema_reads_as_no_definition_as_it_is_stored() {
+        let latest = PlatformVersion::latest();
+        let compiled_version = version(COMPILED_VERSION);
+        let drive = setup_drive_with_initial_state_structure(None);
+        let contract = contract_reading_as_no_definition(false);
         drive
             .apply_contract(
                 &contract,
@@ -724,7 +788,8 @@ mod tests {
         let outcome = rewrite(&drive);
         assert_eq!(outcome.contracts, 1);
         assert_eq!(outcome.rewritten, 0);
-        let [kept] = outcome.kept.as_slice() else {
+        assert_eq!(outcome.kept, 1);
+        let [kept] = outcome.first_kept.as_slice() else {
             panic!("expected the contract to be kept as stored: {outcome:?}");
         };
         assert_eq!(kept.contract_id, contract.id().to_buffer());

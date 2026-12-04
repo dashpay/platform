@@ -28,13 +28,17 @@ pub fn data_contract_from_caller_bytes(
 mod tests {
     use super::data_contract_from_caller_bytes;
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
+    use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
     use dpp::data_contract::DataContract;
+    use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
     use dpp::serialization::{
         PlatformDeserializableWithBytesLenFromVersionedStructureUntrusted,
+        PlatformLimitDeserializableFromVersionedStructureUntrusted,
         PlatformSerializableWithPlatformVersion,
     };
     use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
     use dpp::version::PlatformVersion;
+    use dpp::ProtocolError;
 
     /// The bytes a node answers a `getDataContract` query with, at the protocol version given.
     fn answered(contract: &DataContract, platform_version: &PlatformVersion) -> Vec<u8> {
@@ -83,6 +87,39 @@ mod tests {
             assert_eq!(consumed, bytes.len());
             assert_eq!(read, dpns, "protocol version {protocol_version}");
         }
+    }
+
+    /// The reader with a decoding limit of its own promises its callers validation. In this
+    /// build, which has no rule of registration for a contract of typed definitions, it
+    /// refuses one as not supported, where the reader these verifiers use reads the same
+    /// bytes without validation.
+    #[test]
+    fn should_refuse_definitions_in_the_reader_that_promises_validation() {
+        let platform_version = PlatformVersion::latest();
+        let dpns = load_system_data_contract(SystemDataContract::DPNS, platform_version)
+            .expect("expected the DPNS contract");
+        let mut format = DataContractInSerializationFormat::try_from_data_contract_for_client(
+            &dpns,
+            platform_version,
+        )
+        .expect("expected the contract in the format clients are given");
+        let DataContractInSerializationFormat::V3(definitions) = &mut format else {
+            panic!("expected a contract of typed definitions");
+        };
+        // One small document type, so the contract decodes within that reader's limit
+        definitions
+            .document_definitions
+            .retain(|name, _| name == "preorder");
+        assert_eq!(definitions.document_definitions.len(), 1);
+        let bytes = dpp::bincode::encode_to_vec(&format, PLATFORM_BINCODE_CONFIG)
+            .expect("expected the contract to encode");
+
+        let read = data_contract_from_caller_bytes(&bytes, platform_version)
+            .expect("expected the verifiers' reader to read the contract");
+        assert!(read.document_type_for_name("preorder").is_ok());
+        let error = DataContract::versioned_limit_deserialize_untrusted(&bytes, platform_version)
+            .expect_err("expected the reader that promises validation to refuse the contract");
+        assert!(matches!(error, ProtocolError::NotSupported(_)), "{error}");
     }
 
     /// A contract of JSON schemas is still read with the checks a build without the rules of

@@ -212,7 +212,8 @@ fn should_keep_a_contract_whose_schema_reads_as_no_definition() {
 
 /// A `$ref` to a place inside a definition of the contract resolves for the readers of a
 /// schema, and names no definition for the readers of typed definitions: the contract reads
-/// as definitions that build no contract, and is kept as stored.
+/// as definitions that build no contract, for the reader of a proof, which is asked first,
+/// as for a node, and is kept as stored.
 #[test]
 fn should_keep_a_contract_whose_definitions_build_no_contract() {
     let schema_defs: BTreeMap<String, Value> = [(
@@ -245,7 +246,8 @@ fn should_keep_a_contract_whose_definitions_build_no_contract() {
     let kept = kept(&stored);
     assert_matches!(
         &kept,
-        ContractKeptAsStored::DefinitionsDoNotBuild(_),
+        ContractKeptAsStored::NotReadFromAProof(refusal)
+            if refusal.contains("does not name a definition of the contract"),
         "{kept}"
     );
 }
@@ -320,6 +322,18 @@ fn should_keep_a_contract_over_a_size_a_stored_contract_is_held_to() {
             size,
             max_size,
         }) if max_size == rewritten.len() as u64 && size > max_size
+    );
+
+    // Far over the cap, the build that stops once the document types compile past it is the
+    // one that refuses the contract, after its first document types and before the build
+    // that builds them all
+    let mut far_under = PlatformVersion::latest().clone();
+    far_under.system_limits.max_compiled_contract_size = Some(100);
+    assert_matches!(
+        outcome_under(&far_under),
+        StoredContractAsDefinitions::Kept(ContractKeptAsStored::NotReadFromAProof(refusal))
+            if refusal.contains("document types compile to at least")
+                && refusal.contains("over the 100 bytes")
     );
 }
 
