@@ -64,7 +64,7 @@ final class ShieldedStateWipeTests: XCTestCase {
             walletId: walletId, accountIndex: 0, fvkBytes: Data(repeating: 1, count: 96)))
     }
 
-    func testShouldFailWithNothingDeletedWhileAWalletWithShieldedRowsHasNoNetwork() throws {
+    func testShouldDeleteTheRowsOfAWalletWhoseNetworkIsUnknown() throws {
         let container = try DashModelContainer.createInMemory()
         let unknownNetworkWallet = Data(repeating: 0x63, count: 32)
         let context = ModelContext(container)
@@ -78,13 +78,9 @@ final class ShieldedStateWipeTests: XCTestCase {
 
         let rc = wipe(Unmanaged.passUnretained(handler).toOpaque(), Network.testnet.ffiValue)
 
-        XCTAssertNotEqual(rc, 0)
-        XCTAssertEqual(
-            Set(try walletIds(PersistentShieldedSyncState.self, container, \.walletId)),
-            [testnetWallet, unknownNetworkWallet])
-        XCTAssertEqual(
-            Set(try walletIds(PersistentShieldedViewingKey.self, container, \.walletId)),
-            [testnetWallet, unknownNetworkWallet])
+        XCTAssertEqual(rc, 0)
+        XCTAssertTrue(try walletIds(PersistentShieldedSyncState.self, container, \.walletId).isEmpty)
+        XCTAssertTrue(try walletIds(PersistentShieldedViewingKey.self, container, \.walletId).isEmpty)
     }
 
     func testShouldDeleteTheRowsOfAWalletWithNoWalletRow() throws {

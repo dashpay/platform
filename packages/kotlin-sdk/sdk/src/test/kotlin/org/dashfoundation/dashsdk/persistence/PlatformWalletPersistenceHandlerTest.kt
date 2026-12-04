@@ -607,7 +607,7 @@ class PlatformWalletPersistenceHandlerTest {
             db.shieldedDao().getAllSyncStates().count { it.walletId.contentEquals(wallet) }
 
     @Test
-    fun shieldedWipeFailsWithNothingDeletedWhileAWalletWithShieldedRowsHasNoNetwork() = runTest {
+    fun shieldedWipeDropsTheRowsOfAWalletWhoseNetworkIsUnknown() = runTest {
         val testnetWallet = ByteArray(32) { 0x63 }
         val unknownNetworkWallet = ByteArray(32) { 0x64 }
         db.walletDao().upsert(WalletEntity(testnetWallet, networkRaw = Network.TESTNET.ffiValue))
@@ -615,10 +615,10 @@ class PlatformWalletPersistenceHandlerTest {
         seedShieldedRows(testnetWallet)
         seedShieldedRows(unknownNetworkWallet)
 
-        assertNotEquals(0, handler.onWipeShieldedState(Network.TESTNET.ffiValue))
+        assertEquals(0, handler.onWipeShieldedState(Network.TESTNET.ffiValue))
 
-        assertEquals(2, shieldedRowsOf(testnetWallet))
-        assertEquals(2, shieldedRowsOf(unknownNetworkWallet))
+        assertEquals(0, shieldedRowsOf(testnetWallet))
+        assertEquals(0, shieldedRowsOf(unknownNetworkWallet))
     }
 
     @Test

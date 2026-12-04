@@ -576,7 +576,9 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// viewing keys, notes, outgoing notes, sync watermarks and activity of
     /// every wallet it holds on that network, whether or not the wallet is
     /// loaded. One atomic deletion: it completes, or it fails with the rows
-    /// in place.
+    /// in place. Rows of a wallet whose network the backend does not know go
+    /// too: they may be `network`'s, and refusing them would fail every retry
+    /// of the Clear after its native reset.
     ///
     /// Called only by a shielded Clear, after the native reset and before
     /// the Clear returns, while every other shielded operation on the

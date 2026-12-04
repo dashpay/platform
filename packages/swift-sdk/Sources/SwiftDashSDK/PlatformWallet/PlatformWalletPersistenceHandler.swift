@@ -26,12 +26,6 @@ private enum AssetLockPersistenceError: Error {
     case requiresChangeset
 }
 
-private enum ShieldedWipeError: Error {
-    /// A wallet with shielded rows has no network yet, so its rows may be
-    /// the wiped network's.
-    case walletNetworkUnknown
-}
-
 struct LiveModelFetcher: ModelFetching {
     func fetch<T: PersistentModel>(
         _ descriptor: FetchDescriptor<T>,
@@ -6597,9 +6591,12 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// `walletId` column alone so the note blobs are never loaded. Rows of a
     /// wallet with no wallet row belong to no wallet on any network and go
     /// too, as a wallet deletion would have taken them. Rows of a wallet
-    /// whose network is not yet known throw with nothing deleted: they may
-    /// be `network`'s. A failed read or save rolls the context back and
-    /// throws, leaving the rows in place.
+    /// whose network is not yet known go as well, as the SQLite persister
+    /// drops them: they may be `network`'s, and refusing them would fail
+    /// every retried Clear after its native reset. Such a wallet, which has
+    /// no network only until its metadata lands, loses its host-only
+    /// shielded history on any network's Clear. A failed read or save
+    /// rolls the context back and throws, leaving the rows in place.
     func wipeShieldedState(network: Network) throws {
         try onQueue {
             let networkRaw = network.rawValue
@@ -6625,10 +6622,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                         doomed.append(walletId)
                         continue
                     }
-                    guard let walletNetwork = wallet.networkRaw else {
-                        throw ShieldedWipeError.walletNetworkUnknown
-                    }
-                    if walletNetwork == networkRaw {
+                    if wallet.networkRaw == nil || wallet.networkRaw == networkRaw {
                         doomed.append(walletId)
                     }
                 }

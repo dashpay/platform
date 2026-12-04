@@ -4333,9 +4333,11 @@ class PlatformWalletPersistenceHandler(
      * Shielded rows carry no wallet FK, so they are enumerated from the
      * shielded tables. Rows of a wallet with no wallet row belong to no
      * wallet on any network and go too, as a wallet deletion would have
-     * taken them. Rows of a wallet whose network is not yet known fail the
-     * wipe with nothing deleted: they may be [network]'s, and reporting
-     * success with them in place would let a later bind restore them.
+     * taken them. Rows of a wallet whose network is not yet known go as
+     * well, as the SQLite persister drops them: they may be [network]'s, and
+     * refusing them would fail every retried Clear after its native reset.
+     * Such a wallet, which has no network only until its metadata lands,
+     * loses its host-only shielded history on any network's Clear.
      */
     override fun onWipeShieldedState(network: Int): Int = guarded {
         runBlockingResult {
@@ -4344,13 +4346,8 @@ class PlatformWalletPersistenceHandler(
                 val doomed = ArrayList<ByteArray>()
                 for (walletId in dao.getShieldedWalletIds()) {
                     val wallet = database.walletDao().getByWalletId(walletId)
-                    when {
-                        wallet == null -> doomed += walletId
-                        wallet.networkRaw == null -> {
-                            Log.e(TAG, "shielded wipe refused: a wallet with shielded rows has no network")
-                            return@withTransaction 1
-                        }
-                        wallet.networkRaw == network -> doomed += walletId
+                    if (wallet == null || wallet.networkRaw == null || wallet.networkRaw == network) {
+                        doomed += walletId
                     }
                 }
                 for (walletId in doomed) {
