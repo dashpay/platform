@@ -11,8 +11,13 @@ final class TokenPriceTierInputTests: XCTestCase {
         TokenPriceTierInput(id: id, amountText: amount, priceText: price)
     }
 
-    /// The form's `@State` default: a value that differed between two
-    /// reads froze the app (see `TokenSetPriceActionViewTests`).
+    /// The form's `@State` default. SwiftUI re-creates a destination's
+    /// struct every time the screen that links to it re-evaluates, and takes
+    /// a struct that differs from the last one for a changed destination. A
+    /// default that differed between two creations (a row id minted with
+    /// `UUID()` did) made the navigation update and the linking screen's
+    /// re-evaluation feed each other without end: opening the Set Price form
+    /// froze the app.
     func testShouldStartEveryFormWithTheSameSingleEmptyRow() {
         XCTAssertEqual(TokenPriceTierInput.initialRows, TokenPriceTierInput.initialRows)
         XCTAssertEqual(TokenPriceTierInput.initialRows, [row("", "")])
