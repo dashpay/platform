@@ -210,4 +210,31 @@ class OwnProfileCheckGateTest {
         assertTrue(shown.last().checked)
         assertTrue("polling stops once the shown answer is checked", job.isCompleted)
     }
+
+    /**
+     * The screen decides what is shown: while its state says unchecked (an
+     * answer refused while the editor is open, a save that found the profile
+     * unreadable), the poll goes on even though the checker took a checked
+     * answer before.
+     */
+    @Test
+    fun shouldPollWhileTheScreenShowsAnUncheckedAnswer() = runTest {
+        val checker = OwnProfileChecker(readProfile = { "{\"displayName\":\"Alice\"}" }, readLastSync = { 1_000L })
+        assertTrue(checker.take(checker.read()))
+        var screenChecked = false
+        var reads = 0
+        val job = launch {
+            checker.pollUntilChecked(intervalMs = 2_000, shownChecked = { screenChecked }) { reads += 1 }
+        }
+        runCurrent()
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(2, reads)
+        assertFalse(job.isCompleted)
+
+        screenChecked = true
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertTrue(job.isCompleted)
+    }
 }

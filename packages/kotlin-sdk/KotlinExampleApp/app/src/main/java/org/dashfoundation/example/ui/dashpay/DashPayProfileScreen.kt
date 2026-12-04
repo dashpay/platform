@@ -209,9 +209,14 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
     // Until the wallet has answered, read again every two seconds: a pass
     // that finds no profile writes nothing to Room and can run between the
     // one-second samples of the sync status, so neither key above changes.
-    LaunchedEffect(checker) {
+    // Keyed on profileChecked too: a later answer that is unchecked again
+    // (an unreadable profile after a readable one) restarts the poll.
+    LaunchedEffect(checker, profileChecked) {
         val c = checker ?: return@LaunchedEffect
-        c.pollUntilChecked { answer -> if (!isEditing) applyAnswer(c, answer) }
+        if (profileChecked) return@LaunchedEffect
+        c.pollUntilChecked(shownChecked = { profileChecked }) { answer ->
+            if (!isEditing) applyAnswer(c, answer)
+        }
     }
 
     // What the screen shows: the wallet's profile, or the last known one
@@ -649,14 +654,19 @@ internal class OwnProfileChecker(
 
     /**
      * Read now and every [intervalMs], handing each answer to [onAnswer],
-     * until the answer shown ([take]n) is checked. Not until this read's own
-     * answer is: a newer, unchecked one may have been taken in its place,
-     * and with the poll gone nothing would read again.
+     * until the answer shown is checked ([shownChecked]; by default the
+     * newest one [take]n). Not until this read's own answer is: a newer,
+     * unchecked one may have been taken in its place, and with the poll gone
+     * nothing would read again.
      */
-    suspend fun pollUntilChecked(intervalMs: Long = 2_000, onAnswer: (Answer) -> Unit) {
+    suspend fun pollUntilChecked(
+        intervalMs: Long = 2_000,
+        shownChecked: () -> Boolean = ::shownAnswerChecked,
+        onAnswer: (Answer) -> Unit,
+    ) {
         while (true) {
             onAnswer(read())
-            if (shownAnswerChecked()) return
+            if (shownChecked()) return
             delay(intervalMs)
         }
     }

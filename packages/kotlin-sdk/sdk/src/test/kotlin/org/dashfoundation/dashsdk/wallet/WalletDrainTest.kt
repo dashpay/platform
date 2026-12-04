@@ -295,16 +295,25 @@ class WalletDrainTest {
     @Test
     fun shouldDropFinishedCallsOnTheNextEnterAndCountAReturningOperationAgain() {
         val walletId = ByteArray(32) { 4 }
-        val id = UUID.randomUUID()
-        val before = WalletDrainActiveCalls.trackedForTest()
-        WalletDrainActiveCalls.leave(WalletDrainActiveCalls.enter(9L, walletId, id))
-        assertTrue(!WalletDrainActiveCalls.isActive(9L, walletId, id))
+        val first = UUID.randomUUID()
+        val second = UUID.randomUUID()
+        val a = WalletDrainActiveCalls.enter(9L, walletId, first)
+        val b = WalletDrainActiveCalls.enter(9L, walletId, second)
+        WalletDrainActiveCalls.leave(a)
+        WalletDrainActiveCalls.leave(b)
+        assertTrue(!WalletDrainActiveCalls.isActive(9L, walletId, first))
+        val tracked = WalletDrainActiveCalls.trackedForTest()
+        assertTrue(tracked >= 2)
 
-        val again = WalletDrainActiveCalls.enter(9L, walletId, id)
-        assertTrue(WalletDrainActiveCalls.isActive(9L, walletId, id))
-        assertTrue("finished counters do not pile up", WalletDrainActiveCalls.trackedForTest() <= before + 1)
+        // An unrelated operation enters: both finished counters are dropped.
+        val other = WalletDrainActiveCalls.enter(9L, walletId, UUID.randomUUID())
+        assertTrue("finished counters are removed", WalletDrainActiveCalls.trackedForTest() <= tracked - 1)
+        WalletDrainActiveCalls.leave(other)
+
+        val again = WalletDrainActiveCalls.enter(9L, walletId, first)
+        assertTrue("an operation entered again is counted afresh", WalletDrainActiveCalls.isActive(9L, walletId, first))
         WalletDrainActiveCalls.leave(again)
-        assertTrue(!WalletDrainActiveCalls.isActive(9L, walletId, id))
+        assertTrue(!WalletDrainActiveCalls.isActive(9L, walletId, first))
     }
 
     /**
