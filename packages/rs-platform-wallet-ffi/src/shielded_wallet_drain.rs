@@ -25,7 +25,7 @@ use crate::error::{
 use crate::handle::Handle;
 use crate::persistence::{funding_type_from_u8, status_from_u8};
 use crate::runtime::block_on_worker;
-use crate::shielded_send::resolve_shielded_wallet;
+use crate::shielded_send::{resolve_shielded_wallet, resolve_wallet};
 use crate::types::FFINetwork;
 
 use std::sync::Arc;
@@ -221,7 +221,10 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_fund_from_wallet_drain
                     )
                 }
             };
-            let wallet = match resolve_shielded_wallet(handle, &wallet_id) {
+            // Not `resolve_shielded_wallet`: the wallet refuses an
+            // unconfigured manager itself and names a retried drain's lock as
+            // held.
+            let wallet = match resolve_wallet(handle, &wallet_id) {
                 Ok(value) => value,
                 Err(error) => return error,
             };

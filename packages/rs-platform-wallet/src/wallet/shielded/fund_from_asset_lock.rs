@@ -380,12 +380,23 @@ impl PlatformWallet {
         // funding, or while a Clear's host wipe is pending, which refuses the
         // activity write a funding ends with. Not held: the broadcast and
         // ChainLock wait below must not hold a Clear back. Its epoch fences
-        // that write against a Clear completing in between.
-        let coordinator = self.shielded_coordinator().await?;
-        let (funding_epoch, registered) = {
+        // that write against a Clear completing in between. A resume refused
+        // here names its lock as held while it is resumable: the refusal
+        // proves only that this call submitted nothing, not that the lock's
+        // Core broadcast never happened.
+        let admitted = async {
+            let coordinator = self.shielded_coordinator().await?;
             let admission = coordinator.admit().await?;
             let registered = coordinator.is_wallet_registered(self.wallet_id()).await;
-            (admission.epoch(), registered)
+            Ok::<_, PlatformWalletError>((admission.epoch(), registered))
+        }
+        .await;
+        let (funding_epoch, registered) = match (admitted, &funding) {
+            (Ok(admitted), _) => admitted,
+            (Err(error), AssetLockFunding::FromExistingAssetLock { out_point, .. }) => {
+                return Err(self.asset_locks.resume_error(error, out_point).await);
+            }
+            (Err(error), _) => return Err(error),
         };
         let (requested_recipient, _) = *recipients.first().expect("preflight enforces len() == 1");
 

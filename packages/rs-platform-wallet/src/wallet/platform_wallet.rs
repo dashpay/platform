@@ -1961,10 +1961,17 @@ impl PlatformWallet {
             // Refused before anything is read, built or sent.
             .ok_or_else(|| {
                 PlatformWalletError::ShieldedStoreError(
-                    "shielded support is not configured on this wallet manager".to_string(),
+                    "shielded support is not configured on this wallet manager: call configure_shielded first".to_string(),
                 )
                 .before_dispatch()
             })
+    }
+
+    /// `Ok` once the manager's `configure_shielded` has run; otherwise the
+    /// [`Self::shielded_coordinator`] refusal, which is `NotSent`.
+    #[cfg(feature = "shielded")]
+    pub async fn ensure_shielded_configured(&self) -> Result<(), PlatformWalletError> {
+        self.shielded_coordinator().await.map(|_| ())
     }
 
     /// Point a wallet built outside a manager at `coordinator`, as the

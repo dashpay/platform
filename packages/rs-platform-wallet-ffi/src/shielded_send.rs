@@ -1279,7 +1279,8 @@ fn map_asset_lock_funding_result(
         | PlatformWalletError::AssetLockFundsAwaitingFinality { .. } => e.into(),
         PlatformWalletError::TransactionBroadcast(_)
         | PlatformWalletError::TransactionBroadcastUnconfirmed(_) => e.into(),
-        // Refused before any lock is built: the host runs Clear again first.
+        // The host runs Clear again first; a resume refused there names its
+        // lock as held.
         PlatformWalletError::ShieldedClearIncomplete => e.into(),
         // The fold keeps the error's own payment-delivery class: a
         // `FinalityTimeout` here holds its asset lock (`LockHeld`), a
@@ -3301,9 +3302,9 @@ unsafe fn platform_wallet_manager_shielded_resume_fund_from_asset_lock_inner(
         vout: out_point_ffi.vout,
     };
 
-    // The wallet resolves the manager's coordinator itself; this refuses an
-    // unconfigured manager before the mnemonic is resolved.
-    let wallet = match resolve_shielded_wallet(handle, &wallet_id) {
+    // Not `resolve_shielded_wallet`: the wallet refuses an unconfigured
+    // manager itself and names the resumed lock as held.
+    let wallet = match resolve_wallet(handle, &wallet_id) {
         Ok(p) => p,
         Err(result) => return result,
     };
@@ -3716,15 +3717,24 @@ pub(crate) fn resolve_wallet_and_coordinator(
     Ok((wallet, coordinator))
 }
 
-/// The wallet half of [`resolve_wallet_and_coordinator`], with the same
-/// errors: the wallet's shielded operations resolve the manager's coordinator
-/// themselves, and this only refuses a manager without one before a caller
-/// resolves the mnemonic.
+/// [`resolve_wallet`], refused with the wallet's own answer while shielded
+/// support is not configured, so a caller resolves no mnemonic for a payment
+/// the wallet would refuse, and the refusal keeps the wallet's `NotSent`.
 pub(crate) fn resolve_shielded_wallet(
     handle: Handle,
     wallet_id: &[u8; 32],
 ) -> Result<std::sync::Arc<platform_wallet::PlatformWallet>, PlatformWalletFFIResult> {
-    resolve_wallet_and_coordinator(handle, wallet_id).map(|(wallet, _)| wallet)
+    let wallet = resolve_wallet(handle, wallet_id)?;
+    runtime()
+        .block_on(wallet.ensure_shielded_configured())
+        .map_err(|error| {
+            PlatformWalletFFIResult::err_from_wallet_error(
+                PlatformWalletFFIResultCode::ErrorWalletOperation,
+                error.to_string(),
+                &error,
+            )
+        })?;
+    Ok(wallet)
 }
 
 /// The coordinator half of [`resolve_wallet_and_coordinator`], with the same
@@ -6199,6 +6209,230 @@ mod tests {
         );
     }
 
+    /// Before `configure_shielded`, resuming a tracked, resumable lock is
+    /// refused by the wallet, which names the lock as held: it may already be
+    /// broadcast.
+    #[test]
+    fn should_hold_a_resumed_lock_refused_before_setup() {
+        use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+        use platform_wallet::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
+        use rs_sdk_ffi::{
+            dash_sdk_mnemonic_resolver_create, dash_sdk_mnemonic_resolver_destroy,
+            mnemonic_resolver_result,
+        };
+        use std::ffi::c_void;
+        use std::os::raw::c_char;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        unsafe extern "C" fn counting_resolve(
+            ctx: *const c_void,
+            _wallet_id: *const u8,
+            _out: *mut c_char,
+            _capacity: usize,
+            _out_len: *mut usize,
+        ) -> i32 {
+            (*(ctx as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
+            mnemonic_resolver_result::NOT_FOUND
+        }
+        unsafe extern "C" fn noop_destroy(_ctx: *mut c_void) {}
+
+        let out_point = dashcore::OutPoint {
+            txid: dashcore::Txid::from_byte_array([5; 32]),
+            vout: 2,
+        };
+        let manager = crate::test_fixtures::mock_manager();
+        let wallet_id = runtime().block_on(async {
+            let wallet = manager
+                .create_wallet_from_seed_bytes(
+                    dashcore::Network::Testnet,
+                    &[7; 64],
+                    WalletAccountCreationOptions::Default,
+                    Some(0),
+                )
+                .await
+                .expect("create wallet");
+            wallet
+                .wallet_manager()
+                .write()
+                .await
+                .get_wallet_info_mut(&wallet.wallet_id())
+                .expect("wallet info")
+                .tracked_asset_locks
+                .insert(
+                    out_point,
+                    TrackedAssetLock {
+                        operation_id: None,
+                        shielded_recipient: None,
+                        out_point,
+                        transaction: dashcore::Transaction {
+                            version: 3,
+                            lock_time: 0,
+                            input: vec![],
+                            output: vec![],
+                            special_transaction_payload: None,
+                        },
+                        account_index: 0,
+                        funding_type: AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                        identity_index: 0,
+                        amount: 1_000_000,
+                        status: AssetLockStatus::ChainLocked,
+                        proof: None,
+                    },
+                );
+            wallet.wallet_id()
+        });
+        let handle = PLATFORM_WALLET_MANAGER_STORAGE.insert(manager);
+        let reads = AtomicUsize::new(0);
+        let resolver = unsafe {
+            dash_sdk_mnemonic_resolver_create(
+                &reads as *const AtomicUsize as *mut c_void,
+                counting_resolve,
+                noop_destroy,
+            )
+        };
+        let recipient = valid_orchard_recipient();
+        let out_point_ffi = OutPointFFI::from(&out_point);
+
+        let mut result = unsafe {
+            platform_wallet_manager_shielded_resume_fund_from_asset_lock(
+                handle,
+                wallet_id.as_ptr(),
+                &out_point_ffi,
+                recipient.as_ptr(),
+                std::ptr::null(),
+                0,
+                resolver,
+            )
+        };
+
+        assert_eq!(
+            result.payment_delivery,
+            crate::error::PlatformWalletFFIPaymentDelivery::LockHeld,
+            "{}",
+            message_of(&result)
+        );
+        assert_eq!(result.held_asset_lock.txid, [5; 32]);
+        assert_eq!(result.held_asset_lock.vout, 2);
+        assert!(message_of(&result).contains("not configured"));
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        unsafe {
+            crate::error::platform_wallet_ffi_result_free(&mut result);
+            dash_sdk_mnemonic_resolver_destroy(resolver);
+            platform_wallet_manager_destroy(handle);
+        }
+    }
+
+    /// Before `configure_shielded`, a transfer and a self-shield on a loaded
+    /// wallet carry the wallet's own refusal, `NotSent`, and the transfer
+    /// resolves no mnemonic for it.
+    #[test]
+    fn should_refuse_shielded_sends_before_setup_as_never_sent() {
+        use rs_sdk_ffi::{
+            dash_sdk_mnemonic_resolver_create, dash_sdk_mnemonic_resolver_destroy,
+            dash_sdk_signer_create, dash_sdk_signer_destroy, mnemonic_resolver_result,
+            SignCompletionCallback,
+        };
+        use std::ffi::c_void;
+        use std::os::raw::c_char;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        unsafe extern "C" fn counting_resolve(
+            ctx: *const c_void,
+            _wallet_id: *const u8,
+            _out: *mut c_char,
+            _capacity: usize,
+            _out_len: *mut usize,
+        ) -> i32 {
+            (*(ctx as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
+            mnemonic_resolver_result::NOT_FOUND
+        }
+        unsafe extern "C" fn noop_destroy(_ctx: *mut c_void) {}
+        unsafe extern "C" fn refuse_to_sign(
+            _signer: *const c_void,
+            _pubkey: *const u8,
+            _pubkey_len: usize,
+            _key_type: u8,
+            _data: *const u8,
+            _data_len: usize,
+            completion_ctx: *mut c_void,
+            completion: SignCompletionCallback,
+        ) {
+            completion(
+                completion_ctx,
+                std::ptr::null(),
+                0,
+                1,
+                c"no key in this test".as_ptr(),
+            );
+        }
+        unsafe extern "C" fn cannot_sign(
+            _signer: *const c_void,
+            _pubkey: *const u8,
+            _pubkey_len: usize,
+            _key_type: u8,
+        ) -> bool {
+            false
+        }
+
+        let manager = crate::test_fixtures::mock_manager();
+        let wallet_id = runtime().block_on(async {
+            manager
+                .create_wallet_from_seed_bytes(
+                    dashcore::Network::Testnet,
+                    &[7; 64],
+                    WalletAccountCreationOptions::Default,
+                    Some(0),
+                )
+                .await
+                .expect("create wallet")
+                .wallet_id()
+        });
+        let handle = PLATFORM_WALLET_MANAGER_STORAGE.insert(manager);
+        let reads = AtomicUsize::new(0);
+        let resolver = unsafe {
+            dash_sdk_mnemonic_resolver_create(
+                &reads as *const AtomicUsize as *mut c_void,
+                counting_resolve,
+                noop_destroy,
+            )
+        };
+        let signer = unsafe { dash_sdk_signer_create(refuse_to_sign, cannot_sign, None) };
+        let recipient = valid_orchard_recipient();
+
+        let mut transfer = unsafe {
+            platform_wallet_manager_shielded_transfer(
+                handle,
+                wallet_id.as_ptr(),
+                resolver,
+                0,
+                recipient.as_ptr(),
+                1_000,
+                std::ptr::null(),
+            )
+        };
+        let mut shield = unsafe {
+            platform_wallet_manager_shielded_shield(handle, wallet_id.as_ptr(), 0, 0, 1_000, signer)
+        };
+
+        for result in [&transfer, &shield] {
+            assert_eq!(
+                result.payment_delivery,
+                crate::error::PlatformWalletFFIPaymentDelivery::NotSent,
+                "{}",
+                message_of(result)
+            );
+            assert!(message_of(result).contains("not configured"));
+        }
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        unsafe {
+            crate::error::platform_wallet_ffi_result_free(&mut transfer);
+            crate::error::platform_wallet_ffi_result_free(&mut shield);
+            dash_sdk_mnemonic_resolver_destroy(resolver);
+            dash_sdk_signer_destroy(signer);
+            platform_wallet_manager_destroy(handle);
+        }
+    }
+
     /// The typed asset-lock outcomes keep their own codes through this
     /// wrapper — both funding entry points (fresh build and resume) flatten
     /// everything else to `ErrorWalletOperation`, and a host that saw the
@@ -6233,6 +6467,23 @@ mod tests {
             clear_incomplete.code,
             PlatformWalletFFIResultCode::ErrorShieldedClearIncomplete
         );
+        // A resume refused there keeps the code and names its held lock.
+        let held_clear_incomplete = map_asset_lock_funding_result(
+            Err(PlatformWalletError::PaymentAlreadyDispatched {
+                held_lock: Some(out_point),
+                source: Box::new(PlatformWalletError::ShieldedClearIncomplete),
+            }),
+            "shielded resume fund-from-asset-lock",
+        );
+        assert_eq!(
+            held_clear_incomplete.code,
+            PlatformWalletFFIResultCode::ErrorShieldedClearIncomplete
+        );
+        assert_eq!(
+            held_clear_incomplete.payment_delivery,
+            crate::error::PlatformWalletFFIPaymentDelivery::LockHeld
+        );
+        assert_eq!(held_clear_incomplete.held_asset_lock.vout, 7);
 
         // The two lookup failures `asset_lock_manager_resume` reports
         // typed must not arrive flattened just because the caller came in

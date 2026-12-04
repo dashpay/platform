@@ -1174,6 +1174,128 @@ async fn should_refuse_funding_before_any_lock_without_a_shielded_coordinator() 
     assert!(persistence.staged.lock().unwrap().is_empty());
 }
 
+/// A host whose shielded wipe always fails, leaving a Clear's host wipe
+/// pending.
+#[derive(Default)]
+struct FailingWipePersistence;
+
+impl PlatformWalletPersistence for FailingWipePersistence {
+    fn store(
+        &self,
+        _wallet_id: [u8; 32],
+        _changeset: PlatformWalletChangeSet,
+    ) -> Result<(), PersistenceError> {
+        Ok(())
+    }
+
+    fn flush(&self, _wallet_id: [u8; 32]) -> Result<(), PersistenceError> {
+        Ok(())
+    }
+
+    fn load(&self) -> Result<ClientStartState, PersistenceError> {
+        Ok(ClientStartState::default())
+    }
+
+    fn persistence_capabilities(&self) -> PersistenceCapabilities {
+        PersistenceCapabilities::SHIELDED_STATE_WIPE
+    }
+
+    fn wipe_shielded_state(&self, _network: Network) -> Result<(), PersistenceError> {
+        Err(PersistenceError::backend("simulated host wipe failure"))
+    }
+}
+
+/// Resuming a tracked, resumable lock refused at the shielded admission
+/// (here, a Clear whose host wipe is pending) names the lock as held and
+/// keeps the refusal's own diagnostic: the refusal proves this call
+/// submitted nothing, not that the lock was never broadcast.
+#[tokio::test]
+async fn should_hold_a_resumed_lock_refused_while_a_host_wipe_is_pending() {
+    let (mut lock, keys) = drain_lock_fixture();
+    lock.operation_id = None;
+    lock.status = AssetLockStatus::ChainLocked;
+    let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
+    let (wallet, _persistence, coordinator, _dir, signer) =
+        signed_wallet_fixture(&lock, keys).await;
+    coordinator
+        .clear(&FailingWipePersistence)
+        .await
+        .expect_err("the host wipe fails");
+    let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
+
+    let error = wallet
+        .shielded_fund_from_asset_lock(
+            AssetLockFunding::FromExistingAssetLock {
+                out_point: lock.out_point,
+                consume_invitation_voucher: false,
+            },
+            vec![(recipient, None)],
+            &signer,
+            prover,
+            None,
+            0,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            error.dispatched_source(),
+            PlatformWalletError::ShieldedClearIncomplete
+        ),
+        "{error}"
+    );
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::LockHeld(lock.out_point),
+        "{error}"
+    );
+}
+
+/// The same resume before any shielded coordinator is configured names the
+/// lock as held too.
+#[tokio::test]
+async fn should_hold_a_resumed_lock_refused_without_a_shielded_coordinator() {
+    let (mut lock, keys) = drain_lock_fixture();
+    lock.operation_id = None;
+    lock.status = AssetLockStatus::ChainLocked;
+    let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
+    let (wallet, _persistence, signer) = unconfigured_wallet_fixture(&lock, keys).await;
+    let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
+
+    let error = wallet
+        .shielded_fund_from_asset_lock(
+            AssetLockFunding::FromExistingAssetLock {
+                out_point: lock.out_point,
+                consume_invitation_voucher: false,
+            },
+            vec![(recipient, None)],
+            &signer,
+            prover,
+            None,
+            0,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(error.dispatched_source(), PlatformWalletError::ShieldedStoreError(message)
+            if message.contains("not configured")),
+        "{error}"
+    );
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::LockHeld(lock.out_point),
+        "{error}"
+    );
+}
+
 /// A fresh lock whose first Orchard proof fails is held: the call built
 /// it, nothing was ever submitted for it, and it is still resumable, so the
 /// error names its exact outpoint for the host to resume. The proof failure

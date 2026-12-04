@@ -505,8 +505,10 @@ pub type FreeWalletLockedOutpointsFn =
     unsafe extern "C" fn(context: *mut c_void, outpoints: *const OutPointFFI, count: usize);
 /// Delete every shielded row the host keeps for `network`: the viewing keys,
 /// notes, outgoing notes, sync watermarks and activity of every wallet it
-/// holds on that network, loaded or not, in one transaction. Returns 0 once
-/// the rows are gone; non-zero leaves them in place.
+/// holds on that network, loaded or not, and of every wallet whose network it
+/// does not know, in one transaction; rows of a wallet known to be on another
+/// network stay. Returns 0 once the transaction commits; non-zero leaves the
+/// rows in place.
 ///
 /// Called only by `platform_wallet_manager_shielded_clear`, on the calling
 /// thread, after the native reset and before that call returns, with every

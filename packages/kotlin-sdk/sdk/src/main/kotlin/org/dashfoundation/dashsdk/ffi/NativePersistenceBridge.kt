@@ -1075,8 +1075,10 @@ abstract class NativePersistenceBridge {
      * row kept for [network] (an `FFINetwork` discriminant,
      * [org.dashfoundation.dashsdk.Network.ffiValue]): the viewing keys,
      * notes, outgoing notes, sync watermarks and activity of every wallet on
-     * that network, loaded or not, in one transaction. Return 0 once they are
-     * gone; non-zero leaves them in place and fails the Clear.
+     * that network, loaded or not, and of every wallet whose network is not
+     * known, in one transaction; rows of a wallet known to be on another
+     * network stay. Return 0 once the transaction commits; non-zero leaves
+     * them in place and fails the Clear.
      *
      * Native Clear calls it once, after its own reset and before it returns,
      * with every other shielded operation held out. JNI wires the slot only
