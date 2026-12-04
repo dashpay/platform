@@ -47,4 +47,59 @@ final class TokenPriceTierMarshallingTests: XCTestCase {
         XCTAssertEqual(MemoryLayout<TokenPriceTierFFI>.size, 16)
         XCTAssertEqual(MemoryLayout<TokenPriceTierFFI>.stride, 16)
     }
+
+    // MARK: Arguments the C call cannot carry
+
+    private let id32 = Data(repeating: 7, count: 32)
+
+    private func require(
+        identityId: Data? = nil,
+        contractId: Data? = nil,
+        publicNote: String? = nil,
+        groupAction: GroupActionMode = .none
+    ) throws {
+        try ManagedPlatformWallet.requireTokenSetPriceTiersArguments(
+            identityId: identityId ?? id32,
+            contractId: contractId ?? id32,
+            publicNote: publicNote,
+            groupAction: groupAction
+        )
+    }
+
+    private func assertInvalidParameter(
+        _ expression: @autoclosure () throws -> Void,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertThrowsError(try expression(), file: file, line: line) { error in
+            guard case PlatformWalletError.invalidParameter = error else {
+                return XCTFail("expected invalidParameter, got \(error)", file: file, line: line)
+            }
+        }
+    }
+
+    func testShouldAcceptArgumentsTheCallCanCarry() throws {
+        try require()
+        try require(publicNote: "weekly price", groupAction: .propose(position: 1))
+        try require(
+            groupAction: .signExisting(position: 1, actionId: id32, actionIsProposer: false)
+        )
+    }
+
+    /// Lowering a wrong-length id traps, so it is refused first.
+    func testShouldThrowForAnIdThatIsNot32Bytes() {
+        let short = Data(repeating: 7, count: 31)
+        assertInvalidParameter(try require(identityId: short))
+        assertInvalidParameter(try require(contractId: Data()))
+        assertInvalidParameter(
+            try require(
+                groupAction: .signExisting(position: 1, actionId: short, actionIsProposer: true)
+            )
+        )
+    }
+
+    /// The C string would end at the NUL and Platform would get the prefix.
+    func testShouldThrowForAPublicNoteContainingNUL() {
+        assertInvalidParameter(try require(publicNote: "visible\u{0}hidden"))
+    }
 }

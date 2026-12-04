@@ -869,6 +869,10 @@ extension ManagedPlatformWallet {
     /// hold. To clear the schedule or set one flat price call
     /// `tokenSetPrice`.
     ///
+    /// - Throws: `PlatformWalletError.invalidParameter`, before anything
+    ///   is signed or sent, for an identity, contract or group action id
+    ///   that is not 32 bytes and for a `publicNote` containing a NUL.
+    ///
     /// Same signing-key resolution and lifetime contract as
     /// `tokenTransfer` / `tokenBurn`.
     public func tokenSetPriceTiers(
@@ -880,6 +884,12 @@ extension ManagedPlatformWallet {
         groupAction: GroupActionMode = .none,
         signer: KeychainSigner
     ) async throws {
+        try ManagedPlatformWallet.requireTokenSetPriceTiersArguments(
+            identityId: identityId,
+            contractId: contractId,
+            publicNote: publicNote,
+            groupAction: groupAction
+        )
         let handle = self.handle
         let signerHandle = signer.handle
         let identityBytes = identityId.toFFIByteArray()
@@ -1050,6 +1060,31 @@ extension ManagedPlatformWallet {
     }
 
     // MARK: Helpers
+
+    /// Throws for arguments `tokenSetPriceTiers` could not hand to the C
+    /// function as given: an id that is not 32 bytes (lowering it would
+    /// trap) or a note with a NUL in it (the C string would end there and
+    /// Platform would get the prefix). This checks the shape of the call,
+    /// not the schedule.
+    static func requireTokenSetPriceTiersArguments(
+        identityId: Identifier,
+        contractId: Identifier,
+        publicNote: String?,
+        groupAction: GroupActionMode
+    ) throws {
+        guard identityId.count == 32 else {
+            throw PlatformWalletError.invalidParameter("identityId must be 32 bytes")
+        }
+        guard contractId.count == 32 else {
+            throw PlatformWalletError.invalidParameter("contractId must be 32 bytes")
+        }
+        if case .signExisting(_, let actionId, _) = groupAction, actionId.count != 32 {
+            throw PlatformWalletError.invalidParameter("actionId must be 32 bytes")
+        }
+        if let publicNote {
+            try KeyDerivation.requireNoNUL(publicNote, "publicNote")
+        }
+    }
 
     /// Run `body` with a NUL-terminated C string for `value`, or NULL
     /// when `value` is nil. Mirrors `createDataContract`'s

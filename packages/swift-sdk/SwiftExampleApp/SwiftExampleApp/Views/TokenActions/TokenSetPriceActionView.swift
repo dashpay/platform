@@ -19,7 +19,8 @@ import SwiftDashSDK
 /// price for the token; once it does, surface it as helper text and
 /// pre-fill the field.
 /// TODO: a tiered proposal can't be co-signed from this app yet — the
-/// pending-proposal query reports it without its tiers.
+/// pending-proposal query reports it without its tiers. Until it can,
+/// Tiers is not submittable on a group-gated token.
 struct TokenSetPriceActionView: View {
     let token: PersistentToken
     let identity: PersistentIdentity
@@ -76,16 +77,22 @@ struct TokenSetPriceActionView: View {
                     )
                     .font(.subheadline)
                     LabeledContent("Group position", value: "\(groupPosition)")
-                    Text(
-                        "Submitting will propose a new group action. Other group members "
-                        + "must sign before it broadcasts."
-                    )
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    if pricingMode == .tiers {
-                        Text("Other members can't co-sign a tiered price proposal from this app yet.")
-                            .font(.caption)
-                            .foregroundColor(.orange)
+                    if tiersBlockedByGroup {
+                        Text(
+                            "A tiered price can't be proposed for this token from this app yet: "
+                            + "the proposal is paid for when it is submitted, and other members "
+                            + "could not co-sign it here. Use Flat price."
+                        )
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                        .accessibilityIdentifier("tokenSetPrice.tiersGroupNotice")
+                    } else {
+                        Text(
+                            "Submitting will propose a new group action. Other group members "
+                            + "must sign before it broadcasts."
+                        )
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                     }
                 }
             }
@@ -214,9 +221,17 @@ struct TokenSetPriceActionView: View {
         case .flat:
             guard parsedPrice != nil else { return false }
         case .tiers:
-            guard parsedTiers != nil else { return false }
+            guard parsedTiers != nil, !tiersBlockedByGroup else { return false }
         }
         return managedWallet != nil
+    }
+
+    /// A tiered price on a group-gated token would be a paid proposal that
+    /// nobody could co-sign in this app (the pending-proposal query reports
+    /// it without its tiers), so the form does not submit one. Tiers are
+    /// therefore only ever sent as a single-signer change.
+    private var tiersBlockedByGroup: Bool {
+        pricingMode == .tiers && inferredGroupPosition != nil
     }
 
     /// If the change-direct-purchase-pricing rule is gated on a
@@ -264,6 +279,12 @@ struct TokenSetPriceActionView: View {
             }
             pricing = .flat(price)
         case .tiers:
+            guard !tiersBlockedByGroup else {
+                submitError = .init(
+                    message: "A tiered price can't be proposed for a group-gated token from this app yet."
+                )
+                return
+            }
             guard let tiers = parsedTiers else {
                 submitError = .init(message: "A tier amount or price is invalid.")
                 return
