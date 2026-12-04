@@ -9,6 +9,9 @@ use dpp::data_contract::config::DataContractConfig;
 use dpp::data_contract::v1::DataContractV1;
 use dpp::data_contract::{DataContract, TokenConfiguration};
 use dpp::shielded::SerializedAction;
+use dpp::state_transition::batch_transition::batched_transition::token_direct_purchase_to_pool_transition::{
+    TokenDirectPurchaseToPoolTransition, TokenDirectPurchaseToPoolTransitionV0,
+};
 use dpp::state_transition::batch_transition::batched_transition::token_shield_transition::{
     TokenShieldTransition, TokenShieldTransitionV0,
 };
@@ -172,9 +175,8 @@ async fn sdk_with(
     Arc::new(sdk)
 }
 
-/// A shield batch as the builder shapes it (one token transition, a bundle of two actions),
-/// with nothing proved or signed.
-fn shield_batch(cmx: [u8; 32], nonce: IdentityNonce) -> BatchTransition {
+/// The two actions of a deposit's bundle as the builder shapes it, the first carrying `cmx`.
+fn deposit_actions(cmx: [u8; 32]) -> Vec<SerializedAction> {
     let action = |cmx| SerializedAction {
         nullifier: [1; 32],
         rk: [2; 32],
@@ -183,38 +185,81 @@ fn shield_batch(cmx: [u8; 32], nonce: IdentityNonce) -> BatchTransition {
         cv_net: [5; 32],
         spend_auth_sig: [6; 64],
     };
+    vec![action(cmx), action([0xEE; 32])]
+}
+
+/// The base of a token transition of the depositor's on `nonce`.
+fn token_base(nonce: IdentityNonce) -> TokenBaseTransition {
     let depositor = depositor();
+    TokenBaseTransition::V0(TokenBaseTransitionV0 {
+        identity_contract_nonce: nonce,
+        token_contract_position: depositor.token_contract_position,
+        data_contract_id: depositor.data_contract_id,
+        token_id: depositor.token_id(),
+        using_group_info: None,
+    })
+}
+
+/// A batch of the depositor's carrying `transition` alone, with nothing signed.
+fn batch_of(transition: TokenTransition) -> BatchTransition {
     BatchTransition::V1(BatchTransitionV1 {
-        owner_id: depositor.identity_id,
-        transitions: vec![BatchedTransition::Token(TokenTransition::Shield(
-            TokenShieldTransition::V0(TokenShieldTransitionV0 {
-                base: TokenBaseTransition::V0(TokenBaseTransitionV0 {
-                    identity_contract_nonce: nonce,
-                    token_contract_position: depositor.token_contract_position,
-                    data_contract_id: depositor.data_contract_id,
-                    token_id: depositor.token_id(),
-                    using_group_info: None,
-                }),
-                amount: 10,
-                actions: vec![action(cmx), action([0xEE; 32])],
-                anchor: [0; 32],
-                proof: vec![],
-                binding_signature: [0; 64],
-            }),
-        ))],
+        owner_id: depositor().identity_id,
+        transitions: vec![BatchedTransition::Token(transition)],
         ..Default::default()
     })
 }
 
-/// A deposit refused before its build, the refusal as the operation reported it.
+/// A shield batch as the builder shapes it (one token transition, a bundle of two actions),
+/// with nothing proved or signed.
+fn shield_batch(cmx: [u8; 32], nonce: IdentityNonce) -> BatchTransition {
+    batch_of(TokenTransition::Shield(TokenShieldTransition::V0(
+        TokenShieldTransitionV0 {
+            base: token_base(nonce),
+            amount: 10,
+            actions: deposit_actions(cmx),
+            anchor: [0; 32],
+            proof: vec![],
+            binding_signature: [0; 64],
+        },
+    )))
+}
+
+/// A direct purchase into the pool as the builder shapes it, with nothing proved or signed.
+fn purchase_batch(cmx: [u8; 32], nonce: IdentityNonce) -> BatchTransition {
+    batch_of(TokenTransition::DirectPurchaseToPool(
+        TokenDirectPurchaseToPoolTransition::V0(TokenDirectPurchaseToPoolTransitionV0 {
+            base: token_base(nonce),
+            token_count: 10,
+            total_agreed_price: 1_000,
+            actions: deposit_actions(cmx),
+            anchor: [0; 32],
+            proof: vec![],
+            binding_signature: [0; 64],
+        }),
+    ))
+}
+
+/// A deposit that pays its fee only, refused before its build
+/// ([`refused_deposit_paying`]).
 async fn refused_deposit(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<TestTables>,
+) -> PlatformWalletError {
+    refused_deposit_paying(sdk, store, 0).await
+}
+
+/// A deposit paying `principal` credits besides its fee, refused before its build: the
+/// refusal as the operation reported it.
+async fn refused_deposit_paying(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &RwLock<TestTables>,
+    principal: Credits,
 ) -> PlatformWalletError {
     let error = submit_identity_signed_token_pool_deposit(
         sdk,
         store,
         &depositor(),
+        principal,
         TOKEN_SHIELD_OPERATION,
         |_| async { panic!("nothing is built") },
     )
@@ -328,7 +373,7 @@ async fn should_build_on_the_next_nonce_when_the_identity_holds_the_floor() {
     let sdk = sdk_with(version, Some(token_contract(true)), Some(floor), Some(3)).await;
     let store = TestTables::new();
 
-    let nonce = prepare_deposit(&sdk, &store, &depositor())
+    let nonce = prepare_deposit(&sdk, &store, &depositor(), 0)
         .await
         .expect("the floor is enough");
 
@@ -343,6 +388,41 @@ async fn should_build_on_the_next_nonce_when_the_identity_holds_the_floor() {
     })
     .await;
     assert_eq!(watched, 1, "the wallet watches the pool it deposits into");
+}
+
+/// A purchase pays its agreed price besides the fee, so the identity has to hold both before
+/// anything is proved: one credit short is refused with the whole figure and nothing
+/// recorded, and the exact sum goes on to the build.
+#[tokio::test]
+async fn should_hold_a_purchase_to_its_agreed_price_on_top_of_the_floor() {
+    const AGREED_PRICE: Credits = 30_000_000;
+    let version = PlatformVersion::latest();
+    let required = deposit_credit_floor(version).expect("a floor") + AGREED_PRICE;
+    let store = TestTables::new();
+
+    let short = sdk_with(
+        version,
+        Some(token_contract(true)),
+        Some(required - 1),
+        Some(3),
+    )
+    .await;
+    let error = refused_deposit_paying(&short, &store, AGREED_PRICE).await;
+    assert!(
+        matches!(
+            error,
+            PlatformWalletError::InsufficientIdentityCredits { required: asked, available, .. }
+                if asked == required && available == required - 1
+        ),
+        "got {error:?}"
+    );
+    assert!(recorded_nonces(&store, depositor()).await.is_empty());
+
+    let enough = sdk_with(version, Some(token_contract(true)), Some(required), Some(3)).await;
+    let nonce = prepare_deposit(&enough, &store, &depositor(), AGREED_PRICE)
+        .await
+        .expect("the price and the floor are held");
+    assert_eq!(nonce, 4);
 }
 
 /// The floor is consensus's own: the batch rule refuses one credit below it and admits it.
@@ -455,7 +535,7 @@ async fn should_build_on_the_open_nonce_then_refuse_once_it_is_used() {
     .await;
 
     let unused = sdk_with(version, Some(token_contract(true)), Some(floor), Some(6)).await;
-    let nonce = prepare_deposit(&unused, &store, &depositor)
+    let nonce = prepare_deposit(&unused, &store, &depositor, 0)
         .await
         .expect("the earlier deposit may still execute");
     assert_eq!(nonce, 7, "the same nonce: at most one of the two lands");
@@ -479,7 +559,7 @@ async fn should_build_on_the_open_nonce_then_refuse_once_it_is_used() {
 
     // The scan reaches that height without the commitment: the deposit never landed.
     scanned(&store, &[[0xB0; 32]], 1, PROOF_HEIGHT).await;
-    let nonce = prepare_deposit(&used, &store, &depositor)
+    let nonce = prepare_deposit(&used, &store, &depositor, 0)
         .await
         .expect("settled by the scan");
     assert_eq!(nonce, 8);
@@ -584,4 +664,78 @@ async fn should_keep_the_record_of_a_deposit_whose_outcome_is_unknown() {
         "got {error:?}"
     );
     assert_eq!(recorded_nonces(&store, depositor).await, vec![7]);
+}
+
+/// A purchase into the pool is recorded as any deposit is, by the first note commitment of
+/// its bundle, and the record stays while nothing shows what became of it.
+#[tokio::test]
+async fn should_record_a_purchase_by_its_note_commitment_while_its_outcome_is_unknown() {
+    let store = TestTables::new();
+    let depositor = depositor();
+    let transition = StateTransition::Batch(purchase_batch([0xC1; 32], 9));
+    assert_eq!(deposit_commitment(&transition), Some([0xC1; 32]));
+    let (refusing, _port) = sdk_refusing_connections();
+
+    let error = dispatch_recorded_deposit(
+        &Arc::new(refusing),
+        &store,
+        &depositor,
+        9,
+        &transition,
+        TOKEN_PURCHASE_TO_POOL_OPERATION,
+    )
+    .await
+    .expect_err("no node answers");
+
+    assert!(
+        matches!(
+            error,
+            PlatformWalletError::ShieldedSpendUnconfirmed {
+                operation: TOKEN_PURCHASE_TO_POOL_OPERATION,
+                ..
+            }
+        ),
+        "got {error:?}"
+    );
+    assert_eq!(recorded_nonces(&store, depositor).await, vec![9]);
+    let pending = on(&store, |conn| pending_deposits(conn, &depositor)).await;
+    assert!(pending.landed.is_empty());
+
+    // The scan finds the commitment: the purchase landed.
+    scanned(&store, &[[0xC1; 32]], 1, 400).await;
+    let pending = on(&store, |conn| pending_deposits(conn, &depositor)).await;
+    assert_eq!(pending.landed, BTreeSet::from([9]));
+}
+
+/// The proof of a purchase into the pool is the pool's total balance, whatever it reads: the
+/// token is what the wallet can check. Another token's pool, or the proof of another kind of
+/// transition, leaves the purchase unconfirmed.
+#[test]
+fn should_take_only_the_pool_of_the_bought_token_as_a_purchase_proof() {
+    let token = depositor().token_id();
+    let own_pool = StateTransitionProofResult::VerifiedTokenShieldedPoolBalance(token, 0);
+    expect_pool_balance_proof(&own_pool, token, TOKEN_PURCHASE_TO_POOL_OPERATION)
+        .expect("the bought token's pool");
+
+    for other in [
+        StateTransitionProofResult::VerifiedTokenShieldedPoolBalance(
+            Identifier::from([0x99; 32]),
+            10,
+        ),
+        StateTransitionProofResult::VerifiedTokenBalance(Identifier::from(IDENTITY), 10),
+    ] {
+        let error = expect_pool_balance_proof(&other, token, TOKEN_PURCHASE_TO_POOL_OPERATION)
+            .expect_err("not the bought token's pool");
+        assert!(
+            matches!(
+                error,
+                PlatformWalletError::ShieldedSpendUnconfirmed {
+                    operation: TOKEN_PURCHASE_TO_POOL_OPERATION,
+                    ..
+                }
+            ),
+            "got {error:?}"
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    }
 }
