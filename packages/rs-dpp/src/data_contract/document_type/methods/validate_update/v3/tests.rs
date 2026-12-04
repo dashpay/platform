@@ -179,10 +179,19 @@ fn should_leave_a_schema_that_reads_as_no_definition_to_generation_2() {
     assert!(new_contract.holding_definitions(platform_version).is_none());
     let new = new_contract.document_types()["note"].as_ref();
 
-    assert_eq!(
-        shown(old.validate_update(new, NEW_CONTRACT_VERSION, platform_version)),
-        shown(old.validate_update_v2(new, NEW_CONTRACT_VERSION, platform_version)),
-    );
+    let dispatched = old.validate_update(new, NEW_CONTRACT_VERSION, platform_version);
+    // A verdict, not an error both calls would share
+    assert!(dispatched.is_ok(), "{dispatched:?}");
+    // Generation 2 reads the stored type's schema, which writes it back from its definition;
+    // the typed rules write none
+    assert!(old_contract.has_written_back_schema());
+
+    let judged_directly = held_as_definitions(note(100, false), 1);
+    let direct = judged_directly.document_types()["note"]
+        .as_ref()
+        .validate_update_v2(new, NEW_CONTRACT_VERSION, platform_version);
+    assert!(direct.is_ok(), "{direct:?}");
+    assert_eq!(shown(dispatched), shown(direct));
 }
 
 /// A document type held as a schema, of a contract stored before protocol version 16, against

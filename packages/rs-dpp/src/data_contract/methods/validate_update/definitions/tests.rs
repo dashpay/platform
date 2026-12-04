@@ -49,7 +49,7 @@ use crate::data_contract::document_type::typed_update_rule::harness::{self, Aske
 use crate::data_contract::document_type::write_backs;
 use crate::data_contract::methods::validate_update::DataContractUpdateValidationMethodsV0;
 use crate::data_contract::serialized_version::test_storage::{
-    loaded_from_storage, schema_storage_bytes,
+    built_from_written_back_schemas, loaded_from_storage, schema_storage_bytes,
 };
 use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
 use crate::data_contract::serialized_version::v3::DataContractInSerializationFormatV3;
@@ -78,9 +78,9 @@ struct Built {
     /// The contract held as definitions: the stored contract as it is read back from the
     /// format the latest protocol version stores it in, or the update as a block builds it.
     contract: DataContract,
-    /// The same contract held as the schemas its definitions write back to, as a node held it
-    /// before contracts were stored as definitions: the stored contract as it is read back
-    /// from format version 2, or the update holding its schemas.
+    /// The same contract built from the schemas its definitions write back to, so that
+    /// nothing generation 2 reads of it was built from a definition: the stored contract as
+    /// it is read back from format version 2, or the update parsed from its schemas.
     schema_holding: DataContract,
 }
 
@@ -98,9 +98,19 @@ fn try_built(
         platform_version,
     )?;
     if full_validation {
+        // An update that registers from its definitions and does not build from the schemas
+        // they write back to is a disagreement of the two builds, not a verdict: it stops the
+        // run where it is, and is never left out as a pair that does not build
+        let schema_holding = built_from_written_back_schemas(&built, platform_version)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "an update that registers from its definitions does not build from the \
+                     schemas they write back to: {error}"
+                )
+            });
         return Ok(Built {
             format: format.clone(),
-            schema_holding: built.clone().into_schema_holding(),
+            schema_holding,
             contract: built,
         });
     }
@@ -2031,8 +2041,10 @@ impl Base {
             let mut changed = json.clone();
             apply(&mut changed);
             let label = format!("{}: {what}", self.label);
+            let undone = format!("{}: undo {what}", self.label);
+            // Asked for by the label of either pair the change gives
             let explained = std::env::var("TYPED_UPDATE_EXPLAIN")
-                .is_ok_and(|explained| label.contains(&explained));
+                .is_ok_and(|explained| label.contains(&explained) || undone.contains(&explained));
             let format = match with_definitions_of(&self.format, &changed) {
                 Ok(format) if format != self.format => format,
                 read => {
@@ -2091,7 +2103,7 @@ impl Base {
             }
             match (old, &self.updated) {
                 (Ok(old), Some(new)) => pairs.push(Pair {
-                    label: format!("{}: undo {what}", self.label),
+                    label: undone,
                     old,
                     new: new.clone(),
                 }),
@@ -2442,6 +2454,9 @@ struct Outcome {
     unheld: BTreeSet<String>,
     /// The rules never asked without refusing.
     never_held: BTreeSet<String>,
+    /// The runs with a rule left out in which the typed check failed, where with every rule
+    /// in place it gave a verdict: the rule and the pair.
+    failed_without: Vec<String>,
 }
 
 fn outcome() -> &'static Outcome {
@@ -2471,6 +2486,7 @@ fn outcome() -> &'static Outcome {
         // differ from the oracle whichever rule is left out
         let mut unheld = BTreeSet::new();
         let mut never_held = BTreeSet::new();
+        let mut failed_without = Vec::new();
         let mut listed = Vec::new();
         for (rule, asked) in &judgement.asked {
             let name = rule_name(rule);
@@ -2483,6 +2499,14 @@ fn outcome() -> &'static Outcome {
                 .filter(|judged| judged.refused_by.contains(rule) && judged.is_judged_alike())
                 .find(|judged| {
                     let (without, without_kinds) = harness::without(*rule, || judged.pair.typed());
+                    // A check that fails without the rule gave no other verdict: it is
+                    // reported, and does not show the rule to be needed
+                    if let (Verdict::Failed(error), false) =
+                        (&without, matches!(judged.typed, Verdict::Failed(_)))
+                    {
+                        failed_without.push(format!("{name}, {}: {error}", judged.pair.label));
+                        return false;
+                    }
                     difference(
                         &judged.typed,
                         &judged.typed_kinds,
@@ -2528,6 +2552,7 @@ fn outcome() -> &'static Outcome {
             report: report.join("\n"),
             unheld,
             never_held,
+            failed_without,
         }
     })
 }
@@ -2647,6 +2672,12 @@ fn rules_no_pair_needs() -> BTreeMap<String, &'static str> {
 #[test]
 fn should_have_a_pair_each_typed_rule_alone_refuses() {
     let outcome = outcome();
+    // Without a rule the check still gives a verdict: a run that fails shows no rule needed
+    assert!(
+        outcome.failed_without.is_empty(),
+        "the typed check failed with a rule left out:\n{}",
+        outcome.failed_without.join("\n")
+    );
     let expected: BTreeSet<String> = rules_no_pair_needs().into_keys().collect();
     assert!(
         outcome.unheld == expected,
