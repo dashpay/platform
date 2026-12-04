@@ -73,7 +73,7 @@ macro_rules! keywords {
         }
 
         // An object of the keywords it holds, in the order declared, as `serde` writes it
-        #[cfg(feature = "validation")]
+        #[cfg(any(feature = "validation", feature = "json-conversion"))]
         impl $crate::data_contract::document_type::definition::v0::written::WrittenShape
             for $name
         {

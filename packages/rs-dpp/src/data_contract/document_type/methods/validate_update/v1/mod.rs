@@ -192,7 +192,7 @@ impl DocumentTypeRef<'_> {
     /// nothing bounds a u64 that becomes an i64, and one comparison is the
     /// whole rule. A change to a non-integer type is the schema compatibility
     /// check's to refuse.
-    fn validate_integer_encoding_stability(
+    pub(super) fn validate_integer_encoding_stability(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
@@ -241,7 +241,7 @@ impl DocumentTypeRef<'_> {
     /// `validate_byte_array_encoding_stability` holds a byte array
     /// property's. Every other element change, a longer `maxLength` included,
     /// leaves the encoding as it is.
-    fn validate_typed_array_element_encoding_stability(
+    pub(super) fn validate_typed_array_element_encoding_stability(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
@@ -288,7 +288,7 @@ impl DocumentTypeRef<'_> {
     /// paid for. On such a type an indexed array's bound is held; on a type without a time to
     /// live it may be raised within the index limits. Index definitions are held before this
     /// runs, so the old type's indexes are the new type's.
-    fn validate_indexed_array_bounds_on_expiring_type(
+    pub(super) fn validate_indexed_array_bounds_on_expiring_type(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
@@ -332,7 +332,7 @@ impl DocumentTypeRef<'_> {
     /// its own. A transition names the fee it agrees to pay (its action fee
     /// agreement), so lifting this later cannot make a signed transition pay
     /// a fee its signer never saw.
-    fn validate_action_fees_unchanged(
+    pub(super) fn validate_action_fees_unchanged(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
@@ -365,7 +365,7 @@ impl DocumentTypeRef<'_> {
     /// update is not judged here and may declare its own. No earlier protocol
     /// version let an update change them either: the schema compatibility
     /// differ failed on any `tokenCost` diff.
-    fn validate_token_costs_unchanged(
+    pub(super) fn validate_token_costs_unchanged(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
@@ -434,7 +434,7 @@ impl DocumentTypeRef<'_> {
     /// hold a value its owner set, and which fields stay public in the record of
     /// a moderator's deletion is what an author was told when writing. A
     /// document type added by an update declares the abilities freely.
-    fn validate_moderator_abilities_unchanged(
+    pub(super) fn validate_moderator_abilities_unchanged(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
@@ -608,7 +608,7 @@ impl DocumentTypeRef<'_> {
     /// param, those documents lack it, and the generated property is rightly absent. A
     /// property that already existed keeps its declaration unchanged: the schema
     /// compatibility differ freezes the keyword.
-    fn validate_generated_from_additions(
+    pub(super) fn validate_generated_from_additions(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
@@ -645,7 +645,7 @@ impl DocumentTypeRef<'_> {
     /// whether the owner may delete; this catches the change from `false`, which the owner's
     /// flag does not see. It runs before the schema compatibility differ, which only freezes
     /// the key's text, so a real change gets this error.
-    fn validate_deleted_only_when_consumed_unchanged(
+    pub(super) fn validate_deleted_only_when_consumed_unchanged(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
@@ -685,7 +685,7 @@ impl DocumentTypeRef<'_> {
     /// It runs before the schema compatibility differ, which only freezes the key's text,
     /// so a real change gets this error. A document type added by an update declares `ttl`
     /// freely.
-    fn validate_documents_ttl_unchanged(
+    pub(super) fn validate_documents_ttl_unchanged(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
@@ -723,7 +723,7 @@ impl DocumentTypeRef<'_> {
     /// told in general, so any change is refused. It runs before the schema compatibility
     /// differ, which only freezes the key's text, so a real change gets this error. A
     /// document type added by an update declares `retractedWhen` freely.
-    fn validate_retracted_when_unchanged(
+    pub(super) fn validate_retracted_when_unchanged(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
@@ -760,7 +760,7 @@ impl DocumentTypeRef<'_> {
     /// existing properties stay frozen by the schema compatibility differ;
     /// this check judges the top-level `required` key, which is stripped
     /// from the diff exactly like `indices`.
-    fn validate_required_fields_update(
+    pub(super) fn validate_required_fields_update(
         &self,
         new_document_type: DocumentTypeRef,
         new_contract_version: u32,
@@ -846,7 +846,7 @@ impl DocumentTypeRef<'_> {
     ///
     /// Judged here because the top-level key is stripped from the schema
     /// compatibility diff, exactly like `indices` and `required`.
-    fn validate_immutable_fields_update(
+    pub(super) fn validate_immutable_fields_update(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
@@ -898,7 +898,7 @@ impl DocumentTypeRef<'_> {
     /// on-disk subtrees. Compare the definitions by index name — the
     /// comparison must not depend on where a changed index's name sorts
     /// relative to the document type's other indexes.
-    fn validate_index_definitions_unchanged(
+    pub(super) fn validate_index_definitions_unchanged(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {

@@ -18,7 +18,8 @@ use crate::data_contract::document_type::class_methods::try_from_schema::{
     schema_not_read, ContractDefinitions,
 };
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
-use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::document_type::serialized_version::CompiledSizeFloorBudget;
+use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
 use crate::data_contract::{DocumentName, TokenConfiguration, TokenContractPosition};
 #[cfg(feature = "validation")]
 use crate::prelude::DataContract;
@@ -40,10 +41,16 @@ impl DocumentType {
         data_contact_config: &DataContractConfig,
         full_validation: bool,
         has_tokens: bool,
+        mut unauthenticated: Option<&mut CompiledSizeFloorBudget>,
         validation_operations: &mut Vec<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<BTreeMap<String, DocumentType>, ProtocolError> {
         let mut contract_document_types: BTreeMap<String, DocumentType> = BTreeMap::new();
+        // A build of bytes nothing has authenticated compiles no pattern they name
+        let contested_patterns = match unauthenticated {
+            Some(_) => ContestedPatterns::CompiledOnFirstMatch,
+            None => ContestedPatterns::CompiledOnBuild,
+        };
 
         if document_definitions.is_empty() && !has_tokens {
             return Err(consensus_or_protocol_data_contract_error(
@@ -114,6 +121,7 @@ impl DocumentType {
                     token_configurations,
                     data_contact_config,
                     full_validation,
+                    contested_patterns,
                     validation_operations,
                     platform_version,
                 )?,
@@ -127,14 +135,23 @@ impl DocumentType {
                 }
             };
 
+            // Built from bytes nothing has authenticated, the document types may not compile
+            // to more than a registered contract does: counted as each is built, so the
+            // build stops at most one document type past the cap
+            if let Some(budget) = unauthenticated.as_deref_mut() {
+                budget.charge(document_type.as_ref(), platform_version)?;
+            }
+
             contract_document_types.insert(name.clone(), document_type);
         }
 
-        // Definitions that do not write back are refused, as a document type's are. Each
-        // document type built above refused them at its start, and the rules of registration
-        // refused those of a contract of tokens alone before the loop. That leaves a contract of
-        // tokens alone built without those rules, refused here. Nothing reads what they write
-        if document_definitions.is_empty() && !full_validation {
+        // Definitions that do not write back are refused, as a document type's are. Under the
+        // rules of registration each document type built above refused them at its start, and
+        // a contract of tokens alone had them refused before the loop. A build without those
+        // rules refuses them here, once for the contract and not once per document type, which
+        // would cost the number of document types times the size of the definitions each time
+        // a node reads the contract from its state. Nothing reads what they write
+        if !full_validation {
             definitions
                 .map(|definitions| definitions.to_schema_defs(platform_version))
                 .transpose()

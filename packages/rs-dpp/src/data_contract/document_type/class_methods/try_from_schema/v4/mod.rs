@@ -22,11 +22,14 @@ use crate::data_contract::document_type::class_methods::consensus_or_protocol_da
 use crate::data_contract::document_type::class_methods::try_from_schema::typed_properties::TypedSource;
 use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
-use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
+use crate::data_contract::document_type::definition::{
+    DocumentTypeDefinition, DocumentTypeDefinitionV0,
+};
+use crate::data_contract::document_type::held_definition::HeldDefinition;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::property::DocumentPropertyType;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
-use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
 #[cfg(feature = "validation")]
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::{TokenConfiguration, TokenContractPosition};
@@ -155,8 +158,8 @@ impl DocumentType {
 
     /// The generation-4 parse for a document type built from its typed definition: every stage
     /// reads `definition` and the contract's `definitions`, and is handed no schema and no
-    /// `$defs`. The document type keeps `written_back`, the schema `definition` writes back to,
-    /// which nothing in the parse reads.
+    /// `$defs`. The document type keeps `definition` and holds no schema. `contested_patterns`
+    /// says whether the patterns of its contested indexes are compiled as they are read.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::data_contract::document_type::class_methods) fn try_from_definition_through_generation_4(
         data_contract_id: Identifier,
@@ -165,10 +168,10 @@ impl DocumentType {
         name: &str,
         definition: &DocumentTypeDefinitionV0,
         definitions: Option<&SortedMap<Property>>,
-        written_back: Value,
         token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
         data_contact_config: &DataContractConfig,
         full_validation: bool,
+        contested_patterns: ContestedPatterns,
         validation_operations: &mut impl Extend<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
@@ -183,6 +186,7 @@ impl DocumentType {
             Some(TypedSource {
                 definition,
                 definitions,
+                contested_patterns,
             }),
             token_configurations,
             data_contact_config,
@@ -191,8 +195,12 @@ impl DocumentType {
             platform_version,
         )
         .map(|mut v2| {
-            // The one place the schema written back is held: the document type keeps it
-            v2.schema = written_back;
+            // The type holds its definition in place of a schema, whatever the parse was
+            // handed for the schema it does not read
+            v2.schema = Value::Null;
+            v2.definition = Some(HeldDefinition::new(DocumentTypeDefinition::V0(
+                definition.clone(),
+            )));
             DocumentType::V2(v2)
         })
     }
