@@ -24,13 +24,13 @@ data class WalletDrainPreview(
     val estimatedL1FeeDuffs: Long?,
     /** Null when nothing would arrive, or the estimate could not be sized. */
     val estimatedRecipientCredits: Long?,
+    val status: Status,
     /**
      * The asset-lock value the drain would carry; pass it to
      * [shieldedFundFromWalletDrain] as `minimumLockDuffs`. Null when the
      * estimate could not be sized.
      */
-    val estimatedLockDuffs: Long?,
-    val status: Status,
+    val estimatedLockDuffs: Long? = null,
 ) {
     enum class Status(val raw: Int) {
         Ready(0),
@@ -145,7 +145,7 @@ class WalletDrainOutcome(
             WalletDrainOutcome(State.Pending, outpoint = null, error = error)
 
         /**
-         * Decode [WalletDrainNative.fundFromWalletDrainV2]'s (or
+         * Decode [WalletDrainNative.fundFromWalletDrainV3]'s (or
          * [WalletDrainNative.statusV2]'s) result. Never throws: whatever
          * cannot be decoded becomes a pending outcome with the reason as
          * its error, keeping any outpoint that was readable.

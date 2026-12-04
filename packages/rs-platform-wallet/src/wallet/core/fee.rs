@@ -15,9 +15,8 @@ pub fn core_fee_rate() -> FeeRate {
 /// Returns the fee of a `size_bytes`-byte transaction at [`core_fee_rate`],
 /// rounded up as key-wallet's builder rounds it, or `None` if it overflows.
 pub fn core_fee_for_size(size_bytes: u64) -> Option<u64> {
-    CORE_FEE_RATE_DUFFS_PER_KB
-        .checked_mul(size_bytes)
-        .map(|product| product.div_ceil(1000))
+    let product = u128::from(CORE_FEE_RATE_DUFFS_PER_KB) * u128::from(size_bytes);
+    u64::try_from(product.div_ceil(1000)).ok()
 }
 
 /// Returns an empty builder priced at [`core_fee_rate`].
@@ -45,6 +44,11 @@ mod tests {
                 Some(core_fee_rate().calculate_fee(size))
             );
         }
+        // The product overflows u64 here, the fee does not.
+        assert_eq!(
+            core_fee_for_size(1_000_000_000_000_000),
+            Some(100_000_000_000_000_000)
+        );
         assert_eq!(core_fee_for_size(u64::MAX), None);
     }
 

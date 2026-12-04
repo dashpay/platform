@@ -1,6 +1,7 @@
 package org.dashfoundation.dashsdk.wallet
 
 import org.dashfoundation.dashsdk.Network
+import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.NativeCleaner
 import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.WalletManagerNative
@@ -152,7 +153,7 @@ class CoreTransactionBuilder internal constructor(network: Network) : AutoClosea
          */
         fun defaultFee(sizeBytes: Long): Long {
             NativeLoader.ensureLoaded()
-            return WalletManagerNative.coreDefaultFeeForSize(sizeBytes)
+            return mapNativeErrors { WalletManagerNative.coreDefaultFeeForSize(sizeBytes) }
         }
     }
 

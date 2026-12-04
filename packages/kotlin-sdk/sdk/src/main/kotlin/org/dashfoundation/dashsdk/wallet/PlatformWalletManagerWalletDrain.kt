@@ -106,12 +106,9 @@ suspend fun PlatformWalletManager.shieldedFundFromWalletDrain(
             require(recipientRaw43.size == 43) {
                 "recipientRaw43 must be exactly 43 bytes, got ${recipientRaw43.size}"
             }
-            require(minimumLockDuffs == null || minimumLockDuffs >= 0) {
-                "minimumLockDuffs must be non-negative, got $minimumLockDuffs"
-            }
             WalletDrainOutcome.decode(
                 mapNativeErrors {
-                    WalletDrainNative.fundFromWalletDrainV2(
+                    WalletDrainNative.fundFromWalletDrainV3(
                         managerHandle,
                         walletId,
                         operationId.toWalletDrainOperationIdBytes(),
