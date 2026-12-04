@@ -11,6 +11,9 @@
 //!
 //! Encrypted transfer notes come back as stored (ciphertext and key indices); nothing here
 //! decrypts them.
+//!
+//! The read needs a network at protocol version 14 or later, see
+//! [`TOKEN_HISTORY_INITIAL_PROTOCOL_VERSION`].
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -30,11 +33,19 @@ use dpp::prelude::{BlockHeight, DataContract, Identifier, TimestampMillis};
 use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::tokens::token_event::TokenEvent;
 use dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
+use dpp::version::ProtocolVersion;
 
 use crate::error::PlatformWalletError;
 
 const TOKEN_ID: &str = "tokenId";
 const CREATED_AT: &str = "$createdAt";
+
+/// The first protocol version whose query lowering serves this read. The read is an equality
+/// on `tokenId` ordered by `$createdAt` descending with a `startAfter` cursor; the lowering
+/// before 14 walks the first page in the index's ascending order and the pages after it
+/// descending from the cursor, so a walk would end without the newer events. rs-sdk's
+/// identity withdrawals listing has the same floor for the same reason.
+pub const TOKEN_HISTORY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 14;
 
 /// A kind of token event the token history contract indexes by date.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -100,12 +111,23 @@ pub struct TokenHistoryPage {
 ///
 /// Pass `DocumentsPage::default()` for the first page and the returned
 /// [`TokenHistoryPage::next`] for each one after it.
+///
+/// # Errors
+///
+/// - [`PlatformWalletError::TokenError`] when the network runs a protocol version below
+///   [`TOKEN_HISTORY_INITIAL_PROTOCOL_VERSION`] (nothing is read), when neither the SDK's
+///   context provider nor the network has the token history contract, and when a document of
+///   the page does not decode: the whole page is refused then, with no entries and no next
+///   page.
+/// - [`PlatformWalletError::TokenOperationFailed`] holding the SDK's error when a request or
+///   its proof fails.
 pub async fn token_history_by_date(
     sdk: &Sdk,
     token_id: Identifier,
     kind: TokenHistoryKind,
     page: DocumentsPage,
 ) -> Result<TokenHistoryPage, PlatformWalletError> {
+    require_history_protocol_version(sdk).await?;
     let contract_id = SystemDataContract::TokenHistory.id();
     let contract = sdk
         .fetch_system_data_contract(contract_id)
@@ -130,6 +152,25 @@ pub async fn token_history_by_date(
 
 fn read_failed(error: dash_sdk::Error) -> PlatformWalletError {
     PlatformWalletError::token_operation_failed("history read", error)
+}
+
+/// Fails unless the network runs [`TOKEN_HISTORY_INITIAL_PROTOCOL_VERSION`] or later.
+///
+/// An unpinned SDK starts below it and only learns a newer version from a verified response,
+/// so an SDK still below it first learns the network's version.
+async fn require_history_protocol_version(sdk: &Sdk) -> Result<(), PlatformWalletError> {
+    if sdk.protocol_version_number() >= TOKEN_HISTORY_INITIAL_PROTOCOL_VERSION {
+        return Ok(());
+    }
+    let version = sdk.refresh_protocol_version().await.map_err(read_failed)?;
+    if version < TOKEN_HISTORY_INITIAL_PROTOCOL_VERSION {
+        return Err(PlatformWalletError::TokenError(format!(
+            "reading a token's history by date needs protocol version \
+             {TOKEN_HISTORY_INITIAL_PROTOCOL_VERSION} or later; the network runs protocol \
+             version {version}"
+        )));
+    }
+    Ok(())
 }
 
 /// The query for one page of the `kind` documents of `token_id`, served by the type's `byDate`
@@ -598,23 +639,27 @@ mod tests {
     }
 
     fn mock_sdk(held: Vec<Arc<DataContract>>) -> Sdk {
+        mock_sdk_at(PlatformVersion::latest(), held)
+    }
+
+    fn mock_sdk_at(version: &'static PlatformVersion, held: Vec<Arc<DataContract>>) -> Sdk {
         SdkBuilder::new_mock()
-            .with_version(PlatformVersion::latest())
+            .with_version(version)
             .with_context_provider(HeldContracts(held))
             .build()
             .expect("mock sdk")
     }
 
-    /// A mock SDK whose context provider holds the token history contract, answering the first
-    /// page of two `kind` documents of `token_id()` with `documents`.
-    async fn sdk_answering(kind: TokenHistoryKind, documents: &[Document]) -> (Sdk, DocumentsPage) {
-        let contract = history_contract();
-        let page = DocumentsPage {
-            limit: Some(2),
-            start_after: None,
-        };
-        let mut sdk = mock_sdk(vec![Arc::clone(&contract)]);
-        let query = by_date_query(contract, token_id(), kind, page).expect("builds the query");
+    /// Has `sdk` answer the read of `page` of the `kind` documents of `token_id()` with
+    /// `documents`.
+    async fn expect_page(
+        sdk: &mut Sdk,
+        kind: TokenHistoryKind,
+        page: DocumentsPage,
+        documents: &[Document],
+    ) {
+        let query =
+            by_date_query(history_contract(), token_id(), kind, page).expect("builds the query");
         let answer: Documents = documents
             .iter()
             .map(|document| (document.id(), Some(document.clone())))
@@ -623,35 +668,89 @@ mod tests {
             .expect_fetch_many::<Identifier, Document, _, Documents>(query, Some(answer))
             .await
             .expect("expects the history read");
+    }
+
+    /// A mock SDK whose context provider holds the token history contract, answering the first
+    /// page of two `kind` documents of `token_id()` with `documents`.
+    async fn sdk_answering(kind: TokenHistoryKind, documents: &[Document]) -> (Sdk, DocumentsPage) {
+        let page = DocumentsPage {
+            limit: Some(2),
+            start_after: None,
+        };
+        let mut sdk = mock_sdk(vec![history_contract()]);
+        expect_page(&mut sdk, kind, page, documents).await;
         (sdk, page)
     }
 
     #[tokio::test]
-    async fn should_hand_out_a_full_page_in_the_order_read_with_the_page_after_it() {
-        let newer = history_document(TokenEvent::Mint(2, id(1), None), 2);
-        let older = history_document(TokenEvent::Mint(1, id(1), None), 1);
-        let (sdk, page) =
-            sdk_answering(TokenHistoryKind::Mint, &[newer.clone(), older.clone()]).await;
+    async fn should_walk_the_history_page_by_page_through_the_page_each_read_hands_out() {
+        let [newest, newer, oldest] =
+            [3, 2, 1].map(|nonce| history_document(TokenEvent::Mint(nonce, id(1), None), nonce));
+        let (mut sdk, first_page) =
+            sdk_answering(TokenHistoryKind::Mint, &[newest.clone(), newer.clone()]).await;
+        let second_page = DocumentsPage {
+            limit: Some(2),
+            start_after: Some(newer.id()),
+        };
+        expect_page(
+            &mut sdk,
+            TokenHistoryKind::Mint,
+            second_page,
+            std::slice::from_ref(&oldest),
+        )
+        .await;
 
-        let history = token_history_by_date(&sdk, token_id(), TokenHistoryKind::Mint, page)
+        let first = token_history_by_date(&sdk, token_id(), TokenHistoryKind::Mint, first_page)
             .await
-            .expect("reads");
+            .expect("reads the first page");
+        assert_eq!(first.next, Some(second_page));
+        let second = token_history_by_date(
+            &sdk,
+            token_id(),
+            TokenHistoryKind::Mint,
+            first.next.expect("a next page"),
+        )
+        .await
+        .expect("reads the second page");
+        assert_eq!(second.next, None);
 
-        let amounts: Vec<&TokenEvent> = history.entries.iter().map(|entry| &entry.event).collect();
+        let read: Vec<(Identifier, &TokenEvent)> = first
+            .entries
+            .iter()
+            .chain(&second.entries)
+            .map(|entry| (entry.document_id, &entry.event))
+            .collect();
         assert_eq!(
-            amounts,
+            read,
             [
-                &TokenEvent::Mint(2, id(1), None),
-                &TokenEvent::Mint(1, id(1), None)
+                (newest.id(), &TokenEvent::Mint(3, id(1), None)),
+                (newer.id(), &TokenEvent::Mint(2, id(1), None)),
+                (oldest.id(), &TokenEvent::Mint(1, id(1), None)),
             ]
         );
-        assert_eq!(history.entries[0].document_id, newer.id());
-        assert_eq!(
-            history.next,
-            Some(DocumentsPage {
-                limit: Some(2),
-                start_after: Some(older.id()),
-            })
+    }
+
+    /// Below protocol version 14 Drive walks this listing in the wrong order, so nothing is
+    /// read: the mock answers no request here.
+    #[tokio::test]
+    async fn should_refuse_the_read_on_a_network_below_protocol_version_14() {
+        let version = PlatformVersion::get(TOKEN_HISTORY_INITIAL_PROTOCOL_VERSION - 1)
+            .expect("protocol version 13");
+        let sdk = mock_sdk_at(version, vec![history_contract()]);
+
+        let error = token_history_by_date(
+            &sdk,
+            token_id(),
+            TokenHistoryKind::Mint,
+            DocumentsPage::default(),
+        )
+        .await
+        .expect_err("refuses");
+        assert!(
+            matches!(&error, PlatformWalletError::TokenError(message)
+                if message.contains("needs protocol version 14")
+                    && message.contains("runs protocol version 13")),
+            "{error:?}"
         );
     }
 
