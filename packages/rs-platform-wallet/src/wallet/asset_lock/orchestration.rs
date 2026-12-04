@@ -479,6 +479,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::ShieldedBroadcastFailed(..)
         | E::ShieldedBroadcastMaybeDelivered(..)
         | E::ShieldedBroadcastUnconfirmed { .. }
+        | E::ShieldedIdentityCreateInputsConsumed { .. }
         | E::ShieldedIdentityDebitPending { .. }
         | E::ShieldedTipPending
         | E::ShieldedBalanceBusy

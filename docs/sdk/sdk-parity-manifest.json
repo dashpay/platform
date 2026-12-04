@@ -158,6 +158,7 @@
     "platform_wallet_refresh_identity": "packages/rs-platform-wallet-ffi/src/wallet.rs",
     "platform_wallet_manager_shielded_token_unshield": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_token_spend_preview": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+    "platform_wallet_manager_shielded_token_shield_from_identity": "packages/rs-platform-wallet-ffi/src/shielded_token_deposit.rs",
     "dashpay_profile_payment_address_from_string": "packages/rs-platform-wallet-ffi/src/dashpay_profile_payment_address.rs",
     "dashpay_profile_payment_address_to_string": "packages/rs-platform-wallet-ffi/src/dashpay_profile_payment_address.rs",
     "platform_wallet_create_or_update_dashpay_profile_with_addresses_with_signer": "packages/rs-platform-wallet-ffi/src/dashpay_profile.rs",
@@ -174,7 +175,10 @@
     "dash_sdk_emergency_switches_get": "packages/rs-sdk-ffi/src/emergency_switch/queries.rs",
     "dash_sdk_emergency_switch_flips_get": "packages/rs-sdk-ffi/src/emergency_switch/queries.rs",
     "dash_sdk_emergency_switch_vote": "packages/rs-sdk-ffi/src/emergency_switch/transitions.rs",
-    "dash_sdk_emergency_switch_vote_with_signer": "packages/rs-sdk-ffi/src/emergency_switch/transitions.rs"
+    "dash_sdk_emergency_switch_vote_with_signer": "packages/rs-sdk-ffi/src/emergency_switch/transitions.rs",
+    "platform_wallet_manager_platform_address_sync_sync_now": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs",
+    "platform_wallet_manager_platform_address_sync_is_syncing": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs",
+    "platform_wallet_manager_platform_address_sync_last_sync_unix_seconds": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs"
   },
   "capabilities": [
     {
@@ -2638,6 +2642,102 @@
       ]
     },
     {
+      "id": "tokens.config_update_conventions",
+      "title": "Change a token's names by language and its decimals",
+      "area": "example_app",
+      "shared_apis": [
+        "platform_wallet_token_update_config_and_refresh"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "TokenConfigChange.conventions(TokenConventions) renders change item tag 32 and the conventions payload (rs-dpp's JSON form of a TokenConfigurationConvention) for ManagedPlatformWallet.tokenUpdateConfig. The Set / Change Conventions form (TokenUpdateConventionsActionView, built on TokenConfigChangeForm) starts from the conventions the stored contract holds, because the change replaces every localization and the decimals at once, and stores the contract the update produced. Platform alone decides whether the signing identity may change the conventions; on a configuration update at protocol version 16 it does not check the names, the language codes or the decimals. The SDK checks none of them. The form refuses only what it cannot send: decimals that are not a number from 0 to 255, and the same language code in two rows; it does not check the names or what a language code holds (an empty code is sent). The form's row is not gated on the stored rule, and the form is single-signer only: it sends no group information, so a change that needs more signatures cannot be made from the app yet. The FFI also decodes the perpetual distribution item (tag 33), which no host type offers because Platform refuses every change of it as an unsupported feature. Run on testnet on 2026-12-01 as a single signer."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "The JNI bridge already passes any change item tag and payload to platform_wallet_token_update_config_and_refresh, but TokenConfigChange has only MaxSupply and KotlinExampleApp has no controls. Port TokenConventions, TokenNameLocalization and TokenConfigChange.conventions (tag 32) from packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/Tokens/TokenActions.swift and the SwiftExampleApp TokenUpdateConventionsActionView form, reusing its tokenConventions.* accessibility identifiers as testTags."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/tokens/update_config.rs",
+          "id": "should_decode_conventions_under_tag_32",
+          "command": "cargo test -p platform-wallet-ffi --lib update_config",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/TokenConfigUpdateDecodingTests.swift",
+          "id": "testShouldRenderTheConventionsPayloadInRsDppsJsonForm",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/TokenConfigUpdateDecodingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "TOK-26",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "tokens.non_transferable_flag",
+      "title": "Transfer is not offered for a token its contract declares non-transferable",
+      "area": "example_app",
+      "shared_apis": [
+        "platform_wallet_token_transfer"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "PersistentToken.isTransferable reads the token configuration's transferable key (protocol version 14; a missing key is true) from the contract JSON already stored on PersistentDataContract, with no new column, and is nil when that JSON holds no readable configuration for the token. The SDK refuses nothing: tokenTransfer is unchanged and Platform's consensus 40726 stays the authority. SwiftExampleApp disables the Transfer row with the reason \"Token is not transferable\", keeps it enabled when the value is nil, and shows a Transferable row (Unknown for nil) in the token details. Not yet run against a network."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "Nothing reads the token configuration's transferable key and KotlinExampleApp always offers Transfer. Port PersistentToken.isTransferable from packages/swift-sdk/Sources/SwiftDashSDK/Persistence/Models/PersistentToken.swift and TokenActionResolver.resolveTransfer from the SwiftExampleApp TokenActionPermissionsView."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/DataContractParserTransferableTests.swift",
+          "id": "testShouldReportATokenDeclaredNonTransferable",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/DataContractParserTransferableTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/TokenTransferPermissionTests.swift",
+          "id": "testShouldDenyTransferOfANonTransferableToken",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/TokenTransferPermissionTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "TOK-27",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
       "id": "tokens.max_supply_proposal_discovery",
       "title": "Pending max-supply group proposals are discoverable",
       "area": "example_app",
@@ -2895,6 +2995,53 @@
           "kind": "unit",
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/errors/DashSdkErrorTest.kt",
           "id": "signingKeyUnavailableCode31MapsTyped",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "errors.payment_class",
+      "title": "Payment class on every wallet error: delivery, retry and the held asset lock, set once in Rust",
+      "area": "shared_policy",
+      "shared_apis": [],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "PlatformWalletError carries the result's PlatformPaymentClass (delivery, held outpoint under LockHeld) and the wallet's retry, read from the FFI result and never derived from the code. SwiftExampleApp presents a payment failure by its class on Send, the funding progress screens (identity registration, address and shielded funding, the wallet drain), identity create, the identity top-up from Platform addresses, the address top-up from an asset lock, the shielded pool seed, DPNS trades and invitation create; other screens still decide from error types (#6009). An rs-sdk-ffi network error or timeout carries no class; its retry comes from its category (a read): Kotlin's NetworkError and Timeout are always retryable, while Swift's ErrorCategorizer decides from the message text, so a network error whose text reads \"invalid\" (for example an invalid peer certificate) is categorized as validation and not retryable. A payment screen treats either as unconfirmed and never offers its retry."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "DashSdkError.PlatformWallet exposes delivery, isRetryable and heldAssetLock from the JNI exception, including the error beside a wallet drain's packed outcome. KotlinExampleApp presents a payment failure by its class on Send, the funding progress screens (identity registration, address and shielded funding, the wallet drain), both identity top-ups (from Core and from Platform addresses), the shielded pool seed, DPNS trades, invitation create and contact requests; other screens still decide from error types (#6009). An rs-sdk-ffi network error or timeout carries no class; its retry comes from its category (a read): Kotlin's NetworkError and Timeout are always retryable, while Swift's ErrorCategorizer decides from the message text, so a network error whose text reads \"invalid\" (for example an invalid peer certificate) is categorized as validation and not retryable. A payment screen treats either as unconfirmed and never offers its retry."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ErrorHandlingTests.swift",
+          "id": "testShouldReadThePaymentDeliveryFromTheFFIResult",
+          "command": "swift test --package-path packages/swift-sdk",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/errors/DashSdkErrorTest.kt",
+          "id": "shouldExposeThePaymentDeliveryThePlatformWalletResultCarried",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/WalletDrainTest.kt",
+          "id": "shouldKeepThePaymentClassOfTheErrorBesideTheOutcome",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
           "covers_restart": false
         }
@@ -4877,6 +5024,126 @@
       ]
     },
     {
+      "id": "shielded.token_shield_from_identity",
+      "title": "Shield part of an identity's token balance into the token's shielded pool",
+      "area": "example_app",
+      "shared_apis": [
+        "platform_wallet_manager_shielded_token_shield_from_identity"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "PlatformWalletManager.shieldedTokenShieldFromIdentity wraps the FFI entry point and returns the identity's token balance the result proof shows. The platform-wallet operation (wallet/shielded/token_pool_identity.rs) checks the network's protocol version and the token's shielded pool, watches the pool for the wallet, settles any earlier deposit of that token from that identity, checks the identity's credits against the batch fee floor, signs a batch carrying TokenTransition::Shield with the identity's AUTHENTICATION key at CRITICAL level and requests a shielded sync. Before the broadcast it records the deposit's identity contract nonce and note commitment in the shielded store's SQLite file (table shielded_token_pool_deposits): after an unknown outcome the next deposit reuses that nonce while it is proven unused, so at most one of the two executes, and is refused with ShieldedIdentityDebitPending (code 55) while the nonce is used and the pool scan has not reached the height it was used at. No Shielded Activity row is written. SwiftExampleApp's Shield action on an identity's token (TokenShieldActionView, TEST_PLAN SH-29) shows the form only when Rust reports the token has a pool. Partial because it has not been run on a device, simulator or network: no token with a shielded pool was available. The deposit record is a row in the store file, so it outlives the process; that it survives a store Clear and goes with the wallet is covered by a Rust unit test, with no host restart test."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "No JNI bridge, Kotlin wrapper or KotlinExampleApp control yet for platform_wallet_manager_shielded_token_shield_from_identity. Port PlatformWalletManager.shieldedTokenShieldFromIdentity from packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/PlatformWalletManagerShieldedSync.swift and the SwiftExampleApp TokenShieldActionView, reusing its tokenShield.* accessibility identifiers as testTags. The export takes the identity signer handle the other identity-signed token transitions use and no mnemonic resolver; the deposit record lives in the shielded store's own SQLite file, so there is no Room change."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "SH-29",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_refuse_a_deposit_before_token_pools_are_active",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_refuse_a_token_without_a_pool_without_watching_it",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_refuse_an_identity_short_of_the_floor_or_without_a_balance",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_ask_for_the_credits_the_batch_rule_asks_for",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_reuse_the_nonce_of_a_deposit_that_may_still_execute",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_wait_for_the_scan_to_cover_the_height_a_nonce_was_used_at",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_settle_a_used_nonce_once_the_scan_covers_its_height",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_keep_deposits_through_a_clear_and_drop_them_with_the_wallet",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_keep_the_record_of_a_deposit_whose_outcome_is_unknown",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/manager/shielded_token_purchase.rs",
+          "id": "should_request_a_sync_for_a_shield_a_scan_can_settle",
+          "command": "cargo test -p platform-wallet --features shielded --lib shielded_token_purchase",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/shielded_token_deposit.rs",
+          "id": "should_refuse_null_pointers_and_write_no_balance",
+          "command": "cargo test -p platform-wallet-ffi --features shielded --lib shielded_token_deposit",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
       "id": "shielded.token_pool_balances",
       "title": "Watch token shielded pools and show the tokens a wallet holds in them",
       "area": "example_app",
@@ -6103,6 +6370,64 @@
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/voting/EmergencySwitchModelsTest.kt",
           "id": "shouldDecodeAFlipAndItsWireOrderBytes",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*EmergencySwitchModelsTest'",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "addresses.platform_address_sync_now",
+      "title": "Run one Platform-address sync pass on demand and read the pass state",
+      "area": "correctness",
+      "shared_apis": [
+        "platform_wallet_manager_platform_address_sync_sync_now",
+        "platform_wallet_manager_platform_address_sync_is_syncing",
+        "platform_wallet_manager_platform_address_sync_last_sync_unix_seconds"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "supported",
+          "restart": "not_applicable",
+          "reason": null
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "PlatformWalletManager.syncPlatformAddressNow, isPlatformAddressSyncing and lastPlatformAddressSyncUnixSeconds wrap the FFI entry points through JNI (rs-unified-sdk-jni wallet_manager.rs). KotlinExampleApp's manual sync (PlatformBalanceSyncService.manualSync) still calls startPlatformAddressSync, because after Clear it is also what restarts the stopped loop; Swift's performSync runs one pass instead."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/manager/platform_address_sync.rs",
+          "id": "should_stamp_a_completed_pass",
+          "command": "cargo test -p platform-wallet should_stamp_a_completed_pass",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "integration",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKIntegrationTests/Platform/CoreToPlatformIntegrationTests.swift",
+          "id": "testFundExternalRecipientFromCoreAssetLock",
+          "command": "RUN_INTEGRATION_TESTS=1 swift test --package-path packages/swift-sdk --filter CoreToPlatformIntegrationTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleApp/Core/Services/PlatformBalanceSyncService.swift",
+          "id": "syncPlatformAddressNow",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/PlatformAddressSyncNowBindingTest.kt",
+          "id": "shouldStampTheLastSyncTimeWithoutStartingTheLoop",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.wallet.PlatformAddressSyncNowBindingTest",
           "covers_restart": false
         }
       ]

@@ -56,7 +56,8 @@ const MAX_NAME_CHARS: usize = 64;
 const MAX_INDEX_NAME_CHARS: usize = 32;
 /// The most properties a document type, an object or the contract's definitions declare.
 const MAX_PROPERTIES: usize = 100;
-/// The most indexes a document type declares, and the most properties an index lists.
+/// The most indexes a document type declares. The most properties an index lists is
+/// `MAX_INDEX_PROPERTIES`, beside the typed index, which a reader without this check reads too.
 const MAX_INDEXES: usize = 10;
 /// The most names a ranking's `at`, a `terminal` or a `skipIfAbsent` lists, and the most
 /// entries of a `findBy`, a `where` and a `chooseFirst` ordering.
@@ -88,6 +89,17 @@ pub(super) fn check_document_type_definition(
         root.at("$defs", |place| properties::definitions(place, definitions))?;
     }
     Ok(())
+}
+
+/// Checks the contract's `definitions` alone, against the rules a document type holds them to
+/// in [`check_document_type_definition`], for a contract that declares no document type. The
+/// refusal names no document type: its document type name is empty.
+pub(in crate::data_contract::document_type::class_methods) fn check_shared_definitions(
+    definitions: &SortedMap<Property>,
+    platform_version: &PlatformVersion,
+) -> Checked {
+    Place::root("", platform_version)
+        .at("$defs", |place| properties::definitions(place, definitions))
 }
 
 /// A check of one value of a definition, knowing where the value is.

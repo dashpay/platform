@@ -57,7 +57,7 @@ impl DataContract {
     /// update wrote no distribution storage and therefore admitted a token
     /// with a release whose amounts each fit but total more; its contract
     /// carries that token in every later update and has to remain updatable.
-    fn validate_update_new_tokens_pre_programmed_amounts(
+    pub(super) fn validate_update_new_tokens_pre_programmed_amounts(
         &self,
         new_data_contract: &DataContract,
         platform_version: &PlatformVersion,
@@ -88,7 +88,7 @@ impl DataContract {
     /// `requiredSince` annotations must name the version this update
     /// creates — anything else would pre-schedule (or backdate) a
     /// wire-layout change without validation.
-    fn validate_update_new_document_types_required_since(
+    pub(super) fn validate_update_new_document_types_required_since(
         &self,
         new_data_contract: &DataContract,
     ) -> SimpleConsensusValidationResult {

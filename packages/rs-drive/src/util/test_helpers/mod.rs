@@ -82,6 +82,8 @@ use rand::rngs::StdRng;
 #[cfg(test)]
 use rand::SeedableRng;
 
+#[cfg(test)]
+pub(crate) mod held_as_definitions;
 #[cfg(any(test, feature = "server"))]
 pub mod setup;
 #[cfg(any(test, feature = "fixtures-and-mocks"))]

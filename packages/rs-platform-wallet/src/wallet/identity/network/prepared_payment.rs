@@ -56,6 +56,7 @@
 //! dropped between reserve and settle leaves the address reserved, one
 //! skipped index: the reservation sweep covers only Standard accounts.
 
+use crate::wallet::core::core_transaction_builder;
 use dashcore::Address;
 use dpp::prelude::Identifier;
 use key_wallet::account::account_collection::DashpayAccountKey;
@@ -63,7 +64,6 @@ use key_wallet::account::AccountType;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::ManagedCoreFundsAccount;
 use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
-use key_wallet::wallet::managed_wallet_info::transaction_builder::TransactionBuilder;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use std::sync::Arc;
 
@@ -239,7 +239,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             payment_address
         };
 
-        let builder = TransactionBuilder::new()
+        let builder = core_transaction_builder()
             .set_selection_strategy(SelectionStrategy::LargestFirst)
             .add_output(&payment_address, amount_duffs);
         let signed = core

@@ -16,9 +16,8 @@ export default async function update(
   identity: any,
 ): Promise<any> {
   this.logger.debug(`[DataContract#update] Update data contract ${dataContract.getId()}`);
-  await this.initialize();
-
-  const { dpp } = this;
+  // Built for the protocol version the network runs, whose contract format it takes
+  const dpp = await this.getContractWriteDpp();
 
   // Clone contract
   const updatedDataContract = dataContract.clone();

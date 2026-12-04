@@ -1180,3 +1180,24 @@ fn should_say_where_a_value_does_not_read() {
         "{error}"
     );
 }
+
+/// A code (`creationRestrictionMode` here) reads from a source that holds integers signed, as a
+/// `platform_value::Value` read from a JavaScript number does, as it reads from JSON: the same
+/// code, and nothing outside the codes declared.
+#[test]
+fn should_read_a_code_held_as_a_signed_integer_as_json_reads_it() {
+    let read = |mode: Value| {
+        platform_value::from_value::<DocumentTypeDefinitionV0>(platform_value!({
+            "type": "object",
+            "properties": { "a": { "type": "string", "maxLength": 5, "position": 0 } },
+            "additionalProperties": false,
+            "creationRestrictionMode": mode,
+        }))
+    };
+    assert_eq!(
+        read(Value::I64(2)).expect("expected a signed code to read"),
+        read(Value::U64(2)).expect("expected an unsigned code to read")
+    );
+    assert!(read(Value::I64(-1)).is_err());
+    assert!(read(Value::I64(3)).is_err());
+}

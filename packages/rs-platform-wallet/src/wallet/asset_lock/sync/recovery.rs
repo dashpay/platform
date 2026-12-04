@@ -6570,7 +6570,7 @@ mod tests {
     // -----------------------------------------------------------------
 
     /// A tracked row whose transaction was built by the build-only API,
-    /// which applies no input cap: `coins` coins of 10 000 duffs under a
+    /// which applies no input cap: `coins` coins of 1 000 000 duffs under a
     /// recording broadcaster and persister, with the lock tracked at
     /// `status` the way a row from before the pre-broadcast check, or from
     /// that API, is restored.
@@ -6589,7 +6589,7 @@ mod tests {
             let (wallet_manager, wallet_id, generation, signer) =
                 crate::test_support::funded_wallet_manager_with_outputs(
                     StandardAccountType::BIP44Account,
-                    &vec![10_000; coins],
+                    &vec![1_000_000; coins],
                 )
                 .await;
             let broadcaster = Arc::new(RecordingBroadcaster::default());
@@ -6654,10 +6654,10 @@ mod tests {
             }
         }
 
-        /// A row over the cap: 100 coins of 10 000 duffs cover 1 000 000
+        /// A row over the cap: 100 coins of 1 000 000 duffs cover 100 000 000
         /// only before the fee, so the lock takes more than 100 inputs.
         async fn oversized(status: AssetLockStatus) -> Self {
-            let row = Self::tracked(120, 1_000_000, status).await;
+            let row = Self::tracked(120, 100_000_000, status).await;
             assert!(
                 row.transaction.input.len() > 100,
                 "fixture must exceed the cap"
@@ -6756,7 +6756,7 @@ mod tests {
     /// Exactly the cap still re-sends: the check is `>`, as on the build.
     #[tokio::test]
     async fn should_still_re_broadcast_a_resumed_lock_of_exactly_100_inputs() {
-        let row = SmallCoinRow::tracked(100, 980_000, AssetLockStatus::Built).await;
+        let row = SmallCoinRow::tracked(100, 98_000_000, AssetLockStatus::Built).await;
         assert_eq!(row.transaction.input.len(), 100);
 
         let error = row

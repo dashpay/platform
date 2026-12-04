@@ -1,4 +1,5 @@
 use crate::version::dpp_versions::dpp_contract_versions::v8::CONTRACT_VERSIONS_V8;
+use crate::version::dpp_versions::dpp_validation_versions::v7::DPP_VALIDATION_VERSIONS_V7;
 use crate::version::dpp_versions::dpp_voting_versions::v4::VOTING_VERSION_V4;
 use crate::version::dpp_versions::DPPVersion;
 use crate::version::drive_abci_versions::drive_abci_method_versions::v12::DRIVE_ABCI_METHOD_VERSIONS_V12;
@@ -86,9 +87,16 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///
 /// 3. **A document type from its typed definition**: `CONTRACT_VERSIONS_V8` selects
 ///    `try_from_definition` 0, which builds a document type from a `DocumentTypeDefinition`, the
-///    typed form of its schema, to the document type its schema builds. Nothing carries a
-///    definition yet: contract create and update still carry schemas and register through
-///    `try_from_schema` 4, so no state transition is validated differently.
+///    typed form of its schema, to the document type its schema builds, and
+///    `create_document_types_from_definitions` 0, which builds every document type of a
+///    contract from its definitions, as serialization format version 3 holds them.
+///    - A contract create or update transition carries its contract in format version 3
+///      (`contract_transition_serialization_version` 3, `CONTRACT_VERSIONS_V8`), and one
+///      carrying format version 0 or 1, the JSON schemas, is not active from this version: it is
+///      refused unpaid (`StateTransitionNotActiveError`, 10603). Below this version one carrying
+///      format version 3 is refused the same way, as software that cannot decode the format
+///      refuses it.
+///    - Query responses and clients keep format version 1 (`contract_serialization_version`).
 ///
 /// 4. **ML_DSA_65 identity keys**: a key type whose signatures stay secure against a quantum
 ///    computer, the ML-DSA-65 scheme of FIPS 204, exists from this version
@@ -122,8 +130,9 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
-        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition (note 3)
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
+        validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)

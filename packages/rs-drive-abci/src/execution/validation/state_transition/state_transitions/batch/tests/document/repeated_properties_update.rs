@@ -28,6 +28,14 @@ use std::sync::Arc;
 
 const TYPE_NAME: &str = "t";
 
+/// The protocol version a transition repeating a key is sent at: 15, the last one whose
+/// contract transitions carry schemas. A repeated key lives only in a schema. From protocol
+/// version 16 a transition carries typed definitions, which name each key once, so no
+/// transition can carry one: the client's reading of the schema refuses it.
+fn schemas_version() -> &'static PlatformVersion {
+    PlatformVersion::get(15).expect("expected protocol version 15")
+}
+
 fn integer_properties() -> Value {
     platform_value!({
         "a": {"type": "integer", "minimum": 0, "maximum": 100, "position": 0},
@@ -346,7 +354,7 @@ impl Fixture {
 
 #[tokio::test]
 async fn should_refuse_a_contract_update_repeating_properties() {
-    let mut fixture = Fixture::new(PlatformVersion::latest());
+    let mut fixture = Fixture::new(schemas_version());
 
     for a in [5_u64, 0] {
         let create = fixture
@@ -386,7 +394,7 @@ async fn should_refuse_a_contract_update_repeating_properties_in_either_order() 
         vec![string_properties(), integer_properties()],
         vec![integer_properties(), string_properties()],
     ] {
-        let mut fixture = Fixture::new(PlatformVersion::latest());
+        let mut fixture = Fixture::new(schemas_version());
         let before = fixture.stored_type_of_a();
         let update = fixture.update_to(schema(properties)).await;
         assert_matches!(
@@ -407,7 +415,7 @@ async fn should_refuse_a_contract_update_repeating_properties_in_either_order() 
 /// contract is stored.
 #[tokio::test]
 async fn should_refuse_a_contract_create_repeating_properties() {
-    let fixture = Fixture::new(PlatformVersion::latest());
+    let fixture = Fixture::new(schemas_version());
     let create = fixture
         .contract_creation(schema(vec![string_properties(), integer_properties()]))
         .await;
