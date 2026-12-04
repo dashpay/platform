@@ -90,8 +90,11 @@ impl StateTransition {
         )
     }
 
-    /// The identity keys this transition adds to an identity, new or existing.
-    fn public_keys_in_creation(&self) -> &[IdentityPublicKeyInCreation] {
+    /// The identity keys this transition adds to an identity, new or existing. The match is
+    /// exhaustive on purpose, and the decoder of a build without `validation` reads the keys
+    /// through it too: a transition added later does not compile until it says which keys it
+    /// registers, for the switches and for the activation of key types alike.
+    pub(super) fn public_keys_in_creation(&self) -> &[IdentityPublicKeyInCreation] {
         match self {
             StateTransition::IdentityCreate(st) => st.public_keys(),
             StateTransition::IdentityUpdate(st) => st.public_keys_to_add(),

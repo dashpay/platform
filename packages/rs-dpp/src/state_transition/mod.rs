@@ -1342,10 +1342,9 @@ impl StateTransition {
         // decoded at 1.
         #[cfg(not(all(feature = "state-transitions", feature = "validation")))]
         {
-            let registers_a_later_key_type = state_transition
-                .keys_in_creation()
-                .and_then(later_key_type_initial_protocol_version)
-                .is_some();
+            let registers_a_later_key_type =
+                later_key_type_initial_protocol_version(state_transition.public_keys_in_creation())
+                    .is_some();
             if state_transition.carried_contract().is_none() && !registers_a_later_key_type {
                 return Ok(state_transition);
             }
@@ -1364,22 +1363,6 @@ impl StateTransition {
                     },
                 ))
             }
-        }
-    }
-
-    /// The keys a transition registers, `None` for a transition that registers none.
-    #[cfg(not(all(feature = "state-transitions", feature = "validation")))]
-    fn keys_in_creation(&self) -> Option<&[IdentityPublicKeyInCreation]> {
-        match self {
-            StateTransition::IdentityCreate(transition) => Some(transition.public_keys()),
-            StateTransition::IdentityUpdate(transition) => Some(transition.public_keys_to_add()),
-            StateTransition::IdentityCreateFromAddresses(transition) => {
-                Some(transition.public_keys())
-            }
-            StateTransition::IdentityCreateFromShieldedPool(transition) => {
-                Some(transition.public_keys())
-            }
-            _ => None,
         }
     }
 
@@ -2381,7 +2364,8 @@ impl StateTransition {
                         InvalidSignaturePublicKeyError::new(identity_public_key.data().to_vec()),
                     ));
                 }
-                self.sign_with_slh_dsa_sha2_128s_key_pair(&key_pair)
+                let data = self.signable_bytes()?;
+                self.sign_with_slh_dsa_sha2_128s_key_pair(&key_pair, &data)
             }
 
             // the default behavior from
@@ -2450,7 +2434,7 @@ impl StateTransition {
                 let key_pair = slh_dsa_sha2_128s::KeyPair::from_seed(
                     slh_dsa_sha2_128s::seed_from_private_key(private_key)?,
                 );
-                self.sign_with_slh_dsa_sha2_128s_key_pair(&key_pair)?;
+                self.sign_with_slh_dsa_sha2_128s_key_pair(&key_pair, &data)?;
             }
 
             // the default behavior from
@@ -2470,15 +2454,16 @@ impl StateTransition {
     }
 
     #[cfg(feature = "state-transition-signing")]
-    /// Signs the signable bytes with an SLH_DSA_SHA2_128S key pair the caller generated, so
-    /// that a caller who also compares its public key generates it once.
+    /// Signs `signable_bytes`, the signable bytes of this transition, with an
+    /// SLH_DSA_SHA2_128S key pair the caller generated, so that a caller who also compares
+    /// its public key generates the pair once and the bytes are encoded once.
     fn sign_with_slh_dsa_sha2_128s_key_pair(
         &mut self,
         key_pair: &slh_dsa_sha2_128s::KeyPair,
+        signable_bytes: &[u8],
     ) -> Result<(), ProtocolError> {
-        let data = self.signable_bytes()?;
         let signature = key_pair
-            .sign(&data)
+            .sign(signable_bytes)
             .map_err(|e| ProtocolError::Generic(e.to_string()))?;
         if !self.set_signature(signature.into()) {
             return Err(ProtocolError::InvalidVerificationWrongNumberOfElements {
