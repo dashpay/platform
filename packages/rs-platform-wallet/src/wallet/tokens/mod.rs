@@ -18,4 +18,7 @@ pub use group_queries::{
     group_action_signers_external, pending_group_actions_external, GroupActionEntry,
     GroupActionParams, GroupActionSignerEntry,
 };
-pub use history::{token_history_by_date, TokenHistoryEntry, TokenHistoryKind, TokenHistoryPage};
+pub use history::{
+    token_history_by_date, TokenHistoryEntry, TokenHistoryKind, TokenHistoryPage,
+    TOKEN_HISTORY_INITIAL_PROTOCOL_VERSION,
+};
