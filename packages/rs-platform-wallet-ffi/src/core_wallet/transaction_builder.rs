@@ -16,7 +16,7 @@ use key_wallet::wallet::managed_wallet_info::transaction_builder::{
     TransactionBuilder, MAX_STANDARD_OP_RETURN_BYTES,
 };
 use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
-use platform_wallet::{core_transaction_builder, CORE_FEE_RATE_DUFFS_PER_KB};
+use platform_wallet::{core_fee_for_size, core_transaction_builder, CORE_FEE_RATE_DUFFS_PER_KB};
 use rs_sdk_ffi::{MnemonicResolverCoreSigner, MnemonicResolverHandle};
 use std::ffi::CString;
 use std::os::raw::{c_char, c_void};
@@ -561,6 +561,15 @@ impl FFITransactionBuilder {
 #[no_mangle]
 pub extern "C" fn core_wallet_default_fee_rate_sat_per_kb() -> u64 {
     CORE_FEE_RATE_DUFFS_PER_KB
+}
+
+/// Returns the fee, in duffs, of a `size_bytes`-byte transaction at
+/// `core_wallet_default_fee_rate_sat_per_kb`, rounded up as the builder rounds
+/// it. Returns `u64::MAX` when the fee does not fit, so a caller comparing it
+/// with funds sees them as short.
+#[no_mangle]
+pub extern "C" fn core_wallet_default_fee_for_size(size_bytes: u64) -> u64 {
+    core_fee_for_size(size_bytes).unwrap_or(u64::MAX)
 }
 
 /// Create a new transaction builder for `network`, priced at

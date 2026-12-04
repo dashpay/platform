@@ -23,8 +23,6 @@ package org.dashfoundation.dashsdk.ffi
  * `mapNativeErrors`.
  */
 internal object WalletManagerNative {
-    init { NativeLoader.ensureLoaded() }
-
 
     /**
      * Create a manager. On an adaptive SDK the manager serves the SDK the
@@ -442,6 +440,12 @@ internal object WalletManagerNative {
      * every new builder starts at and the wallet's own transactions pay.
      */
     external fun coreDefaultFeeRateSatPerKb(): Long
+
+    /**
+     * `core_wallet_default_fee_for_size` — the fee in duffs of a transaction
+     * of `sizeBytes` bytes at the default rate, rounded as the builder rounds.
+     */
+    external fun coreDefaultFeeForSize(sizeBytes: Long): Long
 
     /** `core_wallet_tx_builder_set_fee_rate` — fee rate in duffs/kB (> 0). */
     external fun coreTxBuilderSetFeeRate(builder: Long, satPerKb: Long)

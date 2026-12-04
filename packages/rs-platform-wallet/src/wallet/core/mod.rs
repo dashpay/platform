@@ -14,7 +14,9 @@ pub mod wallet;
 
 pub use balance::WalletBalance;
 pub use balance_handler::BalanceUpdateHandler;
-pub use fee::{core_fee_rate, core_transaction_builder, CORE_FEE_RATE_DUFFS_PER_KB};
+pub use fee::{
+    core_fee_for_size, core_fee_rate, core_transaction_builder, CORE_FEE_RATE_DUFFS_PER_KB,
+};
 pub use generation::WalletGeneration;
 pub(crate) use generation::{InBroadcastFences, InBroadcastPin};
 pub use spend_observer::SpendObservationHandler;
