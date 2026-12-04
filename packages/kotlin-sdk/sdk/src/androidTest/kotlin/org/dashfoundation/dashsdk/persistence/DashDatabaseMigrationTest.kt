@@ -1,9 +1,11 @@
 package org.dashfoundation.dashsdk.persistence
 
+import android.database.SQLException
 import androidx.room.testing.MigrationTestHelper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -969,13 +971,60 @@ class DashDatabaseMigrationTest {
         db.close()
     }
 
+    /**
+     * v21 -> v22 (identity top-up recipients, dashpay/platform#5924): the
+     * nullable `asset_locks.identityRecipientId` column. A lock stored before
+     * the migration keeps its operation id and shielded recipient and records
+     * no identity recipient: an unbound one must be assigned before it can be
+     * resumed.
+     */
+    @Test
+    fun migrate21To22AddsTheAssetLockIdentityRecipientColumn() {
+        helper.createDatabase(dbName, 21).apply {
+            execSQL(
+                "INSERT INTO asset_locks (outPointHex, walletId, transactionBytes, fundingTypeRaw, " +
+                    "identityIndexRaw, accountIndexRaw, amountDuffs, statusRaw, operationId, " +
+                    "shieldedRecipientRaw43, createdAt, updatedAt) " +
+                    "VALUES ('aa:0', x'01', x'0102', 2, 0, 0, 100000, 1, x'0A', x'0B', 0, 0)",
+            )
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 22, true, DashDatabase.MIGRATION_21_22)
+
+        db.query(
+            "SELECT amountDuffs, operationId, shieldedRecipientRaw43, identityRecipientId " +
+                "FROM asset_locks WHERE outPointHex = 'aa:0'",
+        ).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(100_000L, c.getLong(0))
+            assertTrue(byteArrayOf(0x0A).contentEquals(c.getBlob(1)))
+            assertTrue(byteArrayOf(0x0B).contentEquals(c.getBlob(2)))
+            assertTrue("no identity recipient is recorded before the migration", c.isNull(3))
+        }
+        db.execSQL("UPDATE asset_locks SET identityRecipientId = x'0C' WHERE outPointHex = 'aa:0'")
+        db.query("SELECT identityRecipientId FROM asset_locks WHERE outPointHex = 'aa:0'").use { c ->
+            assertTrue(c.moveToFirst())
+            assertTrue(byteArrayOf(0x0C).contentEquals(c.getBlob(0)))
+        }
+        // Rewriting the same recipient is allowed; changing it is not.
+        db.execSQL("UPDATE asset_locks SET identityRecipientId = x'0C' WHERE outPointHex = 'aa:0'")
+        assertThrows(SQLException::class.java) {
+            db.execSQL("UPDATE asset_locks SET identityRecipientId = x'0D' WHERE outPointHex = 'aa:0'")
+        }
+        assertThrows(SQLException::class.java) {
+            db.execSQL("UPDATE asset_locks SET identityRecipientId = NULL WHERE outPointHex = 'aa:0'")
+        }
+        db.close()
+    }
+
     /** The requested contiguous path from the pre-u64 v4 schema to latest. */
     @Test
     fun migrate4ToLatest() {
         helper.createDatabase(dbName, 4).close()
         helper.runMigrationsAndValidate(
             dbName,
-            21,
+            22,
             true,
             DashDatabase.MIGRATION_4_5,
             DashDatabase.MIGRATION_5_6,
@@ -994,16 +1043,17 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_18_19,
             DashDatabase.MIGRATION_19_20,
             DashDatabase.MIGRATION_20_21,
+            DashDatabase.MIGRATION_21_22,
         ).close()
     }
 
-    /** The full chain from v1 must also land on a valid v21 schema. */
+    /** The full chain from v1 must also land on a valid v22 schema. */
     @Test
     fun migrateAllTheWayFrom1() {
         helper.createDatabase(dbName, 1).close()
         helper.runMigrationsAndValidate(
             dbName,
-            21,
+            22,
             true,
             DashDatabase.MIGRATION_1_2,
             DashDatabase.MIGRATION_2_3,
@@ -1025,6 +1075,7 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_18_19,
             DashDatabase.MIGRATION_19_20,
             DashDatabase.MIGRATION_20_21,
+            DashDatabase.MIGRATION_21_22,
         ).close()
     }
 }

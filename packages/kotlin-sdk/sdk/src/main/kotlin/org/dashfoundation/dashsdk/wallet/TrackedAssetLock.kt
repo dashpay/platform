@@ -16,6 +16,34 @@ import org.dashfoundation.dashsdk.ffi.TrackedAssetLocksNativeResult
  * with a typed error. Do NOT feed this status into any automatic
  * stuck-lock retry sweep; blind retries of historical locks are the
  * failure mode the dedicated status exists to prevent.
+ *
+ * Recipient fields, from `TrackedAssetLockEntryFFI`
+ * (`packages/rs-platform-wallet-ffi/src/core_wallet_types.rs`):
+ *
+ * - [identityRecipient]: the 32-byte identity an unbound identity top-up
+ *   ([FundingType.IDENTITY_TOP_UP_NOT_BOUND]) was built or assigned to pay,
+ *   null when the row records none. A resume
+ *   ([org.dashfoundation.dashsdk.credits.IdentityCredits.resumeTopUpToRecordedRecipient])
+ *   pays that identity, in this wallet or not, and refuses any other.
+ * - [identityRecipientUnassigned]: an unbound top-up recording no identity
+ *   that the wallet knows is not consumed (status [Status.BUILT] through
+ *   [Status.CHAIN_LOCKED]). No resume pays it; list it for the user, who
+ *   assigns a recipient
+ *   ([org.dashfoundation.dashsdk.credits.IdentityCredits.assignTopUpRecipient]),
+ *   rather than resuming it into one of the wallet's identities. False for a
+ *   recipient-less [Status.RECOVERED_FROM_CHAIN] lock, which every past top-up
+ *   rebuilt after a restore from the seed carries: Platform has most likely
+ *   used it and no query tells the wallet, so do not present it as
+ *   recoverable. It may still be assigned the same way, if the host says
+ *   the funds may already be spent. Every assignment of a lock recording no
+ *   identity, flagged or not, needs `acknowledgeUnknownConsumption` and is
+ *   refused with
+ *   [AssetLockConsumptionUnknown][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockConsumptionUnknown]
+ *   without it. Rust decides the flag; this model only carries it.
+ *
+ * The shielded recipient a type-5 lock records is not carried: this model
+ * admits identity locks only, and the entry it is copied from has no such
+ * field.
  */
 data class TrackedAssetLock(
     val outpointTxid: ByteArray,
@@ -25,6 +53,8 @@ data class TrackedAssetLock(
     val registrationIndex: Int,
     val instantLockPresent: Boolean,
     val chainLockHeight: Int,
+    val identityRecipient: ByteArray? = null,
+    val identityRecipientUnassigned: Boolean = false,
 ) {
     enum class FundingType(val raw: Int) {
         IDENTITY_REGISTRATION(0),
@@ -37,8 +67,10 @@ data class TrackedAssetLock(
         BROADCAST(1),
         INSTANT_SEND_LOCKED(2),
         CHAIN_LOCKED(3),
-        // 4 (CONSUMED) stays deliberately unmapped: consumed rows are
-        // terminal tombstones and must never surface as recoverable.
+        // 4 (CONSUMED) and 6 (DRAIN_COMPLETED) stay deliberately unmapped:
+        // both are terminal (native's status field documents 0-6), and a
+        // terminal row must never surface as recoverable, so
+        // `eligibleFromNative` drops it.
 
         /** Rebuilt by the restore scan from a chain-locked record —
          * finality proven (chain proof attached Rust-side), consumption
@@ -53,6 +85,9 @@ data class TrackedAssetLock(
         require(outpointVout >= 0) { "outpointVout must be non-negative" }
         require(registrationIndex >= 0) { "registrationIndex must be non-negative" }
         require(chainLockHeight >= 0) { "chainLockHeight must be non-negative" }
+        require(identityRecipient == null || identityRecipient.size == 32) {
+            "identityRecipient must be exactly 32 bytes, got ${identityRecipient?.size}"
+        }
     }
 
     override fun equals(other: Any?): Boolean =
@@ -63,7 +98,9 @@ data class TrackedAssetLock(
             status == other.status &&
             registrationIndex == other.registrationIndex &&
             instantLockPresent == other.instantLockPresent &&
-            chainLockHeight == other.chainLockHeight
+            chainLockHeight == other.chainLockHeight &&
+            identityRecipient.contentEquals(other.identityRecipient) &&
+            identityRecipientUnassigned == other.identityRecipientUnassigned
 
     override fun hashCode(): Int = outpointTxid.contentHashCode() * 31 + outpointVout
 
@@ -73,7 +110,8 @@ data class TrackedAssetLock(
 
         private fun eligibleFromNative(row: TrackedAssetLockNativeData): TrackedAssetLock? {
             if (row.outpointTxid.size != 32 || row.outpointVout < 0 ||
-                row.registrationIndex < 0 || row.chainLockHeight < 0
+                row.registrationIndex < 0 || row.chainLockHeight < 0 ||
+                (row.identityRecipient != null && row.identityRecipient.size != 32)
             ) return null
             val fundingType = FundingType.entries.firstOrNull { it.raw == row.fundingType }
                 ?: return null
@@ -87,6 +125,8 @@ data class TrackedAssetLock(
                 registrationIndex = row.registrationIndex,
                 instantLockPresent = row.instantLockPresent,
                 chainLockHeight = row.chainLockHeight,
+                identityRecipient = row.identityRecipient?.copyOf(),
+                identityRecipientUnassigned = row.identityRecipientUnassigned,
             )
         }
     }

@@ -325,8 +325,65 @@ sealed class DashSdkError(
          * submitted nothing new, but the lock is held ([PaymentDelivery.LOCK_HELD],
          * [heldAssetLock]): resume it with the recorded recipient. Locks tracked
          * before the recipient was recorded carry none and accept the caller's.
+         *
+         * Also an unbound identity top-up lock resumed or assigned to a different
+         * identity than the one its row recorded
+         * (`PlatformWalletError::AssetLockIdentityRecipientMismatch`,
+         * dashpay/platform#5924): this call submitted nothing new. Resume to the
+         * recorded identity
+         * ([org.dashfoundation.dashsdk.wallet.TrackedAssetLock.identityRecipient]).
+         * The native result names the lock as held only while it is
+         * resumable, on a resume and on an assignment that names another
+         * identity alike: for a lock recovered from the chain it is maybe
+         * sent, with no held lock, and needs reconciliation instead.
          */
         class AssetLockRecipientMismatch(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * Code 89 (`ErrorAssetLockRecipientUnknown`, dashpay/platform#5924): an
+         * unbound identity top-up lock records no identity to pay — it was
+         * rebuilt from the chain (for example after a restore from the seed)
+         * or recovered from a host's record — so no resume pays it; it may
+         * have been meant for someone else's identity. Nothing was submitted
+         * or paid. Not retryable as is: tell the user Platform may already
+         * have used the lock, assign it a recipient they choose with the
+         * acknowledgement set
+         * ([org.dashfoundation.dashsdk.credits.IdentityCredits.assignTopUpRecipient]),
+         * then resume it.
+         */
+        class AssetLockRecipientUnknown(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * Code 90 (`ErrorAssetLockConsumptionUnknown`, dashpay/platform#5924):
+         * a recipient was assigned to an unbound identity top-up lock that
+         * records none, whatever its status, without
+         * `acknowledgeUnknownConsumption`. Such a lock was not built with a
+         * recipient, so whether Platform already used it is unknown and no
+         * query tells the wallet. Nothing was assigned or sent and the lock
+         * stays tracked. Not retryable as is: the same call is refused again,
+         * while the assignment made with the acknowledgement, once the user
+         * has been told the lock may already be spent, proceeds. Platform uses an outpoint once,
+         * so a spent lock is refused on the resume
+         * ([AssetLockAlreadyConsumed], 24) and nothing is paid twice. Unlike
+         * that code the use is unknown, not confirmed: the funds may still be
+         * unspent on Platform.
+         */
+        class AssetLockConsumptionUnknown(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * Code 93 (`ErrorAssetLockAbandonedBeforeSend`, dashpay/platform#5924):
+         * an asset lock was built, but its row could not be made durable
+         * before the broadcast, so the row was removed and its inputs
+         * released. Nothing was sent and nothing can send it: a new call
+         * builds another lock and cannot pay twice. The external top-up
+         * reports its built outpoint as all zero for it. [isRetryable] is the
+         * wallet's answer: `true` only when the store's failure was transient,
+         * so the same call may get past it.
+         */
+        class AssetLockAbandonedBeforeSend(message: String, cause: Throwable? = null) :
             PlatformWallet(message, cause)
 
         /**
@@ -1238,6 +1295,9 @@ sealed class DashSdkError(
             29 -> PlatformWallet.AssetLockInsufficientFunds(message, cause) // ErrorAssetLockInsufficientFunds
             60 -> PlatformWallet.AssetLockTooManyInputs(message, cause) // ErrorAssetLockTooManyInputs
             61 -> PlatformWallet.AssetLockRecipientMismatch(message, cause) // ErrorAssetLockRecipientMismatch
+            89 -> PlatformWallet.AssetLockRecipientUnknown(message, cause) // ErrorAssetLockRecipientUnknown
+            90 -> PlatformWallet.AssetLockConsumptionUnknown(message, cause) // ErrorAssetLockConsumptionUnknown
+            93 -> PlatformWallet.AssetLockAbandonedBeforeSend(message, cause) // ErrorAssetLockAbandonedBeforeSend
             63 -> parseErrorDetail(message)?.let { detail ->
                 runCatching {
                     PlatformWallet.InvitationKeysAlreadyRegistered(
