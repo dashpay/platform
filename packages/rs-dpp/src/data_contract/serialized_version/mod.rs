@@ -13,6 +13,8 @@ use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::action_fees::DocumentActionFees;
 #[cfg(feature = "json-conversion")]
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::class_methods::first_index_listing_too_many_properties;
 use crate::data_contract::document_type::definition::{
     ensure_read_from_its_own_bytes, DocumentTypeDefinition, SchemaDefinitions,
 };
@@ -740,6 +742,14 @@ impl DataContractInSerializationFormat {
     /// refuses is left as sent. A contract of typed definitions (format version 3) is walked
     /// from them ([`Self::first_definition_depth_error`]).
     ///
+    /// A contract of typed definitions the walk accepts is then held to the number of
+    /// properties an index may list, with the refusal a block gives that index
+    /// (`first_index_listing_too_many_properties`), in the order of the document types' names:
+    /// the index structure of a document type is as deep as its longest index, and the parse
+    /// that follows in a mempool builds it without that rule. A block may refuse such a
+    /// contract for another rule first, so this is a refusal a block gives the contract, not
+    /// always its first.
+    ///
     /// The check runs from its generation 1 only, and accepts every contract at a platform
     /// version selecting generation 0: that generation takes time exponential in a `$defs`
     /// graph reaching one definition along many paths, which is what the check is there to
@@ -759,8 +769,18 @@ impl DataContractInSerializationFormat {
         {
             return Ok(None);
         }
-        if self.document_definitions().is_some() {
-            return self.first_definition_depth_error(platform_version);
+        if let Some(document_definitions) = self.document_definitions() {
+            if let Some(error) = self.first_definition_depth_error(platform_version)? {
+                return Ok(Some(error));
+            }
+            for (name, DocumentTypeDefinition::V0(definition)) in document_definitions {
+                let refusal =
+                    first_index_listing_too_many_properties(name, definition, platform_version)?;
+                if refusal.is_some() {
+                    return Ok(refusal);
+                }
+            }
+            return Ok(None);
         }
         let carried_schema_defs = self.schema_defs();
         let expanded_schema_defs = carried_schema_defs

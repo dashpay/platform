@@ -16,8 +16,10 @@ use dpp::ProtocolError;
 /// What is checked, for a contract of schemas and for one carried as typed definitions (format
 /// version 3, protocol version 16), and from which generation of the check, is DPP's to say
 /// ([`DataContractInSerializationFormat::first_schema_depth_error_for_mempool`]): generation 0
-/// is itself exponential on such a graph, so the check runs from generation 1 only. This decides
-/// only in which mode it runs.
+/// is itself exponential on such a graph, so the check runs from generation 1 only. A contract
+/// of typed definitions is also held there to the number of properties an index may list,
+/// which the non-validating parse does not check before it builds the index structure. This
+/// decides only in which mode it runs.
 pub(in crate::execution) fn validate_document_schemas_depth_for_check_tx(
     contract: &DataContractInSerializationFormat,
     validation_mode: ValidationMode,
