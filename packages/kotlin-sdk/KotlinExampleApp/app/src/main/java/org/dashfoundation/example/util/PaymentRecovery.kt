@@ -1,5 +1,6 @@
 package org.dashfoundation.example.util
 
+import org.dashfoundation.dashsdk.documents.DocumentEraseResultUnreadableException
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
@@ -96,7 +97,8 @@ sealed class PaymentRecovery {
  * failure with no class keeps a typed check: the errors that reached no
  * verdict (rs-sdk-ffi's unconfirmed transition, a timeout, a network error,
  * and a wallet broadcast-unconfirmed result some exports still return
- * without a class) may have gone through, as [PaymentRecovery.Unconfirmed]
+ * without a class), and an erase whose outcome could not be decoded
+ * ([DocumentEraseResultUnreadableException]) may have gone through, as [PaymentRecovery.Unconfirmed]
  * says. Every payment screen decides "may have gone through" here.
  * ← Swift `SendViewModel.mayHaveGoneThrough`, which reads only the wallet's
  * own errors.
@@ -108,7 +110,8 @@ fun paymentMayHaveGoneThrough(error: Throwable): Boolean =
         null -> error is DashSdkError.StateTransitionResultUnconfirmed ||
             error is DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed ||
             error is DashSdkError.Timeout ||
-            error is DashSdkError.NetworkError
+            error is DashSdkError.NetworkError ||
+            error is DocumentEraseResultUnreadableException
     }
 
 /**

@@ -2,6 +2,7 @@ package org.dashfoundation.dashsdk.wallet
 
 import kotlinx.coroutines.CancellationException
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.handbackFailure
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.WalletDrainNative
@@ -24,21 +25,23 @@ import java.util.concurrent.ConcurrentHashMap
  * wrapper's `walletDrainCalls` is.
  */
 internal object WalletDrainActiveCalls {
-    private data class Key(val managerHandle: Long, val walletIdHex: String, val operationId: UUID)
+    /**
+     * One call's entry, returned by [enter] and handed back to [leave], so
+     * leaving builds no key: a drain may leave under heap pressure, after
+     * its outcome was chosen.
+     */
+    internal data class Key(val managerHandle: Long, val walletIdHex: String, val operationId: UUID)
 
     private val counts = ConcurrentHashMap<Key, Int>()
 
     private fun key(managerHandle: Long, walletId: ByteArray, operationId: UUID) =
         Key(managerHandle, walletId.joinToString("") { "%02x".format(it) }, operationId)
 
-    fun enter(managerHandle: Long, walletId: ByteArray, operationId: UUID) {
-        counts.merge(key(managerHandle, walletId, operationId), 1, Int::plus)
-    }
+    fun enter(managerHandle: Long, walletId: ByteArray, operationId: UUID): Key =
+        key(managerHandle, walletId, operationId).also { counts.merge(it, 1, Int::plus) }
 
-    fun leave(managerHandle: Long, walletId: ByteArray, operationId: UUID) {
-        counts.computeIfPresent(key(managerHandle, walletId, operationId)) { _, count ->
-            if (count > 1) count - 1 else null
-        }
+    fun leave(entry: Key) {
+        counts.computeIfPresent(entry) { _, count -> if (count > 1) count - 1 else null }
     }
 
     fun isActive(managerHandle: Long, walletId: ByteArray, operationId: UUID): Boolean =
@@ -92,7 +95,12 @@ suspend fun PlatformWalletManager.shieldedFundFromWalletDrain(
     fundingAccountIndex: Int = 0,
     recipientRaw43: ByteArray,
 ): WalletDrainOutcome {
-    WalletDrainActiveCalls.enter(managerHandle, walletId, operationId)
+    val entry = WalletDrainActiveCalls.enter(managerHandle, walletId, operationId)
+    // Built before dispatch: the outcome returned when, after the drain ran,
+    // the heap cannot hold one built for its error. Pending, with Rust's
+    // prepared handback failure (MAYBE_SENT): no second drain is offered,
+    // and the status read finds the operation by its id.
+    val handbackOutcome = DashSdkError.preparedHandbackFailure?.let(WalletDrainOutcome::unresolved)
     try {
         return teardownGate.op {
             require(walletId.size == 32) {
@@ -115,22 +123,55 @@ suspend fun PlatformWalletManager.shieldedFundFromWalletDrain(
                 )
             }
             // The drain ran: an outcome Kotlin cannot read carries Rust's
-            // handback class, and is returned unresolved below.
-            readingPaidOutput("the wallet drain outcome") { WalletDrainOutcome.decode(packed) }
+            // handback class, whether decoding throws (returned unresolved
+            // below) or reports it (kept pending with any readable outpoint).
+            readingPaidOutput("the wallet drain outcome") {
+                WalletDrainOutcome.decode(packed).withHandbackClass(::handbackFailure)
+            }
         }
     } catch (e: CancellationException) {
         throw e
     } catch (e: DashSdkError) {
-        return WalletDrainOutcome.unresolved(e)
+        return unresolvedOrPrepared(e, handbackOutcome)
     } catch (e: Exception) {
         // A closed manager or a rejected argument.
         return WalletDrainOutcome.unresolved(
             DashSdkError.InvalidState(e.message ?: e.toString(), e),
         )
     } finally {
-        WalletDrainActiveCalls.leave(managerHandle, walletId, operationId)
+        WalletDrainActiveCalls.leave(entry)
     }
 }
+
+/**
+ * This outcome of a drain that ran, with an error [decode][WalletDrainOutcome.decode]
+ * reported itself (an outcome it could not read in full) replaced by
+ * [failure]'s, which carries Rust's handback class. An error Rust returned
+ * keeps its own class. [failure] as in [readingPaidOutput].
+ */
+internal inline fun WalletDrainOutcome.withHandbackClass(
+    failure: (String, Throwable) -> DashSdkError,
+): WalletDrainOutcome {
+    val problem = error ?: return this
+    if (problem.native != null) return this
+    return WalletDrainOutcome(state, outpoint, failure("the wallet drain outcome", problem))
+}
+
+/**
+ * The pending outcome for [error], or [prepared] (built before dispatch)
+ * when the heap cannot hold a new one. [build] is replaced by tests to raise
+ * the OOM. Inline, so nothing is allocated before the `try`.
+ */
+internal inline fun unresolvedOrPrepared(
+    error: DashSdkError,
+    prepared: WalletDrainOutcome?,
+    build: (DashSdkError) -> WalletDrainOutcome = WalletDrainOutcome::unresolved,
+): WalletDrainOutcome =
+    try {
+        build(error)
+    } catch (oom: OutOfMemoryError) {
+        prepared ?: throw oom
+    }
 
 /**
  * Read one operation by its id, including after a restart. Port of Swift's

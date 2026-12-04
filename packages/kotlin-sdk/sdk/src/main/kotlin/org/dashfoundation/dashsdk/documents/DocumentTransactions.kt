@@ -1,6 +1,6 @@
 package org.dashfoundation.dashsdk.documents
 
-import org.dashfoundation.dashsdk.errors.readingPaidOutput
+import org.dashfoundation.dashsdk.errors.handbackFailure
 import org.dashfoundation.dashsdk.wallet.op
 
 import kotlinx.coroutines.Dispatchers
@@ -232,9 +232,15 @@ class DocumentTransactions internal constructor(
                 walletHandle, submittingIdentityId, contractId, documentType, documentId, signerHandle,
             )
         }
-        // The erase already went through: an outcome Kotlin cannot read
-        // carries Rust's handback class.
-        readingPaidOutput("the erase outcome") { DocumentEraseOutcome.fromJson(json) }
+        // An outcome Kotlin cannot decode is the public
+        // DocumentEraseResultUnreadableException (read history before
+        // retrying), which fromJson raises itself. Only a heap that cannot
+        // hold even that takes Rust's handback class.
+        try {
+            DocumentEraseOutcome.fromJson(json)
+        } catch (oom: OutOfMemoryError) {
+            throw handbackFailure("the erase outcome", oom)
+        }
     }
 
     /**

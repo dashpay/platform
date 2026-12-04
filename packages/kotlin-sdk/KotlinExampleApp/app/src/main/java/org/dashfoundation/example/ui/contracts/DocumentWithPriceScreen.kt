@@ -111,6 +111,8 @@ fun DocumentWithPriceScreen(
 
     var newPriceText by rememberSaveable { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
+    // Set after a submit that may have gone through: no second one is offered.
+    var isHeld by remember { mutableStateOf(false) }
     var successMessage by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var probeTick by remember { mutableStateOf(0) }
@@ -272,7 +274,7 @@ fun DocumentWithPriceScreen(
                     SubmitButton(
                         text = "Set Price",
                         isLoading = isSubmitting,
-                        enabled = !isSubmitting && manager != null &&
+                        enabled = !isSubmitting && !isHeld && manager != null &&
                             newPriceText.toLongOrNull() != null && probed != null,
                         modifier = Modifier.fillMaxWidth().testTag("documentWithPrice.setPrice"),
                     ) {
@@ -283,6 +285,7 @@ fun DocumentWithPriceScreen(
                         submitDocumentTransaction(
                             begin = { isSubmitting = true; successMessage = null },
                             end = { isSubmitting = false },
+                            hold = { isHeld = true },
                             fail = { error = it },
                             scope = scope,
                         ) {
@@ -315,7 +318,7 @@ fun DocumentWithPriceScreen(
                         text = "Purchase" + (price?.takeIf { it > 0 }
                             ?.let { " for ${formatCredits(it)}" } ?: ""),
                         isLoading = isSubmitting,
-                        enabled = !isSubmitting && manager != null && purchasable &&
+                        enabled = !isSubmitting && !isHeld && manager != null && purchasable &&
                             actingIdentity != null,
                         modifier = Modifier.fillMaxWidth().testTag("documentWithPrice.purchase"),
                     ) {
@@ -326,6 +329,7 @@ fun DocumentWithPriceScreen(
                         submitDocumentTransaction(
                             begin = { isSubmitting = true; successMessage = null },
                             end = { isSubmitting = false },
+                            hold = { isHeld = true },
                             fail = { error = it },
                             scope = scope,
                         ) {
@@ -351,30 +355,33 @@ fun DocumentWithPriceScreen(
     ErrorAlertDialog(message = error, onDismiss = { error = null })
 }
 
-/** Launch [body] with begin/end/fail plumbing shared by the document submits. */
+/**
+ * Launch [body] with begin/end/hold/fail plumbing shared by the document
+ * submits. [end] always runs when the submit finishes, so the spinner stops
+ * and Back works again. A failure that may have gone through also calls
+ * [hold]: the screen then offers no second submit while it is open.
+ */
 internal fun submitDocumentTransaction(
     begin: () -> Unit,
     end: () -> Unit,
+    hold: () -> Unit,
     fail: (String) -> Unit,
     scope: kotlinx.coroutines.CoroutineScope,
     body: suspend () -> Unit,
 ) {
     begin()
     scope.launch {
-        // A failure that may have gone through keeps the form busy, so it
-        // offers no second submit while this screen is open.
-        var held = false
         try {
             body()
         } catch (e: Exception) {
             if (paymentMayHaveGoneThrough(e)) {
-                held = true
+                hold()
                 fail(mayHaveGoneThroughMessage(e))
             } else {
                 fail(e.message ?: "Transaction failed")
             }
         } finally {
-            if (!held) end()
+            end()
         }
     }
 }

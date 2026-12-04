@@ -129,6 +129,8 @@ fun DocumentActionsScreen(
     var showEraseConfirm by remember { mutableStateOf(false) }
 
     var isSubmitting by remember { mutableStateOf(false) }
+    // Set after a submit that may have gone through: no second one is offered.
+    var isHeld by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var replaceSuccess by remember { mutableStateOf<String?>(null) }
     var deleteSuccess by remember { mutableStateOf<String?>(null) }
@@ -389,7 +391,7 @@ fun DocumentActionsScreen(
                 SubmitButton(
                     text = "Replace Document",
                     isLoading = isSubmitting,
-                    enabled = !isSubmitting && isOwner && manager != null &&
+                    enabled = !isSubmitting && !isHeld && isOwner && manager != null &&
                         documentsMutable,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -446,6 +448,7 @@ fun DocumentActionsScreen(
                     submitDocumentTransaction(
                         begin = { isSubmitting = true; replaceSuccess = null },
                         end = { isSubmitting = false },
+                        hold = { isHeld = true },
                         fail = { error = it },
                         scope = scope,
                     ) {
@@ -492,7 +495,7 @@ fun DocumentActionsScreen(
                 SubmitButton(
                     text = "Delete Document…",
                     isLoading = false,
-                    enabled = !isSubmitting && isOwner && manager != null &&
+                    enabled = !isSubmitting && !isHeld && isOwner && manager != null &&
                         deleteSuccess == null && canBeDeleted,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -531,7 +534,7 @@ fun DocumentActionsScreen(
                 SubmitButton(
                     text = "Erase Document…",
                     isLoading = false,
-                    enabled = !isSubmitting && actingIdentity != null && manager != null &&
+                    enabled = !isSubmitting && !isHeld && actingIdentity != null && manager != null &&
                         canBeErased && documentIdText.isNotBlank(),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -571,7 +574,7 @@ fun DocumentActionsScreen(
                 SubmitButton(
                     text = "Transfer Document",
                     isLoading = isSubmitting,
-                    enabled = !isSubmitting && isOwner && manager != null &&
+                    enabled = !isSubmitting && !isHeld && isOwner && manager != null &&
                         recipient != null && isTransferable,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -585,6 +588,7 @@ fun DocumentActionsScreen(
                     submitDocumentTransaction(
                         begin = { isSubmitting = true; transferSuccess = null },
                         end = { isSubmitting = false },
+                        hold = { isHeld = true },
                         fail = { error = it },
                         scope = scope,
                     ) {
@@ -623,6 +627,7 @@ fun DocumentActionsScreen(
                         submitDocumentTransaction(
                             begin = { isSubmitting = true; deleteSuccess = null },
                             end = { isSubmitting = false },
+                            hold = { isHeld = true },
                             fail = { error = it },
                             scope = scope,
                         ) {
@@ -670,6 +675,7 @@ fun DocumentActionsScreen(
                         submitDocumentTransaction(
                             begin = { isSubmitting = true; eraseSuccess = null },
                             end = { isSubmitting = false },
+                            hold = { isHeld = true },
                             fail = { error = it },
                             scope = scope,
                         ) {

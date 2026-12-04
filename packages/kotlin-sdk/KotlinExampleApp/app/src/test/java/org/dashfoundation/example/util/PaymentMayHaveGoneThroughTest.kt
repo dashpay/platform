@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import org.dashfoundation.dashsdk.documents.DocumentEraseResultUnreadableException
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
@@ -60,26 +61,31 @@ class PaymentMayHaveGoneThroughTest {
     }
 
     /**
-     * The shared document submit keeps the form busy after a failure that
-     * may have gone through, and ends it after an ordinary one.
+     * The shared document submit always ends (the spinner stops, Back works),
+     * and holds the form after a failure that may have gone through: the
+     * prepared fallback, and an erase whose outcome could not be decoded.
      */
     @Test
-    fun shouldKeepADocumentSubmitBusyAfterThePreparedFallback() = runTest {
-        for ((failure, held) in listOf(
+    fun shouldEndADocumentSubmitAndHoldItAfterAPossibleSend() = runTest {
+        for ((failure, expectHeld) in listOf(
             preparedFallback() to true,
+            DocumentEraseResultUnreadableException(IllegalStateException("bad json")) to true,
             IllegalStateException("Wallet not loaded") to false,
         )) {
             var busy = false
+            var held = false
             var shown: String? = null
             submitDocumentTransaction(
                 begin = { busy = true },
                 end = { busy = false },
+                hold = { held = true },
                 fail = { shown = it },
                 scope = this,
             ) { throw failure }
             testScheduler.advanceUntilIdle()
-            assertEquals(held, busy)
-            assertEquals(held, shown!!.contains("may have gone through"))
+            assertEquals(false, busy)
+            assertEquals(expectHeld, held)
+            assertEquals(expectHeld, shown!!.contains("may have gone through"))
         }
     }
 

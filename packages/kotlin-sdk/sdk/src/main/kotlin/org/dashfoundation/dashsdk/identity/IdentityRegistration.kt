@@ -49,6 +49,16 @@ internal fun interface ManagedIdentityLookupNativeCall {
     fun call(walletHandle: Long, identityId: ByteArray): Long
 }
 
+/**
+ * Releases a managed-identity handle. Takes a primitive `Long`: a
+ * `(Long) -> Unit` would box the handle for `Function1.invoke`, and on the
+ * way out of a paid registration that allocation could replace the handback
+ * error and leave the handle unreleased.
+ */
+internal fun interface ManagedIdentityDestroyCall {
+    fun destroy(handle: Long)
+}
+
 internal fun interface CachedContestedDpnsNativeCall {
     fun call(identityHandle: Long): ContestedDpnsNamesNativeResult
 }
@@ -72,7 +82,8 @@ class IdentityRegistration internal constructor(
         ClaimInvitationNativeCall(
             org.dashfoundation.dashsdk.ffi.DashpayNative::claimInvitation,
         ),
-    private val destroyManagedIdentity: (Long) -> Unit = TokensNative::managedIdentityDestroy,
+    private val destroyManagedIdentity: ManagedIdentityDestroyCall =
+        ManagedIdentityDestroyCall(TokensNative::managedIdentityDestroy),
     private val syncContestedDpnsNative: SyncContestedDpnsNativeCall =
         SyncContestedDpnsNativeCall(IdentityNative::syncContestedDpnsNames),
     private val managedIdentityLookupNative: ManagedIdentityLookupNativeCall =
@@ -130,7 +141,7 @@ class IdentityRegistration internal constructor(
                 refreshedCount = refreshedCount,
             )
         } finally {
-            destroyManagedIdentity(identityHandle)
+            destroyManagedIdentity.destroy(identityHandle)
         }
     }
 
@@ -335,7 +346,7 @@ class IdentityRegistration internal constructor(
         try {
             readingPaidOutput("the registered identity", handbackFailure, read)
         } finally {
-            if (handle != 0L) destroyManagedIdentity(handle)
+            if (handle != 0L) destroyManagedIdentity.destroy(handle)
         }
 
     /**

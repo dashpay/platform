@@ -173,9 +173,13 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
     /**
      * Read the profile from the wallet. A miss counts as "no profile" only
      * after a sync pass that started after the screen opened has completed.
+     * The answer is applied only while [applyIf] holds when it arrives: a
+     * read started with the editor closed must not change the mode of a
+     * draft opened while it ran.
      */
-    suspend fun loadProfile() {
+    suspend fun loadProfile(applyIf: () -> Boolean = { true }) {
         val c = checker ?: run {
+            if (!applyIf()) return
             // No wallet on the selected network holds this identity (for
             // example after a network switch): nothing is checked, so Edit
             // stays off and the wallet's earlier answer is not reused.
@@ -185,11 +189,12 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
             profile = null
             return
         }
-        applyAnswer(c.read())
+        val answer = c.read()
+        if (applyIf()) applyAnswer(answer)
     }
 
     LaunchedEffect(wallet, dashPaySyncing, persistedOwnProfile?.lastUpdated?.time) {
-        if (!isEditing) loadProfile()
+        if (!isEditing) loadProfile { !isEditing }
     }
 
     // Until the wallet has answered, read again every two seconds: a pass
@@ -247,8 +252,9 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                                 // Answers are not applied while editing, so
                                 // read the wallet again now: a profile that
                                 // could not be read before a create may be
-                                // readable, or found, since. Read only.
-                                scope.launch { loadProfile() }
+                                // readable, or found, since. Read only, and
+                                // dropped if the editor reopened meanwhile.
+                                scope.launch { loadProfile { !isEditing } }
                             }
                             isEditing = !isEditing
                         },
