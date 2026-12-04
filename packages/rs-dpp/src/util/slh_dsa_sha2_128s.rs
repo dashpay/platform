@@ -16,6 +16,12 @@
 //! (RFC 5869): no salt, the seed as the input keying material, [`KEY_GENERATION_INFO`] as the
 //! info, and 48 bytes of output read as `SK.seed || SK.prf || PK.seed`. Only wallets see this
 //! step: a node handles public keys and signatures alone.
+//!
+//! The seed must be a secret of its own: fresh random bytes, or a key a wallet derives for this
+//! purpose alone. The expansion makes the key pair unrelated to any other use of the same
+//! bytes, but it cannot make the key stronger than its seed. A seed that is also the private
+//! key of an ECDSA key is recovered by whoever breaks that ECDSA key, and with it this key
+//! pair: such a key gives no protection against a quantum computer.
 
 use crate::ProtocolError;
 use hkdf::Hkdf;
@@ -23,6 +29,7 @@ use sha2::Sha256;
 use slh_dsa::signature::{Keypair, Signer, Verifier};
 use slh_dsa::{Sha2_128s, Signature, SigningKey, VerifyingKey};
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 /// The size of an encoded SLH-DSA-SHA2-128s public key: `PK.seed || PK.root`.
 pub const PUBLIC_KEY_SIZE: usize = 32;
@@ -35,6 +42,9 @@ pub const SEED_SIZE: usize = 32;
 
 /// The HKDF info that binds the expansion of a seed to this scheme and parameter set, so the
 /// same 32 bytes used as the private key of another key type give unrelated key material.
+/// That separates the derivations and nothing more: use an independent seed, or a key a wallet
+/// derives for this purpose alone. Whoever recovers a seed that is also an ECDSA private key
+/// has this key pair too.
 pub const KEY_GENERATION_INFO: &[u8] = b"SLH-DSA-SHA2-128s";
 
 /// The security parameter `n` of the parameter set: the size of `SK.seed`, of `SK.prf` and of
@@ -76,36 +86,59 @@ pub fn seed_from_private_key(private_key: &[u8]) -> Result<&[u8; SEED_SIZE], Pro
 
 /// The 48 bytes `seed` expands into: `SK.seed || SK.prf || PK.seed`, the three inputs of
 /// `slh_keygen_internal` in the order it takes them.
-pub fn key_generation_input_from_seed(seed: &[u8; SEED_SIZE]) -> [u8; 3 * N] {
-    let mut key_generation_input = [0u8; 3 * N];
+///
+/// The first 32 bytes are the private key in the form FIPS 205 holds it, so the result is
+/// private key material as much as the seed is. It is wiped when it is dropped.
+pub fn key_generation_input_from_seed(seed: &[u8; SEED_SIZE]) -> Zeroizing<[u8; 3 * N]> {
+    let mut key_generation_input = Zeroizing::new([0u8; 3 * N]);
     Hkdf::<Sha256>::new(None, seed)
-        .expand(KEY_GENERATION_INFO, &mut key_generation_input)
+        .expand(KEY_GENERATION_INFO, key_generation_input.as_mut_slice())
         .expect("48 bytes is within the 8,160 bytes HKDF-SHA256 can give");
     key_generation_input
 }
 
-/// The key pair `seed` generates.
-fn signing_key_from_seed(seed: &[u8; SEED_SIZE]) -> SigningKey<Sha2_128s> {
-    let key_generation_input = key_generation_input_from_seed(seed);
-    let (sk_seed, rest) = key_generation_input.split_at(N);
-    let (sk_prf, pk_seed) = rest.split_at(N);
-    SigningKey::<Sha2_128s>::slh_keygen_internal(sk_seed, sk_prf, pk_seed)
+/// The key pair a seed generates.
+///
+/// Generating it is most of what deriving a public key costs, some hundred times an ECDSA
+/// signature, so a caller that needs both the public key and a signature generates the pair
+/// once and asks it for both. Its private half is wiped when the pair is dropped.
+pub struct KeyPair(SigningKey<Sha2_128s>);
+
+impl KeyPair {
+    /// Generates the key pair of `seed`.
+    pub fn from_seed(seed: &[u8; SEED_SIZE]) -> Self {
+        let key_generation_input = key_generation_input_from_seed(seed);
+        let (sk_seed, rest) = key_generation_input.split_at(N);
+        let (sk_prf, pk_seed) = rest.split_at(N);
+        // `slh_keygen_internal` is FIPS 205's function of that name. The crate documents key
+        // generation from a random source only; the exact version pin keeps this entry point.
+        KeyPair(SigningKey::<Sha2_128s>::slh_keygen_internal(
+            sk_seed, sk_prf, pk_seed,
+        ))
+    }
+
+    /// The encoded public key.
+    pub fn public_key(&self) -> Vec<u8> {
+        self.0.verifying_key().to_bytes().to_vec()
+    }
+
+    /// Signs `data`.
+    pub fn sign(&self, data: &[u8]) -> Result<Vec<u8>, SlhDsaSha2128sError> {
+        self.0
+            .try_sign(data)
+            .map(|signature| signature.to_bytes().to_vec())
+            .map_err(|_| SlhDsaSha2128sError::SigningFailed)
+    }
 }
 
 /// The encoded public key of the key pair `seed` generates.
 pub fn public_key_from_seed(seed: &[u8; SEED_SIZE]) -> Vec<u8> {
-    signing_key_from_seed(seed)
-        .verifying_key()
-        .to_bytes()
-        .to_vec()
+    KeyPair::from_seed(seed).public_key()
 }
 
 /// Signs `data` with the key pair `seed` generates.
 pub fn sign(data: &[u8], seed: &[u8; SEED_SIZE]) -> Result<Vec<u8>, SlhDsaSha2128sError> {
-    signing_key_from_seed(seed)
-        .try_sign(data)
-        .map(|signature| signature.to_bytes().to_vec())
-        .map_err(|_| SlhDsaSha2128sError::SigningFailed)
+    KeyPair::from_seed(seed).sign(data)
 }
 
 /// Verifies that `signature` is a signature over `data` made by the owner of `public_key`.
@@ -170,6 +203,23 @@ mod tests {
         assert_eq!(signature.len(), SIGNATURE_SIZE);
         assert_eq!(
             verify_data_signature(b"message", &signature, &public_key),
+            Ok(())
+        );
+    }
+
+    /// A key pair generated once gives the public key and the signatures the helpers that
+    /// take a seed give.
+    #[test]
+    fn should_give_the_same_public_key_and_signature_from_a_key_pair_as_from_its_seed() {
+        let key_pair = KeyPair::from_seed(&SEED);
+        assert_eq!(key_pair.public_key(), public_key_from_seed(&SEED));
+        assert_eq!(key_pair.sign(b"message"), sign(b"message", &SEED));
+        assert_eq!(
+            verify_data_signature(
+                b"another message",
+                &key_pair.sign(b"another message").expect("expected to sign"),
+                &key_pair.public_key()
+            ),
             Ok(())
         );
     }
@@ -270,7 +320,7 @@ mod tests {
         use crate::util::hash::hash_double;
 
         assert_eq!(
-            hex::encode(key_generation_input_from_seed(&SEED)),
+            hex::encode(key_generation_input_from_seed(&SEED).as_slice()),
             "bf214c4fdffa96a2dbfb9e2070435350010320803d98f4e556cbc2adf1d7ca37\
              af1fbe5703daa9cbb33c3a269f19df64"
         );
