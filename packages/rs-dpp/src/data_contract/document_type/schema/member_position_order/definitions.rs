@@ -35,7 +35,7 @@ use crate::data_contract::document_type::definition::v0::property::{
 use crate::data_contract::document_type::definition::v0::reference::Reference;
 use crate::data_contract::document_type::definition::v0::support::{OneOrMany, OrderedMap};
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
-use crate::data_contract::document_type::typed_update_rule::refuses;
+use crate::data_contract::document_type::typed_update_rule::{refuses, refuses_as};
 use platform_version::version::PlatformVersion;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -619,7 +619,10 @@ impl<'a> DefinitionMemberPositionOrder<'a> {
         let new = named_definition(self.definitions, reference)?;
         let Some(old) = named_definition(self.old_definitions, reference) else {
             let error = self.gained_target_error(new, reference, path, depth);
-            return if refuses(error.is_some()) {
+            return if refuses_as(
+                "a kept `$ref` that named no definition of the stored contract",
+                error.is_some(),
+            ) {
                 error
             } else {
                 None

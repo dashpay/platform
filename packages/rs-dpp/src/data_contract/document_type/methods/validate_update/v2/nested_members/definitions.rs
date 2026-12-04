@@ -28,7 +28,7 @@ use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::property::{DocumentProperty, DocumentPropertyType};
 use crate::data_contract::document_type::property_names::{CONST, ENUM};
 use crate::data_contract::document_type::schema::enrich_with_base_schema::v1::SYSTEM_GENERATED_FIELDS;
-use crate::data_contract::document_type::typed_update_rule::refuses;
+use crate::data_contract::document_type::typed_update_rule::{refuses, refuses_as};
 use crate::data_contract::document_type::DocumentTypeRef;
 use crate::validation::SimpleConsensusValidationResult;
 use indexmap::IndexMap;
@@ -305,7 +305,10 @@ fn first_required_list_change(
             // A member the type already parses as required (through a dotted name in an
             // enclosing list) may be named here, which repairs a requirement the validator
             // could not read without changing how a document is stored
-            if refuses(old.get(*added).is_some_and(|member| !member.required)) {
+            if refuses_as(
+                "an optional member named in a nested `required` list",
+                old.get(*added).is_some_and(|member| !member.required),
+            ) {
                 return Some(format!(
                     "existing property '{path}.{added}' cannot become required"
                 ));

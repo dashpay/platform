@@ -2390,6 +2390,11 @@ fn rule_name(rule: &Rule) -> String {
     let index = line as usize - 1;
     if !end.ends_with("schema_compatibility.rs") {
         let file = end.rsplit('/').nth(1).unwrap_or(end);
+        // The name the rule is written with (`refuses_as`), which a reworded line keeps; a
+        // rule written without one is named by its line, for the report only
+        if !case.is_empty() {
+            return format!("{file}: {case}");
+        }
         return format!("{file}: {}", written(index).trim());
     }
     // The keyword is the first text written on the rule's line, or on the lines after it
@@ -2623,13 +2628,13 @@ fn rules_no_pair_needs() -> BTreeMap<String, &'static str> {
          where `byteArray` is removed, which is refused too",
     );
     rules.insert(
-        "nested_members: if refuses(old.get(*added).is_some_and(|member| !member.required)) {"
-            .to_string(),
+        "nested_members: an optional member named in a nested `required` list".to_string(),
         "the next step, which compares the requiredness of the parsed members, refuses the \
          same change with the same words",
     );
     rules.insert(
-        "member_position_order: return if refuses(error.is_some()) {".to_string(),
+        "member_position_order: a kept `$ref` that named no definition of the stored contract"
+            .to_string(),
         "it judges a `$ref` the stored contract holds that names no definition of it, and a \
          stored contract with such a `$ref` does not build",
     );

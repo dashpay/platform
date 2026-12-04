@@ -40,6 +40,15 @@ pub(in crate::data_contract) fn refuses(refuses: bool) -> bool {
     refuses_at(Location::caller(), "", refuses)
 }
 
+/// [`refuses`], for a rule the tests name: `name` names it there, and stays when the line the
+/// rule is written on is reworded. A rule the tests list by name, as one no pair of contracts
+/// needs, is written with this.
+#[track_caller]
+#[inline]
+pub(in crate::data_contract) fn refuses_as(name: &'static str, refuses: bool) -> bool {
+    refuses_at(Location::caller(), name, refuses)
+}
+
 #[cfg(test)]
 pub(in crate::data_contract) mod harness {
     use super::RuleSite;
