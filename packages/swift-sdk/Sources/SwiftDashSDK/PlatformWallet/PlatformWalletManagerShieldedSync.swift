@@ -2296,6 +2296,123 @@ extension PlatformWalletManager {
         }
     }
 
+    /// An identity's token balance → the token's shielded pool. A batch
+    /// carrying `TokenTransition::Shield`: `amount` of the token at
+    /// `tokenContractPosition` of `dataContractId`, in the token's smallest
+    /// unit, leaves `identityId`'s token balance and becomes one note
+    /// addressed to `shieldedAccount`'s default Orchard address. Rust checks
+    /// that the network serves it and that the token has a pool, watches the
+    /// pool, picks the signing key, checks the identity's credits for the
+    /// fee, builds, broadcasts and requests a shielded sync.
+    ///
+    /// `identitySigner` signs with the identity's AUTHENTICATION key at
+    /// CRITICAL level, as its other token transitions do; the identity pays
+    /// the fee in credits. No mnemonic resolver is involved. Borrowed for the
+    /// duration of the call.
+    ///
+    /// Returns the identity's balance of the token that the result proof
+    /// shows. The note appears in `shieldedTokenPoolBalances(walletId:)`
+    /// once a shielded sync finds it.
+    ///
+    /// Throws `PlatformWalletError.shieldedSpendUnconfirmed` once the shield
+    /// may have reached a node and its result is not proved. Don't repeat
+    /// the call on that error: wait for a shielded sync and read the
+    /// balances first. Rust keeps a record of the shield, and while its
+    /// outcome is still unknown it builds a further shield of this token
+    /// from this identity so that at most one of the two lands, or refuses
+    /// it with `.shieldedIdentityDebitPending` until a shielded sync has
+    /// looked for the first. Once a sync has found the first shield's note,
+    /// a further call is a new shield that moves `amount` again. Other
+    /// refusals (a token without a shielded pool, not
+    /// enough credits, a missing signing key) carry Rust's reason in the
+    /// thrown error.
+    ///
+    /// Admitted until its balance is returned, as [`shieldedTransfer`] is.
+    /// It queues behind an asset-lock funding on the same wallet, as
+    /// [`shieldedShieldFromIdentity`] does.
+    @discardableResult
+    public func shieldedTokenShieldFromIdentity(
+        walletId: Data,
+        shieldedAccount: UInt32 = 0,
+        identityId: Data,
+        dataContractId: Data,
+        tokenContractPosition: UInt16,
+        amount: UInt64,
+        identitySigner: KeychainSigner
+    ) async throws -> UInt64 {
+        guard isConfigured, handle != NULL_HANDLE else {
+            throw PlatformWalletError.invalidHandle(
+                "PlatformWalletManager not configured"
+            )
+        }
+        guard walletId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "walletId must be exactly 32 bytes"
+            )
+        }
+        guard identityId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "identityId must be exactly 32 bytes"
+            )
+        }
+        guard dataContractId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "dataContractId must be exactly 32 bytes"
+            )
+        }
+
+        // Admitted through the call and the delivery of the balance, as in
+        // `shieldedTransfer`.
+        return try await withAdmittedNativeOperation("shieldedTokenShieldFromIdentity") {
+            handle -> UInt64 in
+            // Rust writes the proven token balance here on success and leaves
+            // the slot untouched on every error path, which throws.
+            var newTokenBalance: UInt64 = 0
+            // Guaranteed signer keepalive across the whole FFI call: same
+            // rationale as `shieldedShield`, which also explains why the
+            // signer handle is read in here.
+            try withExtendedLifetime(identitySigner) {
+                let signerHandle = identitySigner.handle
+                try walletId.withUnsafeBytes { widRaw in
+                    guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                    else {
+                        throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
+                    }
+                    try identityId.withUnsafeBytes { idRaw in
+                        guard let idPtr = idRaw.baseAddress?
+                            .assumingMemoryBound(to: UInt8.self)
+                        else {
+                            throw PlatformWalletError.invalidParameter(
+                                "identityId baseAddress is nil"
+                            )
+                        }
+                        try dataContractId.withUnsafeBytes { cidRaw in
+                            guard let cidPtr = cidRaw.baseAddress?
+                                .assumingMemoryBound(to: UInt8.self)
+                            else {
+                                throw PlatformWalletError.invalidParameter(
+                                    "dataContractId baseAddress is nil"
+                                )
+                            }
+                            try platform_wallet_manager_shielded_token_shield_from_identity(
+                                handle,
+                                widPtr,
+                                shieldedAccount,
+                                idPtr,
+                                cidPtr,
+                                tokenContractPosition,
+                                amount,
+                                signerHandle,
+                                &newTokenBalance
+                            ).check()
+                        }
+                    }
+                }
+            }
+            return newTokenBalance
+        }
+    }
+
     /// A token's shielded pool → an existing identity's token balance. The
     /// Type 27 `TokenUnshieldWithShieldedFee` transition: `amount` of the
     /// token at `tokenContractPosition` of `dataContractId`, in the token's

@@ -135,11 +135,12 @@ class WalletDrainTest {
     }
 
     /**
-     * The packed-outcome layout is named by its JNI entry points: a native
-     * library that still packs the 50-byte header exports no `...V2`, so this
-     * SDK fails to link it before a drain runs instead of decoding the old
-     * bytes after funds moved. Renaming back to the unversioned names would
-     * reopen that gap; change the suffix with the layout.
+     * The packed-outcome layout and the drain's arguments are named by the
+     * JNI entry points: a native library that still packs the 50-byte header,
+     * or whose drain takes no minimum, exports no `fundFromWalletDrainV3`, so
+     * this SDK fails to link it before a drain runs instead of misreading its
+     * arguments or decoding the old bytes after funds moved. Change the suffix
+     * with the layout or the arguments.
      */
     @Test
     fun shouldReachTheDrainThroughTheEntryPointsThatNameItsLayout() {
@@ -147,8 +148,9 @@ class WalletDrainTest {
             .filter { java.lang.reflect.Modifier.isNative(it.modifiers) }
             .map { it.name }
             .toSet()
-        assertTrue(natives.containsAll(setOf("fundFromWalletDrainV2", "statusV2")))
+        assertTrue(natives.containsAll(setOf("fundFromWalletDrainV3", "statusV2")))
         assertFalse("fundFromWalletDrain" in natives)
+        assertFalse("fundFromWalletDrainV2" in natives)
         assertFalse("status" in natives)
         assertEquals(92, WalletDrainOutcome.HEADER_SIZE)
     }
@@ -210,7 +212,7 @@ class WalletDrainTest {
     @Test
     fun shouldDecodeAPreviewAndItsAbsentEstimates() {
         val ready = WalletDrainPreview.decode(
-            longArrayOf(0, 4, 31_200_000, 100_000_000, 1, 985, 1, 31_099_015_000),
+            longArrayOf(0, 4, 31_200_000, 100_000_000, 1, 985, 1, 31_099_015_000, 1, 31_199_015),
         )
         assertEquals(
             WalletDrainPreview(
@@ -219,16 +221,18 @@ class WalletDrainTest {
                 poolFeeCredits = 100_000_000,
                 estimatedL1FeeDuffs = 985,
                 estimatedRecipientCredits = 31_099_015_000,
+                estimatedLockDuffs = 31_199_015,
                 status = WalletDrainPreview.Status.Ready,
             ),
             ready,
         )
 
         // The flags decide, not the value slots beside them.
-        val limited = WalletDrainPreview.decode(longArrayOf(2, 101, 1_000_000, 100_000, 0, 77, 0, 88))
+        val limited = WalletDrainPreview.decode(longArrayOf(2, 101, 1_000_000, 100_000, 0, 77, 0, 88, 0, 99))
         assertEquals(WalletDrainPreview.Status.InputLimitMayBeExceeded, limited.status)
         assertNull(limited.estimatedL1FeeDuffs)
         assertNull(limited.estimatedRecipientCredits)
+        assertNull(limited.estimatedLockDuffs)
     }
 
     @Test
@@ -237,11 +241,11 @@ class WalletDrainTest {
             WalletDrainPreview.decode(longArrayOf(0, 1, 2))
         }
         assertThrows(DashSdkError.SerializationError::class.java) {
-            WalletDrainPreview.decode(longArrayOf(3, 0, 0, 0, 0, 0, 0, 0))
+            WalletDrainPreview.decode(longArrayOf(3, 0, 0, 0, 0, 0, 0, 0, 0, 0))
         }
         // An unsigned amount past Long.MAX_VALUE arrives negative.
         assertThrows(DashSdkError.SerializationError::class.java) {
-            WalletDrainPreview.decode(longArrayOf(0, 1, -1, 0, 0, 0, 0, 0))
+            WalletDrainPreview.decode(longArrayOf(0, 1, -1, 0, 0, 0, 0, 0, 0, 0))
         }
     }
 

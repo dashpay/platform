@@ -64,7 +64,7 @@ macro_rules! names {
             }
         }
 
-        #[cfg(feature = "validation")]
+        #[cfg(any(feature = "validation", feature = "json-conversion"))]
         impl $crate::data_contract::document_type::definition::v0::written::WrittenShape
             for $name
         {
@@ -164,7 +164,7 @@ macro_rules! codes {
             }
         }
 
-        #[cfg(feature = "validation")]
+        #[cfg(any(feature = "validation", feature = "json-conversion"))]
         impl $crate::data_contract::document_type::definition::v0::written::WrittenShape
             for $name
         {
@@ -258,7 +258,7 @@ macro_rules! shapes {
         }
 
         // Written as the value its variant holds
-        #[cfg(feature = "validation")]
+        #[cfg(any(feature = "validation", feature = "json-conversion"))]
         impl $crate::data_contract::document_type::definition::v0::written::WrittenShape
             for $name
         {

@@ -116,9 +116,15 @@ class WalletDrainCoordinatorTest {
         var status: suspend (WalletDrainOperationRecord) -> WalletDrainOutcome =
             { WalletDrainOutcome(State.NotSent, null) }
 
-        override suspend fun drain(record: WalletDrainOperationRecord): WalletDrainOutcome {
+        val drainMinimums = mutableListOf<Long?>()
+
+        override suspend fun drain(
+            record: WalletDrainOperationRecord,
+            minimumLockDuffs: Long?,
+        ): WalletDrainOutcome {
             storedAtDrain = store?.rows?.map { it.operationId }
             drained += record
+            drainMinimums += minimumLockDuffs
             return drain.invoke(record)
         }
 
@@ -200,6 +206,17 @@ class WalletDrainCoordinatorTest {
         assertEquals(UUID(0, 1), drained.operationId)
         assertEquals(Network.TESTNET.ffiValue, drained.networkRaw)
         assertTrue(drained.recipientRaw43.contentEquals(recipient))
+    }
+
+    @Test
+    fun `passes the confirmed preview's lock value to the drain`() = runTest {
+        val f = fixture()
+        f.wallet.status = { WalletDrainOutcome(State.Completed, outpoint) }
+
+        f.coordinator.start(walletA, Network.TESTNET, 0, recipient, f.wallet, minimumLockDuffs = 31_199_015)
+        advanceUntilIdle()
+
+        assertEquals(listOf<Long?>(31_199_015), f.wallet.drainMinimums)
     }
 
     @Test

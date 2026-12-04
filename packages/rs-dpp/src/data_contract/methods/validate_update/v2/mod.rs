@@ -81,37 +81,6 @@ impl DataContract {
         new_data_contract: &DataContract,
         platform_version: &PlatformVersion,
     ) -> SimpleConsensusValidationResult {
-        let refusal = |error: MemberPositionOrderError, document_type_name: Option<&str>| {
-            let error = match (error, document_type_name) {
-                (MemberPositionOrderError::ListedOutOfPositionOrder(details), _) => {
-                    BasicError::ContractError(DataContractError::InvalidContractStructure(details))
-                        .into()
-                }
-                (MemberPositionOrderError::AddedBeforeExistingMembers(details), Some(name)) => {
-                    DocumentTypeUpdateError::new(
-                        self.id(),
-                        name,
-                        format!(
-                            "an object keeps the order of its existing members and gains new ones \
-                             only after them, at its next free positions: {details}"
-                        ),
-                    )
-                    .into()
-                }
-                (MemberPositionOrderError::AddedBeforeExistingMembers(details), None) => {
-                    DataContractUpdateActionNotAllowedError::new(
-                        self.id(),
-                        format!(
-                            "change the order of the members of a `$defs` definition, or add \
-                             one other than after them at its next free position: {details}"
-                        ),
-                    )
-                    .into()
-                }
-            };
-            SimpleConsensusValidationResult::new_with_error(error)
-        };
-
         let judge = MemberPositionOrder::new(
             self.schema_defs(),
             new_data_contract.schema_defs(),
@@ -125,14 +94,51 @@ impl DataContract {
             if let Some(error) =
                 judge.first_error_of_document_type(old_schema, new_document_type.schema())
             {
-                return refusal(error, Some(name));
+                return self.member_position_order_refusal(error, Some(name));
             }
         }
         if let Some((_, error)) = judge.first_error_of_definitions() {
-            return refusal(error, None);
+            return self.member_position_order_refusal(error, None);
         }
 
         SimpleConsensusValidationResult::new()
+    }
+
+    /// The refusal of an update for `error`, found by the member position order check in
+    /// the document type `document_type_name`, or in the contract's `$defs` (`None`).
+    pub(super) fn member_position_order_refusal(
+        &self,
+        error: MemberPositionOrderError,
+        document_type_name: Option<&str>,
+    ) -> SimpleConsensusValidationResult {
+        let error = match (error, document_type_name) {
+            (MemberPositionOrderError::ListedOutOfPositionOrder(details), _) => {
+                BasicError::ContractError(DataContractError::InvalidContractStructure(details))
+                    .into()
+            }
+            (MemberPositionOrderError::AddedBeforeExistingMembers(details), Some(name)) => {
+                DocumentTypeUpdateError::new(
+                    self.id(),
+                    name,
+                    format!(
+                        "an object keeps the order of its existing members and gains new ones \
+                         only after them, at its next free positions: {details}"
+                    ),
+                )
+                .into()
+            }
+            (MemberPositionOrderError::AddedBeforeExistingMembers(details), None) => {
+                DataContractUpdateActionNotAllowedError::new(
+                    self.id(),
+                    format!(
+                        "change the order of the members of a `$defs` definition, or add \
+                         one other than after them at its next free position: {details}"
+                    ),
+                )
+                .into()
+            }
+        };
+        SimpleConsensusValidationResult::new_with_error(error)
     }
 
     /// Refuses the update when an object of a stored document type's schema, or of the
