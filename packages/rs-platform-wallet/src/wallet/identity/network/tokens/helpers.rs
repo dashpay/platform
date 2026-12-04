@@ -35,7 +35,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// Callers that pass a `signing_key_id` over FFI are advisory —
     /// this Rust path is authoritative and Drive validates the chosen
     /// key matches what the state transition needs.
-    pub(super) async fn token_resolve_signing_key(
+    pub(crate) async fn token_resolve_signing_key(
         &self,
         identity_id: &Identifier,
         signer: &impl Signer<IdentityPublicKey>,

@@ -4,6 +4,13 @@ use super::keywords::keywords;
 use super::shapes::{codes, names, shapes};
 use super::support::{OneOrMany, Single};
 
+/// The most properties an index lists. The document meta-schema of every protocol version
+/// holds an index's `properties` to it, and the check of a typed definition after it, so no
+/// registered document type has an index of more. The index structure of a document type is
+/// as deep as its longest index and is built, compared and dropped by recursion, so a reader
+/// of definitions nothing has authenticated holds an index to it before building one.
+pub(in crate::data_contract) const MAX_INDEX_PROPERTIES: usize = 10;
+
 codes! {
     /// `resolution` of a contested index, as
     /// [`ContestedIndexResolution`](crate::data_contract::document_type::ContestedIndexResolution)
@@ -193,5 +200,12 @@ shapes! {
         bool => Flag(bool),
         /// The properties named.
         seq => Properties(Vec<String>),
+    }
+}
+
+impl Index {
+    /// How many properties the index lists.
+    pub(in crate::data_contract) fn properties_count(&self) -> usize {
+        self.properties.as_ref().map_or(0, Vec::len)
     }
 }

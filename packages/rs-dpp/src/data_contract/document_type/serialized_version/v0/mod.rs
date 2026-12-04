@@ -22,20 +22,23 @@ mod storage;
 mod validation_schema;
 
 use crate::data_contract::config::moderation::SettledDeletionRule;
+use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::property::{DocumentProperty, GeneratedFrom};
 use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::{
-    DocumentPropertyReferenceTarget, DocumentType, DocumentTypeRef, Index, IndexLevel,
+    ContractSchemaDefinitions, DocumentPropertyReferenceTarget, DocumentType, DocumentTypeRef,
+    Index, IndexLevel,
 };
 use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
-use crate::data_contract::DefinitionName;
 use crate::identity::SecurityLevel;
 use crate::ProtocolError;
+use bincode::enc::write::SizeWriter;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use costs::{StoredActionFees, StoredTokenCosts, StoredTradeMode, StoredTransferable};
 use index::{StoredDerivedIndexProperty, StoredIndex};
 use indexmap::IndexMap;
+use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use platform_value::{Identifier, Value};
 use platform_version::version::PlatformVersion;
 use property::{properties_from_stored, stored_properties, StoredProperties};
@@ -151,14 +154,14 @@ pub struct DocumentTypeInSerializationFormatV0 {
 }
 
 impl DocumentTypeInSerializationFormatV0 {
-    /// `document_type`, of a contract whose `$defs` are `schema_defs`, compiled. A type parsed
-    /// by an earlier generation into an earlier structure is compiled as the latest structure
-    /// holds it. Refuses a protocol version whose index structure builder
+    /// `document_type`, of a contract whose `$defs` are `contract_definitions`, compiled. A
+    /// type parsed by an earlier generation into an earlier structure is compiled as the latest
+    /// structure holds it. Refuses a protocol version whose index structure builder
     /// (`index_levels_from_indices`) is not generation 0, the one this generation's loader
     /// rebuilds index structures with.
     pub(super) fn try_from_document_type(
         document_type: DocumentTypeRef,
-        schema_defs: Option<&BTreeMap<DefinitionName, Value>>,
+        contract_definitions: ContractSchemaDefinitions,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
         let index_builder = platform_version
@@ -181,7 +184,7 @@ impl DocumentTypeInSerializationFormatV0 {
             DocumentTypeRef::V1(v1) => Cow::Owned(v1.clone().into()),
             DocumentTypeRef::V2(v2) => Cow::Borrowed(v2),
         };
-        let validation = stored_validation(&document_type, schema_defs, platform_version)?;
+        let validation = stored_validation(&document_type, contract_definitions, platform_version)?;
         let rules = |rules: &BTreeMap<String, _>| {
             rules
                 .iter()
@@ -191,6 +194,7 @@ impl DocumentTypeInSerializationFormatV0 {
         let DocumentTypeV2 {
             name: _,
             schema: _,
+            definition: _,
             indices,
             index_structure,
             flattened_properties,
@@ -305,26 +309,62 @@ impl DocumentTypeInSerializationFormatV0 {
         })
     }
 
+    /// A lower bound of the bytes `document_type` compiles to in this generation, computed
+    /// from the type as built, without compiling it and in every build of this crate: the
+    /// bytes its nested properties and its flattened ones encode to in their stored form
+    /// ([`stored_properties`]), measured and dropped.
+    ///
+    /// It never exceeds the compiled size: those two property maps are the first two fields
+    /// this generation writes ([`DocumentTypeInSerializationFormatV0`]), in these bytes, and
+    /// everything else a compiled type holds, its indexes, rules and validation schema among
+    /// it, is counted as nothing. It counts everything a property holds, whatever its size:
+    /// its names, the values a typed array allows, the contract a reference names. A
+    /// definition shared through `$defs` is copied into the properties of every document type
+    /// that refers to it, so what those copies hold is what a bound on a build has to count.
+    pub(super) fn compiled_size_floor(
+        document_type: DocumentTypeRef,
+    ) -> Result<u64, ProtocolError> {
+        let mut size = SizeWriter::default();
+        for properties in [
+            document_type.properties(),
+            document_type.flattened_properties(),
+        ] {
+            bincode::encode_into_writer(
+                stored_properties(properties),
+                &mut size,
+                PLATFORM_BINCODE_CONFIG,
+            )
+            .map_err(|error| {
+                ProtocolError::PlatformSerializationError(format!(
+                    "unable to measure the stored properties of a document type: {error}"
+                ))
+            })?;
+        }
+        Ok(size.bytes_written as u64)
+    }
+
     /// Whether this stored form is what `document_type`, of a contract whose `$defs` are
-    /// `schema_defs`, compiles to at `platform_version`: the same stored form, what its
-    /// documents are checked against included. A build without `validation`, which cannot
+    /// `contract_definitions`, compiles to at `platform_version`: the same stored form, what
+    /// its documents are checked against included. A build without `validation`, which cannot
     /// compile a type, compares the type this form reads back as with `document_type`.
     pub(super) fn is_compiled_from(
         &self,
         document_type: DocumentTypeRef,
-        schema_defs: Option<&BTreeMap<DefinitionName, Value>>,
+        contract_definitions: ContractSchemaDefinitions,
         platform_version: &PlatformVersion,
     ) -> Result<bool, ProtocolError> {
         #[cfg(feature = "validation")]
         {
-            Ok(
-                *self
-                    == Self::try_from_document_type(document_type, schema_defs, platform_version)?,
-            )
+            Ok(*self
+                == Self::try_from_document_type(
+                    document_type,
+                    contract_definitions,
+                    platform_version,
+                )?)
         }
         #[cfg(not(feature = "validation"))]
         {
-            let _ = (schema_defs, platform_version);
+            let _ = (contract_definitions, platform_version);
             let parsed: DocumentTypeV2 = match document_type {
                 DocumentTypeRef::V0(v0) => v0.clone().into(),
                 DocumentTypeRef::V1(v1) => v1.clone().into(),
@@ -464,6 +504,8 @@ impl DocumentTypeInSerializationFormatV0 {
         Ok(DocumentType::V2(DocumentTypeV2 {
             name: name.to_string(),
             schema,
+            // A stored form is read back beside the schema it was compiled from
+            definition: None,
             indices,
             index_structure,
             flattened_properties,
@@ -578,12 +620,12 @@ fn stored_generated_from_fields(
 
 /// What `document_type`'s documents are checked against, to store: what it was read back with
 /// from a stored form, as stored; otherwise what the builder `platform_version` selects makes of
-/// its schema, the build registration kept when there is one ([`native_validator_of`]), or none
-/// when that version selects no builder.
+/// its schema, or of its typed definition where it holds one, the build registration kept when
+/// there is one ([`native_validator_of`]), or none when that version selects no builder.
 #[cfg(feature = "validation")]
 fn stored_validation(
     document_type: &DocumentTypeV2,
-    schema_defs: Option<&BTreeMap<DefinitionName, Value>>,
+    contract_definitions: ContractSchemaDefinitions,
     platform_version: &PlatformVersion,
 ) -> Result<StoredValidation, ProtocolError> {
     let validators = &document_type.json_schema_validator;
@@ -619,8 +661,7 @@ fn stored_validation(
     Ok(
         match native_validator_of(
             validators,
-            &document_type.schema,
-            schema_defs,
+            DocumentTypeRef::V2(document_type).declared_in(contract_definitions),
             platform_version,
         )? {
             Ok(validator) => StoredValidation::Built {
@@ -640,7 +681,7 @@ fn stored_validation(
 #[cfg(not(feature = "validation"))]
 fn stored_validation(
     _document_type: &DocumentTypeV2,
-    _schema_defs: Option<&BTreeMap<DefinitionName, Value>>,
+    _contract_definitions: ContractSchemaDefinitions,
     _platform_version: &PlatformVersion,
 ) -> Result<StoredValidation, ProtocolError> {
     Err(ProtocolError::NotSupported(

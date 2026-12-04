@@ -156,7 +156,8 @@ pub enum PlatformWalletFFIResultCode {
     /// could not confirm its execution result (a broadcast attempt that failed
     /// in transport, an endpoint's refusal or verdict, a result-proof
     /// fetch/verify failure, …), and a direct fetch of the derived id also
-    /// came back empty. The wallet keeps the notes reserved and the create's
+    /// came back empty, without proven reads showing its inputs consumed
+    /// ([`Self::ErrorShieldedIdentityCreateInputsConsumed`]). The wallet keeps the notes reserved and the create's
     /// recovery record, which it saved before the broadcast. The identity may
     /// already exist on chain, so the caller must NOT treat
     /// it as unregistered or re-submit. UNLIKE every other error code,
@@ -862,6 +863,27 @@ pub enum PlatformWalletFFIResultCode {
     /// signing): the top-up of any identity and the deprecated external and
     /// managed ones.
     ErrorIdentityLookupFailed = 80,
+    /// Maps `PlatformWalletError::ShieldedIdentityCreateInputsConsumed`: an
+    /// identity create from the shielded pool did not create its identity and
+    /// can never execute, as proven reads (at the node it was delivered to)
+    /// show: every nullifier it publishes (a padding action's included) is
+    /// spent, and the identity is absent at or
+    /// above the height they were spent by. The wallet keeps the notes
+    /// reserved and the recovery record, as for an unconfirmed create, until a
+    /// scan sees the notes spent. The result describes what the reads proved,
+    /// not what history shows: the activity row stays as for an unconfirmed
+    /// create. Nothing is to be re-submitted. The reads do not show what
+    /// spent the notes: Platform's paid failure path for this transition (a
+    /// key-state check failing in the block, which credits the denomination
+    /// minus a penalty to `send_to_address_on_creation_failure`) is one
+    /// possible cause; for a create of two or more notes, the same notes
+    /// spent by another transition (another device with this wallet's keys)
+    /// is another. A single-note create also carries the nullifier of the
+    /// dummy action that pads it, which no other transition spends, so such a
+    /// spend leaves it unconfirmed (17). `out_identity_id` is not
+    /// written. No consensus code rides the result: the proof is the reads,
+    /// not a node's verdict.
+    ErrorShieldedIdentityCreateInputsConsumed = 91,
 
     /// Maps `PlatformWalletError::NetworkProtocolVersionUnsupported`: the
     /// network runs a protocol version this SDK has no tables for, so a
@@ -1003,7 +1025,8 @@ pub enum PlatformWalletFFIPaymentDelivery {
     /// The result is a success.
     None = 0,
     /// Nothing was dispatched, or the wallet proved the payment can never
-    /// execute. An earlier payment this one was refused for may still have to
+    /// execute and paid nothing (a proof that leaves a payment possible, as
+    /// for code 91, is `MaybeSent`). An earlier payment this one was refused for may still have to
     /// settle. Whether the same call may be run again is `retryable`.
     NotSent = 1,
     /// The payment may have left the wallet, and may execute or already has.
@@ -1385,7 +1408,7 @@ pub(crate) fn payment_class(error: &PlatformWalletError) -> (PaymentDelivery, bo
 
 /// The text a result reports for `operation` ending in `error`, worded by the
 /// error's payment class: "failed" only when the payment was never sent or
-/// can never execute ([`PaymentDelivery::NotSent`]). A payment that may have been sent, or that
+/// can never execute having paid nothing ([`PaymentDelivery::NotSent`]). A payment that may have been sent, or that
 /// holds its asset lock, "did not complete": a host shows this text, and
 /// "failed" would tell the user nothing happened.
 pub(crate) fn outcome_message(operation: &str, error: &PlatformWalletError) -> String {
@@ -1502,6 +1525,9 @@ impl PlatformWalletFFIResult {
             }
             PlatformWalletError::ShieldedBroadcastUnconfirmed { .. } => {
                 PlatformWalletFFIResultCode::ErrorShieldedBroadcastUnconfirmed
+            }
+            PlatformWalletError::ShieldedIdentityCreateInputsConsumed { .. } => {
+                PlatformWalletFFIResultCode::ErrorShieldedIdentityCreateInputsConsumed
             }
             // A broadcast that may have been delivered may still execute: it
             // reads as unconfirmed, never as failed, so a host does not pay
@@ -4139,6 +4165,30 @@ mod private_contact_request_error_tests {
         let message = unsafe { std::ffi::CStr::from_ptr(result.message) }.to_string_lossy();
         assert!(!message.contains("try again shortly"), "{message}");
         assert!(message.contains("position 7"), "{message}");
+    }
+
+    /// A shielded identity create proven unable to execute without its
+    /// identity reaches the host by its own code, with its message, and no
+    /// consensus code: the proof is the reads, not a node's verdict.
+    #[test]
+    fn should_report_a_consumed_shielded_identity_create_by_its_own_code() {
+        let consumed = PlatformWalletError::ShieldedIdentityCreateInputsConsumed {
+            identity_id: dpp::prelude::Identifier::from([7u8; 32]),
+            consumed_by_height: 12,
+            reason: "result wait failed".to_string(),
+        };
+        let rendered = consumed.to_string();
+        let result = PlatformWalletFFIResult::from(consumed);
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorShieldedIdentityCreateInputsConsumed
+        );
+        assert_eq!(result.code as u32, 91);
+        assert_eq!(result.consensus_code, 0);
+        let msg = unsafe { std::ffi::CStr::from_ptr(result.message) }
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(msg, rendered, "Display payload must survive verbatim");
     }
 
     /// A public contact request a loaded wallet refuses until its private

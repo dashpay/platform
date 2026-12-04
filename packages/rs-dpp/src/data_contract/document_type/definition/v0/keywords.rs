@@ -72,6 +72,27 @@ macro_rules! keywords {
             }
         }
 
+        // An object of the keywords it holds, in the order declared, as `serde` writes it
+        #[cfg(any(feature = "validation", feature = "json-conversion"))]
+        impl $crate::data_contract::document_type::definition::v0::written::WrittenShape
+            for $name
+        {
+            fn written(
+                &self,
+            ) -> $crate::data_contract::document_type::definition::v0::written::Written<'_> {
+                use $crate::data_contract::document_type::definition::v0::written::Written;
+                #[allow(unused_mut)]
+                let mut entries: Vec<(&str, Written<'_>)> =
+                    vec![$($( ($always_key, Written::Of(&self.$always_field)), )*)?];
+                $(
+                    if let Some(value) = &self.$field {
+                        entries.push(($key, Written::Of(value)));
+                    }
+                )*
+                Written::Map(entries)
+            }
+        }
+
         #[cfg(test)]
         impl $crate::data_contract::document_type::definition::v0::layout::EncodingOrder
             for $name

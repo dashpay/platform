@@ -89,7 +89,7 @@ final class MlDsa65KeyTypeTests: XCTestCase {
     func testPersistSkipsAnUnknownKeyTypeInsteadOfStoringItAsEcdsa() throws {
         let container = try DashModelContainer.createInMemory()
         let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
-        let unknownKeyType: UInt8 = 6
+        let unknownKeyType: UInt8 = 8
         XCTAssertNil(KeyType(rawValue: unknownKeyType), "the test needs a byte the enum does not know")
 
         persist(handler, [
@@ -184,7 +184,7 @@ final class MlDsa65KeyTypeTests: XCTestCase {
         let container = try DashModelContainer.createInMemory()
         try seedLegacyMislabelledRow(in: container)
         let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
-        let unknownKeyType: UInt8 = 6
+        let unknownKeyType: UInt8 = 8
         XCTAssertNil(KeyType(rawValue: unknownKeyType), "the test needs a byte the enum does not know")
 
         persist(handler, [snapshot(keyId: 2, keyType: unknownKeyType, publicKeyData: mlDsaPublicKey)])

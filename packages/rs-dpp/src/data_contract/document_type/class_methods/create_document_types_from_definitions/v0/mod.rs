@@ -13,9 +13,13 @@ use crate::data_contract::document_type::class_methods::try_from_definition::{
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::class_methods::try_from_schema::typed_schema_check::check_shared_definitions;
 #[cfg(feature = "validation")]
-use crate::data_contract::document_type::class_methods::try_from_schema::validate_schema_depth_and_account_for_size;
+use crate::data_contract::document_type::class_methods::try_from_schema::validate_definition_depth_and_account_for_size;
+use crate::data_contract::document_type::class_methods::try_from_schema::{
+    schema_not_read, ContractDefinitions,
+};
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
-use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::document_type::serialized_version::CompiledSizeFloorBudget;
+use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
 use crate::data_contract::{DocumentName, TokenConfiguration, TokenContractPosition};
 #[cfg(feature = "validation")]
 use crate::prelude::DataContract;
@@ -37,10 +41,16 @@ impl DocumentType {
         data_contact_config: &DataContractConfig,
         full_validation: bool,
         has_tokens: bool,
+        mut unauthenticated: Option<&mut CompiledSizeFloorBudget>,
         validation_operations: &mut Vec<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<BTreeMap<String, DocumentType>, ProtocolError> {
         let mut contract_document_types: BTreeMap<String, DocumentType> = BTreeMap::new();
+        // A build of bytes nothing has authenticated compiles no pattern they name
+        let contested_patterns = match unauthenticated {
+            Some(_) => ContestedPatterns::CompiledOnFirstMatch,
+            None => ContestedPatterns::CompiledOnBuild,
+        };
 
         if document_definitions.is_empty() && !has_tokens {
             return Err(consensus_or_protocol_data_contract_error(
@@ -111,6 +121,7 @@ impl DocumentType {
                     token_configurations,
                     data_contact_config,
                     full_validation,
+                    contested_patterns,
                     validation_operations,
                     platform_version,
                 )?,
@@ -124,24 +135,42 @@ impl DocumentType {
                 }
             };
 
+            // Built from bytes nothing has authenticated, the document types may not compile
+            // to more than a registered contract does: counted as each is built, so the
+            // build stops at most one document type past the cap
+            if let Some(budget) = unauthenticated.as_deref_mut() {
+                budget.charge(document_type.as_ref(), platform_version)?;
+            }
+
             contract_document_types.insert(name.clone(), document_type);
         }
 
-        // The checks across document types read the contract's `$defs` as schemas: those the
-        // definitions write back to, which every document type above was built with. A
-        // contract of tokens alone builds none, and its `$defs` are refused here when they do
-        // not write, as a document type's are
-        let schema_defs = definitions
-            .map(|definitions| definitions.to_schema_defs(platform_version))
-            .transpose()
-            .map_err(refusal_of_the_contract)?;
+        // Definitions that do not write back are refused, as a document type's are. Under the
+        // rules of registration each document type built above refused them at its start, and
+        // a contract of tokens alone had them refused before the loop. A build without those
+        // rules refuses them here, once for the contract and not once per document type, which
+        // would cost the number of document types times the size of the definitions each time
+        // a node reads the contract from its state. Nothing reads what they write
+        if !full_validation {
+            definitions
+                .map(|definitions| definitions.to_schema_defs(platform_version))
+                .transpose()
+                .map_err(refusal_of_the_contract)?;
+        }
 
+        // The checks across document types read each type's definition and the contract's
+        // definitions, and are handed no `$defs`
+        let (_, not_read_defs) = schema_not_read();
         DocumentType::finish_contract_document_types_v1(
             contract_document_types,
             data_contract_id,
             data_contract_system_version,
             contract_config_version,
-            schema_defs.as_ref(),
+            not_read_defs.as_ref(),
+            Some(ContractDefinitions {
+                document_definitions,
+                definitions: definitions.map(|SchemaDefinitions::V0(definitions)| definitions),
+            }),
             full_validation,
             platform_version,
         )
@@ -150,9 +179,9 @@ impl DocumentType {
 
 /// Holds the `definitions` of a contract without document types to what the first document
 /// type an update adds would hold them to, in its order: the depth, `$ref` cycle and reference
-/// walk of the schema that type is checked with (its base schema, the contract's written-back
-/// `$defs` in it), then the check of the definitions as definitions. Each refusal is the one a
-/// contract with a document type gets for the same definitions.
+/// walk of the schema that type is checked with (its base schema, the contract's `$defs` in
+/// it), walked from the definitions, then the check of the definitions as definitions. Each
+/// refusal is the one a contract with a document type gets for the same definitions.
 ///
 /// Registration bills it as it bills a document type: one `DocumentTypeSchemaValidationForSize`
 /// holding the bytes the definitions encode to, recorded on a refusal as on an acceptance. The
@@ -167,18 +196,17 @@ fn check_definitions_without_document_types(
 ) -> Result<(), ProtocolError> {
     let SchemaDefinitions::V0(entries) = definitions;
     let size = encoded_size(definitions)?;
-    // The schema `check_tx` walks too, before its parse
-    let root_schema =
-        match definitions.schema_for_depth_check_without_document_types(platform_version) {
-            Ok(root_schema) => root_schema,
-            Err(error) => {
-                validation_operations
-                    .push(ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size));
-                return Err(error);
-            }
-        };
-    validate_schema_depth_and_account_for_size(
-        &root_schema,
+    // Definitions that do not write back are refused as a document type's are; what they write
+    // is not walked
+    if let Err(error) = definitions.to_schema_defs(platform_version) {
+        validation_operations
+            .push(ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size));
+        return Err(refusal_of_the_contract(error));
+    }
+    // The walk `check_tx` runs too, before its parse
+    validate_definition_depth_and_account_for_size(
+        None,
+        Some(entries),
         &mut DefinitionSizeBilling::new(validation_operations, size),
         platform_version,
     )?;

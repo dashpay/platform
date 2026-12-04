@@ -370,7 +370,9 @@ fn should_preserve_token_history_flag_owners_and_allocation_epochs() {
     // jumping from 13 to 16 installs v3 (the marketplace's history types), compiled: on that jump
     // `transition_to_version_14` already applies v3 (it loads the contract from the version 16
     // tables) and `transition_to_version_16` applies it again; the pinned growth and allocations
-    // cover both, and v3 must then take its new types.
+    // cover both, and v3 must then take its new types. The activation applies the contract
+    // built from its JSON, held as schemas, and a contract is stored in the form it is held in,
+    // so v3 is stored compiled at version 16 too.
     for (pv, contract_version, growth, existing_allocation_bytes, new_allocation_bytes) in [
         (pv14(), 2u32, 105, 156, 108),
         (

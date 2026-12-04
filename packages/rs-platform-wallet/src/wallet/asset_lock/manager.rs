@@ -19,9 +19,6 @@ use super::sync::locate::{MinedHeightLocator, NoMinedHeightLocator};
 use super::tracked::TrackedAssetLock;
 use key_wallet_manager::WalletManager;
 
-/// Default fee rate in duffs per kilobyte for asset lock transactions.
-pub(crate) const DEFAULT_FEE_PER_KB: u64 = 1000;
-
 /// Manages the full asset lock lifecycle: build, broadcast, proof, and tracking.
 ///
 /// Shared across sub-wallets via `Arc<AssetLockManager>` so that any sub-wallet

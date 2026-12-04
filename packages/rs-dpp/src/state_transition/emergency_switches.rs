@@ -349,6 +349,57 @@ mod tests {
         );
     }
 
+    /// Each ML-KEM key type has its own switch, so the evonodes can stop new keys of one
+    /// parameter set without touching the other or any key that signs: it gates a transition
+    /// adding a key of the type and nothing else.
+    #[test]
+    fn should_gate_adding_an_ml_kem_key_with_the_switch_of_its_type() {
+        let update_adding = |key_type| {
+            StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(
+                IdentityUpdateTransitionV0 {
+                    add_public_keys: vec![IdentityPublicKeyInCreation::V0(
+                        IdentityPublicKeyInCreationV0 {
+                            key_type,
+                            ..Default::default()
+                        },
+                    )],
+                    ..Default::default()
+                },
+            ))
+        };
+        for (key_type, switch, other_switch) in [
+            (
+                KeyType::ML_KEM_768,
+                EmergencySwitch::KeyTypeMlKem768,
+                EmergencySwitch::KeyTypeMlKem1024,
+            ),
+            (
+                KeyType::ML_KEM_1024,
+                EmergencySwitch::KeyTypeMlKem1024,
+                EmergencySwitch::KeyTypeMlKem768,
+            ),
+        ] {
+            assert_eq!(
+                switches(&update_adding(key_type), Some(KeyType::ECDSA_SECP256K1)),
+                vec![EmergencySwitch::KeyTypeEcdsaSecp256k1, switch]
+            );
+            for adding_another in [
+                KeyType::ECDSA_SECP256K1,
+                KeyType::BLS12_381,
+                KeyType::ML_DSA_65,
+            ] {
+                let gating = switches(
+                    &update_adding(adding_another),
+                    Some(KeyType::ECDSA_SECP256K1),
+                );
+                assert!(!gating.contains(&switch), "{adding_another}");
+                assert!(!gating.contains(&other_switch), "{adding_another}");
+            }
+        }
+        assert_eq!(EmergencySwitch::KeyTypeMlKem768.id(), 10);
+        assert_eq!(EmergencySwitch::KeyTypeMlKem1024.id(), 11);
+    }
+
     /// An ML_DSA_65 key has its own switch, so the evonodes can stop the scheme without
     /// touching the ECDSA and BLS keys: it gates a transition signed with such a key and one
     /// adding such a key, and nothing signed with and adding other key types.

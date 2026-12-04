@@ -134,6 +134,23 @@ impl PlatformMessageSignable for &[u8] {
                     SimpleConsensusValidationResult::default()
                 }
             }
+            // An ML-KEM key encapsulates and cannot sign, so it has no proof of possession to
+            // give: any signature beside it is refused, as beside a hash key.
+            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => {
+                if !signature.is_empty() {
+                    SimpleConsensusValidationResult::new_with_error(
+                        SignatureError::SignatureShouldNotBePresentError(
+                            SignatureShouldNotBePresentError::new(
+                                "ml-kem keys should not have a signature as they cannot sign"
+                                    .to_string(),
+                            ),
+                        )
+                        .into(),
+                    )
+                } else {
+                    SimpleConsensusValidationResult::default()
+                }
+            }
         }
     }
     #[cfg(feature = "message-signing")]
@@ -155,12 +172,13 @@ impl PlatformMessageSignable for &[u8] {
             // the default behavior from
             // https://github.com/dashevo/platform/blob/6b02b26e5cd3a7c877c5fdfe40c4a4385a8dda15/packages/js-dpp/lib/stateTransition/AbstractStateTransition.js#L187
             // is to return the error for the BIP13_SCRIPT_HASH
-            KeyType::BIP13_SCRIPT_HASH | KeyType::EDDSA_25519_HASH160 => {
-                Err(ProtocolError::InvalidSigningKeyTypeError(format!(
-                    "key type {} can not sign",
-                    key_type
-                )))
-            }
+            KeyType::BIP13_SCRIPT_HASH
+            | KeyType::EDDSA_25519_HASH160
+            | KeyType::ML_KEM_768
+            | KeyType::ML_KEM_1024 => Err(ProtocolError::InvalidSigningKeyTypeError(format!(
+                "key type {} can not sign",
+                key_type
+            ))),
 
             KeyType::ML_DSA_65 => {
                 ml_dsa_65::sign(self, ml_dsa_65::seed_from_private_key(private_key)?)
