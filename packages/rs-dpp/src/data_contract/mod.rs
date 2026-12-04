@@ -401,11 +401,27 @@ fn decode_serialization_format_untrusted<C: Config>(
 /// (format version 3), which a query without a proof answers with from protocol version 16,
 /// is held to what a node stores before and while its document types are built. A contract a
 /// node stores builds to the contract a node reads.
+///
+/// A contract of typed definitions is first held to `max_serialized_size`, in either mode, on
+/// the `encoded_size` bytes it was decoded from: a transition is smaller than that and carries
+/// the whole contract, and a node stores one in no more, so larger bytes are no node's. The
+/// walk of registration, which both modes run before a document type is built, visits the
+/// contract's definitions once for each document type, and that size is what bounds it.
 fn build_untrusted(
     format: DataContractInSerializationFormat,
+    encoded_size: usize,
     full_validation: bool,
     platform_version: &PlatformVersion,
 ) -> Result<DataContract, ProtocolError> {
+    let max_serialized_size = platform_version.dpp.contract_versions.max_serialized_size as usize;
+    if matches!(format, DataContractInSerializationFormat::V3(_))
+        && encoded_size > max_serialized_size
+    {
+        return Err(PlatformDeserializationError(format!(
+            "unable to deserialize DataContract: its typed definitions take {encoded_size} \
+             bytes, and a node stores a contract in at most {max_serialized_size}"
+        )));
+    }
     if full_validation {
         return DataContract::try_from_platform_versioned(
             format,
@@ -466,10 +482,11 @@ impl PlatformDeserializableWithPotentialValidationFromVersionedStructureUntruste
     where
         Self: Sized,
     {
-        let (data_contract_in_serialization_format, _) =
+        let (data_contract_in_serialization_format, len) =
             decode_serialization_format_untrusted(data, no_limit_config(), "DataContract")?;
         build_untrusted(
             data_contract_in_serialization_format,
+            len,
             full_validation,
             platform_version,
         )
@@ -513,6 +530,7 @@ impl PlatformDeserializableWithBytesLenFromVersionedStructureUntrusted for DataC
         Ok((
             build_untrusted(
                 data_contract_in_serialization_format,
+                len,
                 full_validation,
                 platform_version,
             )?,
