@@ -166,6 +166,12 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
             KeyType::BIP13_SCRIPT_HASH => Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
                 InvalidIdentityPublicKeyTypeError::new(identity_public_key.key_type()),
             )),
+            // An ML-KEM key encapsulates and cannot sign
+            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => {
+                Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
+                    InvalidIdentityPublicKeyTypeError::new(identity_public_key.key_type()),
+                ))
+            }
         }
     }
 
@@ -204,6 +210,12 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
             }
             KeyType::ML_DSA_65 => {
                 // ML-DSA-65 keys are not supported for address witnesses
+                Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
+                    InvalidIdentityPublicKeyTypeError::new(key.key_type()),
+                ))
+            }
+            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => {
+                // ML-KEM keys cannot sign, so they give no address witness
                 Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
                     InvalidIdentityPublicKeyTypeError::new(key.key_type()),
                 ))

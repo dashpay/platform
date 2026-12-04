@@ -12,6 +12,14 @@ public enum KeyType: UInt8, CaseIterable, Codable, Sendable {
     /// stored; the private key is the 32-byte seed the key pair expands from.
     /// The wallet cannot derive or sign with this type yet.
     case mlDsa65 = 5
+    /// Post-quantum ML-KEM-768 (FIPS 203) encryption key. The full
+    /// 1,184-byte encapsulation key is stored; the private key is a 64-byte
+    /// seed. It never signs, and the wallet does not derive it.
+    case mlKem768 = 6
+    /// Post-quantum ML-KEM-1024 (FIPS 203) encryption key. The full
+    /// 1,568-byte encapsulation key is stored; the private key is a 64-byte
+    /// seed. It never signs, and the wallet does not derive it.
+    case mlKem1024 = 7
 
     public var name: String {
         switch self {
@@ -21,6 +29,8 @@ public enum KeyType: UInt8, CaseIterable, Codable, Sendable {
         case .bip13ScriptHash: return "BIP13 Script Hash"
         case .eddsa25519Hash160: return "EdDSA 25519 Hash160"
         case .mlDsa65: return "ML-DSA-65"
+        case .mlKem768: return "ML-KEM-768"
+        case .mlKem1024: return "ML-KEM-1024"
         }
     }
 

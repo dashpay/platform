@@ -23,7 +23,8 @@ use platform_serialization_derive::{
 };
 use platform_version::version::feature_initial_protocol_versions::{
     CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION, EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION,
-    ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION, YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION,
+    ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION, ML_KEM_KEY_INITIAL_PROTOCOL_VERSION,
+    YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION,
 };
 use platform_version::version::{PlatformVersion, ProtocolVersion, ALL_VERSIONS, LATEST_VERSION};
 
@@ -1146,19 +1147,23 @@ pub struct StateTransitionSigningOptions {
 }
 
 /// The active range of a transition carrying `keys`: from protocol version 16 when one of them
-/// is an ML_DSA_65 key, from protocol version 14 when one of them is bound to a contract group
-/// or is a version 1 key (the format that can carry a budget or an expiry), `otherwise` when
-/// none is.
+/// is an ML_DSA_65, an ML_KEM_768 or an ML_KEM_1024 key, from protocol version 14 when one of
+/// them is bound to a contract group or is a version 1 key (the format that can carry a budget
+/// or an expiry), `otherwise` when none is.
 ///
-/// Binaries from before protocol version 16 cannot decode the ML_DSA_65 key type, so an earlier
+/// Binaries from before protocol version 16 cannot decode those key types, so an earlier
 /// version must reject the transition without charging as they do. This is also what keeps the
-/// key type out of every identity before 16: a transition is the only way a key gets there.
+/// key types out of every identity before 16: a transition is the only way a key gets there.
 fn active_version_range_for_keys_in_creation(
     keys: &[IdentityPublicKeyInCreation],
     otherwise: RangeInclusive<ProtocolVersion>,
 ) -> RangeInclusive<ProtocolVersion> {
     if IdentityPublicKeyInCreation::first_of_key_type(keys, KeyType::ML_DSA_65).is_some() {
         ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
+    } else if IdentityPublicKeyInCreation::first_of_key_type(keys, KeyType::ML_KEM_768).is_some()
+        || IdentityPublicKeyInCreation::first_of_key_type(keys, KeyType::ML_KEM_1024).is_some()
+    {
+        ML_KEM_KEY_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
     } else if IdentityPublicKeyInCreation::first_bound_to_a_contract_group(keys).is_some()
         || IdentityPublicKeyInCreation::first_in_version_1_format(keys).is_some()
     {
@@ -1378,8 +1383,8 @@ impl StateTransition {
                 }
             }
             // A key bound to a contract group, and a version 1 key, exist from protocol version
-            // 14, and an ML_DSA_65 key from 16, so a transition carrying one is inactive before
-            // that: an earlier version rejects it without charging, exactly as a binary that
+            // 14, and an ML_DSA_65, ML_KEM_768 or ML_KEM_1024 key from 16, so a transition
+            // carrying one is inactive before that: an earlier version rejects it without charging, exactly as a binary that
             // cannot decode it does.
             StateTransition::IdentityCreate(st) => {
                 active_version_range_for_keys_in_creation(st.public_keys(), ALL_VERSIONS)
@@ -2323,11 +2328,13 @@ impl StateTransition {
             // the default behavior from
             // https://github.com/dashevo/platform/blob/6b02b26e5cd3a7c877c5fdfe40c4a4385a8dda15/packages/js-dpp/lib/stateTransition/AbstractStateTransitionIdentitySigned.js#L108
             // is to return the error for the BIP13_SCRIPT_HASH
-            KeyType::BIP13_SCRIPT_HASH | KeyType::EDDSA_25519_HASH160 => {
-                Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
-                    InvalidIdentityPublicKeyTypeError::new(identity_public_key.key_type()),
-                ))
-            }
+            // An ML-KEM key encapsulates and cannot sign.
+            KeyType::BIP13_SCRIPT_HASH
+            | KeyType::EDDSA_25519_HASH160
+            | KeyType::ML_KEM_768
+            | KeyType::ML_KEM_1024 => Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
+                InvalidIdentityPublicKeyTypeError::new(identity_public_key.key_type()),
+            )),
         }?;
 
         self.set_signature_public_key_id(identity_public_key.id());
@@ -2383,7 +2390,11 @@ impl StateTransition {
             // the default behavior from
             // https://github.com/dashevo/platform/blob/6b02b26e5cd3a7c877c5fdfe40c4a4385a8dda15/packages/js-dpp/lib/stateTransition/AbstractStateTransition.js#L187
             // is to return the error for the BIP13_SCRIPT_HASH
-            KeyType::BIP13_SCRIPT_HASH | KeyType::EDDSA_25519_HASH160 => {
+            // An ML-KEM key encapsulates and cannot sign.
+            KeyType::BIP13_SCRIPT_HASH
+            | KeyType::EDDSA_25519_HASH160
+            | KeyType::ML_KEM_768
+            | KeyType::ML_KEM_1024 => {
                 return Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
                     InvalidIdentityPublicKeyTypeError::new(key_type),
                 ))

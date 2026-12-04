@@ -20,6 +20,27 @@ enum class KeyType(val ffiValue: Int) {
     ECDSA_HASH160(2),
     BIP13_SCRIPT_HASH(3),
     EDDSA_25519_HASH160(4),
+
+    /**
+     * Post-quantum ML-DSA-65 signing key (FIPS 204), from protocol version 16.
+     * The wallet cannot derive or sign with this type yet.
+     */
+    ML_DSA_65(5),
+
+    /**
+     * Post-quantum ML-KEM-768 key to encrypt to (FIPS 203), from protocol
+     * version 16. Its data is the 1,184-byte encapsulation key. It signs
+     * nothing and is registered for ENCRYPTION or DECRYPTION only. The wallet
+     * does not derive this type.
+     */
+    ML_KEM_768(6),
+
+    /**
+     * Post-quantum ML-KEM-1024 key to encrypt to (FIPS 203), from protocol
+     * version 16. Its data is the 1,568-byte encapsulation key. Same rules as
+     * [ML_KEM_768].
+     */
+    ML_KEM_1024(7),
 }
 
 /**

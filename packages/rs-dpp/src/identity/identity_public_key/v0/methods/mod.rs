@@ -7,6 +7,7 @@ use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use crate::identity::KeyType;
 use crate::util::hash::ripemd160_sha256;
 use crate::util::ml_dsa_65;
+use crate::util::ml_kem;
 use crate::ProtocolError;
 use anyhow::anyhow;
 use dashcore::crypto::ecdsa::EcdsaSecretKey;
@@ -75,6 +76,18 @@ pub(in crate::identity::identity_public_key) fn public_key_hash_for_key_data(
                     "the key length is invalid: {} Allowed sizes: {} bytes for ml-dsa-65 key",
                     data.len(),
                     ml_dsa_65::PUBLIC_KEY_SIZE
+                )))
+            } else {
+                Ok(ripemd160_sha256(data.as_slice()))
+            }
+        }
+        KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => {
+            if data.len() != key_type.default_size() {
+                Err(ProtocolError::ParsingError(format!(
+                    "the key length is invalid: {} Allowed sizes: {} bytes for {} key",
+                    data.len(),
+                    key_type.default_size(),
+                    key_type
                 )))
             } else {
                 Ok(ripemd160_sha256(data.as_slice()))
@@ -150,6 +163,10 @@ pub(in crate::identity::identity_public_key) fn validate_private_key_bytes_for_k
         KeyType::ML_DSA_65 => {
             Ok(ml_dsa_65::public_key_from_seed(private_key_bytes).as_slice() == data.as_slice())
         }
+        KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => Err(ProtocolError::NotSupported(format!(
+            "the private key of an {key_type} key is a {} byte seed, not 32 bytes: compare ml_kem::encapsulation_key_from_seed with the key data",
+            ml_kem::SEED_SIZE
+        ))),
     }
 }
 

@@ -7,6 +7,36 @@ use dpp::version::drive_versions::DriveVersion;
 use grovedb::TransactionArg;
 
 impl Drive {
+    /// Whether `identity_id` is already listed under `public_key_hash` among the key hashes
+    /// that are not unique: the identity holds a key of a non-unique type with that hash,
+    /// enabled or disabled. An identity cannot be listed under one hash twice, so a state
+    /// transition adding such a key again is for validation to refuse.
+    ///
+    /// # Parameters
+    /// - `public_key_hash`: the hash of the key's data.
+    /// - `identity_id`: the identity to look for under that hash.
+    /// - `transaction`: the transaction to read in.
+    /// - `drive_version`: selects the generation of the lookup.
+    ///
+    /// # Returns
+    /// `true` when the identity is listed under the hash.
+    pub fn has_non_unique_public_key_hash_already_for_identity(
+        &self,
+        public_key_hash: [u8; 20],
+        identity_id: [u8; 32],
+        transaction: TransactionArg,
+        drive_version: &DriveVersion,
+    ) -> Result<bool, Error> {
+        let mut drive_operations = vec![];
+        self.has_non_unique_public_key_hash_already_for_identity_operations(
+            public_key_hash,
+            identity_id,
+            transaction,
+            &mut drive_operations,
+            drive_version,
+        )
+    }
+
     /// Checks if a key with a given public key hash already exists in the non-unique set for a specific identity.
     ///
     /// This function uses the versioning system to call the appropriate handler based on the provided `DriveVersion`.

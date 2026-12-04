@@ -9,6 +9,7 @@ use crate::state_transition::public_key_in_creation::accessors::{
 };
 use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use crate::util::ml_dsa_65;
+use crate::util::ml_kem;
 use crate::validation::SimpleConsensusValidationResult;
 use crate::{ProtocolError, PublicKeyValidationError};
 use platform_version::version::PlatformVersion;
@@ -18,8 +19,9 @@ const HASH_KEY_DATA_SIZE: usize = 20;
 
 impl IdentityPublicKeyInCreation {
     /// v1 runs the v0 checks, then decides which keys may carry a budget or an expiry, then
-    /// refuses an ML_DSA_65 key for a purpose it cannot serve, then checks the size of each
-    /// hash key's and each ML_DSA_65 key's data.
+    /// refuses an ML_DSA_65, ML_KEM_768 or ML_KEM_1024 key for a purpose it cannot serve, then
+    /// checks the size of each hash key's, each ML_DSA_65 key's and each ML-KEM key's data,
+    /// and that the data of an ML-KEM key is an encapsulation key.
     ///
     /// Limits exist to hand an application a key that can only do so much, so they are only
     /// allowed on AUTHENTICATION keys below the MASTER security level: the master key is what
@@ -38,6 +40,16 @@ impl IdentityPublicKeyInCreation {
     /// purposes, where it would be a key nobody can use. The key type exists from protocol
     /// version 16; a transition carrying one is not active before it, so the versions before it
     /// that select this generation never see one here.
+    ///
+    /// An ML_KEM_768 or ML_KEM_1024 key is the reverse: it is a key to encrypt to and signs
+    /// nothing, so it is registered for ENCRYPTION or DECRYPTION and refused for every other
+    /// purpose, where it could never authorize what the purpose is for. Its data must pass the
+    /// encapsulation key check of FIPS 203 section 7.2: the 1,184 bytes (ML_KEM_768) or 1,568
+    /// bytes (ML_KEM_1024) of an encoded key, each coefficient below the modulus, so that
+    /// decoding the key and encoding it again gives the same bytes. Nobody may encapsulate to
+    /// a key that fails the check, so such a key is not stored. The check cannot show that
+    /// anyone holds the private key, and an ML-KEM key gives no proof of possession: it
+    /// carries no signature. Both key types exist from protocol version 16, like ML_DSA_65.
     #[inline(always)]
     pub(super) fn validate_identity_public_keys_structure_v1(
         identity_public_keys_with_witness: &[IdentityPublicKeyInCreation],
@@ -81,16 +93,26 @@ impl IdentityPublicKeyInCreation {
             ));
         }
 
-        // Unreachable before protocol version 16, where no transition carrying the key type is
-        // active.
+        // Unreachable before protocol version 16, where no transition carrying one of these key
+        // types is active.
         let validation_errors: Vec<ConsensusError> = identity_public_keys_with_witness
             .iter()
             .filter(|identity_public_key| {
-                identity_public_key.key_type() == KeyType::ML_DSA_65
-                    && matches!(
-                        identity_public_key.purpose(),
-                        Purpose::ENCRYPTION | Purpose::DECRYPTION
-                    )
+                let for_encryption_or_decryption = matches!(
+                    identity_public_key.purpose(),
+                    Purpose::ENCRYPTION | Purpose::DECRYPTION
+                );
+                match identity_public_key.key_type() {
+                    // A key that signs cannot encrypt or decrypt.
+                    KeyType::ML_DSA_65 => for_encryption_or_decryption,
+                    // A key to encrypt to cannot sign.
+                    KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => !for_encryption_or_decryption,
+                    KeyType::ECDSA_SECP256K1
+                    | KeyType::BLS12_381
+                    | KeyType::ECDSA_HASH160
+                    | KeyType::BIP13_SCRIPT_HASH
+                    | KeyType::EDDSA_25519_HASH160 => false,
+                }
             })
             .map(|identity_public_key| {
                 IdentityPublicKeyTypeNotAllowedForPurposeError::new(
@@ -114,23 +136,39 @@ impl IdentityPublicKeyInCreation {
         let validation_errors: Vec<ConsensusError> = identity_public_keys_with_witness
             .iter()
             .filter_map(|identity_public_key| {
-                let required_size = match identity_public_key.key_type() {
+                let key_type = identity_public_key.key_type();
+                let data = identity_public_key.data();
+                let required_size = match key_type {
                     KeyType::ECDSA_HASH160
                     | KeyType::BIP13_SCRIPT_HASH
                     | KeyType::EDDSA_25519_HASH160 => HASH_KEY_DATA_SIZE,
-                    // Unreachable before protocol version 16, where no transition carrying the
-                    // key type is active.
+                    // Unreachable before protocol version 16, where no transition carrying one
+                    // of these key types is active.
                     KeyType::ML_DSA_65 => ml_dsa_65::PUBLIC_KEY_SIZE,
+                    KeyType::ML_KEM_768 => ml_kem::ML_KEM_768_ENCAPSULATION_KEY_SIZE,
+                    KeyType::ML_KEM_1024 => ml_kem::ML_KEM_1024_ENCAPSULATION_KEY_SIZE,
                     KeyType::ECDSA_SECP256K1 | KeyType::BLS12_381 => return None,
                 };
-                (identity_public_key.data().len() != required_size).then(|| {
+                let problem = if data.len() != required_size {
+                    Some(format!(
+                        "{key_type} key data must be {required_size} bytes, got {}",
+                        data.len()
+                    ))
+                } else {
+                    // The modulus check of FIPS 203 section 7.2, for data of the right size.
+                    key_type
+                        .ml_kem_parameter_set()
+                        .and_then(|parameter_set| {
+                            ml_kem::validate_encapsulation_key(parameter_set, data.as_slice()).err()
+                        })
+                        .map(|error| {
+                            format!("{key_type} key data is not an encapsulation key: {error}")
+                        })
+                };
+                problem.map(|message| {
                     InvalidIdentityPublicKeyDataError::new(
                         identity_public_key.id(),
-                        PublicKeyValidationError::new(format!(
-                            "{} key data must be {required_size} bytes, got {}",
-                            identity_public_key.key_type(),
-                            identity_public_key.data().len()
-                        )),
+                        PublicKeyValidationError::new(message),
                     )
                     .into()
                 })

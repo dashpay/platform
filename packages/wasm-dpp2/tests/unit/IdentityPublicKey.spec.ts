@@ -240,6 +240,27 @@ describe('IdentityPublicKey', () => {
       expect(pubKey.keyType).to.equal('ML_DSA_65');
     });
 
+    it('should read ML_KEM_768 and ML_KEM_1024 from their names and from the numbers 6 and 7', () => {
+      const pubKey = new wasm.IdentityPublicKey({
+        keyId,
+        purpose,
+        securityLevel,
+        keyType,
+        isReadOnly: false,
+        data: binaryData,
+      });
+
+      pubKey.keyType = 6;
+      expect(pubKey.keyType).to.equal('ML_KEM_768');
+      pubKey.keyType = 7;
+      expect(pubKey.keyType).to.equal('ML_KEM_1024');
+
+      pubKey.keyType = 'ml_kem_768';
+      expect(pubKey.keyType).to.equal('ML_KEM_768');
+      pubKey.keyType = 'ml_kem_1024';
+      expect(pubKey.keyType).to.equal('ML_KEM_1024');
+    });
+
     it('should refuse a number that is not a key type value', () => {
       const pubKey = new wasm.IdentityPublicKey({
         keyId,
@@ -251,7 +272,7 @@ describe('IdentityPublicKey', () => {
       });
 
       // Each of these used to be cut down to a valid value: 5.5 to 5, -1 and NaN to 0.
-      [5.5, 0.5, -1, 6, 256, NaN, Infinity].forEach((value) => {
+      [5.5, 0.5, -1, 8, 256, NaN, Infinity].forEach((value) => {
         expect(() => {
           pubKey.keyType = value as never;
         }, String(value)).to.throw(/unsupported key type/);

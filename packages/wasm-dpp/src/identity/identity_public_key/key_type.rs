@@ -10,6 +10,8 @@ pub enum KeyTypeWasm {
     BIP13_SCRIPT_HASH = 3,
     EDDSA_25519_HASH160 = 4,
     ML_DSA_65 = 5,
+    ML_KEM_768 = 6,
+    ML_KEM_1024 = 7,
 }
 
 impl From<KeyType> for KeyTypeWasm {
@@ -21,6 +23,8 @@ impl From<KeyType> for KeyTypeWasm {
             KeyType::BIP13_SCRIPT_HASH => Self::BIP13_SCRIPT_HASH,
             KeyType::EDDSA_25519_HASH160 => Self::EDDSA_25519_HASH160,
             KeyType::ML_DSA_65 => Self::ML_DSA_65,
+            KeyType::ML_KEM_768 => Self::ML_KEM_768,
+            KeyType::ML_KEM_1024 => Self::ML_KEM_1024,
         }
     }
 }
