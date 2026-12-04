@@ -812,8 +812,8 @@ pub unsafe extern "C" fn core_wallet_pooled_spendable_balance(
 /// `core_wallet_pooled_spendable_balance` is the gross figure: entering it
 /// verbatim as an amount fails, because a build needs `amount + fee`. This
 /// prices the fee off the inputs that spending everything would take, at
-/// `fee_rate_sat_per_kb` — pass 0 for the same default `TransactionBuilder`
-/// starts from, or the rate the host sets on its builders.
+/// `fee_rate_sat_per_kb` — pass 0 to use `core_wallet_default_fee_rate_sat_per_kb`,
+/// or pass the same rate the host sets on its builders.
 ///
 /// `core_wallet` is the core-wallet handle, as for
 /// `core_wallet_pooled_spendable_balance`.

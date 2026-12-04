@@ -77,12 +77,13 @@ public struct UTXOSelector {
     /// - Parameters:
     ///   - available: Available UTXOs to choose from
     ///   - targetAmount: Amount to send (in duffs)
-    ///   - feePerByte: Fee rate in duffs per byte
+    ///   - feePerByte: Fee rate in duffs per byte; defaults to the rate a
+    ///     `CoreTransactionBuilder` starts at
     /// - Returns: UTXO selection if sufficient funds available, nil otherwise
     public static func selectUTXOs(
         from available: [UTXO],
         targetAmount: UInt64,
-        feePerByte: UInt64 = 1
+        feePerByte: UInt64 = (CoreTransactionBuilder.defaultFeeRateSatPerKb + 999) / 1000
     ) -> UTXOSelection? {
         // Filter to only confirmed UTXOs
         let spendable = available.filter { $0.isSpendable }

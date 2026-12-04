@@ -1389,7 +1389,7 @@ mod tests {
     /// carries an output and the payload commits to the selected inputs.
     #[tokio::test]
     async fn should_carry_an_output_when_a_small_utxo_sits_next_to_a_large_one() {
-        let (core, _broadcaster, signer) = core_with_outputs(&[1_000_000_000, 600]).await;
+        let (core, _broadcaster, signer) = core_with_outputs(&[1_000_000_000, 41_000]).await;
 
         let prepared =
             build_sign_update_registrar(&core, registrar_placeholder(), owner(), &signer)

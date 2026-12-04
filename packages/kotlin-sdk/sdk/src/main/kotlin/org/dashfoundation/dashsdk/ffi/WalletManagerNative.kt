@@ -23,6 +23,8 @@ package org.dashfoundation.dashsdk.ffi
  * `mapNativeErrors`.
  */
 internal object WalletManagerNative {
+    init { NativeLoader.ensureLoaded() }
+
 
     /**
      * Create a manager. On an adaptive SDK the manager serves the SDK the

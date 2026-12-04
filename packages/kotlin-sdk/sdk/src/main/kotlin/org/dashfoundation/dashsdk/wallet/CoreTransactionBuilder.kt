@@ -136,8 +136,9 @@ class CoreTransactionBuilder internal constructor(network: Network) : AutoClosea
     companion object {
         /**
          * The fee rate in duffs/kB a new builder starts at and the wallet's
-         * own transactions (asset locks, DashPay payments) pay. Use it for fee
-         * estimates so they match what a build charges.
+         * own transactions (asset locks, DashPay payments) pay. Estimate a
+         * build's fee with it, or with the rate passed to [setFeeRate] when the
+         * host overrides it.
          */
         val defaultFeeRateSatPerKb: Long
             get() = WalletManagerNative.coreDefaultFeeRateSatPerKb()

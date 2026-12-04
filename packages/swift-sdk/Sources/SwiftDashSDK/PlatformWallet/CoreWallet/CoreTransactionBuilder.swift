@@ -284,8 +284,9 @@ public final class CoreTransactionBuilder {
     }
 
     /// The fee rate in duffs/kB a new builder starts at and the wallet's own
-    /// transactions (asset locks, DashPay payments) pay. Use it for fee
-    /// estimates so they match what a build charges.
+    /// transactions (asset locks, DashPay payments) pay. Estimate a build's fee
+    /// with it, or with the rate passed to `setFeeRate` when the host overrides
+    /// it.
     public static var defaultFeeRateSatPerKb: UInt64 {
         core_wallet_default_fee_rate_sat_per_kb()
     }

@@ -594,6 +594,11 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
 
     /// Consume a configured builder, atomically fund and reserve its selected
     /// inputs, then sign without holding the wallet-manager lock.
+    ///
+    /// The builder keeps its own fee rate. Start it from
+    /// [`core_transaction_builder`](super::fee::core_transaction_builder) to pay
+    /// the wallet's Core fee rate; `TransactionBuilder::new` pays key-wallet's
+    /// lower default.
     pub async fn finalize_transaction<S: TransactionSigner + ?Sized + Sync>(
         &self,
         builder: TransactionBuilder,
