@@ -54,9 +54,9 @@ class TeardownGateTest {
      */
     @Test
     fun closeKeepsWaitingWhenAPollTimerRunsOutOfMemory() = runBlocking {
-        var failedPauses = 0
+        val pauseFailed = CompletableDeferred<Unit>()
         val gate = TeardownGate(pause = {
-            failedPauses += 1
+            pauseFailed.complete(Unit)
             throw OutOfMemoryError("timer")
         })
         val opEntered = CompletableDeferred<Unit>()
@@ -70,9 +70,9 @@ class TeardownGateTest {
         opEntered.await()
 
         val closer = async(Dispatchers.Default) { runCatching { gate.closeAndAwait() } }
-        kotlinx.coroutines.delay(100)
+        // The wait went through a failing timer, and still waits.
+        withTimeout(5_000) { pauseFailed.await() }
         assertFalse("closeAndAwait returned while an op was in flight", closer.isCompleted)
-        assertTrue("the wait went through a failing timer", failedPauses > 0)
 
         opRelease.complete(Unit)
         withTimeout(5_000) {
