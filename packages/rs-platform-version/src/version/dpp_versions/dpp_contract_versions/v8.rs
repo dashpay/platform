@@ -20,12 +20,42 @@ use crate::version::dpp_versions::dpp_contract_versions::{
 /// - `methods.validate_compiled_size`, 1 rather than 0: a contract registration, a contract
 ///   update and a token configuration update also refuse a contract whose schema form, as
 ///   Drive measures it, is over `max_serialized_size`, which a contract carried as typed
-///   definitions can reach within the size of a transition.
+///   definitions can reach within the size of a transition. It keeps holding every contract
+///   to `max_compiled_contract_size`, measuring one stored as definitions on its stored bytes
+///   plus the bytes its compiled document types encode to (see the storage version below).
+/// - `contract_storage_serialization_version`, 3 rather than 2: a contract is stored in the
+///   form it is held in. One held as typed definitions, registered or updated from this
+///   version, is stored as them alone (format version 3): no JSON schema and no compiled
+///   document type, so state holds what was declared and nothing derived from it. Its
+///   document types are built from the definitions when it is read, by the generations the
+///   reading version selects (`create_document_types_from_definitions`,
+///   `try_from_definition`): changing how a definition is built is a new generation of those,
+///   and re-reads every stored contract. `validate_compiled_size` 1 and Drive hold its stored
+///   bytes to `max_serialized_size`, and its stored bytes plus the bytes its compiled document
+///   types encode to to `max_compiled_contract_size`: the compiled types are measured and
+///   stored nowhere, and the cap is what bounds how large a contract builds once a definition
+///   shared through `$defs` is built into every document type that refers to it. One held as
+///   JSON schemas, stored before this version or a system contract built from its JSON, is
+///   stored as protocol version 15 stores it (format version 2), also when it is stored
+///   again, and held to the same two caps as there. No schema is read as a definition to
+///   store a contract. Proof verification at this version reads a format version 3 contract
+///   after the depth, `$ref` cycle and reference walk of its definitions, builds its document
+///   types one at a time against a lower bound of what they compile to, stopping past
+///   `max_compiled_contract_size`, holds an index to the 10 properties registration admits,
+///   and compiles no contested index pattern.
+/// - `methods.validate_update`, 3 rather than 2: an update of a contract stored as definitions
+///   is judged from the definitions of the two contracts, with the rules of generation 2 in
+///   its order; an update of a contract still stored as schemas is judged by generation 2.
+/// - `methods.validate_gained_requirements`, `Some(1)` rather than `Some(0)`: a contract held
+///   as definitions has the `required` lists of what it gains read from them.
 ///
 /// v7 remains unchanged for `PROTOCOL_VERSION_15`.
 pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
+    contract_storage_serialization_version: 3,
     contract_transition_serialization_version: 3,
     methods: DataContractMethodVersions {
+        validate_update: 3,
+        validate_gained_requirements: Some(1),
         validate_compiled_size: 1,
         ..CONTRACT_VERSIONS_V7.methods
     },

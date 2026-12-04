@@ -5,6 +5,9 @@ mod v0;
 
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
+use crate::data_contract::document_type::serialized_version::CompiledSizeFloorBudget;
+#[cfg(doc)]
+use crate::data_contract::document_type::ContestedPatterns;
 use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::{DocumentName, TokenConfiguration, TokenContractPosition};
 use crate::validation::operations::ProtocolValidationOperation;
@@ -31,6 +34,18 @@ impl DocumentType {
     /// what they cost, the size of each definition billed as the bytes it encodes to
     /// ([`DocumentType::try_from_definition`]).
     ///
+    /// `unauthenticated` is the bound of a build from stored bytes nothing has authenticated
+    /// yet, a proof's item before the proof is checked against a signed root, and `None` for
+    /// every other build: a transition's contract, in a mempool and in a block, and a contract
+    /// a node reads from its state. Given one, the document types are built one at a time and
+    /// each is counted against it ([`CompiledSizeFloorBudget`]), which stops the build once
+    /// they compile to more than a registered contract does, and no pattern of a contested
+    /// index is compiled ([`ContestedPatterns::CompiledOnFirstMatch`]). The caller has run the
+    /// depth, `$ref` cycle and reference walk of registration on the definitions, which holds
+    /// each document type to reaching each of the contract's definitions once, so one
+    /// document type is built in time linear in the definitions. No caller asks for it with
+    /// `full_validation`, whose rules compile patterns of their own.
+    ///
     /// Not present before protocol version 16.
     #[allow(clippy::too_many_arguments)]
     pub fn create_document_types_from_definitions(
@@ -43,6 +58,7 @@ impl DocumentType {
         data_contact_config: &DataContractConfig,
         full_validation: bool,
         has_tokens: bool,
+        unauthenticated: Option<&mut CompiledSizeFloorBudget>,
         validation_operations: &mut Vec<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<BTreeMap<String, DocumentType>, ProtocolError> {
@@ -63,6 +79,7 @@ impl DocumentType {
                 data_contact_config,
                 full_validation,
                 has_tokens,
+                unauthenticated,
                 validation_operations,
                 platform_version,
             ),

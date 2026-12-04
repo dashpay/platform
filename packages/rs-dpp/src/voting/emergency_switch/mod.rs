@@ -79,10 +79,18 @@ pub enum EmergencySwitch {
     /// Identity keys of type `ML_DSA_65`: a state transition signed with one, or adding one, is
     /// refused.
     KeyTypeMlDsa65 = 9,
+    /// Identity keys of type `ML_KEM_768`, which sign no state transition: adding one is
+    /// refused. Keys already registered stay readable; encrypting to one is done by clients
+    /// and is not gated.
+    KeyTypeMlKem768 = 10,
+    /// Identity keys of type `ML_KEM_1024`, which sign no state transition: adding one is
+    /// refused. Keys already registered stay readable; encrypting to one is done by clients
+    /// and is not gated.
+    KeyTypeMlKem1024 = 11,
 }
 
 /// The switches of protocol version 16, in id order.
-const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 10] = [
+const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 12] = [
     EmergencySwitch::StopTransfersToCore,
     EmergencySwitch::PlatformAddressSpends,
     EmergencySwitch::KeyTypeEcdsaSecp256k1,
@@ -93,6 +101,8 @@ const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 10] = [
     EmergencySwitch::ShieldedPools,
     EmergencySwitch::AssetLockFunding,
     EmergencySwitch::KeyTypeMlDsa65,
+    EmergencySwitch::KeyTypeMlKem768,
+    EmergencySwitch::KeyTypeMlKem1024,
 ];
 
 impl EmergencySwitch {
@@ -147,6 +157,8 @@ impl EmergencySwitch {
             KeyType::BIP13_SCRIPT_HASH => EmergencySwitch::KeyTypeBip13ScriptHash,
             KeyType::EDDSA_25519_HASH160 => EmergencySwitch::KeyTypeEddsa25519Hash160,
             KeyType::ML_DSA_65 => EmergencySwitch::KeyTypeMlDsa65,
+            KeyType::ML_KEM_768 => EmergencySwitch::KeyTypeMlKem768,
+            KeyType::ML_KEM_1024 => EmergencySwitch::KeyTypeMlKem1024,
         }
     }
 }
@@ -164,6 +176,8 @@ impl fmt::Display for EmergencySwitch {
             EmergencySwitch::ShieldedPools => "ShieldedPools",
             EmergencySwitch::AssetLockFunding => "AssetLockFunding",
             EmergencySwitch::KeyTypeMlDsa65 => "KeyTypeMlDsa65",
+            EmergencySwitch::KeyTypeMlKem768 => "KeyTypeMlKem768",
+            EmergencySwitch::KeyTypeMlKem1024 => "KeyTypeMlKem1024",
         };
         write!(f, "{}", name)
     }

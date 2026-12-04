@@ -64,6 +64,19 @@ macro_rules! names {
             }
         }
 
+        #[cfg(any(feature = "validation", feature = "json-conversion"))]
+        impl $crate::data_contract::document_type::definition::v0::written::WrittenShape
+            for $name
+        {
+            fn written(
+                &self,
+            ) -> $crate::data_contract::document_type::definition::v0::written::Written<'_> {
+                $crate::data_contract::document_type::definition::v0::written::Written::Scalar(
+                    Some(self.name()),
+                )
+            }
+        }
+
         impl<'de> serde::Deserialize<'de> for $name {
             fn deserialize<D: serde::Deserializer<'de>>(
                 deserializer: D,
@@ -151,6 +164,17 @@ macro_rules! codes {
             }
         }
 
+        #[cfg(any(feature = "validation", feature = "json-conversion"))]
+        impl $crate::data_contract::document_type::definition::v0::written::WrittenShape
+            for $name
+        {
+            fn written(
+                &self,
+            ) -> $crate::data_contract::document_type::definition::v0::written::Written<'_> {
+                $crate::data_contract::document_type::definition::v0::written::Written::Scalar(None)
+            }
+        }
+
         impl<'de> serde::Deserialize<'de> for $name {
             fn deserialize<D: serde::Deserializer<'de>>(
                 deserializer: D,
@@ -231,6 +255,38 @@ macro_rules! shapes {
                 $(#[$variant_meta])*
                 $variant($held),
             )+
+        }
+
+        // Written as the value its variant holds
+        #[cfg(any(feature = "validation", feature = "json-conversion"))]
+        impl $crate::data_contract::document_type::definition::v0::written::WrittenShape
+            for $name
+        {
+            fn written(
+                &self,
+            ) -> $crate::data_contract::document_type::definition::v0::written::Written<'_> {
+                match self {
+                    $(
+                        $name::$variant(held) =>
+                            $crate::data_contract::document_type::definition::v0::written::WrittenShape::written(held),
+                    )+
+                }
+            }
+
+            fn child(
+                &self,
+                segment: &str,
+            ) -> Option<(
+                usize,
+                $crate::data_contract::document_type::definition::v0::written::Written<'_>,
+            )> {
+                match self {
+                    $(
+                        $name::$variant(held) =>
+                            $crate::data_contract::document_type::definition::v0::written::WrittenShape::child(held, segment),
+                    )+
+                }
+            }
         }
 
         #[cfg(test)]

@@ -395,7 +395,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Swift mapping: one that starts folding into `errorUnknown` fails.
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
-        var known: Set<Int> = [29, 31, 92, 98, 99]
+        var known: Set<Int> = [29, 31, 91, 92, 98, 99]
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
@@ -1249,6 +1249,23 @@ final class ErrorHandlingTests: XCTestCase {
         guard case .shieldedBalanceBusy(let message, _) =
             PlatformWalletError(code: code, message: detail) else {
             return XCTFail("lost typed shielded balance busy error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
+    /// A shielded identity create proven unable to execute without its
+    /// identity keeps its own code and typed case, apart from an unconfirmed
+    /// create (17).
+    func testShouldReportAConsumedShieldedIdentityCreateByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_IDENTITY_CREATE_INPUTS_CONSUMED
+        )
+        XCTAssertEqual(code, .errorShieldedIdentityCreateInputsConsumed)
+        XCTAssertEqual(code.rawValue, 91)
+        let detail = "Shielded identity create did not create its identity"
+        guard case .shieldedIdentityCreateInputsConsumed(let message, _) =
+            PlatformWalletError(code: code, message: detail) else {
+            return XCTFail("lost typed inputs-consumed identity create error")
         }
         XCTAssertEqual(message, detail)
     }

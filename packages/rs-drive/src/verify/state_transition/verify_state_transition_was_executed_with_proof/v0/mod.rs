@@ -15,7 +15,9 @@ use dpp::data_contract::associated_token::token_keeps_history_rules::accessors::
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use dpp::data_contract::document_type::DocumentTypeRef;
-use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+use dpp::data_contract::serialized_version::{
+    DataContractInSerializationFormat, DataContractMismatch,
+};
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::document::document_methods::DocumentMethodsV0;
 use dpp::util::hash::hash_double;
@@ -92,27 +94,58 @@ use crate::error::Error;
 use crate::error::proof::ProofError;
 use crate::query::{ContractLookupFn, SingleDocumentDriveQuery, SingleDocumentDriveQueryContestedStatus};
 
-/// The proved `contract` in the format `carried`, the contract a create or update transition
-/// carries, is in, so the two are compared field by field: format version 3, the document types
-/// as typed definitions, for a transition carrying it, and otherwise the format
-/// `contract_serialization_version` selects, as before.
-fn in_carried_format(
+/// How the proved `contract` differs from `carried`, the contract a create or update transition
+/// carries, if it does, the two compared field by field in one format:
+///
+/// * a transition carrying typed definitions (format version 3, from protocol version 16)
+///   against the proved contract as definitions: the ones a contract stored as definitions
+///   (format version 3 too) was read from the proof with, as they are, with no schema written
+///   back and read again;
+/// * a transition carrying schemas against a proved contract that holds schemas, as state
+///   holds a contract stored before protocol version 16 and one stored with its schemas since,
+///   in the format `contract_serialization_version` selects, as before;
+/// * a transition carrying schemas against a proved contract held as definitions, as state
+///   holds a contract registered or updated from protocol version 16: the carried schemas are
+///   read as the definitions they declare, and compared with the contract's. Schemas that do
+///   not read as definitions are no contract a node holds as definitions.
+///
+/// A transition carrying format version 2, which only state holds, is no transition a node
+/// accepts: decoding one refuses it at its tag, and no protocol version has it active. One a
+/// caller built in memory is refused as a format mismatch before any declaration is read,
+/// so its schemas are never normalised into a match. Format version 3 is a format
+/// transitions carry, and is compared as above.
+fn first_mismatch_with_carried(
     contract: &DataContract,
     carried: &DataContractInSerializationFormat,
     platform_version: &PlatformVersion,
-) -> Result<DataContractInSerializationFormat, Error> {
+) -> Result<Option<DataContractMismatch>, Error> {
+    let as_definitions = || {
+        DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+            contract,
+            platform_version,
+        )
+    };
     Ok(match carried {
-        DataContractInSerializationFormat::V3(_) => {
-            DataContractInSerializationFormat::try_from_data_contract_with_definitions(
-                contract,
-                platform_version,
-            )?
+        DataContractInSerializationFormat::V3(_) => as_definitions()?.first_mismatch(carried),
+        // Through protocol version 15 this was the outcome too: the proved contract was put
+        // in the format transitions carry, never format version 2, and so differed in format
+        DataContractInSerializationFormat::V2(_) => {
+            Some(DataContractMismatch::FormatVersionMismatch)
         }
-        DataContractInSerializationFormat::V0(_)
-        | DataContractInSerializationFormat::V1(_)
-        | DataContractInSerializationFormat::V2(_) => contract
-            .clone()
-            .try_into_platform_versioned(platform_version)?,
+        DataContractInSerializationFormat::V0(_) | DataContractInSerializationFormat::V1(_) => {
+            if contract.is_held_as_definitions() {
+                match carried.try_as_definitions(platform_version) {
+                    Ok(carried) => as_definitions()?
+                        .first_mismatch(&DataContractInSerializationFormat::V3(carried)),
+                    Err(_) => Some(DataContractMismatch::DocumentSchemas),
+                }
+            } else {
+                let proved: DataContractInSerializationFormat = contract
+                    .clone()
+                    .try_into_platform_versioned(platform_version)?;
+                proved.first_mismatch(carried)
+            }
+        }
     })
 }
 
@@ -154,15 +187,11 @@ impl Drive {
                     platform_version,
                 )?;
                 let contract = contract.ok_or(Error::Proof(ProofError::IncorrectProof(format!("proof did not contain contract with id {} expected to exist because of state transition (create)", data_contract_create.data_contract().id()))))?;
-                let contract_for_serialization = in_carried_format(
+                if let Some(mismatch) = first_mismatch_with_carried(
                     &contract,
                     data_contract_create.data_contract(),
                     platform_version,
-                )?;
-
-                if let Some(mismatch) =
-                    contract_for_serialization.first_mismatch(data_contract_create.data_contract())
-                {
+                )? {
                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not contain exact expected contract after create with id {}: {}", data_contract_create.data_contract().id(), mismatch))));
                 }
 
@@ -183,14 +212,11 @@ impl Drive {
                     platform_version,
                 )?;
                 let contract = contract.ok_or(Error::Proof(ProofError::IncorrectProof(format!("proof did not contain contract with id {} expected to exist because of state transition (update", data_contract_update.data_contract().id()))))?;
-                let contract_for_serialization = in_carried_format(
+                if let Some(mismatch) = first_mismatch_with_carried(
                     &contract,
                     data_contract_update.data_contract(),
                     platform_version,
-                )?;
-                if let Some(mismatch) =
-                    contract_for_serialization.first_mismatch(data_contract_update.data_contract())
-                {
+                )? {
                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not contain exact expected contract after update with id {}: {}", data_contract_update.data_contract().id(), mismatch))));
                 }
                 Ok((root_hash, VerifiedDataContract(contract)))
@@ -4063,7 +4089,10 @@ mod tests {
     /// Helper: set up drive with the DPNS contract of `protocol_version`
     fn setup_drive_and_dpns_contract_of(protocol_version: u32) -> (Drive, DataContract) {
         let drive = setup_drive_with_initial_state_structure(None);
-        let platform_version = PlatformVersion::latest();
+        // Stored as the producer's protocol version stores a contract: with its schemas
+        // through 15, as typed definitions from 16
+        let platform_version =
+            PlatformVersion::get(protocol_version).expect("expected the protocol version");
         let created_contract = get_dpns_data_contract_fixture(None, 0, protocol_version);
         let contract = created_contract.data_contract_owned();
         drive
