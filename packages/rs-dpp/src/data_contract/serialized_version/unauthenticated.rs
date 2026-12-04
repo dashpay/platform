@@ -6,17 +6,23 @@
 //! definitions (format version 3, from protocol version 16) holds no compiled document type:
 //! each is built from its definition, and what a build makes of the bytes is not bounded by
 //! their length. [`DataContract::try_from_unauthenticated_stored_format`] is the build for
-//! such a reader. It refuses bytes no node stored early, and what it does before it refuses
-//! is bounded:
+//! such a reader. It refuses bytes no node stored early. It gives two guarantees, and neither
+//! is a count of the memory the build uses:
 //!
-//! * one document type builds to no more than the contract's definitions hold, since the
-//!   walk that runs first holds a document type to reaching each definition once;
-//! * the build stops after the first document type that takes the document types built so
-//!   far, by a lower bound of what they compile to, over the cap a stored contract is held
-//!   to, so it keeps at most that cap and one document type more;
-//! * the walk itself visits the contract's definitions once for each document type, so it
-//!   costs the number of document types times the size of the definitions, both within
-//!   `max_serialized_size`, and keeps nothing.
+//! * One document type builds no more properties than the contract's definitions declare:
+//!   the walk that runs first holds a document type to reaching each definition once, so no
+//!   definition is built into one document type twice. The bytes a built property takes are
+//!   not the bytes its declaration takes: a property nested in objects is also kept under
+//!   its whole dotted path, which the declaration writes one name at a time.
+//! * The build stops after the first document type that takes a sum over the cap a stored
+//!   contract is held to. The sum is a lower bound of the bytes the document types built so
+//!   far compile to, so it stops no contract a node stored. It measures what they would be
+//!   stored as, not what they take in memory, and the document type that takes the sum over
+//!   the cap is built whole before it is counted.
+//!
+//! The walk itself visits the contract's definitions once for each document type, so it
+//! costs the number of document types times the size of the definitions, both within
+//! `max_serialized_size`, and keeps nothing.
 //!
 //! A mempool and a block build a transition's contract, and a node reads its state, through
 //! [`DataContract::try_from_platform_versioned`], as before.
@@ -101,8 +107,10 @@ impl DataContract {
     ///    before anything is built
     ///    ([`DataContractInSerializationFormat::ensure_definitions_walk_before_unvalidated_build`]).
     ///    It holds each document type to reaching each of the contract's definitions once,
-    ///    through however many definitions it reaches it, so one document type is built in
-    ///    time linear in the definitions and to no more than they hold. The walk visits the
+    ///    through however many definitions it reaches it, so no definition is built into
+    ///    one document type twice and one document type builds no more properties than the
+    ///    definitions declare. That counts properties, not bytes: a nested property is also
+    ///    kept under its whole dotted path. The walk visits the
     ///    contract's definitions once for each document type, whether or not the document
     ///    type refers to any: the number of document types times the size of the
     ///    definitions, both held by the size the caller held the bytes to. It runs before
@@ -113,7 +121,8 @@ impl DataContract {
     ///    took it over, which is built whole first: registration and Drive hold a
     ///    stored contract's bytes plus its compiled document types to that cap
     ///    ([`Self::serialize_to_storage_bytes_with_capped_sizes`]), and the sum never exceeds
-    ///    the compiled document types, so no stored contract is refused.
+    ///    the compiled document types, so no stored contract is refused. The sum is of bytes
+    ///    as stored, not of memory in use.
     /// 3. No pattern of a contested index is compiled: each is left to its first match.
     /// 4. No index lists more properties than registration admits
     ///    ([`MAX_INDEX_PROPERTIES`]), checked before anything is built: the index structure

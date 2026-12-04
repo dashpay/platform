@@ -236,10 +236,10 @@ mod tests {
     /// The walk a reader of unauthenticated definitions runs before it builds anything holds a
     /// document type to reaching each of the contract's definitions once, through however
     /// many definitions it reaches it: a definition two members of another definition refer
-    /// to is refused as one a member refers to twice is. So what one document type builds to
-    /// is no more than the contract's definitions hold, and the budget of the bounded build,
-    /// which counts a document type once it is built, never meets a document type larger
-    /// than the stored bytes.
+    /// to is refused as one a member refers to twice is. So no definition is built into one
+    /// document type twice, and a document type builds no more properties than the
+    /// contract's definitions declare. This holds the count of properties, not the bytes or
+    /// the time the build takes.
     #[test]
     fn should_refuse_unauthenticated_definitions_that_reach_one_definition_twice_through_another() {
         let platform_version = PlatformVersion::latest();
