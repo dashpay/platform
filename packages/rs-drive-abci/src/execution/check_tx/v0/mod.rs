@@ -783,9 +783,9 @@ mod tests {
             // from protocol version 16 the transition carries typed definitions, and a
             // document type's size is billed as the bytes its definition and the contract's
             // definitions encode to, not the values of its schema
-            // and the contract is stored as those definitions with its compiled document types
-            // (format version 4), fewer byte-billed bytes than the schemas they write back to
-            26004947990
+            // and the contract is stored as those definitions alone (format version 3), with
+            // no schema and no compiled document type: far fewer byte-billed bytes
+            26002992200
         );
 
         let check_result = platform
@@ -1472,9 +1472,9 @@ mod tests {
             // from protocol version 16 the transition carries typed definitions, and a
             // document type's size is billed as the bytes its definition and the contract's
             // definitions encode to, not the values of its schema
-            // and the contract is stored as those definitions with its compiled document types
-            // (format version 4), fewer byte-billed bytes than the schemas they write back to
-            26009895980
+            // and the contract is stored as those definitions alone (format version 3), with
+            // no schema and no compiled document type: far fewer byte-billed bytes
+            26005984400
         );
 
         let check_result = platform
@@ -1967,9 +1967,9 @@ mod tests {
             // from protocol version 16 the transition carries typed definitions, and a
             // document type's size is billed as the bytes its definition and the contract's
             // definitions encode to, not the values of its schema
-            // and the contract is stored as those definitions with its compiled document types
-            // (format version 4), fewer byte-billed bytes than the schemas they write back to
-            26004947990
+            // and the contract is stored as those definitions alone (format version 3), with
+            // no schema and no compiled document type: far fewer byte-billed bytes
+            26002992200
         );
 
         platform
@@ -2074,9 +2074,9 @@ mod tests {
             // from protocol version 16 the transition carries typed definitions, and a
             // document type's size is billed as the bytes its definition and the contract's
             // definitions encode to, not the values of its schema
-            // and the contract is stored as those definitions with its compiled document types
-            // (format version 4), fewer byte-billed bytes than the schemas they write back to
-            31005468030
+            // and the contract is stored as those definitions alone (format version 3), with
+            // no schema and no compiled document type: far fewer byte-billed bytes
+            31002968410
         );
 
         let check_result = platform

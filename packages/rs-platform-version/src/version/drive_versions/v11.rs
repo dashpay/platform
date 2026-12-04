@@ -34,8 +34,8 @@ use crate::version::drive_versions::{
 ///   and both escrows sit deeper in the root tree than the identity and token balances, so
 ///   `for_balances` 1 and `for_token_balances` 1 keep a deeper description of those layers.
 /// * **Contracts stored as typed definitions**: from protocol v16 a contract held as typed
-///   definitions is stored in format version 4, its typed definitions with each document type
-///   compiled beside them, and one held as JSON schemas in format version 2, as before.
+///   definitions is stored in format version 3, its typed definitions alone, with no compiled
+///   document type, and one held as JSON schemas in format version 2, as before.
 ///   `apply_contract_with_serialization` 2 writes nothing for a contract applied again at its
 ///   own version that is the stored contract in the form both are held in: two held as
 ///   definitions when their typed definitions and other fields are the same, where

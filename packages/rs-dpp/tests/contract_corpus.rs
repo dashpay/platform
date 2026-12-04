@@ -156,7 +156,7 @@ fn should_read_back_every_corpus_contract_from_its_compiled_stored_form() {
     // the corpus read from its schemas holds them, and is stored with them and its compiled
     // document types (format version 2), as protocol version 15 stores every contract. One
     // with no document type and no `$defs` holds no schema at all: it is held as definitions,
-    // none, and stored as them (format version 4)
+    // none, and stored as them (format version 3)
     let platform_version = PlatformVersion::latest();
     let mut document_types = 0;
     for contract in contracts() {
@@ -170,7 +170,7 @@ fn should_read_back_every_corpus_contract_from_its_compiled_stored_form() {
                 loaded.document_types().is_empty() && loaded.schema_defs().is_none(),
                 "{origin} holds a schema and is held as definitions"
             );
-            4
+            3
         } else {
             2
         };
@@ -530,9 +530,7 @@ fn should_read_every_corpus_document_type_as_a_typed_definition_that_writes_its_
         match &mut format {
             DataContractInSerializationFormat::V0(v0) => v0.schema_defs = written_defs,
             DataContractInSerializationFormat::V1(v1) => v1.schema_defs = written_defs,
-            DataContractInSerializationFormat::V2(_) | DataContractInSerializationFormat::V4(_) => {
-                panic!("{origin} is in a stored format")
-            }
+            DataContractInSerializationFormat::V2(_) => panic!("{origin} is in the stored format"),
             DataContractInSerializationFormat::V3(_) => panic!("{origin} holds definitions"),
         }
         let rewritten =
@@ -594,9 +592,7 @@ fn should_build_every_corpus_document_type_from_its_definition_as_from_its_schem
         let system_version = match &format {
             DataContractInSerializationFormat::V0(_) => 0,
             DataContractInSerializationFormat::V1(_) => 1,
-            DataContractInSerializationFormat::V2(_) | DataContractInSerializationFormat::V4(_) => {
-                panic!("{origin} is in a stored format")
-            }
+            DataContractInSerializationFormat::V2(_) => panic!("{origin} is in the stored format"),
             DataContractInSerializationFormat::V3(_) => panic!("{origin} holds definitions"),
         };
         let definitions = format.schema_defs().map(|schema_defs| {

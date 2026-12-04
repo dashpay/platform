@@ -340,8 +340,9 @@ async fn should_register_a_create_carrying_typed_definitions_at_protocol_version
 
     // The fee charged: the same contract registered from schemas at 15, its validation
     // operations replaced by those recorded at 16, less the bytes it is no longer stored in.
-    // At 16 the contract is stored as its definitions (format version 4), which take fewer
-    // byte-billed bytes than the schemas 15 stores (format version 2)
+    // At 16 the contract is stored as its definitions alone (format version 3), which take
+    // fewer byte-billed bytes than the schemas and compiled document types 15 stores (format
+    // version 2)
     let version_15 = platform_version(SCHEMAS_VERSION);
     let created_15 = create_at(
         SCHEMAS_VERSION,
@@ -1509,7 +1510,8 @@ fn registered_at_16(carried: &DataContractInSerializationFormat) -> DataContract
 }
 
 /// What Drive holds the contract built from `carried` to `max_serialized_size` at: its typed
-/// definitions, the contract in format version 3, before a node adds its time fields.
+/// definitions, the contract in format version 3, which are the bytes it is stored as, before
+/// a node adds its time fields.
 fn stored_definitions_size(carried: &DataContractInSerializationFormat) -> usize {
     registered_at_16(carried)
         .serialize_to_storage_bytes_with_carried_size(platform_version(DEFINITIONS_VERSION))
@@ -1625,7 +1627,7 @@ async fn update_dense_at_16(stored_as_definitions: bool) -> Outcome {
 /// `edit`, by an identity that can pay for a contract of the size the edit gives it. The
 /// fixture is built from schemas: it is placed in state as it is, stored with its schemas
 /// (format version 2), or with `stored_as_definitions` as the contract a create at 16 carrying
-/// its definitions registers, stored as them (format version 4).
+/// its definitions registers, stored as them (format version 3).
 async fn update_at_16_with(
     edit: impl FnOnce(&mut DataContractInSerializationFormat),
     stored_as_definitions: bool,
@@ -1683,7 +1685,7 @@ async fn update_at_16_with(
     );
     assert_eq!(
         stored_format_version(&platform, contract_id),
-        if stored_as_definitions { 4 } else { 2 }
+        if stored_as_definitions { 3 } else { 2 }
     );
     let outcome = check_and_process(
         &platform,
@@ -1703,7 +1705,7 @@ async fn update_at_16_with(
     let after = stored(&platform);
     assert!(after.contract.is_held_as_definitions());
     assert!(!after.contract.has_written_back_schema());
-    assert_eq!(stored_format_version(&platform, contract_id), 4);
+    assert_eq!(stored_format_version(&platform, contract_id), 3);
     outcome
 }
 
@@ -1750,7 +1752,7 @@ async fn should_store_an_update_whose_schemas_would_be_over_the_size_drive_store
 
 /// The same update of the same contract stored with its schemas (format version 2), as a
 /// contract registered before protocol version 16 is: it is admitted, and the updated
-/// contract, carried as typed definitions, is stored as them (format version 4).
+/// contract, carried as typed definitions, is stored as them (format version 3).
 #[tokio::test]
 async fn should_store_an_update_of_a_contract_stored_with_its_schemas_as_typed_definitions() {
     assert_admitted(&update_dense_at_16(false).await);

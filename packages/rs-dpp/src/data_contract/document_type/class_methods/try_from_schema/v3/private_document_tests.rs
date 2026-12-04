@@ -24,7 +24,6 @@ use crate::data_contract::document_type::schema::validation_schema::{
 };
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
 use crate::data_contract::document_type::ContractSchemaDefinitions;
-use crate::data_contract::document_type::DocumentTypeDeclaration;
 use crate::data_contract::document_type::{DocumentType, PrivateDocumentConfig};
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::DataContract;
@@ -889,11 +888,7 @@ fn should_keep_the_declaration_in_the_stored_form() {
         platform_version,
     )
     .expect("expected the type to compile")
-    .into_document_type(
-        "contactRequest",
-        Identifier::new(CONTRACT_ID),
-        DocumentTypeDeclaration::Schema(schema),
-    )
+    .into_document_type("contactRequest", Identifier::new(CONTRACT_ID), schema)
     .expect("expected the type to read back");
     assert_eq!(read_back.private_document(), Some(private_config(704)));
     assert_eq!(read_back, document_type);

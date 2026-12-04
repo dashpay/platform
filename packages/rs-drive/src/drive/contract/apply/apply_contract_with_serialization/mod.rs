@@ -28,8 +28,8 @@ impl Drive {
     /// * `contract` - A reference to the `DataContract` to be applied.
     /// * `contract_serialization` - The bytes Drive stores the contract as at `platform_version`
     ///   ([`DataContract::serialize_to_storage_bytes`]): from protocol version 15 its compiled
-    ///   form (format version 2, and from protocol version 16 format version 4 for a contract
-    ///   held as typed definitions), not the bytes state transitions carry.
+    ///   form (format version 2), and from protocol version 16 its typed definitions alone
+    ///   (format version 3) for a contract held as them.
     /// * `block_info` - A `BlockInfo` object containing information about the block where
     ///   the contract is being applied.
     /// * `apply` - A boolean indicating whether the contract should be applied (`true`) or not (`false`).
@@ -116,8 +116,8 @@ impl Drive {
     /// * `contract` - A reference to the `DataContract` to be applied.
     /// * `contract_serialization` - The bytes Drive stores the contract as at `platform_version`
     ///   ([`DataContract::serialize_to_storage_bytes`]): from protocol version 15 its compiled
-    ///   form (format version 2, and from protocol version 16 format version 4 for a contract
-    ///   held as typed definitions), not the bytes state transitions carry.
+    ///   form (format version 2), and from protocol version 16 its typed definitions alone
+    ///   (format version 3) for a contract held as them.
     /// * `block_info` - A `BlockInfo` object containing information about the block where
     ///   the contract is being applied.
     /// * `estimated_costs_only_with_layer_info` - A mutable reference to an `Option` of an `EstimatedLayers`
@@ -309,8 +309,8 @@ mod tests {
     /// An update stores the contract in the format its protocol version stores, and from
     /// protocol version 16 in the form it is held in: with its schemas and its compiled
     /// document types at protocol version 15 (format version 2), the same from protocol
-    /// version 16 for a contract held as schemas, and as its typed definitions with them
-    /// (format version 4) for a contract held as definitions.
+    /// version 16 for a contract held as schemas, and as its typed definitions alone
+    /// (format version 3) for a contract held as definitions.
     #[test]
     fn should_store_a_contract_updated_from_protocol_version_15_compiled() {
         let latest = PlatformVersion::latest();
@@ -321,7 +321,7 @@ mod tests {
                 2,
             ),
             (latest, false, 2),
-            (latest, true, 4),
+            (latest, true, 3),
         ] {
             let drive = setup_drive_with_initial_state_structure(None);
             let mut contract = fixture_contract(protocol_version_14());
@@ -362,7 +362,7 @@ mod tests {
                     2,
                 ),
                 (latest, false, 2),
-                (latest, true, 4),
+                (latest, true, 3),
             ] {
                 let case = format!(
                     "protocol version {}, held as definitions {as_definitions}, keeping history \
@@ -406,7 +406,7 @@ mod tests {
     /// applied again unchanged from protocol version 16, held as schemas, is the contract
     /// applied: nothing is written, and it stays in the format it was stored in. Updated from
     /// protocol version 16 held as schemas it keeps format version 2, and held as definitions
-    /// it is stored as them (format version 4); applied again, neither is rewritten. A
+    /// it is stored as them (format version 3); applied again, neither is rewritten. A
     /// contract keeping history shows it: each apply is at a later time, and only an apply
     /// that writes the contract adds a revision.
     #[test]
@@ -449,7 +449,7 @@ mod tests {
             updated.set_version(3);
             apply_at(&drive, &updated, 5_000, latest);
             let stored = stored_bytes(&drive, &updated);
-            assert_eq!(stored[0], 4);
+            assert_eq!(stored[0], 3);
             apply_at(&drive, &updated, 6_000, latest);
             assert_eq!(stored_bytes(&drive, &updated), stored);
             assert_revisions(&updated, &[1_000, 3_000, 5_000]);
@@ -471,8 +471,8 @@ mod tests {
             let as_definitions = held_as_definitions(&as_schemas, latest);
             assert!(as_definitions.declares_the_same_as(&as_schemas, latest));
             for (first, first_format, second, second_format) in [
-                (&as_schemas, 2, &as_definitions, 4),
-                (&as_definitions, 4, &as_schemas, 2),
+                (&as_schemas, 2, &as_definitions, 3),
+                (&as_definitions, 3, &as_schemas, 2),
             ] {
                 let drive = setup_drive_with_initial_state_structure(None);
                 apply_at(&drive, first, 1_000, latest);
@@ -504,7 +504,7 @@ mod tests {
         assert!(as_definitions.declares_the_same_as(&as_schemas, latest));
         for (first, first_format, second) in [
             (&as_schemas, 2, &as_definitions),
-            (&as_definitions, 4, &as_schemas),
+            (&as_definitions, 3, &as_schemas),
         ] {
             let drive = setup_drive_with_initial_state_structure(None);
             apply_at(&drive, first, 0, latest);

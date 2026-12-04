@@ -8,16 +8,16 @@ use crate::version::PlatformVersion;
 use crate::ProtocolError;
 
 impl DataContract {
-    /// Generation 1 of [`DataContract::validate_compiled_size`], protocol version 16: the two
-    /// caps Drive holds a stored contract to, measured on the bytes Drive measures and in the
-    /// order Drive checks them (`max_serialized_size` on the contract without its compiled
-    /// document types, then `max_compiled_contract_size` on the bytes stored), so validation
-    /// and storage cannot disagree. A contract held as typed definitions is stored as them
-    /// with its compiled document types (format version 4), so the first cap holds the
-    /// definitions, the contract in format version 3. A contract held as JSON schemas, one
-    /// stored before protocol version 16 whose token configuration is updated, is stored with
-    /// them (format version 2), and the first cap holds the contract in format version 1, as
-    /// at protocol version 15. One serialization serves both and is charged as the compile.
+    /// Generation 1 of [`DataContract::validate_compiled_size`], protocol version 16: the caps
+    /// Drive holds a stored contract to, measured on the bytes Drive measures and in the
+    /// order Drive checks them, so validation and storage cannot disagree. A contract held as
+    /// typed definitions is stored as them alone (format version 3): its stored bytes are
+    /// held to `max_serialized_size`, and to no other cap, since nothing compiled is stored.
+    /// A contract held as JSON schemas, one stored before protocol version 16 whose token
+    /// configuration is updated, is stored with them and its compiled document types (format
+    /// version 2): `max_serialized_size` holds the contract in format version 1, as at
+    /// protocol version 15, and `max_compiled_contract_size` the bytes stored. One
+    /// serialization serves both caps and is charged per stored byte.
     pub(super) fn validate_compiled_size_v1(
         &self,
         validation_operations: &mut impl Extend<ProtocolValidationOperation>,
@@ -39,11 +39,7 @@ impl DataContract {
                 .into(),
             ));
         }
-        let stored_compiled = platform_version
-            .dpp
-            .contract_versions
-            .contract_storage_serialization_version
-            >= 2;
+        let stored_compiled = self.is_stored_compiled(platform_version);
         if let Some(max_compiled_size) = platform_version
             .system_limits
             .max_compiled_contract_size

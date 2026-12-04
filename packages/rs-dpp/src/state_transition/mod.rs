@@ -1175,9 +1175,8 @@ fn active_version_range_for_keys_in_creation(
 /// do; admitting it would also store a moderated contract whose list trees the earlier storage
 /// writer never creates.
 ///
-/// Format versions 2 and 4, the stored formats, are active at no protocol version, whatever
-/// their config: only state holds them, and decoding a contract transition refuses one carrying
-/// either.
+/// Format version 2, the stored format, is active at no protocol version, whatever its config:
+/// only state holds it, and decoding a contract transition refuses one carrying it.
 ///
 /// Format version 3, which carries the document types as typed definitions, is active from
 /// protocol version 16 (`CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION`), whatever its config:
@@ -1190,9 +1189,7 @@ fn active_version_range_for_contract(
 ) -> RangeInclusive<ProtocolVersion> {
     let last_version_carrying_schemas = CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION - 1;
     match contract {
-        DataContractInSerializationFormat::V2(_) | DataContractInSerializationFormat::V4(_) => {
-            NO_VERSION
-        }
+        DataContractInSerializationFormat::V2(_) => NO_VERSION,
         DataContractInSerializationFormat::V3(_) => {
             CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
         }
@@ -1209,8 +1206,7 @@ fn active_version_range_for_contract(
 impl DataContractInSerializationFormat {
     /// Whether a contract create or update transition carrying this contract is active at
     /// `protocol_version` as far as the contract's format goes: formats 0 and 1 through protocol
-    /// version 15 (a version 2 config from 14), format 3 from 16, the stored formats 2 and 4 at
-    /// none.
+    /// version 15 (a version 2 config from 14), format 3 from 16, the stored format 2 at none.
     /// This is the format's part of [`StateTransition::active_version_range`], which a node
     /// holds a decoded transition to; it does not need the `validation` feature, so a client
     /// can ask it before sending.
@@ -3826,11 +3822,10 @@ mod tests {
         }))
     }
 
-    // Format versions 2 and 4 of a contract are the stored formats, which only state holds:
-    // the schemas with the compiled document types, which protocol version 15 stores, and the
-    // typed definitions with them, which protocol version 16 does. Software without a format
-    // cannot decode a transition carrying one, so a contract transition's own decoding refuses
-    // one too: every decoder of a transition, bincode at every protocol version and serde.
+    // Format version 2 of a contract is the stored format, which only state holds. Software
+    // without the format cannot decode a transition carrying one, so a contract transition's own
+    // decoding refuses one too: every decoder of a transition, bincode at every protocol version
+    // and serde.
     #[test]
     fn should_refuse_a_contract_transition_carrying_the_stored_format_in_every_decoder() {
         use crate::serialization::{
@@ -3849,132 +3844,129 @@ mod tests {
             );
         }
 
-        for (storing_version, tag) in [
-            (
-                PlatformVersion::get(15).expect("expected protocol version 15"),
-                2u8,
-            ),
-            (PlatformVersion::latest(), 4),
-        ] {
-            let stored = DataContractInSerializationFormat::try_from_data_contract_for_storage(
+        // As protocol version 15 stores every contract. A later version stores this one, which
+        // has no document type and so holds no schema, as its typed definitions, format version
+        // 3: a format transitions carry
+        let stored = DataContractInSerializationFormat::try_from_data_contract_for_storage(
+            &sample_data_contract(),
+            PlatformVersion::get(15).expect("expected protocol version 15"),
+        )
+        .expect("expected the contract to compile");
+        assert!(matches!(stored, DataContractInSerializationFormat::V2(_)));
+        assert!(matches!(
+            DataContractInSerializationFormat::try_from_data_contract_for_storage(
                 &sample_data_contract(),
-                storing_version,
-            )
-            .expect("expected the contract to compile");
-            assert!(matches!(
-                (&stored, tag),
-                (DataContractInSerializationFormat::V2(_), 2)
-                    | (DataContractInSerializationFormat::V4(_), 4)
-            ));
+                PlatformVersion::latest(),
+            ),
+            Ok(DataContractInSerializationFormat::V3(_))
+        ));
 
-            let transitions = [
-                StateTransition::DataContractCreate(DataContractCreateTransition::V0(
-                    DataContractCreateTransitionV0 {
-                        data_contract: stored.clone(),
-                        identity_nonce: 1,
-                        user_fee_increase: 0,
-                        signature_public_key_id: 2,
-                        signature: BinaryData::new(vec![0xAB; 65]),
-                    },
-                )),
-                StateTransition::DataContractCreate(DataContractCreateTransition::V1(
-                    DataContractCreateTransitionV1 {
-                        data_contract: stored.clone(),
-                        identity_nonce: 1,
-                        contract_group: None,
-                        contract_group_memberships: vec![],
-                        user_fee_increase: 0,
-                        signature_public_key_id: 2,
-                        signature: BinaryData::new(vec![0xAB; 65]),
-                    },
-                )),
-                StateTransition::DataContractUpdate(DataContractUpdateTransition::V0(
-                    DataContractUpdateTransitionV0 {
-                        identity_contract_nonce: 4,
-                        data_contract: stored,
-                        user_fee_increase: 0,
-                        signature_public_key_id: 6,
-                        signature: BinaryData::new(vec![0xCD; 65]),
-                    },
-                )),
-            ];
-            for transition in transitions {
-                assert!(transition.active_version_range().is_empty());
-                let bytes = PlatformSerializable::serialize_to_bytes(&transition)
-                    .expect("serialize succeeds");
-                assert_refused(
-                    StateTransition::deserialize_from_bytes_trusted(&bytes),
-                    "trusted",
-                );
-                assert_refused(
-                    StateTransition::deserialize_from_bytes_untrusted(&bytes),
-                    "untrusted",
-                );
-                assert_refused(
-                    StateTransition::deserialize_many_untrusted(std::slice::from_ref(&bytes)),
-                    "many",
-                );
-                assert_refused(StateTransitionFactory.create_from_buffer(&bytes), "factory");
-                let untagged = match &transition {
-                    StateTransition::DataContractCreate(create) => {
-                        PlatformSerializable::serialize_to_bytes(create)
-                    }
-                    StateTransition::DataContractUpdate(update) => {
-                        PlatformSerializable::serialize_to_bytes(update)
-                    }
-                    other => panic!("expected a contract transition, got {other:?}"),
+        let transitions = [
+            StateTransition::DataContractCreate(DataContractCreateTransition::V0(
+                DataContractCreateTransitionV0 {
+                    data_contract: stored.clone(),
+                    identity_nonce: 1,
+                    user_fee_increase: 0,
+                    signature_public_key_id: 2,
+                    signature: BinaryData::new(vec![0xAB; 65]),
+                },
+            )),
+            StateTransition::DataContractCreate(DataContractCreateTransition::V1(
+                DataContractCreateTransitionV1 {
+                    data_contract: stored.clone(),
+                    identity_nonce: 1,
+                    contract_group: None,
+                    contract_group_memberships: vec![],
+                    user_fee_increase: 0,
+                    signature_public_key_id: 2,
+                    signature: BinaryData::new(vec![0xAB; 65]),
+                },
+            )),
+            StateTransition::DataContractUpdate(DataContractUpdateTransition::V0(
+                DataContractUpdateTransitionV0 {
+                    identity_contract_nonce: 4,
+                    data_contract: stored,
+                    user_fee_increase: 0,
+                    signature_public_key_id: 6,
+                    signature: BinaryData::new(vec![0xCD; 65]),
+                },
+            )),
+        ];
+        for transition in transitions {
+            assert!(transition.active_version_range().is_empty());
+            let bytes =
+                PlatformSerializable::serialize_to_bytes(&transition).expect("serialize succeeds");
+            assert_refused(
+                StateTransition::deserialize_from_bytes_trusted(&bytes),
+                "trusted",
+            );
+            assert_refused(
+                StateTransition::deserialize_from_bytes_untrusted(&bytes),
+                "untrusted",
+            );
+            assert_refused(
+                StateTransition::deserialize_many_untrusted(std::slice::from_ref(&bytes)),
+                "many",
+            );
+            assert_refused(StateTransitionFactory.create_from_buffer(&bytes), "factory");
+            let untagged = match &transition {
+                StateTransition::DataContractCreate(create) => {
+                    PlatformSerializable::serialize_to_bytes(create)
                 }
-                .expect("serialize succeeds");
+                StateTransition::DataContractUpdate(update) => {
+                    PlatformSerializable::serialize_to_bytes(update)
+                }
+                other => panic!("expected a contract transition, got {other:?}"),
+            }
+            .expect("serialize succeeds");
+            assert_refused(
+                StateTransition::deserialize_untagged_untrusted_exact(
+                    transition.state_transition_type(),
+                    &untagged,
+                ),
+                "untagged",
+            );
+            // Serde (JSON, platform values) refuses it at its `$formatVersion`
+            #[cfg(feature = "serde-conversion")]
+            {
+                let assert_refused_by_serde = |refusal: String, decoder: &str| {
+                    assert!(
+                        refusal.contains("unknown variant `2`"),
+                        "{decoder}: {refusal}"
+                    );
+                };
+                let json = serde_json::to_value(&transition).expect("serialize to JSON");
+                assert_refused_by_serde(
+                    serde_json::from_value::<StateTransition>(json)
+                        .expect_err("expected JSON to refuse the stored format")
+                        .to_string(),
+                    "JSON",
+                );
+                let value = platform_value::to_value(&transition).expect("serialize to a value");
+                assert_refused_by_serde(
+                    platform_value::from_value::<StateTransition>(value)
+                        .expect_err("expected a platform value to refuse the stored format")
+                        .to_string(),
+                    "platform value",
+                );
+            }
+            for protocol_version in 1..=LATEST_VERSION {
+                let platform_version =
+                    PlatformVersion::get(protocol_version).expect("platform version exists");
                 assert_refused(
-                    StateTransition::deserialize_untagged_untrusted_exact(
-                        transition.state_transition_type(),
-                        &untagged,
+                    StateTransition::deserialize_from_bytes_untrusted_in_version(
+                        &bytes,
+                        platform_version,
                     ),
-                    "untagged",
+                    "in version",
                 );
-                // Serde (JSON, platform values) refuses it at its `$formatVersion`
-                #[cfg(feature = "serde-conversion")]
-                {
-                    let assert_refused_by_serde = |refusal: String, decoder: &str| {
-                        assert!(
-                            refusal.contains(&format!("unknown variant `{tag}`")),
-                            "{decoder}: {refusal}"
-                        );
-                    };
-                    let json = serde_json::to_value(&transition).expect("serialize to JSON");
-                    assert_refused_by_serde(
-                        serde_json::from_value::<StateTransition>(json)
-                            .expect_err("expected JSON to refuse the stored format")
-                            .to_string(),
-                        "JSON",
-                    );
-                    let value =
-                        platform_value::to_value(&transition).expect("serialize to a value");
-                    assert_refused_by_serde(
-                        platform_value::from_value::<StateTransition>(value)
-                            .expect_err("expected a platform value to refuse the stored format")
-                            .to_string(),
-                        "platform value",
-                    );
-                }
-                for protocol_version in 1..=LATEST_VERSION {
-                    let platform_version =
-                        PlatformVersion::get(protocol_version).expect("platform version exists");
-                    assert_refused(
-                        StateTransition::deserialize_from_bytes_untrusted_in_version(
-                            &bytes,
-                            platform_version,
-                        ),
-                        "in version",
-                    );
-                    assert_refused(
-                        StateTransition::deserialize_from_bytes_untrusted_exact_in_version(
-                            &bytes,
-                            platform_version,
-                        ),
-                        "exact in version",
-                    );
-                }
+                assert_refused(
+                    StateTransition::deserialize_from_bytes_untrusted_exact_in_version(
+                        &bytes,
+                        platform_version,
+                    ),
+                    "exact in version",
+                );
             }
         }
     }

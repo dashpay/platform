@@ -6,7 +6,6 @@ use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
 use crate::data_contract::document_type::ContractSchemaDefinitions;
-use crate::data_contract::document_type::DocumentTypeDeclaration;
 use crate::data_contract::errors::DataContractError;
 use platform_value::platform_value;
 
@@ -521,11 +520,7 @@ fn should_round_trip_an_erasable_compiled_type_and_check_its_flag() {
     let bytes = stored.serialize_to_bytes().unwrap();
     let recovered = DocumentTypeInSerializationFormat::deserialize_from_bytes_untrusted(&bytes)
         .unwrap()
-        .into_document_type(
-            "test_doc",
-            Identifier::new([1; 32]),
-            DocumentTypeDeclaration::Schema(schema.clone()),
-        )
+        .into_document_type("test_doc", Identifier::new([1; 32]), schema.clone())
         .unwrap();
     assert_eq!(parsed, recovered);
     schema.set_value("canBeErased", false.into()).unwrap();

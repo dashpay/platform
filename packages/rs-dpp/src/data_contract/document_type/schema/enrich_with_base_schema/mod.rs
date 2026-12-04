@@ -50,7 +50,7 @@ impl DocumentType {
     /// The `$schema` the base schema adds to a document type schema: what
     /// [`DocumentType::enrich_with_base_schema`] adds, for a walk of the enriched schema that
     /// does not build it.
-    #[cfg(feature = "validation")]
+    #[cfg(any(feature = "validation", feature = "json-conversion"))]
     pub(in crate::data_contract::document_type) fn base_schema_uri(
         platform_version: &PlatformVersion,
     ) -> Result<&'static str, ProtocolError> {

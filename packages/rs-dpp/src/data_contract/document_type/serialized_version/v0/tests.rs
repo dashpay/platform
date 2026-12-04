@@ -5,7 +5,6 @@ use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::property_constraints::PropertyConstraint;
 use crate::data_contract::document_type::ContractSchemaDefinitions;
-use crate::data_contract::document_type::DocumentTypeDeclaration;
 use crate::data_contract::document_type::{ContestedIndexFieldMatch, Index, LazyRegex};
 use crate::tests::fixtures::get_dpns_data_contract_fixture;
 use bincode::error::DecodeError;
@@ -162,7 +161,7 @@ fn should_read_back_an_indexed_typed_array_with_the_index_structure_its_parse_bu
         platform_version,
     )
     .expect("expected the type to compile")
-    .into_document_type("post", contract_id, DocumentTypeDeclaration::Schema(schema))
+    .into_document_type("post", contract_id, schema)
     .expect("expected the type to read back");
 
     assert_eq!(read_back.index_structure(), document_type.index_structure());

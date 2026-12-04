@@ -2,8 +2,8 @@
 //! contract built from definitions of its `$defs`: the definition, and no JSON schema.
 //!
 //! From protocol version 16 a contract is registered from typed definitions, held as them,
-//! and stored as them (contract format version 4). The document types of such a contract hold
-//! their
+//! and stored as them alone (contract format version 3). The document types of such a
+//! contract hold their
 //! [`DocumentTypeDefinition`] and the contract its [`SchemaDefinitions`]; the node reads both
 //! and never the schema they write back to. A client can still ask for the schema
 //! (`DocumentTypeV0Getters::schema`, `DataContractSchemaMethodsV0::schema_defs`): it is
@@ -272,16 +272,6 @@ impl From<SchemaDefinitions> for HeldSchemaDefs {
     fn from(definitions: SchemaDefinitions) -> Self {
         HeldSchemaDefs::Definitions(HeldSchemaDefinitions::new(definitions))
     }
-}
-
-/// A document type's declaration as the type holds it, or is given it: the JSON schema of a
-/// type built from one, or the typed definition of a type built from one.
-#[derive(Debug, Clone, PartialEq)]
-pub enum DocumentTypeDeclaration {
-    /// The JSON schema, as a contract in format version 0, 1 or 2 holds it.
-    Schema(Value),
-    /// The typed definition, as a contract in format version 3 or 4 holds it.
-    Definition(Box<DocumentTypeDefinition>),
 }
 
 /// A contract's `$defs` in the form the contract holds them: nothing for a contract without

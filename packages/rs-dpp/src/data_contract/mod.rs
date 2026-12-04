@@ -175,12 +175,11 @@ impl DataContract {
     /// (`contract_storage_serialization_version`): through protocol version 14 the bytes
     /// [`PlatformSerializableWithPlatformVersion::serialize_to_bytes_with_platform_version`]
     /// gives; at protocol version 15 format version 2, the schemas with the compiled document
-    /// types; from protocol version 16 the format of the form the contract is held in, format
-    /// version 4, the typed definitions with the compiled document types, for a contract held
+    /// types, which only state holds; from protocol version 16 the format of the form the
+    /// contract is held in, format version 3, the typed definitions alone, for a contract held
     /// as definitions, and format version 2 for one held as schemas
-    /// ([`DataContractInSerializationFormat::try_from_data_contract_for_storage`]). Only
-    /// state holds formats 2 and 4. Every other serialization,
-    /// of a state transition, a query response or a client, keeps
+    /// ([`DataContractInSerializationFormat::try_from_data_contract_for_storage`]). Every
+    /// other serialization, of a state transition, a query response or a client, keeps
     /// `contract_serialization_version` or `contract_transition_serialization_version`.
     pub fn serialize_to_storage_bytes(
         &self,
@@ -219,13 +218,12 @@ impl DataContract {
     }
 
     /// [`Self::serialize_to_storage_bytes`], with the length of the contract's bytes without
-    /// its compiled document types, the bytes the protocol caps at `max_serialized_size`: in
-    /// the format `contract_serialization_version` selects where the contract is stored in
-    /// that format or with its schemas (format version 2), and in format version 3, the typed
-    /// definitions, where the contract is stored as definitions (format version 4, a contract
-    /// held as definitions from protocol version 16). Stored compiled, a contract holds those
-    /// bytes' fields as its base, so they are measured rather than serialized again; otherwise
-    /// it is stored in that format.
+    /// compiled document types, the bytes the protocol caps at `max_serialized_size`. Stored
+    /// compiled (format version 2), a contract holds those bytes' fields as its base, format
+    /// version 1, so they are measured rather than serialized again. Stored in any other
+    /// format they are the stored bytes: those of the format `contract_serialization_version`
+    /// selects through protocol version 14, and from protocol version 16 those of format
+    /// version 3, the typed definitions a contract held as definitions is stored as.
     pub fn serialize_to_storage_bytes_with_carried_size(
         &self,
         platform_version: &PlatformVersion,
@@ -246,16 +244,6 @@ impl DataContract {
                 )?;
                 Some(1 + size.bytes_written)
             }
-            // Format version 3 bytes are the format version, one byte, then the base's fields
-            DataContractInSerializationFormat::V4(compiled) => {
-                let mut size = SizeWriter::default();
-                bincode::encode_into_writer(&compiled.base, &mut size, no_limit_config()).map_err(
-                    |e| {
-                        PlatformSerializationError(format!("unable to measure DataContract: {}", e))
-                    },
-                )?;
-                Some(1 + size.bytes_written)
-            }
             _ => None,
         };
         let bytes =
@@ -266,13 +254,31 @@ impl DataContract {
         Ok((bytes, carried_size))
     }
 
+    /// Whether a node stores the contract with its compiled document types at
+    /// `platform_version` (`contract_storage_serialization_version`), in format version 2:
+    /// every contract at protocol version 15, and from protocol version 16 a contract held as
+    /// JSON schemas. A contract held as typed definitions is stored from protocol version 16
+    /// as them alone, in format version 3, and no contract is stored compiled before protocol
+    /// version 15. Only a contract stored compiled is held to `max_compiled_contract_size`.
+    pub fn is_stored_compiled(&self, platform_version: &PlatformVersion) -> bool {
+        match platform_version
+            .dpp
+            .contract_versions
+            .contract_storage_serialization_version
+        {
+            0 | 1 => false,
+            2 => true,
+            _ => !self.is_held_as_definitions(),
+        }
+    }
+
     /// The bytes [`PlatformSerializableWithPlatformVersion::serialize_to_bytes_with_platform_version`]
     /// gives for the contract a node stored as `storage_bytes`, read as
     /// [`PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted::versioned_deserialize_trusted`]
     /// reads it without full validation, but without parsing the contract: a stored revision in
     /// schema form would build every document type, its patterns compiled, each time it is
     /// read. For a query that answers with stored contracts it does not otherwise use. A
-    /// contract stored as definitions (format version 4) is answered with the schemas they
+    /// contract stored as definitions (format version 3) is answered with the schemas they
     /// write back to, written here: the format a query without proof answers in holds schemas.
     pub fn carried_bytes_from_storage_bytes(
         storage_bytes: &[u8],
@@ -749,8 +755,8 @@ mod carried_bytes_tests {
 
     /// The fixture contract in each format a node has stored a contract in: format versions 0
     /// and 1 in schema form, 1 with the fields only it holds and keywords to lowercase, 2, its
-    /// schemas with the compiled document types, and 4, the typed definitions its schemas read
-    /// as with them, as the contract is stored when it is held as definitions.
+    /// schemas with the compiled document types, and 3, the typed definitions its schemas read
+    /// as, alone, as the contract is stored when it is held as definitions.
     fn stored_forms() -> Vec<(&'static str, Vec<u8>)> {
         let contract = fixture_contract();
         let format_v1 = DataContractInSerializationFormatV1::from(contract.clone());
@@ -782,7 +788,7 @@ mod carried_bytes_tests {
             compiled,
             "the latest version stores a contract held as schemas as protocol version 15 does"
         );
-        let compiled_definitions = contract
+        let stored_definitions = contract
             .holding_definitions(PlatformVersion::latest())
             .expect("expected the fixture's schemas to read as definitions")
             .serialize_to_storage_bytes(PlatformVersion::latest())
@@ -790,15 +796,15 @@ mod carried_bytes_tests {
         assert!(
             matches!(
                 decode_serialization_format_trusted(
-                    &compiled_definitions,
+                    &stored_definitions,
                     no_limit_config(),
                     "DataContract"
                 )
                 .expect("expected to decode")
                 .0,
-                DataContractInSerializationFormat::V4(_)
+                DataContractInSerializationFormat::V3(_)
             ),
-            "the latest version stores a contract held as definitions as them, compiled"
+            "the latest version stores a contract held as definitions as them alone"
         );
         vec![
             (
@@ -811,7 +817,7 @@ mod carried_bytes_tests {
                 encode(format_v1_with_its_fields.into()),
             ),
             ("format version 2", compiled),
-            ("format version 4", compiled_definitions),
+            ("format version 3", stored_definitions),
         ]
     }
 
@@ -849,7 +855,7 @@ mod carried_bytes_tests {
             // The contract structure of protocol versions 1 to 8 holds document types built
             // from schemas, and reads no contract stored as definitions: no state of those
             // versions holds one
-            if form == "format version 4" {
+            if form == "format version 3" {
                 assert!(
                     !compared.contains(&(form, first)),
                     "{form} is not read at the first version"

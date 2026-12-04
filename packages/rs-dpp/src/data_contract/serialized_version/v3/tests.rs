@@ -535,9 +535,8 @@ fn should_read_back_every_contract_in_format_version_3_from_its_bytes_and_its_js
     );
 }
 
-/// A contract built from format version 3 is stored as its definitions with its document
-/// types compiled (format version 4), and reads back from its stored form as the same
-/// contract.
+/// A contract built from format version 3 is stored as its definitions alone, in format
+/// version 3, and reads back from its stored form as the same contract.
 #[test]
 fn should_store_every_contract_built_from_its_definitions_and_read_it_back() {
     let platform_version = PlatformVersion::latest();
@@ -552,8 +551,8 @@ fn should_store_every_contract_built_from_its_definitions_and_read_it_back() {
         )
         .unwrap_or_else(|error| panic!("{origin} does not compile: {error}"));
         assert!(
-            matches!(storage_format, DataContractInSerializationFormat::V4(_)),
-            "{origin} is not stored as definitions, compiled"
+            matches!(storage_format, DataContractInSerializationFormat::V3(_)),
+            "{origin} is not stored as its definitions"
         );
         let (read_back, _) = built(storage_format, false);
         assert_eq!(

@@ -6,10 +6,33 @@
 //! only it from then: a transition built there converts its contract with
 //! [`DataContractInSerializationFormat::try_from_data_contract_for_transition`], which writes
 //! it through [`DataContractInSerializationFormat::try_from_data_contract_with_definitions`],
-//! and one carrying it is not active before 16. No protocol version stores it, and
-//! `contract_serialization_version`, which query responses follow, never names it.
+//! and one carrying it is not active before 16. `contract_serialization_version`, which query
+//! responses follow, never names it.
 //!
 //! [`DataContractInSerializationFormat::try_from_data_contract_for_transition`]: super::DataContractInSerializationFormat::try_from_data_contract_for_transition
+//!
+//! From protocol version 16 it is also the format a contract held as typed definitions, one
+//! registered or updated from that version, is stored in
+//! (`contract_storage_serialization_version` 3,
+//! [`DataContractInSerializationFormat::try_from_data_contract_for_storage`]). State holds the
+//! definitions alone: no JSON schema and no compiled document type. The document types are
+//! built from the definitions when the contract is read, by a node from its state and by a
+//! client from a proof, and what is built is at most a cache of the reader, never part of
+//! state. A contract held as JSON schemas keeps format version 2.
+//!
+//! [`DataContractInSerializationFormat::try_from_data_contract_for_storage`]: super::DataContractInSerializationFormat::try_from_data_contract_for_storage
+//!
+//! # The build a stored contract is read with
+//!
+//! A contract stored as definitions has its document types built from them by the build the
+//! READING protocol version selects (the `create_document_types_from_definitions` and
+//! `try_from_definition` generations of its version tables), not by the one that registered
+//! it. A change to how a definition is built is therefore a new generation of those methods,
+//! and a protocol version that selects it reads every contract stored before it with the new
+//! build: every document type in state changes meaning at once, on the block that activates
+//! the version. Such a change needs the care a migration needs: it must build every stored
+//! definition, and build it to a document type that reads the documents and indexes already
+//! stored under the old one.
 //!
 //! Its bytes hold each definition to what a definition's own bytes are held to: decoding counts
 //! every level of nesting against
@@ -27,14 +50,27 @@ mod tests;
 #[cfg(all(test, feature = "validation", feature = "system_contracts"))]
 mod reader_tests;
 
-use super::v1::{deserialize_u16_group_map, deserialize_u16_token_configuration_map};
+#[cfg(all(
+    test,
+    feature = "validation",
+    feature = "system_contracts",
+    feature = "random-documents"
+))]
+mod stored_tests;
+
+use super::v1::{
+    deserialize_u16_group_map, deserialize_u16_token_configuration_map,
+    DataContractInSerializationFormatV1,
+};
 use crate::block::epoch::EpochIndex;
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
 use crate::data_contract::config::v1::DataContractConfigV1;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
-use crate::data_contract::document_type::{ContractSchemaDefinitions, DocumentTypeRef};
+use crate::data_contract::document_type::{
+    ContractSchemaDefinitions, DocumentTypeRef, HeldDefinition, HeldSchemaDefinitions,
+};
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::group::Group;
 use crate::data_contract::v0::DataContractV0;
@@ -205,6 +241,67 @@ impl DataContractInSerializationFormatV3 {
                 description: description.clone(),
             },
         })
+    }
+
+    /// `contract`, held as typed definitions, as a node stores it from protocol version 16:
+    /// [`Self::try_from_data_contract`], with its config as the contract holds it, as format
+    /// version 2 stores it, and not lowered to what `platform_version` admits. The caller has
+    /// refused a config `platform_version` does not admit.
+    pub(in crate::data_contract) fn try_from_data_contract_for_storage(
+        contract: &DataContract,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        let mut format = Self::try_from_data_contract(contract, platform_version)?;
+        format.config = contract.config().clone();
+        Ok(format)
+    }
+
+    /// The contract in format version 1: each document type's schema and the `$defs` written
+    /// back from the definitions the contract is stored as. A query without proof answers
+    /// with a contract in this format, so this is the one place a node writes the schemas of
+    /// a stored contract it has not built; a later change of what queries return takes it
+    /// away.
+    pub(in crate::data_contract) fn into_schema_form(self) -> DataContractInSerializationFormatV1 {
+        let DataContractInSerializationFormatV3 {
+            id,
+            config,
+            version,
+            owner_id,
+            definitions,
+            document_definitions,
+            created_at,
+            updated_at,
+            created_at_block_height,
+            updated_at_block_height,
+            created_at_epoch,
+            updated_at_epoch,
+            groups,
+            tokens,
+            keywords,
+            description,
+        } = self;
+        DataContractInSerializationFormatV1 {
+            id,
+            config,
+            version,
+            owner_id,
+            schema_defs: definitions
+                .map(|definitions| HeldSchemaDefinitions::new(definitions).into_schema_defs()),
+            document_schemas: document_definitions
+                .into_iter()
+                .map(|(name, definition)| (name, HeldDefinition::new(definition).into_schema()))
+                .collect(),
+            created_at,
+            updated_at,
+            created_at_block_height,
+            updated_at_block_height,
+            created_at_epoch,
+            updated_at_epoch,
+            groups,
+            tokens,
+            keywords,
+            description,
+        }
     }
 }
 

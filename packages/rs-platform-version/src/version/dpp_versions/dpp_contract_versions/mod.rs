@@ -21,8 +21,10 @@ pub struct DPPContractVersions {
     /// that state transitions carry or clients are sent. Each protocol version so far selects the
     /// format of `contract_serialization_version`'s default; format 2, the stored format with
     /// compiled document types, is written only from the protocol version whose table selects it.
-    /// Format 4 (protocol version 16) holds the typed definitions of the document types and of
-    /// the `$defs` with the compiled document types, and no JSON schema.
+    /// 3 (protocol version 16) stores a contract in the form it is held in: one held as typed
+    /// definitions in format 3, the definitions of the document types and of the `$defs`
+    /// alone, with no JSON schema and no compiled document type, and one held as JSON schemas
+    /// in format 2. A version that selects 3 also reads a format 3 contract from a proof.
     pub contract_storage_serialization_version: FeatureVersion,
     /// The format a contract create or update transition built at this protocol version
     /// carries. 0 and 1 carry the format `contract_serialization_version` selects, as every
@@ -32,7 +34,7 @@ pub struct DPPContractVersions {
     /// version range.
     pub contract_transition_serialization_version: FeatureVersion,
     /// The generation of a document type's stored form (`DocumentTypeInSerializationFormat`)
-    /// that a contract stored in format 2 or 4 holds each of its document types in. The stored form
+    /// that a contract stored in format 2 holds each of its document types in. The stored form
     /// carries its generation, so changing this changes only what is written from then on; a
     /// generation is paired with the builders whose output it stores, so one that rebuilds an
     /// index structure on load (generation 0 rebuilds it with `index_levels_from_indices` 0)
@@ -90,9 +92,10 @@ pub struct DataContractMethodVersions {
     /// `max_compiled_contract_size`, and checks nothing where contracts are not stored compiled.
     /// 1 (protocol version 16) also refuses one whose schema form, as Drive measures it, is over
     /// `max_serialized_size`: from 16 a transition carries typed definitions, which encode to
-    /// far fewer bytes than the schemas they write back to. Where contracts are stored as
-    /// definitions (`contract_storage_serialization_version` 4) that form is the contract in
-    /// format version 3, the stored format's base.
+    /// far fewer bytes than the schemas they write back to. Where a contract held as typed
+    /// definitions is stored as them (`contract_storage_serialization_version` 3) that form is
+    /// the bytes it is stored as, format version 3, and it is held to no compiled cap: nothing
+    /// compiled is stored for it.
     pub validate_compiled_size: FeatureVersion,
 }
 

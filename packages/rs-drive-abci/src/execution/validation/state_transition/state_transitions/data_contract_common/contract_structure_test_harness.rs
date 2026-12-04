@@ -220,8 +220,8 @@ pub(in crate::execution) fn edit_carried_schemas(
         DataContractInSerializationFormat::V1(v1) => {
             edit(&mut v1.document_schemas, &mut v1.schema_defs)
         }
-        DataContractInSerializationFormat::V2(_) | DataContractInSerializationFormat::V4(_) => {
-            panic!("a state transition never carries a stored contract format")
+        DataContractInSerializationFormat::V2(_) => {
+            panic!("a state transition never carries the stored contract format")
         }
         DataContractInSerializationFormat::V3(v3) => {
             let mut schemas = v3

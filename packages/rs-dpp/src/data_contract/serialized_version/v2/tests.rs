@@ -14,8 +14,8 @@ use platform_version::TryIntoPlatformVersioned;
 
 /// Protocol version 15, the one that stores a contract in format version 2: the format is
 /// frozen, and its tests pinned to the version that selects it. Later versions store a
-/// contract held as typed definitions as them (format version 4), keep this format for a
-/// contract held as schemas, and read both.
+/// contract held as typed definitions as them alone (format version 3), keep this format for
+/// a contract held as schemas, and read both.
 fn storing_version() -> &'static PlatformVersion {
     PlatformVersion::get(15).expect("expected protocol version 15")
 }
@@ -81,9 +81,9 @@ fn should_read_the_stored_form_back_at_every_protocol_version_of_its_structure()
 /// Each protocol version stores a contract in the format its table selects
 /// (`contract_storage_serialization_version`); in format version 0 or 1 the stored bytes are
 /// the bytes every other serialization gives at that version. Where the table selects format
-/// version 4 (from protocol version 16) the contract is stored in the form it is held in: the
+/// version 3 (from protocol version 16) the contract is stored in the form it is held in: the
 /// fixture, built from schemas, in format version 2 with the bytes protocol version 15 stores,
-/// and the same contract held as definitions in format version 4.
+/// and the same contract held as definitions in format version 3.
 #[test]
 fn should_store_a_contract_in_the_format_each_protocol_version_selects() {
     let contract = fixture_contract();
@@ -106,7 +106,7 @@ fn should_store_a_contract_in_the_format_each_protocol_version_selects() {
             .contract_versions
             .contract_storage_serialization_version;
         let protocol_version = platform_version.protocol_version;
-        if selected == 4 {
+        if selected == 3 {
             assert_eq!(
                 stored, stored_at_15,
                 "protocol version {protocol_version} stores a contract held as schemas as \
@@ -120,7 +120,7 @@ fn should_store_a_contract_in_the_format_each_protocol_version_selects() {
                 .serialize_to_storage_bytes(platform_version)
                 .expect("expected the contract held as definitions to store");
             assert_eq!(
-                stored_definitions[0], 4,
+                stored_definitions[0], 3,
                 "protocol version {protocol_version}"
             );
             versions_storing_definitions += 1;

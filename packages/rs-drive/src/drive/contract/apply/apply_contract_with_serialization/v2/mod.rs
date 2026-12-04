@@ -74,8 +74,8 @@ impl Drive {
     /// told from the applied one in the form the two are held in: by their typed definitions
     /// where both hold them, and in format version 1, as generation 1 compared every two,
     /// where both hold schemas. From protocol version 16 a contract held as typed definitions
-    /// is stored as them with its document types compiled (format version 4), and comparing
-    /// two of those in format version 1 would write every definition back to a schema.
+    /// is stored as them alone (format version 3), and comparing two of those in format
+    /// version 1 would write every definition back to a schema.
     ///
     /// The stored contract is decoded once, and its version decides first, as in generation 1:
     /// a contract update and a token configuration update always bump it. Only a contract

@@ -1,20 +1,22 @@
-//! The stored format of typed definitions (format version 4) against the oracle: what
-//! protocol version 16 did before it, when a contract registered from definitions was stored
-//! in format version 2, holding the schemas its definitions write back to.
+//! A contract stored as its typed definitions alone (format version 3, from protocol version
+//! 16) against the oracle: the same contract stored in format version 2, holding the schemas
+//! its definitions write back to with each document type compiled from them, as protocol
+//! version 15 stores a contract.
 //!
 //! Every system contract, every contract of the mainnet and testnet corpus and the contracts
 //! written here is built from its definitions and stored both ways. The contract read back
-//! from format version 4 must be the one built; its compiled document types, the bytes a query
-//! answers with, its verdict on every document, and what the three readers of a stored
-//! contract's declaration say of it must be those of the contract read back from format
-//! version 2. Nothing done with the contract read back from format version 4 on a node's
-//! consensus path may write a schema back, which is counted (`write_backs`).
+//! from format version 3, whose document types are built from the definitions as it is read,
+//! must be the one built; the document types it compiles to (computed here, stored nowhere),
+//! the bytes a query answers with, its verdict on every document, and what the three readers
+//! of a stored contract's declaration say of it must be those of the contract read back from
+//! format version 2. Nothing done with the contract read back from format version 3 on a
+//! node's consensus path may write a schema back, which is counted (`write_backs`).
 //!
 //! The update check is held to the same oracle beside the typed rules
 //! (`validate_update/definitions/tests.rs`), over the same contracts and every generated
 //! change of them.
 
-use super::DataContractInSerializationFormatV4;
+use super::DataContractInSerializationFormatV3;
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::{
@@ -319,11 +321,13 @@ struct Stored {
     label: String,
     /// Built from format version 3 as a node loads a contract, without validation.
     built: DataContract,
-    /// The bytes the latest protocol version stores it as, format version 4.
+    /// The bytes the latest protocol version stores it as: format version 3, the definitions
+    /// alone.
     bytes: Vec<u8>,
     /// Read back from those bytes: held as definitions.
     from_definitions: DataContract,
-    /// The bytes protocol version 16 stored it as before: format version 2.
+    /// The bytes of the oracle: format version 2, the schemas the definitions write back to
+    /// with each document type compiled from them.
     schema_bytes: Vec<u8>,
     /// Read back from those: holding the schemas the definitions write back to.
     from_schemas: DataContract,
@@ -382,11 +386,11 @@ fn compiled(contract: &DataContract) -> BTreeMap<String, DocumentTypeInSerializa
         .collect()
 }
 
-/// A contract registered from definitions is stored as them, reads back as the contract
-/// built, compiles to the document types the schema path compiled, and is stored again as
-/// the same bytes, with no schema written back; the same contract read back from its schemas
-/// is stored again with its schemas; and a query answers with the bytes it answered with
-/// before.
+/// A contract registered from definitions is stored as them alone, reads back as the contract
+/// built, with its document types built from the definitions as it is read, compiles to the
+/// document types the schema path compiles, and is stored again as the same bytes, with no
+/// schema written back; the same contract read back from its schemas is stored again with its
+/// schemas; and a query answers with the bytes the schema path answers with.
 #[test]
 fn should_read_every_contract_back_from_its_stored_definitions_as_it_was_built() {
     let platform_version = PlatformVersion::latest();
@@ -403,21 +407,47 @@ fn should_read_every_contract_back_from_its_stored_definitions_as_it_was_built()
         );
         contracts += 1;
 
-        // Stored as definitions, with every document type compiled, and no schema
-        let (format, _) = bincode::decode_from_slice::<DataContractInSerializationFormat, _>(
-            &stored.bytes,
-            PLATFORM_BINCODE_CONFIG,
-        )
-        .unwrap_or_else(|error| panic!("{label} does not decode: {error}"));
-        let DataContractInSerializationFormat::V4(DataContractInSerializationFormatV4 {
-            base,
-            document_types: compiled_types,
-        }) = &format
-        else {
-            panic!("{label} is not stored in format version 4");
+        // Stored as its definitions alone: no schema, and no compiled document type
+        assert_eq!(stored.bytes[0], 3, "{label}");
+        let (format, consumed) =
+            bincode::decode_from_slice::<DataContractInSerializationFormat, _>(
+                &stored.bytes,
+                PLATFORM_BINCODE_CONFIG,
+            )
+            .unwrap_or_else(|error| panic!("{label} does not decode: {error}"));
+        assert_eq!(consumed, stored.bytes.len(), "{label}");
+        let DataContractInSerializationFormat::V3(base) = &format else {
+            panic!("{label} is not stored in format version 3");
         };
         assert!(format.document_schemas().is_empty() && format.schema_defs().is_none());
-        assert!(compiled_types.keys().eq(base.document_definitions.keys()));
+        // The definitions stored are the ones the contract holds, and its config as it holds it
+        assert!(base
+            .document_definitions
+            .keys()
+            .eq(stored.built.document_types().keys()));
+        for (name, definition) in &base.document_definitions {
+            assert_eq!(
+                stored.built.document_types()[name].definition(),
+                Some(definition),
+                "{label} {name}"
+            );
+        }
+        assert_eq!(base.definitions.as_ref(), stored.built.definitions());
+        assert_eq!(&base.config, stored.built.config(), "{label}");
+        // The stored bytes are the bytes a transition of the same contract carries it as
+        assert_eq!(
+            stored.bytes,
+            bincode::encode_to_vec(
+                DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+                    &stored.built,
+                    platform_version,
+                )
+                .unwrap_or_else(|error| panic!("{label} is not carried: {error}")),
+                PLATFORM_BINCODE_CONFIG,
+            )
+            .expect("expected the carried contract to encode"),
+            "{label}"
+        );
 
         // Read back, the contract built, holding definitions and no schema
         assert_eq!(stored.from_definitions, stored.built, "{label}");
@@ -431,7 +461,8 @@ fn should_read_every_contract_back_from_its_stored_definitions_as_it_was_built()
             "{label}"
         );
 
-        // Its compiled document types are those of the schema path
+        // The document types it compiles to, computed here and stored nowhere, are those of
+        // the schema path
         let before = write_backs();
         let from_definitions = compiled(&stored.from_definitions);
         // Stored again, the same bytes
@@ -484,10 +515,10 @@ fn should_read_every_contract_back_from_its_stored_definitions_as_it_was_built()
             stored.built,
             "{label}"
         );
-        // Under full validation the stored contract is read as its format version 3, the
-        // definitions alone, is built. A contract today's rules admit is the same contract.
-        // The rules of registration refuse some contracts stored before them: such a
-        // contract is refused read back too, with the same error
+        // Under full validation the stored contract is read as the definitions it holds are
+        // built. A contract today's rules admit is the same contract, the one a create or
+        // update built before storing it. The rules of registration refuse some contracts
+        // stored before them: such a contract is refused read back too, with the same error
         let from_base = DataContract::try_from_platform_versioned(
             DataContractInSerializationFormat::V3(base.clone()),
             true,
@@ -515,7 +546,7 @@ fn should_read_every_contract_back_from_its_stored_definitions_as_it_was_built()
             ),
         }
 
-        // A query without proof answers with the bytes it answered with before
+        // A query without proof answers with the bytes the schema path answers with
         let answered = stored
             .from_definitions
             .serialize_to_bytes_with_platform_version(platform_version)
@@ -898,7 +929,7 @@ fn should_read_a_stored_contracts_declaration_as_from_its_schemas() {
 /// in: with its schemas, in format version 2 and the bytes protocol version 15 stores, and
 /// read back it is the contract stored. Nothing reads its schemas as definitions to store
 /// it. The same contract held as the definitions its schemas read as is stored as them, in
-/// format version 4: read back it holds them, declares the same document types, and is
+/// format version 3: read back it holds them, declares the same document types, and is
 /// stored again as the same bytes.
 #[test]
 fn should_store_a_contract_built_from_schemas_with_its_schemas_and_one_held_as_definitions_as_them()
@@ -916,7 +947,7 @@ fn should_store_a_contract_built_from_schemas_with_its_schemas_and_one_held_as_d
                 contract.document_types().is_empty() && contract.schema_defs().is_none(),
                 "{label}"
             );
-            assert_eq!(bytes[0], 4, "{label}");
+            assert_eq!(bytes[0], 3, "{label}");
             continue;
         }
         held_as_schemas += 1;
@@ -951,7 +982,7 @@ fn should_store_a_contract_built_from_schemas_with_its_schemas_and_one_held_as_d
         let definition_bytes = held_as_definitions
             .serialize_to_storage_bytes(platform_version)
             .unwrap_or_else(|error| panic!("{label} is not stored as definitions: {error}"));
-        assert_eq!(definition_bytes[0], 4, "{label}");
+        assert_eq!(definition_bytes[0], 3, "{label}");
         let from_definitions = loaded_from_storage(&definition_bytes, platform_version)
             .unwrap_or_else(|error| panic!("{label} is not read back: {error}"));
         assert!(from_definitions.held_definitions().is_some(), "{label}");
@@ -1147,41 +1178,100 @@ fn should_store_a_contract_held_as_schemas_with_its_schemas_whatever_they_read_a
     }
 }
 
-/// Format version 4 is a stored format: a contract transition refuses it at its tag, and it
-/// is carried by a transition at no protocol version.
+/// A contract held as definitions is stored in the format a transition carries it in: the
+/// stored bytes decode as a transition's contract, format version 3, which transitions carry
+/// from protocol version 16 and never before. The same contract stored with its schemas is in
+/// format version 2, which a transition refuses at its tag.
 #[test]
-fn should_refuse_format_version_4_in_a_contract_transition() {
+fn should_store_definitions_in_the_format_a_transition_carries_them_in() {
     let (label, contract) = system_contracts().remove(0);
     let (_, stored) = stored(&label, &contract);
-    assert_eq!(stored.bytes[0], 4);
-    let decoded = bincode::decode_from_slice::<TransitionContractFormat, _>(
+    assert_eq!(stored.bytes[0], 3);
+    let (carried, consumed) = bincode::decode_from_slice::<TransitionContractFormat, _>(
         &stored.bytes,
         PLATFORM_BINCODE_CONFIG,
-    );
-    assert!(
-        matches!(
-            &decoded,
-            Err(bincode::error::DecodeError::UnexpectedVariant { found: 4, .. })
-        ),
-        "format version 4 decodes as a transition's contract"
-    );
-    let untrusted = bincode::decode_from_slice_untrusted::<TransitionContractFormat, _>(
-        &stored.bytes,
-        PLATFORM_BINCODE_CONFIG,
-    );
-    assert!(untrusted.is_err());
+    )
+    .expect("expected the stored definitions to decode as a transition's contract");
+    assert_eq!(consumed, stored.bytes.len());
     let (format, _) = bincode::decode_from_slice::<DataContractInSerializationFormat, _>(
         &stored.bytes,
         PLATFORM_BINCODE_CONFIG,
     )
     .expect("expected the stored contract to decode");
+    assert_eq!(DataContractInSerializationFormat::from(carried), format);
+    assert!(matches!(
+        format,
+        DataContractInSerializationFormat::V3(DataContractInSerializationFormatV3 { .. })
+    ));
     for version in PLATFORM_VERSIONS {
-        assert!(!format.is_carried_by_a_transition_at(version.protocol_version));
+        assert_eq!(
+            format.is_carried_by_a_transition_at(version.protocol_version),
+            version.protocol_version >= 16,
+            "protocol version {}",
+            version.protocol_version
+        );
     }
-    // Its serde form names its format, which a transition refuses on reaching it
     let json = serde_json::to_value(&format).expect("expected the stored form as JSON");
-    assert_eq!(json["$formatVersion"], "4");
-    assert!(serde_json::from_value::<TransitionContractFormat>(json).is_err());
+    assert_eq!(json["$formatVersion"], "3");
+
+    // Stored with its schemas, it is in the stored format, which no transition carries
+    assert_eq!(stored.schema_bytes[0], 2);
+    assert!(matches!(
+        bincode::decode_from_slice::<TransitionContractFormat, _>(
+            &stored.schema_bytes,
+            PLATFORM_BINCODE_CONFIG,
+        ),
+        Err(bincode::error::DecodeError::UnexpectedVariant { found: 2, .. })
+    ));
+}
+
+/// A contract held as schemas is stored in the format the storage selector names through
+/// selector 2, and in format version 2 from the selector that stores definitions: at every
+/// protocol version as before contracts were stored as definitions. Only a version whose
+/// selector is 3 stores a contract held as definitions as them.
+#[test]
+fn should_store_as_definitions_only_from_the_protocol_version_that_selects_it() {
+    let (label, contract) = written_contracts().remove(0);
+    let (_, stored) = stored(&label, &contract);
+    assert!(stored.built.is_held_as_definitions());
+    assert!(!stored.from_schemas.is_held_as_definitions());
+    let mut storing_definitions = 0;
+    for version in PLATFORM_VERSIONS {
+        let selector = version
+            .dpp
+            .contract_versions
+            .contract_storage_serialization_version;
+        let Ok(with_schemas) = stored.from_schemas.serialize_to_storage_bytes(version) else {
+            // A config the version does not admit
+            assert!(version.protocol_version < 14);
+            continue;
+        };
+        assert_eq!(
+            u16::from(with_schemas[0]),
+            selector.min(2),
+            "protocol version {}",
+            version.protocol_version
+        );
+        assert_eq!(
+            stored.from_schemas.is_stored_compiled(version),
+            selector >= 2
+        );
+        if selector < 3 {
+            continue;
+        }
+        storing_definitions += 1;
+        assert_eq!(selector, 3);
+        assert!(version.protocol_version >= 16);
+        assert!(!stored.built.is_stored_compiled(version));
+        assert_eq!(
+            stored
+                .built
+                .serialize_to_storage_bytes(version)
+                .unwrap_or_else(|error| panic!("{label} is not stored: {error}"))[0],
+            3
+        );
+    }
+    assert!(storing_definitions >= 1);
 }
 
 /// A contract held as definitions equals another when what the two declare is the same,

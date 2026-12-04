@@ -73,10 +73,10 @@ mod tests {
     use grovedb::query_result_type::QueryResultType;
     use grovedb::Element;
 
-    /// A revision stored before protocol version 15 is in schema form, one stored from it
-    /// compiled, with its schemas where the contract is held as schemas and as its typed
-    /// definitions where it is held as definitions (from protocol version 16): each answers as
-    /// the contract read and serialized again does.
+    /// A revision stored before protocol version 15 is in schema form, one stored from it held
+    /// as schemas is stored with them and its compiled document types, and one held as
+    /// definitions is stored as them alone (from protocol version 16): each answers as the
+    /// contract read and serialized again does.
     #[test]
     fn should_serialize_each_revision_as_the_contract_it_holds() {
         let latest = PlatformVersion::latest();
@@ -146,9 +146,9 @@ mod tests {
             .collect();
         assert_eq!(
             stored_formats,
-            vec![4, 2, 1],
-            "newest first: typed definitions with compiled document types, schemas with them, \
-             then schema form"
+            vec![3, 2, 1],
+            "newest first: typed definitions alone, schemas with compiled document types, then \
+             schema form"
         );
 
         let serialized = drive
@@ -169,5 +169,11 @@ mod tests {
                 "the revision stored at {time}"
             );
         }
+        // The revision stored as definitions reads back from the history as the contract
+        // applied, held as definitions: its document types are built from them as it is read
+        let newest = read.get(&3000).expect("expected the newest revision");
+        assert_eq!(newest, &contract);
+        assert!(newest.is_held_as_definitions());
+        assert!(!read[&2000].is_held_as_definitions());
     }
 }

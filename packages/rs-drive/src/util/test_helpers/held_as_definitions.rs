@@ -2,7 +2,7 @@
 //!
 //! A contract a fixture builds, or a system contract built from its JSON, holds JSON schemas,
 //! and from protocol version 16 Drive stores a contract in the form it is held in: one held as
-//! schemas in format version 2, one held as typed definitions in format version 4. A test of
+//! schemas in format version 2, one held as typed definitions in format version 3. A test of
 //! what Drive does with a contract registered or updated from protocol version 16 needs it
 //! held as definitions.
 

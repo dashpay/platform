@@ -1,8 +1,7 @@
 //! Generation 0 of a document type's stored form: every field of [`DocumentTypeV2`] that
 //! parsing decides, in a form of its own, so that a change to the in-memory types never changes
-//! stored bytes. Left out: the name and the contract id, which the contract holds; the schema
-//! or the typed definition, which the contract stores beside the compiled types; what this
-//! generation's loader derives,
+//! stored bytes. Left out: the name and the contract id, which the contract holds; the schema,
+//! which the contract stores beside the compiled types; what this generation's loader derives,
 //! by rules of its own, from what is stored: the index structure, rebuilt from the indexes with
 //! generation 0 of its builder (`index_levels_from_indices` 0, the only one this generation is
 //! written under) and stamped with the typed arrays stored resolved, and the paths declaring
@@ -27,8 +26,8 @@ use crate::data_contract::document_type::property::{DocumentProperty, GeneratedF
 use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::{
-    ContractSchemaDefinitions, DocumentPropertyReferenceTarget, DocumentType,
-    DocumentTypeDeclaration, DocumentTypeRef, HeldDefinition, Index, IndexLevel,
+    ContractSchemaDefinitions, DocumentPropertyReferenceTarget, DocumentType, DocumentTypeRef,
+    Index, IndexLevel,
 };
 use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
 use crate::identity::SecurityLevel;
@@ -334,38 +333,24 @@ impl DocumentTypeInSerializationFormatV0 {
                 DocumentTypeRef::V1(v1) => v1.clone().into(),
                 DocumentTypeRef::V2(v2) => v2.clone(),
             };
-            // Read back with what the parsed type holds, a schema or a definition
-            let declaration = match parsed.definition() {
-                Some(definition) => {
-                    DocumentTypeDeclaration::Definition(Box::new(definition.clone()))
-                }
-                None => DocumentTypeDeclaration::Schema(parsed.schema.clone()),
-            };
             let read_back = self.clone().into_document_type(
                 &parsed.name,
                 parsed.data_contract_id,
-                declaration,
+                parsed.schema.clone(),
             )?;
             Ok(read_back == DocumentType::V2(parsed))
         }
     }
 
-    /// The document type `name` of the contract `data_contract_id` read back, with
-    /// `declaration`, the schema or the typed definition it was compiled from, which it holds
-    /// as given. The index structure is rebuilt by generation 0 of its builder, the one this
-    /// generation of the stored form was written with.
+    /// The document type `name` of the contract `data_contract_id` read back, with `schema`, the
+    /// schema it was compiled from. The index structure is rebuilt by generation 0 of its
+    /// builder, the one this generation of the stored form was written with.
     pub(super) fn into_document_type(
         self,
         name: &str,
         data_contract_id: Identifier,
-        declaration: DocumentTypeDeclaration,
+        schema: Value,
     ) -> Result<DocumentType, ProtocolError> {
-        let (schema, definition) = match declaration {
-            DocumentTypeDeclaration::Schema(schema) => (schema, None),
-            DocumentTypeDeclaration::Definition(definition) => {
-                (Value::Null, Some(HeldDefinition::new(*definition)))
-            }
-        };
         let rules = |rules: BTreeMap<String, StoredRule>| {
             rules
                 .into_iter()
@@ -482,7 +467,8 @@ impl DocumentTypeInSerializationFormatV0 {
         Ok(DocumentType::V2(DocumentTypeV2 {
             name: name.to_string(),
             schema,
-            definition,
+            // A stored form is read back beside the schema it was compiled from
+            definition: None,
             indices,
             index_structure,
             flattened_properties,

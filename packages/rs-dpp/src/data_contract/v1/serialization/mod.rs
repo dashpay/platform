@@ -2,7 +2,7 @@ use crate::data_contract::document_type::class_methods::consensus_or_protocol_re
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
 use crate::data_contract::document_type::validate_required_since_within_contract_version;
 use crate::data_contract::document_type::{
-    ContractSchemaDefinitions, DocumentType, DocumentTypeDeclaration, HeldSchemaDefs,
+    ContractSchemaDefinitions, DocumentType, HeldSchemaDefs,
 };
 use crate::data_contract::serialized_version::v0::DataContractInSerializationFormatV0;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
@@ -14,7 +14,6 @@ use std::collections::BTreeMap;
 use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
 use crate::data_contract::serialized_version::v2::DataContractInSerializationFormatV2;
 use crate::data_contract::serialized_version::v3::DataContractInSerializationFormatV3;
-use crate::data_contract::serialized_version::v4::DataContractInSerializationFormatV4;
 use crate::validation::operations::ProtocolValidationOperation;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -111,111 +110,7 @@ impl DataContractV1 {
 
                 Ok(data_contract)
             }
-            // Fully validated, a contract stored as definitions is built from them, which are
-            // checked, since a caller asking for full validation does not trust the bytes; its
-            // compiled types must then be what those definitions compile to at this version,
-            // as for a contract stored as schemas
-            DataContractInSerializationFormat::V4(serialization_format_v4) if full_validation => {
-                let DataContractInSerializationFormatV4 {
-                    base,
-                    document_types,
-                } = serialization_format_v4;
-                let data_contract = DataContractV1::try_from_platform_versioned_v3(
-                    base,
-                    full_validation,
-                    validation_operations,
-                    platform_version,
-                )?;
-                data_contract.ensure_compiled_as_parsed(&document_types, platform_version)?;
-
-                Ok(data_contract)
-            }
-            DataContractInSerializationFormat::V4(serialization_format_v4) => {
-                let data_contract =
-                    DataContractV1::try_from_platform_versioned_v4(serialization_format_v4)?;
-
-                Ok(data_contract)
-            }
         }
-    }
-
-    /// A stored format version 4 contract read without full validation, as Drive reads its own
-    /// state and proof verification reads state a proof authenticates: its document types read
-    /// back from their compiled forms, each holding the typed definition stored beside it, and
-    /// the contract holding its typed `$defs`. Nothing is parsed and no schema is written.
-    /// Only state holds format version 4, written by consensus from a contract it fully
-    /// validated; the untrusted decoders build bytes nothing vouches for from their
-    /// definitions ([`DataContractInSerializationFormat::into_schema_form`]) and never reach
-    /// here. Refuses compiled types that are not those of the definitions beside them, by
-    /// name, which no writer produces. Charges no validation operations.
-    pub(in crate::data_contract) fn try_from_platform_versioned_v4(
-        data_contract_data: DataContractInSerializationFormatV4,
-    ) -> Result<Self, ProtocolError> {
-        let DataContractInSerializationFormatV4 {
-            base,
-            document_types,
-        } = data_contract_data;
-        let DataContractInSerializationFormatV3 {
-            id,
-            config,
-            version,
-            owner_id,
-            definitions,
-            document_definitions,
-            created_at,
-            updated_at,
-            created_at_block_height,
-            updated_at_block_height,
-            created_at_epoch,
-            updated_at_epoch,
-            groups,
-            tokens,
-            keywords,
-            description,
-        } = base;
-
-        if !document_types.keys().eq(document_definitions.keys()) {
-            return Err(ProtocolError::CorruptedSerialization(
-                "a stored contract's compiled document types are not those of its definitions"
-                    .to_string(),
-            ));
-        }
-        // The same names in the same order: each compiled type beside its definition
-        let document_types = document_types
-            .into_iter()
-            .zip(document_definitions.into_values())
-            .map(|((name, stored), definition)| {
-                let document_type = stored.into_document_type(
-                    &name,
-                    id,
-                    DocumentTypeDeclaration::Definition(Box::new(definition)),
-                )?;
-                Ok((name, document_type))
-            })
-            .collect::<Result<BTreeMap<_, _>, ProtocolError>>()?;
-
-        Self::with_document_types(
-            DataContractInSerializationFormatV1 {
-                id,
-                config,
-                version,
-                owner_id,
-                schema_defs: None,
-                document_schemas: BTreeMap::new(),
-                created_at,
-                updated_at,
-                created_at_block_height,
-                updated_at_block_height,
-                created_at_epoch,
-                updated_at_epoch,
-                groups,
-                tokens,
-                keywords,
-                description,
-            },
-            definitions.map(HeldSchemaDefs::from),
-            document_types,
-        )
     }
 
     /// A contract in format version 3, its document types built from their typed definitions
@@ -223,6 +118,12 @@ impl DataContractV1 {
     /// version 16). Each document type keeps its definition and the contract its definitions,
     /// and neither a JSON schema: a reader of the schemas is given the ones they write back
     /// to, written when first asked for.
+    ///
+    /// This is also how a contract stored as definitions (from protocol version 16) is read
+    /// back, by a node from its state without full validation and by a client from a proof:
+    /// state holds no compiled document type, so each is built here, by the generations
+    /// `platform_version`, the reading version, selects. The contract read is the one the
+    /// create or update that stored it built, held as definitions.
     #[cfg(feature = "json-conversion")]
     pub(in crate::data_contract) fn try_from_platform_versioned_v3(
         data_contract_data: DataContractInSerializationFormatV3,
@@ -412,11 +313,7 @@ impl DataContractV1 {
             .into_iter()
             .zip(document_schemas.into_values())
             .map(|((name, stored), schema)| {
-                let document_type = stored.into_document_type(
-                    &name,
-                    base.id,
-                    DocumentTypeDeclaration::Schema(schema),
-                )?;
+                let document_type = stored.into_document_type(&name, base.id, schema)?;
                 Ok((name, document_type))
             })
             .collect::<Result<BTreeMap<_, _>, ProtocolError>>()?;
@@ -480,8 +377,7 @@ impl DataContractV1 {
     }
 
     /// Refuses `compiled`, a stored contract's compiled document types, unless they are what
-    /// this contract, parsed from the same schemas or built from the same definitions, compiles
-    /// to at `platform_version`: the same
+    /// this contract, parsed from the same schemas, compiles to at `platform_version`: the same
     /// names, and for each the same stored form, what its documents are checked against
     /// included. A reader that fully validates a stored contract then holds the document types
     /// state holds, or an error, never others: after a protocol version that parses or builds
@@ -494,8 +390,7 @@ impl DataContractV1 {
     ) -> Result<(), ProtocolError> {
         if !compiled.keys().eq(self.document_types.keys()) {
             return Err(ProtocolError::CorruptedSerialization(
-                "a stored contract's compiled document types are not those of its schemas or \
-                 definitions"
+                "a stored contract's compiled document types are not those of its schemas"
                     .to_string(),
             ));
         }

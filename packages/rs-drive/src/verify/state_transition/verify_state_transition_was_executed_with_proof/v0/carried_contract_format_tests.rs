@@ -7,8 +7,12 @@ use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
 use dpp::data_contract::accessors::v0::DataContractV0Setters;
 use dpp::identity::accessors::IdentitySettersV0;
 use dpp::identity::Identity;
-use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
-use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
+use dpp::state_transition::data_contract_create_transition::{
+    DataContractCreateTransition, DataContractCreateTransitionV0,
+};
+use dpp::state_transition::data_contract_update_transition::{
+    DataContractUpdateTransition, DataContractUpdateTransitionV0,
+};
 use platform_version::TryFromPlatformVersioned;
 use std::sync::Arc;
 
@@ -112,6 +116,90 @@ fn should_verify_a_contract_create_and_update_in_the_format_they_carry() {
             matches!(refusal, Err(Error::Proof(ProofError::IncorrectProof(_)))),
             "{protocol_version}: {refusal:?}"
         );
+    }
+}
+
+/// A create or update a caller builds in memory around a contract in format version 2, which
+/// only state holds, is no transition a node accepts: decoding one refuses it at its tag. It
+/// is refused as a format mismatch before any declaration is compared, at protocol version 15
+/// as it always was, and at 16, where a carried contract of schemas is read as the definitions
+/// the proved contract is held as: the same contract carried in format version 1 is compared
+/// that way and verifies, so without the refusal the stored format would verify too.
+#[test]
+fn should_refuse_a_transition_carrying_the_stored_format_before_comparing_declarations() {
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    for protocol_version in [15, 16] {
+        let platform_version =
+            PlatformVersion::get(protocol_version).expect("expected the version");
+        let contract = registered(1, platform_version);
+        assert_eq!(contract.is_held_as_definitions(), protocol_version >= 16);
+        // The proved contract's own declarations, as schemas: in the format a transition
+        // carried before protocol version 16, and in the stored format a node writes at 15
+        let as_schemas = contract.clone().into_schema_holding();
+        let carried_schemas: DataContractInSerializationFormat = as_schemas
+            .clone()
+            .try_into_platform_versioned(version_15)
+            .expect("expected the contract in format version 1");
+        assert!(matches!(
+            carried_schemas,
+            DataContractInSerializationFormat::V1(_)
+        ));
+        let stored_format = DataContractInSerializationFormat::try_from_data_contract_for_storage(
+            &as_schemas,
+            version_15,
+        )
+        .expect("expected the contract in the stored format");
+        assert!(matches!(
+            stored_format,
+            DataContractInSerializationFormat::V2(_)
+        ));
+        let create = |data_contract: DataContractInSerializationFormat| -> StateTransition {
+            DataContractCreateTransition::V0(DataContractCreateTransitionV0 {
+                data_contract,
+                identity_nonce: 0,
+                user_fee_increase: 0,
+                signature_public_key_id: 0,
+                signature: Default::default(),
+            })
+            .into()
+        };
+        let update = |data_contract: DataContractInSerializationFormat| -> StateTransition {
+            DataContractUpdateTransition::V0(DataContractUpdateTransitionV0 {
+                identity_contract_nonce: 2,
+                data_contract,
+                user_fee_increase: 0,
+                signature_public_key_id: 0,
+                signature: Default::default(),
+            })
+            .into()
+        };
+
+        for (kind, transition) in [
+            ("create", create(stored_format.clone())),
+            ("update", update(stored_format.clone())),
+        ] {
+            let refusal = verified(&contract, &transition, platform_version);
+            assert!(
+                matches!(
+                    &refusal,
+                    Err(Error::Proof(ProofError::IncorrectProof(message)))
+                        if message.contains(&DataContractMismatch::FormatVersionMismatch.to_string())
+                ),
+                "{protocol_version} {kind}: {refusal:?}"
+            );
+        }
+        // The same declarations in a format transitions carried verify, so the refusal above
+        // is of the stored format, not of what the contract declares
+        for (kind, transition) in [
+            ("create", create(carried_schemas.clone())),
+            ("update", update(carried_schemas.clone())),
+        ] {
+            let outcome = verified(&contract, &transition, platform_version);
+            assert!(
+                matches!(&outcome, Ok((_, outcome)) if matches!(outcome.result(), VerifiedDataContract(_))),
+                "{protocol_version} {kind}: {outcome:?}"
+            );
+        }
     }
 }
 

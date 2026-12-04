@@ -21,15 +21,20 @@ use crate::version::dpp_versions::dpp_contract_versions::{
 ///   update and a token configuration update also refuse a contract whose schema form, as
 ///   Drive measures it, is over `max_serialized_size`, which a contract carried as typed
 ///   definitions can reach within the size of a transition.
-/// - `contract_storage_serialization_version`, 4 rather than 2: a contract is stored in the
+/// - `contract_storage_serialization_version`, 3 rather than 2: a contract is stored in the
 ///   form it is held in. One held as typed definitions, registered or updated from this
-///   version, is stored as them with each document type compiled beside them, and no JSON
-///   schema (format version 4); `validate_compiled_size` 1 and Drive then hold the
-///   definitions, the contract in format version 3, to `max_serialized_size`, and the stored
-///   bytes to `max_compiled_contract_size`. One held as JSON schemas, stored before this
-///   version or a system contract built from its JSON, is stored as protocol version 15
-///   stores it (format version 2), also when it is stored again, and held to the same two
-///   caps as there. No schema is read as a definition to store a contract.
+///   version, is stored as them alone (format version 3): no JSON schema and no compiled
+///   document type, so state holds what was declared and nothing derived from it. Its
+///   document types are built from the definitions when it is read, by the generations the
+///   reading version selects (`create_document_types_from_definitions`,
+///   `try_from_definition`): changing how a definition is built is a new generation of those,
+///   and re-reads every stored contract. `validate_compiled_size` 1 and Drive hold its stored
+///   bytes to `max_serialized_size`, and to no compiled cap. One held as JSON schemas, stored
+///   before this version or a system contract built from its JSON, is stored as protocol
+///   version 15 stores it (format version 2), also when it is stored again, and held to the
+///   same two caps as there. No schema is read as a definition to store a contract. Proof
+///   verification at this version reads a format version 3 contract, after the depth, `$ref`
+///   cycle and reference walk of its definitions.
 /// - `methods.validate_update`, 3 rather than 2: an update of a contract stored as definitions
 ///   is judged from the definitions of the two contracts, with the rules of generation 2 in
 ///   its order; an update of a contract still stored as schemas is judged by generation 2.
@@ -38,7 +43,7 @@ use crate::version::dpp_versions::dpp_contract_versions::{
 ///
 /// v7 remains unchanged for `PROTOCOL_VERSION_15`.
 pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
-    contract_storage_serialization_version: 4,
+    contract_storage_serialization_version: 3,
     contract_transition_serialization_version: 3,
     methods: DataContractMethodVersions {
         validate_update: 3,

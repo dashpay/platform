@@ -1,12 +1,12 @@
-//! For tests: a contract as protocol version 16 stored it before contracts were stored as
-//! typed definitions, a stored contract read back as a node reads its state, and a contract
-//! built from JSON schemas, held as schemas.
+//! For tests: a contract registered from definitions stored with the schemas they write back
+//! to, a stored contract read back as a node reads its state, and a contract built from JSON
+//! schemas, held as schemas.
 //!
-//! Before format version 4, protocol version 16 stored a contract registered from definitions
-//! in format version 2: the schemas its definitions write back to, with each document type
-//! compiled. That is the oracle the stored format of definitions is held to: what a contract
-//! loaded from format version 4 does, one loaded from the format version 2 of the same
-//! contract did.
+//! Protocol version 15 stores every contract in format version 2: its schemas, with each
+//! document type compiled from them. The same format, holding the schemas a contract's
+//! definitions write back to, is the oracle a contract stored as its definitions alone (format
+//! version 3, from protocol version 16) is held to: what a contract loaded from its stored
+//! definitions does, one loaded from the format version 2 of the same contract does.
 
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
@@ -124,10 +124,11 @@ mod tests {
             .is_some_and(|slot| slot.get().is_some())
     }
 
-    /// Storing a contract held as definitions builds each document type's validator from its
-    /// definition, and the same contract made to hold its schemas keeps that validator. The
-    /// oracle is built from the schemas instead, so what it compiles each document type with
-    /// is built from the schema.
+    /// A contract held as definitions builds each document type's validator from its
+    /// definition, the first time one of its documents is checked or the type is compiled, and
+    /// the same contract made to hold its schemas keeps that validator. Storing it builds
+    /// none: it is stored as its definitions alone. The oracle is built from the schemas
+    /// instead, so what it compiles each document type with is built from the schema.
     #[test]
     fn should_build_the_schema_oracle_with_no_validator_built_from_a_definition() {
         let platform_version = PlatformVersion::latest();
@@ -163,6 +164,10 @@ mod tests {
         built
             .serialize_to_storage_bytes(platform_version)
             .expect("expected the contract to be stored");
+        assert!(!holds_a_built_validator(&built));
+        built
+            .document_type_validation_schema("note", platform_version)
+            .expect("expected the validation schema of the document type");
         assert!(holds_a_built_validator(&built));
         assert!(holds_a_built_validator(
             &built.clone().into_schema_holding()

@@ -94,7 +94,8 @@ use crate::query::{ContractLookupFn, SingleDocumentDriveQuery, SingleDocumentDri
 ///
 /// * a transition carrying typed definitions (format version 3, from protocol version 16)
 ///   against the proved contract as definitions: the ones a contract stored as definitions
-///   holds, as they are, with no schema written back and read again;
+///   (format version 3 too) was read from the proof with, as they are, with no schema written
+///   back and read again;
 /// * a transition carrying schemas against a proved contract that holds schemas, as state
 ///   holds a contract stored before protocol version 16 and one stored with its schemas since,
 ///   in the format `contract_serialization_version` selects, as before;
@@ -102,6 +103,12 @@ use crate::query::{ContractLookupFn, SingleDocumentDriveQuery, SingleDocumentDri
 ///   holds a contract registered or updated from protocol version 16: the carried schemas are
 ///   read as the definitions they declare, and compared with the contract's. Schemas that do
 ///   not read as definitions are no contract a node holds as definitions.
+///
+/// A transition carrying format version 2, which only state holds, is no transition a node
+/// accepts: decoding one refuses it at its tag, and no protocol version has it active. One a
+/// caller built in memory is refused as a format mismatch before any declaration is read,
+/// so its schemas are never normalised into a match. Format version 3 is a format
+/// transitions carry, and is compared as above.
 fn first_mismatch_with_carried(
     contract: &DataContract,
     carried: &DataContractInSerializationFormat,
@@ -115,11 +122,12 @@ fn first_mismatch_with_carried(
     };
     Ok(match carried {
         DataContractInSerializationFormat::V3(_) => as_definitions()?.first_mismatch(carried),
-        // No transition carries a stored format: decoding one refuses it at its tag
-        DataContractInSerializationFormat::V0(_)
-        | DataContractInSerializationFormat::V1(_)
-        | DataContractInSerializationFormat::V2(_)
-        | DataContractInSerializationFormat::V4(_) => {
+        // Through protocol version 15 this was the outcome too: the proved contract was put
+        // in the format transitions carry, never format version 2, and so differed in format
+        DataContractInSerializationFormat::V2(_) => {
+            Some(DataContractMismatch::FormatVersionMismatch)
+        }
+        DataContractInSerializationFormat::V0(_) | DataContractInSerializationFormat::V1(_) => {
             if contract.is_held_as_definitions() {
                 match carried.try_as_definitions(platform_version) {
                     Ok(carried) => as_definitions()?
