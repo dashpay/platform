@@ -89,12 +89,17 @@ mod tests {
         }
     }
 
-    /// The reader with a decoding limit of its own promises its callers validation. In this
-    /// build, which has no rule of registration for a contract of typed definitions, it
-    /// refuses one as not supported, where the reader these verifiers use reads the same
-    /// bytes without validation.
+    /// The reader with a decoding limit of its own promises its callers validation, so it
+    /// gives a contract of typed definitions what the build that registers one gives it: the
+    /// contract where the rules of registration are compiled, and a refusal as not supported
+    /// where they are not, as when this crate is built alone. The reader these verifiers use
+    /// reads the same bytes in either build.
+    ///
+    /// Which of the two builds this is depends on what is built with the crate (a whole
+    /// workspace enables `dpp/validation` for every member), so the registering build is
+    /// asked, and the limited reader held to its answer.
     #[test]
-    fn should_refuse_definitions_in_the_reader_that_promises_validation() {
+    fn should_give_definitions_what_registration_gives_in_the_reader_that_promises_validation() {
         let platform_version = PlatformVersion::latest();
         let dpns = load_system_data_contract(SystemDataContract::DPNS, platform_version)
             .expect("expected the DPNS contract");
@@ -117,9 +122,38 @@ mod tests {
         let read = data_contract_from_caller_bytes(&bytes, platform_version)
             .expect("expected the verifiers' reader to read the contract");
         assert!(read.document_type_for_name("preorder").is_ok());
-        let error = DataContract::versioned_limit_deserialize_untrusted(&bytes, platform_version)
-            .expect_err("expected the reader that promises validation to refuse the contract");
-        assert!(matches!(error, ProtocolError::NotSupported(_)), "{error}");
+
+        let registered =
+            DataContract::try_from_platform_versioned(format, true, &mut vec![], platform_version);
+        let limited = DataContract::versioned_limit_deserialize_untrusted(&bytes, platform_version);
+        match (registered, limited) {
+            (Ok(registered), Ok(limited)) => {
+                assert_eq!(limited, registered);
+                assert_eq!(limited, read);
+            }
+            (Err(registered), Err(limited)) => {
+                // A build without the rules of registration: no other refusal is expected
+                // of this contract
+                assert!(
+                    matches!(registered, ProtocolError::NotSupported(_)),
+                    "{registered}"
+                );
+                assert!(
+                    matches!(limited, ProtocolError::NotSupported(_)),
+                    "{limited}"
+                );
+                assert_eq!(limited.to_string(), registered.to_string());
+            }
+            (registered, limited) => panic!(
+                "the registering build gives {:?} and the limited reader {:?}",
+                registered
+                    .map(|_| "a contract")
+                    .map_err(|error| error.to_string()),
+                limited
+                    .map(|_| "a contract")
+                    .map_err(|error| error.to_string()),
+            ),
+        }
     }
 
     /// A contract of JSON schemas is still read with the checks a build without the rules of
