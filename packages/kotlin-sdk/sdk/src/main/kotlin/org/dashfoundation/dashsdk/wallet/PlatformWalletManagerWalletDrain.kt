@@ -96,12 +96,15 @@ suspend fun PlatformWalletManager.shieldedFundFromWalletDrain(
     recipientRaw43: ByteArray,
 ): WalletDrainOutcome {
     val entry = WalletDrainActiveCalls.enter(managerHandle, walletId, operationId)
-    // Built before dispatch: the outcome returned when, after the drain ran,
-    // the heap cannot hold one built for its error. Pending, with Rust's
-    // prepared handback failure (MAYBE_SENT): no second drain is offered,
-    // and the status read finds the operation by its id.
-    val handbackOutcome = DashSdkError.preparedHandbackFailure?.let(WalletDrainOutcome::unresolved)
+    var handbackOutcome: WalletDrainOutcome? = null
+    // Everything after the entry runs inside the try, so leave() runs even
+    // when building the fallback below fails.
     try {
+        // Built before dispatch: the outcome returned when, after the drain
+        // ran, the heap cannot hold one built for its error. Pending, with
+        // Rust's prepared handback failure (MAYBE_SENT): no second drain is
+        // offered, and the status read finds the operation by its id.
+        handbackOutcome = DashSdkError.preparedHandbackFailure?.let(WalletDrainOutcome::unresolved)
         return teardownGate.op {
             require(walletId.size == 32) {
                 "walletId must be exactly 32 bytes, got ${walletId.size}"
