@@ -1,6 +1,9 @@
 use super::v1::IdentityUpdateStateTransitionStateValidationV1;
 use crate::error::Error;
-use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::types::execution_operation::ValidationOperation;
+use crate::execution::types::state_transition_execution_context::{
+    StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+};
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
@@ -40,6 +43,8 @@ impl IdentityUpdateStateTransitionStateValidationV2 for IdentityUpdateTransition
     /// it stays listed under its hash.
     ///
     /// Keys of unique types are left to v1, which refuses one registered anywhere.
+    ///
+    /// Each lookup is charged, on the update that goes on and on the one refused here.
     fn validate_state_v2<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
@@ -54,15 +59,20 @@ impl IdentityUpdateStateTransitionStateValidationV2 for IdentityUpdateTransition
             if key.key_type().is_unique_key_type() {
                 continue;
             }
-            if platform
+            let (already_held, fee) = platform
                 .drive
-                .has_non_unique_public_key_hash_already_for_identity(
+                .has_non_unique_public_key_hash_already_for_identity_with_costs(
                     key.hash()?,
                     identity_id,
+                    &block_info.epoch,
                     tx,
-                    &platform_version.drive,
-                )?
-            {
+                    platform_version,
+                )?;
+            // The lookup is paid for whatever it finds: by an update that goes on, and by
+            // one refused here.
+            state_transition_execution_context
+                .add_operation(ValidationOperation::PrecalculatedOperation(fee));
+            if already_held {
                 already_held_key_ids.push(key.id());
             }
         }

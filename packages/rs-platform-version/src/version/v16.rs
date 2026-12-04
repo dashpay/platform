@@ -159,6 +159,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      holds under another key id (`DuplicatedIdentityPublicKeyStateError`, 40206): an
 ///      identity is listed once under such a key's hash. This holds for the hash key types
 ///      too, where before this version such an update failed when its keys were written.
+///      Each lookup is charged, whether the update goes on or is refused.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
