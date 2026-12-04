@@ -21,6 +21,10 @@
 //!   by position, for the Merkle paths a spend of a token note needs.
 //! - `shielded_token_pool_notes`: the notes an account decrypted, and
 //!   whether the scan has seen their nullifiers.
+//! - `shielded_token_pool_deposits`: the deposits an identity of the wallet
+//!   signed into a pool and whose outcome the scan has not settled yet
+//!   ([`super::token_pool_identity`]). A Clear keeps them, as it keeps the
+//!   watches.
 //!
 //! [`NetworkShieldedCoordinator::watch_token_pool`]:
 //!     super::NetworkShieldedCoordinator::watch_token_pool
@@ -221,11 +225,11 @@ impl TokenPoolNoteSource for dash_sdk::Sdk {
     }
 }
 
-fn storage(context: &str) -> impl Fn(rusqlite::Error) -> PlatformWalletError + '_ {
+pub(super) fn storage(context: &str) -> impl Fn(rusqlite::Error) -> PlatformWalletError + '_ {
     move |e| PlatformWalletError::ShieldedStoreError(format!("token pool {context}: {e}"))
 }
 
-fn to_sql_u64(value: u64, what: &str) -> Result<i64, PlatformWalletError> {
+pub(super) fn to_sql_u64(value: u64, what: &str) -> Result<i64, PlatformWalletError> {
     i64::try_from(value).map_err(|_| {
         PlatformWalletError::ShieldedStoreError(format!(
             "token pool {what} {value} is past SQLite's integers"
@@ -233,7 +237,7 @@ fn to_sql_u64(value: u64, what: &str) -> Result<i64, PlatformWalletError> {
     })
 }
 
-fn from_sql_u64(value: i64, what: &str) -> Result<u64, PlatformWalletError> {
+pub(super) fn from_sql_u64(value: i64, what: &str) -> Result<u64, PlatformWalletError> {
     u64::try_from(value).map_err(|_| {
         PlatformWalletError::ShieldedStoreError(format!("token pool {what} {value} is negative"))
     })
@@ -295,6 +299,15 @@ pub(super) fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
         CREATE TABLE IF NOT EXISTS shielded_token_pool_sweep (
             id           INTEGER NOT NULL PRIMARY KEY CHECK (id = 0),
             credit_height INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS shielded_token_pool_deposits (
+            wallet_id        BLOB    NOT NULL,
+            token_id         BLOB    NOT NULL,
+            identity_id      BLOB    NOT NULL,
+            cmx              BLOB    NOT NULL,
+            nonce            INTEGER NOT NULL,
+            consumed_height  INTEGER,
+            PRIMARY KEY (wallet_id, token_id, identity_id, cmx)
         );",
     )?;
     // The protocol version of the block a pool's last chunk was proven at;
@@ -441,6 +454,7 @@ pub(super) fn purge_wallet(tx: &Transaction<'_>, wallet_id: WalletId) -> rusqlit
         "shielded_token_pool_watches",
         "shielded_token_pool_watermarks",
         "shielded_token_pool_notes",
+        "shielded_token_pool_deposits",
     ] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE wallet_id = ?1"),

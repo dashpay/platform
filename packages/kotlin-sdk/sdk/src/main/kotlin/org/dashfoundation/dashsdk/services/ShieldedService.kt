@@ -22,6 +22,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.dashsdk.wallet.ShieldedBalanceUpdate
@@ -752,6 +753,9 @@ class ShieldedService(private val database: DashDatabase) {
 
         /** Times a Clear re-reads the binding when a bind slips in before its re-bind. */
         const val CLEAR_REBIND_ATTEMPTS = 3
+
+        /** `ErrorShieldedOperationInProgress`, the code Rust gives this refusal. */
+        const val SHIELDED_OPERATION_IN_PROGRESS_CODE = 84
 
         /**
          * The accounts a Clear registers a wallet with when Rust holds none

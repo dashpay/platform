@@ -67,6 +67,7 @@ mod tip_payment_tests;
 mod tip_recipients;
 pub mod tips;
 pub mod token_pool;
+pub(crate) mod token_pool_identity;
 pub mod wallet_drain_recovery;
 pub use tip_payment::{
     parse_shielded_tip_amount, ShieldedIdentityBalance, ShieldedTipAdmission, ShieldedTipRecipient,
