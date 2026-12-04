@@ -137,17 +137,11 @@ pub unsafe extern "C" fn dash_sdk_identity_create_from_components(
                 }
             };
 
-            let key_type = match key_data.key_type {
-                0 => KeyType::ECDSA_SECP256K1,
-                1 => KeyType::BLS12_381,
-                2 => KeyType::ECDSA_HASH160,
-                3 => KeyType::BIP13_SCRIPT_HASH,
-                4 => KeyType::EDDSA_25519_HASH160,
-                5 => KeyType::ML_DSA_65,
-                6 => KeyType::ML_KEM_768,
-                7 => KeyType::ML_KEM_1024,
-                8 => KeyType::SLH_DSA_SHA2_128S,
-                _ => {
+            // Which bytes are key types is dpp's to say, as in
+            // `dash_sdk_identity_public_key_create_from_data`.
+            let key_type = match KeyType::try_from(key_data.key_type) {
+                Ok(key_type) => key_type,
+                Err(_) => {
                     return DashSDKResult::error(DashSDKError::new(
                         DashSDKErrorCode::InvalidParameter,
                         format!("Invalid key type: {}", key_data.key_type),

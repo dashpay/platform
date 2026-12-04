@@ -178,7 +178,7 @@ pub unsafe extern "C" fn dash_sdk_identity_public_key_get_id(
 ///
 /// # Parameters
 /// - `key_id`: The key ID
-/// - `key_type`: The key type (0 = ECDSA_SECP256K1, 1 = BLS12_381, 2 = ECDSA_HASH160, 3 = BIP13_SCRIPT_HASH, 4 = ED25519_HASH160)
+/// - `key_type`: The key type, a dpp `KeyType` value (0 = ECDSA_SECP256K1, 1 = BLS12_381, 2 = ECDSA_HASH160, 3 = BIP13_SCRIPT_HASH, 4 = ED25519_HASH160 and the later ones); dpp's `KeyType::try_from` decides which bytes are key types
 /// - `purpose`: The key purpose (0 = Authentication, 1 = Encryption, 2 = Decryption, 3 = Transfer, 4 = SystemTransfer, 5 = Voting)
 /// - `security_level`: The security level (0 = Master, 1 = Critical, 2 = High, 3 = Medium)
 /// - `public_key_data`: The public key data
@@ -218,18 +218,11 @@ pub unsafe extern "C" fn dash_sdk_identity_public_key_create_from_data(
         ));
     }
 
-    // Convert key type
-    let key_type = match key_type {
-        0 => KeyType::ECDSA_SECP256K1,
-        1 => KeyType::BLS12_381,
-        2 => KeyType::ECDSA_HASH160,
-        3 => KeyType::BIP13_SCRIPT_HASH,
-        4 => KeyType::EDDSA_25519_HASH160,
-        5 => KeyType::ML_DSA_65,
-        6 => KeyType::ML_KEM_768,
-        7 => KeyType::ML_KEM_1024,
-        8 => KeyType::SLH_DSA_SHA2_128S,
-        _ => {
+    // Convert key type. Which bytes are key types is dpp's to say, so a key type added
+    // there is read here without a second list to keep in step.
+    let key_type = match KeyType::try_from(key_type) {
+        Ok(key_type) => key_type,
+        Err(_) => {
             return DashSDKResult::error(DashSDKError::new(
                 DashSDKErrorCode::InvalidParameter,
                 format!("Invalid key type: {}", key_type),
@@ -341,5 +334,64 @@ pub unsafe extern "C" fn dash_sdk_identity_public_key_destroy(
 ) {
     if !handle.is_null() {
         let _ = Box::from_raw(handle as *mut IdentityPublicKey);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::dash_sdk_error_free;
+    use dash_sdk::dpp::identity::KeyType;
+
+    /// The constructor reads the key type through dpp's own conversion, so every key type dpp
+    /// knows is accepted, the post-quantum ones included, and a byte that names none is an
+    /// `InvalidParameter` error.
+    #[test]
+    fn should_create_a_public_key_of_every_dpp_key_type_and_refuse_a_byte_that_names_none() {
+        for key_type in KeyType::all_key_types() {
+            let data = vec![7u8; key_type.default_size()];
+            let result = unsafe {
+                dash_sdk_identity_public_key_create_from_data(
+                    1,
+                    key_type as u8,
+                    0,
+                    2,
+                    data.as_ptr(),
+                    data.len(),
+                    false,
+                    0,
+                )
+            };
+            assert!(result.error.is_null(), "{key_type}");
+            let handle = result.data as *mut IdentityPublicKeyHandle;
+            let key = unsafe { &*(handle as *const IdentityPublicKey) };
+            assert_eq!(key.key_type(), key_type);
+            assert_eq!(key.data().as_slice(), data.as_slice());
+            unsafe { dash_sdk_identity_public_key_destroy(handle) };
+        }
+
+        for not_a_key_type in [200u8, 0xFF] {
+            assert!(KeyType::try_from(not_a_key_type).is_err());
+            let data = [7u8; 33];
+            let result = unsafe {
+                dash_sdk_identity_public_key_create_from_data(
+                    1,
+                    not_a_key_type,
+                    0,
+                    2,
+                    data.as_ptr(),
+                    data.len(),
+                    false,
+                    0,
+                )
+            };
+            assert!(result.data.is_null(), "{not_a_key_type}");
+            assert!(!result.error.is_null(), "{not_a_key_type}");
+            assert!(matches!(
+                unsafe { &*result.error }.code,
+                DashSDKErrorCode::InvalidParameter
+            ));
+            unsafe { dash_sdk_error_free(result.error) };
+        }
     }
 }
