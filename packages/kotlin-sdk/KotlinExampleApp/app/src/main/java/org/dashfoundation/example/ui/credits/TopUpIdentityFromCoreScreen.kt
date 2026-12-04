@@ -39,10 +39,12 @@ import androidx.navigation.NavHostController
 import kotlinx.coroutines.launch
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
+import org.dashfoundation.example.ui.components.ReleasePaymentHoldButton
 import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
@@ -108,6 +110,10 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
     var paidIdentityHex by remember { mutableStateOf<String?>(null) }
     // Bumped after an assignment so the tracked-lock snapshot is re-read.
     var reloadKey by remember { mutableStateOf(0) }
+    // The last failed top-up, presented by its payment class: it decides
+    // whether anything may be submitted again (a new lock only after a
+    // NOT_SENT failure, a resume only of the lock it holds).
+    var failure by remember { mutableStateOf<PaymentFailure?>(null) }
 
     LaunchedEffect(manager, wallet, identity?.identityIndex, mode, reloadKey) {
         recoveryLoadError = null
@@ -126,15 +132,23 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
             IdentityAssetLockRecovery.topUps(rows, currentIdentityIndex)
         }
         unassignedLocks = IdentityAssetLockRecovery.unassignedTopUps(rows)
-        selectedRecoveryLock = recoveryLocks.firstOrNull()
         selectedUnassignedLock = unassignedLocks.firstOrNull()
+        // A failure holding a lock preselects that lock for its resume.
+        val held = failure?.heldLock
+        selectedRecoveryLock = recoveryLocks.firstOrNull {
+            held != null && PaymentFailure.outPoint(it.outpointTxid, it.outpointVout) == held
+        } ?: recoveryLocks.firstOrNull()
     }
 
     val amount = amountText.toLongOrNull()
+    val resuming = selectedRecoveryLock
+        ?.takeIf { mode == TopUpCoreMode.EXISTING_LOCK }
+        ?.let { PaymentFailure.outPoint(it.outpointTxid, it.outpointVout) }
     val canSubmit = wallet != null && manager != null &&
         ((mode == TopUpCoreMode.NEW_LOCK && amount != null && amount > 0) ||
             (mode == TopUpCoreMode.EXISTING_LOCK && selectedRecoveryLock != null)) &&
-        !isSubmitting && newBalance == null
+        !isSubmitting && newBalance == null &&
+        failure?.permitsRestart(resuming) != false
 
     Scaffold(
         topBar = {
@@ -261,6 +275,12 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
                 }
             }
 
+            // A failure that may have left the wallet with no lock held stays
+            // until the user checked the original payment in the history.
+            failure?.let { f ->
+                ReleasePaymentHoldButton(f, testTagPrefix = "topUpIdentityFromCore") { failure = null }
+            }
+
             SubmitButton(
                 text = if (newBalance != null) "Topped Up" else "Top Up from Core",
                 isLoading = isSubmitting,
@@ -297,8 +317,14 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
                             )
                         }
                         newBalance = balance
+                        failure = null
                     } catch (e: Exception) {
-                        error = e.message ?: "Top up failed"
+                        val paymentFailure = PaymentFailure.ofPayment(e)
+                        error = paymentFailure?.message ?: e.message ?: "Top up failed"
+                        failure = PaymentFailure.keptAfter(failure, e)
+                        // A held lock goes on through the existing-lock
+                        // resume, preselected above; never a new lock.
+                        if (paymentFailure?.heldLock != null) mode = TopUpCoreMode.EXISTING_LOCK
                     } finally {
                         isSubmitting = false
                     }

@@ -2,7 +2,7 @@ use crate::error::Error;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::ConsensusError;
 use dpp::dashcore::Network;
-use dpp::data_contract::document_type::schema::{MemberPositionOrder, MemberPositionOrderError};
+use dpp::data_contract::document_type::schema::MemberPositionOrderError;
 use dpp::data_contract::errors::DataContractError;
 use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
 use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
@@ -40,9 +40,11 @@ impl DataContractCreateStateTransitionBasicStructureValidationV3 for DataContrac
             return Ok(v2_result);
         }
 
-        let data_contract = self.data_contract();
-        let error = MemberPositionOrder::new(None, data_contract.schema_defs(), platform_version)
-            .first_error_of_registration(data_contract.document_schemas().values());
+        // Read from the raw schemas and `$defs` of format versions 0 and 1 as it always was, and
+        // from the typed definitions of format version 3 with the same answer
+        let error = self
+            .data_contract()
+            .first_member_position_order_error_of_registration(platform_version);
         if let Some(
             MemberPositionOrderError::ListedOutOfPositionOrder(details)
             | MemberPositionOrderError::AddedBeforeExistingMembers(details),
@@ -118,7 +120,8 @@ mod tests {
             let schema_defs = match &mut carried {
                 DataContractInSerializationFormat::V0(v0) => &mut v0.schema_defs,
                 DataContractInSerializationFormat::V1(v1) => &mut v1.schema_defs,
-                DataContractInSerializationFormat::V2(_) => {
+                DataContractInSerializationFormat::V2(_)
+                | DataContractInSerializationFormat::V3(_) => {
                     panic!("expected a transport format")
                 }
             };

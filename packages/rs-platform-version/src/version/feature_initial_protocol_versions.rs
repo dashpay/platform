@@ -66,3 +66,8 @@ pub const PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION: P
 /// protocol version 16: a transition that registers one is not active before it, as software
 /// that predates the key type cannot decode one, so no identity holds such a key earlier.
 pub const ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// Contract create and update transitions carry a contract's document types as typed
+/// definitions (format version 3 of a contract) from protocol version 16, and their JSON
+/// schemas (format versions 0 and 1) only before it: a transition carrying a format outside its
+/// range is not active, as software that predates format version 3 cannot decode one.
+pub const CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;

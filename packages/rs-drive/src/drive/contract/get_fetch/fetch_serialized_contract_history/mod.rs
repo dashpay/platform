@@ -61,6 +61,7 @@ impl Drive {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::test_helpers::held_as_definitions::held_as_definitions;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use dpp::block::block_info::BlockInfo;
     use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
@@ -72,8 +73,10 @@ mod tests {
     use grovedb::query_result_type::QueryResultType;
     use grovedb::Element;
 
-    /// A revision stored before protocol version 15 is in schema form, one stored from it
-    /// compiled: both answer as the contract read and serialized again does.
+    /// A revision stored before protocol version 15 is in schema form, one stored from it held
+    /// as schemas is stored with them and its compiled document types, and one held as
+    /// definitions is stored as them alone (from protocol version 16): each answers as the
+    /// contract read and serialized again does.
     #[test]
     fn should_serialize_each_revision_as_the_contract_it_holds() {
         let latest = PlatformVersion::latest();
@@ -109,9 +112,17 @@ mod tests {
             )
             .expect("expected to set the document schema");
         contract.increment_version();
+        assert!(!contract.is_held_as_definitions());
         drive
             .apply_contract(&contract, block_at(2000), true, None, None, latest)
             .expect("expected to apply the update");
+
+        // The next revision is held as definitions, as an update from protocol version 16 is
+        let mut contract = held_as_definitions(&contract, latest);
+        contract.increment_version();
+        drive
+            .apply_contract(&contract, block_at(3000), true, None, None, latest)
+            .expect("expected to apply the update held as definitions");
 
         let id = contract.id().to_buffer();
         let (stored, _) = drive
@@ -135,8 +146,9 @@ mod tests {
             .collect();
         assert_eq!(
             stored_formats,
-            vec![2, 1],
-            "newest first: compiled, then schema form"
+            vec![3, 2, 1],
+            "newest first: typed definitions alone, schemas with compiled document types, then \
+             schema form"
         );
 
         let serialized = drive
@@ -146,7 +158,7 @@ mod tests {
             .fetch_contract_with_history(id, None, 0, Some(10), None, latest)
             .expect("expected to fetch the history");
 
-        assert_eq!(serialized.len(), 2);
+        assert_eq!(serialized.len(), 3);
         assert!(serialized.keys().eq(read.keys()));
         for ((time, bytes), contract) in serialized.iter().zip(read.values()) {
             assert_eq!(
@@ -157,5 +169,11 @@ mod tests {
                 "the revision stored at {time}"
             );
         }
+        // The revision stored as definitions reads back from the history as the contract
+        // applied, held as definitions: its document types are built from them as it is read
+        let newest = read.get(&3000).expect("expected the newest revision");
+        assert_eq!(newest, &contract);
+        assert!(newest.is_held_as_definitions());
+        assert!(!read[&2000].is_held_as_definitions());
     }
 }

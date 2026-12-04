@@ -34,7 +34,10 @@ are data encrypted under Keystore-wrapped AES keys).
   `org.dashfoundation.dashsdk.ffi.DashSDKException(code, message)`, which
   also carries the consensus code and kind when a platform-wallet result or
   an rs-sdk-ffi `DashSDKError` reports a consensus rejection
-  (`DashSdkError.consensusError`; branch on that, never on the message); panics
+  (`DashSdkError.consensusError`; branch on that, never on the message), and a
+  platform-wallet result's payment-delivery class and retry
+  (`DashSdkError.delivery`, `heldAssetLock`, `isRetryable`: all Rust's, read
+  and never decided from lists of error types); panics
   are caught at every export (`support::guard`) — the JNI library must never
   abort the app process (workspace profiles `*-android` keep
   `panic = "unwind"`).
@@ -107,9 +110,13 @@ cross-platform UAT parity.
 
 Parity status lives in `docs/sdk/sdk-parity-manifest.json`. After a
 capability changes, edit the manifest and run
-`python3 scripts/check_sdk_parity_manifest.py --write-summary`; CI rejects a
-stale `PARITY_SUMMARY.md`. Never hand-edit counts in `PARITY.md` or
-`PARITY_SUMMARY.md`. The rules the manifest encodes:
+`python3 scripts/check_sdk_parity_manifest.py`; CI runs the same check and
+rejects an invalid manifest. The rendered summary is not committed, so parallel
+PRs touch only the manifest: read it in the job summary of the "Build and test
+Kotlin SDK" CI run, or render it locally with `--print-summary` (stdout) or
+`--write-summary` (writes the git-ignored
+`packages/kotlin-sdk/PARITY_SUMMARY.md`). Never hand-edit counts in
+`PARITY.md`. The rules the manifest encodes:
 
 - A capability is `supported` only when it names an automated test or a
   recorded device or manual gate.
