@@ -1,7 +1,10 @@
 mod add_version_items_to_all_contracts;
 mod apply_contract_rebuilding_document_types;
 mod rekey_unsigned_integer_index_values;
+mod rewrite_contracts_as_definitions;
 mod strip_unknown_document_schema_properties;
+
+pub use rewrite_contracts_as_definitions::{ContractKeptInState, ContractsRewrittenAsDefinitions};
 
 use crate::drive::contract::DataContractFetchInfo;
 use crate::drive::Drive;

@@ -92,7 +92,9 @@ fn corpus_contracts() -> Vec<(String, DataContract)> {
         .collect()
 }
 
-/// Every system contract the latest protocol version has, built from its JSON.
+/// Every system contract the latest protocol version has, holding JSON schemas, as a contract
+/// read from state stored before protocol version 16 does. A system contract is loaded held
+/// as its definitions from that version, so each is given the schemas they write back to.
 fn system_contracts() -> Vec<(String, DataContract)> {
     SystemDataContract::ALL
         .into_iter()
@@ -100,7 +102,8 @@ fn system_contracts() -> Vec<(String, DataContract)> {
         .filter(|system_contract| *system_contract != SystemDataContract::FeatureFlags)
         .map(|system_contract| {
             let contract = load_system_data_contract(system_contract, PlatformVersion::latest())
-                .unwrap_or_else(|error| panic!("{system_contract:?} does not load: {error}"));
+                .unwrap_or_else(|error| panic!("{system_contract:?} does not load: {error}"))
+                .into_schema_holding();
             (format!("system {system_contract:?}"), contract)
         })
         .collect()
@@ -926,7 +929,7 @@ fn should_read_a_stored_contracts_declaration_as_from_its_schemas() {
 
 // ---- the format itself ----
 
-/// A system contract is built from its JSON schemas, and is stored in the form it is held
+/// A contract holding JSON schemas is stored in the form it is held
 /// in: with its schemas, in format version 2 and the bytes protocol version 15 stores, and
 /// read back it is the contract stored. Nothing reads its schemas as definitions to store
 /// it. The same contract held as the definitions its schemas read as is stored as them, in

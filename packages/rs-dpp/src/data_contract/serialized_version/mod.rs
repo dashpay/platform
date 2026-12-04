@@ -70,7 +70,11 @@ pub(crate) mod reader_parity;
 #[cfg(test)]
 pub(crate) mod test_storage;
 
+#[cfg(all(feature = "validation", feature = "json-conversion"))]
+mod stored_as_definitions;
 mod unauthenticated;
+#[cfg(all(feature = "validation", feature = "json-conversion"))]
+pub use stored_as_definitions::{ContractKeptAsStored, StoredContractAsDefinitions};
 pub use unauthenticated::UnauthenticatedContractError;
 
 pub mod property_names {

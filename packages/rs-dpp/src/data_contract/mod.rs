@@ -676,7 +676,12 @@ mod tests {
             DataContract::versioned_deserialize_untrusted(&serialized, true, platform_version)
                 .expect("expected to deserialize data contract");
 
-        assert_eq!(data_contract, unserialized);
+        // A system contract is held as its typed definitions from protocol version 16, and
+        // the format clients are sent holds schemas: it reads back as the same contract
+        // holding the schemas its definitions write back to
+        assert!(data_contract.is_held_as_definitions());
+        assert!(unserialized.declares_the_same_as(&data_contract, platform_version));
+        assert_eq!(data_contract.into_schema_holding(), unserialized);
     }
 
     /// The trusted twins run the ordinary decoder over the same serialization
@@ -698,6 +703,9 @@ mod tests {
             DataContract::versioned_deserialize_untrusted(&serialized, true, platform_version)
                 .expect("untrusted deserialize");
         assert_eq!(trusted, untrusted);
+        // The format clients are sent holds schemas, those the definitions of a system
+        // contract write back to
+        let data_contract = data_contract.into_schema_holding();
         assert_eq!(trusted, data_contract);
 
         let (trusted, trusted_len) = DataContract::versioned_deserialize_with_bytes_len_trusted(
