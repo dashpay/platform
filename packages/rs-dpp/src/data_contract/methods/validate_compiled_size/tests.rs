@@ -565,11 +565,42 @@ fn should_stop_building_a_contract_read_untrusted_past_the_compiled_size_cap() {
     }
 }
 
-/// The untrusted decoders hold a contract of typed definitions to the size a node stores a
-/// contract in, on the bytes it was decoded from, before the walk of registration runs: the
-/// walk visits the contract's definitions once for each document type, and nothing else
-/// bounds bytes a caller hands in. Validated or not, bytes one over that size are refused
-/// with the size, and the same bytes within it are read.
+/// A protocol version before 16 builds no document type from a definition. A contract of
+/// typed definitions read there is refused as not supported, as it was before the untrusted
+/// decoders walked definitions first: a client telling a newer format by that error still
+/// can, with and without validation.
+#[cfg(feature = "json-conversion")]
+#[test]
+fn should_refuse_a_contract_of_definitions_as_not_supported_before_protocol_version_16() {
+    use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted;
+
+    let (as_definitions, _) = expanding_contract_carried_both_ways(2, 1, 3);
+    let bytes = bincode::encode_to_vec(&as_definitions, PLATFORM_BINCODE_CONFIG)
+        .expect("expected the contract to encode");
+    for protocol_version in [9, 14, 15] {
+        let platform_version =
+            PlatformVersion::get(protocol_version).expect("expected the protocol version");
+        for full_validation in [false, true] {
+            let error = DataContract::versioned_deserialize_untrusted(
+                &bytes,
+                full_validation,
+                platform_version,
+            )
+            .expect_err("expected the contract to be refused");
+            assert!(
+                matches!(error, ProtocolError::NotSupported(_)),
+                "protocol version {protocol_version}, full validation {full_validation}: {error}"
+            );
+        }
+    }
+}
+
+/// The untrusted decoders decode a contract of typed definitions from no more bytes than a
+/// node stores a contract in: a longer one is refused before its definitions are decoded,
+/// checked for their one form or walked. The walk of registration visits the contract's
+/// definitions once for each document type, and nothing else bounds bytes a caller hands in.
+/// Validated or not, a contract one byte over that size is refused with the size, and the
+/// same contract within it is read, also where other bytes follow it.
 #[cfg(feature = "json-conversion")]
 #[test]
 fn should_hold_a_contract_of_definitions_read_untrusted_to_the_size_a_node_stores() {
@@ -606,9 +637,8 @@ fn should_hold_a_contract_of_definitions_read_untrusted_to_the_size_a_node_store
             let message = error.to_string();
             assert!(
                 message.contains(&format!(
-                    "its typed definitions take {} bytes, and a node stores a contract in at \
-                     most {}",
-                    bytes.len(),
+                    "its typed definitions do not end within the {} bytes a node stores a \
+                     contract in",
                     bytes.len() - 1
                 )),
                 "{message}"

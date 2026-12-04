@@ -376,18 +376,46 @@ fn decode_serialization_format_trusted<C: Config>(
 /// own, bounded in size and memory. A contract in format version 3 is
 /// also held to the one form it encodes to
 /// ([`DataContractInSerializationFormat::ensure_one_form`]).
+///
+/// A contract of typed definitions (format version 3) is decoded from at most
+/// `max_serialized_size` bytes: a transition is smaller than that and carries the whole
+/// contract, and a node stores one in no more, so a longer one is no node's. The bound is on
+/// what the decoder is given, so a longer contract is refused before its definitions are
+/// decoded or checked for their one form, and it is what bounds the walk of registration that
+/// runs before a document type is built, which visits the contract's definitions once for
+/// each document type. Bytes that follow a contract within that size are left to the caller.
 fn decode_serialization_format_untrusted<C: Config>(
     data: &[u8],
     config: C,
     what: &str,
+    platform_version: &PlatformVersion,
 ) -> Result<(DataContractInSerializationFormat, usize), ProtocolError> {
+    let max_definitions_size = platform_version.dpp.contract_versions.max_serialized_size as usize;
+    let names_definitions = matches!(
+        bincode::decode_from_slice::<u32, _>(data, PLATFORM_BINCODE_CONFIG),
+        Ok((DEFINITIONS_FORMAT_VERSION, _))
+    );
+    let window = match data.get(..max_definitions_size) {
+        Some(window) if names_definitions => window,
+        _ => data,
+    };
     let (format, consumed): (DataContractInSerializationFormat, usize) =
-        bincode::borrow_decode_from_slice_untrusted(data, config).map_err(|e| {
-            PlatformDeserializationError(format!("unable to deserialize {}: {}", what, e))
+        bincode::borrow_decode_from_slice_untrusted(window, config).map_err(|e| {
+            if window.len() < data.len() {
+                PlatformDeserializationError(format!(
+                    "unable to deserialize {what}: its typed definitions do not end within \
+                     the {max_definitions_size} bytes a node stores a contract in"
+                ))
+            } else {
+                PlatformDeserializationError(format!("unable to deserialize {}: {}", what, e))
+            }
         })?;
-    format.ensure_one_form(data.get(..consumed).unwrap_or_default())?;
+    format.ensure_one_form(window.get(..consumed).unwrap_or_default())?;
     Ok((format, consumed))
 }
+
+/// The format version of a contract of typed definitions, as its bytes start.
+const DEFINITIONS_FORMAT_VERSION: u32 = 3;
 
 /// The contract an untrusted entry point builds from `format`.
 ///
@@ -395,7 +423,7 @@ fn decode_serialization_format_untrusted<C: Config>(
 /// format from its schemas with its compiled types checked against what they compile to,
 /// and one of typed definitions stopped once its document types compile to more than a node
 /// stores, which is no rule of registration but a check of its own after the build
-/// ([`DataContract::try_from_untrusted_format_under_registration_rules`]). Without
+/// (`DataContract::try_from_untrusted_format_under_registration_rules`). Without
 /// validation nothing vouches for the bytes and no
 /// rule is applied, so the build is the one for bytes nothing has authenticated
 /// ([`DataContract::try_from_unauthenticated_stored_format`]): a contract in the stored
@@ -405,27 +433,21 @@ fn decode_serialization_format_untrusted<C: Config>(
 /// is held to what a node stores before and while its document types are built. A contract a
 /// node stores builds to the contract a node reads.
 ///
-/// A contract of typed definitions is first held to `max_serialized_size`, in either mode, on
-/// the `encoded_size` bytes it was decoded from: a transition is smaller than that and carries
-/// the whole contract, and a node stores one in no more, so larger bytes are no node's. The
-/// walk of registration, which both modes run before a document type is built, visits the
-/// contract's definitions once for each document type, and that size is what bounds it.
+/// The rules of registration are compiled with the `validation` feature. A build without it
+/// that asks for full validation reads a contract of schemas with the checks it has, as it
+/// always did. The build of a contract of typed definitions has none without the feature and
+/// refuses to register one, so such a contract is read here without validation, with the
+/// bounded build: a client built without the feature reads the contract a node answers with
+/// from protocol version 16, and what it wrote with one, as it reads a contract of schemas.
 fn build_untrusted(
     format: DataContractInSerializationFormat,
-    encoded_size: usize,
     full_validation: bool,
     platform_version: &PlatformVersion,
 ) -> Result<DataContract, ProtocolError> {
-    let max_serialized_size = platform_version.dpp.contract_versions.max_serialized_size as usize;
-    if matches!(format, DataContractInSerializationFormat::V3(_))
-        && encoded_size > max_serialized_size
-    {
-        return Err(PlatformDeserializationError(format!(
-            "unable to deserialize DataContract: its typed definitions take {encoded_size} \
-             bytes, and a node stores a contract in at most {max_serialized_size}"
-        )));
-    }
-    let built = if full_validation {
+    let registration_rules_apply = full_validation
+        && (cfg!(feature = "validation")
+            || !matches!(format, DataContractInSerializationFormat::V3(_)));
+    let built = if registration_rules_apply {
         DataContract::try_from_untrusted_format_under_registration_rules(format, platform_version)
     } else {
         DataContract::try_from_unauthenticated_stored_format(
@@ -481,11 +503,14 @@ impl PlatformDeserializableWithPotentialValidationFromVersionedStructureUntruste
     where
         Self: Sized,
     {
-        let (data_contract_in_serialization_format, len) =
-            decode_serialization_format_untrusted(data, no_limit_config(), "DataContract")?;
+        let (data_contract_in_serialization_format, _) = decode_serialization_format_untrusted(
+            data,
+            no_limit_config(),
+            "DataContract",
+            platform_version,
+        )?;
         build_untrusted(
             data_contract_in_serialization_format,
-            len,
             full_validation,
             platform_version,
         )
@@ -524,12 +549,15 @@ impl PlatformDeserializableWithBytesLenFromVersionedStructureUntrusted for DataC
     where
         Self: Sized,
     {
-        let (data_contract_in_serialization_format, len) =
-            decode_serialization_format_untrusted(data, no_limit_config(), "DataContract")?;
+        let (data_contract_in_serialization_format, len) = decode_serialization_format_untrusted(
+            data,
+            no_limit_config(),
+            "DataContract",
+            platform_version,
+        )?;
         Ok((
             build_untrusted(
                 data_contract_in_serialization_format,
-                len,
                 full_validation,
                 platform_version,
             )?,
@@ -569,15 +597,15 @@ impl PlatformLimitDeserializableFromVersionedStructureUntrusted for DataContract
     where
         Self: Sized,
     {
-        let (data_contract_in_serialization_format, len) = decode_serialization_format_untrusted(
+        let (data_contract_in_serialization_format, _) = decode_serialization_format_untrusted(
             data,
             contract_limit_config(),
             "DataContract with limit",
+            platform_version,
         )?;
         // we always want to validate when we have a limit, because limit means the data isn't coming from Drive
         build_untrusted(
             data_contract_in_serialization_format,
-            len,
             true,
             platform_version,
         )

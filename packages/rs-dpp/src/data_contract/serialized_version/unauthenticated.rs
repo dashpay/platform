@@ -131,15 +131,30 @@ impl DataContract {
     ///
     /// The steps before this one are the caller's: the bytes held to the size of their
     /// format, decoded under a memory budget, and read to their last byte.
+    ///
+    /// At a protocol version that builds no document type from a definition (before 16) a
+    /// contract in format version 3 is refused by its build as not supported, as it always
+    /// was, without the walk.
     pub fn try_from_unauthenticated_stored_format(
         value: DataContractInSerializationFormat,
         platform_version: &PlatformVersion,
     ) -> Result<Self, UnauthenticatedContractError> {
-        value
-            .ensure_definitions_walk_before_unvalidated_build(platform_version)
-            .map_err(UnauthenticatedContractError::DefinitionsWalk)?;
-        if let Some(refusal) = first_index_listing_too_many_properties(&value) {
-            return Err(refusal);
+        // A protocol version that builds no document type from a definition refuses a
+        // contract of them in its build, as it always did, and has no walk of them to run
+        let builds_definitions = platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .class_method_versions
+            .create_document_types_from_definitions
+            .is_some();
+        if builds_definitions {
+            value
+                .ensure_definitions_walk_before_unvalidated_build(platform_version)
+                .map_err(UnauthenticatedContractError::DefinitionsWalk)?;
+            if let Some(refusal) = first_index_listing_too_many_properties(&value) {
+                return Err(refusal);
+            }
         }
         Self::built_within_the_compiled_size_cap(value, false, platform_version)
     }
@@ -155,7 +170,12 @@ impl DataContract {
     /// holds a contract to it in a step of its own, after the contract is built
     /// (`DataContract::validate_compiled_size`). A reader that asks for full validation
     /// would otherwise build a contract whole that no node stores.
-    pub fn try_from_untrusted_format_under_registration_rules(
+    ///
+    /// Kept to the contract's own readers: the walk of registration runs before the first
+    /// document type is counted, and costs the number of document types times the size of
+    /// the definitions, so the caller must have held the bytes the format was decoded from to
+    /// `max_serialized_size`, as the untrusted decoders do.
+    pub(in crate::data_contract) fn try_from_untrusted_format_under_registration_rules(
         value: DataContractInSerializationFormat,
         platform_version: &PlatformVersion,
     ) -> Result<Self, UnauthenticatedContractError> {

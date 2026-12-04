@@ -87,6 +87,17 @@ pub enum ContractKeptAsStored {
     #[error("the contract read back from its typed definitions is another contract")]
     HoldsAnotherContract,
 
+    /// The rules of registration admit the contract read from its schemas and refuse it read
+    /// from its definitions. They were written for schemas first, and hold a definition to
+    /// more in places: the `$defs` of a contract with no document type are checked as
+    /// definitions and not as schemas. A client that reads a contract under full validation
+    /// would be refused the contract it read before the rewrite.
+    #[error(
+        "the rules of registration admit the contract from its schemas and refuse it from its \
+         typed definitions: {0}"
+    )]
+    RefusedFromDefinitionsUnderRegistrationRules(String),
+
     /// The contract read back from its definitions is not stored in the bytes written for it,
     /// or is not stored at all.
     #[error("the contract read back from its typed definitions is not stored as it was rewritten{}", .0.as_ref().map(|error| format!(": {error}")).unwrap_or_default())]
@@ -148,10 +159,13 @@ impl DataContract {
     ///    the type's documents are checked against.
     /// 6. The two are the same contract in every other field
     ///    ([`DataContract::declares_the_same_as`]).
-    /// 7. Storing the contract read back gives the bytes written, within the two sizes a
+    /// 7. A reader that applies the rules of registration, as a client reading under full
+    ///    validation does, is not refused from the definitions a contract it read from the
+    ///    schemas.
+    /// 8. Storing the contract read back gives the bytes written, within the two sizes a
     ///    stored contract is held to (`max_serialized_size`, `max_compiled_contract_size`):
     ///    a contract stored before protocol version 15 was never held to the second.
-    /// 8. The definitions take no more bytes than `stored`: the rewrite keeps the storage
+    /// 9. The definitions take no more bytes than `stored`: the rewrite keeps the storage
     ///    flags of the element a contract is stored in, which account for the bytes it was
     ///    stored in. Definitions take about half the bytes of the schemas they stand for,
     ///    and more only where there is next to nothing to declare: a contract with no
@@ -195,9 +209,13 @@ fn rewritten(
     if matches!(format, DataContractInSerializationFormat::V3(_)) {
         return Ok(None);
     }
-    let loaded =
-        DataContract::try_from_platform_versioned(format, false, &mut vec![], platform_version)
-            .map_err(|error| ContractKeptAsStored::DoesNotLoad(error.to_string()))?;
+    let loaded = DataContract::try_from_platform_versioned(
+        format.clone(),
+        false,
+        &mut vec![],
+        platform_version,
+    )
+    .map_err(|error| ContractKeptAsStored::DoesNotLoad(error.to_string()))?;
 
     let definitions = DataContractInSerializationFormatV3::try_from_data_contract_for_storage(
         &loaded,
@@ -209,7 +227,7 @@ fn rewritten(
         .map_err(|error| ContractKeptAsStored::DefinitionsDoNotBuild(error.to_string()))?;
     let read_back = DataContract::versioned_deserialize_trusted(&bytes, false, platform_version)
         .map_err(|error| ContractKeptAsStored::DefinitionsDoNotBuild(error.to_string()))?;
-    DataContract::try_from_unauthenticated_stored_format(definitions, platform_version)
+    DataContract::try_from_unauthenticated_stored_format(definitions.clone(), platform_version)
         .map_err(|error| ContractKeptAsStored::NotReadFromAProof(error.to_string()))?;
 
     for (name, document_type) in loaded.document_types() {
@@ -239,6 +257,27 @@ fn rewritten(
     }
     if !read_back.declares_the_same_as(&loaded, platform_version) {
         return Err(ContractKeptAsStored::HoldsAnotherContract);
+    }
+
+    // The definitions are read under the rules of registration first: most contracts pass,
+    // and only one that does not has its schemas read under them too
+    if let Err(refusal) =
+        DataContract::try_from_platform_versioned(definitions, true, &mut vec![], platform_version)
+    {
+        let admitted_from_schemas = DataContract::try_from_platform_versioned(
+            format.into_schema_form(),
+            true,
+            &mut vec![],
+            platform_version,
+        )
+        .is_ok();
+        if admitted_from_schemas {
+            return Err(
+                ContractKeptAsStored::RefusedFromDefinitionsUnderRegistrationRules(
+                    refusal.to_string(),
+                ),
+            );
+        }
     }
 
     let stored_again = read_back

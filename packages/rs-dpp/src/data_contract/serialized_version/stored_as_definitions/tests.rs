@@ -323,6 +323,99 @@ fn should_keep_a_contract_over_a_size_a_stored_contract_is_held_to() {
     );
 }
 
+/// A contract of tokens alone, stored with its schemas, whose `$defs` are `schema_defs`.
+fn tokens_alone_stored_with(schema_defs: Option<BTreeMap<String, Value>>) -> Vec<u8> {
+    let DataContractInSerializationFormat::V1(mut format) =
+        decoded(&stored_with_schemas(BTreeMap::new(), schema_defs))
+    else {
+        panic!("expected format version 1");
+    };
+    format.tokens.insert(
+        0,
+        TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive()),
+    );
+    encoded(DataContractInSerializationFormat::V1(format))
+}
+
+/// The rules of registration do not check the `$defs` of a contract with no document type
+/// from its schemas, and hold them to the rules of a document type from its definitions. A
+/// contract of tokens alone with a definition those rules refuse, which no document type
+/// uses, is read under full validation from its schemas, and would be refused from its
+/// definitions: a client reading it that way would lose a contract it read before the
+/// rewrite. It is kept as stored. With a definition the rules admit it is rewritten.
+#[test]
+fn should_keep_a_contract_a_validated_read_admits_from_its_schemas_and_not_its_definitions() {
+    let latest = PlatformVersion::latest();
+    let with_definition = |definition: Value| {
+        tokens_alone_stored_with(Some(
+            [("word".to_string(), definition)].into_iter().collect(),
+        ))
+    };
+
+    let refused_as_a_definition =
+        with_definition(platform_value!({ "type": "string", "maxBytes": 0u64 }));
+    DataContract::versioned_deserialize_trusted(&refused_as_a_definition, true, latest)
+        .expect("expected the rules of registration to admit the contract from its schemas");
+    let kept = kept(&refused_as_a_definition);
+    assert_matches!(
+        &kept,
+        ContractKeptAsStored::RefusedFromDefinitionsUnderRegistrationRules(refusal)
+            if refusal.contains("$defs.word"),
+        "{kept}"
+    );
+
+    let admitted = with_definition(platform_value!({ "type": "string", "maxLength": 5u64 }));
+    let StoredContractAsDefinitions::Rewritten(rewritten) = outcome_of(&admitted) else {
+        panic!("expected a contract the rules admit in both forms to be rewritten");
+    };
+    DataContract::versioned_deserialize_trusted(&rewritten, true, latest)
+        .expect("expected the rules of registration to admit the rewritten contract");
+}
+
+/// A contract the rules of registration refuse today in both forms, as some contracts
+/// registered under earlier rules are, is rewritten: a validated read of it is refused before
+/// the rewrite and after it, and every other reader gets the same contract.
+#[test]
+fn should_rewrite_a_contract_a_validated_read_refuses_in_both_forms() {
+    let latest = PlatformVersion::latest();
+    // A document type of more properties than the rules of registration admit is read
+    // without validation, and refused under them from a schema and from a definition
+    let properties: Vec<(Value, Value)> = (0..101u64)
+        .map(|position| {
+            (
+                Value::Text(format!("p{position}")),
+                platform_value!({ "type": "string", "maxLength": 63u64, "position": position }),
+            )
+        })
+        .collect();
+    let stored = stored_with_schemas(
+        [(
+            "note".to_string(),
+            platform_value!({
+                "type": "object",
+                "properties": Value::Map(properties),
+                "additionalProperties": false,
+            }),
+        )]
+        .into_iter()
+        .collect(),
+        None,
+    );
+    DataContract::versioned_deserialize_trusted(&stored, true, latest)
+        .expect_err("expected the rules of registration to refuse the contract from its schemas");
+    let StoredContractAsDefinitions::Rewritten(rewritten) = outcome_of(&stored) else {
+        panic!(
+            "expected the contract to be rewritten: {:?}",
+            outcome_of(&stored)
+        );
+    };
+    DataContract::versioned_deserialize_trusted(&rewritten, true, latest).expect_err(
+        "expected the rules of registration to refuse the contract from its definitions",
+    );
+    DataContract::versioned_deserialize_trusted(&rewritten, false, latest)
+        .expect("expected a node to read the rewritten contract");
+}
+
 /// The rewrite never grows a stored contract: the element it is stored in keeps its storage
 /// flags, which account for the bytes it was stored in. Definitions take more bytes only
 /// where there is next to nothing to declare. A contract with no document type whose `$defs`
@@ -331,19 +424,7 @@ fn should_keep_a_contract_over_a_size_a_stored_contract_is_held_to() {
 /// rewritten to the same number of bytes.
 #[test]
 fn should_keep_a_contract_whose_definitions_take_more_bytes_than_it_is_stored_in() {
-    let of_a_token_alone = |schema_defs: Option<BTreeMap<String, Value>>| {
-        let DataContractInSerializationFormat::V1(mut format) =
-            decoded(&stored_with_schemas(BTreeMap::new(), schema_defs))
-        else {
-            panic!("expected format version 1");
-        };
-        format.tokens.insert(
-            0,
-            TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive()),
-        );
-        encoded(DataContractInSerializationFormat::V1(format))
-    };
-    let with_empty_defs = of_a_token_alone(Some(BTreeMap::new()));
+    let with_empty_defs = tokens_alone_stored_with(Some(BTreeMap::new()));
     assert_eq!(
         kept(&with_empty_defs),
         ContractKeptAsStored::TakesMoreBytes {
@@ -352,7 +433,7 @@ fn should_keep_a_contract_whose_definitions_take_more_bytes_than_it_is_stored_in
         }
     );
 
-    let without_defs = of_a_token_alone(None);
+    let without_defs = tokens_alone_stored_with(None);
     let StoredContractAsDefinitions::Rewritten(rewritten) = outcome_of(&without_defs) else {
         panic!("expected a contract that declares nothing to be rewritten");
     };
