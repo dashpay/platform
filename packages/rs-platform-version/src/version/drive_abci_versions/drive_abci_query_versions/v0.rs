@@ -24,7 +24,14 @@ pub const DRIVE_ABCI_QUERY_VERSIONS_V0: DriveAbciQueryVersions = DriveAbciQueryV
         max_version: 0,
         default_current_version: 0,
     },
+    document_sub_queries: None,
+    chained_document_query: None,
     document_history: FeatureVersionBounds {
+        min_version: 0,
+        max_version: 0,
+        default_current_version: 0,
+    },
+    private_document_entries: FeatureVersionBounds {
         min_version: 0,
         max_version: 0,
         default_current_version: 0,
@@ -226,6 +233,16 @@ pub const DRIVE_ABCI_QUERY_VERSIONS_V0: DriveAbciQueryVersions = DriveAbciQueryV
             max_version: 0,
             default_current_version: 0,
         },
+        emergency_switches: FeatureVersionBounds {
+            min_version: 0,
+            max_version: 0,
+            default_current_version: 0,
+        },
+        emergency_switch_flips: FeatureVersionBounds {
+            min_version: 0,
+            max_version: 0,
+            default_current_version: 0,
+        },
     },
     system: DriveAbciQuerySystemVersions {
         version_upgrade_state: FeatureVersionBounds {
@@ -409,5 +426,7 @@ pub const DRIVE_ABCI_QUERY_VERSIONS_V0: DriveAbciQueryVersions = DriveAbciQueryV
             max_version: 0,
             default_current_version: 0,
         },
+        recent_address_balance_changes_max_blocks: 100,
+        recent_compacted_address_balance_changes_max_ranges: 25,
     },
 };

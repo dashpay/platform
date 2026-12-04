@@ -1,6 +1,28 @@
 import Foundation
 import SwiftDashSDK
 
+/// Outpoint of the asset lock a fresh fixed-amount shield built, so its
+/// progress follows that exact lock rather than any untagged row.
+///
+/// Filled synchronously by the SDK's `onAssetLockBuilt` handler, on the
+/// FFI worker thread, before the lock's row is persisted; read on the main
+/// actor. Hence the lock: a hop to the main actor could let the row arrive
+/// before the outpoint.
+final class BuiltOutPointRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: String?
+
+    func record(_ outPointHex: String) {
+        lock.withLock { recorded = outPointHex }
+    }
+
+    /// `PersistentAssetLock.outPointHex` of the built lock, `nil` until
+    /// the lock is built.
+    var outPointHex: String? {
+        lock.withLock { recorded }
+    }
+}
+
 /// Per-slot state owned by a single shielded fund-from-asset-lock
 /// attempt.
 ///
@@ -36,10 +58,13 @@ final class ShieldedFundFromAssetLockController: ObservableObject {
         /// address-funding sibling there's no proof-attested
         /// balance to surface here.
         case completed
-        /// Failure terminal state. Message is shown inline in the
-        /// progress view's step 4; the row stays in the
-        /// coordinator's map until the user dismisses it manually.
-        case failed(String)
+        /// Failure terminal state, presented by `PaymentFailure` from
+        /// Rust's payment class. Its message is shown inline in the
+        /// progress view's step 4, and its action says what may run
+        /// again (a retry, or only the resume of the held lock). The row
+        /// stays in the coordinator's map until the user dismisses it
+        /// manually.
+        case failed(PaymentFailure)
 
         /// Whether the controller is currently holding its slot.
         /// Used by the Resumable Funding surface to hide orphan
@@ -48,12 +73,25 @@ final class ShieldedFundFromAssetLockController: ObservableObject {
         /// lists during the broadcast-to-success window, letting
         /// the user race a duplicate Resume tap against the
         /// original FFI call.
+        /// What may run on a `.failed` slot again is decided by
+        /// `permitsSubmit` from the failure's payment class.
         var isActive: Bool {
             switch self {
             case .inFlight:
                 return true
             case .idle, .completed, .failed:
                 return false
+            }
+        }
+
+        /// Whether an operation resuming `resuming` (`nil` for a fresh
+        /// shield) may start from this phase: from `.idle`, and from
+        /// `.failed` only as its class allows.
+        func permitsSubmit(resuming: AssetLockBuiltOutPoint?) -> Bool {
+            switch self {
+            case .idle: return true
+            case .failed(let failure): return failure.permitsRestart(resuming: resuming)
+            case .inFlight, .completed: return false
             }
         }
     }
@@ -88,6 +126,21 @@ final class ShieldedFundFromAssetLockController: ObservableObject {
     /// normally share the wallet's default shielded recipient).
     private(set) var operationId: String?
 
+    /// For a fresh fixed-amount shield (`"shield:..."`), where the SDK
+    /// reports the outpoint of the lock this operation built; the progress
+    /// matches only that row. `nil` for drains and resumes, which name
+    /// their lock in `operationId`. Not published: the recorder is filled
+    /// before the lock's row is inserted, and that insertion re-renders the
+    /// progress section through its `@Query`.
+    var builtOutPoint: BuiltOutPointRecorder?
+
+    /// `true` when the current operation only finishes an asset lock that
+    /// already exists (a generic resume or a Max Resume): nothing is built,
+    /// so the progress must not say so. Cleared by every accepted `submit`;
+    /// the caller sets it after a submit that scheduled a resume body. A
+    /// `"resume:"` id is read as a resume either way.
+    @Published var isResumingExistingLock = false
+
     /// Active funding task. Holds a reference so the coordinator's
     /// stash retains the work until completion; cancellation isn't
     /// wired today (the FFI call doesn't yet support clean abort).
@@ -105,25 +158,33 @@ final class ShieldedFundFromAssetLockController: ObservableObject {
     ///   - `.completed`: re-submitting after success would flip the
     ///     UI from "Done" back to a spinner before failing on the
     ///     consumed lock.
-    /// `.idle` and `.failed` are allowed — the coordinator drives
-    /// the legitimate-restart flow through them (a user retries a
-    /// failure via `failed → submit`).
+    ///   - `.failed` whose class does not allow this operation
+    ///     (`Phase.permitsSubmit`): a fresh shield only after a
+    ///     failure that released the slot (any `.notSent`), a resume
+    ///     only of the lock a held failure names.
     ///
     /// `operationId` names the operation the body performs (see
-    /// `operationId`). `body` performs the actual FFI call. It runs
+    /// `operationId`), `resuming` the lock it resumes (`nil` for a fresh
+    /// shield). `body` performs the actual FFI call. It runs
     /// detached on a background priority. Unlike the address-funding
     /// sibling, the FFI returns `Void` — the shielded note arrives via
     /// the next sync, not from the broadcast call — so the controller
     /// flips `phase` to `.completed` (no balance payload) / `.failed`
     /// accordingly.
-    func submit(operationId: String, body: @escaping () async throws -> Void) {
-        switch phase {
-        case .idle, .failed:
-            break
-        case .inFlight, .completed:
-            return
-        }
+    ///
+    /// Returns `true` when it started the task, `false` when the phase
+    /// refused it. Callers that count running bodies read this rather
+    /// than inferring acceptance from the controller's state.
+    @discardableResult
+    func submit(
+        operationId: String,
+        resuming: AssetLockBuiltOutPoint? = nil,
+        body: @escaping () async throws -> Void
+    ) -> Bool {
+        guard phase.permitsSubmit(resuming: resuming) else { return false }
         self.operationId = operationId
+        // A reused controller must not carry the previous run's kind.
+        isResumingExistingLock = false
         phase = .inFlight
         lastSubmittedAt = Date()
         task = Task { [weak self] in
@@ -133,10 +194,12 @@ final class ShieldedFundFromAssetLockController: ObservableObject {
                     self?.phase = .completed
                 }
             } catch {
+                let failure = PaymentFailure(error)
                 await MainActor.run {
-                    self?.phase = .failed(error.localizedDescription)
+                    self?.phase = .failed(failure)
                 }
             }
         }
+        return true
     }
 }

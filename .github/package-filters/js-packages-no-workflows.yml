@@ -19,6 +19,9 @@
 '@dashevo/decision-proposals-contract': &decision-proposals-contract
   - packages/decision-proposals-contract/**
 
+'@dashevo/token-market-contract': &token-market-contract
+  - packages/token-market-contract/**
+
 '@dashevo/dashpay-contract': &dashpay-contract
   - packages/dashpay-contract/**
 
@@ -47,6 +50,7 @@
   - *app-connect-contract
   - *moderation-charters-contract
   - *decision-proposals-contract
+  - *token-market-contract
   - packages/rs-platform-serialization/**
   - packages/rs-platform-serialization-derive/**
   - packages/rs-platform-value/**
@@ -69,6 +73,7 @@
 
 '@dashevo/wasm-dpp2': &wasm-dpp2
   - packages/wasm-dpp2/**
+  - packages/scripts/build-wasm.sh
   - *wasm-dpp
 
 '@dashevo/dapi-grpc': &dapi-grpc
@@ -116,6 +121,7 @@ dashmate:
 
 '@dashevo/wasm-sdk': &wasm-sdk
   - packages/wasm-sdk/**
+  - packages/scripts/build-wasm.sh
   - packages/rs-drive-proof-verifier/**
   - packages/rs-sdk/**
   - packages/rs-dapi-client/**

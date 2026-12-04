@@ -2,8 +2,10 @@
 """Validate and summarize the Kotlin/Swift executable parity manifest.
 
 The manifest is JSON (and therefore valid YAML) so this checker depends only on
-the Python standard library.  Run with ``--write-summary`` after an intentional
-manifest change; CI runs in check mode and rejects a stale generated summary.
+the Python standard library.  The rendered summary is not committed: CI
+validates the manifest and appends ``--print-summary`` output to the job
+summary, and ``--write-summary [PATH]`` renders it locally (the default path is
+git-ignored).
 """
 
 from __future__ import annotations
@@ -438,25 +440,24 @@ def render_summary(manifest: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def check_summary(summary_path: Path, expected: str) -> None:
-    try:
-        actual = summary_path.read_text(encoding="utf-8")
-    except FileNotFoundError as exc:
-        raise ManifestError(
-            f"generated summary is missing: {summary_path}; run with --write-summary"
-        ) from exc
-    if actual != expected:
-        raise ManifestError(
-            f"generated summary is stale: {summary_path}; run with --write-summary"
-        )
-
-
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
-    parser.add_argument("--summary", type=Path, default=DEFAULT_SUMMARY)
-    parser.add_argument("--write-summary", action="store_true")
+    parser.add_argument(
+        "--print-summary",
+        action="store_true",
+        help="print the rendered Markdown summary to stdout (the status line goes to stderr)",
+    )
+    parser.add_argument(
+        "--write-summary",
+        nargs="?",
+        type=Path,
+        const=DEFAULT_SUMMARY,
+        default=None,
+        metavar="PATH",
+        help=f"write the rendered Markdown summary to PATH (default: {DEFAULT_SUMMARY})",
+    )
     return parser.parse_args(argv)
 
 
@@ -464,23 +465,27 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     repo_root = args.repo_root.resolve()
     manifest_path = args.manifest if args.manifest.is_absolute() else repo_root / args.manifest
-    summary_path = args.summary if args.summary.is_absolute() else repo_root / args.summary
     try:
         manifest = load_manifest(manifest_path)
         validate_manifest(manifest, repo_root)
-        expected = render_summary(manifest)
-        if args.write_summary:
+        summary = render_summary(manifest)
+        if args.write_summary is not None:
+            summary_path = (
+                args.write_summary
+                if args.write_summary.is_absolute()
+                else repo_root / args.write_summary
+            )
             summary_path.parent.mkdir(parents=True, exist_ok=True)
-            summary_path.write_text(expected, encoding="utf-8")
-        else:
-            check_summary(summary_path, expected)
+            summary_path.write_text(summary, encoding="utf-8")
     except (ManifestError, OSError) as exc:
         print(f"SDK parity manifest check failed:\n{exc}", file=sys.stderr)
         return 1
-    print(
-        f"SDK parity manifest OK: {len(manifest['capabilities'])} capabilities; "
-        f"summary {'written' if args.write_summary else 'current'}"
-    )
+    if args.print_summary:
+        sys.stdout.write(summary)
+    status = f"SDK parity manifest OK: {len(manifest['capabilities'])} capabilities"
+    if args.write_summary is not None:
+        status += f"; summary written to {summary_path}"
+    print(status, file=sys.stderr if args.print_summary else sys.stdout)
     return 0
 
 

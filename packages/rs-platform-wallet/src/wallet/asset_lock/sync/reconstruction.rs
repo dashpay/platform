@@ -50,40 +50,9 @@ use key_wallet_manager::{WalletId, WalletManager};
 use tokio::sync::RwLock;
 
 use crate::changeset::changeset::AssetLockChangeSet;
+use crate::wallet::asset_lock::funding_account::funding_family;
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::platform_wallet::PlatformWalletInfo;
-
-/// Map a record's owning account to the asset-lock funding family it
-/// implies. `None` for every non-funding account (standard, CoinJoin,
-/// provider keys, DashPay, …) — those records never yield a
-/// reconstruction.
-///
-/// For [`AccountType::IdentityTopUp`] the account key *is* the
-/// registration index, so the destination identity index is recovered
-/// exactly. The singleton families (registration, invitation, unbound
-/// top-up, address top-ups) don't encode their destination index in the
-/// account — the credit-output address is just "next unused" there — so
-/// the index is not recoverable from chain and reconstruction reports 0
-/// (see [`reconstruct_candidates`]).
-fn funding_family(account_type: &AccountType) -> Option<(AssetLockFundingType, u32)> {
-    match account_type {
-        AccountType::IdentityRegistration => Some((AssetLockFundingType::IdentityRegistration, 0)),
-        AccountType::IdentityTopUp { registration_index } => {
-            Some((AssetLockFundingType::IdentityTopUp, *registration_index))
-        }
-        AccountType::IdentityTopUpNotBoundToIdentity => {
-            Some((AssetLockFundingType::IdentityTopUpNotBound, 0))
-        }
-        AccountType::IdentityInvitation => Some((AssetLockFundingType::IdentityInvitation, 0)),
-        AccountType::AssetLockAddressTopUp => {
-            Some((AssetLockFundingType::AssetLockAddressTopUp, 0))
-        }
-        AccountType::AssetLockShieldedAddressTopUp => {
-            Some((AssetLockFundingType::AssetLockShieldedAddressTopUp, 0))
-        }
-        _ => None,
-    }
-}
 
 /// Lock-free pre-filter: does this record even *look* like an
 /// asset-lock funding record for one of this wallet's funding
@@ -232,6 +201,7 @@ fn reconstruct_candidates(
             let (status, proof) = recovered_status(record, out_point);
             Some(TrackedAssetLock {
                 operation_id: None,
+                shielded_recipient: None,
                 out_point,
                 transaction: record.transaction.clone(),
                 account_index,
@@ -542,7 +512,6 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use dashcore::hashes::Hash;
     use dashcore::{BlockHash, Network, OutPoint, Transaction};
     use key_wallet::account::account_type::StandardAccountType;
     use key_wallet::account::AccountType;
@@ -660,6 +629,7 @@ mod tests {
 
         let info = PlatformWalletInfo {
             observed_input_conflicts: Default::default(),
+            finalized_spends: Default::default(),
             core_wallet: ctx.managed_wallet,
             generation: std::sync::Arc::new(WalletGeneration::new()),
             identity_manager: IdentityManager::new(),
@@ -667,6 +637,8 @@ mod tests {
             dpns_name_states: BTreeMap::new(),
             dashpay_backfill: Default::default(),
             rewind_barrier: Default::default(),
+            tracked_collaterals: Default::default(),
+            funding_issuance_floors: Default::default(),
         };
         assert_eq!(
             funding_account_index(&info, &txid),
@@ -766,6 +738,7 @@ mod tests {
                 out_point,
                 TrackedAssetLock {
                     operation_id: None,
+                    shielded_recipient: None,
                     out_point,
                     transaction: tx.clone(),
                     account_index: 0,
@@ -1002,6 +975,7 @@ mod tests {
                     out_point,
                     TrackedAssetLock {
                         operation_id: None,
+                        shielded_recipient: None,
                         out_point,
                         transaction: tx.clone(),
                         account_index: 0,

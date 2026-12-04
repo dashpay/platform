@@ -131,6 +131,102 @@ export interface DataContractJSON {
 }
 
 /**
+ * The contract a DataContractCreateTransition or DataContractUpdateTransition carries, as a
+ * plain object, told apart by its `$formatVersion`. Through protocol version 15 a transition
+ * carries format version 0 or 1: the document types as `documentSchemas` and the shared
+ * definitions as `schemaDefs`, JSON schemas. From protocol version 16 it carries format version
+ * 3: the same declarations as typed definitions, `documentDefinitions` and `definitions`, each
+ * written as the schema it declares. A standalone contract and a query's answer are always a
+ * `DataContractObject`.
+ */
+export type CarriedDataContractObject =
+    | CarriedSchemasDataContractObject
+    | CarriedDefinitionsDataContractObject;
+
+/**
+ * The fields every carried contract object has, as `toObject()` writes them: plain data, not
+ * the live classes. Identifiers are bytes, the 64-bit time fields `bigint` and the epochs
+ * numbers, a field the contract leaves out `undefined`, and the config, each group and each
+ * token a plain object (a group's members keyed by base58 identifier). Format version 0
+ * (before protocol version 9) carries no time fields, groups, tokens, keywords or description.
+ */
+export interface CarriedDataContractObjectFields {
+    id: Uint8Array;
+    ownerId: Uint8Array;
+    version: number;
+    config: { $formatVersion: string; [key: string]: unknown };
+    createdAt?: bigint;
+    updatedAt?: bigint;
+    createdAtBlockHeight?: bigint;
+    updatedAtBlockHeight?: bigint;
+    createdAtEpoch?: number;
+    updatedAtEpoch?: number;
+    groups?: Record<string, {
+        $formatVersion: string;
+        members: Record<string, number>;
+        requiredPower: number;
+    }>;
+    tokens?: Record<string, { $formatVersion: string; [key: string]: unknown }>;
+    keywords?: string[];
+    description?: string;
+}
+
+/** A carried contract in format version 0 or 1, its document types as schemas. */
+export interface CarriedSchemasDataContractObject extends CarriedDataContractObjectFields {
+    $formatVersion: "0" | "1";
+    documentSchemas: Record<string, object>;
+    schemaDefs?: Record<string, object>;
+}
+
+/** A carried contract in format version 3 (protocol version 16), its document types as typed definitions. */
+export interface CarriedDefinitionsDataContractObject extends CarriedDataContractObjectFields {
+    $formatVersion: "3";
+    documentDefinitions: Record<string, object>;
+    definitions?: Record<string, object>;
+}
+
+/**
+ * What the `fromObject()` of a contract create or update transition reads as its carried
+ * contract: a `CarriedDataContractObject`, with what the reader defaults or takes as absent
+ * left out or `null`: the config (a default config is taken) and the shared definitions
+ * (`schemaDefs` or `definitions`).
+ */
+export type CarriedDataContractObjectInput =
+    | (Omit<CarriedSchemasDataContractObject, "config" | "schemaDefs"> & {
+        config?: CarriedDataContractObjectFields["config"];
+        schemaDefs?: Record<string, object> | null;
+    })
+    | (Omit<CarriedDefinitionsDataContractObject, "config" | "definitions"> & {
+        config?: CarriedDataContractObjectFields["config"];
+        definitions?: Record<string, object> | null;
+    });
+
+/** CarriedDataContractObject serialized as JSON (with string identifiers). */
+export type CarriedDataContractJSON =
+    | CarriedSchemasDataContractJSON
+    | CarriedDefinitionsDataContractJSON;
+
+/** A carried contract in format version 0 or 1, as JSON. */
+export interface CarriedSchemasDataContractJSON extends DataContractJSON {
+    $formatVersion: "0" | "1";
+    schemaDefs?: Record<string, object> | null;
+}
+
+/** A carried contract in format version 3 (protocol version 16), as JSON. */
+export interface CarriedDefinitionsDataContractJSON {
+    $formatVersion: "3";
+    id: string;
+    ownerId: string;
+    version: number;
+    documentDefinitions: Record<string, object>;
+    definitions?: Record<string, object> | null;
+    config?: DataContractConfig;
+    groups?: Record<number, object>;
+    tokens?: Record<number, object>;
+    [key: string]: unknown;
+}
+
+/**
  * DataContract configuration.
  */
 export interface DataContractConfig {
@@ -323,6 +419,20 @@ impl DataContractWasm {
                 tokens_configuration_from_js_value(v)
             })?
             .unwrap_or_default();
+        // A contract of structure version 0 holds no tokens: refuse them rather than drop them.
+        if !tokens.is_empty()
+            && platform_version
+                .dpp
+                .contract_versions
+                .contract_structure_version
+                == 0
+        {
+            return Err(WasmDppError::invalid_argument(format!(
+                "protocol version {} builds data contracts of structure version 0, which hold no \
+                 tokens",
+                platform_version.protocol_version
+            )));
+        }
 
         // Extract primitive fields via serde last (consumes options)
         let opts: DataContractOptions = serde_wasm_bindgen::from_value(options.into())
@@ -377,6 +487,21 @@ impl DataContractWasm {
         contract_value
             .set_value("documentSchemas", schema)
             .map_err(|err| WasmDppError::serialization(err.to_string()))?;
+
+        // A document type's token costs are checked against the contract's tokens when the
+        // contract is validated, so the tokens are part of what is parsed. The contract format
+        // reads token positions as text keys.
+        if !tokens.is_empty() {
+            let tokens_by_position: BTreeMap<String, &TokenConfiguration> = tokens
+                .iter()
+                .map(|(position, token)| (position.to_string(), token))
+                .collect();
+            let tokens_value = dpp::platform_value::to_value(&tokens_by_position)
+                .map_err(|e| WasmDppError::serialization(e.to_string()))?;
+            contract_value
+                .set_value("tokens", tokens_value)
+                .map_err(|err| WasmDppError::serialization(err.to_string()))?;
+        }
 
         let data_contract =
             DataContract::from_value(contract_value, opts.full_validation, &platform_version)?;
@@ -664,8 +789,15 @@ impl DataContractWasm {
         #[wasm_bindgen(unchecked_param_type = "Record<number, TokenConfiguration>")]
         tokens: &JsValue,
     ) -> WasmDppResult<()> {
-        self.0
-            .set_tokens(tokens_configuration_from_js_value(tokens)?);
+        let tokens = tokens_configuration_from_js_value(tokens)?;
+        // A contract of structure version 0 holds no tokens: refuse them rather than drop them,
+        // as the constructor does. An empty map leaves such a contract as it is.
+        if !tokens.is_empty() && matches!(self.0, DataContract::V0(_)) {
+            return Err(WasmDppError::invalid_argument(
+                "a data contract of structure version 0 holds no tokens",
+            ));
+        }
+        self.0.set_tokens(tokens);
         Ok(())
     }
 
@@ -977,7 +1109,10 @@ impl DataContractWasm {
     /// the version must rise by exactly one, the config and every existing
     /// document type follow their update rules, `schemaDefs` stay compatible,
     /// groups and tokens are kept, and an added token's pre-programmed
-    /// distributions may not start before the block time.
+    /// distributions may not start before the block time. From protocol
+    /// version 15 an update of a contract whose own schema names a key twice
+    /// in one object is refused whatever the new contract holds; no contract
+    /// built from JSON has such a schema.
     ///
     /// Returns the consensus errors a refused update would carry, each with
     /// the `code` a rejected transition reaches JS with, or an empty array
@@ -993,6 +1128,14 @@ impl DataContractWasm {
     /// exists, that group members, identities named by token configurations
     /// and appointed moderators exist, that references into other contracts
     /// resolve, and the signature, nonce and fees.
+    ///
+    /// From protocol version 16 the verdict depends on how this contract was
+    /// obtained. Call it on the contract fetched with a proof, which holds
+    /// the typed definitions the platform stores and is judged by the rules
+    /// the platform applies. A copy rebuilt with `fromJSON` or `fromBytes`,
+    /// or one fetched without a proof, holds JSON schemas and is judged by
+    /// the rules of protocol version 15, which can refuse an update the
+    /// platform accepts.
     ///
     /// `blockInfo` is the block the update would be executed in; only its
     /// time is read. `undefined` lets the device clock stand in for it.

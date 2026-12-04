@@ -144,6 +144,7 @@ pub const TEST_PLATFORM_V3: PlatformVersion = PlatformVersion {
                 keep_record_of_finished_yes_no_vote_poll: None,
                 clean_up_after_yes_no_vote_polls_end: None,
                 on_yes_no_vote_poll_finished: None,
+                evaluate_emergency_switches: None,
             },
             state_transition_processing: DriveAbciStateTransitionProcessingMethodVersions {
                 execute_event: 0,
@@ -204,5 +205,6 @@ pub const TEST_PLATFORM_V3: PlatformVersion = PlatformVersion {
     system_limits: SYSTEM_LIMITS_V1,
     consensus: ConsensusVersions {
         tenderdash_consensus_version: 1,
+        evidence: None,
     },
 };

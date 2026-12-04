@@ -298,6 +298,15 @@ Platform.waitForStateTransitionResult = {
   responseType: platform_pb.WaitForStateTransitionResultResponse
 };
 
+Platform.getRecentStateTransitionStatus = {
+  methodName: "getRecentStateTransitionStatus",
+  service: Platform,
+  requestStream: false,
+  responseStream: false,
+  requestType: platform_pb.GetRecentStateTransitionStatusRequest,
+  responseType: platform_pb.GetRecentStateTransitionStatusResponse
+};
+
 Platform.getConsensusParams = {
   methodName: "getConsensusParams",
   service: Platform,
@@ -404,6 +413,24 @@ Platform.getMasternodeYesNoVote = {
   responseStream: false,
   requestType: platform_pb.GetMasternodeYesNoVoteRequest,
   responseType: platform_pb.GetMasternodeYesNoVoteResponse
+};
+
+Platform.getEmergencySwitches = {
+  methodName: "getEmergencySwitches",
+  service: Platform,
+  requestStream: false,
+  responseStream: false,
+  requestType: platform_pb.GetEmergencySwitchesRequest,
+  responseType: platform_pb.GetEmergencySwitchesResponse
+};
+
+Platform.getEmergencySwitchFlips = {
+  methodName: "getEmergencySwitchFlips",
+  service: Platform,
+  requestStream: false,
+  responseStream: false,
+  requestType: platform_pb.GetEmergencySwitchFlipsRequest,
+  responseType: platform_pb.GetEmergencySwitchFlipsResponse
 };
 
 Platform.getPrefundedSpecializedBalance = {
@@ -683,6 +710,42 @@ Platform.getShieldedNullifiers = {
   responseStream: false,
   requestType: platform_pb.GetShieldedNullifiersRequest,
   responseType: platform_pb.GetShieldedNullifiersResponse
+};
+
+Platform.getPrivateDocumentEntries = {
+  methodName: "getPrivateDocumentEntries",
+  service: Platform,
+  requestStream: false,
+  responseStream: false,
+  requestType: platform_pb.GetPrivateDocumentEntriesRequest,
+  responseType: platform_pb.GetPrivateDocumentEntriesResponse
+};
+
+Platform.getOwnerTransactionsInBlock = {
+  methodName: "getOwnerTransactionsInBlock",
+  service: Platform,
+  requestStream: false,
+  responseStream: false,
+  requestType: platform_pb.GetOwnerTransactionsInBlockRequest,
+  responseType: platform_pb.GetOwnerTransactionsInBlockResponse
+};
+
+Platform.getBlocks = {
+  methodName: "getBlocks",
+  service: Platform,
+  requestStream: false,
+  responseStream: false,
+  requestType: platform_pb.GetBlocksRequest,
+  responseType: platform_pb.GetBlocksResponse
+};
+
+Platform.subscribeToStateTransitions = {
+  methodName: "subscribeToStateTransitions",
+  service: Platform,
+  requestStream: false,
+  responseStream: true,
+  requestType: platform_pb.SubscribeToStateTransitionsRequest,
+  responseType: platform_pb.SubscribeToStateTransitionsResponse
 };
 
 exports.Platform = Platform;
@@ -1684,6 +1747,37 @@ PlatformClient.prototype.waitForStateTransitionResult = function waitForStateTra
   };
 };
 
+PlatformClient.prototype.getRecentStateTransitionStatus = function getRecentStateTransitionStatus(requestMessage, metadata, callback) {
+  if (arguments.length === 2) {
+    callback = arguments[1];
+  }
+  var client = grpc.unary(Platform.getRecentStateTransitionStatus, {
+    request: requestMessage,
+    host: this.serviceHost,
+    metadata: metadata,
+    transport: this.options.transport,
+    debug: this.options.debug,
+    onEnd: function (response) {
+      if (callback) {
+        if (response.status !== grpc.Code.OK) {
+          var err = new Error(response.statusMessage);
+          err.code = response.status;
+          err.metadata = response.trailers;
+          callback(err, null);
+        } else {
+          callback(null, response.message);
+        }
+      }
+    }
+  });
+  return {
+    cancel: function () {
+      callback = null;
+      client.close();
+    }
+  };
+};
+
 PlatformClient.prototype.getConsensusParams = function getConsensusParams(requestMessage, metadata, callback) {
   if (arguments.length === 2) {
     callback = arguments[1];
@@ -2030,6 +2124,68 @@ PlatformClient.prototype.getMasternodeYesNoVote = function getMasternodeYesNoVot
     callback = arguments[1];
   }
   var client = grpc.unary(Platform.getMasternodeYesNoVote, {
+    request: requestMessage,
+    host: this.serviceHost,
+    metadata: metadata,
+    transport: this.options.transport,
+    debug: this.options.debug,
+    onEnd: function (response) {
+      if (callback) {
+        if (response.status !== grpc.Code.OK) {
+          var err = new Error(response.statusMessage);
+          err.code = response.status;
+          err.metadata = response.trailers;
+          callback(err, null);
+        } else {
+          callback(null, response.message);
+        }
+      }
+    }
+  });
+  return {
+    cancel: function () {
+      callback = null;
+      client.close();
+    }
+  };
+};
+
+PlatformClient.prototype.getEmergencySwitches = function getEmergencySwitches(requestMessage, metadata, callback) {
+  if (arguments.length === 2) {
+    callback = arguments[1];
+  }
+  var client = grpc.unary(Platform.getEmergencySwitches, {
+    request: requestMessage,
+    host: this.serviceHost,
+    metadata: metadata,
+    transport: this.options.transport,
+    debug: this.options.debug,
+    onEnd: function (response) {
+      if (callback) {
+        if (response.status !== grpc.Code.OK) {
+          var err = new Error(response.statusMessage);
+          err.code = response.status;
+          err.metadata = response.trailers;
+          callback(err, null);
+        } else {
+          callback(null, response.message);
+        }
+      }
+    }
+  });
+  return {
+    cancel: function () {
+      callback = null;
+      client.close();
+    }
+  };
+};
+
+PlatformClient.prototype.getEmergencySwitchFlips = function getEmergencySwitchFlips(requestMessage, metadata, callback) {
+  if (arguments.length === 2) {
+    callback = arguments[1];
+  }
+  var client = grpc.unary(Platform.getEmergencySwitchFlips, {
     request: requestMessage,
     host: this.serviceHost,
     metadata: metadata,
@@ -3012,6 +3168,138 @@ PlatformClient.prototype.getShieldedNullifiers = function getShieldedNullifiers(
   return {
     cancel: function () {
       callback = null;
+      client.close();
+    }
+  };
+};
+
+PlatformClient.prototype.getPrivateDocumentEntries = function getPrivateDocumentEntries(requestMessage, metadata, callback) {
+  if (arguments.length === 2) {
+    callback = arguments[1];
+  }
+  var client = grpc.unary(Platform.getPrivateDocumentEntries, {
+    request: requestMessage,
+    host: this.serviceHost,
+    metadata: metadata,
+    transport: this.options.transport,
+    debug: this.options.debug,
+    onEnd: function (response) {
+      if (callback) {
+        if (response.status !== grpc.Code.OK) {
+          var err = new Error(response.statusMessage);
+          err.code = response.status;
+          err.metadata = response.trailers;
+          callback(err, null);
+        } else {
+          callback(null, response.message);
+        }
+      }
+    }
+  });
+  return {
+    cancel: function () {
+      callback = null;
+      client.close();
+    }
+  };
+};
+
+PlatformClient.prototype.getOwnerTransactionsInBlock = function getOwnerTransactionsInBlock(requestMessage, metadata, callback) {
+  if (arguments.length === 2) {
+    callback = arguments[1];
+  }
+  var client = grpc.unary(Platform.getOwnerTransactionsInBlock, {
+    request: requestMessage,
+    host: this.serviceHost,
+    metadata: metadata,
+    transport: this.options.transport,
+    debug: this.options.debug,
+    onEnd: function (response) {
+      if (callback) {
+        if (response.status !== grpc.Code.OK) {
+          var err = new Error(response.statusMessage);
+          err.code = response.status;
+          err.metadata = response.trailers;
+          callback(err, null);
+        } else {
+          callback(null, response.message);
+        }
+      }
+    }
+  });
+  return {
+    cancel: function () {
+      callback = null;
+      client.close();
+    }
+  };
+};
+
+PlatformClient.prototype.getBlocks = function getBlocks(requestMessage, metadata, callback) {
+  if (arguments.length === 2) {
+    callback = arguments[1];
+  }
+  var client = grpc.unary(Platform.getBlocks, {
+    request: requestMessage,
+    host: this.serviceHost,
+    metadata: metadata,
+    transport: this.options.transport,
+    debug: this.options.debug,
+    onEnd: function (response) {
+      if (callback) {
+        if (response.status !== grpc.Code.OK) {
+          var err = new Error(response.statusMessage);
+          err.code = response.status;
+          err.metadata = response.trailers;
+          callback(err, null);
+        } else {
+          callback(null, response.message);
+        }
+      }
+    }
+  });
+  return {
+    cancel: function () {
+      callback = null;
+      client.close();
+    }
+  };
+};
+
+PlatformClient.prototype.subscribeToStateTransitions = function subscribeToStateTransitions(requestMessage, metadata) {
+  var listeners = {
+    data: [],
+    end: [],
+    status: []
+  };
+  var client = grpc.invoke(Platform.subscribeToStateTransitions, {
+    request: requestMessage,
+    host: this.serviceHost,
+    metadata: metadata,
+    transport: this.options.transport,
+    debug: this.options.debug,
+    onMessage: function (responseMessage) {
+      listeners.data.forEach(function (handler) {
+        handler(responseMessage);
+      });
+    },
+    onEnd: function (status, statusMessage, trailers) {
+      listeners.status.forEach(function (handler) {
+        handler({ code: status, details: statusMessage, metadata: trailers });
+      });
+      listeners.end.forEach(function (handler) {
+        handler({ code: status, details: statusMessage, metadata: trailers });
+      });
+      listeners = null;
+    }
+  });
+  return {
+    on: function (type, handler) {
+      listeners[type].push(handler);
+      return this;
+    },
+    cancel: function () {
+      listeners = null;
       client.close();
     }
   };

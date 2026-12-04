@@ -6,7 +6,6 @@ use dpp::consensus::state::voting::masternode_not_found_error::MasternodeNotFoun
 use dpp::consensus::state::voting::masternode_vote_already_present_error::MasternodeVoteAlreadyPresentError;
 use dpp::consensus::state::voting::masternode_voted_too_many_times::MasternodeVotedTooManyTimesError;
 use dpp::consensus::ConsensusError;
-use dpp::dashcore::hashes::Hash;
 use dpp::dashcore::ProTxHash;
 use dpp::dashcore_rpc::dashcore_rpc_json::{MasternodeListItem, MasternodeType};
 use dpp::identifier::Identifier;
@@ -89,6 +88,13 @@ impl MasternodeVoteStateTransitionTransformIntoActionValidationV0 for Masternode
                 Vote::YesNoVote(_) => {
                     return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
                         "yes/no votes need transform_into_action version 1",
+                    )))
+                }
+                // Unreachable in the same way: no vote on an emergency switch decodes before
+                // 16, and version 2 transforms one without coming here.
+                Vote::EmergencySwitchVote(_) => {
+                    return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                        "votes on emergency switches need transform_into_action version 2",
                     )))
                 }
             }

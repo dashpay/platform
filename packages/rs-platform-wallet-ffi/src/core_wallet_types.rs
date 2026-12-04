@@ -46,7 +46,6 @@ impl From<&OutPointFFI> for dashcore::OutPoint {
     /// an outpoint a host hands back (a page cursor, a classification
     /// query), so the byte order round-trips exactly.
     fn from(outpoint: &OutPointFFI) -> Self {
-        use dashcore::hashes::Hash as _;
         dashcore::OutPoint {
             txid: dashcore::Txid::from_byte_array(outpoint.txid),
             vout: outpoint.vout,
@@ -148,6 +147,37 @@ pub fn build_dashpay_backfill_covered_for_callback(
             contact_identity_id: entry.contact.to_buffer(),
             account_index: entry.account_index,
             covered_from: entry.covered_from,
+        })
+        .collect()
+}
+
+/// One change to a wallet's locked outpoints, carried by the persistence
+/// extension's `on_persist_wallet_changeset_outpoint_locks_fn` slot.
+///
+/// A locked outpoint is kept out of coin selection: the collateral of a
+/// masternode registration the wallet processed (spending it would end the
+/// registration), or an outpoint locked by hand. The lock does not need a
+/// coin behind it, so a host keeps it apart from its UTXO rows, keyed by
+/// `(wallet_id, outpoint)`, and hands every stored lock back through the
+/// `on_load_wallet_locked_outpoints_fn` slot.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct OutpointLockFFI {
+    pub outpoint: OutPointFFI,
+    /// `true`: store the lock. `false`: delete it.
+    pub locked: bool,
+}
+
+/// Project a changeset's outpoint locks into their C mirrors for the
+/// extension slot, in outpoint order.
+pub(crate) fn build_outpoint_locks_for_callback(
+    cs: &platform_wallet::changeset::CoreChangeSet,
+) -> Vec<OutpointLockFFI> {
+    cs.outpoint_locks
+        .iter()
+        .map(|(outpoint, locked)| OutpointLockFFI {
+            outpoint: OutPointFFI::from(outpoint),
+            locked: *locked,
         })
         .collect()
 }
@@ -897,7 +927,6 @@ pub struct IdentitySyncConfigFFI {
 pub struct CoreWalletStateFFI {
     pub synced_height: u32,
     pub last_processed_height: u32,
-    pub monitor_revision: u64,
 }
 
 /// Per-wallet identity scan state.
@@ -951,7 +980,6 @@ pub struct TrackedAssetLockEntryFFI {
 pub struct AccountMetadataFFI {
     pub total_transactions: u64,
     pub total_utxos: u64,
-    pub monitor_revision: u64,
 }
 
 /// One address row inside [`AccountAddressPoolEntryFFI`]. The pool's
@@ -1380,7 +1408,6 @@ pub struct MasternodeEntryV2FFI {
 /// interior-nul error.
 fn masternode_p2pkh_cstring(hash: [u8; 20], network: dashcore::Network) -> *mut c_char {
     use dashcore::address::Payload;
-    use dashcore::hashes::Hash;
     use dashcore::PubkeyHash;
     let address = dashcore::Address::new(
         network,
@@ -1413,7 +1440,7 @@ pub(crate) fn masternode_entry_ffi(
     mn: &MasternodeRecord,
     network: dashcore::Network,
 ) -> MasternodeEntryFFI {
-    use dashcore::hashes::{hash160, Hash};
+    use dashcore::hashes::hash160;
     use std::ffi::CString;
 
     // Operator pseudo-address = P2PKH of hash160(BLS key); platform-node
@@ -1664,7 +1691,7 @@ fn tx_record_to_ffi(
     }
 }
 
-fn vec_to_ptr<T>(v: Vec<T>) -> *mut T {
+pub(crate) fn vec_to_ptr<T>(v: Vec<T>) -> *mut T {
     if v.is_empty() {
         std::ptr::null_mut()
     } else {
@@ -2308,9 +2335,9 @@ mod tests {
 /// `AccountBalanceEntryFFI` use, so a store that keys rows by account can
 /// file a healed row under the right one.
 ///
-/// Returned by `platform_wallet_wallet_utxos_page`; every row's `address`
-/// and `script_pubkey` allocations belong to Rust and are released by
-/// `platform_wallet_wallet_utxos_page_free`.
+/// Returned in `platform_wallet_txo_reconcile_heal_page`'s rows; every
+/// row's `address` and `script_pubkey` allocations belong to Rust and are
+/// released by `platform_wallet_txo_reconcile_heal_page_free`.
 #[repr(C)]
 #[derive(Debug)]
 pub struct WalletUtxoEntryFFI {
@@ -2336,23 +2363,8 @@ pub struct WalletUtxoEntryFFI {
     pub is_locked: bool,
 }
 
-/// Cursor for `platform_wallet_wallet_utxos_page`: the owning account (the
-/// raw tag layout of `AccountSpecFFI`, validated on the Rust side) and
-/// outpoint of the LAST row of the previous page. Pass null to start.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct WalletUtxoCursorFFI {
-    pub type_tag: u8,
-    pub standard_tag: u8,
-    pub index: u32,
-    pub registration_index: u32,
-    pub key_class: u32,
-    pub user_identity_id: [u8; 32],
-    pub friend_identity_id: [u8; 32],
-    pub outpoint: OutPointFFI,
-}
-
-/// One store row handed to `platform_wallet_classify_outpoints`: the
+/// One store row handed to
+/// `platform_wallet_txo_reconcile_classify_outpoints`: the
 /// account the store files the coin under (raw `AccountSpecFFI` tag
 /// layout), the outpoint, and the script the store recorded for it. Every
 /// pointer is valid for the duration of the call only.
@@ -2371,18 +2383,22 @@ pub struct OutpointOwnershipQueryFFI {
     pub script_pubkey_len: usize,
 }
 
-/// `platform_wallet_classify_outpoints` answer: the engine has no opinion
+/// `platform_wallet_txo_reconcile_classify_outpoints` answer: the engine has no opinion
 /// (a funding transaction this session never processed — after a restart
 /// the finalized set is empty, so absence proves nothing).
 pub const OUTPOINT_CLASS_UNKNOWN: u8 = 0;
-/// `platform_wallet_classify_outpoints` answer: the coin is in a funds
+/// `platform_wallet_txo_reconcile_classify_outpoints` answer: the coin is in a funds
 /// account's live UTXO set.
 pub const OUTPOINT_CLASS_UNSPENT: u8 = 1;
-/// `platform_wallet_classify_outpoints` answer: the owning account knows
-/// the funding txid, owns the script, and does not hold the coin — the
-/// engine skipped it for a spent reason or consumed it. The one class a
-/// reconciler may act on.
+/// `platform_wallet_txo_reconcile_classify_outpoints` answer: the owning account knows
+/// the funding txid, owns the script, and does not hold the coin, AND a
+/// funds account holds a record whose transaction spends the outpoint in a
+/// block the wallet's last applied ChainLock covers (or held one the
+/// ChainLock already dropped), so no fork can give the coin back. A coin
+/// whose spender is not final yet — mempool, InstantSend-locked, or in a
+/// block no ChainLock covers — is [`OUTPOINT_CLASS_UNKNOWN`]. The one class
+/// a reconciler may act on.
 pub const OUTPOINT_CLASS_KNOWN_UNCREDITED: u8 = 2;
-/// `platform_wallet_classify_outpoints` answer: the owning account's pools
+/// `platform_wallet_txo_reconcile_classify_outpoints` answer: the owning account's pools
 /// do not monitor the script; the engine could never have credited it.
 pub const OUTPOINT_CLASS_NOT_OWNED: u8 = 3;

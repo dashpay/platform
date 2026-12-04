@@ -24,6 +24,8 @@
 @class GetAddressesInfosResponse;
 @class GetAddressesTrunkStateRequest;
 @class GetAddressesTrunkStateResponse;
+@class GetBlocksRequest;
+@class GetBlocksResponse;
 @class GetConsensusParamsRequest;
 @class GetConsensusParamsResponse;
 @class GetContestedResourceIdentityVotesRequest;
@@ -69,6 +71,10 @@
 @class GetDocumentHistoryResponse;
 @class GetDocumentsRequest;
 @class GetDocumentsResponse;
+@class GetEmergencySwitchFlipsRequest;
+@class GetEmergencySwitchFlipsResponse;
+@class GetEmergencySwitchesRequest;
+@class GetEmergencySwitchesResponse;
 @class GetEpochsInfoRequest;
 @class GetEpochsInfoResponse;
 @class GetEvonodesProposedEpochBlocksByIdsRequest;
@@ -118,10 +124,14 @@
 @class GetMasternodeYesNoVoteResponse;
 @class GetMostRecentShieldedAnchorRequest;
 @class GetMostRecentShieldedAnchorResponse;
+@class GetOwnerTransactionsInBlockRequest;
+@class GetOwnerTransactionsInBlockResponse;
 @class GetPathElementsRequest;
 @class GetPathElementsResponse;
 @class GetPrefundedSpecializedBalanceRequest;
 @class GetPrefundedSpecializedBalanceResponse;
+@class GetPrivateDocumentEntriesRequest;
+@class GetPrivateDocumentEntriesResponse;
 @class GetProtocolVersionUpgradeStateRequest;
 @class GetProtocolVersionUpgradeStateResponse;
 @class GetProtocolVersionUpgradeVoteStatusRequest;
@@ -130,6 +140,8 @@
 @class GetRecentAddressBalanceChangesResponse;
 @class GetRecentCompactedAddressBalanceChangesRequest;
 @class GetRecentCompactedAddressBalanceChangesResponse;
+@class GetRecentStateTransitionStatusRequest;
+@class GetRecentStateTransitionStatusResponse;
 @class GetShieldedAnchorsRequest;
 @class GetShieldedAnchorsResponse;
 @class GetShieldedEncryptedNotesRequest;
@@ -160,6 +172,8 @@
 @class GetVotePollsByEndDateResponse;
 @class GetYesNoVotePollStateRequest;
 @class GetYesNoVotePollStateResponse;
+@class SubscribeToStateTransitionsRequest;
+@class SubscribeToStateTransitionsResponse;
 @class WaitForStateTransitionResultRequest;
 @class WaitForStateTransitionResultResponse;
 
@@ -323,6 +337,15 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (GRPCUnaryProtoCall *)waitForStateTransitionResultWithMessage:(WaitForStateTransitionResultRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
 
+#pragma mark getRecentStateTransitionStatus(GetRecentStateTransitionStatusRequest) returns (GetRecentStateTransitionStatusResponse)
+
+/**
+ * What the node answering knows of a state transition, by hash, without
+ * waiting: committed, in its mempool, or unknown to it. Unproved and per node
+ * (protocol version 15 and later)
+ */
+- (GRPCUnaryProtoCall *)getRecentStateTransitionStatusWithMessage:(GetRecentStateTransitionStatusRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
+
 #pragma mark getConsensusParams(GetConsensusParamsRequest) returns (GetConsensusParamsResponse)
 
 /**
@@ -396,6 +419,23 @@ NS_ASSUME_NONNULL_BEGIN
  * later)
  */
 - (GRPCUnaryProtoCall *)getMasternodeYesNoVoteWithMessage:(GetMasternodeYesNoVoteRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
+
+#pragma mark getEmergencySwitches(GetEmergencySwitchesRequest) returns (GetEmergencySwitchesResponse)
+
+/**
+ * Where does each emergency switch stand: how many evonodes have it flipped,
+ * until when the feature it gates is paused, and whether the feature is off
+ * (protocol version 16 and later)
+ */
+- (GRPCUnaryProtoCall *)getEmergencySwitchesWithMessage:(GetEmergencySwitchesRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
+
+#pragma mark getEmergencySwitchFlips(GetEmergencySwitchFlipsRequest) returns (GetEmergencySwitchFlipsResponse)
+
+/**
+ * Which evonodes voted on an emergency switch, and how? (protocol version 16
+ * and later)
+ */
+- (GRPCUnaryProtoCall *)getEmergencySwitchFlipsWithMessage:(GetEmergencySwitchFlipsRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
 
 #pragma mark getPrefundedSpecializedBalance(GetPrefundedSpecializedBalanceRequest) returns (GetPrefundedSpecializedBalanceResponse)
 
@@ -520,6 +560,37 @@ NS_ASSUME_NONNULL_BEGIN
 #pragma mark getShieldedNullifiers(GetShieldedNullifiersRequest) returns (GetShieldedNullifiersResponse)
 
 - (GRPCUnaryProtoCall *)getShieldedNullifiersWithMessage:(GetShieldedNullifiersRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
+
+#pragma mark getPrivateDocumentEntries(GetPrivateDocumentEntriesRequest) returns (GetPrivateDocumentEntriesResponse)
+
+- (GRPCUnaryProtoCall *)getPrivateDocumentEntriesWithMessage:(GetPrivateDocumentEntriesRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
+
+#pragma mark getOwnerTransactionsInBlock(GetOwnerTransactionsInBlockRequest) returns (GetOwnerTransactionsInBlockResponse)
+
+/**
+ * The state transitions one owner has in the Tenderdash block at a height.
+ * DAPI answers it from Tenderdash. Without `prove` the client trusts the node.
+ */
+- (GRPCUnaryProtoCall *)getOwnerTransactionsInBlockWithMessage:(GetOwnerTransactionsInBlockRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
+
+#pragma mark getBlocks(GetBlocksRequest) returns (GetBlocksResponse)
+
+/**
+ * Up to 10 consecutive Tenderdash blocks. DAPI answers it from Tenderdash; without
+ * `prove` the client trusts the node. This is for looking blocks up, not for
+ * syncing a chain: the gateway allows each IP very few of these requests.
+ */
+- (GRPCUnaryProtoCall *)getBlocksWithMessage:(GetBlocksRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
+
+#pragma mark subscribeToStateTransitions(SubscribeToStateTransitionsRequest) returns (stream SubscribeToStateTransitionsResponse)
+
+/**
+ * Streams every committed, successfully executed state transition that matches
+ * one of the request's filters, block by block, from a chosen height onward.
+ * Served by DAPI from the Tenderdash block store; see
+ * `SubscribeToStateTransitionsResponse` for the stream contract.
+ */
+- (GRPCUnaryProtoCall *)subscribeToStateTransitionsWithMessage:(SubscribeToStateTransitionsRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
 
 @end
 
@@ -763,6 +834,27 @@ NS_ASSUME_NONNULL_BEGIN
 - (GRPCProtoCall *)RPCTowaitForStateTransitionResultWithRequest:(WaitForStateTransitionResultRequest *)request handler:(void(^)(WaitForStateTransitionResultResponse *_Nullable response, NSError *_Nullable error))handler;
 
 
+#pragma mark getRecentStateTransitionStatus(GetRecentStateTransitionStatusRequest) returns (GetRecentStateTransitionStatusResponse)
+
+/**
+ * What the node answering knows of a state transition, by hash, without
+ * waiting: committed, in its mempool, or unknown to it. Unproved and per node
+ * (protocol version 15 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getRecentStateTransitionStatusWithRequest:(GetRecentStateTransitionStatusRequest *)request handler:(void(^)(GetRecentStateTransitionStatusResponse *_Nullable response, NSError *_Nullable error))handler;
+
+/**
+ * What the node answering knows of a state transition, by hash, without
+ * waiting: committed, in its mempool, or unknown to it. Unproved and per node
+ * (protocol version 15 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetRecentStateTransitionStatusWithRequest:(GetRecentStateTransitionStatusRequest *)request handler:(void(^)(GetRecentStateTransitionStatusResponse *_Nullable response, NSError *_Nullable error))handler;
+
+
 #pragma mark getConsensusParams(GetConsensusParamsRequest) returns (GetConsensusParamsResponse)
 
 /**
@@ -929,6 +1021,46 @@ NS_ASSUME_NONNULL_BEGIN
  * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
  */
 - (GRPCProtoCall *)RPCTogetMasternodeYesNoVoteWithRequest:(GetMasternodeYesNoVoteRequest *)request handler:(void(^)(GetMasternodeYesNoVoteResponse *_Nullable response, NSError *_Nullable error))handler;
+
+
+#pragma mark getEmergencySwitches(GetEmergencySwitchesRequest) returns (GetEmergencySwitchesResponse)
+
+/**
+ * Where does each emergency switch stand: how many evonodes have it flipped,
+ * until when the feature it gates is paused, and whether the feature is off
+ * (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getEmergencySwitchesWithRequest:(GetEmergencySwitchesRequest *)request handler:(void(^)(GetEmergencySwitchesResponse *_Nullable response, NSError *_Nullable error))handler;
+
+/**
+ * Where does each emergency switch stand: how many evonodes have it flipped,
+ * until when the feature it gates is paused, and whether the feature is off
+ * (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetEmergencySwitchesWithRequest:(GetEmergencySwitchesRequest *)request handler:(void(^)(GetEmergencySwitchesResponse *_Nullable response, NSError *_Nullable error))handler;
+
+
+#pragma mark getEmergencySwitchFlips(GetEmergencySwitchFlipsRequest) returns (GetEmergencySwitchFlipsResponse)
+
+/**
+ * Which evonodes voted on an emergency switch, and how? (protocol version 16
+ * and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getEmergencySwitchFlipsWithRequest:(GetEmergencySwitchFlipsRequest *)request handler:(void(^)(GetEmergencySwitchFlipsResponse *_Nullable response, NSError *_Nullable error))handler;
+
+/**
+ * Which evonodes voted on an emergency switch, and how? (protocol version 16
+ * and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetEmergencySwitchFlipsWithRequest:(GetEmergencySwitchFlipsRequest *)request handler:(void(^)(GetEmergencySwitchFlipsResponse *_Nullable response, NSError *_Nullable error))handler;
 
 
 #pragma mark getPrefundedSpecializedBalance(GetPrefundedSpecializedBalanceRequest) returns (GetPrefundedSpecializedBalanceResponse)
@@ -1146,6 +1278,76 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)getShieldedNullifiersWithRequest:(GetShieldedNullifiersRequest *)request handler:(void(^)(GetShieldedNullifiersResponse *_Nullable response, NSError *_Nullable error))handler;
 
 - (GRPCProtoCall *)RPCTogetShieldedNullifiersWithRequest:(GetShieldedNullifiersRequest *)request handler:(void(^)(GetShieldedNullifiersResponse *_Nullable response, NSError *_Nullable error))handler;
+
+
+#pragma mark getPrivateDocumentEntries(GetPrivateDocumentEntriesRequest) returns (GetPrivateDocumentEntriesResponse)
+
+- (void)getPrivateDocumentEntriesWithRequest:(GetPrivateDocumentEntriesRequest *)request handler:(void(^)(GetPrivateDocumentEntriesResponse *_Nullable response, NSError *_Nullable error))handler;
+
+- (GRPCProtoCall *)RPCTogetPrivateDocumentEntriesWithRequest:(GetPrivateDocumentEntriesRequest *)request handler:(void(^)(GetPrivateDocumentEntriesResponse *_Nullable response, NSError *_Nullable error))handler;
+
+
+#pragma mark getOwnerTransactionsInBlock(GetOwnerTransactionsInBlockRequest) returns (GetOwnerTransactionsInBlockResponse)
+
+/**
+ * The state transitions one owner has in the Tenderdash block at a height.
+ * DAPI answers it from Tenderdash. Without `prove` the client trusts the node.
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getOwnerTransactionsInBlockWithRequest:(GetOwnerTransactionsInBlockRequest *)request handler:(void(^)(GetOwnerTransactionsInBlockResponse *_Nullable response, NSError *_Nullable error))handler;
+
+/**
+ * The state transitions one owner has in the Tenderdash block at a height.
+ * DAPI answers it from Tenderdash. Without `prove` the client trusts the node.
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetOwnerTransactionsInBlockWithRequest:(GetOwnerTransactionsInBlockRequest *)request handler:(void(^)(GetOwnerTransactionsInBlockResponse *_Nullable response, NSError *_Nullable error))handler;
+
+
+#pragma mark getBlocks(GetBlocksRequest) returns (GetBlocksResponse)
+
+/**
+ * Up to 10 consecutive Tenderdash blocks. DAPI answers it from Tenderdash; without
+ * `prove` the client trusts the node. This is for looking blocks up, not for
+ * syncing a chain: the gateway allows each IP very few of these requests.
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getBlocksWithRequest:(GetBlocksRequest *)request handler:(void(^)(GetBlocksResponse *_Nullable response, NSError *_Nullable error))handler;
+
+/**
+ * Up to 10 consecutive Tenderdash blocks. DAPI answers it from Tenderdash; without
+ * `prove` the client trusts the node. This is for looking blocks up, not for
+ * syncing a chain: the gateway allows each IP very few of these requests.
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetBlocksWithRequest:(GetBlocksRequest *)request handler:(void(^)(GetBlocksResponse *_Nullable response, NSError *_Nullable error))handler;
+
+
+#pragma mark subscribeToStateTransitions(SubscribeToStateTransitionsRequest) returns (stream SubscribeToStateTransitionsResponse)
+
+/**
+ * Streams every committed, successfully executed state transition that matches
+ * one of the request's filters, block by block, from a chosen height onward.
+ * Served by DAPI from the Tenderdash block store; see
+ * `SubscribeToStateTransitionsResponse` for the stream contract.
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)subscribeToStateTransitionsWithRequest:(SubscribeToStateTransitionsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToStateTransitionsResponse *_Nullable response, NSError *_Nullable error))eventHandler;
+
+/**
+ * Streams every committed, successfully executed state transition that matches
+ * one of the request's filters, block by block, from a chosen height onward.
+ * Served by DAPI from the Tenderdash block store; see
+ * `SubscribeToStateTransitionsResponse` for the stream contract.
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTosubscribeToStateTransitionsWithRequest:(SubscribeToStateTransitionsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToStateTransitionsResponse *_Nullable response, NSError *_Nullable error))eventHandler;
 
 
 @end

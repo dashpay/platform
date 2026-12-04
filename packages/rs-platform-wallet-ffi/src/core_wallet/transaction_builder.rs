@@ -7,7 +7,6 @@ use crate::runtime::runtime;
 use crate::types::{FFINetwork, Network};
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
 use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
-use dashcore::hashes::Hash;
 use dashcore::{Address as DashAddress, OutPoint, TxOut, Txid};
 use key_wallet::account::ManagedAccountCollection;
 use key_wallet::managed_account::ManagedCoreFundsAccount;
@@ -17,6 +16,7 @@ use key_wallet::wallet::managed_wallet_info::transaction_builder::{
     TransactionBuilder, MAX_STANDARD_OP_RETURN_BYTES,
 };
 use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
+use platform_wallet::{core_fee_for_size, core_transaction_builder, CORE_FEE_RATE_DUFFS_PER_KB};
 use rs_sdk_ffi::{MnemonicResolverCoreSigner, MnemonicResolverHandle};
 use std::ffi::CString;
 use std::os::raw::{c_char, c_void};
@@ -189,8 +189,7 @@ pub unsafe extern "C" fn core_wallet_tx_builder_finalize(
             PlatformWalletFFIResultCode::NotFound,
             "wallet is no longer registered in the manager (removed or re-created while the \
              transaction was being signed); no transaction handle was published and its \
-             reservation was reconciled"
-                .to_string(),
+             reservation was reconciled",
         );
     }
 
@@ -366,8 +365,7 @@ pub unsafe extern "C" fn core_wallet_signed_payment_finalize_with_deliverable(
             PlatformWalletFFIResultCode::NotFound,
             "wallet is no longer registered in the manager (removed or re-created while the \
              payment was being signed); the payment was not registered and its reservation was \
-             reconciled"
-                .to_string(),
+             reconciled",
         );
     }
 
@@ -383,9 +381,10 @@ pub unsafe extern "C" fn core_wallet_signed_payment_finalize_with_deliverable(
         Err(_) => {
             // Nothing registered yet — release the reservation finalize took.
             runtime().block_on(wallet.core().abandon_transaction(&finalized));
+            let message = "txid string contained an interior NUL";
             return PlatformWalletFFIResult::err(
                 PlatformWalletFFIResultCode::ErrorUtf8Conversion,
-                "txid string contained an interior NUL".to_string(),
+                message,
             );
         }
     };
@@ -427,7 +426,7 @@ pub unsafe extern "C" fn core_wallet_signed_payment_finalize_with_deliverable(
             runtime().block_on(wallet.core().abandon_transaction(&err.signed));
             return PlatformWalletFFIResult::err(
                 PlatformWalletFFIResultCode::ErrorReservationWalletMismatch,
-                "deferred payment was finalized against a different wallet generation".to_string(),
+                "deferred payment was finalized against a different wallet generation",
             );
         }
     };
@@ -557,7 +556,24 @@ impl FFITransactionBuilder {
     }
 }
 
-/// Create a new transaction builder for `network`. Free with
+/// Returns the fee rate, in duffs per kB, that `core_wallet_tx_builder_new`
+/// starts every builder at and that the wallet's own transactions pay.
+#[no_mangle]
+pub extern "C" fn core_wallet_default_fee_rate_sat_per_kb() -> u64 {
+    CORE_FEE_RATE_DUFFS_PER_KB
+}
+
+/// Returns the fee, in duffs, of a `size_bytes`-byte transaction at
+/// `core_wallet_default_fee_rate_sat_per_kb`, rounded up as the builder rounds
+/// it. Returns `u64::MAX` when the fee does not fit, so a caller comparing it
+/// with funds sees them as short.
+#[no_mangle]
+pub extern "C" fn core_wallet_default_fee_for_size(size_bytes: u64) -> u64 {
+    core_fee_for_size(size_bytes).unwrap_or(u64::MAX)
+}
+
+/// Create a new transaction builder for `network`, priced at
+/// `core_wallet_default_fee_rate_sat_per_kb`. Free with
 /// `core_wallet_tx_builder_destroy` (or the consuming finalizers
 /// `core_wallet_tx_builder_finalize` / `core_wallet_signed_payment_finalize`).
 ///
@@ -567,7 +583,7 @@ impl FFITransactionBuilder {
 pub unsafe extern "C" fn core_wallet_tx_builder_new(
     network: FFINetwork,
 ) -> *mut FFITransactionBuilder {
-    let inner = Box::into_raw(Box::new(TransactionBuilder::new())) as *mut c_void;
+    let inner = Box::into_raw(Box::new(core_transaction_builder())) as *mut c_void;
     Box::into_raw(Box::new(FFITransactionBuilder {
         inner,
         network,
@@ -805,8 +821,8 @@ pub unsafe extern "C" fn core_wallet_pooled_spendable_balance(
 /// `core_wallet_pooled_spendable_balance` is the gross figure: entering it
 /// verbatim as an amount fails, because a build needs `amount + fee`. This
 /// prices the fee off the inputs that spending everything would take, at
-/// `fee_rate_sat_per_kb` — pass 0 for the same default `TransactionBuilder`
-/// starts from, or the rate the host sets on its builders.
+/// `fee_rate_sat_per_kb` — pass 0 to use `core_wallet_default_fee_rate_sat_per_kb`,
+/// or pass the same rate the host sets on its builders.
 ///
 /// `core_wallet` is the core-wallet handle, as for
 /// `core_wallet_pooled_spendable_balance`.

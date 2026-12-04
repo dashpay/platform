@@ -1,17 +1,19 @@
+import { Flags } from '@oclif/core';
 import { Listr } from 'listr2';
 import GroupBaseCommand from '../../oclif/command/GroupBaseCommand.js';
 import MuteOneLineError from '../../oclif/errors/MuteOneLineError.js';
+import printUnwrapped from '../../oclif/errors/printUnwrapped.js';
 
 export default class GroupRestartCommand extends GroupBaseCommand {
   static description = 'Restart group nodes';
 
   static flags = {
     ...GroupBaseCommand.flags,
-    safe: {
+    safe: Flags.boolean({
       char: 's',
       description: 'wait for dkg before stop',
       default: false,
-    },
+    }),
   };
 
   /**
@@ -21,6 +23,7 @@ export default class GroupRestartCommand extends GroupBaseCommand {
    * @param {stopNodeTask} stopNodeTask
    * @param {startGroupNodesTask} startGroupNodesTask
    * @param {Config[]} configGroup
+   * @param {assertPlatformCanStart} assertPlatformCanStart
    * @return {Promise<void>}
    */
   async runWithDependencies(
@@ -33,7 +36,19 @@ export default class GroupRestartCommand extends GroupBaseCommand {
     stopNodeTask,
     startGroupNodesTask,
     configGroup,
+    assertPlatformCanStart,
   ) {
+    // Every member before any is stopped: a restart that cannot start again
+    // would leave the group down.
+    try {
+      await configGroup.reduce(
+        (checked, config) => checked.then(() => assertPlatformCanStart(config)),
+        Promise.resolve(),
+      );
+    } catch (e) {
+      throw printUnwrapped(e);
+    }
+
     const groupName = configGroup[0].get('group');
 
     const tasks = new Listr(
@@ -47,6 +62,7 @@ export default class GroupRestartCommand extends GroupBaseCommand {
                 // So we stop the miner first, as there's a chance that MNs will get banned
                 // if the miner is still running when stopping them
                 new Listr(configGroup.reverse().map((config) => ({
+                  title: `Stop ${config.getName()} node`,
                   task: () => stopNodeTask(config),
                 })))
               ),

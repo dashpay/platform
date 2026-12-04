@@ -105,7 +105,7 @@ final class DpnsMarketplaceDecodingTests: XCTestCase {
             code: .errorDocumentPriceChanged,
             message: #"{"documentId":"doc","expected":10,"actual":12}"#
         )
-        guard case .priceChanged(let documentId, let expected, let actual) = price else {
+        guard case .priceChanged(let documentId, let expected, let actual, _) = price else {
             return XCTFail("Expected priceChanged, got \(price)")
         }
         XCTAssertEqual(documentId, "doc")
@@ -119,7 +119,8 @@ final class DpnsMarketplaceDecodingTests: XCTestCase {
         guard case .insufficientIdentityCredits(
             let identityId,
             let required,
-            let available
+            let available,
+            _
         ) = credits else {
             return XCTFail("Expected insufficientIdentityCredits, got \(credits)")
         }
@@ -131,7 +132,7 @@ final class DpnsMarketplaceDecodingTests: XCTestCase {
             code: .errorContestedNameNotTradable,
             message: #"{"label":"a11ce","endsAtMs":1234}"#
         )
-        guard case .contestedNameNotTradable(let label, let endsAtMs) = contest else {
+        guard case .contestedNameNotTradable(let label, let endsAtMs, _) = contest else {
             return XCTFail("Expected contestedNameNotTradable, got \(contest)")
         }
         XCTAssertEqual(label, "a11ce")
@@ -143,7 +144,7 @@ final class DpnsMarketplaceDecodingTests: XCTestCase {
             code: .errorDocumentPriceChanged,
             message: #"{"documentId":"doc","expected":10}"#
         )
-        guard case .unknown(let detail) = malformed else {
+        guard case .unknown(let detail, _) = malformed else {
             return XCTFail("Expected unknown, got \(malformed)")
         }
         XCTAssertEqual(detail, #"{"documentId":"doc","expected":10}"#)
@@ -173,6 +174,77 @@ final class DpnsMarketplaceDecodingTests: XCTestCase {
         XCTAssertEqual(decoded.namesDeparted, 3)
         XCTAssertEqual(decoded.pricesChanged, 4)
         XCTAssertEqual(decoded.errorMessage, "native callback error")
+    }
+
+    func testGiveUpMethodsRoundTripThroughTheirFFIBytes() {
+        for method in DpnsNameGiveUpMethod.allCases {
+            XCTAssertEqual(DpnsNameGiveUpMethod(ffiValue: method.ffiValue), method)
+        }
+        XCTAssertEqual(
+            DpnsNameGiveUpMethod.delete.ffiValue,
+            UInt8(DPNS_NAME_GIVE_UP_METHOD_DELETE)
+        )
+        XCTAssertEqual(
+            DpnsNameGiveUpMethod.tombstone.ffiValue,
+            UInt8(DPNS_NAME_GIVE_UP_METHOD_TOMBSTONE)
+        )
+        XCTAssertNil(DpnsNameGiveUpMethod(ffiValue: 2))
+        XCTAssertNil(DpnsNameGiveUpMethod(ffiValue: .max))
+    }
+
+    func testGiveUpChoicesCopyBothFlagsAsReported() {
+        let documentId = Data(repeating: 0x22, count: 32)
+        var ffi = DpnsNameGiveUpChoicesFFI()
+        _ = withUnsafeMutableBytes(of: &ffi.document_id) { destination in
+            documentId.copyBytes(to: destination)
+        }
+        ffi.can_delete = false
+        ffi.can_tombstone = true
+
+        let choices = DpnsNameGiveUpChoices(ffi: ffi)
+        XCTAssertEqual(choices.documentId, documentId)
+        XCTAssertFalse(choices.canDelete)
+        XCTAssertTrue(choices.canTombstone)
+    }
+
+    func testGivenUpNameCarriesTheTombstoneOnlyForATombstone() throws {
+        let documentId = Data(repeating: 0x22, count: 32)
+        let tombstoneId = Data(repeating: 0x99, count: 32)
+
+        var deleted = DpnsNameGivenUpFFI()
+        _ = withUnsafeMutableBytes(of: &deleted.document_id) { destination in
+            documentId.copyBytes(to: destination)
+        }
+        deleted.method = UInt8(DPNS_NAME_GIVE_UP_METHOD_DELETE)
+        let decodedDelete = try XCTUnwrap(DpnsNameGivenUp(ffi: deleted))
+        XCTAssertEqual(decodedDelete.documentId, documentId)
+        XCTAssertEqual(decodedDelete.method, .delete)
+        XCTAssertNil(decodedDelete.tombstoneId)
+
+        var tombstoned = deleted
+        tombstoned.method = UInt8(DPNS_NAME_GIVE_UP_METHOD_TOMBSTONE)
+        tombstoned.has_tombstone = true
+        _ = withUnsafeMutableBytes(of: &tombstoned.tombstone_id) { destination in
+            tombstoneId.copyBytes(to: destination)
+        }
+        let decodedTombstone = try XCTUnwrap(DpnsNameGivenUp(ffi: tombstoned))
+        XCTAssertEqual(decodedTombstone.method, .tombstone)
+        XCTAssertEqual(decodedTombstone.tombstoneId, tombstoneId)
+    }
+
+    func testUnknownOrInconsistentGivenUpResultsFailClosed() {
+        var unknown = DpnsNameGivenUpFFI()
+        unknown.method = 2
+        XCTAssertNil(DpnsNameGivenUp(ffi: unknown))
+
+        var tombstoneWithoutId = DpnsNameGivenUpFFI()
+        tombstoneWithoutId.method = UInt8(DPNS_NAME_GIVE_UP_METHOD_TOMBSTONE)
+        XCTAssertNil(DpnsNameGivenUp(ffi: tombstoneWithoutId))
+
+        var deleteWithTombstone = DpnsNameGivenUpFFI()
+        deleteWithTombstone.method = UInt8(DPNS_NAME_GIVE_UP_METHOD_DELETE)
+        deleteWithTombstone.has_tombstone = true
+        XCTAssertNil(DpnsNameGivenUp(ffi: deleteWithTombstone))
     }
 }
 

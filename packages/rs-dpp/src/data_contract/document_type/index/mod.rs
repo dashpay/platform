@@ -1,3 +1,7 @@
+use crate::data_contract::document_type::definition::v0::index::{
+    Countable as DefinedCountable, CountableMode as DefinedCountableMode, Index as DefinedIndex,
+    Ranked as DefinedRanked, SkipIfAbsent as DefinedSkipIfAbsent, SortOrder as DefinedSortOrder,
+};
 #[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]
 use crate::serialization::JsonConvertible;
 #[cfg(all(feature = "value-conversion", feature = "serde-conversion"))]
@@ -14,6 +18,7 @@ pub enum OrderBy {
     Desc,
 }
 
+use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::errors::DataContractError;
 
 use crate::ProtocolError;
@@ -23,7 +28,8 @@ use crate::data_contract::document_type::property_names;
 use crate::data_contract::document_type::ContestedIndexResolution::MasternodeVote;
 #[cfg(feature = "validation")]
 use crate::data_contract::errors::DataContractError::RegexError;
-use platform_value::{Value, ValueMap};
+use platform_value::{Identifier, Value, ValueMap};
+use platform_version::version::PlatformVersion;
 use regex::Regex;
 use std::cmp::Ordering;
 use std::mem;
@@ -31,6 +37,8 @@ use std::sync::OnceLock;
 use std::{collections::BTreeMap, convert::TryFrom};
 
 mod bucketing;
+mod contest_decided_by_values;
+mod contest_keyed_by_top_level_properties;
 mod derived_index_property;
 mod extract_contested_values;
 pub mod integer_range;
@@ -197,6 +205,11 @@ pub const SKIP_IF_ABSENT: &str = "skipIfAbsent";
 /// the referenced type. Meta-schema v3+ (protocol version 14).
 pub const SUMMABLE_OFF_COUNT_INDEX: &str = "summableOffCountIndex";
 
+/// A conversion of the `resolution` a contested index declares, one generation of
+/// [`ContestedIndexResolution::try_from_schema_value`].
+pub(crate) type ContestedResolutionReader =
+    fn(u8) -> Result<ContestedIndexResolution, ProtocolError>;
+
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Ord, PartialOrd)]
 #[cfg_attr(feature = "serde-conversion", derive(Serialize, Deserialize))]
@@ -209,6 +222,83 @@ pub enum ContestedIndexResolution {
     /// single contender is awarded at once, without the vote window. Meta-schema v3+
     /// (protocol version 14).
     MasternodeVoteNoLocking = 1,
+    /// Masternodes and evonodes vote for a contender, abstain, or lock, as under
+    /// [`MasternodeVote`](Self::MasternodeVote), but each document entered for the index
+    /// values is a contender of its own, kept and named by its document id where the other
+    /// resolutions keep and name a contender by its owner's id. An identity may therefore
+    /// enter several documents, and a vote towards a contender names a document. Read from
+    /// a schema by [`try_from_schema_value`](Self::try_from_schema_value) version 0
+    /// (protocol version 15); [`TryFrom<u8>`] does not know it.
+    MasternodeVoteOnDocuments = 2,
+}
+
+impl ContestedIndexResolution {
+    /// Reads the `resolution` a contested index declares in a document schema, as
+    /// `platform_version` reads it (`parse_contested_documents_resolution`). `None`, every
+    /// protocol version before 15, converts the value as [`TryFrom<u8>`] always did, with
+    /// its error for a value it does not know. Version 0 (protocol version 15) also reads
+    /// 2 as [`MasternodeVoteOnDocuments`](Self::MasternodeVoteOnDocuments).
+    ///
+    /// # Errors
+    ///
+    /// The conversion's own error for an unknown resolution, and
+    /// [`ProtocolError::UnknownVersionMismatch`] for a version of the method this build
+    /// does not have.
+    pub fn try_from_schema_value(
+        value: u8,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        Self::schema_value_reader(platform_version)?(value)
+    }
+
+    /// The conversion [`try_from_schema_value`](Self::try_from_schema_value) dispatches to
+    /// for `platform_version`, for a parser that reads the version table once and then the
+    /// resolution of each index.
+    pub(crate) fn schema_value_reader(
+        platform_version: &PlatformVersion,
+    ) -> Result<ContestedResolutionReader, ProtocolError> {
+        match platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .parse_contested_documents_resolution
+        {
+            None => Ok(Self::try_from),
+            Some(0) => Ok(Self::try_from_schema_value_v0),
+            Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+                method: "ContestedIndexResolution::try_from_schema_value".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
+    }
+
+    /// Version 0: the resolutions [`TryFrom<u8>`] knows, and 2, the vote among documents.
+    fn try_from_schema_value_v0(value: u8) -> Result<Self, ProtocolError> {
+        match value {
+            2 => Ok(ContestedIndexResolution::MasternodeVoteOnDocuments),
+            value => Self::try_from(value),
+        }
+    }
+
+    /// Whether each document entered is a contender of its own, named by its document id
+    /// ([`MasternodeVoteOnDocuments`](Self::MasternodeVoteOnDocuments)), instead of each
+    /// identity being one, named by its id.
+    pub fn contenders_are_documents(&self) -> bool {
+        matches!(self, ContestedIndexResolution::MasternodeVoteOnDocuments)
+    }
+
+    /// The id a contest keeps and names a contender by: the document's under
+    /// [`MasternodeVoteOnDocuments`](Self::MasternodeVoteOnDocuments), its owner's under
+    /// every other resolution.
+    pub fn contender_id(&self, owner_id: Identifier, document_id: Identifier) -> Identifier {
+        if self.contenders_are_documents() {
+            document_id
+        } else {
+            owner_id
+        }
+    }
 }
 
 impl TryFrom<u8> for ContestedIndexResolution {
@@ -281,6 +371,25 @@ impl From<ContestedIndexFieldMatchRepr> for ContestedIndexFieldMatch {
             }
         }
     }
+}
+
+/// When the build of a document type from its typed definition compiles the patterns its
+/// contested indexes match values against.
+///
+/// A build with the `validation` feature compiles each pattern as it reads the index and
+/// refuses one that does not compile, whether or not it applies the rules of registration:
+/// that is the build of a contract a transition carries, in a mempool and in a block, and of
+/// a contract a node reads from its state. A reader of stored bytes nothing has authenticated
+/// yet, a proof's item before the proof is checked against a signed root, must compile
+/// nothing they name, since no rule has bounded how many patterns such bytes hold or what
+/// each takes to compile. It leaves every pattern to its first match ([`LazyRegex`]), where
+/// one that does not compile matches nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContestedPatterns {
+    /// Compiled as the index is read, and refused where one does not compile.
+    CompiledOnBuild,
+    /// Left uncompiled until a value is first matched against one.
+    CompiledOnFirstMatch,
 }
 
 #[derive(Debug, Clone)]
@@ -556,6 +665,15 @@ fn parse_ranked_at_levels(
         "{keyword}'s object form requires an `at` field naming the index property (or \
          properties) whose levels carry the ranking"
     )))?;
+    checked_ranked_at_levels(keyword, at_levels).map(Some)
+}
+
+/// The levels the object form of a ranked keyword names, refused when it names none or names
+/// one by an empty string.
+fn checked_ranked_at_levels(
+    keyword: &str,
+    at_levels: Vec<String>,
+) -> Result<Vec<String>, DataContractError> {
     if at_levels.is_empty() {
         return Err(DataContractError::InvalidContractStructure(format!(
             "{keyword}.at must name at least one property; an empty array names nothing"
@@ -566,7 +684,40 @@ fn parse_ranked_at_levels(
             "{keyword}.at must name a property; an empty string names nothing"
         )));
     }
-    Ok(Some(at_levels))
+    Ok(at_levels)
+}
+
+/// The refusal of a contested index resolved by a masternode vote without locking, in a grammar
+/// that does not admit that resolution.
+fn no_locking_resolution_not_admitted() -> DataContractError {
+    DataContractError::InvalidContractStructure(
+        "contested index resolution 1 (masternode vote without locking) requires document type schema generation 3 (protocol version 14)"
+            .to_string(),
+    )
+}
+
+/// The components of a `terminal`, refused when it names none, names one by an empty string
+/// or names one twice.
+fn checked_terminal(components: Vec<String>) -> Result<Vec<String>, DataContractError> {
+    if components.is_empty() {
+        return Err(DataContractError::InvalidContractStructure(
+            "terminal must name at least one property".to_string(),
+        ));
+    }
+    if components.iter().any(|component| component.is_empty()) {
+        return Err(DataContractError::InvalidContractStructure(
+            "terminal must name a property; an empty string names nothing".to_string(),
+        ));
+    }
+    for (position, component) in components.iter().enumerate() {
+        if components[..position].contains(component) {
+            return Err(DataContractError::InvalidContractStructure(format!(
+                "terminal lists property \"{}\" twice",
+                component
+            )));
+        }
+    }
+    Ok(components)
 }
 
 /// Resolves the levels a ranking keyword's `at` names against the index's
@@ -608,6 +759,38 @@ fn resolve_ranked_at_levels(
         ranks_terminal,
         at_positions.into_iter().map(|(_, at)| at).collect(),
     ))
+}
+
+/// The keywords of an index as they are read, each on its own and none yet weighed against
+/// another: what [`Index::parse_value_map`] reads off a schema, in the order the schema writes
+/// its keys, and what a typed definition holds in its fields. [`Index::from_declared`] makes
+/// the index of it.
+struct DeclaredIndex {
+    unique: bool,
+    null_searchable: bool,
+    name: Option<String>,
+    contested_index: Option<ContestedIndexInformation>,
+    index_properties: Vec<IndexProperty>,
+    countable: IndexCountability,
+    countable_was_explicit: bool,
+    range_countable: bool,
+    range_countable_was_explicit: bool,
+    summable: Option<String>,
+    range_summable: bool,
+    range_summable_was_explicit: bool,
+    averageable: Option<String>,
+    range_averageable: bool,
+    ranked_countable: Ranking,
+    ranked_summable: Ranking,
+    ranked_averageable: Ranking,
+    time_range: Option<TimeRangeTransform>,
+    integer_range: Option<IntegerRangeTransform>,
+    terminal: Option<Vec<String>>,
+    preallocated: bool,
+    outlives_delete: bool,
+    skip_if_absent: bool,
+    skip_if_absent_properties: Vec<String>,
+    summable_off_count_index: Option<String>,
 }
 
 /// One ranking keyword's declaration: its boolean form, or the levels its
@@ -1116,7 +1299,7 @@ impl IndexGrammarAdmissions {
     /// flags currently move together; they stay separate fields because
     /// they are separate grammar admissions — a future generation may
     /// admit one without the other, and then only this mapping changes.
-    pub(crate) fn for_schema_generation(generation: u16) -> Self {
+    pub(crate) const fn for_schema_generation(generation: u16) -> Self {
         Self {
             ranked: generation >= 3,
             time_range: generation >= 3,
@@ -2062,9 +2245,308 @@ impl Index {
     ///
     /// `terminal_allowed` gates the `terminal` keyword (indexOnly document
     /// types), which also joined the grammar at meta-schema v3.
+    ///
+    /// A contested index's `resolution` is converted as [`TryFrom<u8>`] always converted
+    /// it. A parse made for a platform version goes through
+    /// [`try_from_value_map_for_platform_version`](Self::try_from_value_map_for_platform_version)
+    /// instead, which reads it as that version's tables say.
     pub(crate) fn try_from_value_map(
         index_type_value_map: &[(Value, Value)],
         admissions: IndexGrammarAdmissions,
+    ) -> Result<Self, DataContractError> {
+        Self::parse_value_map(
+            index_type_value_map,
+            admissions,
+            ContestedIndexResolution::try_from,
+        )
+    }
+
+    /// [`try_from_value_map`](Self::try_from_value_map) for a platform version: a contested
+    /// index's `resolution` is read by
+    /// [`ContestedIndexResolution::try_from_schema_value`], so by the generation of it the
+    /// version's tables select.
+    ///
+    /// # Errors
+    ///
+    /// [`ProtocolError::UnknownVersionMismatch`] when the tables select a generation this
+    /// build does not have, before anything is parsed; the grammar's own refusals as the
+    /// consensus error (or, without validation, the data contract error) every index parse
+    /// gives.
+    pub(crate) fn try_from_value_map_for_platform_version(
+        index_type_value_map: &[(Value, Value)],
+        admissions: IndexGrammarAdmissions,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        let read_contested_resolution =
+            ContestedIndexResolution::schema_value_reader(platform_version)?;
+        Self::parse_value_map(index_type_value_map, admissions, read_contested_resolution)
+            .map_err(consensus_or_protocol_data_contract_error)
+    }
+
+    /// The index grammar, reading a contested index's `resolution` with
+    /// `read_contested_resolution`.
+    /// The index a typed definition declares, in the grammar `admissions` admits and with a
+    /// contested index's `resolution` read as the platform version's tables say: what
+    /// [`Self::try_from_value_map_for_platform_version`] makes of the index's schema.
+    /// `contested_patterns` says whether the patterns of a contested index are compiled, and
+    /// one that does not compile refused, as the index is read ([`ContestedPatterns`]).
+    pub(crate) fn try_from_definition_for_platform_version(
+        index: &DefinedIndex,
+        admissions: IndexGrammarAdmissions,
+        contested_patterns: ContestedPatterns,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        let read_contested_resolution =
+            ContestedIndexResolution::schema_value_reader(platform_version)?;
+        let range_countable_implies_countable = admissions.range_countable_implies_countable;
+        Self::declared_from_definition(
+            index,
+            admissions,
+            contested_patterns,
+            read_contested_resolution,
+        )
+        .and_then(|declared| Self::from_declared(declared, range_countable_implies_countable))
+        .map_err(consensus_or_protocol_data_contract_error)
+    }
+
+    /// The keywords of an index a typed definition declares, read in the order the definition
+    /// holds them, which is the order of the keys of the schema it writes back: each keyword
+    /// as [`Self::parse_value_map`] reads it off that schema, held to the rules that reader
+    /// holds a keyword to on its own. A keyword the grammar does not admit is refused as an
+    /// unexpected one, as there.
+    #[cfg_attr(not(feature = "validation"), allow(unused_variables))]
+    fn declared_from_definition(
+        index: &DefinedIndex,
+        admissions: IndexGrammarAdmissions,
+        contested_patterns: ContestedPatterns,
+        read_contested_resolution: ContestedResolutionReader,
+    ) -> Result<DeclaredIndex, DataContractError> {
+        let IndexGrammarAdmissions {
+            ranked: ranked_aggregates_allowed,
+            time_range: time_range_allowed,
+            integer_range: integer_range_allowed,
+            terminal: terminal_allowed,
+            preallocated: preallocated_allowed,
+            outlives_delete: outlives_delete_allowed,
+            skip_if_absent: skip_if_absent_allowed,
+            summable_off_count_index: summable_off_count_index_allowed,
+            range_countable_implies_countable: _,
+            no_locking_resolution: no_locking_resolution_allowed,
+        } = admissions;
+        let admitted = |allowed: bool| {
+            if allowed {
+                Ok(())
+            } else {
+                Err(DataContractError::ValueWrongType(
+                    "unexpected property name".to_string(),
+                ))
+            }
+        };
+        let aggregated = |keyword: &str, property: &str| {
+            if property.is_empty() {
+                Err(DataContractError::ValueWrongType(format!(
+                    "{keyword} value must be a non-empty string naming an integer property, or \
+                     null"
+                )))
+            } else {
+                Ok(Some(property.to_string()))
+            }
+        };
+        let ranking = |keyword: &str, ranked: &DefinedRanked| match ranked {
+            DefinedRanked::Flag(flag) => Ok(Ranking::Flag(*flag)),
+            DefinedRanked::At(at) => {
+                checked_ranked_at_levels(keyword, at.at.as_slice().to_vec()).map(Ranking::At)
+            }
+        };
+
+        let mut declared = DeclaredIndex {
+            unique: false,
+            null_searchable: true,
+            name: Some(index.name.clone()),
+            contested_index: None,
+            index_properties: Vec::new(),
+            countable: IndexCountability::NotCountable,
+            countable_was_explicit: false,
+            range_countable: false,
+            range_countable_was_explicit: false,
+            summable: None,
+            range_summable: false,
+            range_summable_was_explicit: false,
+            averageable: None,
+            range_averageable: false,
+            ranked_countable: Ranking::Flag(false),
+            ranked_summable: Ranking::Flag(false),
+            ranked_averageable: Ranking::Flag(false),
+            time_range: None,
+            integer_range: None,
+            terminal: None,
+            preallocated: false,
+            outlives_delete: false,
+            skip_if_absent: false,
+            skip_if_absent_properties: Vec::new(),
+            summable_off_count_index: None,
+        };
+
+        if let Some(properties) = &index.properties {
+            declared.index_properties = properties
+                .iter()
+                .map(|property| IndexProperty {
+                    name: property.name.clone(),
+                    ascending: match property.value {
+                        DefinedSortOrder::Asc => true,
+                    },
+                })
+                .collect();
+        }
+        if let Some(unique) = index.unique {
+            declared.unique = unique;
+        }
+        if let Some(null_searchable) = index.null_searchable {
+            declared.null_searchable = null_searchable;
+        }
+        if let Some(contested) = &index.contested {
+            let mut contested_index_information = ContestedIndexInformation {
+                resolution: read_contested_resolution(contested.resolution.code())
+                    .map_err(|e: ProtocolError| DataContractError::ValueWrongType(e.to_string()))?,
+                ..Default::default()
+            };
+            if contested_index_information.resolution
+                == ContestedIndexResolution::MasternodeVoteNoLocking
+                && !no_locking_resolution_allowed
+            {
+                return Err(no_locking_resolution_not_admitted());
+            }
+            for field_match in contested.field_matches.iter().flatten() {
+                // A build of bytes nothing has authenticated compiles no pattern they name
+                #[cfg(feature = "validation")]
+                if contested_patterns == ContestedPatterns::CompiledOnBuild {
+                    Regex::new(&field_match.regex_pattern)
+                        .map_err(|e| RegexError(format!("invalid field match regex: {}", e)))?;
+                }
+                contested_index_information.field_matches.insert(
+                    field_match.field.clone(),
+                    ContestedIndexFieldMatch::Regex(LazyRegex::new(
+                        field_match.regex_pattern.clone(),
+                    )),
+                );
+            }
+            declared.contested_index = Some(contested_index_information);
+        }
+        if let Some(countable) = &index.countable {
+            declared.countable_was_explicit = true;
+            declared.countable = match countable {
+                DefinedCountable::Flag(true) => IndexCountability::Countable,
+                DefinedCountable::Flag(false) => IndexCountability::NotCountable,
+                DefinedCountable::Mode(DefinedCountableMode::NotCountable) => {
+                    IndexCountability::NotCountable
+                }
+                DefinedCountable::Mode(DefinedCountableMode::Countable) => {
+                    IndexCountability::Countable
+                }
+                DefinedCountable::Mode(DefinedCountableMode::CountableAllowingOffset) => {
+                    IndexCountability::CountableAllowingOffset
+                }
+            };
+        }
+        if let Some(range_countable) = index.range_countable {
+            declared.range_countable_was_explicit = true;
+            declared.range_countable = range_countable;
+        }
+        if let Some(summable) = &index.summable {
+            declared.summable = aggregated("summable", summable)?;
+        }
+        if let Some(range_summable) = index.range_summable {
+            declared.range_summable_was_explicit = true;
+            declared.range_summable = range_summable;
+        }
+        if let Some(averageable) = &index.averageable {
+            declared.averageable = aggregated("averageable", averageable)?;
+        }
+        if let Some(range_averageable) = index.range_averageable {
+            declared.range_averageable = range_averageable;
+        }
+        if let Some(ranked) = &index.ranked_countable {
+            admitted(ranked_aggregates_allowed)?;
+            declared.ranked_countable = ranking(RANKED_COUNTABLE, ranked)?;
+        }
+        if let Some(ranked) = &index.ranked_summable {
+            admitted(ranked_aggregates_allowed)?;
+            declared.ranked_summable = ranking(RANKED_SUMMABLE, ranked)?;
+        }
+        if let Some(ranked) = &index.ranked_averageable {
+            admitted(ranked_aggregates_allowed)?;
+            declared.ranked_averageable = ranking(RANKED_AVERAGEABLE, ranked)?;
+        }
+        if let Some(time_range) = &index.time_range {
+            admitted(time_range_allowed)?;
+            declared.time_range = Some(TimeRangeTransform {
+                source: time_range.on.clone(),
+                range_seconds: time_range.range,
+                step_seconds: time_range.step,
+                phase_seconds: time_range.phase.unwrap_or(0),
+                ttl_seconds: time_range.ttl,
+            });
+        }
+        if let Some(integer_range) = &index.integer_range {
+            admitted(integer_range_allowed)?;
+            declared.integer_range = Some(IntegerRangeTransform {
+                source: integer_range.on.clone(),
+                range: integer_range.range,
+                step: integer_range.step,
+                phase: integer_range.phase.unwrap_or(0),
+                key_type: IntegerRangeKeyType::default(),
+            });
+        }
+        if let Some(terminal) = &index.terminal {
+            admitted(terminal_allowed)?;
+            declared.terminal = Some(checked_terminal(terminal.as_slice().to_vec())?);
+        }
+        if let Some(preallocated) = index.preallocated {
+            admitted(preallocated_allowed)?;
+            declared.preallocated = preallocated;
+        }
+        if let Some(outlives_delete) = index.outlives_delete {
+            admitted(outlives_delete_allowed)?;
+            declared.outlives_delete = outlives_delete;
+        }
+        match &index.skip_if_absent {
+            None => {}
+            Some(skip_if_absent) => {
+                admitted(skip_if_absent_allowed)?;
+                match skip_if_absent {
+                    DefinedSkipIfAbsent::Flag(flag) => {
+                        declared.skip_if_absent = *flag;
+                    }
+                    DefinedSkipIfAbsent::Properties(names) => {
+                        if names.is_empty() {
+                            return Err(DataContractError::InvalidContractStructure(
+                                "skipIfAbsent must name at least one property, or be a boolean"
+                                    .to_string(),
+                            ));
+                        }
+                        declared.skip_if_absent = true;
+                        declared.skip_if_absent_properties = names.clone();
+                    }
+                }
+            }
+        }
+        if let Some(source) = &index.summable_off_count_index {
+            admitted(summable_off_count_index_allowed)?;
+            if source.is_empty() {
+                return Err(DataContractError::InvalidContractStructure(
+                    "summableOffCountIndex must name an index; an empty string names nothing"
+                        .to_string(),
+                ));
+            }
+            declared.summable_off_count_index = Some(source.clone());
+        }
+        Ok(declared)
+    }
+
+    fn parse_value_map(
+        index_type_value_map: &[(Value, Value)],
+        admissions: IndexGrammarAdmissions,
+        read_contested_resolution: ContestedResolutionReader,
     ) -> Result<Self, DataContractError> {
         let IndexGrammarAdmissions {
             ranked: ranked_aggregates_allowed,
@@ -2245,17 +2727,17 @@ impl Index {
                             }
                             "resolution" => {
                                 let resolution_int = contested_value.to_integer::<u8>()?;
-                                contested_index_information.resolution =
-                                    resolution_int.try_into().map_err(|e: ProtocolError| {
-                                        DataContractError::ValueWrongType(e.to_string())
-                                    })?;
+                                contested_index_information.resolution = read_contested_resolution(
+                                    resolution_int,
+                                )
+                                .map_err(|e: ProtocolError| {
+                                    DataContractError::ValueWrongType(e.to_string())
+                                })?;
                                 if contested_index_information.resolution
                                     == ContestedIndexResolution::MasternodeVoteNoLocking
                                     && !no_locking_resolution_allowed
                                 {
-                                    return Err(DataContractError::InvalidContractStructure(
-                                        "contested index resolution 1 (masternode vote without locking) requires document type schema generation 3 (protocol version 14)".to_string(),
-                                    ));
+                                    return Err(no_locking_resolution_not_admitted());
                                 }
                             }
                             "description" => {}
@@ -2611,25 +3093,7 @@ impl Index {
                             ))
                         }
                     };
-                    if components.is_empty() {
-                        return Err(DataContractError::InvalidContractStructure(
-                            "terminal must name at least one property".to_string(),
-                        ));
-                    }
-                    if components.iter().any(|component| component.is_empty()) {
-                        return Err(DataContractError::InvalidContractStructure(
-                            "terminal must name a property; an empty string names nothing"
-                                .to_string(),
-                        ));
-                    }
-                    for (position, component) in components.iter().enumerate() {
-                        if components[..position].contains(component) {
-                            return Err(DataContractError::InvalidContractStructure(format!(
-                                "terminal lists property \"{}\" twice",
-                                component
-                            )));
-                        }
-                    }
+                    let components = checked_terminal(components)?;
                     terminal = Some(components);
                 }
                 // `preallocated` is guarded the same way as `terminal` above:
@@ -2749,6 +3213,73 @@ impl Index {
                 }
             }
         }
+
+        Self::from_declared(
+            DeclaredIndex {
+                unique,
+                null_searchable,
+                name,
+                contested_index,
+                index_properties,
+                countable,
+                countable_was_explicit,
+                range_countable,
+                range_countable_was_explicit,
+                summable,
+                range_summable,
+                range_summable_was_explicit,
+                averageable,
+                range_averageable,
+                ranked_countable,
+                ranked_summable,
+                ranked_averageable,
+                time_range,
+                integer_range,
+                terminal,
+                preallocated,
+                outlives_delete,
+                skip_if_absent,
+                skip_if_absent_properties,
+                summable_off_count_index,
+            },
+            range_countable_implies_countable,
+        )
+    }
+
+    /// The index a document type declares, from its keywords as they were read
+    /// ([`DeclaredIndex`]): the rules on which of them go together, and the desugaring of the
+    /// shorthands among them. Reads nothing more of the declaration.
+    fn from_declared(
+        declared: DeclaredIndex,
+        range_countable_implies_countable: bool,
+    ) -> Result<Self, DataContractError> {
+        let DeclaredIndex {
+            unique,
+            null_searchable,
+            name,
+            contested_index,
+            index_properties,
+            mut countable,
+            countable_was_explicit,
+            mut range_countable,
+            range_countable_was_explicit,
+            mut summable,
+            mut range_summable,
+            range_summable_was_explicit,
+            averageable,
+            range_averageable,
+            ranked_countable,
+            ranked_summable,
+            ranked_averageable,
+            time_range,
+            integer_range,
+            terminal,
+            preallocated,
+            outlives_delete,
+            skip_if_absent,
+            mut skip_if_absent_properties,
+            summable_off_count_index,
+        } = declared;
 
         if contested_index.is_some() && !unique {
             return Err(DataContractError::InvalidContractStructure(
@@ -6768,6 +7299,128 @@ mod tests {
             index.contested_index.expect("contested").resolution,
             ContestedIndexResolution::MasternodeVote
         );
+    }
+
+    /// `"resolution": 2` is read by version 0 of
+    /// `ContestedIndexResolution::try_from_schema_value` alone: protocol version 14, which
+    /// parses the same generation 3, refuses it as the unknown resolution it was before,
+    /// and protocol version 15 parses it as the vote among documents.
+    #[test]
+    fn test_index_contested_resolution_on_documents_is_read_from_protocol_version_15() {
+        let index_map = contested_unique_index_map(2);
+        let unknown = "contested index resolution unknown: 2";
+        let version_14 = PlatformVersion::get(14).expect("protocol version 14");
+
+        // The grammar on its own never reads it, whatever it admits
+        for (parse, result) in [
+            ("no admission", Index::try_from(index_map.as_slice())),
+            (
+                "generation 3",
+                Index::try_from_value_map(index_map.as_slice(), v3_admissions()),
+            ),
+        ] {
+            let error = result.expect_err(parse);
+            assert!(
+                matches!(&error, DataContractError::ValueWrongType(message) if message.contains(unknown)),
+                "{parse}: {error:?}"
+            );
+        }
+        // nor does a parse for protocol version 14, with the same refusal
+        let error = Index::try_from_value_map_for_platform_version(
+            index_map.as_slice(),
+            v3_admissions(),
+            version_14,
+        )
+        .expect_err("protocol version 14 does not read the vote among documents");
+        assert!(format!("{error:?}").contains(unknown), "{error:?}");
+        let error = ContestedIndexResolution::try_from_schema_value(2, version_14)
+            .expect_err("protocol version 14 converts the value as it always did");
+        assert!(error.to_string().contains(unknown), "{error}");
+
+        let index = Index::try_from_value_map_for_platform_version(
+            index_map.as_slice(),
+            v3_admissions(),
+            PlatformVersion::latest(),
+        )
+        .expect("protocol version 15 reads the vote among documents");
+        let resolution = index.contested_index.expect("contested").resolution;
+        assert_eq!(
+            resolution,
+            ContestedIndexResolution::MasternodeVoteOnDocuments
+        );
+
+        // The resolutions every version knows read the same at both, and one nobody knows
+        // is refused at both
+        for platform_version in [version_14, PlatformVersion::latest()] {
+            for (value, expected) in [
+                (0, ContestedIndexResolution::MasternodeVote),
+                (1, ContestedIndexResolution::MasternodeVoteNoLocking),
+            ] {
+                assert_eq!(
+                    ContestedIndexResolution::try_from_schema_value(value, platform_version)
+                        .expect("a resolution every version knows"),
+                    expected
+                );
+            }
+            assert!(ContestedIndexResolution::try_from_schema_value(3, platform_version).is_err());
+        }
+
+        // A contender is named by its document under it, and by its owner under the others
+        let owner_id = Identifier::from([1; 32]);
+        let document_id = Identifier::from([2; 32]);
+        assert_eq!(resolution.contender_id(owner_id, document_id), document_id);
+        for resolution in [
+            ContestedIndexResolution::MasternodeVote,
+            ContestedIndexResolution::MasternodeVoteNoLocking,
+        ] {
+            assert!(!resolution.contenders_are_documents());
+            assert_eq!(resolution.contender_id(owner_id, document_id), owner_id);
+        }
+        // The value itself converts as it always did: only the versioned method reads it
+        assert!(ContestedIndexResolution::try_from(2u8).is_err());
+    }
+
+    /// A generation of the method this build does not have is refused as such, by the
+    /// method and by the parse that calls it, before anything is read; every protocol
+    /// version this build knows selects one it has.
+    #[test]
+    fn test_contested_resolution_method_refuses_a_version_it_does_not_have() {
+        let mut unknown_generation = PlatformVersion::latest().clone();
+        unknown_generation
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .parse_contested_documents_resolution = Some(1);
+        let is_version_mismatch = |error: &ProtocolError| {
+            matches!(
+                error,
+                ProtocolError::UnknownVersionMismatch {
+                    known_versions,
+                    received: 1,
+                    ..
+                } if known_versions == &vec![0]
+            )
+        };
+        let error = ContestedIndexResolution::try_from_schema_value(0, &unknown_generation)
+            .expect_err("an unknown generation reads nothing");
+        assert!(is_version_mismatch(&error), "{error:?}");
+        let error = Index::try_from_value_map_for_platform_version(
+            contested_unique_index_map(0).as_slice(),
+            v3_admissions(),
+            &unknown_generation,
+        )
+        .expect_err("an unknown generation parses nothing");
+        assert!(is_version_mismatch(&error), "{error:?}");
+
+        for protocol_version in 1..=PlatformVersion::latest().protocol_version {
+            let platform_version =
+                PlatformVersion::get(protocol_version).expect("a known protocol version");
+            assert!(
+                ContestedIndexResolution::schema_value_reader(platform_version).is_ok(),
+                "protocol version {protocol_version}"
+            );
+        }
     }
 
     #[test]

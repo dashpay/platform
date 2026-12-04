@@ -1,5 +1,6 @@
 use crate::drive::contract::paths;
 use crate::drive::contract::serialize_contract_for_storage;
+use crate::util::estimated_layers::EstimatedLayers;
 
 use crate::drive::document::primary_key_tree_type::DocumentTypePrimaryKeyTreeType;
 use crate::drive::document::private_document_store::insert_empty_private_document_store_operation;
@@ -9,7 +10,7 @@ use crate::util::object_size_info::DriveKeyInfo::{Key, KeyRef};
 use crate::util::storage_flags::StorageFlags;
 
 use crate::error::Error;
-use crate::fees::op::LowLevelDriveOperation;
+use crate::fees::op::{LowLevelDriveOperation, LowLevelDriveOperationTreeTypeConverter};
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::config::v0::DataContractConfigGettersV0;
@@ -21,9 +22,7 @@ use crate::drive::votes::paths::{
     CONTESTED_DOCUMENT_INDEXES_TREE_KEY, CONTESTED_DOCUMENT_STORAGE_TREE_KEY,
 };
 use dpp::version::PlatformVersion;
-use grovedb::batch::KeyInfoPath;
-use grovedb::{Element, EstimatedLayerInformation, TransactionArg, TreeType};
-use std::collections::HashMap;
+use grovedb::{Element, TransactionArg, TreeType};
 
 impl Drive {
     /// Insert a contract.
@@ -66,13 +65,11 @@ impl Drive {
             platform_version,
         )?;
 
-        Drive::calculate_fee(
+        self.calculate_fee(
             None,
             Some(drive_operations),
             &block_info.epoch,
-            self.config.epochs_per_era,
             platform_version,
-            None,
         )
     }
 
@@ -89,11 +86,7 @@ impl Drive {
         drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
-        let mut estimated_costs_only_with_layer_info = if apply {
-            None::<HashMap<KeyInfoPath, EstimatedLayerInformation>>
-        } else {
-            Some(HashMap::new())
-        };
+        let mut estimated_costs_only_with_layer_info = (!apply).then(EstimatedLayers::new);
         let batch_operations = self.insert_contract_operations_v0(
             contract_element,
             contract,
@@ -119,9 +112,7 @@ impl Drive {
         contract_element: Element,
         contract: &DataContract,
         block_info: &BlockInfo,
-        estimated_costs_only_with_layer_info: &mut Option<
-            HashMap<KeyInfoPath, EstimatedLayerInformation>,
-        >,
+        estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
         drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
@@ -144,9 +135,7 @@ impl Drive {
         contract_element: Element,
         contract: &DataContract,
         block_info: &BlockInfo,
-        estimated_costs_only_with_layer_info: &mut Option<
-            HashMap<KeyInfoPath, EstimatedLayerInformation>,
-        >,
+        estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<LowLevelDriveOperation>, Error> {
         let mut batch_operations: Vec<LowLevelDriveOperation> = vec![];
@@ -364,6 +353,18 @@ impl Drive {
                         &mut batch_operations,
                         &platform_version.drive,
                     )?,
+                    // A type that keeps its sums in 128 bits. No type does before protocol version
+                    // 15 (`tree_type_for_sum_width`), so no earlier version reaches this arm.
+                    tree_type @ (TreeType::BigSumTree
+                    | TreeType::CountBigSumTree
+                    | TreeType::ProvableBigSumTree
+                    | TreeType::ProvableCountProvableBigSumTree) => {
+                        batch_operations.push(tree_type.empty_tree_operation_for_known_path_key(
+                            type_path.iter().map(|segment| segment.to_vec()).collect(),
+                            vec![0],
+                            storage_flags.as_ref(),
+                        )?)
+                    }
                     _ => self.batch_insert_empty_tree(
                         type_path,
                         key_info,
@@ -479,6 +480,28 @@ impl Drive {
                                 &mut batch_operations,
                                 &platform_version.drive,
                             )?,
+                        // The trees of a type that keeps its sums in 128 bits. No type does before
+                        // protocol version 15 (`tree_type_for_sum_width`), so no earlier version
+                        // reaches these arms.
+                        tree_type @ (TreeType::ProvableBigSumTree
+                        | TreeType::ProvableCountProvableBigSumTree) => batch_operations.push(
+                            tree_type.empty_tree_operation_for_known_path_key(
+                                type_path.iter().map(|segment| segment.to_vec()).collect(),
+                                index_bytes.to_vec(),
+                                storage_flags.as_ref(),
+                            )?,
+                        ),
+                        tree_type @ (TreeType::ProvableBigSumIndexedTree
+                        | TreeType::ProvableCountProvableBigSumIndexedTree) => batch_operations
+                            .push(
+                                LowLevelDriveOperation::for_known_path_key_empty_indexed_tree(
+                                    type_path.iter().map(|segment| segment.to_vec()).collect(),
+                                    index_bytes.to_vec(),
+                                    tree_type,
+                                    &ranked_axes,
+                                    storage_flags.as_ref(),
+                                )?,
+                            ),
                         // NormalTree, and defensively anything the resolver
                         // could grow later: a plain subtree.
                         _ => self.batch_insert_empty_tree(

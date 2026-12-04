@@ -19,9 +19,6 @@ use super::sync::locate::{MinedHeightLocator, NoMinedHeightLocator};
 use super::tracked::TrackedAssetLock;
 use key_wallet_manager::WalletManager;
 
-/// Default fee rate in duffs per kilobyte for asset lock transactions.
-pub(crate) const DEFAULT_FEE_PER_KB: u64 = 1000;
-
 /// Manages the full asset lock lifecycle: build, broadcast, proof, and tracking.
 ///
 /// Shared across sub-wallets via `Arc<AssetLockManager>` so that any sub-wallet
@@ -277,6 +274,16 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         wm.get_wallet_info(&self.wallet_id)
             .map(|info| info.tracked_asset_locks.values().cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// The amount, in duffs, of the tracked asset lock at `out_point`, read
+    /// in place without cloning the tracked set.
+    #[cfg(feature = "shielded")]
+    pub(crate) async fn tracked_lock_amount(&self, out_point: &OutPoint) -> Option<u64> {
+        let wm = self.wallet_manager.read().await;
+        wm.get_wallet_info(&self.wallet_id)
+            .and_then(|info| info.tracked_asset_locks.get(out_point))
+            .map(|lock| lock.amount)
     }
 }
 

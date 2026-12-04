@@ -13,6 +13,7 @@ use derive_more::From;
 
 use bincode::config::{BigEndian, Config, Configuration, Limit, NoLimit, Varint};
 use bincode::enc::write::SizeWriter;
+use bincode::Encode;
 use once_cell::sync::Lazy;
 
 pub mod errors;
@@ -57,12 +58,6 @@ use crate::data_contract::serialized_version::{
 };
 use crate::util::hash::hash_double_to_vec;
 
-#[cfg(feature = "validation")]
-use crate::consensus::basic::data_contract::DataContractCompiledMaxSizeExceededError;
-#[cfg(feature = "validation")]
-use crate::validation::operations::ProtocolValidationOperation;
-#[cfg(feature = "validation")]
-use crate::validation::SimpleConsensusValidationResult;
 use crate::version::{FeatureVersion, PlatformVersion};
 use crate::ProtocolError;
 use crate::ProtocolError::{PlatformDeserializationError, PlatformSerializationError};
@@ -70,6 +65,7 @@ use crate::ProtocolError::{PlatformDeserializationError, PlatformSerializationEr
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 pub use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
 use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
 use crate::data_contract::group::Group;
 use crate::data_contract::v0::DataContractV0;
 use crate::data_contract::v1::DataContractV1;
@@ -180,9 +176,13 @@ impl DataContract {
     /// The contract's bytes as a node stores them at `platform_version`
     /// (`contract_storage_serialization_version`): through protocol version 14 the bytes
     /// [`PlatformSerializableWithPlatformVersion::serialize_to_bytes_with_platform_version`]
-    /// gives, or format version 2, the compiled form, which only state holds. Every other
-    /// serialization, of a state transition, a query response or a client, keeps
-    /// `contract_serialization_version`.
+    /// gives; at protocol version 15 format version 2, the schemas with the compiled document
+    /// types, which only state holds; from protocol version 16 the format of the form the
+    /// contract is held in, format version 3, the typed definitions alone, for a contract held
+    /// as definitions, and format version 2 for one held as schemas
+    /// ([`DataContractInSerializationFormat::try_from_data_contract_for_storage`]). Every
+    /// other serialization, of a state transition, a query response or a client, keeps
+    /// `contract_serialization_version` or `contract_transition_serialization_version`.
     pub fn serialize_to_storage_bytes(
         &self,
         platform_version: &PlatformVersion,
@@ -197,99 +197,155 @@ impl DataContract {
         })
     }
 
-    /// Refuses the contract when a node would store it compiled
-    /// (`contract_storage_serialization_version` 2, from protocol version 15) and its compiled
-    /// bytes are over `max_compiled_contract_size`, with a
-    /// [`DataContractCompiledMaxSizeExceededError`]: compiling turns a contract into more bytes
-    /// than its schemas take, and only the format transitions carry is capped by
-    /// `max_serialized_size`. The compile and serialization it takes is recorded in
-    /// `validation_operations`, charged per compiled byte. Refuses, compiles and records
-    /// nothing where contracts are not stored compiled.
-    #[cfg(feature = "validation")]
-    pub fn validate_compiled_size(
+    /// Holds every private document type of the contract to the largest entry a private type
+    /// may declare, refusing a larger one with the error registration refuses it with.
+    /// Registration parses with full validation, which holds the types to it there. A parse
+    /// that does not validate, as check tx's, skips it, and a fee estimate would then price a
+    /// store for entries GroveDB refuses. Nothing for a contract without a private type, which
+    /// is every contract before protocol version 15.
+    pub fn ensure_private_entry_sizes(
         &self,
-        validation_operations: &mut impl Extend<ProtocolValidationOperation>,
-        platform_version: &PlatformVersion,
-    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
-        let stored_compiled = platform_version
-            .dpp
-            .contract_versions
-            .contract_storage_serialization_version
-            >= 2;
-        let Some(max_compiled_size) = platform_version.system_limits.max_compiled_contract_size
-        else {
-            return Ok(SimpleConsensusValidationResult::new());
-        };
-        if !stored_compiled {
-            return Ok(SimpleConsensusValidationResult::new());
-        }
-        let compiled_size = self.serialize_to_storage_bytes(platform_version)?.len() as u64;
-        validation_operations.extend(std::iter::once(
-            ProtocolValidationOperation::ContractCompiledSizeValidation(compiled_size),
-        ));
-        if compiled_size > u64::from(max_compiled_size) {
-            return Ok(SimpleConsensusValidationResult::new_with_error(
-                DataContractCompiledMaxSizeExceededError::new(compiled_size, max_compiled_size)
-                    .into(),
-            ));
-        }
-        Ok(SimpleConsensusValidationResult::new())
-    }
-
-    /// [`Self::validate_compiled_size`] as an error: a contract over the cap refused with its
-    /// [`DataContractCompiledMaxSizeExceededError`] as a `ProtocolError::ConsensusError`, as a
-    /// contract parse refuses one, for the callers that turn parse errors into the
-    /// transition's refusal.
-    #[cfg(feature = "validation")]
-    pub fn ensure_compiled_size(
-        &self,
-        validation_operations: &mut impl Extend<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<(), ProtocolError> {
-        match self
-            .validate_compiled_size(validation_operations, platform_version)?
-            .errors
-            .into_iter()
-            .next()
-        {
-            Some(error) => Err(ProtocolError::ConsensusError(Box::new(error))),
-            None => Ok(()),
-        }
+        self.document_types()
+            .iter()
+            .filter_map(|(name, document_type)| {
+                document_type
+                    .private_document()
+                    .map(|private_document| (name, private_document))
+            })
+            .try_for_each(|(name, private_document)| {
+                private_document.ensure_entry_size_within_limit(name, platform_version)
+            })
     }
 
-    /// [`Self::serialize_to_storage_bytes`], with the length of the contract's bytes in the
-    /// format state transitions carry (`contract_serialization_version`), the bytes the
-    /// protocol caps. Stored compiled, a contract holds those bytes' fields as its base, so
-    /// they are measured rather than serialized again; otherwise it is stored in that format.
-    pub fn serialize_to_storage_bytes_with_carried_size(
+    /// [`Self::serialize_to_storage_bytes`], with the two sizes the protocol holds a stored
+    /// contract to, each measured once, here, for validation and for Drive
+    /// ([`StoredContractBytes`]).
+    ///
+    /// The carried size, capped at `max_serialized_size`, is the length of the contract's
+    /// bytes without compiled document types. Stored compiled (format version 2), a contract
+    /// holds those bytes' fields as its base, format version 1, so they are measured rather
+    /// than serialized again. Stored in any other format they are the stored bytes: those of
+    /// the format `contract_serialization_version` selects through protocol version 14, and
+    /// from protocol version 16 those of format version 3, the typed definitions a contract
+    /// held as definitions is stored as.
+    ///
+    /// The compiled size, capped at `max_compiled_contract_size` where contracts are stored
+    /// compiled, is the length of the contract with its compiled document types. Stored in
+    /// format version 2 that is the stored bytes. Stored as its typed definitions alone
+    /// (format version 3, a contract held as definitions from protocol version 16) it is the
+    /// stored bytes plus the bytes its compiled document types encode to, as the map by name
+    /// format version 2 holds beside its base: the types are compiled here to be measured and
+    /// stored nowhere. A definition shared through `$defs` is stored once and built into every
+    /// document type that refers to it, so the stored bytes alone do not bound what a contract
+    /// builds to, and this size does. Compiling a document type needs the `validation`
+    /// feature: without it a contract held as definitions that has a document type is
+    /// refused here from protocol version 16, as storing a contract compiled is. One with no
+    /// document type has none to compile, and is measured in every build.
+    pub fn serialize_to_storage_bytes_with_capped_sizes(
         &self,
         platform_version: &PlatformVersion,
-    ) -> Result<(Vec<u8>, usize), ProtocolError> {
+    ) -> Result<StoredContractBytes, ProtocolError> {
         let serialization_format =
             DataContractInSerializationFormat::try_from_data_contract_for_storage(
                 self,
                 platform_version,
             )?;
-        let carried_size = match &serialization_format {
+        let (carried_size, compiled_document_types_size) = match &serialization_format {
             // Format version 1 bytes are the format version, one byte, then the base's fields
             DataContractInSerializationFormat::V2(compiled) => {
                 let mut size = SizeWriter::default();
-                bincode::encode_into_writer(&compiled.base, &mut size, no_limit_config()).map_err(
-                    |e| {
-                        PlatformSerializationError(format!("unable to measure DataContract: {}", e))
-                    },
-                )?;
-                Some(1 + size.bytes_written)
+                measure(&compiled.base, &mut size)?;
+                (Some(1 + size.bytes_written), 0)
             }
-            _ => None,
+            // Only `contract_storage_serialization_version` 3, protocol version 16, stores a
+            // contract in this format, so no earlier version compiles anything here
+            DataContractInSerializationFormat::V3(_) => {
+                (None, self.compiled_document_types_size(platform_version)?)
+            }
+            DataContractInSerializationFormat::V0(_) | DataContractInSerializationFormat::V1(_) => {
+                (None, 0)
+            }
         };
         let bytes =
             bincode::encode_to_vec(serialization_format, no_limit_config()).map_err(|e| {
                 PlatformSerializationError(format!("unable to serialize DataContract: {}", e))
             })?;
-        let carried_size = carried_size.unwrap_or(bytes.len());
-        Ok((bytes, carried_size))
+        Ok(StoredContractBytes {
+            carried_size: carried_size.unwrap_or(bytes.len()),
+            compiled_size: bytes.len() + compiled_document_types_size,
+            bytes,
+        })
     }
+
+    /// The bytes the contract's document types encode to compiled, as the map by name a
+    /// contract stored compiled holds beside its base: the count of the document types, then
+    /// each name with its compiled type ([`DocumentTypeInSerializationFormat`]). Each type is
+    /// compiled, measured and dropped, so the compiled types are never all held at once. A
+    /// type held as a typed definition is compiled from it, and is not asked for the schema
+    /// its definition writes back to.
+    fn compiled_document_types_size(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<usize, ProtocolError> {
+        let contract_definitions = self.contract_definitions();
+        let document_types = self.document_types();
+        let mut size = SizeWriter::default();
+        measure(&(document_types.len() as u64), &mut size)?;
+        for (name, document_type) in document_types {
+            let compiled = DocumentTypeInSerializationFormat::try_from_document_type(
+                document_type.as_ref(),
+                contract_definitions,
+                platform_version,
+            )?;
+            measure(name, &mut size)?;
+            measure(&compiled, &mut size)?;
+        }
+        Ok(size.bytes_written)
+    }
+
+    /// The bytes [`PlatformSerializableWithPlatformVersion::serialize_to_bytes_with_platform_version`]
+    /// gives for the contract a node stored as `storage_bytes`, read as
+    /// [`PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted::versioned_deserialize_trusted`]
+    /// reads it without full validation, but without parsing the contract: a stored revision in
+    /// schema form would build every document type, its patterns compiled, each time it is
+    /// read. For a query that answers with stored contracts it does not otherwise use. A
+    /// contract stored as definitions (format version 3) is answered with the schemas they
+    /// write back to, written here: the format a query without proof answers in holds schemas.
+    pub fn carried_bytes_from_storage_bytes(
+        storage_bytes: &[u8],
+        platform_version: &PlatformVersion,
+    ) -> Result<Vec<u8>, ProtocolError> {
+        let (stored, _) =
+            decode_serialization_format_trusted(storage_bytes, no_limit_config(), "DataContract")?;
+        let carried = stored.try_into_carried_format(platform_version)?;
+        bincode::encode_to_vec(carried, PLATFORM_BINCODE_CONFIG).map_err(|e| {
+            PlatformSerializationError(format!("unable to serialize DataContract: {}", e))
+        })
+    }
+}
+
+/// A contract serialized as a node stores it, with the two sizes the protocol holds a stored
+/// contract to ([`DataContract::serialize_to_storage_bytes_with_capped_sizes`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredContractBytes {
+    /// The bytes a node stores.
+    pub bytes: Vec<u8>,
+    /// The length of the contract's bytes without compiled document types, which
+    /// `max_serialized_size` caps.
+    pub carried_size: usize,
+    /// The length of the contract with its compiled document types, which
+    /// `max_compiled_contract_size` caps where contracts are stored compiled: the stored
+    /// bytes, plus the bytes of the compiled document types where the contract is stored
+    /// without them, as its typed definitions alone.
+    pub compiled_size: usize,
+}
+
+/// Adds the bytes `value` encodes to as a node stores it to `size`, without writing them.
+fn measure(value: &impl Encode, size: &mut SizeWriter) -> Result<(), ProtocolError> {
+    bincode::encode_into_writer(value, size, no_limit_config())
+        .map_err(|e| PlatformSerializationError(format!("unable to measure DataContract: {}", e)))
 }
 
 /// Decodes the stored serialization format with the ordinary decoder: bytes
@@ -308,14 +364,20 @@ fn decode_serialization_format_trusted<C: Config>(
 /// peer, a client, a proof or a host caller. The untrusted entry points never take a
 /// contract in the stored format at its compiled types, which nothing vouches for
 /// ([`untrusted_form`]). Proof verification, whose bytes the proof authenticates, reads
-/// them with `DataContract::try_from_platform_versioned`.
+/// them with `DataContract::try_from_platform_versioned`. A contract in format version 3 is
+/// also held to the one form it encodes to
+/// ([`DataContractInSerializationFormat::ensure_one_form`]).
 fn decode_serialization_format_untrusted<C: Config>(
     data: &[u8],
     config: C,
     what: &str,
 ) -> Result<(DataContractInSerializationFormat, usize), ProtocolError> {
-    bincode::borrow_decode_from_slice_untrusted(data, config)
-        .map_err(|e| PlatformDeserializationError(format!("unable to deserialize {}: {}", what, e)))
+    let (format, consumed): (DataContractInSerializationFormat, usize) =
+        bincode::borrow_decode_from_slice_untrusted(data, config).map_err(|e| {
+            PlatformDeserializationError(format!("unable to deserialize {}: {}", what, e))
+        })?;
+    format.ensure_one_form(data.get(..consumed).unwrap_or_default())?;
+    Ok((format, consumed))
 }
 
 /// The format an untrusted entry point reads `format` as: a contract in the stored format
@@ -727,72 +789,161 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "validation"))]
-mod compiled_size_tests {
+#[cfg(test)]
+mod carried_bytes_tests {
     use super::*;
-    use crate::consensus::basic::BasicError;
-    use crate::consensus::ConsensusError;
+    use crate::data_contract::serialized_version::v0::DataContractInSerializationFormatV0;
+    use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
     use crate::tests::fixtures::get_data_contract_fixture;
+    use platform_value::Value;
+    use platform_version::version::PLATFORM_VERSIONS;
+    use std::collections::BTreeSet;
 
     fn fixture_contract() -> DataContract {
         get_data_contract_fixture(None, 0, PlatformVersion::latest().protocol_version)
             .data_contract_owned()
     }
 
-    /// `platform_version` with a compiled size cap every contract is over.
-    fn with_a_tiny_compiled_size_cap(platform_version: &PlatformVersion) -> PlatformVersion {
-        let mut platform_version = platform_version.clone();
-        platform_version.system_limits.max_compiled_contract_size = Some(100);
-        platform_version
+    fn encode(format: DataContractInSerializationFormat) -> Vec<u8> {
+        bincode::encode_to_vec(format, PLATFORM_BINCODE_CONFIG).expect("expected to encode")
     }
 
-    #[test]
-    fn should_refuse_a_contract_compiled_over_the_cap_and_charge_for_compiling_it() {
-        let platform_version = with_a_tiny_compiled_size_cap(PlatformVersion::latest());
+    /// The fixture contract in each format a node has stored a contract in: format versions 0
+    /// and 1 in schema form, 1 with the fields only it holds and keywords to lowercase, 2, its
+    /// schemas with the compiled document types, and 3, the typed definitions its schemas read
+    /// as, alone, as the contract is stored when it is held as definitions.
+    fn stored_forms() -> Vec<(&'static str, Vec<u8>)> {
         let contract = fixture_contract();
-        let compiled_size = contract
-            .serialize_to_storage_bytes(&platform_version)
-            .expect("expected the contract to compile")
-            .len() as u64;
-        let mut operations = vec![];
-        let refused = contract.ensure_compiled_size(&mut operations, &platform_version);
+        let format_v1 = DataContractInSerializationFormatV1::from(contract.clone());
+        let mut format_v1_with_its_fields = format_v1.clone();
+        format_v1_with_its_fields.created_at = Some(1_700_000_000_000);
+        format_v1_with_its_fields.created_at_block_height = Some(12);
+        format_v1_with_its_fields.keywords = vec!["Social".to_string(), "PAY".to_string()];
+        format_v1_with_its_fields.description = Some("A contract".to_string());
+        let compiled = contract
+            .serialize_to_storage_bytes(
+                PlatformVersion::get(15).expect("expected protocol version 15"),
+            )
+            .expect("expected to store the contract");
         assert!(
             matches!(
-                &refused,
-                Err(ProtocolError::ConsensusError(error)) if matches!(
-                    error.as_ref(),
-                    ConsensusError::BasicError(
-                        BasicError::DataContractCompiledMaxSizeExceededError(error)
-                    ) if error.max_compiled_size() == 100
-                        && error.compiled_size() == compiled_size
-                )
+                decode_serialization_format_trusted(&compiled, no_limit_config(), "DataContract")
+                    .expect("expected to decode")
+                    .0,
+                DataContractInSerializationFormat::V2(_)
             ),
-            "{refused:?}"
+            "protocol version 15 stores contracts with their schemas, compiled"
         );
+        // The fixture is built from schemas, and the latest version stores it as it is held:
+        // with its schemas, as protocol version 15 does
         assert_eq!(
-            operations,
-            vec![ProtocolValidationOperation::ContractCompiledSizeValidation(
-                compiled_size
-            )]
+            contract
+                .serialize_to_storage_bytes(PlatformVersion::latest())
+                .expect("expected to store the contract"),
+            compiled,
+            "the latest version stores a contract held as schemas as protocol version 15 does"
         );
-
-        // Under the cap of the latest version, admitted and charged alike
-        let mut operations = vec![];
-        contract
-            .ensure_compiled_size(&mut operations, PlatformVersion::latest())
-            .expect("expected the contract to fit the cap");
-        assert_eq!(operations.len(), 1);
+        let stored_definitions = contract
+            .holding_definitions(PlatformVersion::latest())
+            .expect("expected the fixture's schemas to read as definitions")
+            .serialize_to_storage_bytes(PlatformVersion::latest())
+            .expect("expected to store the contract");
+        assert!(
+            matches!(
+                decode_serialization_format_trusted(
+                    &stored_definitions,
+                    no_limit_config(),
+                    "DataContract"
+                )
+                .expect("expected to decode")
+                .0,
+                DataContractInSerializationFormat::V3(_)
+            ),
+            "the latest version stores a contract held as definitions as them alone"
+        );
+        vec![
+            (
+                "format version 0",
+                encode(DataContractInSerializationFormatV0::from(contract).into()),
+            ),
+            ("format version 1", encode(format_v1.into())),
+            (
+                "format version 1 with its own fields",
+                encode(format_v1_with_its_fields.into()),
+            ),
+            ("format version 2", compiled),
+            ("format version 3", stored_definitions),
+        ]
     }
 
     #[test]
-    fn should_neither_refuse_nor_charge_where_contracts_are_not_stored_compiled() {
-        let platform_version = with_a_tiny_compiled_size_cap(
-            PlatformVersion::get(14).expect("expected protocol version 14"),
+    fn should_carry_a_stored_contract_as_reading_and_serializing_it_does() {
+        let mut compared = BTreeSet::new();
+        for (form, stored) in stored_forms() {
+            for platform_version in PLATFORM_VERSIONS {
+                let version = platform_version.protocol_version;
+                // A version that can not read the contract, or carry it, is not compared
+                let Ok(contract) =
+                    DataContract::versioned_deserialize_trusted(&stored, false, platform_version)
+                else {
+                    continue;
+                };
+                let Ok(expected) =
+                    contract.serialize_to_bytes_with_platform_version(platform_version)
+                else {
+                    continue;
+                };
+                let carried =
+                    DataContract::carried_bytes_from_storage_bytes(&stored, platform_version)
+                        .unwrap_or_else(|e| panic!("{form} at protocol version {version}: {e}"));
+                assert_eq!(carried, expected, "{form} at protocol version {version}");
+                compared.insert((form, version));
+            }
+        }
+        let latest = PlatformVersion::latest().protocol_version;
+        let first = PlatformVersion::first().protocol_version;
+        for (form, _) in stored_forms() {
+            assert!(
+                compared.contains(&(form, latest)),
+                "{form} is compared at the latest version"
+            );
+            // The contract structure of protocol versions 1 to 8 holds document types built
+            // from schemas, and reads no contract stored as definitions: no state of those
+            // versions holds one
+            if form == "format version 3" {
+                assert!(
+                    !compared.contains(&(form, first)),
+                    "{form} is not read at the first version"
+                );
+                continue;
+            }
+            assert!(
+                compared.contains(&(form, first)),
+                "{form} is compared at the first version, which carries format version 0"
+            );
+        }
+    }
+
+    #[test]
+    fn should_carry_a_stored_contract_without_parsing_its_schemas() {
+        let latest = PlatformVersion::latest();
+        let mut format_v1 = DataContractInSerializationFormatV1::from(fixture_contract());
+        let broken = Value::Text("not a schema".to_string());
+        format_v1
+            .document_schemas
+            .insert("broken".to_string(), broken.clone());
+        let stored = encode(format_v1.into());
+        assert!(
+            DataContract::versioned_deserialize_trusted(&stored, false, latest).is_err(),
+            "reading the contract parses its schemas"
         );
-        let mut operations = vec![];
-        fixture_contract()
-            .ensure_compiled_size(&mut operations, &platform_version)
-            .expect("expected nothing refused at protocol version 14");
-        assert!(operations.is_empty());
+
+        let carried = DataContract::carried_bytes_from_storage_bytes(&stored, latest)
+            .expect("expected to carry the contract without parsing it");
+
+        let (carried, _) =
+            decode_serialization_format_trusted(&carried, no_limit_config(), "DataContract")
+                .expect("expected to decode");
+        assert_eq!(carried.document_schemas().get("broken"), Some(&broken));
     }
 }

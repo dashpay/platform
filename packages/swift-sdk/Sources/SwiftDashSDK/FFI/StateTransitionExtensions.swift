@@ -13,7 +13,7 @@ private final class SendableOpaque: @unchecked Sendable { let p: OpaquePointer; 
 /// availability *decision* lives entirely in Rust / the signer; Swift only
 /// converts the bytes. Never pulls private-key material across the boundary.
 ///
-/// `key.keyType.rawValue` is the dpp `KeyType` discriminant (0–4) the Rust
+/// `key.keyType.rawValue` is the dpp `KeyType` discriminant (0–5) the Rust
 /// side expects; identity keys only.
 private func signerCanSign(_ signer: OpaquePointer, _ key: IdentityPublicKey) -> Bool {
     key.data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Bool in

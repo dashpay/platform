@@ -4,6 +4,7 @@ use super::rules::StoredRule;
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::property_constraints::PropertyConstraint;
+use crate::data_contract::document_type::ContractSchemaDefinitions;
 use crate::data_contract::document_type::{ContestedIndexFieldMatch, Index, LazyRegex};
 use crate::tests::fixtures::get_dpns_data_contract_fixture;
 use bincode::error::DecodeError;
@@ -156,7 +157,7 @@ fn should_read_back_an_indexed_typed_array_with_the_index_structure_its_parse_bu
 
     let read_back = DocumentTypeInSerializationFormat::try_from_document_type(
         document_type.as_ref(),
-        None,
+        ContractSchemaDefinitions::None,
         platform_version,
     )
     .expect("expected the type to compile")
@@ -184,7 +185,6 @@ fn should_read_back_an_indexed_typed_array_with_the_index_structure_its_parse_bu
 #[test]
 fn should_write_stored_generation_0_only_with_index_structure_builder_0() {
     use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
-    use crate::data_contract::schema::DataContractSchemaMethodsV0;
     use platform_version::version::PLATFORM_VERSIONS;
 
     for platform_version in PLATFORM_VERSIONS {
@@ -213,7 +213,7 @@ fn should_write_stored_generation_0_only_with_index_structure_builder_0() {
     let compile = |platform_version: &PlatformVersion| {
         DocumentTypeInSerializationFormat::try_from_document_type(
             document_type.as_ref(),
-            contract.schema_defs(),
+            contract.contract_definitions(),
             platform_version,
         )
     };
@@ -238,4 +238,55 @@ fn should_write_stored_generation_0_only_with_index_structure_builder_0() {
         .contract_versions
         .contract_storage_document_type_version = 1;
     assert!(compile(&unknown_generation).is_err());
+}
+
+#[test]
+fn should_preserve_boolean_deletion_bytes_and_refuse_erasable_storage_without_history() {
+    use super::StoredDeletion;
+    for (flag, policy) in [
+        (false, StoredDeletion::NotDeletable),
+        (true, StoredDeletion::Deletable),
+    ] {
+        assert_eq!(
+            bincode::encode_to_vec(flag, PLATFORM_BINCODE_CONFIG).unwrap(),
+            bincode::encode_to_vec(policy, PLATFORM_BINCODE_CONFIG).unwrap()
+        );
+    }
+    let policy = StoredDeletion::of(true, true).unwrap();
+    assert_eq!(policy.into_parts(true).unwrap(), (true, true));
+    assert!(policy.into_parts(false).is_err());
+    assert!(StoredDeletion::of(false, true).is_err());
+}
+
+/// A total matching a key by the elements of an array of the document, parsed from protocol
+/// version 15, reads back from its stored form as it was parsed.
+#[test]
+fn should_read_back_a_total_matched_by_the_elements_of_an_array() {
+    use crate::data_contract::document_type::property_constraints::{
+        parse_property_constraints, EqualityKind,
+    };
+    use platform_value::platform_value;
+
+    let schema = platform_value!({
+        "type": "object",
+        "propertyConstraints": {
+            "noBannedTags": {
+                "equal": [{ "countOf": ["bannedTag", { "tag": { "in": "tags" } }] }, 0]
+            }
+        }
+    });
+    let rule = parse_property_constraints(
+        &schema,
+        "post",
+        &|_| Some(EqualityKind::Text),
+        PlatformVersion::latest(),
+    )
+    .expect("expected the rule to parse")
+    .remove("noBannedTags")
+    .expect("expected the rule under its name");
+    assert_eq!(rule.aggregate_reads()[0].elements_path(), Some("tags"));
+    assert_eq!(
+        round_trip(&rule).expect("expected the rule to decode"),
+        rule
+    );
 }
