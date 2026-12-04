@@ -31,7 +31,12 @@ import java.util.concurrent.atomic.AtomicInteger
  * drops. Kotlin hands out raw `Long`s, so the lifetime must be fenced
  * explicitly.
  */
-class TeardownGate {
+class TeardownGate internal constructor(
+    /** How [closeAndAwait] waits between looks at the count; [delay] outside tests. */
+    private val pause: suspend (Long) -> Unit,
+) {
+    constructor() : this({ delay(it) })
+
     /**
      * The in-flight count, with [CLOSING] set once [closeAndAwait] began: one
      * word, so entering checks "not closing" and counts itself atomically.
@@ -83,8 +88,14 @@ class TeardownGate {
     /**
      * Reject new operations and suspend until all in-flight ones finish.
      * Idempotent; safe to call from any dispatcher (suspends, never
-     * blocks a thread). Polls the count every [IDLE_POLL_MS] rather than
-     * waiting for a signal, so releasing a slot never has to wake anyone.
+     * blocks a thread, except as below). Polls the count every
+     * [IDLE_POLL_MS] rather than waiting for a signal, so releasing a slot
+     * never has to wake anyone.
+     *
+     * Teardown has already claimed the native bundle when it waits here, so
+     * the wait must not fail part way: an OutOfMemoryError while scheduling
+     * a timer sleeps the thread for that interval instead, which allocates
+     * nothing, and the wait goes on.
      */
     suspend fun closeAndAwait() {
         while (true) {
@@ -92,7 +103,13 @@ class TeardownGate {
             if (current and CLOSING != 0) break
             if (state.compareAndSet(current, current or CLOSING)) break
         }
-        while (state.get() != CLOSING) delay(IDLE_POLL_MS)
+        while (state.get() != CLOSING) {
+            try {
+                pause(IDLE_POLL_MS)
+            } catch (oom: OutOfMemoryError) {
+                Thread.sleep(IDLE_POLL_MS)
+            }
+        }
     }
 }
 

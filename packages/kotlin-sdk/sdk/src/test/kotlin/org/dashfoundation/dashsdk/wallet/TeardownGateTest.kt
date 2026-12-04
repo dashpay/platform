@@ -47,6 +47,40 @@ class TeardownGateTest {
         assertTrue(rejected.exceptionOrNull() is IllegalStateException)
     }
 
+    /**
+     * A timer the wait cannot allocate (OutOfMemoryError) does not end the
+     * wait: teardown has already claimed the native bundle, so it must go on
+     * until the in-flight operation leaves, and then return.
+     */
+    @Test
+    fun closeKeepsWaitingWhenAPollTimerRunsOutOfMemory() = runBlocking {
+        var failedPauses = 0
+        val gate = TeardownGate(pause = {
+            failedPauses += 1
+            throw OutOfMemoryError("timer")
+        })
+        val opEntered = CompletableDeferred<Unit>()
+        val opRelease = CompletableDeferred<Unit>()
+        val op = async(Dispatchers.Default) {
+            gate.withOp {
+                opEntered.complete(Unit)
+                opRelease.await()
+            }
+        }
+        opEntered.await()
+
+        val closer = async(Dispatchers.Default) { runCatching { gate.closeAndAwait() } }
+        kotlinx.coroutines.delay(100)
+        assertFalse("closeAndAwait returned while an op was in flight", closer.isCompleted)
+        assertTrue("the wait went through a failing timer", failedPauses > 0)
+
+        opRelease.complete(Unit)
+        withTimeout(5_000) {
+            op.await()
+            assertTrue("the wait ends normally", closer.await().isSuccess)
+        }
+    }
+
     @Test
     fun closeAwaitsInFlightOp() = runBlocking {
         val gate = TeardownGate()

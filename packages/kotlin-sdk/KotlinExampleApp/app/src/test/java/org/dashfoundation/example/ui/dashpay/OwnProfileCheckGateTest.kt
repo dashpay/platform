@@ -1,6 +1,7 @@
 package org.dashfoundation.example.ui.dashpay
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -236,5 +237,32 @@ class OwnProfileCheckGateTest {
         advanceTimeBy(2_000)
         runCurrent()
         assertTrue(job.isCompleted)
+    }
+
+    /**
+     * The screen turns unchecked again right after a poll ended on a checked
+     * answer (a newer read found the profile unreadable): the loop polls
+     * again instead of staying finished.
+     */
+    @Test
+    fun shouldPollAgainWhenTheScreenTurnsUncheckedAfterAPollEnded() = runTest {
+        val checker = OwnProfileChecker(readProfile = { "{\"displayName\":\"Alice\"}" }, readLastSync = { 1_000L })
+        val shown = MutableStateFlow(false)
+        var reads = 0
+        val job = launch {
+            checker.pollWheneverUnchecked(shownStates = shown, shownChecked = { shown.value }) {
+                reads += 1
+                shown.value = it.checked
+            }
+        }
+        runCurrent()
+        assertEquals(1, reads)
+        assertTrue(shown.value)
+
+        shown.value = false
+        runCurrent()
+        assertEquals(2, reads)
+        assertTrue(shown.value)
+        job.cancel()
     }
 }

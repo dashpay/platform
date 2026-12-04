@@ -30,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -43,7 +44,9 @@ import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.Network
@@ -209,12 +212,16 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
     // Until the wallet has answered, read again every two seconds: a pass
     // that finds no profile writes nothing to Room and can run between the
     // one-second samples of the sync status, so neither key above changes.
-    // Keyed on profileChecked too: a later answer that is unchecked again
-    // (an unreadable profile after a readable one) restarts the poll.
-    LaunchedEffect(checker, profileChecked) {
+    // One coroutine per checker: it waits while the screen is checked and
+    // polls again whenever it is unchecked, even when a later answer turned
+    // it unchecked again before a recomposition (an effect keyed on the flag
+    // would see the same keys and stay finished).
+    LaunchedEffect(checker) {
         val c = checker ?: return@LaunchedEffect
-        if (profileChecked) return@LaunchedEffect
-        c.pollUntilChecked(shownChecked = { profileChecked }) { answer ->
+        c.pollWheneverUnchecked(
+            shownStates = snapshotFlow { profileChecked },
+            shownChecked = { profileChecked },
+        ) { answer ->
             if (!isEditing) applyAnswer(c, answer)
         }
     }
@@ -668,6 +675,25 @@ internal class OwnProfileChecker(
             onAnswer(read())
             if (shownChecked()) return
             delay(intervalMs)
+        }
+    }
+
+    /**
+     * [pollUntilChecked] each time [shownStates], whether the screen shows a
+     * checked answer, is false, for as long as the caller runs: it waits
+     * while the screen is checked and polls again once it is not. One loop
+     * per checker, so an answer that turns the screen unchecked again right
+     * after a poll ended still starts another.
+     */
+    suspend fun pollWheneverUnchecked(
+        shownStates: Flow<Boolean>,
+        intervalMs: Long = 2_000,
+        shownChecked: () -> Boolean,
+        onAnswer: (Answer) -> Unit,
+    ): Nothing {
+        while (true) {
+            shownStates.first { !it }
+            pollUntilChecked(intervalMs, shownChecked, onAnswer)
         }
     }
 }
