@@ -1,7 +1,9 @@
 use crate::consensus::basic::identity::{
-    IdentityPublicKeyLimitsNotAllowedError, IdentityPublicKeyTypeNotAllowedForPurposeError,
-    InvalidIdentityPublicKeyBudgetError, InvalidIdentityPublicKeyDataError,
+    DuplicatedIdentityPublicKeyBasicError, IdentityPublicKeyLimitsNotAllowedError,
+    IdentityPublicKeyTypeNotAllowedForPurposeError, InvalidIdentityPublicKeyBudgetError,
+    InvalidIdentityPublicKeyDataError,
 };
+use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
 use crate::identity::{KeyType, Purpose, SecurityLevel};
 use crate::state_transition::public_key_in_creation::accessors::{
@@ -9,17 +11,20 @@ use crate::state_transition::public_key_in_creation::accessors::{
 };
 use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use crate::util::ml_dsa_65;
+use crate::util::ml_kem;
 use crate::validation::SimpleConsensusValidationResult;
 use crate::{ProtocolError, PublicKeyValidationError};
 use platform_version::version::PlatformVersion;
+use std::collections::BTreeSet;
 
 /// The size of a hash key's data, which is the 160-bit hash itself.
 const HASH_KEY_DATA_SIZE: usize = 20;
 
 impl IdentityPublicKeyInCreation {
     /// v1 runs the v0 checks, then decides which keys may carry a budget or an expiry, then
-    /// refuses an ML_DSA_65 key for a purpose it cannot serve, then checks the size of each
-    /// hash key's and each ML_DSA_65 key's data.
+    /// refuses an ML_DSA_65, ML_KEM_768 or ML_KEM_1024 key for a purpose it cannot serve, then
+    /// checks the size of each hash key's, each ML_DSA_65 key's and each ML-KEM key's data,
+    /// and that the data of an ML-KEM key is an encapsulation key.
     ///
     /// Limits exist to hand an application a key that can only do so much, so they are only
     /// allowed on AUTHENTICATION keys below the MASTER security level: the master key is what
@@ -38,6 +43,20 @@ impl IdentityPublicKeyInCreation {
     /// purposes, where it would be a key nobody can use. The key type exists from protocol
     /// version 16; a transition carrying one is not active before it, so the versions before it
     /// that select this generation never see one here.
+    ///
+    /// An ML_KEM_768 or ML_KEM_1024 key is the reverse: it is a key to encrypt to and signs
+    /// nothing, so it is registered for ENCRYPTION or DECRYPTION and refused for every other
+    /// purpose, where it could never authorize what the purpose is for. Its data must pass the
+    /// encapsulation key check of FIPS 203 section 7.2: the 1,184 bytes (ML_KEM_768) or 1,568
+    /// bytes (ML_KEM_1024) of an encoded key, each coefficient below the modulus, so that
+    /// decoding the key and encoding it again gives the same bytes. Nobody may encapsulate to
+    /// a key that fails the check, so such a key is not stored. The check cannot show that
+    /// anyone holds the private key, and an ML-KEM key gives no proof of possession: it
+    /// carries no signature. Both key types exist from protocol version 16, like ML_DSA_65.
+    ///
+    /// Last, no two keys of types that are not unique may have the same hash. v0 refuses the
+    /// same key data twice; this refuses a hash key whose data is the hash of an ML-KEM key of
+    /// the same set, which is the same entry of the key hash index under other data.
     #[inline(always)]
     pub(super) fn validate_identity_public_keys_structure_v1(
         identity_public_keys_with_witness: &[IdentityPublicKeyInCreation],
@@ -81,16 +100,26 @@ impl IdentityPublicKeyInCreation {
             ));
         }
 
-        // Unreachable before protocol version 16, where no transition carrying the key type is
-        // active.
+        // Unreachable before protocol version 16, where no transition carrying one of these key
+        // types is active.
         let validation_errors: Vec<ConsensusError> = identity_public_keys_with_witness
             .iter()
             .filter(|identity_public_key| {
-                identity_public_key.key_type() == KeyType::ML_DSA_65
-                    && matches!(
-                        identity_public_key.purpose(),
-                        Purpose::ENCRYPTION | Purpose::DECRYPTION
-                    )
+                let for_encryption_or_decryption = matches!(
+                    identity_public_key.purpose(),
+                    Purpose::ENCRYPTION | Purpose::DECRYPTION
+                );
+                match identity_public_key.key_type() {
+                    // A key that signs cannot encrypt or decrypt.
+                    KeyType::ML_DSA_65 => for_encryption_or_decryption,
+                    // A key to encrypt to cannot sign.
+                    KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => !for_encryption_or_decryption,
+                    KeyType::ECDSA_SECP256K1
+                    | KeyType::BLS12_381
+                    | KeyType::ECDSA_HASH160
+                    | KeyType::BIP13_SCRIPT_HASH
+                    | KeyType::EDDSA_25519_HASH160 => false,
+                }
             })
             .map(|identity_public_key| {
                 IdentityPublicKeyTypeNotAllowedForPurposeError::new(
@@ -114,32 +143,77 @@ impl IdentityPublicKeyInCreation {
         let validation_errors: Vec<ConsensusError> = identity_public_keys_with_witness
             .iter()
             .filter_map(|identity_public_key| {
-                let required_size = match identity_public_key.key_type() {
+                let key_type = identity_public_key.key_type();
+                let data = identity_public_key.data();
+                let required_size = match key_type {
                     KeyType::ECDSA_HASH160
                     | KeyType::BIP13_SCRIPT_HASH
                     | KeyType::EDDSA_25519_HASH160 => HASH_KEY_DATA_SIZE,
-                    // Unreachable before protocol version 16, where no transition carrying the
-                    // key type is active.
+                    // Unreachable before protocol version 16, where no transition carrying one
+                    // of these key types is active.
                     KeyType::ML_DSA_65 => ml_dsa_65::PUBLIC_KEY_SIZE,
+                    KeyType::ML_KEM_768 => ml_kem::ML_KEM_768_ENCAPSULATION_KEY_SIZE,
+                    KeyType::ML_KEM_1024 => ml_kem::ML_KEM_1024_ENCAPSULATION_KEY_SIZE,
                     KeyType::ECDSA_SECP256K1 | KeyType::BLS12_381 => return None,
                 };
-                (identity_public_key.data().len() != required_size).then(|| {
+                let problem = if data.len() != required_size {
+                    Some(format!(
+                        "{key_type} key data must be {required_size} bytes, got {}",
+                        data.len()
+                    ))
+                } else {
+                    // The modulus check of FIPS 203 section 7.2, for data of the right size.
+                    key_type
+                        .ml_kem_parameter_set()
+                        .and_then(|parameter_set| {
+                            ml_kem::validate_encapsulation_key(parameter_set, data.as_slice()).err()
+                        })
+                        .map(|error| {
+                            format!("{key_type} key data is not an encapsulation key: {error}")
+                        })
+                };
+                problem.map(|message| {
                     InvalidIdentityPublicKeyDataError::new(
                         identity_public_key.id(),
-                        PublicKeyValidationError::new(format!(
-                            "{} key data must be {required_size} bytes, got {}",
-                            identity_public_key.key_type(),
-                            identity_public_key.data().len()
-                        )),
+                        PublicKeyValidationError::new(message),
                     )
                     .into()
                 })
             })
             .collect();
+        if !validation_errors.is_empty() {
+            return Ok(SimpleConsensusValidationResult::new_with_errors(
+                validation_errors,
+            ));
+        }
 
-        Ok(SimpleConsensusValidationResult::new_with_errors(
-            validation_errors,
-        ))
+        // No two keys of types that are not unique may have the same hash: an identity is
+        // listed once under such a hash. The data of an ML-KEM key is not its hash, so a hash
+        // key whose data is the hash of an ML-KEM key of the same set differs from it in data
+        // and is the same key to the key hash index. In place: before protocol version 16 the
+        // only types that are not unique are the hash key types, whose hash is their data, so
+        // two keys with one hash have the same data and v0 has refused them above. The sizes
+        // were checked above, so taking the hash of these keys cannot fail.
+        let mut seen_key_hashes = BTreeSet::new();
+        let mut duplicated_key_ids = vec![];
+        for identity_public_key in identity_public_keys_with_witness
+            .iter()
+            .filter(|identity_public_key| !identity_public_key.key_type().is_unique_key_type())
+        {
+            if !seen_key_hashes.insert(identity_public_key.hash()?) {
+                duplicated_key_ids.push(identity_public_key.id());
+            }
+        }
+        if !duplicated_key_ids.is_empty() {
+            return Ok(SimpleConsensusValidationResult::new_with_error(
+                BasicError::DuplicatedIdentityPublicKeyBasicError(
+                    DuplicatedIdentityPublicKeyBasicError::new(duplicated_key_ids),
+                )
+                .into(),
+            ));
+        }
+
+        Ok(SimpleConsensusValidationResult::new())
     }
 }
 
@@ -516,6 +590,275 @@ mod tests {
                 "{purpose:?}/{security_level:?}: {:?}",
                 result.errors
             );
+        }
+    }
+
+    const ML_KEM_KEY_TYPES: [KeyType; 2] = [KeyType::ML_KEM_768, KeyType::ML_KEM_1024];
+
+    /// The encapsulation key of the seed filled with `seed_byte`, for `key_type`.
+    fn encapsulation_key(key_type: KeyType, seed_byte: u8) -> Vec<u8> {
+        ml_kem::encapsulation_key_from_seed(
+            key_type
+                .ml_kem_parameter_set()
+                .expect("expected an ML-KEM key type"),
+            &[seed_byte; ml_kem::SEED_SIZE],
+        )
+    }
+
+    fn ml_kem_key(
+        id: u32,
+        key_type: KeyType,
+        purpose: Purpose,
+        security_level: SecurityLevel,
+        data: Vec<u8>,
+    ) -> IdentityPublicKeyInCreation {
+        IdentityPublicKeyInCreationV0 {
+            id,
+            key_type,
+            purpose,
+            security_level,
+            contract_bounds: None,
+            read_only: false,
+            data: BinaryData::new(data),
+            signature: BinaryData::default(),
+        }
+        .into()
+    }
+
+    /// An ML-KEM key is a key to encrypt to: it is good for ENCRYPTION and for DECRYPTION.
+    #[test]
+    fn should_accept_an_ml_kem_key_for_encryption_and_for_decryption() {
+        for key_type in ML_KEM_KEY_TYPES {
+            let result = validate(&[
+                ml_kem_key(
+                    1,
+                    key_type,
+                    Purpose::ENCRYPTION,
+                    SecurityLevel::MEDIUM,
+                    encapsulation_key(key_type, 1),
+                ),
+                ml_kem_key(
+                    2,
+                    key_type,
+                    Purpose::DECRYPTION,
+                    SecurityLevel::MEDIUM,
+                    encapsulation_key(key_type, 2),
+                ),
+            ]);
+            assert!(result.is_valid(), "{key_type}: {:?}", result.errors);
+        }
+    }
+
+    /// An ML-KEM key signs nothing, so one registered for a purpose that signs could never
+    /// do what the purpose is for. Every such key of the set is reported.
+    #[test]
+    fn should_reject_an_ml_kem_key_for_a_purpose_that_signs() {
+        for key_type in ML_KEM_KEY_TYPES {
+            for (purpose, security_level) in [
+                (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+                (Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+                (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+                (Purpose::AUTHENTICATION, SecurityLevel::MEDIUM),
+                (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+            ] {
+                let result = validate(&[ml_kem_key(
+                    1,
+                    key_type,
+                    purpose,
+                    security_level,
+                    encapsulation_key(key_type, 1),
+                )]);
+                assert!(
+                    matches!(
+                        result.errors.as_slice(),
+                        [ConsensusError::BasicError(
+                            BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(e)
+                        )] if e.public_key_id() == 1
+                            && e.key_type() == key_type
+                            && e.purpose() == purpose
+                    ),
+                    "{key_type}/{purpose:?}/{security_level:?}: {:?}",
+                    result.errors
+                );
+            }
+
+            let result = validate(&[
+                ml_kem_key(
+                    0,
+                    key_type,
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::HIGH,
+                    encapsulation_key(key_type, 1),
+                ),
+                ml_kem_key(
+                    1,
+                    key_type,
+                    Purpose::ENCRYPTION,
+                    SecurityLevel::MEDIUM,
+                    encapsulation_key(key_type, 2),
+                ),
+                ml_kem_key(
+                    2,
+                    key_type,
+                    Purpose::TRANSFER,
+                    SecurityLevel::CRITICAL,
+                    encapsulation_key(key_type, 3),
+                ),
+            ]);
+            let reported_key_ids: Vec<_> = result
+                .errors
+                .iter()
+                .map(|error| match error {
+                    ConsensusError::BasicError(
+                        BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(e),
+                    ) => e.public_key_id(),
+                    other => panic!("unexpected error {other:?}"),
+                })
+                .collect();
+            assert_eq!(reported_key_ids, vec![0, 2], "{key_type}");
+        }
+    }
+
+    /// The data of an ML-KEM key must pass the encapsulation key check of FIPS 203 section
+    /// 7.2: the size of its parameter set, and each 12 bit coefficient below the modulus,
+    /// 3329. The last 32 bytes are the seed of the matrix and may be any bytes.
+    #[test]
+    fn should_reject_ml_kem_key_data_that_is_not_an_encapsulation_key() {
+        for key_type in ML_KEM_KEY_TYPES {
+            let valid = encapsulation_key(key_type, 1);
+            let other_key_type = if key_type == KeyType::ML_KEM_768 {
+                KeyType::ML_KEM_1024
+            } else {
+                KeyType::ML_KEM_768
+            };
+            // The first coefficient is the low 12 bits of the first two bytes.
+            let with_first_coefficient = |coefficient: u16| {
+                let mut data = valid.clone();
+                data[0] = (coefficient & 0xff) as u8;
+                data[1] = (data[1] & 0xf0) | (coefficient >> 8) as u8;
+                data
+            };
+            let mut any_matrix_seed = valid.clone();
+            let matrix_seed_start = valid.len() - 32;
+            any_matrix_seed[matrix_seed_start..].fill(0xff);
+
+            for (data, label) in [
+                (with_first_coefficient(3328), "the largest coefficient"),
+                (any_matrix_seed, "any seed of the matrix"),
+            ] {
+                let result = validate(&[ml_kem_key(
+                    1,
+                    key_type,
+                    Purpose::ENCRYPTION,
+                    SecurityLevel::MEDIUM,
+                    data,
+                )]);
+                assert!(
+                    result.is_valid(),
+                    "{key_type}: {label}: {:?}",
+                    result.errors
+                );
+            }
+
+            for (data, label) in [
+                (vec![], "no data"),
+                (vec![1; 20], "the size of a hash"),
+                (vec![1; 33], "the size of an ECDSA key"),
+                (valid[1..].to_vec(), "a byte short"),
+                ([valid.clone(), vec![0]].concat(), "a byte long"),
+                (
+                    encapsulation_key(other_key_type, 1),
+                    "a key of the other parameter set",
+                ),
+                (with_first_coefficient(3329), "a coefficient at the modulus"),
+                (
+                    with_first_coefficient(0xfff),
+                    "a coefficient above the modulus",
+                ),
+                (
+                    vec![0xff; valid.len()],
+                    "every coefficient above the modulus",
+                ),
+            ] {
+                let result = validate(&[ml_kem_key(
+                    1,
+                    key_type,
+                    Purpose::ENCRYPTION,
+                    SecurityLevel::MEDIUM,
+                    data,
+                )]);
+                assert!(
+                    matches!(
+                        result.errors.as_slice(),
+                        [ConsensusError::BasicError(
+                            BasicError::InvalidIdentityPublicKeyDataError(e)
+                        )] if e.public_key_id() == 1
+                    ),
+                    "{key_type}: {label}: {:?}",
+                    result.errors
+                );
+            }
+        }
+    }
+
+    /// An ML-KEM key is found by the hash of its data, and the data of a hash key is its hash.
+    /// A hash key carrying the hash of an ML-KEM key of the same set is therefore the same
+    /// entry of the key hash index under other data, which the check of repeated key data
+    /// does not see. The later of the two is reported.
+    #[test]
+    fn should_reject_a_hash_key_whose_data_is_the_hash_of_an_ml_kem_key_of_the_same_set() {
+        for key_type in ML_KEM_KEY_TYPES {
+            let ml_kem = ml_kem_key(
+                1,
+                key_type,
+                Purpose::ENCRYPTION,
+                SecurityLevel::MEDIUM,
+                encapsulation_key(key_type, 1),
+            );
+            let hash = ml_kem.hash().expect("expected the key's hash");
+            for hash_key_type in [
+                KeyType::ECDSA_HASH160,
+                KeyType::BIP13_SCRIPT_HASH,
+                KeyType::EDDSA_25519_HASH160,
+            ] {
+                let hash_key = |data: Vec<u8>| {
+                    ml_kem_key(
+                        2,
+                        hash_key_type,
+                        Purpose::DECRYPTION,
+                        SecurityLevel::MEDIUM,
+                        data,
+                    )
+                };
+
+                for keys in [
+                    [ml_kem.clone(), hash_key(hash.to_vec())],
+                    [hash_key(hash.to_vec()), ml_kem.clone()],
+                ] {
+                    let later_key_id = keys[1].id();
+                    let result = validate(&keys);
+                    assert!(
+                        matches!(
+                            result.errors.as_slice(),
+                            [ConsensusError::BasicError(
+                                BasicError::DuplicatedIdentityPublicKeyBasicError(e)
+                            )] if e.duplicated_public_keys_ids() == &vec![later_key_id]
+                        ),
+                        "{key_type}/{hash_key_type}: {:?}",
+                        result.errors
+                    );
+                }
+
+                // A hash key with any other hash stands beside the ML-KEM key.
+                let mut another_hash = hash;
+                another_hash[0] ^= 0x01;
+                let result = validate(&[ml_kem.clone(), hash_key(another_hash.to_vec())]);
+                assert!(
+                    result.is_valid(),
+                    "{key_type}/{hash_key_type}: {:?}",
+                    result.errors
+                );
+            }
         }
     }
 

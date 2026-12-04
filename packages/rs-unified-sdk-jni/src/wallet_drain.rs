@@ -59,8 +59,8 @@ pub(crate) const OUTCOME_HEADER_LEN: usize = 1 + 1 + 32 + 4 + 4 + 4 + 4 + 4 + 1 
 
 /// Number of `long`s in a packed preview: status, candidate input count,
 /// candidate balance, pool fee, has-L1-fee flag, L1 fee, has-recipient flag,
-/// recipient credits.
-pub(crate) const PREVIEW_LEN: usize = 8;
+/// recipient credits, has-lock-value flag, lock value.
+pub(crate) const PREVIEW_LEN: usize = 10;
 
 /// The error half of a packed outcome: `code` is 0 for success, otherwise
 /// the result code shifted by [`PWFFI_CODE_OFFSET`]. It carries everything a
@@ -140,6 +140,8 @@ pub(crate) fn pack_preview(preview: &WalletDrainPreviewFFI) -> [jlong; PREVIEW_L
         preview.estimated_l1_fee_duffs as jlong,
         jlong::from(preview.has_estimated_recipient_credits),
         preview.estimated_recipient_credits as jlong,
+        jlong::from(preview.has_estimated_lock_duffs),
+        preview.estimated_lock_duffs as jlong,
     ]
 }
 
@@ -247,11 +249,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_pre
 /// Rust wallet code runs. Blocks for the asset-lock proof wait and the
 /// Halo 2 proof.
 ///
-/// `V2` (with [`Java_..._statusV2`]) names the 92-byte outcome header: a
-/// Kotlin SDK finds no entry point in a library that still packs the 50-byte
-/// one, so the mismatch fails at link time, before any funds move.
+/// `V3` names the 92-byte outcome header (as [`Java_..._statusV2`] does) and
+/// the `minimumLockDuffs` argument: a Kotlin SDK finds no entry point in a
+/// library that still packs the 50-byte header or takes no minimum, so the
+/// mismatch fails at link time, before any funds move.
 #[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fundFromWalletDrainV2(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fundFromWalletDrainV3(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -259,6 +262,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fun
     operation_id: JByteArray,
     account_index: jint,
     recipient_raw43: JByteArray,
+    minimum_lock_duffs: jlong,
     core_signer_handle: jlong,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
@@ -266,6 +270,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fun
             throw_sdk_exception(env, 1, "accountIndex must be non-negative");
             return ptr::null_mut();
         }
+        let Ok(minimum_lock_duffs) = u64::try_from(minimum_lock_duffs) else {
+            throw_sdk_exception(env, 1, "minimumLockDuffs must be non-negative");
+            return ptr::null_mut();
+        };
         let Some(wid) = read_fixed::<32>(env, &wallet_id, "walletId") else {
             return ptr::null_mut();
         };
@@ -283,6 +291,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fun
                 operation.as_ptr(),
                 account_index as u32,
                 recipient.as_ptr(),
+                minimum_lock_duffs,
                 core_signer_handle as *mut MnemonicResolverHandle,
                 &mut outcome,
             )
@@ -298,7 +307,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fun
 /// `platform_wallet_manager_shielded_wallet_drain_status`. Never touches the
 /// network. Throws when the read fails, which is never evidence that nothing
 /// was sent; otherwise returns the outcome packed as
-/// [`Java_..._fundFromWalletDrainV2`] does, with no error.
+/// [`Java_..._fundFromWalletDrainV3`] does, with no error.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_statusV2(
     mut env: JNIEnv,
@@ -682,7 +691,9 @@ mod tests {
             estimated_l1_fee_duffs: 0,
             has_estimated_recipient_credits: true,
             estimated_recipient_credits: 42,
+            has_estimated_lock_duffs: true,
+            estimated_lock_duffs: 7,
         });
-        assert_eq!(packed, [2, 101, -1, 100_000, 0, 0, 1, 42]);
+        assert_eq!(packed, [2, 101, -1, 100_000, 0, 0, 1, 42, 1, 7]);
     }
 }

@@ -41,7 +41,9 @@ export type EmergencySwitchName =
     | "keyTypeEddsa25519Hash160"
     | "shieldedPools"
     | "assetLockFunding"
-    | "keyTypeMlDsa65";
+    | "keyTypeMlDsa65"
+    | "keyTypeMlKem768"
+    | "keyTypeMlKem1024";
 
 /**
  * Vote serialized as a plain object.

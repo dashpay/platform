@@ -226,6 +226,8 @@ pub unsafe extern "C" fn dash_sdk_identity_public_key_create_from_data(
         3 => KeyType::BIP13_SCRIPT_HASH,
         4 => KeyType::EDDSA_25519_HASH160,
         5 => KeyType::ML_DSA_65,
+        6 => KeyType::ML_KEM_768,
+        7 => KeyType::ML_KEM_1024,
         _ => {
             return DashSDKResult::error(DashSDKError::new(
                 DashSDKErrorCode::InvalidParameter,

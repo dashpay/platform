@@ -1054,7 +1054,7 @@ where
             platform_version,
         )?;
 
-        // Contracts stored as typed definitions (v16 note 5): from this version a contract
+        // Contracts stored as typed definitions (v16 note 6): from this version a contract
         // registered or updated is stored as its definitions alone, and this rewrites every
         // contract already in state, each revision of a contract keeping its history
         // included, to the same form. Last, so the contract applied above is rewritten too.
