@@ -220,7 +220,7 @@ final class KeyManagerTests: XCTestCase {
     func testValidatePrivateKeyInputInvalidFormat() {
         let result = KeyValidator.validatePrivateKeyInput("not-a-key", against: [])
         XCTAssertFalse(result.isValid)
-        XCTAssertTrue(result.error?.contains("Invalid private key format") ?? false)
+        XCTAssertEqual(result.error, Self.inputFormatError)
     }
 
     func testValidatePrivateKeyInputLongHexReachesValidation() {
@@ -236,13 +236,20 @@ final class KeyManagerTests: XCTestCase {
         let hex = String(repeating: "a", count: 127)
         let result = KeyValidator.validatePrivateKeyInput(hex, against: [])
         XCTAssertFalse(result.isValid)
-        XCTAssertTrue(result.error?.contains("Invalid private key format") ?? false)
+        XCTAssertEqual(result.error, Self.inputFormatError)
+        XCTAssertTrue(result.error?.contains("even-length hex") ?? false)
+        XCTAssertFalse(result.error?.contains("64") ?? true)
     }
 
     func testValidatePrivateKeyInputNonHexIsFormatError() {
         let text = String(repeating: "zz", count: 64)
         let result = KeyValidator.validatePrivateKeyInput(text, against: [])
         XCTAssertFalse(result.isValid)
-        XCTAssertTrue(result.error?.contains("Invalid private key format") ?? false)
+        XCTAssertEqual(result.error, Self.inputFormatError)
     }
+
+    /// What `validatePrivateKeyInput` says for text that is neither WIF nor
+    /// even-length hex.
+    private static let inputFormatError =
+        "Invalid private key format. Expected even-length hex or WIF format."
 }
