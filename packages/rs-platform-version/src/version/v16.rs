@@ -121,12 +121,52 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      of the signature fee table that no earlier version reads.
 ///    - The key type has its own emergency switch, `KeyTypeMlDsa65` (note 2), so the evonodes
 ///      can pause or turn off the scheme alone.
+///
+/// 5. **ML_KEM_768 and ML_KEM_1024 identity keys**: two key types to encrypt to that stay
+///    secure against a quantum computer, the key encapsulation mechanisms ML-KEM-768 and
+///    ML-KEM-1024 of FIPS 203, exist from this version (`ML_KEM_KEY_INITIAL_PROTOCOL_VERSION`).
+///    Like ML_DSA_65 they name no table of their own: the key types are refused while a
+///    transition is decoded, so every method reads them only from this version on.
+///    - `KeyType::ML_KEM_768` is 6 and `KeyType::ML_KEM_1024` is 7. The data is the
+///      encapsulation key, 1,184 and 1,568 bytes, stored whole.
+///    - A transition registering one (`IdentityCreate`, `IdentityUpdate`,
+///      `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool`) is not active before
+///      this version and is refused unpaid there (`StateTransitionNotActiveError`, 10603).
+///    - Key structure validation 1 refuses a key of either type registered for a purpose other
+///      than ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`,
+///      10540), and key data that fails the encapsulation key check of FIPS 203 section 7.2:
+///      another size, or a coefficient that is not below the modulus
+///      (`InvalidIdentityPublicKeyDataError`, 10511). It also refuses two keys of types that
+///      are not unique with the same hash in one transition
+///      (`DuplicatedIdentityPublicKeyBasicError`, 10500): a hash key carrying the hash of an
+///      ML-KEM key added with it is the same entry of the key hash index under other data.
+///    - The keys sign nothing. They carry no proof of possession: a signature beside one is
+///      refused (`SignatureShouldNotBePresentError`, 20008), as beside a hash key. A transition
+///      that names one as its signing key is refused unpaid
+///      (`InvalidIdentityPublicKeyTypeError`, 20001): `validate_state_transition_identity_signed`
+///      does not list the types among those that sign.
+///    - Without a proof of possession a key says nothing of who holds its private key, so the
+///      types are not unique: any number of identities may register the same key, which is
+///      found by its hash among the non-unique key hashes. A unique type would let anyone
+///      register somebody else's public key first and keep its owner from registering it.
+///    - `KeyType::signature_verify_cost` is 0 for both: there is no signature to check. Adding
+///      a key is charged for the bytes it stores, like every key.
+///    - Each type has its own emergency switch, `KeyTypeMlKem768` (10) and `KeyTypeMlKem1024`
+///      (11) (note 2). As for the hash key types, which sign nothing either, the switch
+///      refuses adding a key of the type. Keys already registered stay readable, and
+///      encrypting to one happens in clients, outside consensus.
+///    - Identity update state validation 2 (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`) refuses with
+///      a fee an added key of a type that is not unique whose data the identity already
+///      holds under another key id (`DuplicatedIdentityPublicKeyStateError`, 40206): an
+///      identity is listed once under such a key's hash. This holds for the hash key types
+///      too, where before this version such an update failed when its keys were written.
+///      Each lookup is charged, whether the update goes on or is refused.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2)
-        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2)
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2)
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {

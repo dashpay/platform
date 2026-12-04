@@ -20,6 +20,9 @@ impl IdentityPublicKeyInCreation {
             KeyType::ECDSA_HASH160 | KeyType::BIP13_SCRIPT_HASH | KeyType::EDDSA_25519_HASH160 => {
                 // don't sign (on purpose)
             }
+            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => {
+                // an ML-KEM key cannot sign, so it has no proof of possession to give
+            }
         }
         // dbg!(format!("signed signature {} data {} public key {}",hex::encode(public_key_with_witness.signature.as_slice()),  hex::encode(data), hex::encode(public_key.data.as_slice())));
         Ok(public_key_with_witness)

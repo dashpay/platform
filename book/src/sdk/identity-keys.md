@@ -132,6 +132,8 @@ The `KeyType` enum determines the cryptographic algorithm and key size:
 | `BIP13_SCRIPT_HASH` | 3 | 20 bytes | No | Script hash. Core address type. |
 | `EDDSA_25519_HASH160` | 4 | 20 bytes | No | RIPEMD160(SHA256) of an Ed25519 public key. |
 | `ML_DSA_65` | 5 | 1,952 bytes | Yes | ML-DSA-65 (FIPS 204), secure against a quantum computer. From protocol version 16. |
+| `ML_KEM_768` | 6 | 1,184 bytes | No | ML-KEM-768 (FIPS 203) encapsulation key, to encrypt to. Signs nothing. From protocol version 16. |
+| `ML_KEM_1024` | 7 | 1,568 bytes | No | ML-KEM-1024 (FIPS 203) encapsulation key, to encrypt to. Signs nothing. From protocol version 16. |
 
 An `ML_DSA_65` key trades size for security against a quantum computer: its public key is
 1,952 bytes and each of its signatures is 3,309 bytes, against 33 and 65 bytes for
@@ -144,6 +146,34 @@ protocol version 16. It signs and cannot encrypt, so it is registered for `AUTHE
 the key type alone with its emergency switch, `KeyTypeMlDsa65`. An identity is only protected
 against a quantum computer once every key that can change its keys or move its funds is an
 `ML_DSA_65` key, the master key included.
+
+`ML_KEM_768` and `ML_KEM_1024` are the keys to encrypt to: the key encapsulation mechanisms
+ML-KEM-768 and ML-KEM-1024 of FIPS 203. The key data is the encapsulation key, and the private
+key is the 64 byte seed the key pair is expanded from, twice the size of every other private
+key. Anyone holding the encapsulation key can make a 32 byte secret and a ciphertext
+(1,088 bytes for `ML_KEM_768`, 1,568 for `ML_KEM_1024`) that only the holder of the seed can
+turn back into that secret; the secret then keys a symmetric cipher. `dpp::util::ml_kem` has
+the one implementation: `encapsulate`, `decapsulate`, `encapsulation_key_from_seed` and
+`validate_encapsulation_key`.
+
+- They are registered for `ENCRYPTION` or `DECRYPTION` only. Any other purpose is refused with
+  `IdentityPublicKeyTypeNotAllowedForPurposeError` (10540).
+- The key data must pass the encapsulation key check of FIPS 203 section 7.2: the right size,
+  and every coefficient below the modulus. Otherwise the key is refused with
+  `InvalidIdentityPublicKeyDataError` (10511).
+- They sign nothing. A state transition cannot be signed with one
+  (`InvalidIdentityPublicKeyTypeError`, 20001), and a key is added without a proof of
+  possession: its signature must be empty (`SignatureShouldNotBePresentError`, 20008).
+- They are not unique. Registering a key does not show that the identity holds its private key,
+  so several identities may register the same one. An application that encrypts to an identity
+  must bind the identities into what it derives from the shared secret, and must not read a
+  registered key as proof of who can decrypt.
+- A transition that registers one is not active before protocol version 16.
+- The evonodes can stop new registrations of either type with its emergency switch,
+  `KeyTypeMlKem768` or `KeyTypeMlKem1024`.
+
+Platform stores and validates these keys. No system contract encrypts to them yet: DashPay
+still uses `ECDSA_SECP256K1` keys.
 
 ### Unique vs Non-Unique Keys
 
@@ -158,6 +188,9 @@ This distinction is critical for understanding how keys are stored and enforced:
   Only a 20-byte hash is stored. Multiple identities can share the same hash. This
   makes sense for address-based key types where the same Dash address might legitimately
   be associated with multiple identities (e.g., through asset lock transactions).
+  `ML_KEM_768` and `ML_KEM_1024` are non-unique too, for another reason: the full key is
+  stored, but a key that cannot sign gives no proof of possession, so a unique type would
+  let anyone register somebody else's public key first and keep its owner out.
 
 ### Core Address Key Types
 
@@ -323,6 +356,7 @@ All key types are hashed to 20 bytes for storage in the hash tables:
 - **ECDSA_SECP256K1** (33 bytes): `RIPEMD160(SHA256(pubkey))`
 - **BLS12_381** (48 bytes): `RIPEMD160(SHA256(pubkey))`
 - **ML_DSA_65** (1,952 bytes): `RIPEMD160(SHA256(pubkey))`
+- **ML_KEM_768** (1,184 bytes) and **ML_KEM_1024** (1,568 bytes): `RIPEMD160(SHA256(pubkey))`
 - **ECDSA_HASH160** (20 bytes): stored as-is (already a hash)
 - **BIP13_SCRIPT_HASH** (20 bytes): stored as-is
 - **EDDSA_25519_HASH160** (20 bytes): stored as-is

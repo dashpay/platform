@@ -35,7 +35,7 @@ struct WalletKeyHealth: Identifiable {
         /// neither confirm nor rule out that the key belongs to this
         /// wallet. Kept apart from `orphan` because an identity derived
         /// from this wallet can still carry such a key (for example an
-        /// ML-DSA-65 key added by another client), and an unverifiable
+        /// ML-DSA-65 or ML-KEM key added by another client), and an unverifiable
         /// key must not offer the identity for deletion. No repair.
         case notSupported(reason: String)
     }
@@ -173,36 +173,39 @@ enum WalletKeyHealthChecker {
                     // for `.ecdsaHash160`. The Rust-derived preview
                     // is always the raw 33-byte pubkey; hash it
                     // ourselves before comparing for HASH160 rows.
-                    // (Other variants, BLS, BIP13 script-hash, EdDSA
-                    // and ML-DSA-65, aren't produced by this preview
-                    // path today, and a stored type string that can't
-                    // be read names no type at all. Those keys get
-                    // `notSupported`: the diagnostic can't verify
-                    // them, which doesn't make the identity an orphan.)
+                    // (Other variants, BLS, BIP13 script-hash, EdDSA,
+                    // ML-DSA-65 and the ML-KEM encryption keys, aren't
+                    // produced by this preview path today, and a stored
+                    // type string that can't be read names no type at
+                    // all. Those keys get `notSupported`: the diagnostic
+                    // can't verify them, which doesn't make the identity
+                    // an orphan.)
+                    let label = row.keyTypeEnum?.name ?? "type \(row.keyType)"
                     let derivedComparableHex: String?
-                    let keyTypeSupported: Bool
+                    let unsupportedReason: String?
                     switch row.keyTypeEnum {
                     case .ecdsaSecp256k1?:
                         derivedComparableHex = preview.publicKeyHex
                         derivedHex = preview.publicKeyHex
-                        keyTypeSupported = true
+                        unsupportedReason = nil
                     case .ecdsaHash160?:
                         let hashHex = SwiftDashSDK.KeychainManager
                             .computePublicKeyHashHex(preview.publicKeyData)
                         derivedComparableHex = hashHex.isEmpty ? nil : hashHex
                         derivedHex = hashHex
-                        keyTypeSupported = true
+                        unsupportedReason = nil
+                    case .mlKem768?, .mlKem1024?:
+                        derivedComparableHex = nil
+                        derivedHex = preview.publicKeyHex
+                        unsupportedReason = "\(label) is an encryption key the wallet does not derive, so it can't be compared with a derived pubkey"
                     case .bls12_381?, .bip13ScriptHash?, .eddsa25519Hash160?, .mlDsa65?, nil:
                         derivedComparableHex = nil
                         derivedHex = preview.publicKeyHex
-                        keyTypeSupported = false
+                        unsupportedReason = "Key type \(label) isn't supported by the diagnostic, so it can't be compared with a derived pubkey"
                     }
 
-                    if !keyTypeSupported {
-                        let label = row.keyTypeEnum?.name ?? "type \(row.keyType)"
-                        status = .notSupported(
-                            reason: "Key type \(label) isn't supported by the diagnostic, so it can't be compared with a derived pubkey"
-                        )
+                    if let unsupportedReason {
+                        status = .notSupported(reason: unsupportedReason)
                     } else if let derivedComparableHex,
                        derivedComparableHex.caseInsensitiveCompare(storedHex) == .orderedSame {
                         // pubkey matches the wallet's mnemonic →
