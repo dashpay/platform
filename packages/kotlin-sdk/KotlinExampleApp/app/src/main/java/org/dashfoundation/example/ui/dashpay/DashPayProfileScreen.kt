@@ -607,6 +607,7 @@ internal class OwnProfileChecker(
     private val gate = OwnProfileCheckGate()
     private val readsStarted = AtomicLong(0)
     private var newestTaken = 0L
+    private var takenChecked = false
 
     /**
      * Whether [answer] may be shown: true, and recorded, unless an answer of
@@ -619,8 +620,13 @@ internal class OwnProfileChecker(
     fun take(answer: Answer): Boolean {
         if (answer.readOrder <= newestTaken) return false
         newestTaken = answer.readOrder
+        takenChecked = answer.checked
         return true
     }
+
+    /** Whether the newest answer [take] accepted, the one shown, is checked. */
+    @Synchronized
+    fun shownAnswerChecked(): Boolean = takenChecked
 
     /**
      * A cached profile the wallet cannot read (a field holding a NUL, say)
@@ -641,12 +647,16 @@ internal class OwnProfileChecker(
         return Answer(raw, raw != null || passed, readOrder = order)
     }
 
-    /** Read now and every [intervalMs] until an answer is checked, handing each to [onAnswer]. */
+    /**
+     * Read now and every [intervalMs], handing each answer to [onAnswer],
+     * until the answer shown ([take]n) is checked. Not until this read's own
+     * answer is: a newer, unchecked one may have been taken in its place,
+     * and with the poll gone nothing would read again.
+     */
     suspend fun pollUntilChecked(intervalMs: Long = 2_000, onAnswer: (Answer) -> Unit) {
         while (true) {
-            val answer = read()
-            onAnswer(answer)
-            if (answer.checked) return
+            onAnswer(read())
+            if (shownAnswerChecked()) return
             delay(intervalMs)
         }
     }

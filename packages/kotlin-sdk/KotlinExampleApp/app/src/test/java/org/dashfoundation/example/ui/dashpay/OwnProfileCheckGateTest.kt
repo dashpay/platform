@@ -1,5 +1,6 @@
 package org.dashfoundation.example.ui.dashpay
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -73,7 +74,7 @@ class OwnProfileCheckGateTest {
         var lastSync = 1_000L
         val checker = OwnProfileChecker(readProfile = { null }, readLastSync = { lastSync })
         val answers = mutableListOf<OwnProfileChecker.Answer>()
-        val job = launch { checker.pollUntilChecked(intervalMs = 2_000) { answers += it } }
+        val job = launch { checker.pollUntilChecked(intervalMs = 2_000) { if (checker.take(it)) answers += it } }
         runCurrent()
         assertFalse(answers.last().checked)
         assertFalse("a miss waits for sync; it is not unreadable", answers.last().unreadable)
@@ -119,7 +120,7 @@ class OwnProfileCheckGateTest {
     fun shouldAnswerAtOnceOnACacheHit() = runTest {
         val checker = OwnProfileChecker(readProfile = { "{\"displayName\":\"Alice\"}" }, readLastSync = { 1_000L })
         val answers = mutableListOf<OwnProfileChecker.Answer>()
-        checker.pollUntilChecked { answers += it }
+        checker.pollUntilChecked { if (checker.take(it)) answers += it }
         assertEquals(1, answers.size)
         assertTrue(answers.single().checked)
     }
@@ -137,7 +138,7 @@ class OwnProfileCheckGateTest {
             readLastSync = { lastSync },
         )
         val answers = mutableListOf<OwnProfileChecker.Answer>()
-        val job = launch { checker.pollUntilChecked(intervalMs = 2_000) { answers += it } }
+        val job = launch { checker.pollUntilChecked(intervalMs = 2_000) { if (checker.take(it)) answers += it } }
         for (pass in listOf(1_015L, 1_030L, 1_045L)) {
             runCurrent()
             lastSync = pass
@@ -168,5 +169,45 @@ class OwnProfileCheckGateTest {
         assertFalse(checker.take(older))
         // A read started after both is taken again.
         assertTrue(checker.take(checker.read()))
+    }
+
+    /**
+     * The poll's checked answer arrives after a newer, unchecked one was
+     * shown, and is refused: the poll goes on until a shown answer is
+     * checked, instead of ending with the screen still unchecked.
+     */
+    @Test
+    fun shouldKeepPollingWhileTheShownAnswerIsUnchecked() = runTest {
+        val firstReadEnds = CompletableDeferred<Unit>()
+        var calls = 0
+        var readable = true
+        val checker = OwnProfileChecker(
+            readProfile = {
+                calls += 1
+                if (calls == 1) firstReadEnds.await()
+                if (readable) "{\"displayName\":\"Alice\"}" else error("unreadable")
+            },
+            readLastSync = { 1_000L },
+        )
+        val shown = mutableListOf<OwnProfileChecker.Answer>()
+        val job = launch { checker.pollUntilChecked(intervalMs = 2_000) { if (checker.take(it)) shown += it } }
+        runCurrent()
+
+        // A sync-driven read starts after the poll's and answers first, unchecked.
+        readable = false
+        val newer = checker.read()
+        assertTrue(checker.take(newer))
+        shown += newer
+        readable = true
+
+        firstReadEnds.complete(Unit)
+        runCurrent()
+        assertEquals("the poll's older, checked answer is refused", 1, shown.size)
+        assertFalse("the poll goes on", job.isCompleted)
+
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertTrue(shown.last().checked)
+        assertTrue("polling stops once the shown answer is checked", job.isCompleted)
     }
 }

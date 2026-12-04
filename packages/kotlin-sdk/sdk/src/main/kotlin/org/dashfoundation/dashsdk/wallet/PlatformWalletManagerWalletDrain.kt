@@ -7,8 +7,7 @@ import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.WalletDrainNative
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
-import java.util.function.BiFunction
+import java.util.concurrent.atomic.AtomicInteger
 
 // Core to shielded "Max" (a wallet drain): preview, execution and status by a
 // durable operation id. Port of
@@ -26,34 +25,41 @@ import java.util.function.BiFunction
  * wrapper's `walletDrainCalls` is.
  */
 internal object WalletDrainActiveCalls {
-    /**
-     * One call's entry, returned by [enter] and handed back to [leave], so
-     * leaving builds no key: a drain may leave under heap pressure, after
-     * its outcome was chosen.
-     */
-    internal data class Key(val managerHandle: Long, val walletIdHex: String, val operationId: UUID)
-
-    private val counts = ConcurrentHashMap<Key, Int>()
+    private data class Key(val managerHandle: Long, val walletIdHex: String, val operationId: UUID)
 
     /**
-     * [leave]'s update, built with this object (on the first [enter], before
-     * dispatch): a SAM adapter first needed in [leave] could be allocated
-     * there, after the drain's outcome was chosen.
+     * One counter per operation. Changed in [enter] and read in [isActive]
+     * under this object's lock; [leave] only decrements the counter it was
+     * handed, so it touches no map and allocates nothing: a drain leaves
+     * after its outcome was chosen, possibly under heap pressure. Counters
+     * left at zero are dropped by the next [enter]; one can be incremented
+     * again only inside the lock, so dropping one there loses no call.
      */
-    private val decrement = BiFunction<Key, Int, Int?> { _, count -> if (count > 1) count - 1 else null }
+    private val counts = HashMap<Key, AtomicInteger>()
 
     private fun key(managerHandle: Long, walletId: ByteArray, operationId: UUID) =
         Key(managerHandle, walletId.joinToString("") { "%02x".format(it) }, operationId)
 
-    fun enter(managerHandle: Long, walletId: ByteArray, operationId: UUID): Key =
-        key(managerHandle, walletId, operationId).also { counts.merge(it, 1, Int::plus) }
-
-    fun leave(entry: Key) {
-        counts.computeIfPresent(entry, decrement)
+    /** Count one call in, returning the counter to hand back to [leave]. */
+    fun enter(managerHandle: Long, walletId: ByteArray, operationId: UUID): AtomicInteger {
+        val key = key(managerHandle, walletId, operationId)
+        synchronized(this) {
+            counts.values.removeIf { it.get() == 0 }
+            return counts.getOrPut(key) { AtomicInteger() }.also { it.incrementAndGet() }
+        }
     }
 
-    fun isActive(managerHandle: Long, walletId: ByteArray, operationId: UUID): Boolean =
-        counts.containsKey(key(managerHandle, walletId, operationId))
+    fun leave(entry: AtomicInteger) {
+        entry.decrementAndGet()
+    }
+
+    fun isActive(managerHandle: Long, walletId: ByteArray, operationId: UUID): Boolean {
+        val key = key(managerHandle, walletId, operationId)
+        return synchronized(this) { (counts[key]?.get() ?: 0) > 0 }
+    }
+
+    /** Counters held now, including ones at zero not yet dropped. For tests. */
+    internal fun trackedForTest(): Int = synchronized(this) { counts.size }
 }
 
 /**

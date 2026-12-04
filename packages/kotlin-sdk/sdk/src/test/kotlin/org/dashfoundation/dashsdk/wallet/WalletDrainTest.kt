@@ -288,6 +288,26 @@ class WalletDrainTest {
     }
 
     /**
+     * Leaving only decrements the counter it was handed (nothing is built or
+     * removed after the drain ran); the next call in drops counters left at
+     * zero, and an operation entered again is counted afresh.
+     */
+    @Test
+    fun shouldDropFinishedCallsOnTheNextEnterAndCountAReturningOperationAgain() {
+        val walletId = ByteArray(32) { 4 }
+        val id = UUID.randomUUID()
+        val before = WalletDrainActiveCalls.trackedForTest()
+        WalletDrainActiveCalls.leave(WalletDrainActiveCalls.enter(9L, walletId, id))
+        assertTrue(!WalletDrainActiveCalls.isActive(9L, walletId, id))
+
+        val again = WalletDrainActiveCalls.enter(9L, walletId, id)
+        assertTrue(WalletDrainActiveCalls.isActive(9L, walletId, id))
+        assertTrue("finished counters do not pile up", WalletDrainActiveCalls.trackedForTest() <= before + 1)
+        WalletDrainActiveCalls.leave(again)
+        assertTrue(!WalletDrainActiveCalls.isActive(9L, walletId, id))
+    }
+
+    /**
      * After the drain ran, an outcome the heap cannot hold for its error
      * falls back to the one built before dispatch (Rust's prepared handback
      * failure), not to a bare OutOfMemoryError; with none prepared, the OOM
