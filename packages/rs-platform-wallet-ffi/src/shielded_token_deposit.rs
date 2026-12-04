@@ -164,10 +164,11 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_token_shield_from_iden
 /// Errors follow `platform_wallet_manager_shielded_token_shield_from_identity`.
 /// `ErrorShieldedSpendUnconfirmed` means the purchase may have reached a node
 /// and its outcome is unknown; a refusal by Platform after the broadcast, a
-/// price above the agreed one included, reads the same, with Platform's
-/// reason in the message when a node gave one. Do not repeat the call on that
-/// answer: wait for a shielded sync, then read the price and the balances
-/// first. Rust keeps a record of the purchase, shared with the shields of the
+/// price above the agreed one included, reads the same. The message is what
+/// the wait for the result reported: a node's verdict when the wait returned
+/// one, otherwise only why the wait failed (a timeout, for one). Do not
+/// repeat the call on that answer: wait for a shielded sync, then read the
+/// price and the balances first. Rust keeps a record of the purchase, shared with the shields of the
 /// same token from the same identity, and while its outcome is still unknown
 /// it builds a further deposit so that at most one of the two lands. Once a
 /// sync has found the note, a further call is a new purchase that pays again.

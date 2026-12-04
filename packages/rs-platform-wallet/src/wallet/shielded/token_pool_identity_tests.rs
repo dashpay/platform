@@ -8,6 +8,9 @@ use dpp::data_contract::associated_token::token_configuration::v1::TokenConfigur
 use dpp::data_contract::config::DataContractConfig;
 use dpp::data_contract::v1::DataContractV1;
 use dpp::data_contract::{DataContract, TokenConfiguration};
+use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+use dpp::identity::{KeyType, Purpose, SecurityLevel};
+use dpp::platform_value::BinaryData;
 use dpp::shielded::SerializedAction;
 use dpp::state_transition::batch_transition::batched_transition::token_direct_purchase_to_pool_transition::{
     TokenDirectPurchaseToPoolTransition, TokenDirectPurchaseToPoolTransitionV0,
@@ -22,9 +25,13 @@ use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBas
 use dpp::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
 
+use grovedb_commitment_tree::ProvingKey;
+use simple_signer::signer::SimpleSigner;
+
 use super::*;
 use crate::broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses};
 use crate::wallet::shielded::token_pool::{create_tables, purge_all, purge_wallet};
+use crate::wallet::shielded::OrchardKeySet;
 use crate::PaymentDelivery;
 
 const WALLET: WalletId = [0x11; 32];
@@ -239,6 +246,30 @@ fn purchase_batch(cmx: [u8; 32], nonce: IdentityNonce) -> BatchTransition {
     ))
 }
 
+/// A prover the refused purchases here never reach.
+struct UnreachableProver;
+
+impl OrchardProver for UnreachableProver {
+    fn proving_key(&self) -> &ProvingKey {
+        panic!("nothing is proved")
+    }
+}
+
+/// A key of the kind an identity signs its token transitions with. The refusals here come
+/// before anything is signed.
+fn authentication_key() -> IdentityPublicKey {
+    IdentityPublicKey::V0(IdentityPublicKeyV0 {
+        id: 1,
+        purpose: Purpose::AUTHENTICATION,
+        security_level: SecurityLevel::CRITICAL,
+        contract_bounds: None,
+        key_type: KeyType::ECDSA_SECP256K1,
+        read_only: false,
+        data: BinaryData::new(vec![2; 33]),
+        disabled_at: None,
+    })
+}
+
 /// A deposit that pays its fee only, refused before its build
 /// ([`refused_deposit_paying`]).
 async fn refused_deposit(
@@ -423,6 +454,57 @@ async fn should_hold_a_purchase_to_its_agreed_price_on_top_of_the_floor() {
         .await
         .expect("the price and the floor are held");
     assert_eq!(nonce, 4);
+}
+
+/// The purchase itself hands its agreed price to the credit check, not its count and not the
+/// shield's nothing: a buyer one credit short of the floor plus the agreed price is refused
+/// as not sent, before a proof is built or a signature asked for.
+#[tokio::test]
+async fn should_refuse_a_purchase_one_credit_short_of_its_agreed_price_before_proving() {
+    const TOKEN_COUNT: TokenAmount = 7;
+    const AGREED_PRICE: Credits = 30_000_000;
+    let version = PlatformVersion::latest();
+    let required = deposit_credit_floor(version).expect("a floor") + AGREED_PRICE;
+    let sdk = sdk_with(
+        version,
+        Some(token_contract(true)),
+        Some(required - 1),
+        Some(3),
+    )
+    .await;
+    let store = TestTables::new();
+    let keys = OrchardKeySet::from_seed(&[0x21; 64], Network::Testnet, 0)
+        .expect("derive keys")
+        .viewing_keys();
+
+    let error = token_direct_purchase_to_pool_from_identity(
+        &sdk,
+        &store,
+        &depositor(),
+        &keys,
+        &authentication_key(),
+        TOKEN_COUNT,
+        AGREED_PRICE,
+        &SimpleSigner::default(),
+        &UnreachableProver,
+    )
+    .await
+    .expect_err("one credit short");
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(
+        matches!(
+            &error,
+            PlatformWalletError::RefusedBeforeDispatch { source }
+                if matches!(
+                    **source,
+                    PlatformWalletError::InsufficientIdentityCredits { required: asked, available, .. }
+                        if asked == required && available == required - 1
+                )
+        ),
+        "got {error:?}"
+    );
+    assert!(recorded_nonces(&store, depositor()).await.is_empty());
 }
 
 /// The floor is consensus's own: the batch rule refuses one credit below it and admits it.
