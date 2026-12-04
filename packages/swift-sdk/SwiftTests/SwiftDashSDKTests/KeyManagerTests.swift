@@ -220,5 +220,29 @@ final class KeyManagerTests: XCTestCase {
     func testValidatePrivateKeyInputInvalidFormat() {
         let result = KeyValidator.validatePrivateKeyInput("not-a-key", against: [])
         XCTAssertFalse(result.isValid)
+        XCTAssertTrue(result.error?.contains("Invalid private key format") ?? false)
+    }
+
+    func testValidatePrivateKeyInputLongHexReachesValidation() {
+        // 128 hex characters (a 64-byte ML-KEM seed) are decoded, not refused
+        // as a format error; with no public keys the empty-list error follows.
+        let hex = String(repeating: "ab", count: 64)
+        let result = KeyValidator.validatePrivateKeyInput(hex, against: [])
+        XCTAssertFalse(result.isValid)
+        XCTAssertTrue(result.error?.contains("No public keys") ?? false)
+    }
+
+    func testValidatePrivateKeyInputOddLengthHexIsFormatError() {
+        let hex = String(repeating: "a", count: 127)
+        let result = KeyValidator.validatePrivateKeyInput(hex, against: [])
+        XCTAssertFalse(result.isValid)
+        XCTAssertTrue(result.error?.contains("Invalid private key format") ?? false)
+    }
+
+    func testValidatePrivateKeyInputNonHexIsFormatError() {
+        let text = String(repeating: "zz", count: 64)
+        let result = KeyValidator.validatePrivateKeyInput(text, against: [])
+        XCTAssertFalse(result.isValid)
+        XCTAssertTrue(result.error?.contains("Invalid private key format") ?? false)
     }
 }
