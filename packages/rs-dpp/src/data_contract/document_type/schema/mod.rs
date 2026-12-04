@@ -23,7 +23,10 @@ mod recursive_schema_validator;
 #[cfg(feature = "validation")]
 pub use recursive_schema_validator::*;
 
-#[cfg(feature = "validation")]
+// With `json-conversion` too: a reader of a contract stored as typed definitions, which a
+// build with that feature builds, walks the definitions first
+// (`DataContractInSerializationFormat::first_definition_depth_error`)
+#[cfg(any(feature = "validation", feature = "json-conversion"))]
 mod validate_max_depth;
 
 #[cfg(feature = "validation")]
@@ -31,7 +34,7 @@ mod validate_schema_compatibility;
 #[cfg(feature = "validation")]
 pub use validate_schema_compatibility::*;
 
-#[cfg(feature = "validation")]
+#[cfg(any(feature = "validation", feature = "json-conversion"))]
 pub use validate_max_depth::*;
 
 /// The value of the last `key` entry of `map`, the entry every other reader of a property

@@ -2345,11 +2345,11 @@ mod tests {
         signer: &platform_wallet::test_support::WalletSigner,
         tag: u8,
     ) -> Result<platform_wallet::SignedCoreTransaction, platform_wallet::PlatformWalletError> {
-        use key_wallet::wallet::managed_wallet_info::transaction_builder::TransactionBuilder;
         use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
+        use platform_wallet::core_transaction_builder;
 
         runtime().block_on(core.finalize_transaction(
-            TransactionBuilder::new().add_output(
+            core_transaction_builder().add_output(
                 &dashcore::Address::dummy(dashcore::Network::Testnet, usize::from(tag)),
                 1_000_000,
             ),

@@ -1011,6 +1011,7 @@ struct ShieldedFundFromAssetLockView: View {
             networkRaw: platformState.currentNetwork.rawValue,
             fundingAccountIndex: quote.fundingAccountIndex,
             recipientRaw43: recipient,
+            minimumLockDuffs: quote.preview.estimatedLockDuffs,
             walletManager: walletManager
         ) {
         case .started(let controller):

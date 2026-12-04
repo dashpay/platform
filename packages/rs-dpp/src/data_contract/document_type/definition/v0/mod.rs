@@ -26,7 +26,9 @@ pub mod reference;
 pub mod rule;
 mod shapes;
 pub mod support;
-#[cfg(feature = "validation")]
+// The shape a definition is written in, which the depth walk of a definition reads: a
+// reader of a contract stored as definitions runs that walk before it builds the contract
+#[cfg(any(feature = "validation", feature = "json-conversion"))]
 pub(crate) mod written;
 
 use abilities::{
