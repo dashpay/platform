@@ -994,6 +994,17 @@ sealed class DashSdkError(
         }
 
         /**
+         * `ErrorShieldedClearIncomplete` (native code 93). The last shielded
+         * Clear reset native state but did not wipe the host's shielded rows,
+         * so this shielded operation was refused before anything was read,
+         * built or sent. The refusal holds across restarts until a Clear
+         * completes: the host runs Clear again, then the operation.
+         * ← Swift `PlatformWalletError.shieldedClearIncomplete`.
+         */
+        class ShieldedClearIncomplete(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
          * `ErrorShieldedTipPending` (native code 85). A shielded tip was
          * refused before anything was built or sent: another tip from this
          * wallet is being sent, or an earlier shielded payment to the same
@@ -1291,6 +1302,7 @@ sealed class DashSdkError(
             86 -> PlatformWallet.ShieldedTipRecipientMismatch(message, cause) // ErrorShieldedTipRecipientMismatch
             87 -> PlatformWallet.ShieldedBalanceBusy(message, cause) // ErrorShieldedBalanceBusy
             91 -> PlatformWallet.ShieldedIdentityCreateInputsConsumed(message, cause) // ErrorShieldedIdentityCreateInputsConsumed
+            93 -> PlatformWallet.ShieldedClearIncomplete(message, cause) // ErrorShieldedClearIncomplete
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
                 // real discriminator.

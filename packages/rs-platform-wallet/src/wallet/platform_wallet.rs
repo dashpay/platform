@@ -1958,10 +1958,12 @@ impl PlatformWallet {
             .read()
             .await
             .clone()
+            // Refused before anything is read, built or sent.
             .ok_or_else(|| {
                 PlatformWalletError::ShieldedStoreError(
                     "shielded support is not configured on this wallet manager".to_string(),
                 )
+                .before_dispatch()
             })
     }
 
@@ -3436,6 +3438,7 @@ impl PlatformWallet {
                      nothing was broadcast"
                             .to_string(),
                     )
+                    .before_dispatch()
                 })?;
             self.ensure_shielded_attached_for_spend()?;
             Ok((admission, locks))

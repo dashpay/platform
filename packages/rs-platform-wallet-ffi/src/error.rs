@@ -983,6 +983,14 @@ pub enum PlatformWalletFFIResultCode {
     /// the bounds.
     ErrorWithdrawalAmountOutOfRange = 92,
 
+    /// Maps `PlatformWalletError::ShieldedClearIncomplete`: the last shielded
+    /// Clear reset native state but the host wipe has not succeeded since.
+    /// Every shielded operation on the network but a wallet's removal is
+    /// refused with it, before anything is read, built or sent, across
+    /// restarts, until a Clear completes: the host runs Clear again, then the
+    /// operation. `NotSent`, not retryable. 93: see `ERROR_CODE_REGISTRY.md`.
+    ErrorShieldedClearIncomplete = 93,
+
     /// The named thing does not exist.
     ///
     /// Originally (and still mostly) the code for every `Option` returned as an
@@ -1739,6 +1747,11 @@ impl PlatformWalletFFIResult {
             // nothing, host rows included: the host offers the Clear again.
             PlatformWalletError::ShieldedOperationInProgress => {
                 PlatformWalletFFIResultCode::ErrorShieldedOperationInProgress
+            }
+            // Every shielded operation waits for a Clear to complete: the host
+            // runs Clear again, not this operation.
+            PlatformWalletError::ShieldedClearIncomplete => {
+                PlatformWalletFFIResultCode::ErrorShieldedClearIncomplete
             }
             // A shielded tip refused with nothing sent while an earlier
             // payment to the recipient is unresolved: pending, not failed and
@@ -4089,6 +4102,32 @@ mod private_contact_request_error_tests {
             .expect("UTF-8 message")
             .to_owned();
         assert!(message.contains("in progress"), "{message}");
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+    }
+
+    /// An operation refused while a Clear's host wipe is pending reaches the
+    /// host by its own code, `NotSent` and not retryable, so the host runs
+    /// Clear again instead of reading a store fault that may have sent.
+    #[test]
+    fn should_report_an_incomplete_shielded_clear_by_its_own_code() {
+        let mut result =
+            PlatformWalletFFIResult::from(PlatformWalletError::ShieldedClearIncomplete);
+
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorShieldedClearIncomplete
+        );
+        assert_eq!(result.code as u32, 93);
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!result.retryable);
+        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+            .to_str()
+            .expect("UTF-8 message")
+            .to_owned();
+        assert!(message.contains("did not wipe host storage"), "{message}");
         unsafe { platform_wallet_ffi_result_free(&mut result) };
     }
 

@@ -546,11 +546,7 @@ struct ClearState {
 
 /// The refusal every admission returns while a Clear's host wipe is pending.
 fn host_wipe_pending_error() -> PlatformWalletError {
-    PlatformWalletError::ShieldedStoreError(
-        "the last shielded Clear reset native state but did not wipe host storage; \
-         retry Clear before any shielded operation"
-            .to_string(),
-    )
+    PlatformWalletError::ShieldedClearIncomplete
 }
 
 /// Shared admission to durable shielded state, from

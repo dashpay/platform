@@ -1160,8 +1160,13 @@ async fn should_refuse_funding_before_any_lock_without_a_shielded_coordinator() 
         .unwrap_err();
 
     assert!(
-        matches!(&error, PlatformWalletError::ShieldedStoreError(message)
+        matches!(error.dispatched_source(), PlatformWalletError::ShieldedStoreError(message)
             if message.contains("not configured")),
+        "{error}"
+    );
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::NotSent,
         "{error}"
     );
     assert!(seen.into_inner().unwrap().is_empty());

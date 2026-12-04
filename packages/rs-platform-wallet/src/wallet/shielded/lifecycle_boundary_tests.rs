@@ -381,7 +381,11 @@ async fn should_release_the_coordinator_when_the_manager_is_dropped() {
     );
     assert!(
         matches!(
-            wallet.shielded_balances().await,
+            wallet
+                .shielded_balances()
+                .await
+                .as_ref()
+                .map_err(PlatformWalletError::dispatched_source),
             Err(PlatformWalletError::ShieldedStoreError(_))
         ),
         "a wallet kept past its manager reads as unconfigured"
@@ -714,7 +718,7 @@ async fn should_refuse_binds_until_a_failed_host_wipe_is_retried() {
         .await
         .expect_err("a bind would restore the unwiped rows");
     assert!(
-        matches!(refused, PlatformWalletError::ShieldedStoreError(_)),
+        matches!(refused, PlatformWalletError::ShieldedClearIncomplete),
         "{refused:?}"
     );
     let refused = wallet
@@ -722,7 +726,7 @@ async fn should_refuse_binds_until_a_failed_host_wipe_is_retried() {
         .await
         .expect_err("an account add is refused too");
     assert!(
-        matches!(refused, PlatformWalletError::ShieldedStoreError(_)),
+        matches!(refused, PlatformWalletError::ShieldedClearIncomplete),
         "{refused:?}"
     );
     let refused = coordinator
@@ -730,7 +734,7 @@ async fn should_refuse_binds_until_a_failed_host_wipe_is_retried() {
         .await
         .expect_err("so is a direct coordinator restore");
     assert!(
-        matches!(refused, PlatformWalletError::ShieldedStoreError(_)),
+        matches!(refused, PlatformWalletError::ShieldedClearIncomplete),
         "{refused:?}"
     );
 
@@ -746,8 +750,7 @@ async fn should_refuse_binds_until_a_failed_host_wipe_is_retried() {
 /// Whether `error` is the refusal of an admission while a Clear's host wipe
 /// is pending.
 fn refused_for_pending_wipe(error: &PlatformWalletError) -> bool {
-    matches!(error, PlatformWalletError::ShieldedStoreError(message)
-        if message.contains("did not wipe host storage"))
+    matches!(error, PlatformWalletError::ShieldedClearIncomplete)
 }
 
 /// While a failed Clear's host wipe is pending, no shielded operation runs:
@@ -862,7 +865,7 @@ async fn should_resolve_the_managers_coordinator_and_none_before_it_is_configure
         .await
         .expect_err("no coordinator yet");
     assert!(
-        matches!(&error, PlatformWalletError::ShieldedStoreError(message) if message.contains("not configured")),
+        matches!(error.dispatched_source(), PlatformWalletError::ShieldedStoreError(message) if message.contains("not configured")),
         "{error:?}"
     );
     assert_eq!(host.viewing_key_rows(), 0, "refused before any host write");
@@ -910,7 +913,7 @@ async fn should_refuse_a_balance_read_before_the_manager_is_configured() {
         .await
         .expect_err("no coordinator yet");
     assert!(
-        matches!(&error, PlatformWalletError::ShieldedStoreError(message) if message.contains("not configured")),
+        matches!(error.dispatched_source(), PlatformWalletError::ShieldedStoreError(message) if message.contains("not configured")),
         "{error:?}"
     );
 
@@ -1022,7 +1025,7 @@ async fn should_refuse_restorations_until_a_failed_host_wipe_is_retried() {
         .await
         .expect_err("refused while the host may hold cleared rows");
     assert!(
-        matches!(&error, PlatformWalletError::ShieldedStoreError(message) if message.contains("did not wipe host storage")),
+        matches!(&error, PlatformWalletError::ShieldedClearIncomplete),
         "{error:?}"
     );
     assert!(
@@ -1080,7 +1083,7 @@ async fn should_refuse_a_spend_preview_the_store_cannot_answer() {
         .expect_err("the host wipe fails");
     let result = preview(Arc::clone(&wallet)).await;
     assert!(
-        matches!(result.as_ref().map_err(PlatformWalletError::dispatched_source), Err(PlatformWalletError::ShieldedStoreError(message)) if message.contains("did not wipe host storage")),
+        matches!(result, Err(PlatformWalletError::ShieldedClearIncomplete)),
         "{result:?}"
     );
 

@@ -1641,6 +1641,19 @@ pub enum PlatformWalletError {
     #[error("A shielded operation is in progress; clear the shielded state once it has finished")]
     ShieldedOperationInProgress,
 
+    /// The last shielded Clear reset native state but the host wipe has not
+    /// succeeded since, so the host may still hold the rows the reset
+    /// dropped. Durable across restarts: every shielded operation on the
+    /// network but a wallet's removal is refused with this, before anything
+    /// is read, built or sent, until a Clear completes. Not retryable: the
+    /// host runs Clear again first.
+    /// FFI mirror: `PlatformWalletFFIResultCode::ErrorShieldedClearIncomplete`.
+    #[error(
+        "the last shielded Clear reset native state but did not wipe host storage; \
+         retry Clear before any shielded operation"
+    )]
+    ShieldedClearIncomplete,
+
     /// A masternode vote was refused because none of this wallet's
     /// `ProviderVotingKeys` has the hash the masternode registered as its
     /// voting key. Raised before anything is signed or sent, so nothing left
@@ -1971,7 +1984,8 @@ impl PlatformWalletError {
             | Self::TokenConfigurationUnavailable { .. }
             | Self::TokenShieldedInsufficientBalance { .. }
             | Self::TokenShieldedPoolSpendPending { .. }
-            | Self::ShieldedOperationInProgress => NotSent,
+            | Self::ShieldedOperationInProgress
+            | Self::ShieldedClearIncomplete => NotSent,
             // Another payment blocks this tip: this call sent nothing (see
             // [`Self::is_retryable`] for why it is not run again).
             Self::ShieldedTipPending => NotSent,
@@ -2257,6 +2271,8 @@ impl PlatformWalletError {
                 | Self::ShieldedRecoveryKeysRequired { .. }
                 | Self::ShieldedTipPending
                 | Self::TokenShieldedPoolSpendPending { .. } => false,
+                // The operation only gets past once a Clear completes.
+                Self::ShieldedClearIncomplete => false,
                 // Refusals running the same call again does not get past:
                 // the request, the wallet's state or the network has to
                 // change first.
@@ -3422,7 +3438,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 133;
+    const VARIANT_COUNT: usize = 134;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3564,6 +3580,7 @@ mod payment_delivery_tests {
             E::MasternodeVotingKeyNotInWallet { .. } => 130,
             E::WithdrawalAmountOutOfRange { .. } => 131,
             E::ShieldedIdentityCreateInputsConsumed { .. } => 132,
+            E::ShieldedClearIncomplete => 133,
         }
     }
 
@@ -4106,6 +4123,7 @@ mod payment_delivery_tests {
             ),
             (E::TokenShieldedPoolSpendPending { token_id: id() }, NotSent),
             (E::ShieldedOperationInProgress, NotSent),
+            (E::ShieldedClearIncomplete, NotSent),
             (
                 E::InvitationClaimedByThisWallet { identity_id: id() },
                 MaybeSent,

@@ -182,12 +182,13 @@ unsafe fn local_shielded_balance_snapshot_with_budget(
                 "local shielded balance snapshot busy; retry after sync releases its locks",
             )
         })?
-        .map_err(|error| {
-            PlatformWalletFFIResult::err_from_wallet_error(
+        .map_err(|error| match error.dispatched_source() {
+            PlatformWalletError::ShieldedClearIncomplete => error.into(),
+            _ => PlatformWalletFFIResult::err_from_wallet_error(
                 PlatformWalletFFIResultCode::ErrorWalletOperation,
                 format!("local shielded balance snapshot failed: {error}"),
                 &error,
-            )
+            ),
         })
     });
     match result {
@@ -1122,13 +1123,14 @@ pub(crate) fn map_shielded_error(
     error: PlatformWalletError,
     operation: &str,
 ) -> PlatformWalletFFIResult {
-    match error {
-        error @ PlatformWalletError::ShieldedRecoveryCorrupted { .. }
-        | error @ PlatformWalletError::ShieldedRecoveryKeysRequired { .. } => error.into(),
-        other => PlatformWalletFFIResult::err_from_wallet_error(
+    match error.dispatched_source() {
+        PlatformWalletError::ShieldedRecoveryCorrupted { .. }
+        | PlatformWalletError::ShieldedRecoveryKeysRequired { .. }
+        | PlatformWalletError::ShieldedClearIncomplete => error.into(),
+        _ => PlatformWalletFFIResult::err_from_wallet_error(
             PlatformWalletFFIResultCode::ErrorWalletOperation,
-            format!("{operation} failed: {other}"),
-            &other,
+            format!("{operation} failed: {error}"),
+            &error,
         ),
     }
 }
@@ -1232,6 +1234,31 @@ mod recovery_error_tests {
                 message
             );
         }
+    }
+
+    /// A refusal while a Clear's host wipe is pending keeps its own code
+    /// through the shared mapper, also when a payment-class wrapper carries
+    /// it, so a host runs Clear again instead of reading a store fault.
+    #[test]
+    fn should_keep_the_code_of_an_incomplete_clear_through_the_shared_mapper() {
+        for error in [
+            PlatformWalletError::ShieldedClearIncomplete,
+            PlatformWalletError::PaymentAlreadyDispatched {
+                held_lock: None,
+                source: Box::new(PlatformWalletError::ShieldedClearIncomplete),
+            },
+        ] {
+            let result = map_shielded_error(error, "shielded sync");
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorShieldedClearIncomplete
+            );
+        }
+        let result = map_shielded_error(PlatformWalletError::ShieldedClearIncomplete, "bind");
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
     }
 
     /// Any other error keeps the shared code and its operation's text, and
