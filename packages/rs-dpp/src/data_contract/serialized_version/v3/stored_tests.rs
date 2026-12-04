@@ -550,33 +550,53 @@ fn should_read_every_contract_back_from_its_stored_definitions_as_it_was_built()
             ),
         }
 
-        // A query without proof answers with the bytes the schema path answers with
+        // A query without proof answers with the bytes the contract is stored in, which a
+        // proof carries, whether it has read the contract or only its stored bytes, and
+        // writes no schema back for it. A client reads the answer back as the contract held
+        // as definitions
         let answered = stored
             .from_definitions
             .serialize_to_bytes_with_platform_version(platform_version)
-            .expect("expected the contract in the format clients are sent");
-        assert_eq!(
-            answered,
-            stored
-                .from_schemas
-                .serialize_to_bytes_with_platform_version(platform_version)
-                .expect("expected the contract in the format clients are sent"),
-            "{label}"
-        );
+            .expect("expected the contract in the format clients are given");
+        assert_eq!(answered, stored.bytes, "{label}");
         assert_eq!(
             DataContract::carried_bytes_from_storage_bytes(&stored.bytes, platform_version)
-                .expect("expected the stored contract in the format clients are sent"),
-            DataContract::carried_bytes_from_storage_bytes(&stored.schema_bytes, platform_version)
-                .expect("expected the stored contract in the format clients are sent"),
+                .expect("expected the stored contract in the format clients are given"),
+            stored.bytes,
             "{label}"
         );
-        // The schemas it wrote for the answer are kept, and it is the contract it was
         assert!(
-            stored.from_definitions.has_written_back_schema()
-                || stored.from_definitions.document_types().is_empty()
-                    && stored.from_definitions.definitions().is_none(),
+            !stored.from_definitions.has_written_back_schema(),
             "{label}"
         );
+        assert_eq!(
+            DataContract::versioned_deserialize_untrusted(&answered, false, platform_version)
+                .unwrap_or_else(|error| panic!("{label}: the answer is not read: {error}")),
+            stored.built,
+            "{label}"
+        );
+        // The same contract stored with its schemas is answered with them, in the format
+        // that holds schemas, as before. One with no document type and no `$defs` holds no
+        // schema: read, it is held as definitions, none, and answered as them
+        let answered_with_schemas = stored
+            .from_schemas
+            .serialize_to_bytes_with_platform_version(platform_version)
+            .expect("expected the contract in the format clients are given");
+        if stored.from_schemas.is_held_as_definitions() {
+            assert_eq!(answered_with_schemas, stored.bytes, "{label}");
+        } else {
+            assert_eq!(answered_with_schemas[0], 1, "{label}");
+            assert_eq!(
+                DataContract::carried_bytes_from_storage_bytes(
+                    &stored.schema_bytes,
+                    platform_version
+                )
+                .expect("expected the stored contract in the format clients are given"),
+                answered_with_schemas,
+                "{label}"
+            );
+        }
+        // Asked for its schemas it writes them back, and is the contract it was
         assert_eq!(stored.from_definitions, stored.built, "{label}");
         assert_eq!(
             stored

@@ -54,7 +54,7 @@ pub mod group;
 pub mod storage_requirements;
 
 use crate::data_contract::serialized_version::{
-    DataContractInSerializationFormat, CONTRACT_DESERIALIZATION_LIMIT,
+    DataContractInSerializationFormat, UnauthenticatedContractError, CONTRACT_DESERIALIZATION_LIMIT,
 };
 use crate::util::hash::hash_double_to_vec;
 
@@ -70,7 +70,6 @@ use crate::data_contract::group::Group;
 use crate::data_contract::v0::DataContractV0;
 use crate::data_contract::v1::DataContractV1;
 use platform_serialization::PLATFORM_BINCODE_CONFIG;
-use platform_version::TryIntoPlatformVersioned;
 use platform_versioning::PlatformVersioned;
 pub use serde_json::Value as JsonValue;
 
@@ -147,12 +146,19 @@ pub enum DataContract {
 impl PlatformSerializableWithPlatformVersion for DataContract {
     type Error = ProtocolError;
 
+    /// The contract's bytes as a client is given them at `platform_version`
+    /// ([`DataContractInSerializationFormat::try_from_data_contract_for_client`]): from
+    /// protocol version 16 a contract held as typed definitions as them, and read back held
+    /// as them.
     fn serialize_to_bytes_with_platform_version(
         &self,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<u8>, ProtocolError> {
-        let serialization_format: DataContractInSerializationFormat =
-            self.try_into_platform_versioned(platform_version)?;
+        let serialization_format =
+            DataContractInSerializationFormat::try_from_data_contract_for_client(
+                self,
+                platform_version,
+            )?;
         let config = PLATFORM_BINCODE_CONFIG;
         bincode::encode_to_vec(serialization_format, config).map_err(|e| {
             PlatformSerializationError(format!("unable to serialize DataContract: {}", e))
@@ -163,8 +169,11 @@ impl PlatformSerializableWithPlatformVersion for DataContract {
         self,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<u8>, ProtocolError> {
-        let serialization_format: DataContractInSerializationFormat =
-            self.try_into_platform_versioned(platform_version)?;
+        let serialization_format =
+            DataContractInSerializationFormat::try_from_data_contract_for_client(
+                &self,
+                platform_version,
+            )?;
         let config = PLATFORM_BINCODE_CONFIG;
         bincode::encode_to_vec(serialization_format, config).map_err(|e| {
             PlatformSerializationError(format!("unable to serialize consume DataContract: {}", e))
@@ -310,16 +319,16 @@ impl DataContract {
     /// [`PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted::versioned_deserialize_trusted`]
     /// reads it without full validation, but without parsing the contract: a stored revision in
     /// schema form would build every document type, its patterns compiled, each time it is
-    /// read. For a query that answers with stored contracts it does not otherwise use. A
-    /// contract stored as definitions (format version 3) is answered with the schemas they
-    /// write back to, written here: the format a query without proof answers in holds schemas.
+    /// read. For a query that answers with stored contracts it does not otherwise use. From
+    /// protocol version 16 a contract stored as definitions (format version 3) is given as it
+    /// is stored ([`DataContractInSerializationFormat::try_into_client_format`]).
     pub fn carried_bytes_from_storage_bytes(
         storage_bytes: &[u8],
         platform_version: &PlatformVersion,
     ) -> Result<Vec<u8>, ProtocolError> {
         let (stored, _) =
             decode_serialization_format_trusted(storage_bytes, no_limit_config(), "DataContract")?;
-        let carried = stored.try_into_carried_format(platform_version)?;
+        let carried = stored.try_into_client_format(platform_version)?;
         bincode::encode_to_vec(carried, PLATFORM_BINCODE_CONFIG).map_err(|e| {
             PlatformSerializationError(format!("unable to serialize DataContract: {}", e))
         })
@@ -363,8 +372,8 @@ fn decode_serialization_format_trusted<C: Config>(
 /// Decodes the serialization format with the untrusted decoder: bytes from a
 /// peer, a client, a proof or a host caller. The untrusted entry points never take a
 /// contract in the stored format at its compiled types, which nothing vouches for
-/// ([`untrusted_form`]). Proof verification, whose bytes the proof authenticates, reads
-/// them with `DataContract::try_from_platform_versioned`. A contract in format version 3 is
+/// ([`build_untrusted`]). Proof verification reads a proof's item with the decoder of its
+/// own, bounded in size and memory. A contract in format version 3 is
 /// also held to the one form it encodes to
 /// ([`DataContractInSerializationFormat::ensure_one_form`]).
 fn decode_serialization_format_untrusted<C: Config>(
@@ -380,18 +389,43 @@ fn decode_serialization_format_untrusted<C: Config>(
     Ok((format, consumed))
 }
 
-/// The format an untrusted entry point reads `format` as: a contract in the stored format
-/// from its schemas ([`DataContractInSerializationFormat::into_schema_form`]), or, fully
-/// validated, from its schemas with its compiled types checked against what they compile to.
-fn untrusted_form(
+/// The contract an untrusted entry point builds from `format`.
+///
+/// Fully validated, it is built under the rules of registration, which bound what it builds
+/// to, a contract in the stored format from its schemas with its compiled types checked
+/// against what they compile to. Without validation nothing vouches for the bytes and no
+/// rule is applied, so the build is the one for bytes nothing has authenticated
+/// ([`DataContract::try_from_unauthenticated_stored_format`]): a contract in the stored
+/// format is read from its schemas
+/// ([`DataContractInSerializationFormat::into_schema_form`]), and one of typed definitions
+/// (format version 3), which a query without a proof answers with from protocol version 16,
+/// is held to what a node stores before and while its document types are built. A contract a
+/// node stores builds to the contract a node reads.
+fn build_untrusted(
     format: DataContractInSerializationFormat,
     full_validation: bool,
-) -> DataContractInSerializationFormat {
+    platform_version: &PlatformVersion,
+) -> Result<DataContract, ProtocolError> {
     if full_validation {
-        format
-    } else {
-        format.into_schema_form()
+        return DataContract::try_from_platform_versioned(
+            format,
+            true,
+            &mut vec![],
+            platform_version,
+        );
     }
+    DataContract::try_from_unauthenticated_stored_format(
+        format.into_schema_form(),
+        platform_version,
+    )
+    .map_err(|error| match error {
+        UnauthenticatedContractError::Build(error)
+        | UnauthenticatedContractError::DefinitionsWalk(error) => error,
+        error @ (UnauthenticatedContractError::IndexListsTooManyProperties { .. }
+        | UnauthenticatedContractError::BuildsPastCompiledSizeCap { .. }) => {
+            PlatformDeserializationError(format!("unable to deserialize DataContract: {error}"))
+        }
+    })
 }
 
 fn no_limit_config() -> Configuration<BigEndian, Varint, NoLimit> {
@@ -434,10 +468,9 @@ impl PlatformDeserializableWithPotentialValidationFromVersionedStructureUntruste
     {
         let (data_contract_in_serialization_format, _) =
             decode_serialization_format_untrusted(data, no_limit_config(), "DataContract")?;
-        DataContract::try_from_platform_versioned(
-            untrusted_form(data_contract_in_serialization_format, full_validation),
+        build_untrusted(
+            data_contract_in_serialization_format,
             full_validation,
-            &mut vec![],
             platform_version,
         )
     }
@@ -478,10 +511,9 @@ impl PlatformDeserializableWithBytesLenFromVersionedStructureUntrusted for DataC
         let (data_contract_in_serialization_format, len) =
             decode_serialization_format_untrusted(data, no_limit_config(), "DataContract")?;
         Ok((
-            DataContract::try_from_platform_versioned(
-                untrusted_form(data_contract_in_serialization_format, full_validation),
+            build_untrusted(
+                data_contract_in_serialization_format,
                 full_validation,
-                &mut vec![],
                 platform_version,
             )?,
             len,
@@ -663,6 +695,22 @@ mod tests {
         let serialized = data_contract
             .serialize_to_bytes_with_platform_version(platform_version)
             .expect("expected to serialize data contract");
+        // A system contract is held as its typed definitions from protocol version 16, and a
+        // client is given a contract in the form it is held in: format version 3
+        assert!(data_contract.is_held_as_definitions());
+        assert_eq!(serialized[0], 3);
+
+        let unserialized =
+            DataContract::versioned_deserialize_untrusted(&serialized, true, platform_version)
+                .expect("expected to deserialize data contract");
+
+        assert_eq!(data_contract, unserialized);
+
+        // Holding schemas it is given in the format that holds them, and reads back so
+        let held_as_schemas = data_contract.into_schema_holding();
+        let serialized = held_as_schemas
+            .serialize_to_bytes_with_platform_version(platform_version)
+            .expect("expected to serialize data contract");
         assert_eq!(
             serialized[0],
             platform_version
@@ -671,17 +719,10 @@ mod tests {
                 .contract_serialization_version
                 .default_current_version as u8
         );
-
         let unserialized =
             DataContract::versioned_deserialize_untrusted(&serialized, true, platform_version)
                 .expect("expected to deserialize data contract");
-
-        // A system contract is held as its typed definitions from protocol version 16, and
-        // the format clients are sent holds schemas: it reads back as the same contract
-        // holding the schemas its definitions write back to
-        assert!(data_contract.is_held_as_definitions());
-        assert!(unserialized.declares_the_same_as(&data_contract, platform_version));
-        assert_eq!(data_contract.into_schema_holding(), unserialized);
+        assert_eq!(held_as_schemas, unserialized);
     }
 
     /// The trusted twins run the ordinary decoder over the same serialization
@@ -703,9 +744,6 @@ mod tests {
             DataContract::versioned_deserialize_untrusted(&serialized, true, platform_version)
                 .expect("untrusted deserialize");
         assert_eq!(trusted, untrusted);
-        // The format clients are sent holds schemas, those the definitions of a system
-        // contract write back to
-        let data_contract = data_contract.into_schema_holding();
         assert_eq!(trusted, data_contract);
 
         let (trusted, trusted_len) = DataContract::versioned_deserialize_with_bytes_len_trusted(

@@ -160,10 +160,13 @@ fn should_hold_the_definitions_of_a_contract_to_the_size_drive_stores_at() {
             .len()
     );
     // Its schemas would be over the cap; its definitions are not, and it is admitted
-    let schema_form_size = contract
+    let schema_form = contract
+        .clone()
+        .into_schema_holding()
         .serialize_to_bytes_with_platform_version(platform_version)
-        .expect("expected the contract in format version 1")
-        .len();
+        .expect("expected the contract in format version 1");
+    assert_eq!(schema_form[0], 1);
+    let schema_form_size = schema_form.len();
     assert!(
         schema_form_size > max_serialized_size as usize,
         "{schema_form_size}"
@@ -468,6 +471,64 @@ fn should_refuse_a_contract_of_definitions_that_builds_over_the_compiled_size_ca
         ),
         "{:?}",
         result.errors
+    );
+}
+
+/// A client is given a contract held as definitions as them, by a query answered without a
+/// proof among others, and may read the bytes without validation. That read is the bounded
+/// one: bytes whose definitions build past what a node stores are refused once the document
+/// types built compile to more than the cap, not built whole. Fully validated, the rules of
+/// registration refuse the same contract.
+#[cfg(feature = "json-conversion")]
+#[test]
+fn should_stop_building_a_contract_read_without_validation_past_the_compiled_size_cap() {
+    use crate::serialization::{
+        PlatformDeserializableWithBytesLenFromVersionedStructureUntrusted,
+        PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted,
+    };
+
+    let latest = PlatformVersion::latest();
+    let (as_definitions, _) = expanding_contract_carried_both_ways(200, 8, 100);
+    let bytes = bincode::encode_to_vec(&as_definitions, PLATFORM_BINCODE_CONFIG)
+        .expect("expected the contract to encode");
+    assert_eq!(bytes[0], 3);
+    assert!(bytes.len() <= latest.dpp.contract_versions.max_serialized_size as usize);
+
+    let stopped = |error: ProtocolError| {
+        let message = error.to_string();
+        assert!(
+            message.contains("document types compile to at least"),
+            "{message}"
+        );
+        // Far fewer than the 200 document types the contract declares were built
+        let built: usize = message
+            .split("its first ")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|count| count.parse().ok())
+            .unwrap_or_else(|| panic!("expected the count of document types built: {message}"));
+        assert!(built < 50, "{built} document types were built");
+    };
+    stopped(
+        DataContract::versioned_deserialize_untrusted(&bytes, false, latest)
+            .expect_err("expected the read to stop"),
+    );
+    stopped(
+        DataContract::versioned_deserialize_with_bytes_len_untrusted(&bytes, false, latest)
+            .expect_err("expected the read to stop"),
+    );
+
+    // Its definitions held to 20 document types build under the cap, and are read
+    let (within, _) = expanding_contract_carried_both_ways(20, 8, 100);
+    let bytes =
+        bincode::encode_to_vec(&within, PLATFORM_BINCODE_CONFIG).expect("expected to encode");
+    let read = DataContract::versioned_deserialize_untrusted(&bytes, false, latest)
+        .expect("expected a contract a node stores to be read");
+    assert!(read.is_held_as_definitions());
+    assert_eq!(
+        read,
+        DataContract::try_from_platform_versioned(within, true, &mut vec![], latest)
+            .expect("expected the contract to register")
     );
 }
 

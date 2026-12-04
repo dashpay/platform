@@ -121,8 +121,12 @@ impl PlatformSerializableWithPlatformVersion for TokenOp {
             use_identity_with_id,
             action,
         } = self;
-        let data_contract_serialization_format: DataContractInSerializationFormat =
-            contract.try_into_platform_versioned(platform_version)?;
+        // In the form the contract is held in, so it is read back held the same way
+        let data_contract_serialization_format =
+            DataContractInSerializationFormat::try_from_data_contract_for_client(
+                &contract,
+                platform_version,
+            )?;
 
         let document_op = TokenOpInSerializationFormat {
             contract: data_contract_serialization_format,
@@ -254,8 +258,12 @@ impl PlatformSerializableWithPlatformVersion for DocumentOp {
             document_type,
             action,
         } = self;
-        let data_contract_serialization_format: DataContractInSerializationFormat =
-            contract.try_into_platform_versioned(platform_version)?;
+        // In the form the contract is held in, so it is read back held the same way
+        let data_contract_serialization_format =
+            DataContractInSerializationFormat::try_from_data_contract_for_client(
+                &contract,
+                platform_version,
+            )?;
 
         let document_op = DocumentOpInSerializationFormat {
             contract: data_contract_serialization_format,
@@ -461,8 +469,12 @@ impl PlatformSerializableWithPlatformVersion for DataContractUpdateOp {
         } = self;
 
         // Serialize contract and optionally document type
-        let contract_in_serialization_format: DataContractInSerializationFormat =
-            contract.try_into_platform_versioned(platform_version)?;
+        // In the form the contract is held in, so it is read back held the same way
+        let contract_in_serialization_format =
+            DataContractInSerializationFormat::try_from_data_contract_for_client(
+                &contract,
+                platform_version,
+            )?;
 
         // Convert DocumentType to its serializable schema representation
         let document_type_in_serialization_format = document_type.map(|dt| {
@@ -583,9 +595,10 @@ impl TryFromPlatformVersioned<ContestedDocumentResourceVotePollWithContractInfo>
             index_values,
         } = value;
         Ok(ContestedDocumentResourceVotePollWithSerializableContract {
-            contract: contract
-                .into_owned()
-                .try_into_platform_versioned(platform_version)?,
+            contract: DataContractInSerializationFormat::try_from_data_contract_for_client(
+                contract.as_ref(),
+                platform_version,
+            )?,
             document_type_name,
             index_name,
             index_values,

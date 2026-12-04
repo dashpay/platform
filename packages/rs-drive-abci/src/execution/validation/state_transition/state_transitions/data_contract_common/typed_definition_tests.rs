@@ -1689,6 +1689,7 @@ fn stored_definitions_size(carried: &DataContractInSerializationFormat) -> usize
 /// Drive held a contract to before it stored definitions.
 fn schema_form_size(carried: &DataContractInSerializationFormat) -> usize {
     registered_at_16(carried)
+        .into_schema_holding()
         .serialize_to_bytes_with_platform_version(platform_version(DEFINITIONS_VERSION))
         .expect("expected the contract in schema form")
         .len()

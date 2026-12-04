@@ -33,6 +33,14 @@ pub struct DPPContractVersions {
     /// the one it is checked against: which formats a node accepts is the transition's active
     /// version range.
     pub contract_transition_serialization_version: FeatureVersion,
+    /// The format a contract's bytes are given to a client in: a query answered without a
+    /// proof, and the bytes an SDK or a wallet keeps a contract in
+    /// (`DataContract::serialize_to_bytes_with_platform_version`). 0 gives every contract in
+    /// the format `contract_serialization_version` selects, which holds JSON schemas. 1
+    /// (protocol version 16) gives a contract in the form it is held in: one held as typed
+    /// definitions in format version 3, the bytes a node stores it in and a proof carries, and
+    /// one held as JSON schemas as 0 does. Read back, the contract is then held as it was.
+    pub contract_client_serialization_version: FeatureVersion,
     /// The generation of a document type's stored form (`DocumentTypeInSerializationFormat`)
     /// that a contract stored in format 2 holds each of its document types in. The stored form
     /// carries its generation, so changing this changes only what is written from then on; a

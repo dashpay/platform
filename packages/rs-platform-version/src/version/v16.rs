@@ -96,7 +96,12 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      refused unpaid (`StateTransitionNotActiveError`, 10603). Below this version one carrying
 ///      format version 3 is refused the same way, as software that cannot decode the format
 ///      refuses it.
-///    - Query responses and clients keep format version 1 (`contract_serialization_version`).
+///    - A client is given a contract's bytes in the form the contract is held in
+///      (`contract_client_serialization_version` 1), by a query answered without a proof
+///      among others: one held as typed definitions in format version 3, the bytes a node
+///      stores and a proof carries, and one held as JSON schemas in format version 1, as
+///      before. The JSON and value forms of a contract keep format version 1
+///      (`contract_serialization_version`).
 ///
 /// 4. **ML_DSA_65 identity keys**: a key type whose signatures stay secure against a quantum
 ///    computer, the ML-DSA-65 scheme of FIPS 204, exists from this version
