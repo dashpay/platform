@@ -174,7 +174,10 @@
     "dash_sdk_emergency_switches_get": "packages/rs-sdk-ffi/src/emergency_switch/queries.rs",
     "dash_sdk_emergency_switch_flips_get": "packages/rs-sdk-ffi/src/emergency_switch/queries.rs",
     "dash_sdk_emergency_switch_vote": "packages/rs-sdk-ffi/src/emergency_switch/transitions.rs",
-    "dash_sdk_emergency_switch_vote_with_signer": "packages/rs-sdk-ffi/src/emergency_switch/transitions.rs"
+    "dash_sdk_emergency_switch_vote_with_signer": "packages/rs-sdk-ffi/src/emergency_switch/transitions.rs",
+    "platform_wallet_manager_platform_address_sync_sync_now": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs",
+    "platform_wallet_manager_platform_address_sync_is_syncing": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs",
+    "platform_wallet_manager_platform_address_sync_last_sync_unix_seconds": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs"
   },
   "capabilities": [
     {
@@ -2681,6 +2684,54 @@
           "kind": "manual",
           "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
           "id": "TOK-26",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "tokens.non_transferable_flag",
+      "title": "Transfer is not offered for a token its contract declares non-transferable",
+      "area": "example_app",
+      "shared_apis": [
+        "platform_wallet_token_transfer"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "PersistentToken.isTransferable reads the token configuration's transferable key (protocol version 14; a missing key is true) from the contract JSON already stored on PersistentDataContract, with no new column, and is nil when that JSON holds no readable configuration for the token. The SDK refuses nothing: tokenTransfer is unchanged and Platform's consensus 40726 stays the authority. SwiftExampleApp disables the Transfer row with the reason \"Token is not transferable\", keeps it enabled when the value is nil, and shows a Transferable row (Unknown for nil) in the token details. Not yet run against a network."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "Nothing reads the token configuration's transferable key and KotlinExampleApp always offers Transfer. Port PersistentToken.isTransferable from packages/swift-sdk/Sources/SwiftDashSDK/Persistence/Models/PersistentToken.swift and TokenActionResolver.resolveTransfer from the SwiftExampleApp TokenActionPermissionsView."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/DataContractParserTransferableTests.swift",
+          "id": "testShouldReportATokenDeclaredNonTransferable",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/DataContractParserTransferableTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/TokenTransferPermissionTests.swift",
+          "id": "testShouldDenyTransferOfANonTransferableToken",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/TokenTransferPermissionTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "TOK-27",
           "covers_restart": false
         }
       ]
@@ -6198,6 +6249,64 @@
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/voting/EmergencySwitchModelsTest.kt",
           "id": "shouldDecodeAFlipAndItsWireOrderBytes",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*EmergencySwitchModelsTest'",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "addresses.platform_address_sync_now",
+      "title": "Run one Platform-address sync pass on demand and read the pass state",
+      "area": "correctness",
+      "shared_apis": [
+        "platform_wallet_manager_platform_address_sync_sync_now",
+        "platform_wallet_manager_platform_address_sync_is_syncing",
+        "platform_wallet_manager_platform_address_sync_last_sync_unix_seconds"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "supported",
+          "restart": "not_applicable",
+          "reason": null
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "PlatformWalletManager.syncPlatformAddressNow, isPlatformAddressSyncing and lastPlatformAddressSyncUnixSeconds wrap the FFI entry points through JNI (rs-unified-sdk-jni wallet_manager.rs). KotlinExampleApp's manual sync (PlatformBalanceSyncService.manualSync) still calls startPlatformAddressSync, because after Clear it is also what restarts the stopped loop; Swift's performSync runs one pass instead."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/manager/platform_address_sync.rs",
+          "id": "should_stamp_a_completed_pass",
+          "command": "cargo test -p platform-wallet should_stamp_a_completed_pass",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "integration",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKIntegrationTests/Platform/CoreToPlatformIntegrationTests.swift",
+          "id": "testFundExternalRecipientFromCoreAssetLock",
+          "command": "RUN_INTEGRATION_TESTS=1 swift test --package-path packages/swift-sdk --filter CoreToPlatformIntegrationTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleApp/Core/Services/PlatformBalanceSyncService.swift",
+          "id": "syncPlatformAddressNow",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/PlatformAddressSyncNowBindingTest.kt",
+          "id": "shouldStampTheLastSyncTimeWithoutStartingTheLoop",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.wallet.PlatformAddressSyncNowBindingTest",
           "covers_restart": false
         }
       ]

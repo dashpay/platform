@@ -3116,6 +3116,80 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_p
     })
 }
 
+/// Run one platform-address (BLAST) sync pass across all registered wallets
+/// now, independent of the background loop (never starts or stops it).
+/// Blocks the calling thread for the pass; Kotlin wraps it in
+/// `Dispatchers.IO`. A no-op when a pass is already in flight. Mirrors
+/// Swift's `PlatformWalletManager.syncPlatformAddressNow()`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_platformAddressSyncNow(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+) {
+    guard(&mut env, (), |env| {
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_platform_address_sync_sync_now(
+                manager_handle as Handle,
+            )
+        };
+        let _ = take_pwffi_error(env, result);
+    })
+}
+
+/// Whether a platform-address sync pass is in flight right now (loop or
+/// sync-now), as opposed to `platformAddressSyncIsRunning`, which reports
+/// whether the background loop is alive. Mirrors Swift's
+/// `PlatformWalletManager.isPlatformAddressSyncing()`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_platformAddressSyncIsSyncing(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+) -> jboolean {
+    guard(&mut env, JNI_FALSE, |env| {
+        let mut syncing = false;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_platform_address_sync_is_syncing(
+                manager_handle as Handle,
+                &mut syncing as *mut bool,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return JNI_FALSE;
+        }
+        if syncing {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    })
+}
+
+/// Unix seconds of the last completed platform-address sync pass, or `0`
+/// when none has run. Mirrors Swift's
+/// `PlatformWalletManager.lastPlatformAddressSyncUnixSeconds()`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_platformAddressSyncLastSyncUnixSeconds(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let mut last_sync_unix: u64 = 0;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_platform_address_sync_last_sync_unix_seconds(
+                manager_handle as Handle,
+                &mut last_sync_unix as *mut u64,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return 0;
+        }
+        jlong::try_from(last_sync_unix).unwrap_or(jlong::MAX)
+    })
+}
+
 sync_start_stop!(
     Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_identitySyncStart,
     Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_identitySyncStop,

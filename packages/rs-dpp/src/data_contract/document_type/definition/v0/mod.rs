@@ -26,6 +26,8 @@ pub mod reference;
 pub mod rule;
 mod shapes;
 pub mod support;
+#[cfg(feature = "validation")]
+pub(crate) mod written;
 
 use abilities::{
     ActionFees, CanBeDeleted, Immutable, ModeratorAbilities, PrivateDocument, TokenCosts,

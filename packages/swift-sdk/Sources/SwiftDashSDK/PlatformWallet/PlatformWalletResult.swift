@@ -415,6 +415,11 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// `errorWalletOperation`. Distinct from
     /// `errorShieldedSpendUnconfirmed`, which must NOT be retried.
     case errorShieldedMerkleWitnessUnavailable = 88
+    /// An identity create from the shielded pool did not create its identity
+    /// and can never execute, as proven reads show: every nullifier it
+    /// publishes is spent and the identity is absent. The wallet keeps the notes reserved until a
+    /// scan sees them spent. Do not re-submit.
+    case errorShieldedIdentityCreateInputsConsumed = 91
     /// A withdrawal of a requested amount from Platform addresses asked for
     /// less than the protocol minimum at its Core fee rate, or for more than
     /// the account's addresses can withdraw in one transition. Refused while
@@ -602,6 +607,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorShieldedBalanceBusy
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_MERKLE_WITNESS_UNAVAILABLE:
             self = .errorShieldedMerkleWitnessUnavailable
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_IDENTITY_CREATE_INPUTS_CONSUMED:
+            self = .errorShieldedIdentityCreateInputsConsumed
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_WITHDRAWAL_AMOUNT_OUT_OF_RANGE:
             self = .errorWithdrawalAmountOutOfRange
         case PLATFORM_WALLET_FFI_RESULT_CODE_NOT_FOUND:
@@ -1103,6 +1110,23 @@ public enum PlatformWalletError: LocalizedError {
     /// `outIdentityId`) before falling back to this error: see
     /// `ShieldedIdentityCreateUnconfirmedError`.
     case shieldedBroadcastUnconfirmed(String, payment: PlatformPaymentClass? = nil)
+    /// An identity create from the pool did not create its identity and can
+    /// never execute, as proven reads show (code 91): every nullifier it
+    /// publishes (a padding action's included) is spent and the identity is absent at or above the height they were
+    /// spent by. The wallet keeps the notes reserved and the saved
+    /// transition, as for an unconfirmed create, until a scan sees the notes
+    /// spent; do not re-submit. The error describes what the reads proved,
+    /// not what history shows: the activity row stays as for an
+    /// unconfirmed create. The
+    /// reads do not say what spent the notes: Platform's paid failure path for
+    /// this transition (a key-state check failing in the block, such as a
+    /// public-key hash already registered, which credits the denomination
+    /// minus a penalty to the `sendToAddressOnCreationFailure` address) is one
+    /// possible cause; for a create of two or more notes, the same notes spent
+    /// by another transition (another device with this wallet's keys) is
+    /// another. A single-note create also carries a padding nullifier no other
+    /// transition spends, so such a spend leaves it unconfirmed (17).
+    case shieldedIdentityCreateInputsConsumed(String, payment: PlatformPaymentClass? = nil)
     /// A shielded operation (shield from Platform addresses, unshield /
     /// transfer / withdrawal) may have reached a node and its result is not
     /// proved (a node's refusal or consensus verdict included). It may have
@@ -1397,6 +1421,7 @@ public enum PlatformWalletError: LocalizedError {
              .walletAlreadyExists(_, let payment),
              .shieldedBroadcastFailed(_, let payment),
              .shieldedBroadcastUnconfirmed(_, let payment),
+             .shieldedIdentityCreateInputsConsumed(_, let payment),
              .shieldedSpendUnconfirmed(_, let payment),
              .shieldedNoRecordedAnchor(_, let payment), .shieldedMerkleWitnessUnavailable(_, let payment),
              .withdrawalAmountOutOfRange(_, let payment),
@@ -1481,6 +1506,7 @@ public enum PlatformWalletError: LocalizedError {
              .shieldedBalanceBusy(let m, _),
              .walletAlreadyExists(let m, _), .shieldedBroadcastFailed(let m, _),
              .shieldedBroadcastUnconfirmed(let m, _), .shieldedSpendUnconfirmed(let m, _),
+             .shieldedIdentityCreateInputsConsumed(let m, _),
              .shieldedNoRecordedAnchor(let m, _), .shieldedMerkleWitnessUnavailable(let m, _),
              .withdrawalAmountOutOfRange(let m, _),
              .shieldedInsufficientBalance(let m, _),
@@ -1682,6 +1708,8 @@ public enum PlatformWalletError: LocalizedError {
         case .errorWalletAlreadyExists: self = .walletAlreadyExists(detail, payment: payment)
         case .errorShieldedBroadcastFailed: self = .shieldedBroadcastFailed(detail, payment: payment)
         case .errorShieldedBroadcastUnconfirmed: self = .shieldedBroadcastUnconfirmed(detail, payment: payment)
+        case .errorShieldedIdentityCreateInputsConsumed:
+            self = .shieldedIdentityCreateInputsConsumed(detail, payment: payment)
         case .errorShieldedSpendUnconfirmed: self = .shieldedSpendUnconfirmed(detail, payment: payment)
         case .errorShieldedNoRecordedAnchor: self = .shieldedNoRecordedAnchor(detail, payment: payment)
         case .errorShieldedMerkleWitnessUnavailable:

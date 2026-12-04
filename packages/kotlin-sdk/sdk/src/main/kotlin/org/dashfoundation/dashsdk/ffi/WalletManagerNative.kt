@@ -774,6 +774,25 @@ internal object WalletManagerNative {
      */
     external fun platformAddressSyncReset(managerHandle: Long)
 
+    /**
+     * Run one platform-address sync pass across all registered wallets now,
+     * independent of the background loop (never starts or stops it). Blocks
+     * for the pass; call on `Dispatchers.IO`. A no-op when a pass is already
+     * in flight. Per-wallet failures arrive as sync events, not exceptions.
+     */
+    external fun platformAddressSyncNow(managerHandle: Long)
+
+    /**
+     * Whether a platform-address sync **pass is in flight right now** (loop
+     * or [platformAddressSyncNow]) — distinct from
+     * [platformAddressSyncIsRunning], which reports whether the background
+     * loop is alive.
+     */
+    external fun platformAddressSyncIsSyncing(managerHandle: Long): Boolean
+
+    /** Unix seconds of the last completed platform-address sync pass, or 0 if none ran. */
+    external fun platformAddressSyncLastSyncUnixSeconds(managerHandle: Long): Long
+
     external fun identitySyncStart(managerHandle: Long)
     external fun identitySyncStop(managerHandle: Long)
     external fun identitySyncIsRunning(managerHandle: Long): Boolean
