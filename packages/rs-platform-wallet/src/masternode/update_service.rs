@@ -50,6 +50,7 @@ use super::locator::bls_public_keys;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::spv::SpvRuntime;
+use crate::wallet::core::core_transaction_builder;
 use crate::wallet::core::{CoreWallet, SignedCoreTransaction, SEND_FUNDING_SOURCES};
 use crate::wallet::platform_wallet::PlatformWallet;
 
@@ -1239,7 +1240,7 @@ pub(crate) fn update_service_builder(
     placeholder: ProviderUpdateServicePayload,
     operator_secret: Zeroizing<[u8; 32]>,
 ) -> Result<TransactionBuilder, PlatformWalletError> {
-    Ok(TransactionBuilder::new()
+    Ok(core_transaction_builder()
         .add_op_return(&[])
         .map_err(|e| PlatformWalletError::TransactionBuild(e.to_string()))?
         .set_special_payload(TransactionPayload::ProviderUpdateServicePayloadType(
@@ -3202,12 +3203,12 @@ mod tests {
         assert_operator_signature(payload);
     }
 
-    /// A lone 600-duff UTXO covers the fee but leaves less than the dust
+    /// A lone 35,500-duff UTXO covers the fee but leaves less than the dust
     /// limit over, so no change output is added. The zero-value data output
     /// still gives the transaction an output.
     #[tokio::test]
     async fn should_carry_an_output_when_the_only_utxo_leaves_no_change() {
-        let (core, broadcaster, signer) = core_with_outputs(&[600]).await;
+        let (core, broadcaster, signer) = core_with_outputs(&[35_500]).await;
 
         let prepared = build_sign_update_service(
             &core,
@@ -3216,14 +3217,14 @@ mod tests {
             &signer,
         )
         .await
-        .expect("600 duffs pay the fee");
+        .expect("35,500 duffs pay the fee");
 
         let tx = prepared.transaction();
         assert_eq!(tx.input.len(), 1);
         assert_eq!(tx.output.len(), 1, "one output even with no change");
         assert!(tx.output[0].script_pubkey.is_op_return());
         assert_eq!(tx.output[0].value, 0, "the data output moves no value");
-        assert_eq!(prepared.fee(), 600, "the sub-dust surplus is the fee");
+        assert_eq!(prepared.fee(), 35_500, "the sub-dust surplus is the fee");
         assert_eq!(broadcaster.sent_count(), 0, "preparing must not broadcast");
     }
 
@@ -3277,16 +3278,16 @@ mod tests {
         assert_eq!(broadcaster.sent_count(), 0, "nothing is broadcast");
     }
 
-    /// Without the data output a lone 600-duff UTXO assembles into a
+    /// Without the data output a lone 35,500-duff UTXO assembles into a
     /// transaction with no outputs. The finalizer refuses it before signing,
     /// and the refusal releases the reservation: the same UTXO funds the
     /// next build.
     #[tokio::test]
     async fn should_release_the_reservation_when_the_transaction_has_no_outputs() {
-        let (core, broadcaster, signer) = core_with_outputs(&[600]).await;
+        let (core, broadcaster, signer) = core_with_outputs(&[35_500]).await;
 
         let secret = Zeroizing::new(OPERATOR_SECRET);
-        let without_output = TransactionBuilder::new()
+        let without_output = core_transaction_builder()
             .set_special_payload(TransactionPayload::ProviderUpdateServicePayloadType(
                 regular_placeholder(),
             ))

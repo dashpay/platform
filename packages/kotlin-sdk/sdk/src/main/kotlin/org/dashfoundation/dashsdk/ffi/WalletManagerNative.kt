@@ -435,6 +435,12 @@ internal object WalletManagerNative {
      */
     external fun coreTxBuilderChangeToFirstInput(builder: Long)
 
+    /**
+     * `core_wallet_default_fee_rate_sat_per_kb` — the fee rate in duffs/kB
+     * every new builder starts at and the wallet's own transactions pay.
+     */
+    external fun coreDefaultFeeRateSatPerKb(): Long
+
     /** `core_wallet_tx_builder_set_fee_rate` — fee rate in duffs/kB (> 0). */
     external fun coreTxBuilderSetFeeRate(builder: Long, satPerKb: Long)
 
