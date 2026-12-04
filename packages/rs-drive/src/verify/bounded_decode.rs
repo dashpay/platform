@@ -827,6 +827,58 @@ mod tests {
         );
     }
 
+    /// What a shared definition holds is copied into every document type that refers to it,
+    /// whatever it is: here one property, an array whose elements are held to a list of 1,000
+    /// allowed texts. 1,200 document types referring to it are within `max_serialized_size`
+    /// and would build 1,200 copies of the list twice over, in the nested and the flattened
+    /// properties of each. The bound counts the bytes a document type's properties are stored
+    /// as, the allowed values among them, so the build stops after a few dozen of the 1,200:
+    /// a bound that counted a property by its name alone would let all of them through.
+    #[test]
+    fn should_stop_building_a_proof_contract_whose_shared_allowed_values_expand_past_the_cap() {
+        let platform_version = PlatformVersion::latest();
+        let allowed: Vec<Value> = (0..1_000)
+            .map(|value| Value::Text(format!("allowed{value:04}")))
+            .collect();
+        let format = stored_definitions_referring_to_shared(
+            1_200,
+            platform_value!({
+                "type": "object",
+                "properties": {
+                    "tags": {
+                        "type": "array",
+                        "maxItems": 3,
+                        "uniqueItems": true,
+                        "items": {
+                            "type": "string",
+                            "maxLength": 20,
+                            "enum": Value::Array(allowed),
+                        },
+                        "position": 0,
+                    },
+                },
+                "additionalProperties": false,
+            }),
+            platform_version,
+        );
+        let bytes = encoded(&format);
+        assert!(
+            bytes.len() <= platform_version.dpp.contract_versions.max_serialized_size as usize,
+            "{} bytes",
+            bytes.len()
+        );
+        // The walk admits it: the refusal is the bound's
+        format
+            .ensure_definitions_walk_before_unvalidated_build(platform_version)
+            .expect("expected the walk to admit the definitions");
+
+        let document_types_built = refused_by_the_compiled_size_bound(&bytes);
+        assert!(
+            (1..100).contains(&document_types_built),
+            "{document_types_built} document types were built"
+        );
+    }
+
     /// A document type with a contested index whose one field match is `pattern`.
     fn contested_schema(pattern: &str) -> Value {
         platform_value!({

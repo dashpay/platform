@@ -94,9 +94,7 @@ impl DocumentTypeInSerializationFormat {
             .contract_versions
             .contract_storage_document_type_version
         {
-            0 => Ok(DocumentTypeInSerializationFormatV0::compiled_size_floor(
-                document_type,
-            )),
+            0 => DocumentTypeInSerializationFormatV0::compiled_size_floor(document_type),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DocumentTypeInSerializationFormat::compiled_size_floor".to_string(),
                 known_versions: vec![0],

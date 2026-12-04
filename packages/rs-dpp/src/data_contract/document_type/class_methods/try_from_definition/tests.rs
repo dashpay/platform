@@ -324,3 +324,71 @@ fn should_bill_a_definition_the_bytes_it_and_the_definitions_encode_to() {
     // A contract read back from state bills nothing
     assert!(sizes(&from_definition(None, &plain, false)).is_empty());
 }
+
+/// A document type with a contested index whose one field match is `pattern`.
+fn contested_schema(pattern: &str) -> Value {
+    platform_value!({
+        "type": "object",
+        "properties": {
+            "label": { "type": "string", "maxLength": 63, "position": 0 },
+        },
+        "required": ["label"],
+        "indices": [{
+            "name": "byLabel",
+            "properties": [{ "label": "asc" }],
+            "unique": true,
+            "contested": {
+                "fieldMatches": [{ "field": "label", "regexPattern": pattern }],
+                "resolution": 0,
+                "description": "a contested label",
+            },
+        }],
+        "additionalProperties": false,
+    })
+}
+
+/// Under the rules of registration a contested index's pattern is compiled as the index is
+/// read, and one that does not compile refused, whatever the caller asks of the patterns: a
+/// caller that asks for those rules gets the verdict a node gives. Leaving a pattern to its
+/// first match is for a build without them alone, the one of stored bytes nothing has
+/// authenticated.
+#[test]
+fn should_compile_contested_patterns_under_the_rules_of_registration_whatever_is_asked() {
+    let platform_version = PlatformVersion::latest();
+    let definition =
+        DocumentTypeDefinition::try_from_schema(&contested_schema("("), platform_version)
+            .expect("expected the schema to read as a definition");
+    let config =
+        DataContractConfig::default_for_version(platform_version).expect("expected a config");
+    let built = |full_validation: bool, contested_patterns: ContestedPatterns| {
+        DocumentType::try_from_definition(
+            Identifier::new([1; 32]),
+            1,
+            config.version(),
+            "label",
+            &definition,
+            None,
+            &BTreeMap::new(),
+            &config,
+            full_validation,
+            contested_patterns,
+            &mut vec![],
+            platform_version,
+        )
+    };
+
+    let refusal = built(true, ContestedPatterns::CompiledOnBuild)
+        .expect_err("expected registration to refuse the pattern")
+        .to_string();
+    assert!(refusal.contains("regex"), "{refusal}");
+    assert_eq!(
+        built(true, ContestedPatterns::CompiledOnFirstMatch)
+            .expect_err("expected registration to refuse the pattern whatever is asked")
+            .to_string(),
+        refusal
+    );
+
+    // Without those rules the pattern is compiled, or left to its first match, as asked
+    assert!(built(false, ContestedPatterns::CompiledOnBuild).is_err());
+    assert!(built(false, ContestedPatterns::CompiledOnFirstMatch).is_ok());
+}

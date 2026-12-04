@@ -79,6 +79,13 @@ impl DocumentType {
                     .to_string(),
             ));
         }
+        // The rules of registration hold a pattern to compiling: a caller that asks for them
+        // gets them whole, whatever it asks of the patterns
+        let contested_patterns = if full_validation {
+            ContestedPatterns::CompiledOnBuild
+        } else {
+            contested_patterns
+        };
         match platform_version
             .dpp
             .contract_versions

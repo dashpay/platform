@@ -33,15 +33,15 @@ use crate::data_contract::document_type::{
 use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
 use crate::identity::SecurityLevel;
 use crate::ProtocolError;
+use bincode::enc::write::SizeWriter;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use costs::{StoredActionFees, StoredTokenCosts, StoredTradeMode, StoredTransferable};
 use index::{StoredDerivedIndexProperty, StoredIndex};
 use indexmap::IndexMap;
+use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use platform_value::{Identifier, Value};
 use platform_version::version::PlatformVersion;
-use property::{
-    properties_from_stored, stored_properties, stored_properties_size_floor, StoredProperties,
-};
+use property::{properties_from_stored, stored_properties, StoredProperties};
 use rules::StoredRule;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -311,14 +311,36 @@ impl DocumentTypeInSerializationFormatV0 {
 
     /// A lower bound of the bytes `document_type` compiles to in this generation, computed
     /// from the type as built, without compiling it and in every build of this crate: the
-    /// floor of its nested properties plus that of its flattened ones, which this generation
-    /// stores as two property maps ([`stored_properties_size_floor`], which says why neither
-    /// exceeds the bytes its map encodes to). Everything else a compiled type holds, its
-    /// indexes, rules and validation schema among it, is counted as nothing.
-    pub(super) fn compiled_size_floor(document_type: DocumentTypeRef) -> u64 {
-        stored_properties_size_floor(document_type.properties()).saturating_add(
-            stored_properties_size_floor(document_type.flattened_properties()),
-        )
+    /// bytes its nested properties and its flattened ones encode to in their stored form
+    /// ([`stored_properties`]), measured and dropped.
+    ///
+    /// It never exceeds the compiled size: those two property maps are the first two fields
+    /// this generation writes ([`DocumentTypeInSerializationFormatV0`]), in these bytes, and
+    /// everything else a compiled type holds, its indexes, rules and validation schema among
+    /// it, is counted as nothing. It counts everything a property holds, whatever its size:
+    /// its names, the values a typed array allows, the contract a reference names. A
+    /// definition shared through `$defs` is copied into the properties of every document type
+    /// that refers to it, so what those copies hold is what a bound on a build has to count.
+    pub(super) fn compiled_size_floor(
+        document_type: DocumentTypeRef,
+    ) -> Result<u64, ProtocolError> {
+        let mut size = SizeWriter::default();
+        for properties in [
+            document_type.properties(),
+            document_type.flattened_properties(),
+        ] {
+            bincode::encode_into_writer(
+                stored_properties(properties),
+                &mut size,
+                PLATFORM_BINCODE_CONFIG,
+            )
+            .map_err(|error| {
+                ProtocolError::PlatformSerializationError(format!(
+                    "unable to measure the stored properties of a document type: {error}"
+                ))
+            })?;
+        }
+        Ok(size.bytes_written as u64)
     }
 
     /// Whether this stored form is what `document_type`, of a contract whose `$defs` are
