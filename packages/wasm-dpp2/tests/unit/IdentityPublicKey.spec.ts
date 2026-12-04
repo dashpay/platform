@@ -14,7 +14,8 @@ import {
   keyTypeSet,
   binaryDataSetHex,
 } from './mocks/PublicKey/index.js';
-import { toHexString } from './utils/hex.ts';
+import { mlKem768SeedHex, mlKem768EncapsulationKeyHex } from './mocks/MlKem/index.js';
+import { fromHexString, toHexString } from './utils/hex.ts';
 
 before(async () => {
   await initWasm();
@@ -544,6 +545,27 @@ describe('IdentityPublicKey', () => {
       const privateKey = wasm.PrivateKey.fromWIF(wif);
 
       expect(pubKey.validatePrivateKey(privateKey.toBytes(), wasm.Network.Mainnet)).to.equal(false);
+    });
+
+    it('should match an ML-KEM key with the 64 byte seed it expands from', () => {
+      const pubKey = new wasm.IdentityPublicKey({
+        keyId,
+        purpose: 'ENCRYPTION',
+        securityLevel: 'MEDIUM',
+        keyType: 'ML_KEM_768',
+        isReadOnly: false,
+        data: fromHexString(mlKem768EncapsulationKeyHex),
+      });
+      const seed = fromHexString(mlKem768SeedHex);
+      expect(seed.length).to.equal(64);
+
+      expect(pubKey.validatePrivateKey(seed, wasm.Network.Testnet)).to.equal(true);
+
+      const anotherSeed = new Uint8Array(64).fill(8);
+      expect(pubKey.validatePrivateKey(anotherSeed, wasm.Network.Testnet)).to.equal(false);
+
+      // A private key of another size than the key type takes is an error, not a mismatch.
+      expect(() => pubKey.validatePrivateKey(seed.slice(0, 32), wasm.Network.Testnet)).to.throw();
     });
   });
 });
