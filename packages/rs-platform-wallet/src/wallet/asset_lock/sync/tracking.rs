@@ -9,6 +9,7 @@ use crate::changeset::changeset::AssetLockChangeSet;
 use crate::changeset::changeset::PlatformWalletChangeSet;
 use crate::changeset::changeset::ShieldedRecipientRaw;
 use crate::changeset::PersistenceCapabilities;
+use crate::changeset::PlatformAddressRecipients;
 use crate::error::PlatformWalletError;
 use crate::wallet::core::WalletGeneration;
 use dpp::prelude::Identifier;
@@ -127,6 +128,19 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         wm.get_wallet_info(&self.wallet_id)
             .and_then(|info| info.tracked_asset_locks.get(out_point))
             .and_then(|lock| lock.operation_id)
+    }
+
+    /// The Platform addresses a tracked external Platform-address funding was
+    /// built to pay, if its row recorded them (see
+    /// [`TrackedAssetLock::platform_address_recipients`]).
+    pub async fn tracked_platform_address_recipients(
+        &self,
+        out_point: &OutPoint,
+    ) -> Option<PlatformAddressRecipients> {
+        let wm = self.wallet_manager.read().await;
+        wm.get_wallet_info(&self.wallet_id)
+            .and_then(|info| info.tracked_asset_locks.get(out_point))
+            .and_then(|lock| lock.platform_address_recipients.clone())
     }
 
     /// Assign the identity an unbound identity top-up lock pays, for a lock
@@ -1000,6 +1014,7 @@ mod tests {
             ),
         ] {
             let lock = TrackedAssetLock {
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 identity_recipient: Some(recorded),

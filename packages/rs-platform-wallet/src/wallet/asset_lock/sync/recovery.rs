@@ -108,6 +108,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 return;
             }
             let lock = TrackedAssetLock {
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 identity_recipient: None,
@@ -2325,6 +2326,7 @@ mod tests {
             info.tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
+                    platform_address_recipients: None,
                     operation_id: None,
                     shielded_recipient: None,
                     identity_recipient: None,
@@ -2418,6 +2420,7 @@ mod tests {
             info.tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
+                    platform_address_recipients: None,
                     operation_id: None,
                     shielded_recipient: None,
                     identity_recipient: None,
@@ -2557,6 +2560,7 @@ mod tests {
                 .insert(
                     out_point,
                     TrackedAssetLock {
+                        platform_address_recipients: None,
                         operation_id: None,
                         shielded_recipient: None,
                         identity_recipient: None,
@@ -2789,6 +2793,7 @@ mod tests {
         };
         let out_point = OutPoint::new(tx.txid(), 0);
         let lock = TrackedAssetLock {
+            platform_address_recipients: None,
             operation_id: None,
             shielded_recipient: None,
             identity_recipient: None,
@@ -3071,6 +3076,7 @@ mod tests {
             info.tracked_asset_locks.insert(
                 self.out_point,
                 TrackedAssetLock {
+                    platform_address_recipients: None,
                     operation_id: None,
                     shielded_recipient: None,
                     identity_recipient: None,
@@ -4592,6 +4598,7 @@ mod tests {
                 .insert(
                     out_point,
                     TrackedAssetLock {
+                        platform_address_recipients: None,
                         operation_id: None,
                         shielded_recipient: None,
                         identity_recipient: None,
@@ -5158,6 +5165,7 @@ mod tests {
             info.tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
+                    platform_address_recipients: None,
                     operation_id: None,
                     shielded_recipient: None,
                     identity_recipient: None,
@@ -5285,6 +5293,7 @@ mod tests {
             info.tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
+                    platform_address_recipients: None,
                     operation_id: None,
                     shielded_recipient: None,
                     identity_recipient: None,
@@ -5800,6 +5809,7 @@ mod tests {
             info.tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
+                    platform_address_recipients: None,
                     operation_id: None,
                     shielded_recipient: None,
                     identity_recipient: None,
@@ -5908,6 +5918,7 @@ mod tests {
             info.tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
+                    platform_address_recipients: None,
                     operation_id: None,
                     shielded_recipient: None,
                     identity_recipient: None,
@@ -6195,6 +6206,7 @@ mod tests {
             info.tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
+                    platform_address_recipients: None,
                     operation_id: None,
                     shielded_recipient: None,
                     identity_recipient: None,
@@ -6343,6 +6355,7 @@ mod tests {
                 .insert(
                     out_point,
                     TrackedAssetLock {
+                        platform_address_recipients: None,
                         operation_id: None,
                         shielded_recipient: None,
                         identity_recipient: None,
@@ -6540,6 +6553,7 @@ mod tests {
                     .insert(
                         out_point,
                         TrackedAssetLock {
+                            platform_address_recipients: None,
                             operation_id: None,
                             out_point,
                             transaction: transaction.clone(),
