@@ -38,10 +38,11 @@ use bincode::{Decode, DecodeUntrusted, Encode};
 use costs::{StoredActionFees, StoredTokenCosts, StoredTradeMode, StoredTransferable};
 use index::{StoredDerivedIndexProperty, StoredIndex};
 use indexmap::IndexMap;
-use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use platform_value::{Identifier, Value};
 use platform_version::version::PlatformVersion;
-use property::{properties_from_stored, stored_properties, StoredProperties};
+use property::{
+    measure_stored_properties, properties_from_stored, stored_properties, StoredProperties,
+};
 use rules::StoredRule;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -312,7 +313,8 @@ impl DocumentTypeInSerializationFormatV0 {
     /// A lower bound of the bytes `document_type` compiles to in this generation, computed
     /// from the type as built, without compiling it and in every build of this crate: the
     /// bytes its nested properties and its flattened ones encode to in their stored form
-    /// ([`stored_properties`]), measured and dropped.
+    /// ([`stored_properties`]), measured one property at a time
+    /// ([`measure_stored_properties`]), so no second copy of a property map is held.
     ///
     /// It never exceeds the compiled size: those two property maps are the first two fields
     /// this generation writes ([`DocumentTypeInSerializationFormatV0`]), in these bytes, and
@@ -329,12 +331,7 @@ impl DocumentTypeInSerializationFormatV0 {
             document_type.properties(),
             document_type.flattened_properties(),
         ] {
-            bincode::encode_into_writer(
-                stored_properties(properties),
-                &mut size,
-                PLATFORM_BINCODE_CONFIG,
-            )
-            .map_err(|error| {
+            measure_stored_properties(properties, &mut size).map_err(|error| {
                 ProtocolError::PlatformSerializationError(format!(
                     "unable to measure the stored properties of a document type: {error}"
                 ))
