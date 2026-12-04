@@ -48,6 +48,7 @@ internal object WalletDrainNative {
         operationId: ByteArray,
         accountIndex: Int,
         recipientRaw43: ByteArray,
+        minimumLockDuffs: Long,
         coreSignerHandle: Long,
     ): ByteArray
 
