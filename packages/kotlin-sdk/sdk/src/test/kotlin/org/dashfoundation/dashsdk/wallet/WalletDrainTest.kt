@@ -133,7 +133,7 @@ class WalletDrainTest {
     @Test
     fun shouldDecodeAPreviewAndItsAbsentEstimates() {
         val ready = WalletDrainPreview.decode(
-            longArrayOf(0, 4, 31_200_000, 100_000_000, 1, 985, 1, 31_099_015_000),
+            longArrayOf(0, 4, 31_200_000, 100_000_000, 1, 985, 1, 31_099_015_000, 1, 31_199_015),
         )
         assertEquals(
             WalletDrainPreview(
@@ -142,16 +142,18 @@ class WalletDrainTest {
                 poolFeeCredits = 100_000_000,
                 estimatedL1FeeDuffs = 985,
                 estimatedRecipientCredits = 31_099_015_000,
+                estimatedLockDuffs = 31_199_015,
                 status = WalletDrainPreview.Status.Ready,
             ),
             ready,
         )
 
         // The flags decide, not the value slots beside them.
-        val limited = WalletDrainPreview.decode(longArrayOf(2, 101, 1_000_000, 100_000, 0, 77, 0, 88))
+        val limited = WalletDrainPreview.decode(longArrayOf(2, 101, 1_000_000, 100_000, 0, 77, 0, 88, 0, 99))
         assertEquals(WalletDrainPreview.Status.InputLimitMayBeExceeded, limited.status)
         assertNull(limited.estimatedL1FeeDuffs)
         assertNull(limited.estimatedRecipientCredits)
+        assertNull(limited.estimatedLockDuffs)
     }
 
     @Test
@@ -160,11 +162,11 @@ class WalletDrainTest {
             WalletDrainPreview.decode(longArrayOf(0, 1, 2))
         }
         assertThrows(DashSdkError.SerializationError::class.java) {
-            WalletDrainPreview.decode(longArrayOf(3, 0, 0, 0, 0, 0, 0, 0))
+            WalletDrainPreview.decode(longArrayOf(3, 0, 0, 0, 0, 0, 0, 0, 0, 0))
         }
         // An unsigned amount past Long.MAX_VALUE arrives negative.
         assertThrows(DashSdkError.SerializationError::class.java) {
-            WalletDrainPreview.decode(longArrayOf(0, 1, -1, 0, 0, 0, 0, 0))
+            WalletDrainPreview.decode(longArrayOf(0, 1, -1, 0, 0, 0, 0, 0, 0, 0))
         }
     }
 

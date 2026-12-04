@@ -215,6 +215,7 @@ class WalletDrainFfiTest {
             // Not a valid Orchard address either; whichever check fails first,
             // the failure is returned beside the outcome, never thrown.
             recipientRaw43 = ByteArray(43) { 3 },
+            minimumLockDuffs = 0L,
             coreSignerHandle = 1L,
         )
         val outcome = WalletDrainOutcome.decode(packed)
@@ -224,7 +225,7 @@ class WalletDrainFfiTest {
         assertNotNull(outcome.error)
 
         assertThrows(DashSDKException::class.java) {
-            WalletDrainNative.fundFromWalletDrain(0L, ByteArray(32), ByteArray(15), 0, ByteArray(43), 1L)
+            WalletDrainNative.fundFromWalletDrain(0L, ByteArray(32), ByteArray(15), 0, ByteArray(43), 0L, 1L)
         }
     }
 }

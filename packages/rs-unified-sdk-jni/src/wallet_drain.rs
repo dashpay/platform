@@ -57,8 +57,8 @@ pub(crate) const OUTCOME_HEADER_LEN: usize = 1 + 1 + 32 + 4 + 4 + 4 + 4;
 
 /// Number of `long`s in a packed preview: status, candidate input count,
 /// candidate balance, pool fee, has-L1-fee flag, L1 fee, has-recipient flag,
-/// recipient credits.
-pub(crate) const PREVIEW_LEN: usize = 8;
+/// recipient credits, has-lock-value flag, lock value.
+pub(crate) const PREVIEW_LEN: usize = 10;
 
 /// The error half of a packed outcome: `code` is 0 for success, otherwise
 /// the result code shifted by [`PWFFI_CODE_OFFSET`], exactly what a thrown
@@ -124,6 +124,8 @@ pub(crate) fn pack_preview(preview: &WalletDrainPreviewFFI) -> [jlong; PREVIEW_L
         preview.estimated_l1_fee_duffs as jlong,
         jlong::from(preview.has_estimated_recipient_credits),
         preview.estimated_recipient_credits as jlong,
+        jlong::from(preview.has_estimated_lock_duffs),
+        preview.estimated_lock_duffs as jlong,
     ]
 }
 
@@ -239,6 +241,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fun
     operation_id: JByteArray,
     account_index: jint,
     recipient_raw43: JByteArray,
+    minimum_lock_duffs: jlong,
     core_signer_handle: jlong,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
@@ -246,6 +249,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fun
             throw_sdk_exception(env, 1, "accountIndex must be non-negative");
             return ptr::null_mut();
         }
+        let Ok(minimum_lock_duffs) = u64::try_from(minimum_lock_duffs) else {
+            throw_sdk_exception(env, 1, "minimumLockDuffs must be non-negative");
+            return ptr::null_mut();
+        };
         let Some(wid) = read_fixed::<32>(env, &wallet_id, "walletId") else {
             return ptr::null_mut();
         };
@@ -263,6 +270,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fun
                 operation.as_ptr(),
                 account_index as u32,
                 recipient.as_ptr(),
+                minimum_lock_duffs,
                 core_signer_handle as *mut MnemonicResolverHandle,
                 &mut outcome,
             )
@@ -608,7 +616,9 @@ mod tests {
             estimated_l1_fee_duffs: 0,
             has_estimated_recipient_credits: true,
             estimated_recipient_credits: 42,
+            has_estimated_lock_duffs: true,
+            estimated_lock_duffs: 7,
         });
-        assert_eq!(packed, [2, 101, -1, 100_000, 0, 0, 1, 42]);
+        assert_eq!(packed, [2, 101, -1, 100_000, 0, 0, 1, 42, 1, 7]);
     }
 }
