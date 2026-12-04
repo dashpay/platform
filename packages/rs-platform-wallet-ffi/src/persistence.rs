@@ -2493,6 +2493,14 @@ impl PlatformWalletPersistence for FFIPersister {
             .intersection(self.callback_capabilities())
     }
 
+    /// The row writer itself, whatever the host declared: a host created
+    /// with no declared capabilities (`platform_wallet_manager_create`) still
+    /// stores the rows sync finds and sweeps through it, without being
+    /// offered a payment path.
+    fn stores_tracked_asset_lock_rows(&self) -> bool {
+        self.callbacks.on_persist_asset_locks_fn.is_some()
+    }
+
     fn persist_tracked_masternodes(
         &self,
         network: dashcore::Network,
@@ -3518,8 +3526,7 @@ impl PlatformWalletPersistence for FFIPersister {
                     .collect()
             };
             if let Some(cb) = self.callbacks.on_persist_asset_locks_fn {
-                let upsert_refs: Vec<&platform_wallet::changeset::AssetLockEntry> = rows.clone();
-                let (upserts, _storage) = build_asset_lock_entries(&upsert_refs);
+                let (upserts, _storage) = build_asset_lock_entries(&rows);
                 let removed: Vec<[u8; 36]> = al_cs.removed.iter().map(outpoint_to_bytes).collect();
                 if !upserts.is_empty() || !removed.is_empty() {
                     let result = unsafe {
@@ -10062,6 +10069,26 @@ mod tests {
     }
 
     // --- persists_durably: the fail-closed durability attestation ---
+
+    /// A host created with no declared capabilities (as
+    /// `platform_wallet_manager_create` makes it) but with its asset-lock row
+    /// writer wired stores the rows Core sync finds and sweeps, without
+    /// being granted `TRACKED_ASSET_LOCKS` and the payment paths it opens. A
+    /// host with no row writer stores none.
+    #[test]
+    fn should_store_sync_rows_through_a_row_writer_the_host_did_not_declare() {
+        let writer = FFIPersister::new(PersistenceCallbacks {
+            on_persist_asset_locks_fn: Some(noop_asset_locks),
+            ..PersistenceCallbacks::default()
+        });
+        assert!(writer.stores_tracked_asset_lock_rows());
+        assert!(!writer
+            .persistence_capabilities()
+            .contains(PersistenceCapabilities::TRACKED_ASSET_LOCKS));
+
+        let no_writer = FFIPersister::new(PersistenceCallbacks::default());
+        assert!(!no_writer.stores_tracked_asset_lock_rows());
+    }
 
     unsafe extern "C" fn noop_begin(_ctx: *mut c_void, _wallet_id: *const u8) -> i32 {
         0
