@@ -3,10 +3,8 @@ package org.dashfoundation.dashsdk.wallet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Suspend-friendly teardown fence for operations that borrow a manager's
@@ -34,10 +32,17 @@ import kotlinx.coroutines.withContext
  * explicitly.
  */
 class TeardownGate {
-    private val lock = Mutex()
-    private var closing = false
-    private var active = 0
-    private var idle: CompletableDeferred<Unit>? = null
+    /**
+     * The in-flight count, with [CLOSING] set once [closeAndAwait] began: one
+     * word, so entering checks "not closing" and counts itself atomically.
+     */
+    private val state = AtomicInteger(0)
+
+    /**
+     * Completed when the gate is closing and no operation is in flight.
+     * Built with the gate, so releasing a slot allocates nothing.
+     */
+    private val idle = CompletableDeferred<Unit>()
 
     /**
      * Run one borrowing operation on [Dispatchers.IO], counted against
@@ -46,29 +51,36 @@ class TeardownGate {
      * `ManagedPlatformWallet.handle`.
      */
     suspend fun <T> withOp(block: suspend () -> T): T {
-        lock.withLock {
-            check(!closing) { CLOSED_MESSAGE }
-            active++
+        while (true) {
+            val current = state.get()
+            check(current and CLOSING == 0) { CLOSED_MESSAGE }
+            if (state.compareAndSet(current, current + 1)) break
         }
         try {
             return withContext(Dispatchers.IO) { block() }
         } finally {
-            // The decrement MUST run even when the operation's coroutine is
-            // cancelled: Mutex.lock is a cancellable suspension point when
-            // contended, and a skipped decrement over-counts `active`
-            // forever — closeAndAwait() would then hang teardown.
-            withContext(NonCancellable) {
-                lock.withLock {
-                    active--
-                    if (active == 0) idle?.complete(Unit)
-                }
-            }
+            release()
         }
+    }
+
+    /**
+     * Give back one slot. Not suspending, so it runs even when the
+     * operation's coroutine is cancelled (a skipped decrement would hang
+     * [closeAndAwait] forever), and allocation-free: it runs after a paid
+     * native call returned, and an OutOfMemoryError here would replace the
+     * classed result on its way to the caller. The idle signal is sent only
+     * by the last operation of a gate that is closing.
+     */
+    private fun release() {
+        if (state.decrementAndGet() == CLOSING) idle.complete(Unit)
     }
 
     internal companion object {
         /** The [IllegalStateException] message [withOp] refuses with once closing. */
         const val CLOSED_MESSAGE = "PlatformWalletManager is closed"
+
+        /** [state]'s closing flag; the bits below it count operations. */
+        private const val CLOSING = 1 shl 30
     }
 
     /**
@@ -77,15 +89,15 @@ class TeardownGate {
      * blocks a thread).
      */
     suspend fun closeAndAwait() {
-        val wait = lock.withLock {
-            closing = true
-            if (active == 0) {
-                null
-            } else {
-                idle ?: CompletableDeferred<Unit>().also { idle = it }
+        while (true) {
+            val current = state.get()
+            if (current and CLOSING != 0) break
+            if (state.compareAndSet(current, current or CLOSING)) {
+                if (current == 0) idle.complete(Unit)
+                break
             }
         }
-        wait?.await()
+        idle.await()
     }
 }
 

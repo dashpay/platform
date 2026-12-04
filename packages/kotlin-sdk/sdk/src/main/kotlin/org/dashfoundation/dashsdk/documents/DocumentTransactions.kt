@@ -234,12 +234,13 @@ class DocumentTransactions internal constructor(
         }
         // An outcome Kotlin cannot decode is the public
         // DocumentEraseResultUnreadableException (read history before
-        // retrying), which fromJson raises itself. Only a heap that cannot
-        // hold even that takes Rust's handback class.
+        // retrying), which fromJson raises itself for any Exception. A JVM
+        // Error (a heap that cannot hold even that, a decoder class that
+        // fails to load or initialize) takes Rust's handback class.
         try {
             DocumentEraseOutcome.fromJson(json)
-        } catch (oom: OutOfMemoryError) {
-            throw handbackFailure("the erase outcome", oom)
+        } catch (error: Error) {
+            throw handbackFailure("the erase outcome", error)
         }
     }
 

@@ -429,13 +429,18 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                                     platformPaymentAddress = updates.getValue(DashPayPaymentAddressKind.PLATFORM),
                                     shieldedAddress = updates.getValue(DashPayPaymentAddressKind.SHIELDED),
                                 )
-                                // Dropped if the wallet changed meanwhile.
+                                // Dropped if the wallet changed meanwhile, and
+                                // so is closing the editor: it may hold the new
+                                // wallet's draft by now.
                                 loadProfile { currentChecker === issuing }
+                                if (currentChecker !== issuing) return@launch
                                 addressEditor = null
                                 editSnapshot = null
                                 isEditing = false
+                            } catch (e: CancellationException) {
+                                throw e
                             } catch (e: Exception) {
-                                saveError = e.message ?: "Save failed"
+                                if (currentChecker === issuing) saveError = e.message ?: "Save failed"
                             } finally {
                                 isSaving = false
                             }

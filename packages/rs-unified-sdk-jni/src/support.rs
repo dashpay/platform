@@ -516,12 +516,10 @@ fn throw_built_sdk_exception_or<'local>(
     let _ = env.exception_clear();
     if let Fallback::Prepared(slot) = fallback {
         if let Some(prepared) = slot.get() {
-            // Thrown through the global reference itself: a new local one
-            // could fail to allocate (as a null) when the heap is exhausted.
-            // SAFETY: `prepared` is a live, non-null global reference to a
-            // `DashSDKException`, held for the life of the library; the
-            // borrowed `JThrowable` deletes nothing when dropped.
-            let throwable = unsafe { JThrowable::from_raw(prepared.as_obj().as_raw()) };
+            // Thrown through the global reference itself, borrowed: a new
+            // local one could fail to allocate (as a null) when the heap is
+            // exhausted.
+            let throwable: &JThrowable<'_> = prepared.as_obj().into();
             let rethrown = env.throw(throwable);
             if rethrown.is_ok() {
                 return;

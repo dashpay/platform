@@ -8,6 +8,7 @@ import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.WalletDrainNative
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.function.BiFunction
 
 // Core to shielded "Max" (a wallet drain): preview, execution and status by a
 // durable operation id. Port of
@@ -34,6 +35,13 @@ internal object WalletDrainActiveCalls {
 
     private val counts = ConcurrentHashMap<Key, Int>()
 
+    /**
+     * [leave]'s update, built with this object (on the first [enter], before
+     * dispatch): a SAM adapter first needed in [leave] could be allocated
+     * there, after the drain's outcome was chosen.
+     */
+    private val decrement = BiFunction<Key, Int, Int?> { _, count -> if (count > 1) count - 1 else null }
+
     private fun key(managerHandle: Long, walletId: ByteArray, operationId: UUID) =
         Key(managerHandle, walletId.joinToString("") { "%02x".format(it) }, operationId)
 
@@ -41,7 +49,7 @@ internal object WalletDrainActiveCalls {
         key(managerHandle, walletId, operationId).also { counts.merge(it, 1, Int::plus) }
 
     fun leave(entry: Key) {
-        counts.computeIfPresent(entry) { _, count -> if (count > 1) count - 1 else null }
+        counts.computeIfPresent(entry, decrement)
     }
 
     fun isActive(managerHandle: Long, walletId: ByteArray, operationId: UUID): Boolean =
