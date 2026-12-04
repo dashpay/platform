@@ -233,6 +233,13 @@ public enum KeyValidator {
             return validatePrivateKey(privateKey, against: publicKeys, network: network)
         }
 
+        // Text that looks like neither WIF nor 64-character hex gets this
+        // validator's formats, not the parser's 64-character message. Empty
+        // input and WIF failures keep the parser's error.
+        if !trimmed.isEmpty, KeyFormatDetector.detectFormat(trimmed) == .unknown {
+            return .invalid("Invalid private key format. Expected even-length hex or WIF format.")
+        }
+
         return .invalid(parseResult.error ?? "Failed to parse private key")
     }
 }
