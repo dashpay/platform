@@ -1377,19 +1377,25 @@ mod tests {
                 .expect("expected a cost"),
             105_000
         );
-        for key_type in KeyType::all_key_types() {
-            if key_type == KeyType::ML_DSA_65_HASH256 {
-                continue;
+        // The same holds at protocol version 15, the last one released, which selects the same
+        // generation: every key type that can exist there is charged what it was.
+        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        for platform_version in [platform_version, version_15] {
+            for key_type in KeyType::all_key_types() {
+                if key_type == KeyType::ML_DSA_65_HASH256 {
+                    continue;
+                }
+                assert_eq!(
+                    key_type
+                        .proof_of_possession_verify_cost(platform_version)
+                        .expect("expected a cost"),
+                    key_type
+                        .signature_verify_cost(platform_version)
+                        .expect("expected a cost"),
+                    "{key_type} at protocol version {}",
+                    platform_version.protocol_version
+                );
             }
-            assert_eq!(
-                key_type
-                    .proof_of_possession_verify_cost(platform_version)
-                    .expect("expected a cost"),
-                key_type
-                    .signature_verify_cost(platform_version)
-                    .expect("expected a cost"),
-                "{key_type}"
-            );
         }
     }
 
