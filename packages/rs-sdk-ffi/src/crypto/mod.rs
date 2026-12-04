@@ -3,11 +3,21 @@
 use crate::types::{FFINetwork, Network};
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult};
 use dash_sdk::dpp::identity::KeyType;
+use dash_sdk::dpp::util::ml_kem;
 use simple_signer::private_key_from_text;
 use std::ffi::{c_char, CStr};
 use zeroize::Zeroizing;
 
-/// Validate that a private key corresponds to a public key using DPP's public_key_data_from_private_key_data
+/// Validate that a private key corresponds to a public key.
+///
+/// For `ML_KEM_768` and `ML_KEM_1024` the private key is the 64-byte FIPS 203 seed, read by
+/// `dpp::util::ml_kem::seed_from_private_key`, and the public key it is compared with is the
+/// encapsulation key `dpp::util::ml_kem::encapsulation_key_from_seed` derives from it. For
+/// every other key type the private key is 32 bytes and the public key is derived by DPP's
+/// `KeyType::public_key_data_from_private_key_data`.
+///
+/// Returns the string "true" when the derived public key equals `public_key_hex` and "false"
+/// otherwise. A private key of the wrong size for its key type is an `InvalidParameter` error.
 ///
 /// # Safety
 /// - `private_key_hex` and `public_key_hex` must be valid, non-null pointers to NUL-terminated C strings that
@@ -52,13 +62,7 @@ pub unsafe extern "C" fn dash_sdk_validate_private_key_for_public_key(
 
     // Decode private key hex
     let private_key_bytes = match hex::decode(private_key_str) {
-        Ok(bytes) if bytes.len() == 32 => bytes,
-        Ok(_) => {
-            return DashSDKResult::error(DashSDKError::new(
-                DashSDKErrorCode::InvalidParameter,
-                "Private key must be exactly 32 bytes".to_string(),
-            ))
-        }
+        Ok(bytes) => Zeroizing::new(bytes),
         Err(e) => {
             return DashSDKResult::error(DashSDKError::new(
                 DashSDKErrorCode::InvalidParameter,
@@ -67,10 +71,7 @@ pub unsafe extern "C" fn dash_sdk_validate_private_key_for_public_key(
         }
     };
 
-    let mut key_array = Zeroizing::new([0u8; 32]);
-    key_array.copy_from_slice(&private_key_bytes);
-
-    // Parse key type
+    // Parse key type: it decides what size the private key must have
     let key_type = match KeyType::try_from(key_type) {
         Ok(kt) => kt,
         Err(_) => {
@@ -81,10 +82,36 @@ pub unsafe extern "C" fn dash_sdk_validate_private_key_for_public_key(
         }
     };
 
-    let network: Network = network.into();
+    let derived_public_key_data = if let Some(parameter_set) = key_type.ml_kem_parameter_set() {
+        // An ML-KEM private key is the 64-byte seed its key pair expands into
+        let seed = match ml_kem::seed_from_private_key(&private_key_bytes) {
+            Ok(seed) => seed,
+            Err(e) => {
+                return DashSDKResult::error(DashSDKError::new(
+                    DashSDKErrorCode::InvalidParameter,
+                    format!(
+                        "Private key of an ML-KEM key type must be exactly the {}-byte seed: {}",
+                        ml_kem::SEED_SIZE,
+                        e
+                    ),
+                ))
+            }
+        };
+        ml_kem::encapsulation_key_from_seed(parameter_set, seed)
+    } else {
+        if private_key_bytes.len() != 32 {
+            return DashSDKResult::error(DashSDKError::new(
+                DashSDKErrorCode::InvalidParameter,
+                "Private key must be exactly 32 bytes".to_string(),
+            ));
+        }
 
-    // Use DPP's public_key_data_from_private_key_data to derive the public key
-    let derived_public_key_data =
+        let mut key_array = Zeroizing::new([0u8; 32]);
+        key_array.copy_from_slice(&private_key_bytes);
+
+        let network: Network = network.into();
+
+        // Use DPP's public_key_data_from_private_key_data to derive the public key
         match key_type.public_key_data_from_private_key_data(&key_array, network) {
             Ok(data) => data,
             Err(e) => {
@@ -93,7 +120,8 @@ pub unsafe extern "C" fn dash_sdk_validate_private_key_for_public_key(
                     format!("Failed to derive public key: {}", e),
                 ))
             }
-        };
+        }
+    };
 
     // Decode the expected public key
     let expected_public_key_bytes = match hex::decode(public_key_str) {
@@ -322,7 +350,7 @@ pub unsafe extern "C" fn dash_sdk_private_key_bytes_from_text(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dash_sdk_error_free;
+    use crate::{dash_sdk_error_free, dash_sdk_string_free};
     use dash_sdk::dpp::dashcore::PrivateKey;
     use simple_signer::PrivateKeyTextError;
     use std::ffi::CString;
@@ -346,6 +374,137 @@ mod tests {
             assert_eq!(out, [0xEEu8; 32], "nothing is written on a refusal");
             Err((code, message))
         }
+    }
+
+    /// The verdict of `dash_sdk_validate_private_key_for_public_key` ("true" or "false"), or
+    /// the error code and message; the result string or the error is freed.
+    fn validate(
+        private_key: &[u8],
+        public_key: &[u8],
+        key_type: KeyType,
+    ) -> Result<String, (DashSDKErrorCode, String)> {
+        let private_key = CString::new(hex::encode(private_key)).expect("no NUL");
+        let public_key = CString::new(hex::encode(public_key)).expect("no NUL");
+        unsafe {
+            let result = dash_sdk_validate_private_key_for_public_key(
+                private_key.as_ptr(),
+                public_key.as_ptr(),
+                key_type as u8,
+                FFINetwork::Testnet,
+            );
+            if result.error.is_null() {
+                assert!(!result.data.is_null());
+                let verdict = CStr::from_ptr(result.data as *const c_char)
+                    .to_string_lossy()
+                    .into_owned();
+                dash_sdk_string_free(result.data as *mut c_char);
+                return Ok(verdict);
+            }
+            assert!(result.data.is_null());
+            let code = (*result.error).code;
+            let message = CStr::from_ptr((*result.error).message)
+                .to_string_lossy()
+                .into_owned();
+            dash_sdk_error_free(result.error);
+            Err((code, message))
+        }
+    }
+
+    const ML_KEM_KEY_TYPES: [KeyType; 2] = [KeyType::ML_KEM_768, KeyType::ML_KEM_1024];
+    const SEED: [u8; ml_kem::SEED_SIZE] = [7; ml_kem::SEED_SIZE];
+
+    /// The encapsulation key `SEED` expands into for `key_type`.
+    fn encapsulation_key(key_type: KeyType) -> Vec<u8> {
+        let parameter_set = key_type
+            .ml_kem_parameter_set()
+            .expect("expected an ML-KEM key type");
+        ml_kem::encapsulation_key_from_seed(parameter_set, &SEED)
+    }
+
+    #[test]
+    fn should_accept_the_ml_kem_seed_its_encapsulation_key_expands_from() {
+        for key_type in ML_KEM_KEY_TYPES {
+            assert_eq!(
+                validate(&SEED, &encapsulation_key(key_type), key_type),
+                Ok("true".to_string()),
+                "{key_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_not_match_another_ml_kem_seed() {
+        for key_type in ML_KEM_KEY_TYPES {
+            assert_eq!(
+                validate(
+                    &[8; ml_kem::SEED_SIZE],
+                    &encapsulation_key(key_type),
+                    key_type
+                ),
+                Ok("false".to_string()),
+                "{key_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_refuse_an_ml_kem_private_key_that_is_not_64_bytes() {
+        for key_type in ML_KEM_KEY_TYPES {
+            for size in [32, 63, 65] {
+                let (code, message) =
+                    validate(&vec![7; size], &encapsulation_key(key_type), key_type)
+                        .expect_err("expected a size error");
+                assert_eq!(code, DashSDKErrorCode::InvalidParameter, "{key_type}");
+                assert!(message.contains("64-byte"), "{key_type}: {message}");
+            }
+        }
+    }
+
+    /// The seed is the same size for both parameter sets, so it is read and expanded under the
+    /// key type given; the encapsulation key of the other parameter set has another size and
+    /// so never equals the derived one. The verdict is "false", not an error: the public key is
+    /// only compared, never checked as an encapsulation key.
+    #[test]
+    fn should_not_match_the_encapsulation_key_of_the_other_parameter_set() {
+        assert_eq!(
+            validate(
+                &SEED,
+                &encapsulation_key(KeyType::ML_KEM_1024),
+                KeyType::ML_KEM_768
+            ),
+            Ok("false".to_string())
+        );
+        assert_eq!(
+            validate(
+                &SEED,
+                &encapsulation_key(KeyType::ML_KEM_768),
+                KeyType::ML_KEM_1024
+            ),
+            Ok("false".to_string())
+        );
+    }
+
+    #[test]
+    fn should_keep_validating_a_32_byte_ecdsa_key_as_before() {
+        let secret = [2u8; 32];
+        let public_key = KeyType::ECDSA_SECP256K1
+            .public_key_data_from_private_key_data(&secret, Network::Testnet)
+            .expect("a public key");
+        assert_eq!(
+            validate(&secret, &public_key, KeyType::ECDSA_SECP256K1),
+            Ok("true".to_string())
+        );
+        assert_eq!(
+            validate(&[3u8; 32], &public_key, KeyType::ECDSA_SECP256K1),
+            Ok("false".to_string())
+        );
+        assert_eq!(
+            validate(&[2u8; 64], &public_key, KeyType::ECDSA_SECP256K1),
+            Err((
+                DashSDKErrorCode::InvalidParameter,
+                "Private key must be exactly 32 bytes".to_string()
+            ))
+        );
     }
 
     #[test]
