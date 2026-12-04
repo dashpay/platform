@@ -104,7 +104,7 @@ impl DataContract {
     /// 4. No index lists more properties than registration admits
     ///    ([`MAX_INDEX_PROPERTIES`]), checked before anything is built: the index structure
     ///    of a document type is as deep as its longest index and is built, compared and
-    ///    dropped by recursion, which thousands of properties would take past the stack.
+    ///    dropped by recursion, so its depth is held to the one a registered contract has.
     ///
     /// The steps before this one are the caller's: the bytes held to the size of their
     /// format, decoded under a memory budget, and read to their last byte.

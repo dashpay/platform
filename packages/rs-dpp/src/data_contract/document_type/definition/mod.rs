@@ -115,6 +115,8 @@ pub mod v0;
 #[cfg(feature = "json-conversion")]
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 #[cfg(feature = "json-conversion")]
+use crate::data_contract::document_type::held_definition::record_definitions_written_back;
+#[cfg(feature = "json-conversion")]
 use crate::data_contract::document_type::DocumentType;
 #[cfg(feature = "json-conversion")]
 use crate::data_contract::errors::DataContractError;
@@ -628,6 +630,7 @@ impl SchemaDefinitions {
         &self,
         platform_version: &PlatformVersion,
     ) -> Result<BTreeMap<DefinitionName, Value>, ProtocolError> {
+        record_definitions_written_back();
         match self {
             SchemaDefinitions::V0(definitions) => definitions
                 .iter()

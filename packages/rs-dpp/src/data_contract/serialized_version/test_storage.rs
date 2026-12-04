@@ -108,6 +108,7 @@ mod tests {
     use super::{built_from_written_back_schemas, contract_of_schemas};
     use crate::data_contract::accessors::v0::DataContractV0Getters;
     use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+    use crate::data_contract::document_type::definitions_written_back;
     use crate::data_contract::serialized_version::DataContractInSerializationFormat;
     use crate::data_contract::DataContract;
     use crate::version::PlatformVersion;
@@ -177,5 +178,56 @@ mod tests {
             .expect("expected the contract to build from the schemas written back");
         assert!(!oracle.is_held_as_definitions());
         assert!(!holds_a_built_validator(&oracle));
+    }
+
+    /// A contract read without the rules of registration, as a node reads one stored as its
+    /// definitions each time it is not in its cache, writes its `$defs` back once, to refuse
+    /// those that do not write, and not once for each document type: that would cost the
+    /// number of document types times the size of the definitions on every read. Under the
+    /// rules of registration each document type writes them back, where the order of its
+    /// refusals is that one.
+    #[test]
+    fn should_write_the_definitions_of_a_contract_back_once_when_it_is_read_from_state() {
+        let platform_version = PlatformVersion::latest();
+        let referring = json!({
+            "type": "object",
+            "properties": { "p": { "$ref": "#/$defs/shared", "position": 0 } },
+            "additionalProperties": false,
+        });
+        let from_schemas = contract_of_schemas(
+            62,
+            1,
+            json!({ "first": referring, "second": referring, "third": referring }),
+            Some(json!({
+                "shared": {
+                    "type": "object",
+                    "properties": { "v": { "type": "integer", "position": 0 } },
+                    "additionalProperties": false,
+                },
+            })),
+            false,
+        )
+        .expect("expected the contract to build from its schemas");
+        let format = DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+            &from_schemas,
+            platform_version,
+        )
+        .expect("expected the contract as definitions");
+
+        let before = definitions_written_back();
+        let read = DataContract::try_from_platform_versioned(
+            format.clone(),
+            false,
+            &mut vec![],
+            platform_version,
+        )
+        .expect("expected the contract to be read");
+        assert_eq!(read.document_types().len(), 3);
+        assert_eq!(definitions_written_back() - before, 1);
+
+        let before = definitions_written_back();
+        DataContract::try_from_platform_versioned(format, true, &mut vec![], platform_version)
+            .expect("expected the contract to register");
+        assert!(definitions_written_back() - before >= 3);
     }
 }

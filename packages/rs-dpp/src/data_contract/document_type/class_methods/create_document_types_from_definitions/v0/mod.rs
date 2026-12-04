@@ -145,11 +145,13 @@ impl DocumentType {
             contract_document_types.insert(name.clone(), document_type);
         }
 
-        // Definitions that do not write back are refused, as a document type's are. Each
-        // document type built above refused them at its start, and the rules of registration
-        // refused those of a contract of tokens alone before the loop. That leaves a contract of
-        // tokens alone built without those rules, refused here. Nothing reads what they write
-        if document_definitions.is_empty() && !full_validation {
+        // Definitions that do not write back are refused, as a document type's are. Under the
+        // rules of registration each document type built above refused them at its start, and
+        // a contract of tokens alone had them refused before the loop. A build without those
+        // rules refuses them here, once for the contract and not once per document type, which
+        // would cost the number of document types times the size of the definitions each time
+        // a node reads the contract from its state. Nothing reads what they write
+        if !full_validation {
             definitions
                 .map(|definitions| definitions.to_schema_defs(platform_version))
                 .transpose()

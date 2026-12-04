@@ -134,10 +134,23 @@ impl DocumentType {
         // refusal of the contract, as the depth check of the schema parse is. Registration
         // records the size of the definition it was given all the same, as that depth check
         // records the size it measured before it refuses
+        //
+        // The contract's definitions are written back here under the rules of registration
+        // only, where the order of its refusals is this one. A build without them is run for
+        // every document type of a contract each time a node reads the contract from its
+        // state, and writing every definition of the contract back once per document type
+        // would cost it the number of document types times the size of the definitions: the
+        // build of the contract writes them back once, after its document types
+        // (`create_document_types_from_definitions`), and a caller building one document type
+        // without those rules vouches for the definitions it passes
         let written = definition.to_schema(platform_version).and_then(|schema| {
-            let schema_defs = schema_definitions
-                .map(|definitions| definitions.to_schema_defs(platform_version))
-                .transpose()?;
+            let schema_defs = if full_validation {
+                schema_definitions
+                    .map(|definitions| definitions.to_schema_defs(platform_version))
+                    .transpose()?
+            } else {
+                None
+            };
             Ok((schema, schema_defs))
         });
         // The definition and the contract's definitions are written back for the refusal of

@@ -54,6 +54,26 @@ fn record_write_back() {
     WRITE_BACKS.with(|count| count.set(count.get() + 1));
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static DEFINITIONS_WRITTEN_BACK: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many times this thread has written a contract's definitions back to `$defs`
+/// (`SchemaDefinitions::to_schema_defs`), held or not, since it started: for a test that holds
+/// a build to writing them once for the contract, and not once for each of its document types.
+#[cfg(test)]
+pub(crate) fn definitions_written_back() -> u64 {
+    DEFINITIONS_WRITTEN_BACK.with(Cell::get)
+}
+
+/// Records one write of a contract's definitions back to `$defs`. Nothing outside tests.
+#[cfg(feature = "json-conversion")]
+pub(in crate::data_contract::document_type) fn record_definitions_written_back() {
+    #[cfg(test)]
+    DEFINITIONS_WRITTEN_BACK.with(|count| count.set(count.get() + 1));
+}
+
 /// `declared`, a definition or one of its properties, as the schema it declares: what
 /// [`DocumentTypeDefinition::to_schema`] writes, without holding the schema to the depth a
 /// protocol version registers, which a held definition was held to when it was built. A

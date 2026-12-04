@@ -6,7 +6,7 @@ pub mod class_methods;
 pub mod definition;
 mod held_definition;
 #[cfg(test)]
-pub(crate) use held_definition::write_backs;
+pub(crate) use held_definition::{definitions_written_back, write_backs};
 pub use held_definition::{
     ContractSchemaDefinitions, HeldAsSchemas, HeldDefinition, HeldSchemaDefinitions, HeldSchemaDefs,
 };

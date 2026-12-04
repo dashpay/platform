@@ -953,9 +953,9 @@ mod tests {
     /// The index structure of a document type is as deep as its longest index, and is built,
     /// compared and dropped by recursion. Registration holds an index to 10 properties; a
     /// proof's item is held to the same before anything is built from it, so an index of
-    /// thousands of properties, which a build without validation takes past the stack, is
-    /// refused unbuilt: this test runs on a test thread's 2 MiB. An index of 10 properties,
-    /// the most a registered contract has, decodes.
+    /// thousands of properties is refused unbuilt, and no index structure is deeper than a
+    /// registered contract's. An index of 10 properties, the most a registered contract has,
+    /// decodes.
     #[test]
     fn should_refuse_a_proof_contract_whose_index_lists_more_properties_than_a_registered_one() {
         let platform_version = PlatformVersion::latest();
@@ -1063,7 +1063,7 @@ mod tests {
                 .len(),
             indexes
         );
-        // Compared and dropped without recursing past the stack
+        // Compared and dropped as any contract is
         assert_eq!(decoded.clone(), decoded);
     }
 
