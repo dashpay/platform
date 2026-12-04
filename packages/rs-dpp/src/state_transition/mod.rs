@@ -23,11 +23,11 @@ use platform_serialization_derive::{
 };
 use platform_version::version::feature_initial_protocol_versions::{
     CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION, EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION,
-    ML_DSA_65_HASH256_KEY_INITIAL_PROTOCOL_VERSION, ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION,
-    ML_KEM_KEY_INITIAL_PROTOCOL_VERSION, SLH_DSA_SHA2_128S_KEY_INITIAL_PROTOCOL_VERSION,
     YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION,
 };
-use platform_version::version::{PlatformVersion, ProtocolVersion, ALL_VERSIONS, LATEST_VERSION};
+use platform_version::version::{
+    PlatformVersion, ProtocolVersion, ALL_VERSIONS, INITIAL_PROTOCOL_VERSION, LATEST_VERSION,
+};
 
 #[cfg(any(
     feature = "state-transition-signing",
@@ -89,8 +89,10 @@ use crate::identity::signer::Signer;
 use crate::identity::state_transition::OptionallyAssetLockProved;
 #[cfg(feature = "state-transition-signing")]
 use crate::identity::IdentityPublicKey;
+#[cfg(feature = "state-transition-signing")]
+use crate::identity::KeyType;
 use crate::identity::Purpose;
-use crate::identity::{KeyID, KeyType, SecurityLevel};
+use crate::identity::{KeyID, SecurityLevel};
 use crate::prelude::{AddressNonce, AssetLockProof, UserFeeIncrease};
 #[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]
 use crate::serialization::JsonConvertible;
@@ -180,6 +182,7 @@ use crate::state_transition::private_document_create_from_shielded_pool_transiti
     PrivateDocumentCreateFromShieldedPoolTransition,
     PrivateDocumentCreateFromShieldedPoolTransitionSignable,
 };
+use crate::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use crate::state_transition::shield_from_asset_lock_transition::{
     ShieldFromAssetLockTransition, ShieldFromAssetLockTransitionSignable,
@@ -1149,10 +1152,24 @@ pub struct StateTransitionSigningOptions {
     pub allow_signing_with_any_purpose: bool,
 }
 
-/// The active range of a transition carrying `keys`: from protocol version 16 when one of them
-/// is an ML_DSA_65, an ML_KEM_768, an ML_KEM_1024, an SLH_DSA_SHA2_128S or an ML_DSA_65_HASH256
-/// key, from protocol version 14 when one of them is bound to a contract group or is a version 1
-/// key (the format that can carry a budget or an expiry), `otherwise` when none is.
+/// The protocol version the newest key type among `keys` exists from, when one of them is of a
+/// type Platform did not start with (`KeyType::initial_protocol_version`): 16 for an ML_DSA_65,
+/// an ML_KEM_768, an ML_KEM_1024, an SLH_DSA_SHA2_128S or an ML_DSA_65_HASH256 key.
+fn later_key_type_initial_protocol_version(
+    keys: &[IdentityPublicKeyInCreation],
+) -> Option<ProtocolVersion> {
+    keys.iter()
+        .map(|key| key.key_type().initial_protocol_version())
+        .max()
+        .filter(|initial_protocol_version| *initial_protocol_version > INITIAL_PROTOCOL_VERSION)
+}
+
+/// The active range of a transition carrying `keys`: from the protocol version its newest key
+/// type exists from when one of them is of a type added after the first protocol version (16
+/// for an ML_DSA_65, an ML_KEM_768, an ML_KEM_1024, an SLH_DSA_SHA2_128S or an
+/// ML_DSA_65_HASH256 key), from protocol version 14 when one of them is bound to a contract
+/// group or is a version 1 key (the format that can carry a budget or an expiry), `otherwise`
+/// when none is.
 ///
 /// Binaries from before protocol version 16 cannot decode those key types, so an earlier
 /// version must reject the transition without charging as they do. This is also what keeps the
@@ -1161,20 +1178,8 @@ fn active_version_range_for_keys_in_creation(
     keys: &[IdentityPublicKeyInCreation],
     otherwise: RangeInclusive<ProtocolVersion>,
 ) -> RangeInclusive<ProtocolVersion> {
-    if IdentityPublicKeyInCreation::first_of_key_type(keys, KeyType::ML_DSA_65).is_some() {
-        ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
-    } else if IdentityPublicKeyInCreation::first_of_key_type(keys, KeyType::ML_KEM_768).is_some()
-        || IdentityPublicKeyInCreation::first_of_key_type(keys, KeyType::ML_KEM_1024).is_some()
-    {
-        ML_KEM_KEY_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
-    } else if IdentityPublicKeyInCreation::first_of_key_type(keys, KeyType::SLH_DSA_SHA2_128S)
-        .is_some()
-    {
-        SLH_DSA_SHA2_128S_KEY_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
-    } else if IdentityPublicKeyInCreation::first_of_key_type(keys, KeyType::ML_DSA_65_HASH256)
-        .is_some()
-    {
-        ML_DSA_65_HASH256_KEY_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
+    if let Some(initial_protocol_version) = later_key_type_initial_protocol_version(keys) {
+        initial_protocol_version..=LATEST_VERSION
     } else if IdentityPublicKeyInCreation::first_bound_to_a_contract_group(keys).is_some()
         || IdentityPublicKeyInCreation::first_in_version_1_format(keys).is_some()
     {
@@ -1326,26 +1331,56 @@ impl StateTransition {
         // definitions refused at 15 and decoded at 16, a generation 1 create carrying format 1
         // with a version 1 config refused at 13 and decoded at 14 and 15, a version 1 batch
         // decoded at 1.
+        //
+        // It holds a transition registering a key of a type added after the first protocol
+        // version (ML_DSA_65, ML_KEM_768, ML_KEM_1024, SLH_DSA_SHA2_128S and ML_DSA_65_HASH256,
+        // all from 16) to its active range in the same way. Before those key types existed their number did not
+        // decode in any build, so a build without `validation` refused such bytes at every
+        // version; it now refuses them below 16, as a network does, and decodes them from 16.
+        // A key set without such a key decodes as it did. Verified the same way, from a crate
+        // outside the workspace on dpp's default features: an identity update adding a key of
+        // each of the first four types refused at 15 and decoded at 16, one adding an ECDSA key
+        // decoded at 1. ML_DSA_65_HASH256 takes the same path and was not part of that run.
         #[cfg(not(all(feature = "state-transitions", feature = "validation")))]
-        match state_transition.carried_contract() {
-            Some(_) => {
-                let active_version_range = state_transition.active_version_range();
-                // As the validating build, for the very high protocol versions of tests
-                if active_version_range.contains(&platform_version.protocol_version)
-                    || platform_version.protocol_version > 268435456
-                {
-                    Ok(state_transition)
-                } else {
-                    Err(ProtocolError::StateTransitionError(
-                        StateTransitionIsNotActiveError {
-                            state_transition_type: state_transition.name(),
-                            active_version_range,
-                            current_protocol_version: platform_version.protocol_version,
-                        },
-                    ))
-                }
+        {
+            let registers_a_later_key_type = state_transition
+                .keys_in_creation()
+                .and_then(later_key_type_initial_protocol_version)
+                .is_some();
+            if state_transition.carried_contract().is_none() && !registers_a_later_key_type {
+                return Ok(state_transition);
             }
-            None => Ok(state_transition),
+            let active_version_range = state_transition.active_version_range();
+            // As the validating build, for the very high protocol versions of tests
+            if active_version_range.contains(&platform_version.protocol_version)
+                || platform_version.protocol_version > 268435456
+            {
+                Ok(state_transition)
+            } else {
+                Err(ProtocolError::StateTransitionError(
+                    StateTransitionIsNotActiveError {
+                        state_transition_type: state_transition.name(),
+                        active_version_range,
+                        current_protocol_version: platform_version.protocol_version,
+                    },
+                ))
+            }
+        }
+    }
+
+    /// The keys a transition registers, `None` for a transition that registers none.
+    #[cfg(not(all(feature = "state-transitions", feature = "validation")))]
+    fn keys_in_creation(&self) -> Option<&[IdentityPublicKeyInCreation]> {
+        match self {
+            StateTransition::IdentityCreate(transition) => Some(transition.public_keys()),
+            StateTransition::IdentityUpdate(transition) => Some(transition.public_keys_to_add()),
+            StateTransition::IdentityCreateFromAddresses(transition) => {
+                Some(transition.public_keys())
+            }
+            StateTransition::IdentityCreateFromShieldedPool(transition) => {
+                Some(transition.public_keys())
+            }
+            _ => None,
         }
     }
 
@@ -2336,16 +2371,18 @@ impl StateTransition {
                 self.sign_by_private_key(private_key, identity_public_key.key_type(), bls)
             }
             KeyType::SLH_DSA_SHA2_128S => {
-                let seed = slh_dsa_sha2_128s::seed_from_private_key(private_key)?;
+                // The key pair is generated once, for the comparison and for the signature:
+                // generating it costs about a tenth of signing.
+                let key_pair = slh_dsa_sha2_128s::KeyPair::from_seed(
+                    slh_dsa_sha2_128s::seed_from_private_key(private_key)?,
+                );
 
-                if slh_dsa_sha2_128s::public_key_from_seed(seed).as_slice()
-                    != identity_public_key.data().as_slice()
-                {
+                if key_pair.public_key().as_slice() != identity_public_key.data().as_slice() {
                     return Err(ProtocolError::InvalidSignaturePublicKeyError(
                         InvalidSignaturePublicKeyError::new(identity_public_key.data().to_vec()),
                     ));
                 }
-                self.sign_by_private_key(private_key, identity_public_key.key_type(), bls)
+                self.sign_with_slh_dsa_sha2_128s_key_pair(&key_pair)
             }
             KeyType::ML_DSA_65_HASH256 => {
                 let seed = ml_dsa_65::seed_from_private_key(private_key)?;
@@ -2423,18 +2460,10 @@ impl StateTransition {
             }
 
             KeyType::SLH_DSA_SHA2_128S => {
-                let signature = slh_dsa_sha2_128s::sign(
-                    &data,
+                let key_pair = slh_dsa_sha2_128s::KeyPair::from_seed(
                     slh_dsa_sha2_128s::seed_from_private_key(private_key)?,
-                )
-                .map_err(|e| ProtocolError::Generic(e.to_string()))?;
-                if !self.set_signature(signature.into()) {
-                    return Err(ProtocolError::InvalidVerificationWrongNumberOfElements {
-                        needed: self.required_number_of_private_keys(),
-                        using: 1,
-                        msg: "failed to set SLH-DSA-SHA2-128s signature",
-                    });
-                };
+                );
+                self.sign_with_slh_dsa_sha2_128s_key_pair(&key_pair)?;
             }
 
             // The identity holds only the hash of the public key, and a signature does not give
@@ -2466,6 +2495,27 @@ impl StateTransition {
                     InvalidIdentityPublicKeyTypeError::new(key_type),
                 ))
             }
+        };
+        Ok(())
+    }
+
+    #[cfg(feature = "state-transition-signing")]
+    /// Signs the signable bytes with an SLH_DSA_SHA2_128S key pair the caller generated, so
+    /// that a caller who also compares its public key generates it once.
+    fn sign_with_slh_dsa_sha2_128s_key_pair(
+        &mut self,
+        key_pair: &slh_dsa_sha2_128s::KeyPair,
+    ) -> Result<(), ProtocolError> {
+        let data = self.signable_bytes()?;
+        let signature = key_pair
+            .sign(&data)
+            .map_err(|e| ProtocolError::Generic(e.to_string()))?;
+        if !self.set_signature(signature.into()) {
+            return Err(ProtocolError::InvalidVerificationWrongNumberOfElements {
+                needed: self.required_number_of_private_keys(),
+                using: 1,
+                msg: "failed to set SLH-DSA-SHA2-128s signature",
+            });
         };
         Ok(())
     }

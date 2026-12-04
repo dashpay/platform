@@ -22,6 +22,11 @@ use crate::bls::{self, BlsError};
 use crate::fee::Credits;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
+use platform_version::version::feature_initial_protocol_versions::{
+    ML_DSA_65_HASH256_KEY_INITIAL_PROTOCOL_VERSION, ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION,
+    ML_KEM_KEY_INITIAL_PROTOCOL_VERSION, SLH_DSA_SHA2_128S_KEY_INITIAL_PROTOCOL_VERSION,
+};
+use platform_version::version::{ProtocolVersion, INITIAL_PROTOCOL_VERSION};
 #[cfg(feature = "random-public-keys")]
 use rand::rngs::StdRng;
 #[cfg(feature = "random-public-keys")]
@@ -149,6 +154,26 @@ impl KeyType {
             | KeyType::ML_DSA_65
             | KeyType::SLH_DSA_SHA2_128S
             | KeyType::ML_DSA_65_HASH256 => None,
+        }
+    }
+
+    /// The protocol version the key type exists from: the first for the key types Platform
+    /// started with, and for a later one the version that introduced it. A transition that
+    /// registers a key of the type is not active before it, so no identity holds one earlier.
+    /// The one definition of when a key type is active, for everything that asks. The match
+    /// is exhaustive on purpose: a key type added later does not compile until it says when it
+    /// starts.
+    pub fn initial_protocol_version(&self) -> ProtocolVersion {
+        match self {
+            KeyType::ECDSA_SECP256K1
+            | KeyType::BLS12_381
+            | KeyType::ECDSA_HASH160
+            | KeyType::BIP13_SCRIPT_HASH
+            | KeyType::EDDSA_25519_HASH160 => INITIAL_PROTOCOL_VERSION,
+            KeyType::ML_DSA_65 => ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION,
+            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => ML_KEM_KEY_INITIAL_PROTOCOL_VERSION,
+            KeyType::SLH_DSA_SHA2_128S => SLH_DSA_SHA2_128S_KEY_INITIAL_PROTOCOL_VERSION,
+            KeyType::ML_DSA_65_HASH256 => ML_DSA_65_HASH256_KEY_INITIAL_PROTOCOL_VERSION,
         }
     }
 
@@ -1032,6 +1057,23 @@ mod tests {
             .expect("expected to derive the public key");
         assert_eq!(public_key.len(), KeyType::ML_DSA_65.default_size());
         assert_eq!(public_key, ml_dsa_65::public_key_from_seed(&private_key));
+    }
+
+    // -- initial_protocol_version() --
+
+    #[test]
+    fn should_start_the_post_quantum_key_types_at_protocol_version_16_and_the_others_at_1() {
+        for key_type in KeyType::all_key_types() {
+            let expected = match key_type {
+                KeyType::ML_DSA_65
+                | KeyType::ML_KEM_768
+                | KeyType::ML_KEM_1024
+                | KeyType::SLH_DSA_SHA2_128S
+                | KeyType::ML_DSA_65_HASH256 => 16,
+                _ => 1,
+            };
+            assert_eq!(key_type.initial_protocol_version(), expected, "{key_type}");
+        }
     }
 
     // -- SLH_DSA_SHA2_128S keys --

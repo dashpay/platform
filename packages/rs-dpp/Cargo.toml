@@ -18,7 +18,7 @@ dashcore-crypto = { workspace = true, optional = true }
 # Keep downstream lockfiles from retaining blst versions without WASM aggregate verification.
 # TODO: Remove this constraint once the pinned rust-dashcore dependency graph enforces a compatible blst minimum.
 blst = { version = "0.3.17", default-features = false, optional = true }
-zeroize = { version = "1.9.0", optional = true }
+zeroize = { version = "1.9.0" }
 ed25519-dalek = { version = "=2.2.0", features = ["rand_core"], optional = true }
 # Consensus-critical exact pin: from protocol version 16 this crate decides which ML_DSA_65
 # signatures verify, and derives the key pair of a seed; see the pinned vectors in
@@ -159,7 +159,7 @@ core_key_wallet_manager = ["dep:key-wallet-manager"]
 core_key_wallet_serde = ["dep:key-wallet", "key-wallet/serde"]
 core_spv = ["dep:dash-spv"]
 core_rpc_client = ["dep:dashcore-rpc"]
-bls-signatures = ["dashcore/bls", "dashcore-crypto/bls", "dep:blst", "dep:zeroize"]
+bls-signatures = ["dashcore/bls", "dashcore-crypto/bls", "dep:blst"]
 ed25519-dalek = ["dashcore/eddsa", "dep:ed25519-dalek"]
 all_features = [
   "json-conversion",

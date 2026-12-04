@@ -182,10 +182,14 @@ An `SLH_DSA_SHA2_128S` key is the second post-quantum signing type. SLH-DSA-SHA2
 depends on are broken. Its public key is 32 bytes and each of its signatures is 7,856 bytes.
 Checking one is fast and making one is slow: about 75 milliseconds on an Apple M5 processor,
 and about 320 with its SHA-256 instructions left unused. It suits the master key and other
-keys that sign seldom, and is a poor choice for a key that signs documents all day. Its private key is a 32 byte seed: HKDF-SHA256 with no salt and the info
-`SLH-DSA-SHA2-128s` expands it into the 48 bytes `SK.seed || SK.prf || PK.seed` the key pair
-is generated from. A signature is over the signable bytes themselves, in the pure scheme with
-the empty context string and the deterministic variant, the same choices `ML_DSA_65` makes.
+keys that sign seldom, and is a poor choice for a key that signs documents all day. Its
+private key is a 32 byte seed: HKDF-SHA256 with no salt and the info `SLH-DSA-SHA2-128s`
+expands it into the 48 bytes `SK.seed || SK.prf || PK.seed` the key pair is generated from.
+The seed must be a secret of its own, fresh random bytes or a key the wallet derives for this
+purpose alone. A seed that is also the private key of an ECDSA key falls with that key, so
+it gives no protection against a quantum computer. A signature is over the signable bytes
+themselves, in the pure scheme with the empty context string and the deterministic variant,
+the same choices `ML_DSA_65` makes.
 It follows the rules of `ML_DSA_65`: active from protocol version 16, registered for
 `AUTHENTICATION` or `TRANSFER` and refused for `ENCRYPTION` and `DECRYPTION` (10540), with
 its own emergency switch, `KeyTypeSlhDsaSha2128s`.
