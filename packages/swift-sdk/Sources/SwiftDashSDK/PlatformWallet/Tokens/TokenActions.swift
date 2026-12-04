@@ -32,6 +32,30 @@ public enum GroupActionMode: Equatable, Sendable {
     case signExisting(position: UInt16, actionId: Data, actionIsProposer: Bool)
 }
 
+// MARK: - Token price tier
+
+/// One tier of a tiered direct-purchase price schedule
+/// (`TokenPricingSchedule::SetPrices` in rs-dpp): buying at least
+/// `minimumAmount` tokens costs `pricePerToken` credits per token, up to
+/// the next tier.
+public struct TokenPriceTier: Equatable, Sendable {
+    /// The smallest purchase, in raw token units, this tier applies to.
+    public var minimumAmount: UInt64
+    /// Credits per token from `minimumAmount` up to the next tier.
+    public var pricePerToken: UInt64
+
+    public init(minimumAmount: UInt64, pricePerToken: UInt64) {
+        self.minimumAmount = minimumAmount
+        self.pricePerToken = pricePerToken
+    }
+
+    /// The rows `platform_wallet_token_set_price_tiers` reads, in the
+    /// order given. Nothing is sorted, merged or dropped here.
+    static func ffiRows(_ tiers: [TokenPriceTier]) -> [TokenPriceTierFFI] {
+        tiers.map { TokenPriceTierFFI(amount: $0.minimumAmount, price: $0.pricePerToken) }
+    }
+}
+
 // MARK: - Token configuration change
 /// A token configuration item whose value is who may do something: the 26
 /// `TokenConfigurationChangeItem` variants that carry an
@@ -784,9 +808,8 @@ extension ManagedPlatformWallet {
     /// the schedule on the Rust side, disabling direct purchase.
     /// `groupAction` selects single-signer vs group-action semantics.
     ///
-    /// Only the flat-price form is exposed at this layer; tiered
-    /// (`SetPrices`) schedules are intentionally unsupported until a
-    /// future wave surfaces them.
+    /// This is the flat-price form. For a tiered (`SetPrices`) schedule
+    /// call `tokenSetPriceTiers`.
     ///
     /// Same signing-key resolution and lifetime contract as
     /// `tokenTransfer` / `tokenBurn`.
@@ -826,6 +849,66 @@ extension ManagedPlatformWallet {
                                 signingKeyId,
                                 signerHandle
                             ).check()
+                        }
+                    }
+                }
+            }
+        }.value
+    }
+
+    /// Set a tiered direct-purchase price schedule for the token at
+    /// `tokenPosition` on `contractId`: each tier gives the price per
+    /// token from its `minimumAmount` up, and the smallest
+    /// `minimumAmount` is the minimum purchase. `groupAction` selects
+    /// single-signer vs group-action semantics.
+    ///
+    /// The tiers are sent as given. Platform validates the schedule (it
+    /// refuses an empty one) and its refusal is thrown with the
+    /// consensus code. The one refusal made before the broadcast is for
+    /// two tiers with the same `minimumAmount`, which a schedule cannot
+    /// hold. To clear the schedule or set one flat price call
+    /// `tokenSetPrice`.
+    ///
+    /// Same signing-key resolution and lifetime contract as
+    /// `tokenTransfer` / `tokenBurn`.
+    public func tokenSetPriceTiers(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        tiers: [TokenPriceTier],
+        publicNote: String?,
+        groupAction: GroupActionMode = .none,
+        signer: KeychainSigner
+    ) async throws {
+        let handle = self.handle
+        let signerHandle = signer.handle
+        let identityBytes = identityId.toFFIByteArray()
+        let contractBytes = contractId.toFFIByteArray()
+        let groupTuple = groupAction.toFFITuple()
+        let rows = TokenPriceTier.ffiRows(tiers)
+
+        try await Task.detached(priority: .userInitiated) {
+            _ = signer
+            try identityBytes.withUnsafeBufferPointer { idBp in
+                try contractBytes.withUnsafeBufferPointer { contractBp in
+                    try rows.withUnsafeBufferPointer { rowsBp in
+                        try ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
+                            try ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
+                                try platform_wallet_token_set_price_tiers(
+                                    handle,
+                                    idBp.baseAddress!,
+                                    contractBp.baseAddress!,
+                                    tokenPosition,
+                                    rowsBp.baseAddress,
+                                    UInt(rowsBp.count),
+                                    notePtr,
+                                    groupTuple.kind,
+                                    groupTuple.position,
+                                    actionIdPtr,
+                                    groupTuple.actionIsProposer,
+                                    signerHandle
+                                ).check()
+                            }
                         }
                     }
                 }

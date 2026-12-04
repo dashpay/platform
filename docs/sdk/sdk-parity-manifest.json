@@ -122,6 +122,7 @@
     "platform_wallet_sync_contested_dpns_names": "packages/rs-platform-wallet-ffi/src/dpns.rs",
     "platform_wallet_sync_private_contact_requests": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
     "platform_wallet_token_purchase": "packages/rs-platform-wallet-ffi/src/tokens/purchase.rs",
+    "platform_wallet_token_set_price_tiers": "packages/rs-platform-wallet-ffi/src/tokens/set_price.rs",
     "platform_wallet_token_transfer": "packages/rs-platform-wallet-ffi/src/tokens/transfer.rs",
     "platform_wallet_token_update_config_and_refresh": "packages/rs-platform-wallet-ffi/src/tokens/update_config.rs",
     "platform_wallet_top_up_external_identity_from_addresses_with_signer": "packages/rs-platform-wallet-ffi/src/identity_top_up.rs",
@@ -2733,6 +2734,62 @@
           "kind": "manual",
           "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
           "id": "TOK-27",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "tokens.set_price_tiered_schedule",
+      "title": "A token's direct-purchase price can be set as a tiered schedule",
+      "area": "example_app",
+      "shared_apis": [
+        "platform_wallet_token_set_price_tiers"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "ManagedPlatformWallet.tokenSetPriceTiers passes a list of TokenPriceTier (minimum amount, price per token) to platform_wallet_token_set_price_tiers, which sends it as a TokenPricingSchedule::SetPrices schedule; tokenSetPrice still sets one flat price or clears the schedule. Nothing in the SDK judges the schedule: Platform's structure validation is the authority (an empty schedule is refused with consensus 10461), and the FFI refuses only two tiers with the same amount, which a schedule cannot hold. SwiftExampleApp's Set Price form has a Flat price / Tiers switch with a row per tier. It stays partial because a tiered proposal on a group-gated token cannot be co-signed in the app yet (the pending-proposal query reports it without its tiers) and the flow has not been run against a network."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "The JNI bridge binds only the flat-price platform_wallet_token_set_price and KotlinExampleApp's set-price form takes one price. Bind platform_wallet_token_set_price_tiers, then port TokenPriceTier and tokenSetPriceTiers from packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/Tokens/TokenActions.swift and the tier rows from the SwiftExampleApp TokenSetPriceActionView and TokenPriceTierInput."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/tokens/set_price.rs",
+          "id": "should_decode_tiers_into_a_map_ordered_by_amount",
+          "command": "cargo test -p platform-wallet-ffi --lib set_price",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/TokenPriceTierMarshallingTests.swift",
+          "id": "testShouldMapEachTierToOneRowWithItsAmountAndPrice",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/TokenPriceTierMarshallingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/TokenPriceTierInputTests.swift",
+          "id": "testShouldReadEachRowAsATierInTheOrderShown",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/TokenPriceTierInputTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "TOK-11",
           "covers_restart": false
         }
       ]
