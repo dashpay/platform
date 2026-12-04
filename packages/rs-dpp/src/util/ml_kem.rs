@@ -137,7 +137,8 @@ macro_rules! decode_encapsulation_key {
 pub fn seed_from_private_key(private_key: &[u8]) -> Result<&[u8; SEED_SIZE], ProtocolError> {
     private_key
         .try_into()
-        .map_err(|_| ProtocolError::PrivateKeySizeError {
+        .map_err(|_| ProtocolError::PrivateKeyWrongSizeError {
+            expected: SEED_SIZE as u32,
             got: private_key.len() as u32,
         })
 }
@@ -262,7 +263,8 @@ mod tests {
             assert!(
                 matches!(
                     seed_from_private_key(&vec![7; size]),
-                    Err(ProtocolError::PrivateKeySizeError { got }) if got as usize == size
+                    Err(ProtocolError::PrivateKeyWrongSizeError { expected: 64, got })
+                        if got as usize == size
                 ),
                 "{size} bytes"
             );

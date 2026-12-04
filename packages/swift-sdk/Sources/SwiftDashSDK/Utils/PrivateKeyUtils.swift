@@ -180,7 +180,8 @@ public enum KeyValidator {
 
     /// Validates a private key against an identity's public keys.
     /// - Parameters:
-    ///   - privateKey: The private key data (32 bytes).
+    ///   - privateKey: The private key data. Rust decides the size for each
+    ///     public key's type; a key of the wrong size matches nothing.
     ///   - publicKeys: List of public keys to match against.
     ///   - network: Which network the keys belong to (default: testnet).
     /// - Returns: ValidationResult with the matched key or error.
@@ -189,10 +190,6 @@ public enum KeyValidator {
         against publicKeys: [IdentityPublicKey],
         network: Network = .testnet
     ) -> ValidationResult {
-        guard privateKey.count == 32 else {
-            return .invalid("Private key must be 32 bytes, got \(privateKey.count)")
-        }
-
         guard !publicKeys.isEmpty else {
             return .invalid("No public keys to validate against")
         }

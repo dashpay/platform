@@ -3,18 +3,62 @@
 use crate::types::{FFINetwork, Network};
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult};
 use dash_sdk::dpp::identity::KeyType;
-use dash_sdk::dpp::util::{ml_dsa_65, ml_kem, slh_dsa_sha2_128s};
+use dash_sdk::dpp::util::{ml_dsa_65, slh_dsa_sha2_128s};
 use simple_signer::private_key_from_text;
 use std::ffi::{c_char, CStr};
 use zeroize::Zeroizing;
 
+/// The public key data DPP derives from the private key in `private_key_hex` for `key_type`.
+///
+/// DPP owns which size a key type's private key has (`KeyType::private_key_size`: 32 bytes,
+/// or the 64 byte seed of an ML-KEM key) and the derivation
+/// (`KeyType::public_key_data_from_private_key_slice`); this only decodes the hex and names
+/// the error. A private key of the wrong size for its key type is `InvalidParameter`.
+fn derive_public_key_data(
+    private_key_hex: &str,
+    key_type: u8,
+    network: FFINetwork,
+) -> Result<Vec<u8>, DashSDKError> {
+    let private_key_bytes = Zeroizing::new(hex::decode(private_key_hex).map_err(|e| {
+        DashSDKError::new(
+            DashSDKErrorCode::InvalidParameter,
+            format!("Invalid private key hex: {}", e),
+        )
+    })?);
+
+    let key_type = KeyType::try_from(key_type).map_err(|_| {
+        DashSDKError::new(
+            DashSDKErrorCode::InvalidParameter,
+            format!("Invalid key type: {}", key_type),
+        )
+    })?;
+
+    if private_key_bytes.len() != key_type.private_key_size() {
+        return Err(DashSDKError::new(
+            DashSDKErrorCode::InvalidParameter,
+            format!(
+                "Private key must be exactly {} bytes",
+                key_type.private_key_size()
+            ),
+        ));
+    }
+
+    let network: Network = network.into();
+    key_type
+        .public_key_data_from_private_key_slice(&private_key_bytes, network)
+        .map_err(|e| {
+            DashSDKError::new(
+                DashSDKErrorCode::CryptoError,
+                format!("Failed to derive public key: {}", e),
+            )
+        })
+}
+
 /// Validate that a private key corresponds to a public key.
 ///
-/// For `ML_KEM_768` and `ML_KEM_1024` the private key is the 64-byte FIPS 203 seed, read by
-/// `dpp::util::ml_kem::seed_from_private_key`, and the public key it is compared with is the
-/// encapsulation key `dpp::util::ml_kem::encapsulation_key_from_seed` derives from it. For
-/// every other key type the private key is 32 bytes and the public key is derived by DPP's
-/// `KeyType::public_key_data_from_private_key_data`.
+/// The public key is derived by DPP's `KeyType::public_key_data_from_private_key_slice`: for
+/// `ML_KEM_768` and `ML_KEM_1024` the private key is the 64 byte FIPS 203 seed and the public
+/// key its encapsulation key, for every other key type the private key is 32 bytes.
 ///
 /// Returns the string "true" when the derived public key equals `public_key_hex` and "false"
 /// otherwise. A private key of the wrong size for its key type is an `InvalidParameter` error.
@@ -60,67 +104,9 @@ pub unsafe extern "C" fn dash_sdk_validate_private_key_for_public_key(
         }
     };
 
-    // Decode private key hex
-    let private_key_bytes = match hex::decode(private_key_str) {
-        Ok(bytes) => Zeroizing::new(bytes),
-        Err(e) => {
-            return DashSDKResult::error(DashSDKError::new(
-                DashSDKErrorCode::InvalidParameter,
-                format!("Invalid private key hex: {}", e),
-            ))
-        }
-    };
-
-    // Parse key type: it decides what size the private key must have
-    let key_type = match KeyType::try_from(key_type) {
-        Ok(kt) => kt,
-        Err(_) => {
-            return DashSDKResult::error(DashSDKError::new(
-                DashSDKErrorCode::InvalidParameter,
-                format!("Invalid key type: {}", key_type),
-            ))
-        }
-    };
-
-    let derived_public_key_data = if let Some(parameter_set) = key_type.ml_kem_parameter_set() {
-        // An ML-KEM private key is the 64-byte seed its key pair expands into
-        let seed = match ml_kem::seed_from_private_key(&private_key_bytes) {
-            Ok(seed) => seed,
-            Err(e) => {
-                return DashSDKResult::error(DashSDKError::new(
-                    DashSDKErrorCode::InvalidParameter,
-                    format!(
-                        "Private key of an ML-KEM key type must be exactly the {}-byte seed: {}",
-                        ml_kem::SEED_SIZE,
-                        e
-                    ),
-                ))
-            }
-        };
-        ml_kem::encapsulation_key_from_seed(parameter_set, seed)
-    } else {
-        if private_key_bytes.len() != 32 {
-            return DashSDKResult::error(DashSDKError::new(
-                DashSDKErrorCode::InvalidParameter,
-                "Private key must be exactly 32 bytes".to_string(),
-            ));
-        }
-
-        let mut key_array = Zeroizing::new([0u8; 32]);
-        key_array.copy_from_slice(&private_key_bytes);
-
-        let network: Network = network.into();
-
-        // Use DPP's public_key_data_from_private_key_data to derive the public key
-        match key_type.public_key_data_from_private_key_data(&key_array, network) {
-            Ok(data) => data,
-            Err(e) => {
-                return DashSDKResult::error(DashSDKError::new(
-                    DashSDKErrorCode::CryptoError,
-                    format!("Failed to derive public key: {}", e),
-                ))
-            }
-        }
+    let derived_public_key_data = match derive_public_key_data(private_key_str, key_type, network) {
+        Ok(data) => data,
+        Err(error) => return DashSDKResult::error(error),
     };
 
     // Decode the expected public key
@@ -250,8 +236,8 @@ pub unsafe extern "C" fn dash_sdk_private_key_to_wif(
 /// Get public key data from private key data
 ///
 /// # Safety
-/// - `private_key_hex` must be a valid, non-null pointer to a NUL-terminated C string representing a 32-byte hex key
-///   and remain valid for the duration of the call.
+/// - `private_key_hex` must be a valid, non-null pointer to a NUL-terminated C string holding the private key in hex
+///   (32 bytes, or the 64 byte seed of an ML-KEM key type) and remain valid for the duration of the call.
 /// - `key_type` and `network` are passed by value; no references are retained.
 /// - On success, the returned `DashSDKResult` contains a heap-allocated C string pointer which must be freed using
 ///   the SDK's free routine.
@@ -278,41 +264,7 @@ pub unsafe extern "C" fn dash_sdk_public_key_data_from_private_key_data(
         }
     };
 
-    // Decode private key hex
-    let private_key_bytes = match hex::decode(private_key_str) {
-        Ok(bytes) if bytes.len() == 32 => bytes,
-        Ok(_) => {
-            return DashSDKResult::error(DashSDKError::new(
-                DashSDKErrorCode::InvalidParameter,
-                "Private key must be exactly 32 bytes".to_string(),
-            ))
-        }
-        Err(e) => {
-            return DashSDKResult::error(DashSDKError::new(
-                DashSDKErrorCode::InvalidParameter,
-                format!("Invalid private key hex: {}", e),
-            ))
-        }
-    };
-
-    let mut key_array = Zeroizing::new([0u8; 32]);
-    key_array.copy_from_slice(&private_key_bytes);
-
-    // Parse key type
-    let key_type = match KeyType::try_from(key_type) {
-        Ok(kt) => kt,
-        Err(_) => {
-            return DashSDKResult::error(DashSDKError::new(
-                DashSDKErrorCode::InvalidParameter,
-                format!("Invalid key type: {}", key_type),
-            ))
-        }
-    };
-
-    let network: Network = network.into();
-
-    // Use DPP's public_key_data_from_private_key_data to derive the public key
-    match key_type.public_key_data_from_private_key_data(&key_array, network) {
+    match derive_public_key_data(private_key_str, key_type, network) {
         Ok(data) => {
             let hex_string = hex::encode(&data);
             match std::ffi::CString::new(hex_string) {
@@ -323,10 +275,7 @@ pub unsafe extern "C" fn dash_sdk_public_key_data_from_private_key_data(
                 )),
             }
         }
-        Err(e) => DashSDKResult::error(DashSDKError::new(
-            DashSDKErrorCode::CryptoError,
-            format!("Failed to derive public key: {}", e),
-        )),
+        Err(error) => DashSDKResult::error(error),
     }
 }
 
@@ -382,6 +331,7 @@ mod tests {
     use super::*;
     use crate::{dash_sdk_error_free, dash_sdk_string_free};
     use dash_sdk::dpp::dashcore::PrivateKey;
+    use dash_sdk::dpp::util::ml_kem;
     use simple_signer::PrivateKeyTextError;
     use std::ffi::CString;
     use std::mem::MaybeUninit;
@@ -485,7 +435,7 @@ mod tests {
                     validate(&vec![7; size], &encapsulation_key(key_type), key_type)
                         .expect_err("expected a size error");
                 assert_eq!(code, DashSDKErrorCode::InvalidParameter, "{key_type}");
-                assert!(message.contains("64-byte"), "{key_type}: {message}");
+                assert!(message.contains("64 bytes"), "{key_type}: {message}");
             }
         }
     }

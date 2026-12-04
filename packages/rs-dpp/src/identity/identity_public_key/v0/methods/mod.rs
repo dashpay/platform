@@ -32,6 +32,14 @@ impl IdentityPublicKeyHashMethodsV0 for IdentityPublicKeyV0 {
             network,
         )
     }
+
+    fn validate_private_key_slice(
+        &self,
+        private_key: &[u8],
+        network: Network,
+    ) -> Result<bool, ProtocolError> {
+        validate_private_key_slice_for_key_data(self.key_type, &self.data, private_key, network)
+    }
 }
 
 /// The public key hash for a key of the given type and data. Shared by every key version.
@@ -124,6 +132,34 @@ pub(in crate::identity::identity_public_key) fn public_key_hash_for_key_data(
     }
 }
 
+/// Verifies that a private key given as bytes of any length matches a key of the given type
+/// and data. Shared by every key version. An ML-KEM key is matched by the encapsulation key its
+/// 64 byte seed expands into; every other key by its 32 byte private key.
+pub(in crate::identity::identity_public_key) fn validate_private_key_slice_for_key_data(
+    key_type: KeyType,
+    data: &BinaryData,
+    private_key: &[u8],
+    network: Network,
+) -> Result<bool, ProtocolError> {
+    match key_type.ml_kem_parameter_set() {
+        Some(parameter_set) => Ok(ml_kem::encapsulation_key_from_seed(
+            parameter_set,
+            ml_kem::seed_from_private_key(private_key)?,
+        )
+        .as_slice()
+            == data.as_slice()),
+        None => {
+            let private_key: &[u8; 32] =
+                private_key
+                    .try_into()
+                    .map_err(|_| ProtocolError::PrivateKeySizeError {
+                        got: private_key.len() as u32,
+                    })?;
+            validate_private_key_bytes_for_key_data(key_type, data, private_key, network)
+        }
+    }
+}
+
 /// Verifies that the private key bytes match a key of the given type and data. Shared by every
 /// key version.
 pub(in crate::identity::identity_public_key) fn validate_private_key_bytes_for_key_data(
@@ -192,7 +228,7 @@ pub(in crate::identity::identity_public_key) fn validate_private_key_bytes_for_k
             Ok(ml_dsa_65::public_key_from_seed(private_key_bytes).as_slice() == data.as_slice())
         }
         KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => Err(ProtocolError::NotSupported(format!(
-            "the private key of an {key_type} key is a {} byte seed, not 32 bytes: compare ml_kem::encapsulation_key_from_seed with the key data",
+            "the private key of an {key_type} key is a {} byte seed, not 32 bytes: use validate_private_key_slice",
             ml_kem::SEED_SIZE
         ))),
         KeyType::SLH_DSA_SHA2_128S => Ok(slh_dsa_sha2_128s::public_key_from_seed(
@@ -554,6 +590,65 @@ mod tests {
         assert!(!key
             .validate_private_key_bytes(&[8u8; 32], Network::Testnet)
             .expect("expected the seed to be checked"));
+    }
+
+    /// An ML-KEM key is matched by the 64 byte seed its encapsulation key expands from. A
+    /// private key of another size is an error, not a mismatch, and the method typed for 32
+    /// byte private keys cannot take the seed at all.
+    #[test]
+    fn should_match_an_ml_kem_key_only_with_the_seed_it_is_expanded_from() {
+        use crate::util::ml_kem::{self, MlKemParameterSet};
+
+        for (key_type, parameter_set) in [
+            (KeyType::ML_KEM_768, MlKemParameterSet::MlKem768),
+            (KeyType::ML_KEM_1024, MlKemParameterSet::MlKem1024),
+        ] {
+            let seed = [7u8; ml_kem::SEED_SIZE];
+            let key = IdentityPublicKeyV0 {
+                id: 0,
+                purpose: Purpose::ENCRYPTION,
+                security_level: SecurityLevel::MEDIUM,
+                contract_bounds: None,
+                key_type,
+                data: ml_kem::encapsulation_key_from_seed(parameter_set, &seed).into(),
+                read_only: false,
+                disabled_at: None,
+            };
+            assert!(key
+                .validate_private_key_slice(&seed, Network::Testnet)
+                .expect("expected the seed to be checked"));
+            assert!(!key
+                .validate_private_key_slice(&[8u8; ml_kem::SEED_SIZE], Network::Testnet)
+                .expect("expected the seed to be checked"));
+            assert!(matches!(
+                key.validate_private_key_slice(&[7u8; 32], Network::Testnet),
+                Err(ProtocolError::PrivateKeyWrongSizeError {
+                    expected: 64,
+                    got: 32
+                })
+            ));
+            assert!(matches!(
+                key.validate_private_key_bytes(&[7u8; 32], Network::Testnet),
+                Err(ProtocolError::NotSupported(_))
+            ));
+        }
+    }
+
+    /// A key of any other type is matched through the slice method as through the fixed-size
+    /// one, and a private key that is not 32 bytes is an error.
+    #[test]
+    fn should_match_a_32_byte_private_key_given_as_a_slice_as_before() {
+        let key = ml_dsa_65_key(ml_dsa_65::public_key_from_seed(&[7u8; 32]));
+        assert!(key
+            .validate_private_key_slice(&[7u8; 32], Network::Testnet)
+            .expect("expected the key to be checked"));
+        assert!(!key
+            .validate_private_key_slice(&[8u8; 32], Network::Testnet)
+            .expect("expected the key to be checked"));
+        assert!(matches!(
+            key.validate_private_key_slice(&[7u8; 64], Network::Testnet),
+            Err(ProtocolError::PrivateKeySizeError { got: 64 })
+        ));
     }
 
     #[test]

@@ -127,13 +127,26 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
         identity_public_key: &IdentityPublicKey,
         data: &[u8],
     ) -> Result<BinaryData, ProtocolError> {
+        // An ML-KEM key encapsulates and cannot sign: refused before any private key is
+        // looked up, as the signer holds none for it.
+        if identity_public_key
+            .key_type()
+            .ml_kem_parameter_set()
+            .is_some()
+        {
+            return Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
+                InvalidIdentityPublicKeyTypeError::new(identity_public_key.key_type()),
+            ));
+        }
+        // The error names the key asked for and never the signer: its `Debug` prints the
+        // private keys it holds.
         let private_key = self
             .private_keys
             .get(identity_public_key)
             .or_else(|| self.private_keys_in_creation.get(identity_public_key))
             .ok_or(ProtocolError::Generic(format!(
-                "{:?} not found in {:?}",
-                identity_public_key, self
+                "{:?} not found in the signer",
+                identity_public_key
             )))?;
         match identity_public_key.key_type() {
             KeyType::ECDSA_SECP256K1 | KeyType::ECDSA_HASH160 => {
@@ -300,8 +313,86 @@ impl Signer<PlatformAddress> for SimpleSigner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use rand::{rngs::StdRng, SeedableRng};
     use secp256k1::rand::{rngs::StdRng as LegacyRng, SeedableRng as _};
+    use std::future::Future;
+
+    /// Runs a signing call to its end. `SimpleSigner` awaits nothing, so one poll finishes it.
+    fn sign_now(
+        signer: &SimpleSigner,
+        key: &IdentityPublicKey,
+        data: &[u8],
+    ) -> Result<BinaryData, Box<ProtocolError>> {
+        let mut signing = std::pin::pin!(signer.sign(key, data));
+        match signing
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        {
+            std::task::Poll::Ready(result) => result.map_err(Box::new),
+            std::task::Poll::Pending => panic!("expected signing to finish at once"),
+        }
+    }
+
+    fn key_of(key_type: KeyType, data: Vec<u8>) -> IdentityPublicKey {
+        IdentityPublicKeyV0 {
+            id: 1,
+            key_type,
+            data: data.into(),
+            ..Default::default()
+        }
+        .into()
+    }
+
+    /// The signer loaded with one ECDSA key whose private key is `[0x5e; 32]`.
+    fn signer_holding_a_private_key() -> SimpleSigner {
+        let mut signer = SimpleSigner::default();
+        signer.add_identity_public_key(
+            IdentityPublicKeyV0 {
+                id: 0,
+                key_type: KeyType::ECDSA_SECP256K1,
+                data: vec![2; 33].into(),
+                ..Default::default()
+            }
+            .into(),
+            [0x5e; 32],
+        );
+        signer
+    }
+
+    /// An ML-KEM key cannot sign, and the signer says so whether or not it was handed a
+    /// private key under that key.
+    #[test]
+    fn should_refuse_to_sign_with_an_ml_kem_key() {
+        for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+            let key = key_of(key_type, vec![7; key_type.default_size()]);
+            let mut signer = signer_holding_a_private_key();
+            for _ in 0..2 {
+                let error = sign_now(&signer, &key, b"message").expect_err("expected a refusal");
+                assert!(
+                    matches!(*error, ProtocolError::InvalidIdentityPublicKeyTypeError(_)),
+                    "{key_type}"
+                );
+                signer.add_identity_public_key(key.clone(), [0x11; 32]);
+            }
+        }
+    }
+
+    /// The error for a key the signer does not hold names that key and prints none of the
+    /// private keys the signer does hold.
+    #[test]
+    fn should_not_print_private_keys_when_a_key_is_missing() {
+        let signer = signer_holding_a_private_key();
+        let missing = key_of(KeyType::ECDSA_SECP256K1, vec![3; 33]);
+        let error = sign_now(&signer, &missing, b"message").expect_err("expected no key");
+        let message = error.to_string();
+        assert!(message.contains("not found in the signer"), "{message}");
+        assert!(
+            !message.contains(&BASE64_STANDARD.encode([0x5e; 32])),
+            "{message}"
+        );
+        assert!(!message.contains("sk:"), "{message}");
+    }
 
     #[test]
     fn should_preserve_seeded_address_key_generation() {

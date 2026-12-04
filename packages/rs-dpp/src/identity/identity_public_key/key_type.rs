@@ -382,6 +382,49 @@ impl KeyType {
         }
     }
 
+    /// The size of a private key of the key type: the 64 byte seed for an ML-KEM key type, 32
+    /// bytes for every other.
+    pub const fn private_key_size(&self) -> usize {
+        match self {
+            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => ml_kem::SEED_SIZE,
+            KeyType::SLH_DSA_SHA2_128S => slh_dsa_sha2_128s::SEED_SIZE,
+            KeyType::ECDSA_SECP256K1
+            | KeyType::BLS12_381
+            | KeyType::ECDSA_HASH160
+            | KeyType::BIP13_SCRIPT_HASH
+            | KeyType::EDDSA_25519_HASH160
+            | KeyType::ML_DSA_65
+            | KeyType::ML_DSA_65_HASH256 => 32,
+        }
+    }
+
+    /// Gets the public key data for a private key of any key type, given as bytes of whatever
+    /// length the caller holds. This is the one place that decides which size a key type's
+    /// private key has, so that a binding handed bytes need not: an ML-KEM key type takes its
+    /// 64 byte seed and gives the encapsulation key, every other type takes 32 bytes and goes
+    /// through [`KeyType::public_key_data_from_private_key_data`].
+    pub fn public_key_data_from_private_key_slice(
+        &self,
+        private_key: &[u8],
+        network: Network,
+    ) -> Result<Vec<u8>, ProtocolError> {
+        match self.ml_kem_parameter_set() {
+            Some(parameter_set) => Ok(ml_kem::encapsulation_key_from_seed(
+                parameter_set,
+                ml_kem::seed_from_private_key(private_key)?,
+            )),
+            None => {
+                let private_key: &[u8; 32] =
+                    private_key
+                        .try_into()
+                        .map_err(|_| ProtocolError::PrivateKeySizeError {
+                            got: private_key.len() as u32,
+                        })?;
+                self.public_key_data_from_private_key_data(private_key, network)
+            }
+        }
+    }
+
     /// Gets the public key data for a private key depending on the key type
     pub fn public_key_data_from_private_key_data(
         &self,
@@ -440,7 +483,7 @@ impl KeyType {
             KeyType::ML_DSA_65 => Ok(ml_dsa_65::public_key_from_seed(private_key_bytes)),
             KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => {
                 Err(ProtocolError::NotSupported(format!(
-                    "the private key of an {self} key is a {} byte seed, not 32 bytes: use ml_kem::encapsulation_key_from_seed",
+                    "the private key of an {self} key is a {} byte seed, not 32 bytes: use public_key_data_from_private_key_slice",
                     ml_kem::SEED_SIZE
                 )))
             }
@@ -1066,6 +1109,68 @@ mod tests {
                 matches!(
                     key_type.random_public_and_private_key_data(&mut rng, platform_version),
                     Err(ProtocolError::NotSupported(_))
+                ),
+                "{key_type}"
+            );
+        }
+    }
+
+    /// A private key handed over as bytes of any length is read by its key type: the 64 byte
+    /// seed of an ML-KEM key, 32 bytes for every other. A binding need not know which.
+    #[test]
+    fn should_derive_the_public_key_of_a_private_key_given_as_a_slice() {
+        for key_type in KeyType::all_key_types() {
+            let expected_size = if key_type.ml_kem_parameter_set().is_some() {
+                64
+            } else {
+                32
+            };
+            assert_eq!(key_type.private_key_size(), expected_size, "{key_type}");
+        }
+
+        for (key_type, parameter_set) in [
+            (KeyType::ML_KEM_768, MlKemParameterSet::MlKem768),
+            (KeyType::ML_KEM_1024, MlKemParameterSet::MlKem1024),
+        ] {
+            let seed = [5u8; ml_kem::SEED_SIZE];
+            assert_eq!(
+                key_type
+                    .public_key_data_from_private_key_slice(&seed, Network::Testnet)
+                    .expect("expected the encapsulation key"),
+                ml_kem::encapsulation_key_from_seed(parameter_set, &seed),
+                "{key_type}"
+            );
+            for size in [0, 32, 63, 65] {
+                assert!(
+                    matches!(
+                        key_type.public_key_data_from_private_key_slice(
+                            &vec![5u8; size],
+                            Network::Testnet
+                        ),
+                        Err(ProtocolError::PrivateKeyWrongSizeError { expected: 64, got })
+                            if got as usize == size
+                    ),
+                    "{key_type}: {size} bytes"
+                );
+            }
+        }
+
+        // Every other key type takes 32 bytes, and gives what the fixed-size method gives.
+        let private_key = [3u8; 32];
+        for key_type in [KeyType::ECDSA_SECP256K1, KeyType::ML_DSA_65] {
+            assert_eq!(
+                key_type
+                    .public_key_data_from_private_key_slice(&private_key, Network::Testnet)
+                    .expect("expected a public key"),
+                key_type
+                    .public_key_data_from_private_key_data(&private_key, Network::Testnet)
+                    .expect("expected a public key"),
+                "{key_type}"
+            );
+            assert!(
+                matches!(
+                    key_type.public_key_data_from_private_key_slice(&[3u8; 64], Network::Testnet),
+                    Err(ProtocolError::PrivateKeySizeError { got: 64 })
                 ),
                 "{key_type}"
             );
