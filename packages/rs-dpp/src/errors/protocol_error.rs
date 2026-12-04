@@ -318,6 +318,11 @@ pub enum ProtocolError {
     #[error("Private key wrong size: expected 32, got {got}")]
     PrivateKeySizeError { got: u32 },
 
+    /// A private key that is not the size its key type takes, for a key type whose private
+    /// key is not 32 bytes: an ML-KEM key's is its 64 byte seed.
+    #[error("Private key wrong size for its key type: expected {expected}, got {got}")]
+    PrivateKeyWrongSizeError { expected: u32, got: u32 },
+
     #[error("Private key invalid error: {0}")]
     InvalidBLSPrivateKeyError(String),
 
