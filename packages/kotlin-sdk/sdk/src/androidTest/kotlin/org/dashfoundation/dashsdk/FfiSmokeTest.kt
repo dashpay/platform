@@ -215,6 +215,7 @@ class FfiSmokeTest {
 
     @Test
     fun storedKeySignerKeyTypeSymbolBindsAndNamesOnlyTheEcdsaKeyTypes() {
+        NativeLoader.ensureLoaded()
         // ECDSA_SECP256K1 and ECDSA_HASH160.
         assertTrue(SignerNative.storedKeySignerSupportsKeyType(0))
         assertTrue(SignerNative.storedKeySignerSupportsKeyType(2))

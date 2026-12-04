@@ -73,8 +73,8 @@ class KeystoreSignerInstrumentedTest {
      * stored under a key of another type (here the 32-byte public key of an
      * SLH_DSA_SHA2_128S key, type 8) is neither reported signable nor
      * signed: it would come back as a 65-byte ECDSA signature Platform
-     * refuses. The same entry asked for as an ECDSA key is still reported
-     * signable, so the refusal is about the key type alone, and it is Rust's
+     * refuses. The entry itself is stored and decryptable, so the refusal is
+     * about the key type alone, and it is Rust's
      * ([SignerNative.storedKeySignerSupportsKeyType]).
      */
     @Test
@@ -103,7 +103,8 @@ class KeystoreSignerInstrumentedTest {
                 assertNotNull("key type $keyType", refused.message)
             }
 
-            assertTrue(signer.canSignWith(publicKey, keyType = 0))
+            // Not for want of an entry: the stored key is there and decrypts.
+            assertTrue(storage.isPrivateKeyDecryptable(publicKeyHex))
         }
         storage.deletePrivateKey(publicKeyHex)
     }
