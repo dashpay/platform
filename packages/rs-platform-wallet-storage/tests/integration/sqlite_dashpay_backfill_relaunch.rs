@@ -710,7 +710,7 @@ async fn should_restore_the_outbound_account_marker_with_its_account_after_a_sql
             .address_pools()
             .first()
             .expect("outbound pool")
-            .addresses
+            .addresses()
             .values()
             .map(|info| info.address.clone())
             .collect();
@@ -780,7 +780,7 @@ async fn should_restore_the_outbound_account_marker_with_its_account_after_a_sql
             .address_pools()
             .first()
             .expect("outbound pool restored")
-            .addresses
+            .addresses()
             .values()
             .map(|info| info.address.clone())
             .collect();

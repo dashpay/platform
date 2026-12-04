@@ -28,7 +28,7 @@ use platform_wallet::changeset::{
 use platform_wallet::wallet::identity::{ContactRequest, IdentityStatus};
 use platform_wallet::wallet::platform_wallet::WalletId;
 use platform_wallet_storage::sqlite::migrations as mig;
-use platform_wallet_storage::sqlite::schema::{blob, contacts, dashpay_backfill};
+use platform_wallet_storage::sqlite::schema::{contacts, dashpay_backfill};
 use platform_wallet_storage::{
     FlushMode, LoadCtx, SqlitePersister, SqlitePersisterConfig, WalletStorageError,
 };
@@ -525,14 +525,18 @@ fn should_load_the_cursor_and_its_coverage_from_one_snapshot() {
     );
 
     *MID_LOAD_WRITE.lock().unwrap() = MidLoadWrite::Armed(path.clone(), w);
-    persister.lock_conn_for_test().trace_v2(
-        TraceEventCodes::SQLITE_TRACE_STMT,
-        Some(commit_rewind_mid_load),
-    );
+    persister
+        .lock_conn_for_test()
+        .trace_v2(
+            TraceEventCodes::SQLITE_TRACE_STMT,
+            Some(commit_rewind_mid_load),
+        )
+        .expect("install trace");
     let mut state = persister.load().expect("load");
     persister
         .lock_conn_for_test()
-        .trace_v2(TraceEventCodes::empty(), None);
+        .trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)
+        .expect("remove trace");
 
     match std::mem::replace(&mut *MID_LOAD_WRITE.lock().unwrap(), MidLoadWrite::Disarmed) {
         MidLoadWrite::Done(result) => result.expect("the concurrent rewind must commit"),
@@ -695,6 +699,7 @@ fn contact_request(sender: Identifier, recipient: Identifier) -> ContactRequest 
         auto_accept_proof: None,
         core_height_created_at: 42,
         created_at: 7,
+        encrypted_shielded_address: None,
     }
 }
 
@@ -702,14 +707,17 @@ fn contact_request(sender: Identifier, recipient: Identifier) -> ContactRequest 
 /// established contact reads back with no outbound marker (one rebuild) and
 /// every wallet with no backfill recorded (one re-run).
 #[test]
-fn should_upgrade_a_pre_v020_database_to_no_marker_and_no_backfill() {
+fn should_upgrade_a_pre_v025_database_to_no_marker_and_no_backfill() {
     let mut conn = Connection::open_in_memory().expect("open in-memory db");
     conn.pragma_update(None, "foreign_keys", true)
         .expect("enable foreign keys");
+    // V023, not V024: the contact below is written the way a pre-V024 writer
+    // stored it, so the upgrade also carries it through V024's typed move
+    // into the request columns before V025 adds the marker column.
     mig::runner()
-        .set_target(refinery::Target::Version(19))
+        .set_target(refinery::Target::Version(23))
         .run(&mut conn)
-        .expect("migrate to the last pre-V020 schema");
+        .expect("migrate to a pre-V025 schema");
 
     let w = wid(0x5C);
     let owner = Identifier::from([0x71; 32]);
@@ -727,8 +735,10 @@ fn should_upgrade_a_pre_v020_database_to_no_marker_and_no_backfill() {
             w.as_slice(),
             owner.as_slice(),
             contact.as_slice(),
-            blob::encode(&contact_request(owner, contact)).expect("encode outgoing"),
-            blob::encode(&contact_request(contact, owner)).expect("encode incoming"),
+            mig::encode_legacy_contact_request(&contact_request(owner, contact))
+                .expect("encode outgoing"),
+            mig::encode_legacy_contact_request(&contact_request(contact, owner))
+                .expect("encode incoming"),
         ],
     )
     .expect("insert established contact");

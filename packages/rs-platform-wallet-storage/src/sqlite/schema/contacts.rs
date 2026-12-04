@@ -484,7 +484,9 @@ pub fn apply(
                 // direct caller of this store is covered on the way back.
                 established
                     .external_account_reference
-                    .map_or(Value::Null, |reference| Value::Integer(i64::from(reference))),
+                    .map_or(Value::Null, |reference| {
+                        Value::Integer(i64::from(reference))
+                    }),
             ];
             stmt.execute(params_from_iter(upsert_params(
                 wallet_id,
