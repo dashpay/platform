@@ -135,7 +135,10 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      than ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`,
 ///      10540), and key data that fails the encapsulation key check of FIPS 203 section 7.2:
 ///      another size, or a coefficient that is not below the modulus
-///      (`InvalidIdentityPublicKeyDataError`, 10511).
+///      (`InvalidIdentityPublicKeyDataError`, 10511). It also refuses two keys of types that
+///      are not unique with the same hash in one transition
+///      (`DuplicatedIdentityPublicKeyBasicError`, 10500): a hash key carrying the hash of an
+///      ML-KEM key added with it is the same entry of the key hash index under other data.
 ///    - The keys sign nothing. They carry no proof of possession: a signature beside one is
 ///      refused (`SignatureShouldNotBePresentError`, 20008), as beside a hash key. A transition
 ///      that names one as its signing key is refused unpaid
