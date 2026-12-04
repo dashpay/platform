@@ -1710,6 +1710,11 @@ pub struct AssetLockEntry {
     /// built to pay; `None` for every other funding, for an owned
     /// Platform-address funding and for legacy rows. Like `operation_id`,
     /// immutable once recorded.
+    ///
+    /// `serde(default)` reads a self-describing entry written before this
+    /// field (JSON) as `None`. A positional one (bincode) does not decode: a
+    /// backend that stored `AssetLockEntry` that way decodes its legacy shape
+    /// and sets this field to `None`.
     #[cfg_attr(feature = "serde", serde(default))]
     pub platform_address_recipients: Option<PlatformAddressRecipients>,
 }

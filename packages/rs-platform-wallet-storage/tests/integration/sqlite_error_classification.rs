@@ -270,6 +270,10 @@ fn samples() -> Vec<WalletStorageError> {
         WalletStorageError::AddressDecode {
             source: dashcore::address::Error::UnrecognizedScript,
         },
+        WalletStorageError::PlatformAddressRecipientsDecode {
+            source: platform_wallet::changeset::PlatformAddressRecipients::from_bytes(&[])
+                .expect_err("empty bytes"),
+        },
         WalletStorageError::AccountRegistrationEntryMismatch,
         WalletStorageError::ProviderKeyAccountEntryMismatch,
         WalletStorageError::ProviderKeyAccountConflict {
@@ -420,6 +424,9 @@ fn tc_p2_005_is_transient_table() {
             WalletStorageError::HashDecode { .. } => (false, "hash_decode"),
             WalletStorageError::ConsensusCodec { .. } => (false, "consensus_codec"),
             WalletStorageError::AddressDecode { .. } => (false, "address_decode"),
+            WalletStorageError::PlatformAddressRecipientsDecode { .. } => {
+                (false, "platform_address_recipients_decode")
+            }
             WalletStorageError::BackupDestinationExists { .. } => {
                 (false, "backup_destination_exists")
             }

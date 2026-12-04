@@ -285,6 +285,36 @@ pub fn apply(
                     ));
                 }
             }
+            // A stored `consumed` row keeps its terminal status, proof and
+            // lifecycle (the upsert's WHERE, and the check below, skip a
+            // stale snapshot), but takes the recovery metadata it lacks, as
+            // `AssetLockChangeSet::merge` fills it: flushing a late snapshot
+            // after the consumed one leaves the row a folded write leaves.
+            if existing
+                .as_ref()
+                .is_some_and(|row| row.status == StoredStatus::Consumed)
+            {
+                tx.prepare_cached(
+                    "UPDATE asset_locks SET \
+                        operation_id = COALESCE(operation_id, ?3), \
+                        shielded_recipient = COALESCE(shielded_recipient, ?4), \
+                        identity_recipient = COALESCE(identity_recipient, ?5), \
+                        platform_address_recipients = COALESCE(platform_address_recipients, ?6) \
+                     WHERE wallet_id = ?1 AND outpoint = ?2",
+                )?
+                .execute(params![
+                    wallet_id.as_slice(),
+                    &op_bytes[..],
+                    entry.operation_id.as_ref().map(|id| id.as_slice()),
+                    shielded_recipient
+                        .as_ref()
+                        .map(|recipient| recipient.as_slice()),
+                    identity_recipient
+                        .as_ref()
+                        .map(|recipient| recipient.as_slice()),
+                    platform_address_recipients.as_deref(),
+                ])?;
+            }
             // Both terminal variants project to SQL `consumed`, but the blob
             // retains stronger proof-gated completion and must never regress.
             if let Some(stored) = &existing {
@@ -463,11 +493,8 @@ fn decode_row(
     // row would be an owned lock a resume consumes into the wallet.
     entry.platform_address_recipients = platform_address_recipients
         .map(|bytes| {
-            PlatformAddressRecipients::from_bytes(&bytes).map_err(|_| {
-                WalletStorageError::blob_decode(
-                    "asset_locks.platform_address_recipients is malformed",
-                )
-            })
+            PlatformAddressRecipients::from_bytes(&bytes)
+                .map_err(|source| WalletStorageError::PlatformAddressRecipientsDecode { source })
         })
         .transpose()?;
     let account_index =

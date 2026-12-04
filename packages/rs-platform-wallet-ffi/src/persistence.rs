@@ -2493,14 +2493,6 @@ impl PlatformWalletPersistence for FFIPersister {
             .intersection(self.callback_capabilities())
     }
 
-    /// The row writer itself, whatever the host declared: a host created
-    /// with no declared capabilities (`platform_wallet_manager_create`) still
-    /// stores the rows sync finds and sweeps through it, without being
-    /// offered a payment path.
-    fn stores_tracked_asset_lock_rows(&self) -> bool {
-        self.callbacks.on_persist_asset_locks_fn.is_some()
-    }
-
     fn persist_tracked_masternodes(
         &self,
         network: dashcore::Network,
@@ -3472,17 +3464,12 @@ impl PlatformWalletPersistence for FFIPersister {
         // tombstones (consumed-by-registration removals). Maps onto
         // Swift's `PersistentAssetLock` rows.
         //
-        // A row write with no row writer to take it fails the round: a host
-        // that restores tracked locks but cannot write them would otherwise
-        // acknowledge a lock's `Consumed` status it never stored, and reload
-        // the paid lock as pending. The sync bridge sends its mirror rows only
-        // to a backend attesting `TRACKED_ASSET_LOCKS`, which needs the
-        // writer, so a host without one never meets this on a Core round.
+        // A host with no row writer keeps no tracked-lock rows: `load`
+        // refuses any it hands back. So a row write or removal for it is a
+        // no-op with nothing on disk to disagree with, as it is for an
+        // in-memory host (an empty callback table) cleaning up a lock SPV
+        // refused to send.
         if let Some(ref al_cs) = changeset.asset_locks {
-            let has_rows = !al_cs.asset_locks.is_empty() || !al_cs.removed.is_empty();
-            if has_rows && self.callbacks.on_persist_asset_locks_fn.is_none() {
-                outcome.record(1);
-            }
             // A removal deletes the row and its recipients: a later write of
             // that outpoint, this round's included, recreates the row, so its
             // recipients are no longer known to be stored. Forgotten before
@@ -3495,28 +3482,37 @@ impl PlatformWalletPersistence for FFIPersister {
                 }
             }
             // Which upserts may be sent at all, decided before the row
-            // writer sees any. Recipients with no slot to take them are sent
-            // only as a status-only update of a row the host still holds with
-            // exactly those recipients (read back by the last load, not
-            // removed since): the column is immutable and already stored. Any
-            // other such upsert is never sent, so a host that commits each
-            // callback on its own cannot recreate the row without its
-            // payees, and it fails the round.
+            // writer sees any. The row and its recipients arrive in separate
+            // callbacks, so an upsert carrying recipients may create (or
+            // recreate) the association only for a host that attests
+            // `ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS`: both slots, the row
+            // writer and a declared atomic round, which commits the two or
+            // neither. Any other host gets it only as a status-only update
+            // of a row it still holds with exactly those recipients (read
+            // back by the last load, not removed since): the column is
+            // immutable and already stored. Any other such upsert is never
+            // sent, so a host that commits each callback on its own cannot
+            // recreate the row without its payees, and it fails the round.
             let recipients_writer = self
                 .tracked_masternodes_callbacks
                 .persist_asset_lock_platform_address_recipients;
+            let records_recipients = self
+                .persistence_capabilities()
+                .contains(PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS);
             let rows: Vec<&platform_wallet::changeset::AssetLockEntry> = {
                 let loaded = self.loaded_platform_address_recipients.lock();
                 al_cs
                     .asset_locks
                     .values()
                     .filter(|entry| {
-                        let eligible = match (&entry.platform_address_recipients, recipients_writer)
-                        {
-                            (Some(recipients), None) => loaded
-                                .get(&(wallet_id, entry.out_point))
-                                .is_some_and(|stored| *stored == recipients.to_bytes()),
-                            (Some(_), Some(_)) | (None, _) => true,
+                        let eligible = match &entry.platform_address_recipients {
+                            Some(recipients) => {
+                                records_recipients
+                                    || loaded
+                                        .get(&(wallet_id, entry.out_point))
+                                        .is_some_and(|stored| *stored == recipients.to_bytes())
+                            }
+                            None => true,
                         };
                         if !eligible {
                             outcome.record_fatal();
@@ -4481,6 +4477,17 @@ impl PlatformWalletPersistence for FFIPersister {
             if out.wallets.contains_key(&entry.wallet_id) {
                 return Err(PersistenceError::backend(
                     "wallet restore: duplicate wallet ID",
+                ));
+            }
+            // A tracked-lock row the host cannot rewrite or delete would
+            // outlive the `Consumed` status and the sweep that end it, and
+            // reload as pending. Such a host stores no row writes (see
+            // `store`), so it may restore none.
+            if entry.tracked_asset_locks_count > 0
+                && self.callbacks.on_persist_asset_locks_fn.is_none()
+            {
+                return Err(PersistenceError::backend(
+                    "wallet restore: tracked asset locks restored without an asset-lock row writer",
                 ));
             }
             let (mut wallet_state, platform_address_state) = build_wallet_start_state(entry)?;
@@ -10070,24 +10077,30 @@ mod tests {
 
     // --- persists_durably: the fail-closed durability attestation ---
 
-    /// A host created with no declared capabilities (as
-    /// `platform_wallet_manager_create` makes it) but with its asset-lock row
-    /// writer wired stores the rows Core sync finds and sweeps, without
-    /// being granted `TRACKED_ASSET_LOCKS` and the payment paths it opens. A
-    /// host with no row writer stores none.
+    /// An in-memory host (an empty callback table, as Swift's
+    /// `modelContainer: nil`) keeps no tracked-lock rows, so the removal
+    /// that untracks a lock SPV refused to send is taken as a no-op: the
+    /// wallet goes on to release the lock's coins instead of stranding
+    /// them.
     #[test]
-    fn should_store_sync_rows_through_a_row_writer_the_host_did_not_declare() {
-        let writer = FFIPersister::new(PersistenceCallbacks {
-            on_persist_asset_locks_fn: Some(noop_asset_locks),
-            ..PersistenceCallbacks::default()
-        });
-        assert!(writer.stores_tracked_asset_lock_rows());
-        assert!(!writer
-            .persistence_capabilities()
-            .contains(PersistenceCapabilities::TRACKED_ASSET_LOCKS));
-
-        let no_writer = FFIPersister::new(PersistenceCallbacks::default());
-        assert!(!no_writer.stores_tracked_asset_lock_rows());
+    fn should_take_a_lock_removal_on_an_in_memory_host() {
+        let in_memory = FFIPersister::new(PersistenceCallbacks::default());
+        in_memory
+            .store(
+                [42; 32],
+                PlatformWalletChangeSet {
+                    asset_locks: Some(platform_wallet::changeset::AssetLockChangeSet {
+                        removed: [dashcore::OutPoint::new(
+                            dashcore::Txid::from_byte_array([6; 32]),
+                            0,
+                        )]
+                        .into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .expect("nothing kept, nothing to delete");
     }
 
     unsafe extern "C" fn noop_begin(_ctx: *mut c_void, _wallet_id: *const u8) -> i32 {
@@ -12716,9 +12729,41 @@ mod tests {
             .persistence_capabilities()
             .contains(PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS));
         writer
-            .store([42; 32], changeset)
+            .store([42; 32], changeset.clone())
             .expect("recipient sidecar persisted with the base row");
         assert_eq!(seen, Some(recipients.to_bytes()));
+
+        // A host with both slots that commits each callback on its own (no
+        // declared atomic round) cannot create the association, as after a
+        // removal: the upsert reaches neither the row writer nor the
+        // sidecar, and the round fails, so no row is stored without its
+        // payees.
+        static ROW_WRITES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        unsafe extern "C" fn counting_asset_locks(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const AssetLockEntryFFI,
+            upserts_count: usize,
+            _: *const [u8; 36],
+            _: usize,
+        ) -> i32 {
+            ROW_WRITES.fetch_add(upserts_count, std::sync::atomic::Ordering::SeqCst);
+            0
+        }
+        let mut non_atomic_seen: Option<Vec<u8>> = None;
+        let non_atomic = FFIPersister::new_with_persistence_capabilities_and_extensions(
+            PersistenceCallbacks {
+                context: std::ptr::addr_of_mut!(non_atomic_seen).cast(),
+                on_persist_asset_locks_fn: Some(counting_asset_locks),
+                ..callbacks()
+            },
+            PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS,
+            extensions,
+        );
+        assert!(non_atomic.store([42; 32], changeset).is_err());
+        assert_eq!(ROW_WRITES.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(non_atomic_seen, None);
+        drop(non_atomic);
 
         let not_attested = |callbacks: PersistenceCallbacks,
                             declared: PersistenceCapabilities,
@@ -13108,13 +13153,15 @@ mod tests {
             ..Default::default()
         };
 
-        // No row writer: no row write is acknowledged, whether it carries the
-        // recipients the load read back, none, or is a removal.
+        // No row writer: the host cannot rewrite or delete a tracked-lock
+        // row, so it may restore none, and the load fails. It keeps no rows,
+        // so a row write or removal is a no-op; one carrying recipients is
+        // still refused, as nothing records them.
         let no_writer = reader(false);
-        no_writer.load().expect("saved payees load");
+        assert!(no_writer.load().is_err(), "a restored row with no writer");
         assert!(store(&no_writer, consumed(Some(&recipients))).is_err());
-        assert!(store(&no_writer, consumed(None)).is_err());
-        assert!(store(&no_writer, removal()).is_err());
+        store(&no_writer, consumed(None)).expect("nothing kept, nothing to update");
+        store(&no_writer, removal()).expect("nothing kept, nothing to delete");
 
         // With the row writer, the row read back advances status-only.
         let writer = reader(true);

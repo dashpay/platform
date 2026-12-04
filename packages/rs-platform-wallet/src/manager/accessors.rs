@@ -180,8 +180,7 @@ pub struct TrackedAssetLockSnapshot {
     /// recipient.
     pub identity_recipient_unassigned: bool,
     /// An external Platform-address funding (lock type 4) that recorded the
-    /// addresses it pays; a resume pays exactly those and refuses any other
-    /// (`TrackedAssetLock::platform_address_recipients`).
+    /// addresses it pays (`TrackedAssetLock::platform_address_recipients`).
     pub has_platform_address_recipients: bool,
 }
 

@@ -193,7 +193,32 @@ impl serde::Serialize for PlatformAddressRecipients {
 #[cfg(feature = "serde")]
 impl<'de> serde::Deserialize<'de> for PlatformAddressRecipients {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let bytes = <Vec<u8> as serde::Deserialize>::deserialize(deserializer)?;
+        // `serialize_bytes` reaches a binary format (CBOR) as a byte string
+        // and a text one (JSON) as an array, so the reader takes both.
+        struct StoredBytes;
+        impl<'de> serde::de::Visitor<'de> for StoredBytes {
+            type Value = Vec<u8>;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("the stored bytes of Platform-address recipients")
+            }
+            fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Vec<u8>, E> {
+                Ok(bytes.to_vec())
+            }
+            fn visit_byte_buf<E: serde::de::Error>(self, bytes: Vec<u8>) -> Result<Vec<u8>, E> {
+                Ok(bytes)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Vec<u8>, A::Error> {
+                let mut bytes = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(4096));
+                while let Some(byte) = seq.next_element()? {
+                    bytes.push(byte);
+                }
+                Ok(bytes)
+            }
+        }
+        let bytes = deserializer.deserialize_byte_buf(StoredBytes)?;
         Self::from_bytes(&bytes).map_err(serde::de::Error::custom)
     }
 }
@@ -209,6 +234,26 @@ mod tests {
             (PlatformAddress::P2sh([0x01; 20]), Some(7)),
         ]))
         .expect("one remainder")
+    }
+
+    /// A binary format hands the stored form back as a byte string, a text
+    /// one as a sequence; both restore the same recipients.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn should_deserialize_recipients_from_a_byte_string_and_a_sequence() {
+        use serde::Deserialize;
+
+        let stored = recipients().to_bytes();
+        let from_bytes =
+            PlatformAddressRecipients::deserialize(serde::de::value::BytesDeserializer::<
+                serde::de::value::Error,
+            >::new(&stored))
+            .expect("a byte string");
+        assert_eq!(from_bytes, recipients());
+
+        let json = serde_json::to_string(&recipients()).expect("serializes");
+        let from_seq: PlatformAddressRecipients = serde_json::from_str(&json).expect("a sequence");
+        assert_eq!(from_seq, recipients());
     }
 
     #[test]

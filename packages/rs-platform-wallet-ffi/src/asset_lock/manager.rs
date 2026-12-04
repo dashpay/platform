@@ -60,14 +60,10 @@ pub struct TrackedAssetLockFFI {
     /// query tells the wallet whether it did, so hosts should not present it
     /// as recoverable. It may still be assigned with the acknowledgement.
     pub identity_recipient_unassigned: bool,
-    /// Whether the lock is an external Platform-address funding (funding type
-    /// 4) that recorded the addresses it pays (read them with
-    /// `platform_wallet_get_asset_lock_platform_address_recipients`). A
-    /// resume pays exactly those and refuses anything else, an owned funding
-    /// included, with `ErrorAssetLockRecipientMismatch`; resume it with
-    /// `platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer`.
-    /// False for other funding types and for an owned Platform-address
-    /// funding.
+    /// Whether this tracked lock records Platform-address recipients (an
+    /// external Platform-address funding, funding type 4). Read them with
+    /// `platform_wallet_get_asset_lock_platform_address_recipients`. False
+    /// for other funding types and for an owned Platform-address funding.
     pub has_platform_address_recipients: bool,
 }
 

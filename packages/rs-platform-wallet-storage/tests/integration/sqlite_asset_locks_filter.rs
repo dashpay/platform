@@ -1090,10 +1090,17 @@ fn should_fail_the_load_when_stored_platform_address_recipients_are_malformed() 
         [vec![0x09_u8, 0, 1]],
     )
     .unwrap();
+    let err = asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
+        .expect_err("a malformed record fails the load");
+    // The decoder's reason survives as the error's source.
     assert!(
-        asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
-            .is_err()
+        matches!(
+            err,
+            platform_wallet_storage::WalletStorageError::PlatformAddressRecipientsDecode { .. }
+        ),
+        "{err:?}"
     );
+    assert!(std::error::Error::source(&err).is_some());
 }
 
 /// A completed external funding stays a consumed tombstone across a restart,
@@ -1143,6 +1150,48 @@ fn should_restore_consumed_external_fundings_that_record_their_recipients() {
     assert!(
         !locks[&0].contains_key(&owned),
         "a consumed row without recipients stays out of the feed"
+    );
+}
+
+/// A late live snapshot carrying the recipients, flushed after the
+/// recipient-less `Consumed` one, leaves the row a folded write leaves: still
+/// consumed, with the recipients filled in, so the tombstone is restored.
+#[test]
+fn should_fill_late_recipients_on_a_consumed_row() {
+    let (persister, _tmp, path) = fresh_persister();
+    let w = wid(0xB3);
+    ensure_wallet_meta(&persister, &w);
+    let paid = op(0x42);
+    for row in [
+        external_funding(paid, AssetLockStatus::Consumed, None),
+        external_funding(paid, AssetLockStatus::Broadcast, Some(0x25)),
+    ] {
+        persister
+            .store(
+                w,
+                platform_wallet::changeset::PlatformWalletChangeSet {
+                    asset_locks: Some(AssetLockChangeSet {
+                        asset_locks: [(paid, row)].into_iter().collect(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        persister.flush(w).unwrap();
+    }
+    drop(persister);
+
+    let persister = reopen(&path);
+    let conn = persister.lock_conn_for_test();
+    let locks =
+        asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
+            .unwrap();
+    let restored = &locks[&0][&paid];
+    assert_eq!(restored.status, AssetLockStatus::Consumed);
+    assert_eq!(
+        restored.platform_address_recipients,
+        Some(platform_address_recipients(0x25))
     );
 }
 
