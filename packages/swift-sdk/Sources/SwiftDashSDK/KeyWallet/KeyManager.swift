@@ -317,12 +317,19 @@ public final class KeyManager: Sendable {
 
   /// Pick a public key on `identity` that has signable private
   /// material on the device, WITHOUT extracting the private-key
-  /// bytes. Companion to `findKeyWithPrivateKey` for callers that
-  /// only need the `keyId` (because the actual signing happens via
-  /// `KeychainSigner`'s callback, not via raw bytes pulled out
-  /// here). Same candidate ranking + same dual-scheme keychain
-  /// presence check, just discarding the bytes once they're
-  /// confirmed to exist.
+  /// bytes, for callers that only need the `keyId` (because the
+  /// actual signing happens via `KeychainSigner`'s callback, not via
+  /// raw bytes pulled out here). Candidates are ranked as
+  /// `rankSigningCandidates` ranks them, then checked with the
+  /// dual-scheme keychain presence check, discarding the bytes once
+  /// they're confirmed to exist.
+  ///
+  /// A candidate whose key type Rust does not sign with a stored
+  /// private key (`IdentityPrivateKeySigner.signsKeyType`, the
+  /// predicate `KeychainSigner` refuses such a key with, for example
+  /// a BLS or ML-KEM key) is skipped before its private key is
+  /// looked up, so no private key bytes are read for a key the
+  /// signer would refuse.
   ///
   /// Returns `nil` when no candidate has private material the
   /// signer trampoline could later resolve. Surface that as a
@@ -348,7 +355,7 @@ public final class KeyManager: Sendable {
       minimumSecurityLevel: minimumSecurityLevel,
       preferCritical: preferCritical
     )
-    for candidate in candidates {
+    for candidate in candidates where IdentityPrivateKeySigner.signsKeyType(candidate.keyType.rawValue) {
       if (try? getPrivateKey(for: identity, keyIndex: candidate.id)) != nil {
         return candidate
       }
