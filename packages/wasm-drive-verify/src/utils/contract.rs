@@ -1,27 +1,27 @@
 //! The data contract a caller hands a verifier.
 
 use dpp::data_contract::DataContract;
-use dpp::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 
 /// The contract `contract_bytes` hold, for a verifier that reads a proof with it.
 ///
 /// The bytes are the caller's, most often the answer of a `getDataContract` query, so nothing
-/// vouches for them, and they are read by DPP's reader for such bytes, asked for full
-/// validation as these verifiers always asked. This crate is built without the rules of
+/// vouches for them, and the contract is one a node holds, opened again to read a proof with:
+/// DPP reopens it (`DataContract::reopen_untrusted`). This crate is built without the rules of
 /// registration (`dpp/validation`), and DPP reads accordingly: a contract of JSON schemas
-/// with the checks such a build has, as before, and a contract of typed definitions (format
-/// version 3, what a node answers with from protocol version 16), which has none of them
-/// without the feature, with the read bounded to the size and the build of a contract a node
-/// stores. Which read a format gets is DPP's to say, not this crate's.
+/// with the checks such a build has, as these verifiers always read it, and a contract of
+/// typed definitions (format version 3, what a node answers with from protocol version 16),
+/// which has none of them without the feature, with the read bounded to the size and the
+/// build of a contract a node stores. Which read a format gets is DPP's to say, not this
+/// crate's.
 // The error is DPP's, as large as it is there, and every caller turns it into a message
 #[allow(clippy::result_large_err)]
 pub fn data_contract_from_caller_bytes(
     contract_bytes: &[u8],
     platform_version: &PlatformVersion,
 ) -> Result<DataContract, ProtocolError> {
-    DataContract::versioned_deserialize_untrusted(contract_bytes, true, platform_version)
+    DataContract::reopen_untrusted(contract_bytes, platform_version)
 }
 
 #[cfg(test)]
@@ -33,6 +33,7 @@ mod tests {
     use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
     use dpp::serialization::{
         PlatformDeserializableWithBytesLenFromVersionedStructureUntrusted,
+        PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted,
         PlatformLimitDeserializableFromVersionedStructureUntrusted,
         PlatformSerializableWithPlatformVersion,
     };
@@ -74,32 +75,74 @@ mod tests {
             assert!(read.document_type_for_name("domain").is_ok());
             assert_eq!(read, dpns, "protocol version {protocol_version}");
 
-            // The reader an extended document reads its contract with asks for full
-            // validation too, and reads the same answer in this build
-            let (read, consumed) = DataContract::versioned_deserialize_with_bytes_len_untrusted(
-                &bytes,
-                true,
-                platform_version,
-            )
-            .unwrap_or_else(|error| {
-                panic!("protocol version {protocol_version}: the answer is not read: {error}")
-            });
+            // An extended document reopens its contract too, with the bytes that follow it,
+            // and reads the same answer in this build
+            let mut followed = bytes.clone();
+            followed.extend_from_slice(b"what follows");
+            let (read, consumed) =
+                DataContract::reopen_with_bytes_len_untrusted(&followed, platform_version)
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "protocol version {protocol_version}: the answer is not read: {error}"
+                        )
+                    });
             assert_eq!(consumed, bytes.len());
+            assert_eq!(read, dpns, "protocol version {protocol_version}");
+
+            // Asked for no validation, the reader of untrusted bytes reads it in every build
+            let read =
+                DataContract::versioned_deserialize_untrusted(&bytes, false, platform_version)
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "protocol version {protocol_version}: the answer is not read: {error}"
+                        )
+                    });
             assert_eq!(read, dpns, "protocol version {protocol_version}");
         }
     }
 
-    /// The reader with a decoding limit of its own promises its callers validation, so it
-    /// gives a contract of typed definitions what the build that registers one gives it: the
-    /// contract where the rules of registration are compiled, and a refusal as not supported
-    /// where they are not, as when this crate is built alone. The reader these verifiers use
-    /// reads the same bytes in either build.
+    /// What each reader asked for full validation makes of `bytes`, and what the build that
+    /// registers a contract makes of the contract they hold: a contract, or the text of the
+    /// refusal.
+    fn validated_reads(
+        bytes: &[u8],
+        format: DataContractInSerializationFormat,
+        platform_version: &PlatformVersion,
+    ) -> (
+        Result<DataContract, String>,
+        [Result<DataContract, String>; 3],
+    ) {
+        let text = |error: ProtocolError| error.to_string();
+        (
+            DataContract::try_from_platform_versioned(format, true, &mut vec![], platform_version)
+                .map_err(text),
+            [
+                DataContract::versioned_deserialize_untrusted(bytes, true, platform_version)
+                    .map_err(text),
+                DataContract::versioned_deserialize_with_bytes_len_untrusted(
+                    bytes,
+                    true,
+                    platform_version,
+                )
+                .map(|(contract, _)| contract)
+                .map_err(text),
+                DataContract::versioned_limit_deserialize_untrusted(bytes, platform_version)
+                    .map_err(text),
+            ],
+        )
+    }
+
+    /// A reader asked for full validation gives a contract of typed definitions what the
+    /// build that registers one gives it: the contract where the rules of registration are
+    /// compiled, and a refusal as not supported where they are not, as when this crate is
+    /// built alone. Full validation means the same in every build. The verifiers reopen the
+    /// contract instead, and read the same bytes in either build.
     ///
     /// Which of the two builds this is depends on what is built with the crate (a whole
     /// workspace enables `dpp/validation` for every member), so the registering build is
-    /// asked, and the limited reader held to its answer.
+    /// asked, and each validating reader held to its answer.
     #[test]
-    fn should_give_definitions_what_registration_gives_in_the_reader_that_promises_validation() {
+    fn should_give_definitions_what_registration_gives_in_every_reader_asked_to_validate() {
         let platform_version = PlatformVersion::latest();
         let dpns = load_system_data_contract(SystemDataContract::DPNS, platform_version)
             .expect("expected the DPNS contract");
@@ -111,7 +154,7 @@ mod tests {
         let DataContractInSerializationFormat::V3(definitions) = &mut format else {
             panic!("expected a contract of typed definitions");
         };
-        // One small document type, so the contract decodes within that reader's limit
+        // One small document type, so the contract decodes within the limited reader's limit
         definitions
             .document_definitions
             .retain(|name, _| name == "preorder");
@@ -119,41 +162,100 @@ mod tests {
         let bytes = dpp::bincode::encode_to_vec(&format, PLATFORM_BINCODE_CONFIG)
             .expect("expected the contract to encode");
 
-        let read = data_contract_from_caller_bytes(&bytes, platform_version)
+        let reopened = data_contract_from_caller_bytes(&bytes, platform_version)
             .expect("expected the verifiers' reader to read the contract");
-        assert!(read.document_type_for_name("preorder").is_ok());
+        assert!(reopened.document_type_for_name("preorder").is_ok());
 
-        let registered =
-            DataContract::try_from_platform_versioned(format, true, &mut vec![], platform_version);
-        let limited = DataContract::versioned_limit_deserialize_untrusted(&bytes, platform_version);
-        match (registered, limited) {
-            (Ok(registered), Ok(limited)) => {
-                assert_eq!(limited, registered);
-                assert_eq!(limited, read);
-            }
-            (Err(registered), Err(limited)) => {
-                // A build without the rules of registration: no other refusal is expected
-                // of this contract
-                assert!(
-                    matches!(registered, ProtocolError::NotSupported(_)),
-                    "{registered}"
-                );
-                assert!(
-                    matches!(limited, ProtocolError::NotSupported(_)),
-                    "{limited}"
-                );
-                assert_eq!(limited.to_string(), registered.to_string());
-            }
-            (registered, limited) => panic!(
-                "the registering build gives {:?} and the limited reader {:?}",
-                registered
-                    .map(|_| "a contract")
-                    .map_err(|error| error.to_string()),
-                limited
-                    .map(|_| "a contract")
-                    .map_err(|error| error.to_string()),
+        let (registered, read) = validated_reads(&bytes, format, platform_version);
+        for read in read {
+            assert_eq!(read, registered);
+        }
+        match registered {
+            Ok(registered) => assert_eq!(registered, reopened),
+            // A build without the rules of registration: no other refusal is expected of
+            // this contract
+            Err(refusal) => assert!(
+                refusal.contains("only with the `validation` feature"),
+                "{refusal}"
             ),
         }
+    }
+
+    /// A contract of typed definitions whose key requirement is bound to a document type the
+    /// contract does not have is no contract registration admits. No reader asked for full
+    /// validation gives it, in any build: it is refused under the rules of registration where
+    /// they are compiled, and as not supported where they are not. Reopened, it is refused
+    /// where those rules are compiled, and read without them where they are not, as a
+    /// contract a node answered with is.
+    #[test]
+    fn should_never_give_unvalidated_definitions_to_a_reader_asked_to_validate() {
+        let platform_version = PlatformVersion::latest();
+        let schemas_version = PlatformVersion::get(15).expect("expected protocol version 15");
+        let charters =
+            load_system_data_contract(SystemDataContract::ModerationCharters, schemas_version)
+                .expect("expected the moderation charters contract");
+        let with_schemas = bound_to_no_document_type(&answered(&charters, schemas_version));
+        // Read without validation, and written as the definitions it declares
+        let unvalidated =
+            DataContract::versioned_deserialize_untrusted(&with_schemas, false, platform_version)
+                .expect("expected the contract to be read without validation");
+        let format = DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+            &unvalidated,
+            platform_version,
+        )
+        .expect("expected the contract as typed definitions");
+        let bytes = dpp::bincode::encode_to_vec(&format, PLATFORM_BINCODE_CONFIG)
+            .expect("expected the contract to encode");
+        assert_eq!(bytes[0], 3);
+
+        let (registered, read) = validated_reads(&bytes, format, platform_version);
+        let refusal = registered.expect_err("expected registration to refuse the contract");
+        let validates = !refusal.contains("only with the `validation` feature");
+        if validates {
+            assert!(refusal.contains("boundTo"), "{refusal}");
+        }
+        for (reader, read) in ["whole", "with what follows", "limited"]
+            .into_iter()
+            .zip(read)
+        {
+            let read = read.expect_err("expected a reader asked to validate to refuse it");
+            // The limited reader refuses a contract of this size before it reads it
+            if reader != "limited" {
+                assert_eq!(read, refusal, "{reader}");
+            }
+        }
+
+        let reopened = data_contract_from_caller_bytes(&bytes, platform_version);
+        if validates {
+            let error = reopened.expect_err("expected the contract to be refused when reopened");
+            assert!(error.to_string().contains("boundTo"), "{error}");
+        } else {
+            reopened.expect("expected the contract to be reopened without validation");
+        }
+    }
+
+    /// `answer`, a contract of JSON schemas as a node answers with it, with every `boundTo`
+    /// naming a document type the contract does not have, in a name of the same length.
+    fn bound_to_no_document_type(answer: &[u8]) -> Vec<u8> {
+        let bound = b"submittedCharter";
+        let unbound = b"submittedCharteR";
+        let mut edited = answer.to_vec();
+        let mut replaced = 0;
+        let mut at = 0;
+        while at + bound.len() <= edited.len() {
+            // The key requirement's value, not the document type's own name: it follows the
+            // key `boundTo` and its one length byte
+            if &edited[at..at + bound.len()] == bound
+                && at >= 9
+                && &edited[at - 9..at - 2] == b"boundTo"
+            {
+                edited[at..at + bound.len()].copy_from_slice(unbound);
+                replaced += 1;
+            }
+            at += 1;
+        }
+        assert!(replaced > 0, "expected a key requirement bound to the type");
+        edited
     }
 
     /// A contract of JSON schemas is still read with the checks a build without the rules of
@@ -170,26 +272,7 @@ mod tests {
         data_contract_from_caller_bytes(&bytes, platform_version)
             .expect("expected the contract as answered to be read");
 
-        // Every `boundTo` of the contract now names a document type it does not have, in a
-        // name of the same length
-        let bound = b"submittedCharter";
-        let unbound = b"submittedCharteR";
-        let mut edited = bytes.clone();
-        let mut replaced = 0;
-        let mut at = 0;
-        while at + bound.len() <= edited.len() {
-            // The key requirement's value, not the document type's own name: it follows the
-            // key `boundTo` and its one length byte
-            if &edited[at..at + bound.len()] == bound
-                && at >= 9
-                && &edited[at - 9..at - 2] == b"boundTo"
-            {
-                edited[at..at + bound.len()].copy_from_slice(unbound);
-                replaced += 1;
-            }
-            at += 1;
-        }
-        assert!(replaced > 0, "expected a key requirement bound to the type");
+        let edited = bound_to_no_document_type(&bytes);
         let error = data_contract_from_caller_bytes(&edited, platform_version)
             .expect_err("expected the contract to be refused");
         assert!(error.to_string().contains("boundTo"), "{error}");
