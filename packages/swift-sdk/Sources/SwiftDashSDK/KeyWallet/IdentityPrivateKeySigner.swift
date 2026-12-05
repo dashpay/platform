@@ -34,7 +34,8 @@ enum IdentityPrivateKeySigner {
     ///     bytes the signer callback received (20 bytes for an
     ///     `ECDSA_HASH160` key such as a masternode voting address).
     ///   - privateKeyBuffer: The private key, borrowed from the caller. A
-    ///     local copy is zeroed before returning, and Rust zeroes its own.
+    ///     local copy, the only one Rust reads (it does not copy the key), is
+    ///     zeroed before returning.
     ///   - network: Passed to Rust's private key check; it does not change a
     ///     signature.
     /// - Returns: The signature.

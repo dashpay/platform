@@ -358,7 +358,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWith
                 net_from_ord(network),
             )
         };
-        // Rust copied the key into its own zeroizing buffer; zero this copy now.
+        // Rust read the key in place and kept no copy; zero this one now.
         drop(private_key);
 
         unsafe { unwrap_signature(env, signed) }
