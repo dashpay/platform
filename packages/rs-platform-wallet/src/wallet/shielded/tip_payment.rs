@@ -33,6 +33,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::OwnedMutexGuard;
+use tracing::warn;
 
 use dash_sdk::platform::dpns_usernames::normalize_dpns_label;
 use dpp::balances::credits::CREDITS_PER_DUFF;
@@ -223,6 +224,16 @@ pub(super) fn recipient_change(
         Some(previous) if previous == *current => ShieldedTipRecipientChange::Unchanged,
         Some(previous) => ShieldedTipRecipientChange::Changed { previous },
     }
+}
+
+/// Whether `error` is «the plan no longer holds»
+/// ([`PlatformWalletError::ShieldedPlanChanged`]), also when it comes
+/// wrapped as refused before the dispatch.
+fn is_plan_refusal(error: &PlatformWalletError) -> bool {
+    matches!(
+        error.dispatched_source(),
+        PlatformWalletError::ShieldedPlanChanged { .. }
+    )
 }
 
 /// The recipient `wallet_id` last confirmed for `label`, if any.
@@ -777,7 +788,7 @@ impl PlatformWallet {
         // Everything up to the transfer only checks and records what the
         // user confirmed: nothing is built or sent, so each refusal here is
         // proven before the dispatch. The transfer classes its own.
-        let keyset = async {
+        let (keyset, previous) = async {
             // Refused before the recipient is recorded as confirmed: the
             // transfer would refuse it only afterwards.
             if amount == 0 {
@@ -802,7 +813,7 @@ impl PlatformWallet {
                         .to_string(),
                 ));
             }
-            {
+            let previous = {
                 let mut store = coordinator.store().write().await;
                 let previous = confirmed_recipient(&store, self.wallet_id(), label)?;
                 let unresolved = unresolved_transfer_recipients(&store, self.wallet_id(), &keys)?;
@@ -810,29 +821,78 @@ impl PlatformWallet {
                     return Err(PlatformWalletError::ShieldedTipPending);
                 }
                 // What the user confirmed becomes the recipient on file for the
-                // name, whatever happens to the payment.
+                // name, whatever happens to the payment, except a refusal of its
+                // plan, which puts `previous` back (`undo_plan_refusal`).
                 store.confirm_tip_recipient(
                     self.wallet_id(),
                     label,
                     &(recipient.identity_id.to_buffer(), recipient.address),
                 )?;
-            }
-            Ok(keyset)
+                previous
+            };
+            Ok((keyset, previous))
         }
         .await
         .map_err(PlatformWalletError::before_dispatch)?;
-        self.shielded_transfer_once_claimed(
-            coordinator,
-            &keyset,
-            account,
-            &recipient.address,
-            amount,
-            memo,
-            prover,
-            expected_plan,
-            || self.ensure_tip_source_selects(seed, source, account),
-        )
-        .await
+        let result = self
+            .shielded_transfer_once_claimed(
+                coordinator,
+                &keyset,
+                account,
+                &recipient.address,
+                amount,
+                memo,
+                prover,
+                expected_plan,
+                || self.ensure_tip_source_selects(seed, source, account),
+            )
+            .await;
+        match result {
+            Err(refusal) if expected_plan.is_some() && is_plan_refusal(&refusal) => {
+                self.undo_plan_refusal(coordinator, seed, source, account, label, previous, refusal)
+                    .await
+            }
+            other => other,
+        }
+    }
+
+    /// End a plan-bound tip that `refusal`, «the plan no longer holds»,
+    /// refused after its recipient was recorded. The paying account is
+    /// checked first, as the tip checks it once its notes are claimed: when
+    /// `source` no longer selects `account`, that refusal is returned and the
+    /// recipient stays recorded, as for the tip without a plan. Otherwise the
+    /// recipient on file for `label` is put back to `previous`, what it was
+    /// before the call, and `refusal` is returned. A put-back that fails is
+    /// logged and leaves the confirmed recipient on file; `refusal` is still
+    /// the result.
+    #[allow(clippy::too_many_arguments)]
+    async fn undo_plan_refusal(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        seed: &[u8],
+        source: ShieldedTipSource,
+        account: u32,
+        label: &str,
+        previous: Option<ShieldedTipRecipient>,
+        refusal: PlatformWalletError,
+    ) -> Result<(), PlatformWalletError> {
+        self.ensure_tip_source_selects(seed, source, account)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let previous = previous.map(|r| (r.identity_id.to_buffer(), r.address));
+        let restored = coordinator.store().write().await.restore_tip_recipient(
+            self.wallet_id(),
+            label,
+            previous.as_ref(),
+        );
+        if let Err(error) = restored {
+            warn!(
+                operation = "shielded tip",
+                error = %error,
+                "could not put back the recipient on file after a plan refusal"
+            );
+        }
+        Err(refusal)
     }
 
     /// Refuse unless `source` still selects `account`
