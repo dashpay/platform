@@ -677,7 +677,7 @@ impl PlatformAddress {
     /// For P2PQSH addresses:
     /// - The witness must be `AddressWitness::P2pqsh`, which lists every key of the set
     /// - The set must be one an address can be spent from (`AddressKeySet::new`): its size,
-    ///   its threshold, its key types, and classical keys fewer than the threshold
+    ///   its threshold and its key types (`ML_DSA_65` and `SLH_DSA_SHA2_128S`)
     /// - The threshold and the keys must hash to this address
     /// - Exactly `threshold` of the keys must sign, each with a signature valid for the
     ///   signable bytes under the signing context of a set
@@ -921,8 +921,7 @@ impl PlatformAddress {
                         key_hash,
                     });
                 }
-                // The rules of a set: its threshold, its key types, and classical keys fewer
-                // than the threshold.
+                // The rules of a set: its threshold and its key types.
                 let key_set = AddressKeySet::new(*threshold, set_keys, platform_version)?;
                 // The hash before any signature: a set that is not this address's costs its
                 // hashing and no signature verification.
@@ -966,7 +965,7 @@ impl PlatformAddress {
                             e
                         ))
                     })?;
-                    operations.count_key_set_signature(*key_type, signable_bytes.len());
+                    operations.count_key_set_signature(*key_type);
                 }
 
                 Ok(operations)

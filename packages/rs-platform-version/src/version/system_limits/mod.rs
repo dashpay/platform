@@ -690,7 +690,7 @@ pub struct SystemLimits {
     pub max_history_migration_batch_operations: Option<u32>,
     /// Most keys a `P2pqsh` platform address may be the hash of: a witness that spends from
     /// one lists every key of the set, and one listing more is refused. Read by
-    /// `AddressKeySet::validate` from protocol version 16; `None` in the earlier tables,
+    /// `AddressKeySet::new` from protocol version 16; `None` in the earlier tables,
     /// where no such address or witness decodes.
     pub max_p2pqsh_keys: Option<u8>,
 }

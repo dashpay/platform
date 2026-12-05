@@ -11,26 +11,21 @@
 //! keys that sign it: two of three ML-DSA-65 keys are 3,904 bytes of key and one hash, where
 //! three keys would be 5,856.
 //!
-//! A set may hold one classical key type, `ECDSA_SECP256K1`, beside the post-quantum ones, so
-//! that a key pair of each kind can be required together. Classical keys must number fewer
-//! than the threshold: whatever keys sign, at least one of them is post-quantum, and the
-//! classical keys of a set can never spend alone.
+//! A set holds post-quantum keys only: `ML_DSA_65` and `SLH_DSA_SHA2_128S`. A set of one key
+//! of each scheme with a threshold of one is a key with a backup of another scheme.
 //!
-//! A key of a set signs the signable bytes of its transition under [`P2PQSH_SIGNING_CONTEXT`]:
-//! a post-quantum key as the context string of its scheme, and an ECDSA key by signing the
-//! context string followed by the signable bytes. A signature made for a set is therefore not
-//! a witness of the `P2pqkh` or the `P2pkh` address of the same key, and neither of those is a
-//! signature for a set. Without that, a co-signer who builds a transition that also spends from
-//! a signer's own address could use the signature it was handed for the set to spend from that
+//! A key of a set signs the signable bytes of its transition under [`P2PQSH_SIGNING_CONTEXT`],
+//! as the context string of its scheme. A signature made for a set is therefore not a witness
+//! of the `P2pqkh` address of the same key, and a witness of that address is not a signature
+//! for a set. Without that, a co-signer who builds a transition that also spends from a
+//! signer's own address could use the signature it was handed for the set to spend from that
 //! address too.
 
 use crate::address_funds::PlatformAddress;
 use crate::identity::KeyType;
-use crate::util::{ecdsa, ml_dsa_65, slh_dsa_sha2_128s};
+use crate::util::{ml_dsa_65, slh_dsa_sha2_128s};
 use crate::ProtocolError;
-use dashcore::crypto::ecdsa::EcdsaSecretKey;
 use dashcore::hashes::{sha256, sha256t, HashEngine};
-use dashcore::signer;
 use platform_version::version::PlatformVersion;
 
 /// The size of the hash of a `P2pqsh` address, and of the hash of each key of its set.
@@ -63,34 +58,19 @@ impl sha256t::Tag for P2pqshKeyHashTag {
 /// The context a key of a set signs under.
 pub const P2PQSH_SIGNING_CONTEXT: &[u8] = b"DASH_PLATFORM_ADDRESS_SET";
 
-/// The size of a compressed secp256k1 public key, the form an ECDSA key of a set is given in.
-const ECDSA_PUBLIC_KEY_SIZE: usize = 33;
-
-/// How a key type may be used in a set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeyKind {
-    /// A signature scheme that stays secure against a quantum computer.
-    PostQuantum,
-    /// A signature scheme that does not, admitted so a set can require one beside a
-    /// post-quantum key.
-    Classical,
-}
-
-/// How a `P2pqsh` set may use a key of `key_type` and the size of an encoded public key of
-/// the type, or `None` when a set may not hold one. A key encapsulation key signs nothing, a
-/// hash of a key is not a key, and the other classical key types are not signature schemes
-/// Platform verifies from a public key alone.
+/// The size of an encoded public key of `key_type`, or `None` when a `P2pqsh` set may not
+/// hold a key of the type. A set holds post-quantum signature keys only: an ECDSA or a BLS
+/// key does not stay secure against a quantum computer, a key encapsulation key signs
+/// nothing, and a hash of a key is not a key.
 ///
 /// The one place that says which key types a set may hold. The match is exhaustive on
 /// purpose: a key type added later does not compile until it says whether a set may hold it.
-const fn key_kind_and_size(key_type: KeyType) -> Option<(KeyKind, usize)> {
+const fn public_key_size(key_type: KeyType) -> Option<usize> {
     match key_type {
-        KeyType::ML_DSA_65 => Some((KeyKind::PostQuantum, ml_dsa_65::PUBLIC_KEY_SIZE)),
-        KeyType::SLH_DSA_SHA2_128S => {
-            Some((KeyKind::PostQuantum, slh_dsa_sha2_128s::PUBLIC_KEY_SIZE))
-        }
-        KeyType::ECDSA_SECP256K1 => Some((KeyKind::Classical, ECDSA_PUBLIC_KEY_SIZE)),
-        KeyType::BLS12_381
+        KeyType::ML_DSA_65 => Some(ml_dsa_65::PUBLIC_KEY_SIZE),
+        KeyType::SLH_DSA_SHA2_128S => Some(slh_dsa_sha2_128s::PUBLIC_KEY_SIZE),
+        KeyType::ECDSA_SECP256K1
+        | KeyType::BLS12_381
         | KeyType::ECDSA_HASH160
         | KeyType::BIP13_SCRIPT_HASH
         | KeyType::EDDSA_25519_HASH160
@@ -102,7 +82,7 @@ const fn key_kind_and_size(key_type: KeyType) -> Option<(KeyKind, usize)> {
 
 fn key_type_not_allowed(key_type: KeyType) -> ProtocolError {
     ProtocolError::AddressWitnessError(format!(
-        "a P2PQSH key set does not take a key of type {key_type}: it takes ML_DSA_65, SLH_DSA_SHA2_128S and ECDSA_SECP256K1 keys"
+        "a P2PQSH key set does not take a key of type {key_type}: it takes ML_DSA_65 and SLH_DSA_SHA2_128S keys"
     ))
 }
 
@@ -126,16 +106,9 @@ pub struct AddressKeySet {
 }
 
 impl AddressKeySet {
-    /// Whether a set may hold a key of `key_type`: `ML_DSA_65`, `SLH_DSA_SHA2_128S` and
-    /// `ECDSA_SECP256K1`.
+    /// Whether a set may hold a key of `key_type`: `ML_DSA_65` and `SLH_DSA_SHA2_128S`.
     pub const fn is_allowed_key_type(key_type: KeyType) -> bool {
-        key_kind_and_size(key_type).is_some()
-    }
-
-    /// Whether `key_type` is a post-quantum signature scheme a set may hold. At least one key
-    /// of these types signs every spend from a set.
-    pub const fn is_post_quantum_key_type(key_type: KeyType) -> bool {
-        matches!(key_kind_and_size(key_type), Some((KeyKind::PostQuantum, _)))
+        public_key_size(key_type).is_some()
     }
 
     /// The set of `threshold` and `keys`.
@@ -144,9 +117,7 @@ impl AddressKeySet {
     /// `AddressWitnessError` when the set is not one an address can be spent from:
     /// - it holds no key, or more than `max_p2pqsh_keys`;
     /// - the threshold is zero or more than the number of keys;
-    /// - a key is of a type a set may not hold;
-    /// - its classical keys number as many as the threshold or more, so they could spend
-    ///   without a post-quantum key.
+    /// - a key is of a type a set may not hold.
     ///
     /// `AddressWitnessError` too when `platform_version` has no `max_p2pqsh_keys`: the address
     /// type does not exist at that version.
@@ -162,18 +133,11 @@ impl AddressKeySet {
                 keys.len()
             )));
         }
-        let mut classical_keys = 0usize;
-        for key in &keys {
-            match key_kind_and_size(key.key_type) {
-                Some((KeyKind::PostQuantum, _)) => {}
-                Some((KeyKind::Classical, _)) => classical_keys += 1,
-                None => return Err(key_type_not_allowed(key.key_type)),
-            }
-        }
-        if classical_keys >= usize::from(threshold) {
-            return Err(ProtocolError::AddressWitnessError(format!(
-                "a P2PQSH key set with a threshold of {threshold} holds {classical_keys} classical keys: they must number fewer than the threshold, so that a post-quantum key signs every spend"
-            )));
+        if let Some(key) = keys
+            .iter()
+            .find(|key| !Self::is_allowed_key_type(key.key_type))
+        {
+            return Err(key_type_not_allowed(key.key_type));
         }
         Ok(Self { threshold, keys })
     }
@@ -215,7 +179,7 @@ impl AddressKeySet {
 
     /// The hash a set commits to for `public_key` of `key_type`: the tagged hash, under
     /// [`P2PQSH_KEY_HASH_DOMAIN_TAG`], of the number of the key type as one byte followed by
-    /// the encoded public key (a compressed key of 33 bytes for `ECDSA_SECP256K1`).
+    /// the encoded public key.
     ///
     /// # Errors
     /// `AddressWitnessError` when a set may not hold the key type, or when `public_key` does
@@ -224,8 +188,8 @@ impl AddressKeySet {
         key_type: KeyType,
         public_key: &[u8],
     ) -> Result<[u8; P2PQSH_HASH_SIZE], ProtocolError> {
-        let (_, public_key_size) =
-            key_kind_and_size(key_type).ok_or_else(|| key_type_not_allowed(key_type))?;
+        let public_key_size =
+            public_key_size(key_type).ok_or_else(|| key_type_not_allowed(key_type))?;
         if public_key.len() != public_key_size {
             return Err(ProtocolError::AddressWitnessError(format!(
                 "the public key is {} bytes, a {key_type} public key is {public_key_size} bytes",
@@ -272,11 +236,11 @@ impl AddressKeySet {
     }
 
     /// The encoded public key of the key pair the 32 byte `private_key` generates for
-    /// `key_type`, in the form a set hashes it: a compressed key for `ECDSA_SECP256K1`.
+    /// `key_type`, in the form a set hashes it.
     ///
     /// # Errors
-    /// `AddressWitnessError` when a set may not hold the key type or the private key is not a
-    /// key of the type, and `PrivateKeySizeError` when it is not 32 bytes.
+    /// `AddressWitnessError` when a set may not hold the key type, and `PrivateKeySizeError`
+    /// when the private key is not 32 bytes.
     pub fn public_key_from_private_key(
         key_type: KeyType,
         private_key: &[u8],
@@ -288,18 +252,8 @@ impl AddressKeySet {
             KeyType::SLH_DSA_SHA2_128S => Ok(slh_dsa_sha2_128s::public_key_from_seed(
                 slh_dsa_sha2_128s::seed_from_private_key(private_key)?,
             )),
-            KeyType::ECDSA_SECP256K1 => {
-                let private_key: &[u8; 32] =
-                    private_key
-                        .try_into()
-                        .map_err(|_| ProtocolError::PrivateKeySizeError {
-                            got: private_key.len() as u32,
-                        })?;
-                EcdsaSecretKey::from_bytes(private_key)
-                    .map(|secret_key| secret_key.public_key().to_compressed().to_vec())
-                    .map_err(|e| ProtocolError::AddressWitnessError(e.to_string()))
-            }
-            KeyType::BLS12_381
+            KeyType::ECDSA_SECP256K1
+            | KeyType::BLS12_381
             | KeyType::ECDSA_HASH160
             | KeyType::BIP13_SCRIPT_HASH
             | KeyType::EDDSA_25519_HASH160
@@ -309,22 +263,8 @@ impl AddressKeySet {
         }
     }
 
-    /// What an ECDSA key of a set signs: the signing context followed by `data`.
-    fn ecdsa_signed_bytes(data: &[u8]) -> Vec<u8> {
-        let mut signed = Vec::with_capacity(P2PQSH_SIGNING_CONTEXT.len() + data.len());
-        signed.extend_from_slice(P2PQSH_SIGNING_CONTEXT);
-        signed.extend_from_slice(data);
-        signed
-    }
-
-    /// The number of bytes an ECDSA key of a set hashes for a signature over `data_len` bytes
-    /// of signable bytes: the signing context and the bytes.
-    pub const fn ecdsa_signed_size(data_len: usize) -> usize {
-        P2PQSH_SIGNING_CONTEXT.len() + data_len
-    }
-
     /// Signs `data` as a key of a set, with the key pair the 32 byte `private_key` generates
-    /// for `key_type`. A post-quantum key signs deterministically.
+    /// for `key_type`. The signature is deterministic.
     ///
     /// # Errors
     /// `AddressWitnessError` when a set may not hold the key type or signing fails, and
@@ -347,10 +287,8 @@ impl AddressKeySet {
                 P2PQSH_SIGNING_CONTEXT,
             )
             .map_err(|e| ProtocolError::AddressWitnessError(e.to_string())),
-            KeyType::ECDSA_SECP256K1 => signer::sign(&Self::ecdsa_signed_bytes(data), private_key)
-                .map(|signature| signature.to_vec())
-                .map_err(|e| ProtocolError::AddressWitnessError(e.to_string())),
-            KeyType::BLS12_381
+            KeyType::ECDSA_SECP256K1
+            | KeyType::BLS12_381
             | KeyType::ECDSA_HASH160
             | KeyType::BIP13_SCRIPT_HASH
             | KeyType::EDDSA_25519_HASH160
@@ -387,11 +325,8 @@ impl AddressKeySet {
                 P2PQSH_SIGNING_CONTEXT,
             )
             .map_err(|e| ProtocolError::AddressWitnessError(e.to_string())),
-            KeyType::ECDSA_SECP256K1 => {
-                ecdsa::verify_data_signature(&Self::ecdsa_signed_bytes(data), signature, public_key)
-                    .map_err(|e| ProtocolError::AddressWitnessError(e.to_string()))
-            }
-            KeyType::BLS12_381
+            KeyType::ECDSA_SECP256K1
+            | KeyType::BLS12_381
             | KeyType::ECDSA_HASH160
             | KeyType::BIP13_SCRIPT_HASH
             | KeyType::EDDSA_25519_HASH160
@@ -432,26 +367,12 @@ mod tests {
     }
 
     #[test]
-    fn should_allow_the_post_quantum_schemes_and_one_classical_scheme() {
+    fn should_allow_the_post_quantum_signature_schemes_only() {
         use strum::IntoEnumIterator;
         let allowed: Vec<KeyType> = KeyType::iter()
             .filter(|key_type| AddressKeySet::is_allowed_key_type(*key_type))
             .collect();
-        assert_eq!(
-            allowed,
-            [
-                KeyType::ECDSA_SECP256K1,
-                KeyType::ML_DSA_65,
-                KeyType::SLH_DSA_SHA2_128S
-            ]
-        );
-        let post_quantum: Vec<KeyType> = KeyType::iter()
-            .filter(|key_type| AddressKeySet::is_post_quantum_key_type(*key_type))
-            .collect();
-        assert_eq!(
-            post_quantum,
-            [KeyType::ML_DSA_65, KeyType::SLH_DSA_SHA2_128S]
-        );
+        assert_eq!(allowed, [KeyType::ML_DSA_65, KeyType::SLH_DSA_SHA2_128S]);
         for key_type in KeyType::iter().filter(|key_type| !allowed.contains(key_type)) {
             assert!(AddressKeySet::key_hash(key_type, &[1; 33]).is_err());
             assert!(AddressKeySet::sign(key_type, &SEED, b"message").is_err());
@@ -499,11 +420,7 @@ mod tests {
             ml_dsa_65::public_key_hash_from_seed(&SEED)
         );
         // A key of the wrong size has no hash.
-        for (key_type, size) in [
-            (KeyType::ML_DSA_65, 1952),
-            (KeyType::SLH_DSA_SHA2_128S, 32),
-            (KeyType::ECDSA_SECP256K1, 33),
-        ] {
+        for (key_type, size) in [(KeyType::ML_DSA_65, 1952), (KeyType::SLH_DSA_SHA2_128S, 32)] {
             assert!(AddressKeySet::key_hash(key_type, &vec![2; size]).is_ok());
             assert!(AddressKeySet::key_hash(key_type, &vec![2; size - 1]).is_err());
             assert!(AddressKeySet::key_hash(key_type, &vec![2; size + 1]).is_err());
@@ -587,23 +504,31 @@ mod tests {
         assert!(set(4, keys(3)).is_err());
     }
 
-    /// Classical keys number fewer than the threshold, so no spend is signed by classical
-    /// keys alone.
+    /// A set holds no ECDSA_SECP256K1 key, whatever its threshold and whatever other keys it
+    /// holds, and a set holding one has no key hash and no signature for it either.
     #[test]
-    fn should_refuse_a_set_whose_classical_keys_could_spend_alone() {
+    fn should_refuse_a_set_holding_an_ecdsa_secp256k1_key() {
         let ecdsa = |byte| hashed(KeyType::ECDSA_SECP256K1, byte);
         let ml_dsa = |byte| hashed(KeyType::ML_DSA_65, byte);
-        // One classical and one post-quantum key, both required.
-        assert!(set(2, vec![ecdsa(1), ml_dsa(2)]).is_ok());
-        // Either of the two would do: the classical key alone spends.
-        assert!(set(1, vec![ecdsa(1), ml_dsa(2)]).is_err());
-        // Classical keys alone.
-        assert!(set(1, vec![ecdsa(1)]).is_err());
-        assert!(set(2, vec![ecdsa(1), ecdsa(2)]).is_err());
-        // Two of three with two classical keys: those two would do.
-        assert!(set(2, vec![ecdsa(1), ecdsa(2), ml_dsa(3)]).is_err());
-        assert!(set(3, vec![ecdsa(1), ecdsa(2), ml_dsa(3)]).is_ok());
-        // A post-quantum key with a post-quantum backup.
+        for (threshold, keys) in [
+            (1, vec![ecdsa(1)]),
+            (1, vec![ecdsa(1), ml_dsa(2)]),
+            (2, vec![ecdsa(1), ml_dsa(2)]),
+            (2, vec![ml_dsa(1), ml_dsa(2), ecdsa(3)]),
+            (3, vec![ecdsa(1), ecdsa(2), ml_dsa(3)]),
+        ] {
+            assert!(
+                matches!(
+                    set(threshold, keys),
+                    Err(ProtocolError::AddressWitnessError(_))
+                ),
+                "threshold {threshold}"
+            );
+        }
+        // A compressed secp256k1 key of 33 bytes is not a key a set hashes or signs with.
+        assert!(AddressKeySet::key_hash(KeyType::ECDSA_SECP256K1, &[2; 33]).is_err());
+        assert!(AddressKeySet::sign(KeyType::ECDSA_SECP256K1, &SEED, b"message").is_err());
+        // A post-quantum key with a backup of the other post-quantum scheme.
         assert!(set(1, vec![ml_dsa(1), hashed(KeyType::SLH_DSA_SHA2_128S, 2)]).is_ok());
     }
 
@@ -618,11 +543,7 @@ mod tests {
 
     #[test]
     fn should_sign_and_verify_with_each_key_type_of_a_set() {
-        for key_type in [
-            KeyType::ML_DSA_65,
-            KeyType::SLH_DSA_SHA2_128S,
-            KeyType::ECDSA_SECP256K1,
-        ] {
+        for key_type in [KeyType::ML_DSA_65, KeyType::SLH_DSA_SHA2_128S] {
             let public_key = AddressKeySet::public_key_from_private_key(key_type, &SEED)
                 .expect("expected a public key");
             assert_eq!(key(key_type, 7).key_type, key_type);
@@ -685,32 +606,5 @@ mod tests {
             &identity_signature
         )
         .is_err());
-    }
-
-    /// An ECDSA key of a set signs the signing context in front of the signable bytes, so
-    /// its signature is not the one a P2PKH witness or an identity key makes over the same
-    /// bytes, and neither of those is a signature for a set.
-    #[test]
-    fn should_not_take_a_plain_ecdsa_signature_for_a_set_signature_or_the_reverse() {
-        let public_key =
-            AddressKeySet::public_key_from_private_key(KeyType::ECDSA_SECP256K1, &SEED)
-                .expect("expected a public key");
-        let plain = signer::sign(b"message", &SEED).expect("expected to sign");
-        assert!(ecdsa::verify_data_signature(b"message", &plain, &public_key).is_ok());
-        assert!(AddressKeySet::verify_signature(
-            KeyType::ECDSA_SECP256K1,
-            &public_key,
-            b"message",
-            &plain
-        )
-        .is_err());
-
-        let for_the_set = AddressKeySet::sign(KeyType::ECDSA_SECP256K1, &SEED, b"message")
-            .expect("expected to sign");
-        assert!(ecdsa::verify_data_signature(b"message", &for_the_set, &public_key).is_err());
-        assert_eq!(
-            AddressKeySet::ecdsa_signed_size(7),
-            b"DASH_PLATFORM_ADDRESS_SET".len() + 7
-        );
     }
 }

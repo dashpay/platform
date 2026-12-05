@@ -305,18 +305,18 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      type and the tagged hash of its public key under `DASH_PLATFORM_P2PQSH_KEY`. It is
 ///      stored under type byte 3 and written `dash1m…` (bech32m type byte 0xd8). A set
 ///      holds from 1 to `max_p2pqsh_keys` keys (16, `SYSTEM_LIMITS_V6`, `None` before) of
-///      type `ML_DSA_65`, `SLH_DSA_SHA2_128S` or `ECDSA_SECP256K1`, and its classical keys
-///      number fewer than its threshold, so that a post-quantum key signs every spend.
+///      type `ML_DSA_65` or `SLH_DSA_SHA2_128S`, and a threshold from 1 to its number of
+///      keys. No other key type is taken: a key of a set is post-quantum.
 ///    - `AddressWitness::P2pqsh` lists every key of the set in order, each with its public
 ///      key and signature when it signs or the hash of its public key when it does not. It
 ///      verifies when the set is within those rules, hashes to the address, and exactly
 ///      `threshold` keys sign. A key of a set signs under the context
-///      `DASH_PLATFORM_ADDRESS_SET`, so its signature is not a witness of the `P2pqkh` or
-///      `P2pkh` address of the same key. A set has no stored key. Each signature is charged
+///      `DASH_PLATFORM_ADDRESS_SET`, so its signature is not a witness of the `P2pqkh`
+///      address of the same key. A set has no stored key. Each signature is charged
 ///      at the verification fee of its key type, and each revealed key and the set by their
 ///      SHA-256 blocks.
 ///    - Emergency switches (note 2): a spend from a `P2pqkh` or a `P2pqsh` address is gated
-///      by the switch of each post-quantum key type that signs it, and
+///      by the switch of each key type that signs it, and
 ///      `PlatformAddressSpends` gates a spend from a `P2pkh` or a `P2sh` address alone.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,

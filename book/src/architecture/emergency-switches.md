@@ -44,7 +44,7 @@ run time: which switches exist at a protocol version is
 | Switch | Gates |
 |---|---|
 | `StopTransfersToCore` | Withdrawals to Dash Core from an identity, from platform addresses and from the shielded pool. Withdrawals already queued are not pooled, signed or re-signed until the pause ends. |
-| `PlatformAddressSpends` | Every state transition that names a P2PKH or a P2SH platform address as an input. Receiving to an address stays allowed. A spend from a P2PQKH or a P2PQSH address is gated by the switch of each post-quantum key type that signs it instead. |
+| `PlatformAddressSpends` | Every state transition that names a P2PKH or a P2SH platform address as an input. Receiving to an address stays allowed. A spend from a P2PQKH or a P2PQSH address is gated by the switch of each key type that signs it instead. |
 | `KeyTypeEcdsaSecp256k1` | State transitions signed with an identity key of that type, and adding one. |
 | `KeyTypeBls12381` | The same for BLS identity keys. |
 | `KeyTypeEcdsaHash160` | The same for `ECDSA_HASH160` identity keys. |
@@ -69,8 +69,7 @@ Things worth knowing before anyone flips one:
   `AssetLockFunding`, stops the ECDSA signature of the one-time key that claims
   an asset lock. P2PQKH and P2PQSH addresses keep spending:
   `PlatformAddressSpends` does not gate them, and neither does an ECDSA key
-  type switch, even for a P2PQSH set that holds an ECDSA key, because such a
-  set never lets its ECDSA keys spend alone.
+  type switch, as their keys are post-quantum.
 - **A post-quantum key type switch also stops the addresses of that scheme.**
   `KeyTypeMlDsa65` and `KeyTypeSlhDsaSha2128s` gate identity keys of the type,
   spends from P2PQKH addresses whose witness names it, in either form of the

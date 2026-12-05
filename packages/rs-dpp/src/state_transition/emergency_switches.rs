@@ -34,10 +34,9 @@ impl StateTransition {
     ///   transition that spends from a `P2pqkh` or a `P2pqsh` platform address with a
     ///   post-quantum key of that type. A `P2pqkh` witness names its key type in both of its
     ///   forms, so the switch is known without reading the stored key. A `P2pqsh` witness
-    ///   names the type of each key that signs; a classical key among them adds no switch,
-    ///   as a set never lets its classical keys spend alone. `PlatformAddressSpends` does not
-    ///   gate such a spend: turning the ECDSA addresses off must not also stop the addresses
-    ///   they move to.
+    ///   names the type of each key that signs, and the switch of each of them gates the
+    ///   spend. `PlatformAddressSpends` does not gate such a spend: turning the ECDSA
+    ///   addresses off must not also stop the addresses they move to.
     /// - `ShieldedPools`: a transition that carries a shielded bundle, for the credit pool or
     ///   for a token's pool, whichever way the value moves.
     /// - `AssetLockFunding`: a transition funded by an asset lock, whatever the credits it
@@ -660,12 +659,11 @@ mod tests {
         );
     }
 
-    /// A spend from a `P2pqsh` address is gated by the switch of each post-quantum key that
-    /// signs it. A classical key that signs adds none: a set never lets its classical keys
-    /// spend alone. A key of the set that does not sign gates nothing, so a set with a backup
-    /// key of another scheme spends through the backup while the first scheme is off.
+    /// A spend from a `P2pqsh` address is gated by the switch of the key type of each key that
+    /// signs it. A key of the set that does not sign gates nothing, so a set with a backup key
+    /// of another scheme spends through the backup while the first scheme is off.
     #[test]
-    fn should_gate_a_spend_from_a_p2pqsh_address_by_the_post_quantum_keys_that_sign() {
+    fn should_gate_a_spend_from_a_p2pqsh_address_by_the_keys_that_sign() {
         let signing = |key_type| P2pqshKeyWitness::Signature {
             key_type,
             public_key: vec![].into(),
@@ -705,7 +703,21 @@ mod tests {
             ),
             vec![EmergencySwitch::KeyTypeSlhDsaSha2128s]
         );
-        // A classical and a post-quantum key, both signing.
+        // A key of each scheme, both signing: the switch of each gates the spend.
+        assert_eq!(
+            switches(
+                &spend(vec![
+                    signing(KeyType::ML_DSA_65),
+                    signing(KeyType::SLH_DSA_SHA2_128S)
+                ]),
+                None
+            ),
+            vec![
+                EmergencySwitch::KeyTypeMlDsa65,
+                EmergencySwitch::KeyTypeSlhDsaSha2128s
+            ]
+        );
+        // A key of a type a set may not hold adds no switch: the witness does not verify.
         assert_eq!(
             switches(
                 &spend(vec![

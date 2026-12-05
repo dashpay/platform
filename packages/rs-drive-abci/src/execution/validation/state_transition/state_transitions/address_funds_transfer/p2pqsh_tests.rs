@@ -10,15 +10,18 @@ use crate::rpc::core::MockCoreRPCLike;
 use crate::test::helpers::setup::TempPlatform;
 use assert_matches::assert_matches;
 use dpp::address_funds::{
-    AddressFundsFeeStrategyStep, AddressWitness, P2pqshKeyWitness, PlatformAddress,
+    AddressFundsFeeStrategyStep, AddressKeySet, AddressWitness, P2pqshHashTag, P2pqshKeyWitness,
+    PlatformAddress,
 };
 use dpp::consensus::signature::SignatureError;
 use dpp::consensus::ConsensusError;
+use dpp::dashcore::hashes::{sha256t, Hash, HashEngine};
 use dpp::fee::fee_result::FeeResult;
 use dpp::fee::Credits;
 use dpp::identity::KeyType;
+use dpp::platform_value::Bytes32;
 use dpp::prelude::AddressNonce;
-use dpp::serialization::PlatformSerializable;
+use dpp::serialization::{PlatformSerializable, Signable};
 use dpp::state_transition::address_funds_transfer_transition::methods::AddressFundsTransferTransitionMethodsV0;
 use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
 use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
@@ -28,7 +31,6 @@ use std::collections::BTreeMap;
 
 const ML_DSA: KeyType = KeyType::ML_DSA_65;
 const SLH_DSA: KeyType = KeyType::SLH_DSA_SHA2_128S;
-const ECDSA: KeyType = KeyType::ECDSA_SECP256K1;
 
 /// One Dash, in credits.
 const STARTING_BALANCE: Credits = 100_000_000_000;
@@ -153,27 +155,70 @@ async fn should_spend_from_a_two_of_three_p2pqsh_address_with_any_two_of_its_key
     assert_eq!(fees[1].processing_fee, fees[2].processing_fee);
 }
 
-/// A classical key and a post-quantum key, both required.
+/// A set holding an `ECDSA_SECP256K1` key is refused, though it hashes to the address it
+/// spends from and the signature of its other key is valid: a set holds post-quantum keys
+/// only.
 #[tokio::test]
-async fn should_spend_from_a_hybrid_p2pqsh_address_with_both_of_its_keys() {
+async fn should_refuse_a_p2pqsh_witness_of_a_set_holding_an_ecdsa_secp256k1_key() {
     let mut platform = setup_platform();
-    let mut signer = TestAddressSigner::new();
-    let input = signer.add_p2pqsh(2, &[(ECDSA, [1; 32]), (ML_DSA, [2; 32])]);
+    let ml_dsa_seed = [2; 32];
+    let ml_dsa_public_key = AddressKeySet::public_key_from_private_key(ML_DSA, &ml_dsa_seed)
+        .expect("expected a public key");
+    let ml_dsa_key_hash =
+        AddressKeySet::key_hash(ML_DSA, &ml_dsa_public_key).expect("expected a key hash");
+    let ecdsa_key_hash = [1; 32];
+    // The address of the set, hashed by hand: `AddressKeySet::new` does not build the set.
+    let mut engine = sha256t::Hash::<P2pqshHashTag>::engine();
+    engine.input(&[1, 2, KeyType::ECDSA_SECP256K1 as u8]);
+    engine.input(&ecdsa_key_hash);
+    engine.input(&[ML_DSA as u8]);
+    engine.input(&ml_dsa_key_hash);
+    let input = PlatformAddress::P2pqsh(
+        sha256t::Hash::<P2pqshHashTag>::from_engine(engine).to_byte_array(),
+    );
     let output = PlatformAddress::P2pqkh([9; 32]);
     setup_address_with_balance(&mut platform, input, 0, STARTING_BALANCE);
 
-    apply(&platform, transfer(&signer, &[(input, 1)], output).await);
-    assert_eq!(balance_and_nonce(&platform, &output), Some((0, AMOUNT)));
+    let mut transition = AddressFundsTransferTransitionV0 {
+        inputs: [(input, (1, AMOUNT))].into(),
+        outputs: [(output, AMOUNT)].into(),
+        fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+        user_fee_increase: 0,
+        input_witnesses: vec![],
+    };
+    let signable_bytes = StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(
+        transition.clone(),
+    ))
+    .signable_bytes()
+    .expect("expected signable bytes");
+    transition.input_witnesses = vec![AddressWitness::P2pqsh {
+        threshold: 1,
+        keys: vec![
+            P2pqshKeyWitness::Hash {
+                key_type: KeyType::ECDSA_SECP256K1,
+                key_hash: Bytes32::new(ecdsa_key_hash),
+            },
+            P2pqshKeyWitness::Signature {
+                key_type: ML_DSA,
+                public_key: ml_dsa_public_key.into(),
+                signature: AddressKeySet::sign(ML_DSA, &ml_dsa_seed, &signable_bytes)
+                    .expect("expected to sign")
+                    .into(),
+            },
+        ],
+    }];
+    let message = refused_as_an_invalid_witness(
+        &platform,
+        StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(transition)),
+    );
+    assert!(message.contains("does not take a key of type"), "{message}");
 
-    // One of the two does not spend, whichever it is.
-    for signers in [[0], [1]] {
-        signer.set_p2pqsh_signers(&input, &signers);
-        let message = refused_as_an_invalid_witness(
-            &platform,
-            transfer(&signer, &[(input, 2)], output).await,
-        );
-        assert!(message.contains("exactly that many sign"), "{message}");
-    }
+    // Nothing was charged and nothing moved.
+    assert_eq!(
+        balance_and_nonce(&platform, &input),
+        Some((0, STARTING_BALANCE))
+    );
+    assert_eq!(balance_and_nonce(&platform, &output), None);
 }
 
 /// A key with a backup of another scheme: either spends.

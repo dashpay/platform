@@ -1,4 +1,4 @@
-use crate::address_funds::{AddressKeySet, AddressPublicKey};
+use crate::address_funds::AddressPublicKey;
 use crate::identity::KeyType;
 use std::collections::BTreeMap;
 
@@ -60,26 +60,14 @@ impl AddressWitnessVerificationOperations {
         u16::try_from((len + 9).div_ceil(64)).unwrap_or(u16::MAX)
     }
 
-    /// Counts one signature of a key of a `P2pqsh` set over `signable_bytes_len` signable
-    /// bytes. A post-quantum key is counted by its key type. An ECDSA key is counted as an
-    /// ECDSA verification, with the double SHA-256 of the signing context and the signable
-    /// bytes it signs: unlike the hash of a P2PKH or a P2SH witness, that hash is taken for
-    /// each such key.
-    pub fn count_key_set_signature(&mut self, key_type: KeyType, signable_bytes_len: usize) {
-        if AddressKeySet::is_post_quantum_key_type(key_type) {
-            let count = self
-                .keyed_signature_verifications
-                .entry(key_type)
-                .or_default();
-            *count = count.saturating_add(1);
-        } else {
-            self.ecdsa_signature_verifications =
-                self.ecdsa_signature_verifications.saturating_add(1);
-            self.message_hash_count = self.message_hash_count.saturating_add(1);
-            self.signable_bytes_len = self
-                .signable_bytes_len
-                .max(AddressKeySet::ecdsa_signed_size(signable_bytes_len));
-        }
+    /// Counts one signature of a key of a `P2pqsh` set, by its key type. The keys of a set
+    /// sign the signable bytes as they are, so no hash of the message is counted.
+    pub fn count_key_set_signature(&mut self, key_type: KeyType) {
+        let count = self
+            .keyed_signature_verifications
+            .entry(key_type)
+            .or_default();
+        *count = count.saturating_add(1);
     }
 
     /// Operations for a single P2PKH witness verification

@@ -57,7 +57,7 @@ pub enum P2pqshKeyWitness {
         /// The type of the key
         #[cfg_attr(feature = "serde-conversion", serde(rename = "keyType"))]
         key_type: KeyType,
-        /// The encoded public key (a compressed key for `ECDSA_SECP256K1`)
+        /// The encoded public key
         #[cfg_attr(feature = "serde-conversion", serde(rename = "publicKey"))]
         public_key: BinaryData,
         /// The signature over the signable bytes, under the signing context of a set
@@ -478,12 +478,12 @@ impl AddressWitness {
     }
 
     /// The post-quantum key types that sign this witness: the key type a `P2pqkh` witness
-    /// names, in either form, and the type of each post-quantum key of a `P2pqsh` witness
-    /// that signs. Empty for a witness of the earlier address types, which are signed with
-    /// ECDSA keys alone. The emergency switch of each of these key types gates the spend.
+    /// names, in either form, and the type of each key of a `P2pqsh` witness that signs.
+    /// Empty for a witness of the earlier address types, which are signed with ECDSA keys
+    /// alone. The emergency switch of each of these key types gates the spend.
     ///
-    /// A classical key that signs for a `P2pqsh` set is not listed: a set never lets its
-    /// classical keys spend alone, so a spend from one always rests on a post-quantum key.
+    /// A key of a `P2pqsh` witness of a type a set may not hold is not listed: the witness
+    /// does not verify.
     pub fn post_quantum_signing_key_types(&self) -> Vec<KeyType> {
         match self {
             AddressWitness::P2pkh { .. } | AddressWitness::P2sh { .. } => Vec::new(),
@@ -491,9 +491,7 @@ impl AddressWitness {
             | AddressWitness::P2pqkhStoredKey { key_type, .. } => vec![*key_type],
             AddressWitness::P2pqsh { keys, .. } => keys
                 .iter()
-                .filter(|key| {
-                    key.signs() && AddressKeySet::is_post_quantum_key_type(key.key_type())
-                })
+                .filter(|key| key.signs() && AddressKeySet::is_allowed_key_type(key.key_type()))
                 .map(P2pqshKeyWitness::key_type)
                 .collect(),
         }
@@ -1453,7 +1451,7 @@ mod json_convertible_tests {
                     key_hash: Bytes32::new([0xf6; 32]),
                 },
                 P2pqshKeyWitness::Signature {
-                    key_type: KeyType::ECDSA_SECP256K1,
+                    key_type: KeyType::SLH_DSA_SHA2_128S,
                     public_key: BinaryData::new(vec![0xd4; 3]),
                     signature: BinaryData::new(vec![0xe5; 3]),
                 },
@@ -1473,7 +1471,7 @@ mod json_convertible_tests {
                     },
                     {
                         "$type": "signature",
-                        "keyType": 0,
+                        "keyType": 8,
                         "publicKey": "1NTU",
                         "signature": "5eXl",
                     },

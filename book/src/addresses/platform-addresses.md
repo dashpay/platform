@@ -193,15 +193,14 @@ Both are tagged hashes as BIP-340 defines them, like the hash of a `P2pqkh` addr
 The address commits to the hash of each key and not to the key, so a spend reveals only the keys that sign it. `AddressKeySet` in `packages/rs-dpp/src/address_funds/address_key_set.rs` is the one place that holds a set to its rules:
 
 - from 1 to `max_p2pqsh_keys` keys (16, in `SystemLimits`), and a threshold from 1 to the number of keys;
-- key types `ML_DSA_65`, `SLH_DSA_SHA2_128S`, and one classical type, `ECDSA_SECP256K1`;
-- classical keys number fewer than the threshold, so whatever keys sign, at least one is post-quantum, and the classical keys of a set can never spend alone.
+- key types `ML_DSA_65` and `SLH_DSA_SHA2_128S` only, so every key that signs is post-quantum.
 
 | Set | Allowed | Why |
 |-----|---------|-----|
 | 2 of 3 ML-DSA-65 keys | yes | a multisig |
 | 1 of 2: an ML-DSA-65 key and an SLH-DSA key | yes | a key with a backup of another scheme |
-| 2 of 2: an ECDSA key and an ML-DSA-65 key | yes | a hybrid: both are required |
-| 1 of 2: an ECDSA key and an ML-DSA-65 key | no | the ECDSA key alone would spend |
+| 2 of 2: an ML-DSA-65 key and an SLH-DSA key | yes | both schemes are required |
+| any set with an `ECDSA_SECP256K1` key | no | a set holds post-quantum keys only |
 
 An address cannot be held to these rules when it is paid, as it is only a hash; it is held to them when it is spent. Credits paid to the hash of a set that breaks them cannot be spent, as with a `P2sh` address of a script Platform does not take.
 
@@ -219,11 +218,11 @@ pub enum P2pqshKeyWitness {
 }
 ```
 
-It verifies when the set is within the rules, the threshold and the keys hash to the address, and exactly `threshold` keys sign with valid signatures. A key of a set signs the signable bytes under a context of its own, `DASH_PLATFORM_ADDRESS_SET`: a post-quantum key as the context string of its scheme, and an ECDSA key by signing the context followed by the bytes. A signature made for a set is therefore not a witness of the `P2pqkh` or `P2pkh` address of the same key, and the reverse. Without that, a co-signer who builds a transition that also spends from a signer's own address could reuse the signature it was handed.
+It verifies when the set is within the rules, the threshold and the keys hash to the address, and exactly `threshold` keys sign with valid signatures. A key of a set signs the signable bytes under a context of its own, `DASH_PLATFORM_ADDRESS_SET`, as the context string of its scheme. A signature made for a set is therefore not a witness of the `P2pqkh` address of the same key, and the reverse. Without that, a co-signer who builds a transition that also spends from a signer's own address could reuse the signature it was handed.
 
-Each signature is charged at the verification fee of its key type, each revealed key and the set are hashed by their SHA-256 blocks, and an ECDSA key also pays the double SHA-256 of what it signs. There is no stored key for a set: its witness is checked from the transition alone.
+Each signature is charged at the verification fee of its key type, and each revealed key and the set are hashed by their SHA-256 blocks. No hash of the signable bytes is charged: these schemes hash the message themselves. There is no stored key for a set: its witness is checked from the transition alone.
 
-A spend from a `P2pqsh` address is gated by the emergency switch of each post-quantum key that signs it. A classical key that signs adds no switch, and a key that does not sign gates nothing, so a set with a backup key of another scheme spends through the backup while the first scheme is switched off.
+A spend from a `P2pqsh` address is gated by the emergency switch of the key type of each key that signs it. A key that does not sign gates nothing, so a set with a backup key of another scheme spends through the backup while the first scheme is switched off.
 
 ### Before protocol version 16
 

@@ -67,16 +67,32 @@ struct P2pqshEntry {
 /// The address of the set of `threshold` and `keys`, hashed by hand and held to no rule, so
 /// that a test can spend from a set no address should be spent from.
 fn p2pqsh_address(threshold: u8, keys: &[(KeyType, [u8; 32])]) -> PlatformAddress {
+    let key_hashes: Vec<(KeyType, [u8; 32])> = keys
+        .iter()
+        .map(|(key_type, seed)| {
+            let public_key = AddressKeySet::public_key_from_private_key(*key_type, seed)
+                .expect("expected a public key");
+            (
+                *key_type,
+                AddressKeySet::key_hash(*key_type, &public_key).expect("expected a key hash"),
+            )
+        })
+        .collect();
+    p2pqsh_address_of_key_hashes(threshold, &key_hashes)
+}
+
+/// The address of the set of `threshold` and the keys of `key_hashes`, each its key type and
+/// the hash of its public key, hashed by hand and held to no rule.
+fn p2pqsh_address_of_key_hashes(
+    threshold: u8,
+    key_hashes: &[(KeyType, [u8; 32])],
+) -> PlatformAddress {
     let tag_hash = hash_single(P2PQSH_HASH_DOMAIN_TAG);
     let mut preimage = [tag_hash, tag_hash].concat();
-    preimage.extend_from_slice(&[threshold, keys.len() as u8]);
-    for (key_type, seed) in keys {
-        let public_key = AddressKeySet::public_key_from_private_key(*key_type, seed)
-            .expect("expected a public key");
+    preimage.extend_from_slice(&[threshold, key_hashes.len() as u8]);
+    for (key_type, key_hash) in key_hashes {
         preimage.push(*key_type as u8);
-        preimage.extend_from_slice(
-            &AddressKeySet::key_hash(*key_type, &public_key).expect("expected a key hash"),
-        );
+        preimage.extend_from_slice(key_hash);
     }
     PlatformAddress::P2pqsh(hash_single(preimage))
 }
@@ -1668,7 +1684,6 @@ async fn should_fit_a_p2pqkh_transfer_in_the_state_transition_size_limit() {
 
 const ML_DSA: KeyType = KeyType::ML_DSA_65;
 const SLH_DSA: KeyType = KeyType::SLH_DSA_SHA2_128S;
-const ECDSA: KeyType = KeyType::ECDSA_SECP256K1;
 
 /// A transfer from the P2PQSH address of the set of `threshold` and `keys`, signed by the
 /// keys at `signers`, with its signable bytes.
@@ -1754,26 +1769,6 @@ async fn should_verify_a_p2pqsh_witness_signed_by_threshold_keys_of_its_set() {
     }
 }
 
-/// One classical and one post-quantum key, both required: a spend rests on both.
-#[tokio::test]
-async fn should_verify_a_hybrid_p2pqsh_set_of_a_classical_and_a_post_quantum_key() {
-    let keys = [(ECDSA, [1; 32]), (ML_DSA, [2; 32])];
-    let (address, witness, signable_bytes) = signed_p2pqsh_transfer(2, &keys, &[0, 1]).await;
-    let operations = verify_p2pqsh(&address, &witness, &signable_bytes).expect("should verify");
-    assert_eq!(operations.ecdsa_signature_verifications, 1);
-    assert_eq!(operations.message_hash_count, 1);
-    assert_eq!(
-        operations.signable_bytes_len,
-        AddressKeySet::ecdsa_signed_size(signable_bytes.len())
-    );
-    assert_eq!(
-        operations.keyed_signature_verifications,
-        [(ML_DSA, 1)].into()
-    );
-    // The switch of the post-quantum key gates the spend, the classical key's does not.
-    assert_eq!(witness.post_quantum_signing_key_types(), [ML_DSA]);
-}
-
 /// A key with a backup of another scheme: either spends, and the spend is gated by the
 /// scheme that signed it alone.
 #[tokio::test]
@@ -1849,17 +1844,58 @@ async fn should_not_verify_a_p2pqsh_witness_of_another_set_than_the_address() {
 }
 
 /// A set no address should be spent from does not verify, though the witness hashes to the
-/// address and every signature is valid: classical keys that could spend alone, and more
-/// keys than a set may hold.
+/// address and every signature is valid: a key of a type a set may not hold, and more keys
+/// than a set may hold.
 #[tokio::test]
 async fn should_not_verify_a_p2pqsh_witness_of_a_set_that_breaks_the_rules() {
-    // Either key would do, so the classical key alone spends.
-    let keys = [(ECDSA, [1; 32]), (ML_DSA, [2; 32])];
-    for signers in [[0], [1]] {
-        let (address, witness, signable_bytes) = signed_p2pqsh_transfer(1, &keys, &signers).await;
-        let error = verify_p2pqsh(&address, &witness, &signable_bytes).expect_err("should fail");
-        assert!(error.contains("fewer than the threshold"), "{error}");
-    }
+    // An ECDSA_SECP256K1 key beside an ML-DSA-65 key that signs: the set hashes to the
+    // address and the signature is valid, and a set does not take the ECDSA key.
+    let signable_bytes = b"signable";
+    let ml_dsa_public_key = AddressKeySet::public_key_from_private_key(ML_DSA, &[2; 32])
+        .expect("expected a public key");
+    let ml_dsa_key_hash =
+        AddressKeySet::key_hash(ML_DSA, &ml_dsa_public_key).expect("expected a key hash");
+    let ml_dsa_signature =
+        AddressKeySet::sign(ML_DSA, &[2; 32], signable_bytes).expect("expected to sign");
+    let ecdsa_key_hash = [1; 32];
+    let address = p2pqsh_address_of_key_hashes(
+        1,
+        &[
+            (KeyType::ECDSA_SECP256K1, ecdsa_key_hash),
+            (ML_DSA, ml_dsa_key_hash),
+        ],
+    );
+    let ml_dsa_signing = P2pqshKeyWitness::Signature {
+        key_type: ML_DSA,
+        public_key: ml_dsa_public_key.clone().into(),
+        signature: ml_dsa_signature.into(),
+    };
+    let witness = AddressWitness::P2pqsh {
+        threshold: 1,
+        keys: vec![
+            P2pqshKeyWitness::Hash {
+                key_type: KeyType::ECDSA_SECP256K1,
+                key_hash: platform_value::Bytes32::new(ecdsa_key_hash),
+            },
+            ml_dsa_signing.clone(),
+        ],
+    };
+    let error = verify_p2pqsh(&address, &witness, signable_bytes).expect_err("should fail");
+    assert!(error.contains("does not take a key of type"), "{error}");
+    // Nor when the ECDSA key signs: its key has no hash in a set.
+    let witness = AddressWitness::P2pqsh {
+        threshold: 2,
+        keys: vec![
+            P2pqshKeyWitness::Signature {
+                key_type: KeyType::ECDSA_SECP256K1,
+                public_key: BinaryData::new(vec![2; 33]),
+                signature: BinaryData::new(vec![0x1f; 65]),
+            },
+            ml_dsa_signing,
+        ],
+    };
+    let error = verify_p2pqsh(&address, &witness, signable_bytes).expect_err("should fail");
+    assert!(error.contains("does not take a key of type"), "{error}");
 
     // One key more than a set may hold, before anything is hashed.
     let max = get_platform_version()
@@ -1905,7 +1941,7 @@ async fn should_not_verify_a_p2pqsh_witness_of_a_set_that_breaks_the_rules() {
 }
 
 /// A signature made for a set is not a witness of the address of the same key, and a
-/// witness of that address is not a signature for a set, whichever the key type.
+/// witness of that address is not a signature for a set.
 #[tokio::test]
 async fn should_not_verify_a_p2pqsh_signature_made_for_another_kind_of_address() {
     // The key of a P2PQKH address, as the one key of a set.
@@ -1958,35 +1994,6 @@ async fn should_not_verify_a_p2pqsh_signature_made_for_another_kind_of_address()
     };
     let error =
         verify_p2pqsh(&set_address, &with_own_signature, &signable_bytes).expect_err("should fail");
-    assert!(error.contains("signature verification failed"), "{error}");
-
-    // An ECDSA key of a set: the signature a P2PKH witness of the same key makes over the
-    // same bytes is not the set's.
-    let keys = [(ECDSA, [1; 32]), (ML_DSA, [2; 32])];
-    let (address, witness, signable_bytes) = signed_p2pqsh_transfer(2, &keys, &[0, 1]).await;
-    let AddressWitness::P2pqsh {
-        threshold,
-        keys: mut witness_keys,
-    } = witness
-    else {
-        panic!("expected a P2pqsh witness");
-    };
-    let P2pqshKeyWitness::Signature { signature, .. } = &mut witness_keys[0] else {
-        panic!("expected a key that signs");
-    };
-    *signature = dashcore::signer::sign(&signable_bytes, &[1; 32])
-        .expect("expected to sign")
-        .to_vec()
-        .into();
-    let error = verify_p2pqsh(
-        &address,
-        &AddressWitness::P2pqsh {
-            threshold,
-            keys: witness_keys,
-        },
-        &signable_bytes,
-    )
-    .expect_err("should fail");
     assert!(error.contains("signature verification failed"), "{error}");
 
     // A witness of another address type does not spend from a P2PQSH address.
