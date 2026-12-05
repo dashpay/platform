@@ -46,37 +46,28 @@ mod tests {
 
     /// Both generations count every length up to 65,535 bytes alike. Past it version 0, which
     /// protocol version 15 selects, wraps (65,536 bytes count as none, 81,920 as 256 blocks),
-    /// and version 1, which protocol version 16 selects, counts the whole blocks (1,024 and
-    /// 1,280), holding at `u16::MAX`.
+    /// and the latest protocol version counts the whole blocks (1,024 and 1,280), holding at
+    /// `u16::MAX`.
     #[test]
     fn should_count_whole_blocks_of_the_full_length_from_protocol_version_16() {
         let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
-        let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
+        let latest = PlatformVersion::latest();
         for byte_len in [0, 63, 64, 20_480, 65_535] {
             assert_eq!(
                 sha256_block_count(byte_len, version_15).expect("counts"),
-                sha256_block_count(byte_len, version_16).expect("counts"),
+                sha256_block_count(byte_len, latest).expect("counts"),
                 "{byte_len} bytes"
             );
         }
-        assert_eq!(
-            sha256_block_count(65_535, version_16).expect("counts"),
-            1_023
-        );
+        assert_eq!(sha256_block_count(65_535, latest).expect("counts"), 1_023);
 
         assert_eq!(sha256_block_count(65_536, version_15).expect("counts"), 0);
         assert_eq!(sha256_block_count(81_920, version_15).expect("counts"), 256);
 
+        assert_eq!(sha256_block_count(65_536, latest).expect("counts"), 1_024);
+        assert_eq!(sha256_block_count(81_920, latest).expect("counts"), 1_280);
         assert_eq!(
-            sha256_block_count(65_536, version_16).expect("counts"),
-            1_024
-        );
-        assert_eq!(
-            sha256_block_count(81_920, version_16).expect("counts"),
-            1_280
-        );
-        assert_eq!(
-            sha256_block_count(usize::MAX, version_16).expect("counts"),
+            sha256_block_count(usize::MAX, latest).expect("counts"),
             u16::MAX
         );
     }
