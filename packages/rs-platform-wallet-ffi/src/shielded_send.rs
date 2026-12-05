@@ -69,6 +69,7 @@ use rs_sdk_ffi::{
     DASH_SDK_SIGNER_ERR_KEY_UNAVAILABLE_PREFIX,
 };
 
+use crate::asset_lock::fee_ceiling;
 use crate::asset_lock::{observer_ref, AssetLockBuiltCallback, AssetLockBuiltFn};
 use crate::check_ptr;
 use crate::core_wallet_types::OutPointFFI;
@@ -76,7 +77,6 @@ use crate::error::*;
 use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::identity_registration_with_signer::{decode_identity_pubkeys, IdentityPubkeyFFI};
-use crate::platform_addresses::fee_ceiling;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime, runtime};
 use crate::shielded_sync::map_shielded_error;
 use crate::shielded_types::{

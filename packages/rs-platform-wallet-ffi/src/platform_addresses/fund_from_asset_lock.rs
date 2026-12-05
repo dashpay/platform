@@ -21,6 +21,7 @@ use dpp::address_funds::PlatformAddress;
 use platform_wallet::wallet::asset_lock::AssetLockFunding;
 use rs_sdk_ffi::{MnemonicResolverCoreSigner, MnemonicResolverHandle, SignerHandle, VTableSigner};
 
+use crate::asset_lock::fee_ceiling;
 use crate::asset_lock::{observer_ref, AssetLockBuiltCallback, AssetLockBuiltFn};
 use crate::check_ptr;
 use crate::core_wallet_types::OutPointFFI;
@@ -29,13 +30,6 @@ use crate::handle::*;
 use crate::platform_address_types::*;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
-
-/// The fee ceiling a `max_fee_duffs` argument names: none for `u64::MAX`,
-/// which no fee can exceed anyway. Every other value is a real ceiling, `0`
-/// included.
-pub(crate) fn fee_ceiling(max_fee_duffs: u64) -> Option<u64> {
-    (max_fee_duffs != u64::MAX).then_some(max_fee_duffs)
-}
 
 /// Fund platform addresses from a Core L1 asset lock, orchestrated
 /// through the wallet's `AssetLockManager` (build → IS-or-CL → submit
@@ -652,14 +646,6 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_ext
 mod tests {
     use super::*;
 
-    /// Only `u64::MAX` means no ceiling: a host that approves a zero fee gets
-    /// a ceiling of zero, never an unlimited build.
-    #[test]
-    fn should_read_every_fee_ceiling_but_max_as_a_ceiling() {
-        assert_eq!(fee_ceiling(u64::MAX), None);
-        assert_eq!(fee_ceiling(0), Some(0));
-        assert_eq!(fee_ceiling(22_600), Some(22_600));
-    }
     use crate::platform_address_types::PlatformAddressFFI;
 
     fn entry(address_type: u8, tag: u8, balance: Option<u64>) -> FundingAddressEntryFFI {
