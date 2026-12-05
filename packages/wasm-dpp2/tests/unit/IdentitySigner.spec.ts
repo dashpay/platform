@@ -1,5 +1,7 @@
 import { expect } from './helpers/chai.ts';
 import { initWasm, wasm } from '../../dist/dpp.compressed.js';
+import { mlDsa65Hash256SeedHex, mlDsa65Hash256KeyDataHex } from './mocks/MlDsa/index.js';
+import { fromHexString } from './utils/hex.ts';
 
 before(async () => {
   await initWasm();
@@ -86,6 +88,56 @@ describe('IdentitySigner', () => {
 
       expect(() => {
         signer.addKeyFromWif('invalidWif');
+      }).to.throw();
+    });
+  });
+
+  describe('addIdentityKey()', () => {
+    const mlDsaKey = (data) => new wasm.IdentityPublicKey({
+      keyId: 1,
+      purpose: 'AUTHENTICATION',
+      securityLevel: 'HIGH',
+      keyType: 'ML_DSA_65_HASH256',
+      isReadOnly: false,
+      data,
+    });
+
+    it('should add the seed of a post-quantum key', () => {
+      const signer = new wasm.IdentitySigner();
+
+      signer.addIdentityKey(
+        mlDsaKey(fromHexString(mlDsa65Hash256KeyDataHex)),
+        fromHexString(mlDsa65Hash256SeedHex),
+      );
+
+      expect(signer.keyCount).to.equal(1);
+    });
+
+    it('should throw for a seed that is not the key\'s', () => {
+      const signer = new wasm.IdentitySigner();
+
+      expect(() => {
+        signer.addIdentityKey(
+          mlDsaKey(fromHexString(mlDsa65Hash256KeyDataHex)),
+          new Uint8Array(32).fill(1),
+        );
+      }).to.throw();
+      expect(signer.keyCount).to.equal(0);
+    });
+
+    it('should throw for a key type no private key signs for', () => {
+      const signer = new wasm.IdentitySigner();
+      const blsKey = new wasm.IdentityPublicKey({
+        keyId: 1,
+        purpose: 'AUTHENTICATION',
+        securityLevel: 'HIGH',
+        keyType: 'BLS12_381',
+        isReadOnly: false,
+        data: new Uint8Array(48).fill(1),
+      });
+
+      expect(() => {
+        signer.addIdentityKey(blsKey, new Uint8Array(32).fill(1));
       }).to.throw();
     });
   });

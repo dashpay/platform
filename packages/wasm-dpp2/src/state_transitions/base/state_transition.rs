@@ -101,6 +101,22 @@ impl StateTransitionWasm {
         Ok(self.0.serialize_to_bytes()?)
     }
 
+    /// Signs the transition for `publicKey` with the private key's bytes, for every key type a
+    /// private key signs for: the 32 byte seed of an ML_DSA_65, ML_DSA_65_HASH256 or
+    /// SLH_DSA_SHA2_128S key, which need not be a valid ECDSA private key as a `PrivateKey`
+    /// must, or the 32 byte private key of an ECDSA key. A private key that is not the key's
+    /// is refused. Returns the serialized signed transition, as `sign` does.
+    #[wasm_bindgen(js_name = "signWithPrivateKeyBytes")]
+    pub fn sign_with_private_key_bytes(
+        &mut self,
+        #[wasm_bindgen(js_name = "privateKey")] private_key: &[u8],
+        #[wasm_bindgen(js_name = "publicKey")] public_key: &IdentityPublicKeyWasm,
+    ) -> WasmDppResult<Vec<u8>> {
+        self.0
+            .sign(&public_key.clone().into(), private_key, &MockBLS {})?;
+        Ok(self.0.serialize_to_bytes()?)
+    }
+
     #[wasm_bindgen(js_name = "signByPrivateKey")]
     pub fn sign_by_private_key(
         &mut self,
