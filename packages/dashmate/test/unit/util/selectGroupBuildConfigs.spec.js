@@ -63,6 +63,23 @@ describe('selectGroupBuildConfigs', () => {
     expect(selectGroupBuildConfigs([drive, rsDapi])).to.deep.equal([drive, rsDapi]);
   });
 
+  // Service builds depend on base:local when any node builds it, so the config
+  // that builds the shared base image must run before configs that only build services
+  it('should order a node that builds the shared base image before service-only builds', () => {
+    const rsDapiOnly = createConfig('local_1', nodeOptions({ rsDapi: true }));
+    const baseAndDrive = createConfig('local_2', nodeOptions({ baseImage: true, drive: true }));
+
+    expect(selectGroupBuildConfigs([rsDapiOnly, baseAndDrive]))
+      .to.deep.equal([baseAndDrive, rsDapiOnly]);
+  });
+
+  it('should not rebuild a service already covered by a later node that builds the base image', () => {
+    const driveOnly = createConfig('local_1', nodeOptions({ drive: true }));
+    const baseAndDrive = createConfig('local_2', nodeOptions({ baseImage: true, drive: true }));
+
+    expect(selectGroupBuildConfigs([driveOnly, baseAndDrive])).to.deep.equal([baseAndDrive]);
+  });
+
   it('should not build for a node whose images another node already builds', () => {
     const both = createConfig('local_1', nodeOptions({ drive: true, rsDapi: true }));
     const rsDapi = createConfig('local_2', nodeOptions({ rsDapi: true }));

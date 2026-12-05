@@ -65,9 +65,16 @@ export default function selectGroupBuildConfigs(configGroup) {
     });
   });
 
+  // A config that builds base:local must run before configs that only build
+  // services so dependent service builds see the freshly built base image.
+  const orderedBuildConfigs = [
+    ...buildConfigs.filter((config) => config.get('docker.baseImage.build.enabled')),
+    ...buildConfigs.filter((config) => !config.get('docker.baseImage.build.enabled')),
+  ];
+
   const builtImages = new Set();
 
-  return buildConfigs.filter((config) => {
+  return orderedBuildConfigs.filter((config) => {
     const images = LOCAL_IMAGES.filter((image) => image.isBuilt(config)).map(({ name }) => name);
 
     if (images.every((name) => builtImages.has(name))) {
