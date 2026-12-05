@@ -1,7 +1,7 @@
 use super::v11::DRIVE_ABCI_VALIDATION_VERSIONS_V11;
 use super::{
     DriveAbciStateTransitionValidationVersion, DriveAbciStateTransitionValidationVersions,
-    DriveAbciValidationVersions,
+    DriveAbciValidationConstants, DriveAbciValidationVersions,
 };
 
 /// Drive ABCI validation versions 12, introduced in protocol version 16 with the emergency
@@ -26,6 +26,9 @@ use super::{
 ///   is. The signature schemes of `P2pqkh` witnesses are charged at their own verification
 ///   fees, the hashing of a carried public key by its SHA-256 blocks, and each stored key
 ///   read at `fetch_address_public_key_processing_cost`.
+/// - `shielded_unshield_address_storage_bytes`, 246 rather than 222: the flat allowance of an
+///   `Unshield` for the balance it writes covers a new `P2pqkh` address, whose key is 33
+///   bytes where the earlier address types have 21.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         state_transitions: DriveAbciStateTransitionValidationVersions {
@@ -45,5 +48,9 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
         },
         validate_emergency_switches: Some(0),
         validate_address_witnesses: 1,
+        event_constants: DriveAbciValidationConstants {
+            shielded_unshield_address_storage_bytes: 246,
+            ..DRIVE_ABCI_VALIDATION_VERSIONS_V11.event_constants
+        },
         ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
     };

@@ -1467,13 +1467,17 @@ async fn should_verify_a_p2pqkh_witness_without_the_public_key_only_with_the_sto
         [(KeyType::ML_DSA_65, 1)].into()
     );
 
-    // Another address's stored key, handed in for this address.
+    // Another key, handed in for this address: the owner's signature does not verify with
+    // it. The stored key is not hashed to the address here, so this is the signature
+    // failing and not a check of the key: the caller vouches that the key it hands in is the
+    // one stored under the address, and Drive stores a key only under the address it hashes
+    // to.
     let other_key = AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &[8u8; 32])
         .expect("expected a public key");
     let error = input_address
         .verify_bytes_against_witness(witness, Some(&other_key), &signable_bytes, platform_version)
         .expect_err("should not verify with another key");
-    assert!(error.to_string().contains("does not hash"), "{error}");
+    assert!(error.to_string().contains("verification failed"), "{error}");
 
     // The same signature behind the public key, as a witness that carries it.
     let AddressWitness::P2pqkhStoredKey { signature, .. } = witness else {

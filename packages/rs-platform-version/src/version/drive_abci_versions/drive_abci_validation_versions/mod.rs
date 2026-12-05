@@ -73,6 +73,15 @@ pub struct DriveAbciValidationConstants {
     /// Flat effective-byte allowance read by `compute_shielded_identity_balance_write_fee_v0`
     /// for estimated identity nonce/balance writes and the complete validation context.
     pub shielded_identity_balance_write_storage_bytes: u64,
+    /// Flat effective-byte allowance `compute_shielded_unshield_fee_v0` adds for the single
+    /// `AddBalanceToAddress` write an `Unshield` performs, priced at the full storage rate
+    /// (disk + processing credits per byte). It is sized to the storage a balance written to
+    /// a new address takes, the worst case: 6,075,000 credits for an address with a 21 byte
+    /// key, 222 effective bytes, and from protocol version 16, where a `P2pqkh` address has a
+    /// 33 byte key, 6,723,000 credits, 246 effective bytes. The pool pays this flat fee and
+    /// the storage actually written is booked from it first, so an allowance below the
+    /// storage would take the difference from what the proposer is paid for processing.
+    pub shielded_unshield_address_storage_bytes: u64,
     /// Maximum surplus (in credits) that a `ShieldFromAssetLock` may implicitly
     /// donate to the fee pools when no `surplus_output` address is set. Above this
     /// cap the transition is rejected so a client cannot accidentally forfeit a

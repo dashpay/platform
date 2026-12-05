@@ -146,8 +146,12 @@ pub enum AddressWitness {
         /// (`P2pqkhWitnessForm`), which also binds `store_public_key`
         signature: BinaryData,
         /// Asks that the public key be stored for the address, so that later witnesses can
-        /// leave it out (`P2pqkhStoredKey`). The spender pays the storage of the key, once:
-        /// when the address already has a stored key nothing is written or charged.
+        /// leave it out (`P2pqkhStoredKey`). The storage of the key is paid once, as part
+        /// of the fee of the transition, which is taken as its fee strategy says: when the
+        /// address already has a stored key nothing is written and no storage is
+        /// charged. A transition is admitted on an estimate that reads no state, so one that
+        /// sets this must be able to cover the storage of the key even then: a wallet that
+        /// knows the key is stored leaves this unset, or sends the short witness.
         #[cfg_attr(feature = "serde-conversion", serde(rename = "storePublicKey"))]
         store_public_key: bool,
     },

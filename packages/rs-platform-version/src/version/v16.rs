@@ -295,6 +295,11 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      entry of the processing fee table that no earlier version reads. Storing a key is
 ///      charged as the storage it takes. `for_address_balance_update` 2 describes address
 ///      keys of 33 bytes and the tree of the stored public keys under `[AddressBalances]`.
+///      The flat allowance of an `Unshield` for the balance it writes,
+///      `shielded_unshield_address_storage_bytes`, is 246 effective bytes where earlier
+///      versions have 222 (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`): a balance written to a new
+///      `P2pqkh` address takes 6,723,000 credits of storage, and one written to a new
+///      address of the earlier types 6,075,000. An unshield costs 657,600 credits more.
 ///    - `PlatformAddress::P2pqsh` holds 32 bytes: the BIP-340 tagged hash, under the tag
 ///      `DASH_PLATFORM_P2PQSH`, of a threshold, a number of keys, and for each key its key
 ///      type and the tagged hash of its public key under `DASH_PLATFORM_P2PQSH_KEY`. It is
@@ -318,7 +323,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 9)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2)
-        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 9)
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 9); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 9)
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {

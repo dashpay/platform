@@ -40,8 +40,11 @@ pub struct AddressWitnessVerificationOperations {
     pub keyed_signature_verifications: BTreeMap<KeyType, u16>,
 
     /// Number of SHA-256 blocks hashed to check the public keys witnesses carry against
-    /// their addresses. A witness that uses the stored public key hashes none: the key was
-    /// hashed to the address when it was stored.
+    /// their addresses. A witness that uses the stored public key hashes none: Drive stores
+    /// a key only under the address it hashes to, so the stored key is not hashed again.
+    ///
+    /// The blocks of every such hash of a transition are charged as one hash operation, as
+    /// the public key hashes and the message hashes of the earlier address types are.
     pub public_key_hash_blocks: u16,
 }
 

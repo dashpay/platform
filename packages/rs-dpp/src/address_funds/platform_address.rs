@@ -671,9 +671,8 @@ impl PlatformAddress {
     /// - Or the witness is `AddressWitness::P2pqkhStoredKey`, which leaves the public key
     ///   out: a public key must be stored for the address (`stored_public_key`), the key type
     ///   the witness names must be the stored key's, and the signature must be valid for the
-    ///   signable bytes with the stored key. The stored key is held to the address here too,
-    ///   whatever the caller read it from: a key that does not hash to this address verifies
-    ///   nothing
+    ///   signable bytes with the stored key. The stored key is NOT hashed to the address
+    ///   here: see `stored_public_key` below
     ///
     /// For P2PQSH addresses:
     /// - The witness must be `AddressWitness::P2pqsh`, which lists every key of the set
@@ -685,9 +684,12 @@ impl PlatformAddress {
     ///
     /// # Arguments
     /// * `witness` - The witness containing signature(s) and either a public key (P2PKH) or redeem script (P2SH)
-    /// * `stored_public_key` - The public key stored for this address, when the caller has read
-    ///   one. Only an `AddressWitness::P2pqkhStoredKey` witness reads it, and it does not
-    ///   verify without it; a caller with no state at hand passes `None`
+    /// * `stored_public_key` - The public key state holds for this address, when the caller
+    ///   has read one. Only an `AddressWitness::P2pqkhStoredKey` witness reads it, and it does
+    ///   not verify without it; a caller with no state at hand passes `None`. The caller
+    ///   vouches that this is the key stored under this address: Drive stores a key only
+    ///   under the address it hashes to, so it is trusted as an identity's key read from
+    ///   state is, and a key of any other origin must not be passed
     /// * `signable_bytes` - The data that was signed (will be double-SHA256 hashed internally)
     /// * `platform_version` - Selects `verify_hash_signature` for a P2PKH witness: from protocol
     ///   version 15 a high-S signature and a header naming an uncompressed key are refused.
@@ -869,12 +871,10 @@ impl PlatformAddress {
                         stored_public_key.key_type()
                     )));
                 }
-                if &stored_public_key.hash() != address_hash {
-                    return Err(ProtocolError::AddressWitnessError(format!(
-                        "the stored public key does not hash to the address {}",
-                        hex::encode(address_hash)
-                    )));
-                }
+                // The stored key is not hashed to the address again: it is the key state
+                // holds for this address, and Drive stores a key only under the address it
+                // hashes to (`store_address_public_key_operations`). A spend with the stored
+                // key hashes nothing, and is charged for no hash.
                 stored_public_key
                     .verify_witness_signature(
                         P2pqkhWitnessForm::UsesStoredPublicKey,

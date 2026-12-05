@@ -42,7 +42,8 @@ pub enum AddressFundsOperationType {
     },
     /// Stores the public key of a `P2pqkh` address in the tree of stored public keys, when
     /// the address has none (protocol version 16). A stored key is never rewritten: for an
-    /// address that already has one this writes nothing.
+    /// address that already has one this writes nothing. An estimate reads no state and
+    /// always counts the write.
     StoreAddressPublicKey {
         /// The platform address
         address: PlatformAddress,

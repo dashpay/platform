@@ -21,6 +21,10 @@ impl Drive {
     ) -> Result<Vec<LowLevelDriveOperation>, Error> {
         // The witness that carried the key was verified against the address before this is
         // reached, so a key of another address means the caller is wrong, not the spender.
+        // This is the guard a witness that leaves its key out relies on: it is verified with
+        // the stored key, which is not hashed to the address again, so nothing but a key that
+        // hashes to its address may ever be written here. The spender paid for this hash
+        // when the witness was verified; it is not metered a second time.
         if public_key.address() != address {
             return Err(Error::Drive(DriveError::CorruptedCodeExecution(
                 "the public key to store does not hash to its address",
