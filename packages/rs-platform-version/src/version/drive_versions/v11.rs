@@ -51,8 +51,8 @@ use crate::version::drive_versions::{
 ///   `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6` has `TokenDestroyFrozenFunds` destroy what they
 ///   hold with its balance (`token_destroy_frozen_funds_transition` 1).
 /// * **Document operations built against their batch** (protocol v16 note 10):
-///   `lower_document_operation` 1 builds every document insert, update and delete of a batch
-///   against the batch's operations built before it, so the listings one destroy deletes, which
+///   `lower_document_operation` 1 builds a batch's document adds, updates, deletes and force
+///   deletes against the batch's operations built before it, so the listings one destroy deletes, which
 ///   share their owner's index trees, empty and remove those trees together, and an insert into
 ///   a tree an earlier delete of the batch empties keeps the tree. `apply_drive_operations` 2 and
 ///   `convert_drive_operations_to_grove_operations` 2 are unchanged: the lowering reads the
@@ -66,7 +66,7 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
         },
         token: DRIVE_TOKEN_METHOD_VERSIONS_V3, // changed in v11: escrow methods, escrow in the token conservation check; a frozen identity's listings are read
         batch_operations: DriveBatchOperationsMethodVersion {
-            lower_document_operation: 1, // changed in v11: every document operation is built against the batch's earlier ones
+            lower_document_operation: 1, // changed in v11: document adds, updates, deletes and force deletes are built against the batch's earlier operations
             ..DRIVE_VERSION_V10.methods.batch_operations
         },
         state_transitions: DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6, // changed in v11: TokenDestroyFrozenFunds also destroys the frozen identity's escrowed listings

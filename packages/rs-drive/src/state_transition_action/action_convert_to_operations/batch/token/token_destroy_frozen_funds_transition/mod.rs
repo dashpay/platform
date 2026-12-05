@@ -224,7 +224,7 @@ mod tests {
     /// before protocol version 16, is refused rather than converted with a history the shared
     /// builders would not reconstruct.
     #[test]
-    fn should_burn_the_frozen_balance_alone_at_protocol_version_16() {
+    fn should_burn_the_frozen_balance_alone_at_protocol_version_15() {
         let operations = convert(action(None, true, vec![]), pv15());
         assert_eq!(operations.len(), 3, "{operations:?}");
         assert!(is_nonce(&operations[0]));
@@ -256,7 +256,7 @@ mod tests {
     /// group action with its event and burns nothing; the signature that completes it records
     /// its power, closes the action and burns.
     #[test]
-    fn should_record_the_group_action_at_protocol_version_14() {
+    fn should_record_the_group_action_at_protocol_version_15() {
         let operations = convert(action(Some(in_group(true)), false, vec![]), pv15());
         assert_eq!(operations.len(), 2, "{operations:?}");
         assert!(is_nonce(&operations[0]));
@@ -304,9 +304,9 @@ mod tests {
             (Some(in_group(false)), true),
         ] {
             let action = action(group, perform_action, vec![]);
-            let at_15 = convert(action.clone(), latest);
-            let at_14 = convert(action, pv15());
-            assert_eq!(format!("{at_15:?}"), format!("{at_14:?}"));
+            let at_latest = convert(action.clone(), latest);
+            let at_15 = convert(action, pv15());
+            assert_eq!(format!("{at_latest:?}"), format!("{at_15:?}"));
         }
 
         let operations = convert(

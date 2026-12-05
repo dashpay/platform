@@ -258,12 +258,12 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      deletes their `ask` documents, removes their escrow and lowers the supply once by the
 ///      balance and the escrow together (`TokenDestroyFrozenHolding`); generation 0, which
 ///      protocol v15 and earlier keep, destroys the balance alone.
-///    - The deleted listings share their owner's index trees, so every document operation of a
-///      batch is built against the batch's earlier operations (`lower_document_operation` 1,
-///      `DRIVE_VERSION_V11`): deletes that empty a tree together remove it and refund it, and an
-///      insert into a tree an earlier delete of the batch empties keeps the tree. Protocol v15
-///      and earlier keep `lower_document_operation` 0, which builds only a delete of a type that
-///      keeps history against the batch.
+///    - The deleted listings share their owner's index trees, so a batch's document adds,
+///      updates, deletes and force deletes are built against its earlier operations
+///      (`lower_document_operation` 1, `DRIVE_VERSION_V11`): deletes that empty a tree together
+///      remove it and refund it, and an insert into a tree an earlier delete of the batch empties
+///      keeps the tree. Protocol v15 and earlier keep `lower_document_operation` 0, which builds
+///      only a delete of a type that keeps history against the batch.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); fetch_frozen_listings Some(0), token_destroy_frozen_funds_transition 1 and lower_document_operation 1 (note 10); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)

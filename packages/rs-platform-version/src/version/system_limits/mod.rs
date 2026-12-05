@@ -220,9 +220,14 @@ pub struct SystemLimits {
     /// a single GroveDB batch. Within one such batch the ordinary document Add/Update/Delete
     /// conversions are blind to each other: the check that decides whether an index group tree
     /// has become empty and should be removed sees committed state plus only the operations of
-    /// its own conversion. From protocol version 16 (`lower_document_operation` 1) every document
-    /// insert, update and delete is built against the batch's operations built before it, so
-    /// this blindness is gone there for documents; protocol version 15 and earlier keep it.
+    /// its own conversion. From protocol version 16 (`lower_document_operation` 1) a document
+    /// add, update, delete and force delete (`AddDocument`, `UpdateDocument`, `DeleteDocument`,
+    /// `ForceDeleteDocument`, `ForceDeleteReadDocument`) is built against the batch's operations
+    /// built before it, so this blindness is gone there for those; protocol version 15 and
+    /// earlier keep it. The other document operations still see only their own conversion's
+    /// operations at every version: a contested or withdrawal add, an add that deletes the
+    /// documents it consumes, an erase, an index-only delete (`DeleteIndexOnlyDocument`) and a
+    /// group of operations for one document type.
     ///
     /// While the cap is 1, no two document operations can share a GroveDB batch *by way of a
     /// batch state transition*, so on that route the blindness has nothing to act on. Raise it

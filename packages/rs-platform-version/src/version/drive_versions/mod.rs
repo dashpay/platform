@@ -195,10 +195,13 @@ pub struct DriveBatchOperationsMethodVersion {
     /// document operation of a batch that `apply_drive_operations` or
     /// `convert_drive_operations_to_grove_operations` lowers against the batch's earlier
     /// operations. 0: only a delete of a type that keeps history is built against them. 1
-    /// (protocol version 16): every document insert, update and delete is, so a delete does not
-    /// take a tree an earlier write of the batch fills for empty, two deletes that empty a tree
-    /// together remove it, and an insert into a tree an earlier delete of the batch empties keeps
-    /// the tree.
+    /// (protocol version 16): every `AddDocument`, `UpdateDocument`, `DeleteDocument`,
+    /// `ForceDeleteDocument` and `ForceDeleteReadDocument` is, so a delete does not take a tree
+    /// an earlier write of the batch fills for empty, two deletes that empty a tree together
+    /// remove it, and an insert into a tree an earlier delete of the batch empties keeps the
+    /// tree. A contested or withdrawal add, an add that deletes what it consumes, an erase, an
+    /// index-only delete and a group of operations for one document type are built against
+    /// their own operations alone at every version.
     pub lower_document_operation: FeatureVersion,
 }
 
