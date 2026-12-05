@@ -222,8 +222,11 @@ class RewriteDebVersionsTests(unittest.TestCase):
         (workspace / 'usr/bin').mkdir(parents=True)
         os.symlink('../lib/dashmate/bin/dashmate', workspace / 'usr/bin/dashmate')
         for path, contents in (extra or {}).items():
-            (workspace / path).parent.mkdir(parents=True, exist_ok=True)
-            (workspace / path).write_text(contents)
+            target = workspace / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(contents)
+            if path in ('DEBIAN/postinst', 'DEBIAN/postrm'):
+                target.chmod(0o755)
         if link is not None:
             target, path = link
             (workspace / path).parent.mkdir(parents=True, exist_ok=True)
@@ -325,7 +328,7 @@ class RewriteDebVersionsTests(unittest.TestCase):
                 self.assertEqual(deb.read_bytes(), contents)
 
     def test_should_ship_inert_auto_update_units_and_maintainer_scripts(self):
-        self.build_oclif_deb('5.2.0.abc123-1', 'amd64')
+        self.build_oclif_deb('5.2.0.0f38a693a4-1', 'amd64')
         result = self.rewrite('5.2.0-dev.1')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for deb in self.dist.glob('*.deb'):
