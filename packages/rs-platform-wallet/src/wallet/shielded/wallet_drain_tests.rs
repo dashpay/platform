@@ -1070,6 +1070,7 @@ async fn should_report_a_fresh_shield_lock_to_the_caller() {
             AssetLockFunding::FromWalletBalance {
                 amount_duffs: 5_000_000,
                 account_index: 0,
+                max_fee_duffs: None,
             },
             vec![(recipient, None)],
             &signer,
@@ -1118,6 +1119,7 @@ async fn should_hold_a_fresh_shield_lock_whose_first_proof_fails() {
             AssetLockFunding::FromWalletBalance {
                 amount_duffs: 5_000_000,
                 account_index: 0,
+                max_fee_duffs: None,
             },
             vec![(recipient, None)],
             &signer,
@@ -1420,6 +1422,7 @@ async fn should_record_the_recipient_with_the_lock_before_dispatch() {
             AssetLockFunding::FromWalletBalance {
                 amount_duffs: 5_000_000,
                 account_index: 0,
+                max_fee_duffs: None,
             }
         };
         wallet
@@ -1472,6 +1475,7 @@ async fn fund_typed_amount(
         AssetLockFunding::FromWalletBalance {
             amount_duffs: 5_000_000,
             account_index: 0,
+            max_fee_duffs: None,
         },
         vec![(recipient, None)],
         signer,
@@ -1629,6 +1633,7 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
         AssetLockFunding::FromWalletBalance {
             amount_duffs: 5_000_000,
             account_index: 0,
+            max_fee_duffs: None,
         },
         AssetLockFunding::DrainWalletBalance {
             account_index: 0,

@@ -1111,6 +1111,26 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertEqual(message, detail)
     }
 
+    /// An asset lock whose fee is above the approved ceiling keeps its own
+    /// code, and the typed case carries the fee the build would pay and the
+    /// ceiling from the JSON detail.
+    func testShouldReportAnAssetLockFeeAboveTheCeilingWithBothFees() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_FEE_ABOVE_CEILING
+        )
+        XCTAssertEqual(code, .errorAssetLockFeeAboveCeiling)
+        XCTAssertEqual(code.rawValue, 93)
+        guard case .assetLockFeeAboveCeiling(let feeDuffs, let maxFeeDuffs, _) =
+            PlatformWalletError(code: code, message: #"{"feeDuffs":37400,"maxFeeDuffs":22600}"#) else {
+            return XCTFail("lost typed asset-lock fee-above-ceiling error")
+        }
+        XCTAssertEqual(feeDuffs, 37_400)
+        XCTAssertEqual(maxFeeDuffs, 22_600)
+        guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
+            return XCTFail("a malformed detail must degrade to unknown")
+        }
+    }
+
     /// A network on a protocol version this SDK has no tables for keeps its
     /// own code and typed case, apart from a generic shielded build error, so
     /// a host can ask for an app update.

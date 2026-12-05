@@ -30,6 +30,13 @@ use crate::platform_address_types::*;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 
+/// The fee ceiling a `max_fee_duffs` argument names: none for `u64::MAX`,
+/// which no fee can exceed anyway. Every other value is a real ceiling, `0`
+/// included.
+pub(crate) fn fee_ceiling(max_fee_duffs: u64) -> Option<u64> {
+    (max_fee_duffs != u64::MAX).then_some(max_fee_duffs)
+}
+
 /// Fund platform addresses from a Core L1 asset lock, orchestrated
 /// through the wallet's `AssetLockManager` (build → IS-or-CL → submit
 /// → consume), with the asset-lock signature produced by an external
@@ -41,6 +48,11 @@ use crate::{unwrap_option_or_return, unwrap_result_or_return};
 /// does not restrict which DashPay receiving accounts contribute.
 /// `platform_account_index` selects which platform-payment account the
 /// recipient addresses belong to.
+///
+/// `max_fee_duffs` is the highest Core miner fee the asset lock may pay: the
+/// fee the user approved. `u64::MAX` sets no ceiling. A selection that would pay more
+/// is refused before anything is tracked or broadcast, with
+/// `ErrorAssetLockFeeAboveCeiling` carrying the fee it would pay.
 ///
 /// ## `fee_strategy` / `fee_strategy_count` are IGNORED
 ///
@@ -75,6 +87,7 @@ use crate::{unwrap_option_or_return, unwrap_result_or_return};
 pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer(
     handle: Handle,
     amount_duffs: u64,
+    max_fee_duffs: u64,
     account_index: u32,
     platform_account_index: u32,
     addresses: *const FundingAddressEntryFFI,
@@ -137,6 +150,7 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer(
                         AssetLockFunding::FromWalletBalance {
                             amount_duffs,
                             account_index,
+                            max_fee_duffs: fee_ceiling(max_fee_duffs),
                         },
                         platform_account_index,
                         address_map,
@@ -399,6 +413,7 @@ pub(super) unsafe fn decode_funding_addresses(
 pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_signer(
     handle: Handle,
     amount_duffs: u64,
+    max_fee_duffs: u64,
     account_index: u32,
     platform_account_index: u32,
     addresses: *const FundingAddressEntryFFI,
@@ -454,6 +469,7 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_s
                         AssetLockFunding::FromWalletBalance {
                             amount_duffs,
                             account_index,
+                            max_fee_duffs: fee_ceiling(max_fee_duffs),
                         },
                         platform_account_index,
                         address_map,
@@ -635,6 +651,15 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_ext
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only `u64::MAX` means no ceiling: a host that approves a zero fee gets
+    /// a ceiling of zero, never an unlimited build.
+    #[test]
+    fn should_read_every_fee_ceiling_but_max_as_a_ceiling() {
+        assert_eq!(fee_ceiling(u64::MAX), None);
+        assert_eq!(fee_ceiling(0), Some(0));
+        assert_eq!(fee_ceiling(22_600), Some(22_600));
+    }
     use crate::platform_address_types::PlatformAddressFFI;
 
     fn entry(address_type: u8, tag: u8, balance: Option<u64>) -> FundingAddressEntryFFI {
@@ -737,7 +762,7 @@ mod tests {
         let mut changeset = PlatformAddressChangeSetFFI::empty();
         let fresh = [
             platform_address_wallet_fund_from_asset_lock_signer
-                as unsafe extern "C" fn(_, _, _, _, _, _, _, _, _, _, _, _, _) -> _,
+                as unsafe extern "C" fn(_, _, _, _, _, _, _, _, _, _, _, _, _, _) -> _,
             platform_address_wallet_fund_from_asset_lock_external_signer,
         ];
         let resumed = [
@@ -753,6 +778,7 @@ mod tests {
                     export(
                         handle,
                         100_000,
+                        u64::MAX,
                         0,
                         0,
                         entries.as_ptr(),

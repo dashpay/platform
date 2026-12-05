@@ -375,6 +375,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
                 wid.as_ptr(),
                 funding_account_index as u32,
                 amount_duffs as u64,
+                // No fee ceiling: Kotlin hosts do not pass one.
+                u64::MAX,
                 recipient.as_ptr(),
                 surplus_ptr,
                 surplus_len,

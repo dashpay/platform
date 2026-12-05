@@ -426,6 +426,11 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// the withdrawal was planned: nothing was signed or sent, and another
     /// amount fits. The amount preflight reports the range.
     case errorWithdrawalAmountOutOfRange = 92
+    /// A fixed-amount asset lock built with a fee ceiling would pay a higher
+    /// Core miner fee than the one the user approved. Abandoned before it was
+    /// tracked or broadcast, with its inputs released: nothing was sent. The
+    /// message is JSON (`feeDuffs`, `maxFeeDuffs`); the typed case decodes it.
+    case errorAssetLockFeeAboveCeiling = 93
     /// The named thing does not exist. Besides the handle/lookup failures this
     /// has always covered, BOTH deferred-send paths report the
     /// wallet-was-REMOVED case here.
@@ -611,6 +616,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorShieldedIdentityCreateInputsConsumed
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_WITHDRAWAL_AMOUNT_OUT_OF_RANGE:
             self = .errorWithdrawalAmountOutOfRange
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_FEE_ABOVE_CEILING:
+            self = .errorAssetLockFeeAboveCeiling
         case PLATFORM_WALLET_FFI_RESULT_CODE_NOT_FOUND:
             self = .notFound
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNKNOWN:
@@ -908,6 +915,12 @@ public enum PlatformWalletError: LocalizedError {
     /// tracked lock over the cap: it is not re-sent (an earlier attempt may
     /// have reached the network), it stays tracked, and nothing is released.
     case assetLockTooManyInputs(String, payment: PlatformPaymentClass? = nil)
+    /// A fixed-amount asset lock given a fee ceiling (`maxFeeDuffs`) would pay
+    /// `feeDuffs`, more than the ceiling the user approved. Nothing was sent:
+    /// the build was abandoned before it was tracked or broadcast and its
+    /// inputs were released. Show `feeDuffs` and, once the user accepts it,
+    /// fund again with it as the ceiling.
+    case assetLockFeeAboveCeiling(feeDuffs: UInt64, maxFeeDuffs: UInt64, payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
@@ -1386,6 +1399,7 @@ public enum PlatformWalletError: LocalizedError {
              .assetLockFundingMismatch(_, let payment),
              .assetLockInsufficientFunds(_, let payment),
              .assetLockTooManyInputs(_, let payment),
+             .assetLockFeeAboveCeiling(_, _, let payment),
              .assetLockRecipientMismatch(_, let payment),
              .assetLockNotChainLocked(_, let payment),
              .invitationKeysAlreadyRegistered(_, _, let payment),
@@ -1547,6 +1561,9 @@ public enum PlatformWalletError: LocalizedError {
         case .priceChanged(_, let expected, let actual, _):
             return "The price changed from \(expected) to \(actual) credits before the purchase "
                 + "could be confirmed."
+        case .assetLockFeeAboveCeiling(let feeDuffs, let maxFeeDuffs, _):
+            return "The asset lock would pay a fee of \(feeDuffs) duffs, above the approved "
+                + "\(maxFeeDuffs) duffs."
         case .insufficientIdentityCredits(let identityId, let required, let available, _):
             return "Identity \(identityId) has \(available) credits but \(required) are required."
         case .invitationKeysAlreadyRegistered(let identityId, _, _):
@@ -1638,6 +1655,15 @@ public enum PlatformWalletError: LocalizedError {
         case .errorAssetLockFundingMismatch: self = .assetLockFundingMismatch(detail, payment: payment)
         case .errorAssetLockInsufficientFunds: self = .assetLockInsufficientFunds(detail, payment: payment)
         case .errorAssetLockTooManyInputs: self = .assetLockTooManyInputs(detail, payment: payment)
+        case .errorAssetLockFeeAboveCeiling:
+            // JSON detail, decoded like the marketplace codes: a malformed
+            // payload degrades to `.unknown(detail)` rather than trapping.
+            if let d = AssetLockFeeDetail.decode(detail) {
+                self = .assetLockFeeAboveCeiling(
+                    feeDuffs: d.feeDuffs, maxFeeDuffs: d.maxFeeDuffs, payment: payment)
+            } else {
+                self = .unknown(detail, payment: payment)
+            }
         case .errorAssetLockRecipientMismatch:
             self = .assetLockRecipientMismatch(detail, payment: payment)
         case .errorAssetLockNotChainLocked:
@@ -1861,6 +1887,18 @@ private enum TradeErrorDetail {
     private static func decode<T: Decodable>(_ type: T.Type, from message: String?) -> T? {
         guard let data = message?.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(type, from: data)
+    }
+}
+
+/// Decoder for the JSON detail FFI result code 93 puts in the result
+/// `message`: `{"feeDuffs":<u64>,"maxFeeDuffs":<u64>}`.
+private struct AssetLockFeeDetail: Decodable {
+    let feeDuffs: UInt64
+    let maxFeeDuffs: UInt64
+
+    static func decode(_ message: String?) -> AssetLockFeeDetail? {
+        guard let data = message?.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(AssetLockFeeDetail.self, from: data)
     }
 }
 

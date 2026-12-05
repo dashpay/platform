@@ -622,6 +622,7 @@ async fn should_refuse_a_fresh_shielded_funding_below_the_pool_fee_as_not_sent()
             AssetLockFunding::FromWalletBalance {
                 amount_duffs: pool_fee / CREDITS_PER_DUFF,
                 account_index: 0,
+                max_fee_duffs: None,
             },
             vec![(crate::test_support::orchard_address_fixture(0x58), None)],
             &signer,
