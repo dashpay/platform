@@ -58,12 +58,14 @@ pub type TimestampMillis = u64;
     PartialOrd,
     DecodeUntrusted,
 )]
-// The limit bounds what decoding a stored key may allocate; encoding is not limited. The
-// largest key encodes to the largest key data, 1,952 bytes for an ML_DSA_65 key, and about 150
-// bytes more for a version 1 key with every limit set, bound to a document type of the longest
-// name. 2,000 bytes held every key type until ML_DSA_65 (protocol version 16): a contract-bound
-// ML_DSA_65 key was written and could not be read back. A key over 2,000 bytes cannot exist
-// before protocol version 16, so raising the limit decodes every stored key as before. This is
+// The limit is a decode budget: it bounds what decoding a stored key may allocate, and counts
+// each varint field at its native width rather than its encoded length. Encoding is not
+// limited. The largest key holds the largest key data, 1,952 bytes for an ML_DSA_65 key, and
+// encodes to 2,094 bytes as a version 1 key with every limit set, bound to a document type of
+// the longest name. 2,000 held every key type until ML_DSA_65 (protocol version 16): a
+// contract-bound ML_DSA_65 key, 1,996 encoded bytes, was written and could not be read back.
+// Before protocol version 16 the largest key data is 65 bytes (an uncompressed ECDSA_SECP256K1
+// key), far inside the old budget, so raising it decodes every stored key as before. This is
 // not platform versioned automatically.
 #[platform_serialize(limit = 4096, unversioned)]
 #[cfg_attr(feature = "value-conversion", derive(ValueConvertible))]
