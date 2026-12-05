@@ -11,15 +11,30 @@
 //! keys that sign it: two of three ML-DSA-65 keys are 3,904 bytes of key and one hash, where
 //! three keys would be 5,856.
 //!
-//! A set holds post-quantum keys only: `ML_DSA_65` and `SLH_DSA_SHA2_128S`. A set of one key
-//! of each scheme with a threshold of one is a key with a backup of another scheme.
+//! [`AddressKeySet::new`] holds a set to its rules, for a client deriving an address and for
+//! the node verifying a spend alike:
+//! - it holds from 1 to `max_p2pqsh_keys` keys, and its threshold is from 1 to its number of
+//!   keys;
+//! - it holds post-quantum keys only: `ML_DSA_65` and `SLH_DSA_SHA2_128S`. A set of one key of
+//!   each scheme with a threshold of one is a key with a backup of another scheme;
+//! - it holds no key twice. A key listed twice would sign twice, so one signer would meet a
+//!   threshold of two;
+//! - its smallest witness fits in a state transition (`max_state_transition_size`): credits
+//!   sent to a set whose cheapest spend is larger could never be spent. The smallest witness is
+//!   the one in which the `threshold` keys with the smallest public key and signature sign and
+//!   the others are given by their hashes, and its size is computed exactly from the sizes of
+//!   the schemes and the encoding of the witness. The check is on the witness alone: a set that
+//!   passes it can still be too large to spend once the rest of a transfer (its inputs, its
+//!   outputs, the witnesses of its other inputs) is added, so a wallet leaves room for those.
 //!
-//! A key of a set signs the signable bytes of its transition under [`P2PQSH_SIGNING_CONTEXT`],
-//! as the context string of its scheme. A signature made for a set is therefore not a witness
-//! of the `P2pqkh` address of the same key, and a witness of that address is not a signature
-//! for a set. Without that, a co-signer who builds a transition that also spends from a
-//! signer's own address could use the signature it was handed for the set to spend from that
-//! address too.
+//! A key of a set signs the signable bytes of its transition under a context string of its
+//! scheme that names the set: [`P2PQSH_SIGNING_CONTEXT`] followed by the 32 byte hash of the
+//! address of the set. A signature made for a set is therefore not a witness of the `P2pqkh`
+//! address of the same key, nor a signature for another set holding the key, and a witness of
+//! that address is not a signature for a set. Without the first, a co-signer who builds a
+//! transition that also spends from a signer's own address could use the signature it was
+//! handed for the set to spend from that address too. Without the second, a key held by two
+//! sets that are both inputs of one transition would sign for both with one signature.
 
 use crate::address_funds::PlatformAddress;
 use crate::identity::KeyType;
@@ -27,6 +42,7 @@ use crate::util::{ml_dsa_65, slh_dsa_sha2_128s};
 use crate::ProtocolError;
 use dashcore::hashes::{sha256, sha256t, HashEngine};
 use platform_version::version::PlatformVersion;
+use std::collections::BTreeSet;
 
 /// The size of the hash of a `P2pqsh` address, and of the hash of each key of its set.
 pub const P2PQSH_HASH_SIZE: usize = 32;
@@ -55,20 +71,53 @@ impl sha256t::Tag for P2pqshKeyHashTag {
     const MIDSTATE: sha256::Midstate = sha256::Midstate::hash_tag(P2PQSH_KEY_HASH_DOMAIN_TAG);
 }
 
-/// The context a key of a set signs under.
+/// The start of the context string a key of a set signs under. The context string is this
+/// followed by the hash of the address of the set ([`AddressKeySet::sign`]), so that it names
+/// the set.
 pub const P2PQSH_SIGNING_CONTEXT: &[u8] = b"DASH_PLATFORM_ADDRESS_SET";
 
-/// The size of an encoded public key of `key_type`, or `None` when a `P2pqsh` set may not
-/// hold a key of the type. A set holds post-quantum signature keys only: an ECDSA or a BLS
-/// key does not stay secure against a quantum computer, a key encapsulation key signs
-/// nothing, and a hash of a key is not a key.
+/// The size of the context string a key of a set signs under: [`P2PQSH_SIGNING_CONTEXT`] and
+/// the hash of the address of the set, 57 bytes.
+const SIGNING_CONTEXT_SIZE: usize = P2PQSH_SIGNING_CONTEXT.len() + P2PQSH_HASH_SIZE;
+
+// FIPS 204 and FIPS 205 take a context string of at most 255 bytes.
+const _: () = assert!(SIGNING_CONTEXT_SIZE <= 255);
+
+/// The context string a key of the set of the address `address_hash` signs under, as the
+/// context string of its scheme: [`P2PQSH_SIGNING_CONTEXT`] followed by `address_hash`. The one
+/// place that builds it: [`AddressKeySet::sign`] and [`AddressKeySet::verify_signature`] both
+/// take it from here.
+fn signing_context(address_hash: &[u8; P2PQSH_HASH_SIZE]) -> Vec<u8> {
+    [P2PQSH_SIGNING_CONTEXT, address_hash.as_slice()].concat()
+}
+
+/// The sizes of a key of a type a set may hold. Both are fixed for each scheme: a public key or
+/// a signature of another size does not verify.
+#[derive(Debug, Clone, Copy)]
+struct KeySizes {
+    /// The size of an encoded public key.
+    public_key: usize,
+    /// The size of a signature.
+    signature: usize,
+}
+
+/// The sizes of an encoded public key and of a signature of `key_type`, or `None` when a
+/// `P2pqsh` set may not hold a key of the type. A set holds post-quantum signature keys only:
+/// an ECDSA or a BLS key does not stay secure against a quantum computer, a key encapsulation
+/// key signs nothing, and a hash of a key is not a key.
 ///
 /// The one place that says which key types a set may hold. The match is exhaustive on
 /// purpose: a key type added later does not compile until it says whether a set may hold it.
-const fn public_key_size(key_type: KeyType) -> Option<usize> {
+const fn key_sizes(key_type: KeyType) -> Option<KeySizes> {
     match key_type {
-        KeyType::ML_DSA_65 => Some(ml_dsa_65::PUBLIC_KEY_SIZE),
-        KeyType::SLH_DSA_SHA2_128S => Some(slh_dsa_sha2_128s::PUBLIC_KEY_SIZE),
+        KeyType::ML_DSA_65 => Some(KeySizes {
+            public_key: ml_dsa_65::PUBLIC_KEY_SIZE,
+            signature: ml_dsa_65::SIGNATURE_SIZE,
+        }),
+        KeyType::SLH_DSA_SHA2_128S => Some(KeySizes {
+            public_key: slh_dsa_sha2_128s::PUBLIC_KEY_SIZE,
+            signature: slh_dsa_sha2_128s::SIGNATURE_SIZE,
+        }),
         KeyType::ECDSA_SECP256K1
         | KeyType::BLS12_381
         | KeyType::ECDSA_HASH160
@@ -86,6 +135,42 @@ fn key_type_not_allowed(key_type: KeyType) -> ProtocolError {
     ))
 }
 
+/// The number of bytes the variable-length integer encoding of bincode, which state
+/// transitions are encoded with (`PLATFORM_BINCODE_CONFIG`), takes for the length `len`: one
+/// byte below 251, else a marker byte followed by the length as a `u16`, a `u32` or a `u64`.
+const fn encoded_length_size(len: usize) -> usize {
+    if len < 251 {
+        1
+    } else if len <= u16::MAX as usize {
+        3
+    } else if len <= u32::MAX as usize {
+        5
+    } else {
+        9
+    }
+}
+
+/// The encoded size of the head of a `P2pqsh` witness: the kind of witness (4) and the
+/// threshold, one byte each. The number of keys follows, as a length.
+const WITNESS_HEAD_SIZE: usize = 1 + 1;
+
+/// The encoded size of a key of a `P2pqsh` witness that does not sign
+/// (`P2pqshKeyWitness::Hash`): its variant and its key type, one byte each (bincode writes the
+/// position of a variant as a length), and its key hash.
+const HASH_KEY_WITNESS_SIZE: usize = 1 + 1 + P2PQSH_HASH_SIZE;
+
+/// The encoded size of a key of a `P2pqsh` witness that signs (`P2pqshKeyWitness::Signature`),
+/// for a key of `sizes`: its variant and its key type, one byte each, then its public key and
+/// its signature, each behind its length. 5,269 bytes for an ML-DSA-65 key, 7,894 for an
+/// SLH-DSA-SHA2-128s key.
+const fn signing_key_witness_size(sizes: KeySizes) -> usize {
+    1 + 1
+        + encoded_length_size(sizes.public_key)
+        + sizes.public_key
+        + encoded_length_size(sizes.signature)
+        + sizes.signature
+}
+
 /// One key of a set as its address commits to it: the key type and the hash of the public
 /// key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -98,26 +183,46 @@ pub struct AddressKeySetKey {
 
 /// The key set of a `P2pqsh` platform address: a threshold and the keys, in the order the
 /// address commits to them. Holding one means the set is one an address can be spent from:
-/// its size, its threshold and its key types are within the rules.
+/// its size, its threshold, its key types and its smallest witness are within the rules, and
+/// it holds no key twice.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AddressKeySet {
     threshold: u8,
     keys: Vec<AddressKeySetKey>,
 }
 
+/// The tagged hash, under [`P2PQSH_HASH_DOMAIN_TAG`], of `threshold` and `key_count` as one
+/// byte each, and for each of `keys` the number of its key type as one byte followed by its key
+/// hash.
+fn set_hash(threshold: u8, key_count: u8, keys: &[AddressKeySetKey]) -> [u8; P2PQSH_HASH_SIZE] {
+    let mut engine = sha256t::Hash::<P2pqshHashTag>::engine();
+    engine.input(&[threshold, key_count]);
+    for key in keys {
+        engine.input(&[key.key_type as u8]);
+        engine.input(&key.key_hash);
+    }
+    sha256t::Hash::from_engine(engine).to_byte_array()
+}
+
 impl AddressKeySet {
     /// Whether a set may hold a key of `key_type`: `ML_DSA_65` and `SLH_DSA_SHA2_128S`.
     pub const fn is_allowed_key_type(key_type: KeyType) -> bool {
-        public_key_size(key_type).is_some()
+        key_sizes(key_type).is_some()
     }
 
     /// The set of `threshold` and `keys`.
+    ///
+    /// The keys stay in the order given: the order is part of the address.
     ///
     /// # Errors
     /// `AddressWitnessError` when the set is not one an address can be spent from:
     /// - it holds no key, or more than `max_p2pqsh_keys`;
     /// - the threshold is zero or more than the number of keys;
-    /// - a key is of a type a set may not hold.
+    /// - a key is of a type a set may not hold;
+    /// - it holds a key, the same key type and key hash, more than once;
+    /// - its smallest witness, encoded, is larger than `max_state_transition_size`, so its
+    ///   credits could never be spent. A set that passes this can still be too large to spend
+    ///   once the rest of a transfer is added: a wallet leaves room for that.
     ///
     /// `AddressWitnessError` too when `platform_version` has no `max_p2pqsh_keys`: the address
     /// type does not exist at that version.
@@ -133,11 +238,24 @@ impl AddressKeySet {
                 keys.len()
             )));
         }
-        if let Some(key) = keys
-            .iter()
-            .find(|key| !Self::is_allowed_key_type(key.key_type))
-        {
-            return Err(key_type_not_allowed(key.key_type));
+        // The key types first: they give the sizes the smallest witness is made of.
+        let witness_size = Self::smallest_witness_size(threshold, &keys)?;
+        let mut seen = BTreeSet::new();
+        if let Some(key) = keys.iter().find(|key| !seen.insert(*key)) {
+            return Err(ProtocolError::AddressWitnessError(format!(
+                "a P2PQSH key set holds the {} key of hash {} more than once: a key of a set counts once",
+                key.key_type,
+                hex::encode(key.key_hash)
+            )));
+        }
+        // A limit a `usize` cannot hold refuses no set, so this never refuses a set whose
+        // witness fits.
+        let max_size = usize::try_from(platform_version.system_limits.max_state_transition_size)
+            .unwrap_or(usize::MAX);
+        if witness_size > max_size {
+            return Err(ProtocolError::AddressWitnessError(format!(
+                "a P2PQSH key set of threshold {threshold} has a smallest witness of {witness_size} bytes, more than a state transition holds ({max_size} bytes): its credits could never be spent"
+            )));
         }
         Ok(Self { threshold, keys })
     }
@@ -167,6 +285,49 @@ impl AddressKeySet {
         Ok(())
     }
 
+    /// The encoded size of the smallest witness of the set of `threshold` and `keys`, as a
+    /// state transition encodes it: the one in which the `threshold` keys with the smallest
+    /// public key and signature sign and the others are given by their hashes.
+    ///
+    /// ```text
+    /// 2 + length_size(key_count)
+    ///   + the sum of the threshold smallest signing_size(key) of the keys
+    ///   + (key_count - threshold) * 34
+    ///
+    /// signing_size(key) = 2 + length_size(public_key_size) + public_key_size
+    ///                       + length_size(signature_size) + signature_size
+    /// length_size(n)    = 1 below 251, 3 to 65,535, 5 to 2^32 - 1, else 9
+    /// ```
+    ///
+    /// Exact, never more than the size of any witness of the set that verifies: the public key
+    /// and the signature of each scheme have one size, and so does every other part of the
+    /// witness. `threshold` is taken at most at the number of keys.
+    ///
+    /// # Errors
+    /// `AddressWitnessError` when a key is of a type a set may not hold, which has no size.
+    fn smallest_witness_size(
+        threshold: u8,
+        keys: &[AddressKeySetKey],
+    ) -> Result<usize, ProtocolError> {
+        let mut signing_sizes = keys
+            .iter()
+            .map(|key| {
+                key_sizes(key.key_type)
+                    .map(signing_key_witness_size)
+                    .ok_or_else(|| key_type_not_allowed(key.key_type))
+            })
+            .collect::<Result<Vec<usize>, ProtocolError>>()?;
+        signing_sizes.sort_unstable();
+        let signers = usize::from(threshold).min(keys.len());
+        // A set holds at most `max_p2pqsh_keys` keys, a byte, of under 8,000 bytes each, so
+        // no sum here comes near overflowing.
+        let signing: usize = signing_sizes.iter().take(signers).sum();
+        Ok(WITNESS_HEAD_SIZE
+            + encoded_length_size(keys.len())
+            + signing
+            + (keys.len() - signers) * HASH_KEY_WITNESS_SIZE)
+    }
+
     /// The number of keys that sign a spend.
     pub fn threshold(&self) -> u8 {
         self.threshold
@@ -188,8 +349,9 @@ impl AddressKeySet {
         key_type: KeyType,
         public_key: &[u8],
     ) -> Result<[u8; P2PQSH_HASH_SIZE], ProtocolError> {
-        let public_key_size =
-            public_key_size(key_type).ok_or_else(|| key_type_not_allowed(key_type))?;
+        let public_key_size = key_sizes(key_type)
+            .ok_or_else(|| key_type_not_allowed(key_type))?
+            .public_key;
         if public_key.len() != public_key_size {
             return Err(ProtocolError::AddressWitnessError(format!(
                 "the public key is {} bytes, a {key_type} public key is {public_key_size} bytes",
@@ -220,14 +382,28 @@ impl AddressKeySet {
     /// [`P2PQSH_HASH_DOMAIN_TAG`], of the threshold as one byte, the number of keys as one
     /// byte, and for each key the number of its key type as one byte followed by its key hash.
     pub fn hash(&self) -> [u8; P2PQSH_HASH_SIZE] {
-        let mut engine = sha256t::Hash::<P2pqshHashTag>::engine();
         // `new` holds the number of keys to `max_p2pqsh_keys`, a byte.
-        engine.input(&[self.threshold, self.keys.len() as u8]);
-        for key in &self.keys {
-            engine.input(&[key.key_type as u8]);
-            engine.input(&key.key_hash);
-        }
-        sha256t::Hash::from_engine(engine).to_byte_array()
+        set_hash(self.threshold, self.keys.len() as u8, &self.keys)
+    }
+
+    /// The hash of the address of the set of `threshold` and `keys`, as [`Self::hash`] gives
+    /// it, with the set held to no rule. The builder of a witness signs under it
+    /// (`AddressWitness::p2pqsh_from_keys`), which does not hold a set to its rules: a witness
+    /// of a set that breaks them does not verify.
+    ///
+    /// # Errors
+    /// `AddressWitnessError` when there are more keys than the byte that counts them holds.
+    pub(crate) fn hash_of_keys(
+        threshold: u8,
+        keys: &[AddressKeySetKey],
+    ) -> Result<[u8; P2PQSH_HASH_SIZE], ProtocolError> {
+        let key_count = u8::try_from(keys.len()).map_err(|_| {
+            ProtocolError::AddressWitnessError(format!(
+                "a P2PQSH key set of {} keys has no address: its number of keys is hashed as one byte",
+                keys.len()
+            ))
+        })?;
+        Ok(set_hash(threshold, key_count, keys))
     }
 
     /// The `P2pqsh` address of this set.
@@ -263,8 +439,10 @@ impl AddressKeySet {
         }
     }
 
-    /// Signs `data` as a key of a set, with the key pair the 32 byte `private_key` generates
-    /// for `key_type`. The signature is deterministic.
+    /// Signs `data` as a key of the set of the address `address_hash`, with the key pair the
+    /// 32 byte `private_key` generates for `key_type`, under the context string that names the
+    /// set: [`P2PQSH_SIGNING_CONTEXT`] followed by `address_hash`. The signature is
+    /// deterministic, and verifies for that set alone.
     ///
     /// # Errors
     /// `AddressWitnessError` when a set may not hold the key type or signing fails, and
@@ -272,19 +450,21 @@ impl AddressKeySet {
     pub fn sign(
         key_type: KeyType,
         private_key: &[u8],
+        address_hash: &[u8; P2PQSH_HASH_SIZE],
         data: &[u8],
     ) -> Result<Vec<u8>, ProtocolError> {
+        let context = signing_context(address_hash);
         match key_type {
             KeyType::ML_DSA_65 => ml_dsa_65::sign_with_context(
                 data,
                 ml_dsa_65::seed_from_private_key(private_key)?,
-                P2PQSH_SIGNING_CONTEXT,
+                &context,
             )
             .map_err(|e| ProtocolError::AddressWitnessError(e.to_string())),
             KeyType::SLH_DSA_SHA2_128S => slh_dsa_sha2_128s::sign_with_context(
                 data,
                 slh_dsa_sha2_128s::seed_from_private_key(private_key)?,
-                P2PQSH_SIGNING_CONTEXT,
+                &context,
             )
             .map_err(|e| ProtocolError::AddressWitnessError(e.to_string())),
             KeyType::ECDSA_SECP256K1
@@ -298,31 +478,29 @@ impl AddressKeySet {
         }
     }
 
-    /// Verifies that `signature` is the signature of a key of a set over `data`, made by the
-    /// owner of `public_key` of `key_type`.
+    /// Verifies that `signature` is the signature of a key of the set of the address
+    /// `address_hash` over `data`, made by the owner of `public_key` of `key_type`: a
+    /// signature made under the context string that names that set ([`Self::sign`]).
     ///
     /// # Errors
     /// `AddressWitnessError` when a set may not hold the key type, the key or the signature
-    /// is not well formed, or the signature does not verify under the signing context.
+    /// is not well formed, or the signature does not verify under the context string of the
+    /// set.
     pub fn verify_signature(
         key_type: KeyType,
         public_key: &[u8],
+        address_hash: &[u8; P2PQSH_HASH_SIZE],
         data: &[u8],
         signature: &[u8],
     ) -> Result<(), ProtocolError> {
+        let context = signing_context(address_hash);
         match key_type {
-            KeyType::ML_DSA_65 => ml_dsa_65::verify_data_signature_with_context(
-                data,
-                signature,
-                public_key,
-                P2PQSH_SIGNING_CONTEXT,
-            )
-            .map_err(|e| ProtocolError::AddressWitnessError(e.to_string())),
+            KeyType::ML_DSA_65 => {
+                ml_dsa_65::verify_data_signature_with_context(data, signature, public_key, &context)
+                    .map_err(|e| ProtocolError::AddressWitnessError(e.to_string()))
+            }
             KeyType::SLH_DSA_SHA2_128S => slh_dsa_sha2_128s::verify_data_signature_with_context(
-                data,
-                signature,
-                public_key,
-                P2PQSH_SIGNING_CONTEXT,
+                data, signature, public_key, &context,
             )
             .map_err(|e| ProtocolError::AddressWitnessError(e.to_string())),
             KeyType::ECDSA_SECP256K1
@@ -340,10 +518,17 @@ impl AddressKeySet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::address_funds::{AddressPublicKey, P2pqkhWitnessForm};
+    use crate::address_funds::{
+        AddressPublicKey, AddressWitness, P2pqkhWitnessForm, P2pqshKeyWitness, P2pqshSigningKey,
+    };
     use crate::util::hash::hash_single;
+    use platform_serialization::PLATFORM_BINCODE_CONFIG;
+    use platform_value::BinaryData;
 
     const SEED: [u8; 32] = [7; 32];
+
+    /// The hash of the address of a set the test signs for.
+    const ADDRESS_HASH: [u8; 32] = [3; 32];
 
     fn key(key_type: KeyType, seed: u8) -> AddressKeySetKey {
         let public_key = AddressKeySet::public_key_from_private_key(key_type, &[seed; 32])
@@ -375,11 +560,16 @@ mod tests {
         assert_eq!(allowed, [KeyType::ML_DSA_65, KeyType::SLH_DSA_SHA2_128S]);
         for key_type in KeyType::iter().filter(|key_type| !allowed.contains(key_type)) {
             assert!(AddressKeySet::key_hash(key_type, &[1; 33]).is_err());
-            assert!(AddressKeySet::sign(key_type, &SEED, b"message").is_err());
+            assert!(AddressKeySet::sign(key_type, &SEED, &ADDRESS_HASH, b"message").is_err());
             assert!(AddressKeySet::public_key_from_private_key(key_type, &SEED).is_err());
-            assert!(
-                AddressKeySet::verify_signature(key_type, &[1; 33], b"message", &[1; 65]).is_err()
-            );
+            assert!(AddressKeySet::verify_signature(
+                key_type,
+                &[1; 33],
+                &ADDRESS_HASH,
+                b"message",
+                &[1; 65]
+            )
+            .is_err());
             assert!(set(1, vec![hashed(key_type, 1)]).is_err(), "{key_type}");
         }
     }
@@ -443,6 +633,8 @@ mod tests {
         assert_eq!(key_set.hashed_size(), message.len());
         assert_eq!(key_set.hash(), expected);
         assert_eq!(key_set.address(), PlatformAddress::P2pqsh(expected));
+        // The hash a witness builder signs under, of the same threshold and keys.
+        assert_eq!(AddressKeySet::hash_of_keys(1, &keys).unwrap(), expected);
         // Not the plain hash of the same bytes with the tag in front of them.
         let mut prefixed = b"DASH_PLATFORM_P2PQSH".to_vec();
         prefixed.extend_from_slice(&message);
@@ -457,6 +649,8 @@ mod tests {
         for other in [other_threshold, other_order, other_type] {
             assert_ne!(other.hash(), key_set.hash());
         }
+        // More keys than a byte counts have no address.
+        assert!(AddressKeySet::hash_of_keys(1, &[hashed(KeyType::ML_DSA_65, 1); 256]).is_err());
     }
 
     /// The hash of a key and the address of a set are consensus. These are vectors for another
@@ -497,7 +691,8 @@ mod tests {
         };
         assert!(set(1, vec![]).is_err());
         assert!(set(1, keys(1)).is_ok());
-        assert!(set(max, keys(max)).is_ok());
+        // As many keys as a set holds, with a threshold whose smallest witness fits.
+        assert!(set(1, keys(max)).is_ok());
         assert!(set(1, keys(max + 1)).is_err());
         assert!(set(0, keys(3)).is_err());
         assert!(set(3, keys(3)).is_ok());
@@ -527,9 +722,182 @@ mod tests {
         }
         // A compressed secp256k1 key of 33 bytes is not a key a set hashes or signs with.
         assert!(AddressKeySet::key_hash(KeyType::ECDSA_SECP256K1, &[2; 33]).is_err());
-        assert!(AddressKeySet::sign(KeyType::ECDSA_SECP256K1, &SEED, b"message").is_err());
+        assert!(
+            AddressKeySet::sign(KeyType::ECDSA_SECP256K1, &SEED, &ADDRESS_HASH, b"message")
+                .is_err()
+        );
         // A post-quantum key with a backup of the other post-quantum scheme.
         assert!(set(1, vec![ml_dsa(1), hashed(KeyType::SLH_DSA_SHA2_128S, 2)]).is_ok());
+    }
+
+    /// A key listed twice would sign twice: one signer would meet a threshold of two. The
+    /// same key type and key hash is the same key, wherever it stands in the set.
+    #[test]
+    fn should_refuse_a_set_holding_a_key_twice() {
+        let twice = key(KeyType::ML_DSA_65, 1);
+        let other = key(KeyType::ML_DSA_65, 2);
+        for (threshold, keys) in [
+            (2, vec![twice, twice]),
+            (1, vec![twice, twice]),
+            (2, vec![twice, other, twice]),
+            (1, vec![other, hashed(KeyType::SLH_DSA_SHA2_128S, 3), other]),
+        ] {
+            let error = set(threshold, keys).expect_err("expected the set to be refused");
+            assert!(
+                matches!(
+                    &error,
+                    ProtocolError::AddressWitnessError(message) if message.contains("more than once")
+                ),
+                "{error}"
+            );
+        }
+        // The same keys once each are a set, in the order given.
+        let key_set = set(2, vec![other, twice]).expect("expected a set");
+        assert_eq!(key_set.keys(), [other, twice]);
+    }
+
+    /// The largest threshold whose smallest witness fits in a state transition, and the first
+    /// that does not, for a set of as many keys of each scheme, both derived from the limit of
+    /// the version tables and the sizes of the scheme: the witness is encoded as a state
+    /// transition encodes it. A set with fewer signers than keys only adds the hash of each
+    /// key that does not sign.
+    #[test]
+    fn should_refuse_a_set_whose_smallest_witness_does_not_fit_in_a_state_transition() {
+        let platform_version = PlatformVersion::latest();
+        let max_size = usize::try_from(platform_version.system_limits.max_state_transition_size)
+            .expect("expected the limit to fit in a usize");
+        let max_keys = platform_version
+            .system_limits
+            .max_p2pqsh_keys
+            .expect("expected a limit at the latest version");
+        for (key_type, public_key_size, signature_size) in [
+            (
+                KeyType::ML_DSA_65,
+                ml_dsa_65::PUBLIC_KEY_SIZE,
+                ml_dsa_65::SIGNATURE_SIZE,
+            ),
+            (
+                KeyType::SLH_DSA_SHA2_128S,
+                slh_dsa_sha2_128s::PUBLIC_KEY_SIZE,
+                slh_dsa_sha2_128s::SIGNATURE_SIZE,
+            ),
+        ] {
+            // The encoded size of a witness of `threshold` keys that all sign.
+            let all_signing_witness_size = |threshold: u8| {
+                let witness = AddressWitness::P2pqsh {
+                    threshold,
+                    keys: (0..threshold)
+                        .map(|_| P2pqshKeyWitness::Signature {
+                            key_type,
+                            public_key: BinaryData::new(vec![0; public_key_size]),
+                            signature: BinaryData::new(vec![0; signature_size]),
+                        })
+                        .collect(),
+                };
+                bincode::encode_to_vec(&witness, PLATFORM_BINCODE_CONFIG)
+                    .expect("expected to encode the witness")
+                    .len()
+            };
+            let largest = (1..=max_keys)
+                .take_while(|threshold| all_signing_witness_size(*threshold) <= max_size)
+                .last()
+                .expect("expected one key to fit");
+            let first_refused = largest + 1;
+            assert!(
+                first_refused <= max_keys,
+                "every threshold of {key_type} fits: the boundary is the key count limit"
+            );
+            let keys = |count: u8| -> Vec<AddressKeySetKey> {
+                (0..count).map(|index| hashed(key_type, index)).collect()
+            };
+            assert!(
+                set(largest, keys(largest)).is_ok(),
+                "{largest} of {largest} {key_type}"
+            );
+            let error = set(first_refused, keys(first_refused))
+                .expect_err("expected the set to be refused");
+            assert!(
+                matches!(
+                    &error,
+                    ProtocolError::AddressWitnessError(message)
+                        if message.contains("smallest witness")
+                ),
+                "{error}"
+            );
+            // The same keys with one signer fewer fit.
+            assert!(set(largest, keys(first_refused)).is_ok());
+            // As many keys as a set holds, with one signer: only one key and signature.
+            assert!(set(1, keys(max_keys)).is_ok(), "1 of {max_keys} {key_type}");
+        }
+    }
+
+    /// The size the rule computes is the size of a real witness, signed by the keys of the
+    /// smallest public key and signature, encoded as a state transition encodes it.
+    #[test]
+    fn should_compute_the_encoded_size_of_the_smallest_witness_exactly() {
+        const ML_DSA: KeyType = KeyType::ML_DSA_65;
+        const SLH_DSA: KeyType = KeyType::SLH_DSA_SHA2_128S;
+        let max_keys = PlatformVersion::latest()
+            .system_limits
+            .max_p2pqsh_keys
+            .expect("expected a limit at the latest version");
+        let many: Vec<(KeyType, u8)> = (1..=max_keys).map(|seed| (ML_DSA, seed)).collect();
+        // A set, and the keys that sign its smallest witness.
+        let cases: Vec<(u8, Vec<(KeyType, u8)>, Vec<usize>)> = vec![
+            (1, vec![(ML_DSA, 1)], vec![0]),
+            (2, vec![(ML_DSA, 1), (ML_DSA, 2), (ML_DSA, 3)], vec![0, 1]),
+            (1, vec![(SLH_DSA, 1), (ML_DSA, 2)], vec![1]),
+            (2, vec![(SLH_DSA, 1), (ML_DSA, 2), (SLH_DSA, 3)], vec![0, 1]),
+            (1, many, vec![usize::from(max_keys) - 1]),
+        ];
+        for (threshold, keys, signers) in cases {
+            let seeds: Vec<[u8; 32]> = keys.iter().map(|(_, seed)| [*seed; 32]).collect();
+            let public_keys: Vec<Vec<u8>> = keys
+                .iter()
+                .zip(&seeds)
+                .map(|((key_type, _), seed)| {
+                    AddressKeySet::public_key_from_private_key(*key_type, seed)
+                        .expect("expected a public key")
+                })
+                .collect();
+            let signing_keys: Vec<(KeyType, P2pqshSigningKey)> = keys
+                .iter()
+                .enumerate()
+                .map(|(index, (key_type, _))| {
+                    let signing_key = if signers.contains(&index) {
+                        P2pqshSigningKey::PrivateKey(&seeds[index])
+                    } else {
+                        P2pqshSigningKey::PublicKey(&public_keys[index])
+                    };
+                    (*key_type, signing_key)
+                })
+                .collect();
+            let witness = AddressWitness::p2pqsh_from_keys(threshold, &signing_keys, b"signable")
+                .expect("expected a witness");
+            let encoded_size = bincode::encode_to_vec(&witness, PLATFORM_BINCODE_CONFIG)
+                .expect("expected to encode the witness")
+                .len();
+            let set_keys: Vec<AddressKeySetKey> = keys
+                .iter()
+                .map(|(key_type, seed)| key(*key_type, *seed))
+                .collect();
+            assert_eq!(
+                AddressKeySet::smallest_witness_size(threshold, &set_keys)
+                    .expect("expected a size"),
+                encoded_size,
+                "{threshold} of {keys:?}"
+            );
+            assert!(set(threshold, set_keys).is_ok());
+        }
+        // The formula, for one key of each scheme that signs alone.
+        assert_eq!(
+            AddressKeySet::smallest_witness_size(1, &[hashed(ML_DSA, 1)]).unwrap(),
+            2 + 1 + (2 + 3 + 1952 + 3 + 3309)
+        );
+        assert_eq!(
+            AddressKeySet::smallest_witness_size(1, &[hashed(SLH_DSA, 1)]).unwrap(),
+            2 + 1 + (2 + 1 + 32 + 3 + 7856)
+        );
     }
 
     #[test]
@@ -547,26 +915,129 @@ mod tests {
             let public_key = AddressKeySet::public_key_from_private_key(key_type, &SEED)
                 .expect("expected a public key");
             assert_eq!(key(key_type, 7).key_type, key_type);
-            let signature =
-                AddressKeySet::sign(key_type, &SEED, b"message").expect("expected to sign");
+            let signature = AddressKeySet::sign(key_type, &SEED, &ADDRESS_HASH, b"message")
+                .expect("expected to sign");
             assert!(
-                AddressKeySet::verify_signature(key_type, &public_key, b"message", &signature)
-                    .is_ok(),
+                AddressKeySet::verify_signature(
+                    key_type,
+                    &public_key,
+                    &ADDRESS_HASH,
+                    b"message",
+                    &signature
+                )
+                .is_ok(),
                 "{key_type}"
             );
             assert!(AddressKeySet::verify_signature(
                 key_type,
                 &public_key,
+                &ADDRESS_HASH,
                 b"another message",
                 &signature
             )
             .is_err());
             let other_key = AddressKeySet::public_key_from_private_key(key_type, &[8; 32])
                 .expect("expected a public key");
+            assert!(AddressKeySet::verify_signature(
+                key_type,
+                &other_key,
+                &ADDRESS_HASH,
+                b"message",
+                &signature
+            )
+            .is_err());
+            // Nor for another set holding the key.
             assert!(
-                AddressKeySet::verify_signature(key_type, &other_key, b"message", &signature)
-                    .is_err()
+                AddressKeySet::verify_signature(
+                    key_type,
+                    &public_key,
+                    &[4; 32],
+                    b"message",
+                    &signature
+                )
+                .is_err(),
+                "{key_type}"
             );
+        }
+    }
+
+    /// The context string is consensus: the bytes of [`P2PQSH_SIGNING_CONTEXT`] followed by
+    /// the hash of the address, 57 bytes, as a signature made with the scheme directly shows.
+    #[test]
+    fn should_sign_under_the_set_signing_context_followed_by_the_address_hash() {
+        let context = signing_context(&ADDRESS_HASH);
+        let mut expected = b"DASH_PLATFORM_ADDRESS_SET".to_vec();
+        expected.extend_from_slice(&ADDRESS_HASH);
+        assert_eq!(context, expected);
+        assert_eq!(context.len(), 57);
+
+        let public_key = ml_dsa_65::public_key_from_seed(&SEED);
+        let with_the_scheme =
+            ml_dsa_65::sign_with_context(b"message", &SEED, &expected).expect("expected to sign");
+        assert_eq!(
+            AddressKeySet::sign(KeyType::ML_DSA_65, &SEED, &ADDRESS_HASH, b"message")
+                .expect("expected to sign"),
+            with_the_scheme
+        );
+        assert!(AddressKeySet::verify_signature(
+            KeyType::ML_DSA_65,
+            &public_key,
+            &ADDRESS_HASH,
+            b"message",
+            &with_the_scheme
+        )
+        .is_ok());
+        // Not a signature under the start of the context without the hash of the set.
+        let without_the_set =
+            ml_dsa_65::sign_with_context(b"message", &SEED, P2PQSH_SIGNING_CONTEXT)
+                .expect("expected to sign");
+        assert!(AddressKeySet::verify_signature(
+            KeyType::ML_DSA_65,
+            &public_key,
+            &ADDRESS_HASH,
+            b"message",
+            &without_the_set
+        )
+        .is_err());
+    }
+
+    /// Two sets that hold the same key: a signature the key makes for one is not a signature
+    /// for the other, so with both sets inputs of one transition, one signature does not count
+    /// for both.
+    #[test]
+    fn should_not_take_a_signature_made_for_another_set_holding_the_key() {
+        let shared = key(KeyType::ML_DSA_65, 7);
+        let first = set(1, vec![shared, key(KeyType::ML_DSA_65, 1)]).expect("expected a set");
+        let second = set(1, vec![shared, key(KeyType::ML_DSA_65, 2)]).expect("expected a set");
+        let public_key = AddressKeySet::public_key_from_private_key(KeyType::ML_DSA_65, &SEED)
+            .expect("expected a public key");
+        let for_the_first =
+            AddressKeySet::sign(KeyType::ML_DSA_65, &SEED, &first.hash(), b"message")
+                .expect("expected to sign");
+        let for_the_second =
+            AddressKeySet::sign(KeyType::ML_DSA_65, &SEED, &second.hash(), b"message")
+                .expect("expected to sign");
+        assert_ne!(for_the_first, for_the_second);
+        for (key_set, own, other) in [
+            (&first, &for_the_first, &for_the_second),
+            (&second, &for_the_second, &for_the_first),
+        ] {
+            assert!(AddressKeySet::verify_signature(
+                KeyType::ML_DSA_65,
+                &public_key,
+                &key_set.hash(),
+                b"message",
+                own
+            )
+            .is_ok());
+            assert!(AddressKeySet::verify_signature(
+                KeyType::ML_DSA_65,
+                &public_key,
+                &key_set.hash(),
+                b"message",
+                other
+            )
+            .is_err());
         }
     }
 
@@ -576,8 +1047,8 @@ mod tests {
     fn should_not_take_a_p2pqkh_witness_for_a_set_signature_or_the_reverse() {
         let public_key = AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &SEED)
             .expect("expected a public key");
-        let for_the_set =
-            AddressKeySet::sign(KeyType::ML_DSA_65, &SEED, b"message").expect("expected to sign");
+        let for_the_set = AddressKeySet::sign(KeyType::ML_DSA_65, &SEED, &ADDRESS_HASH, b"message")
+            .expect("expected to sign");
         for form in [
             P2pqkhWitnessForm::CarriesPublicKey,
             P2pqkhWitnessForm::CarriesPublicKeyToStore,
@@ -592,6 +1063,7 @@ mod tests {
             assert!(AddressKeySet::verify_signature(
                 KeyType::ML_DSA_65,
                 public_key.data().as_slice(),
+                &ADDRESS_HASH,
                 b"message",
                 &for_the_address
             )
@@ -602,6 +1074,7 @@ mod tests {
         assert!(AddressKeySet::verify_signature(
             KeyType::ML_DSA_65,
             public_key.data().as_slice(),
+            &ADDRESS_HASH,
             b"message",
             &identity_signature
         )

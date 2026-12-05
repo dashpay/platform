@@ -678,10 +678,12 @@ impl PlatformAddress {
     /// For P2PQSH addresses:
     /// - The witness must be `AddressWitness::P2pqsh`, which lists every key of the set
     /// - The set must be one an address can be spent from (`AddressKeySet::new`): its size,
-    ///   its threshold and its key types (`ML_DSA_65` and `SLH_DSA_SHA2_128S`)
+    ///   its threshold, its key types (`ML_DSA_65` and `SLH_DSA_SHA2_128S`), no key twice, and
+    ///   a smallest witness that fits in a state transition
     /// - The threshold and the keys must hash to this address
     /// - Exactly `threshold` of the keys must sign, each with a signature valid for the
-    ///   signable bytes under the signing context of a set
+    ///   signable bytes under the context string that names this set
+    ///   (`P2PQSH_SIGNING_CONTEXT` followed by the hash of this address)
     ///
     /// # Arguments
     /// * `witness` - The witness containing signature(s) and either a public key (P2PKH) or redeem script (P2SH)
@@ -920,7 +922,8 @@ impl PlatformAddress {
                         key_hash,
                     });
                 }
-                // The rules of a set: its threshold and its key types.
+                // The rules of a set: its threshold, its key types, no key twice, and a
+                // smallest witness that fits in a state transition.
                 let key_set = AddressKeySet::new(*threshold, set_keys, platform_version)?;
                 // The hash before any signature: a set that is not this address's costs its
                 // hashing and no signature verification.
@@ -951,9 +954,12 @@ impl PlatformAddress {
                     else {
                         continue;
                     };
+                    // Under the context string that names this set: its address hash, which
+                    // the set was just shown to hash to.
                     AddressKeySet::verify_signature(
                         *key_type,
                         public_key.as_slice(),
+                        address_hash,
                         signable_bytes,
                         signature.as_slice(),
                     )

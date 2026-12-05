@@ -193,7 +193,9 @@ Both are tagged hashes as BIP-340 defines them, like the hash of a `P2pqkh` addr
 The address commits to the hash of each key and not to the key, so a spend reveals only the keys that sign it. `AddressKeySet` in `packages/rs-dpp/src/address_funds/address_key_set.rs` is the one place that holds a set to its rules:
 
 - from 1 to `max_p2pqsh_keys` keys (16, in `SystemLimits`), and a threshold from 1 to the number of keys;
-- key types `ML_DSA_65` and `SLH_DSA_SHA2_128S` only, so every key that signs is post-quantum.
+- key types `ML_DSA_65` and `SLH_DSA_SHA2_128S` only, so every key that signs is post-quantum;
+- no key twice: the same key type and key hash listed twice would sign twice, so one signer would meet a threshold of two. The keys are not reordered to find one, since their order is part of the address;
+- a smallest witness that fits in a state transition (`max_state_transition_size`), so that credits sent to the set can be spent at all.
 
 | Set | Allowed | Why |
 |-----|---------|-----|
@@ -201,8 +203,14 @@ The address commits to the hash of each key and not to the key, so a spend revea
 | 1 of 2: an ML-DSA-65 key and an SLH-DSA key | yes | a key with a backup of another scheme |
 | 2 of 2: an ML-DSA-65 key and an SLH-DSA key | yes | both schemes are required |
 | any set with an `ECDSA_SECP256K1` key | no | a set holds post-quantum keys only |
+| 2 of 2: the same key twice | no | a key counts once |
+| a set whose smallest witness is larger than `max_state_transition_size` | no | its credits could never be spent |
 
-An address cannot be held to these rules when it is paid, as it is only a hash; it is held to them when it is spent. Credits paid to the hash of a set that breaks them cannot be spent, as with a `P2sh` address of a script Platform does not take.
+The smallest witness of a set is the one in which the `threshold` keys with the smallest public key and signature sign and the others are given by their hashes. Its size is computed exactly from the sizes of the schemes and the encoding of the witness: a key that signs takes 5,269 bytes for ML-DSA-65 and 7,894 for SLH-DSA-SHA2-128s (its variant and its key type, a byte each, then its public key and its signature, each behind its length), a key that does not sign takes 34 (its variant, its key type and its hash), and the witness adds 2 bytes (its kind and its threshold) and the length of its key list. A public key and a signature of each scheme have one size, so no witness of the set that verifies is smaller, and the check never refuses a set whose witness would fit. With a limit of 20,480 bytes, 3 of 3 ML-DSA-65 keys (15,810 bytes) fit and 4 of 4 (21,079 bytes) do not; 2 of 2 SLH-DSA-SHA2-128s keys (15,791 bytes) fit and 3 of 3 (23,685 bytes) do not.
+
+The check is on the witness alone. A set that passes it can still be too large to spend once the rest of a transfer is added, its inputs, its outputs and the witnesses of its other inputs, so a wallet that builds a set leaves room for those.
+
+An address cannot be held to these rules when it is paid, as it is only a hash; it is held to them when it is spent. Credits paid to the hash of a set that breaks them cannot be spent, as with a `P2sh` address of a script Platform does not take. A client that derives the address through `AddressKeySet::new` cannot build such a set.
 
 The witness lists every key of the set, in the order the address commits to them:
 
@@ -218,7 +226,15 @@ pub enum P2pqshKeyWitness {
 }
 ```
 
-It verifies when the set is within the rules, the threshold and the keys hash to the address, and exactly `threshold` keys sign with valid signatures. A key of a set signs the signable bytes under a context of its own, `DASH_PLATFORM_ADDRESS_SET`, as the context string of its scheme. A signature made for a set is therefore not a witness of the `P2pqkh` address of the same key, and the reverse. Without that, a co-signer who builds a transition that also spends from a signer's own address could reuse the signature it was handed.
+It verifies when the set is within the rules, the threshold and the keys hash to the address, and exactly `threshold` keys sign with valid signatures.
+
+A key of a set signs the signable bytes under a context string that names the set, as the context string of its scheme:
+
+```
+context = "DASH_PLATFORM_ADDRESS_SET" || P2pqsh     57 bytes, within the 255 of FIPS 204 and FIPS 205
+```
+
+where `P2pqsh` is the 32-byte hash of the address. A signature made for a set is therefore not a witness of the `P2pqkh` address of the same key, nor a signature for another set holding the key, and a witness of that address is not a signature for a set. Without the first, a co-signer who builds a transition that also spends from a signer's own address could reuse the signature it was handed. Without the second, a key held by two sets that are both inputs of one transition would sign for both with one signature. `AddressKeySet::sign` and `AddressKeySet::verify_signature` take the hash of the address, and `AddressWitness::p2pqsh_from_keys` computes it from the threshold and the keys it is given.
 
 Each signature is charged at the verification fee of its key type, and each revealed key and the set are hashed by their SHA-256 blocks. No hash of the signable bytes is charged: these schemes hash the message themselves. There is no stored key for a set: its witness is checked from the transition alone.
 

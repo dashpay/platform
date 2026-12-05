@@ -1855,8 +1855,6 @@ async fn should_not_verify_a_p2pqsh_witness_of_a_set_that_breaks_the_rules() {
         .expect("expected a public key");
     let ml_dsa_key_hash =
         AddressKeySet::key_hash(ML_DSA, &ml_dsa_public_key).expect("expected a key hash");
-    let ml_dsa_signature =
-        AddressKeySet::sign(ML_DSA, &[2; 32], signable_bytes).expect("expected to sign");
     let ecdsa_key_hash = [1; 32];
     let address = p2pqsh_address_of_key_hashes(
         1,
@@ -1865,6 +1863,11 @@ async fn should_not_verify_a_p2pqsh_witness_of_a_set_that_breaks_the_rules() {
             (ML_DSA, ml_dsa_key_hash),
         ],
     );
+    let PlatformAddress::P2pqsh(address_hash) = address else {
+        unreachable!("p2pqsh_address_of_key_hashes gives a P2pqsh address");
+    };
+    let ml_dsa_signature = AddressKeySet::sign(ML_DSA, &[2; 32], &address_hash, signable_bytes)
+        .expect("expected to sign");
     let ml_dsa_signing = P2pqshKeyWitness::Signature {
         key_type: ML_DSA,
         public_key: ml_dsa_public_key.clone().into(),
@@ -1938,6 +1941,106 @@ async fn should_not_verify_a_p2pqsh_witness_of_a_set_that_breaks_the_rules() {
     assert!(address
         .verify_bytes_against_witness(&witness, None, &signable_bytes, version_15)
         .is_err());
+}
+
+/// A set holding one key twice does not verify, though the witness hashes to the address and
+/// both of its signatures are valid: one key would meet a threshold of two.
+#[tokio::test]
+async fn should_not_verify_a_p2pqsh_witness_of_a_set_holding_a_key_twice() {
+    let keys = [(ML_DSA, [1; 32]), (ML_DSA, [1; 32])];
+    let (address, witness, signable_bytes) = signed_p2pqsh_transfer(2, &keys, &[0, 1]).await;
+    let PlatformAddress::P2pqsh(address_hash) = address else {
+        panic!("expected a P2pqsh address");
+    };
+    let AddressWitness::P2pqsh {
+        keys: witness_keys, ..
+    } = &witness
+    else {
+        panic!("expected a P2pqsh witness");
+    };
+    // Each signature is valid for the set on its own.
+    for key in witness_keys {
+        let P2pqshKeyWitness::Signature {
+            key_type,
+            public_key,
+            signature,
+        } = key
+        else {
+            panic!("expected both keys to sign");
+        };
+        AddressKeySet::verify_signature(
+            *key_type,
+            public_key.as_slice(),
+            &address_hash,
+            &signable_bytes,
+            signature.as_slice(),
+        )
+        .expect("expected a valid signature");
+    }
+    let error = verify_p2pqsh(&address, &witness, &signable_bytes).expect_err("should fail");
+    assert!(error.contains("more than once"), "{error}");
+}
+
+/// The signature of the first key of a witness, which signs.
+fn first_key_signature_mut(witness: &mut AddressWitness) -> &mut BinaryData {
+    let AddressWitness::P2pqsh { keys, .. } = witness else {
+        panic!("expected a P2pqsh witness");
+    };
+    let P2pqshKeyWitness::Signature { signature, .. } = &mut keys[0] else {
+        panic!("expected the first key to sign");
+    };
+    signature
+}
+
+/// Two sets that hold the same key, both inputs of one transfer: the signature the key made
+/// for one set does not verify for the other, so one signature does not count for both.
+#[tokio::test]
+async fn should_not_verify_a_signature_made_for_another_p2pqsh_set_holding_the_key() {
+    let shared = (ML_DSA, [1; 32]);
+    let mut signer = TestAddressSigner::new();
+    let first = signer.add_p2pqsh(1, &[shared, (ML_DSA, [2; 32])], &[0]);
+    let second = signer.add_p2pqsh(1, &[shared, (ML_DSA, [3; 32])], &[0]);
+    let state_transition = AddressFundsTransferTransitionV0::try_from_inputs_with_signer(
+        [(first, (1u32, 1000u64)), (second, (1u32, 1000u64))].into(),
+        [(PlatformAddress::P2pqkh([99u8; 32]), 1900u64)].into(),
+        vec![],
+        &signer,
+        0,
+        get_platform_version(),
+    )
+    .await
+    .expect("should create signed transition");
+    let signable_bytes = state_transition
+        .signable_bytes()
+        .expect("expected signable bytes");
+    let StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(transition)) =
+        state_transition
+    else {
+        panic!("Expected AddressFundsTransfer transition");
+    };
+    // Each set's own signature verifies.
+    verify_transition_signatures(&transition).expect("should verify");
+    let witness_of = |address: &PlatformAddress| -> AddressWitness {
+        let index = transition
+            .inputs
+            .keys()
+            .position(|input| input == address)
+            .expect("expected the address to be an input");
+        transition.input_witnesses[index].clone()
+    };
+
+    for (address, other) in [(first, second), (second, first)] {
+        let mut for_the_other = witness_of(&other);
+        let mut witness = witness_of(&address);
+        assert_ne!(
+            first_key_signature_mut(&mut witness),
+            first_key_signature_mut(&mut for_the_other)
+        );
+        *first_key_signature_mut(&mut witness) =
+            first_key_signature_mut(&mut for_the_other).clone();
+        let error = verify_p2pqsh(&address, &witness, &signable_bytes).expect_err("should fail");
+        assert!(error.contains("signature verification failed"), "{error}");
+    }
 }
 
 /// A signature made for a set is not a witness of the address of the same key, and a

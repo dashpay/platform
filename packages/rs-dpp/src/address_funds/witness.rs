@@ -1,4 +1,4 @@
-use crate::address_funds::{AddressKeySet, AddressPublicKey, P2pqkhWitnessForm};
+use crate::address_funds::{AddressKeySet, AddressKeySetKey, AddressPublicKey, P2pqkhWitnessForm};
 use crate::identity::KeyType;
 #[cfg(feature = "json-conversion")]
 use crate::serialization::json_safe_fields;
@@ -11,6 +11,7 @@ use bincode::de::BorrowDecoder;
 use bincode::enc::Encoder;
 use bincode::error::{DecodeError, EncodeError};
 use bincode::{Decode, DecodeUntrusted, Encode};
+use core::fmt;
 use platform_value::{BinaryData, Bytes32};
 use platform_version::version::feature_initial_protocol_versions::{
     ADDRESS_FUNDS_INITIAL_PROTOCOL_VERSION,
@@ -60,8 +61,9 @@ pub enum P2pqshKeyWitness {
         /// The encoded public key
         #[cfg_attr(feature = "serde-conversion", serde(rename = "publicKey"))]
         public_key: BinaryData,
-        /// The signature over the signable bytes, under the signing context of a set
-        /// (`P2PQSH_SIGNING_CONTEXT`)
+        /// The signature over the signable bytes, under the context string that names the
+        /// set: `P2PQSH_SIGNING_CONTEXT` followed by the hash of its address
+        /// (`AddressKeySet::sign`)
         signature: BinaryData,
     },
 }
@@ -356,12 +358,28 @@ impl<'de, C> bincode::BorrowDecode<'de, C> for AddressWitness {
 
 /// What the builder of a `P2pqsh` witness holds of one key of the set
 /// ([`AddressWitness::p2pqsh_from_keys`]).
-#[derive(Debug, Clone, Copy)]
+///
+/// Its `Debug` form does not print a private key: `PrivateKey(<redacted>)`.
+#[derive(Clone, Copy)]
 pub enum P2pqshSigningKey<'a> {
     /// The 32 byte private key of a key that signs
     PrivateKey(&'a [u8]),
     /// The encoded public key of a key that does not sign
     PublicKey(&'a [u8]),
+}
+
+impl fmt::Debug for P2pqshSigningKey<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            P2pqshSigningKey::PrivateKey(_) => f
+                .debug_tuple("PrivateKey")
+                .field(&format_args!("<redacted>"))
+                .finish(),
+            P2pqshSigningKey::PublicKey(public_key) => {
+                f.debug_tuple("PublicKey").field(public_key).finish()
+            }
+        }
+    }
 }
 
 impl AddressWitness {
@@ -635,29 +653,61 @@ impl AddressWitness {
     /// A `P2pqsh` witness for the set of `threshold` and `keys`, signed over `signable_bytes`
     /// by the keys given with a private key, which must number `threshold`. Each key is its
     /// key type with either its 32 byte private key, when it signs, or its encoded public
-    /// key, when it does not.
+    /// key, when it does not. Each signature names the set: it is made under the context
+    /// string built from the hash of the set's address (`AddressKeySet::sign`), which is
+    /// computed here from `threshold` and the keys.
     ///
     /// # Errors
     /// As `AddressKeySet::public_key_from_private_key`, `AddressKeySet::key_hash` and
-    /// `AddressKeySet::sign`. The set is not held to its rules here: a witness of a set that
-    /// breaks them does not verify.
+    /// `AddressKeySet::sign`, and `AddressWitnessError` for more than 255 keys, which have no
+    /// address. The set is not held to its rules here: a witness of a set that breaks them
+    /// does not verify.
     pub fn p2pqsh_from_keys(
         threshold: u8,
         keys: &[(KeyType, P2pqshSigningKey<'_>)],
         signable_bytes: &[u8],
     ) -> Result<Self, ProtocolError> {
-        let keys = keys
+        // The public key of each key, derived for one that signs, and the hash the set
+        // commits to it by.
+        let public_keys = keys
             .iter()
             .map(|(key_type, key)| match key {
+                P2pqshSigningKey::PrivateKey(private_key) => {
+                    AddressKeySet::public_key_from_private_key(*key_type, private_key)
+                }
+                P2pqshSigningKey::PublicKey(public_key) => Ok(public_key.to_vec()),
+            })
+            .collect::<Result<Vec<_>, ProtocolError>>()?;
+        let set_keys = keys
+            .iter()
+            .zip(&public_keys)
+            .map(|((key_type, _), public_key)| {
+                Ok(AddressKeySetKey {
+                    key_type: *key_type,
+                    key_hash: AddressKeySet::key_hash(*key_type, public_key)?,
+                })
+            })
+            .collect::<Result<Vec<_>, ProtocolError>>()?;
+        let address_hash = AddressKeySet::hash_of_keys(threshold, &set_keys)?;
+        let keys = keys
+            .iter()
+            .zip(public_keys)
+            .zip(&set_keys)
+            .map(|(((key_type, key), public_key), set_key)| match key {
                 P2pqshSigningKey::PrivateKey(private_key) => Ok(P2pqshKeyWitness::Signature {
                     key_type: *key_type,
-                    public_key: AddressKeySet::public_key_from_private_key(*key_type, private_key)?
-                        .into(),
-                    signature: AddressKeySet::sign(*key_type, private_key, signable_bytes)?.into(),
+                    public_key: public_key.into(),
+                    signature: AddressKeySet::sign(
+                        *key_type,
+                        private_key,
+                        &address_hash,
+                        signable_bytes,
+                    )?
+                    .into(),
                 }),
-                P2pqshSigningKey::PublicKey(public_key) => Ok(P2pqshKeyWitness::Hash {
+                P2pqshSigningKey::PublicKey(_) => Ok(P2pqshKeyWitness::Hash {
                     key_type: *key_type,
-                    key_hash: Bytes32::new(AddressKeySet::key_hash(*key_type, public_key)?),
+                    key_hash: Bytes32::new(set_key.key_hash),
                 }),
             })
             .collect::<Result<Vec<_>, ProtocolError>>()?;
@@ -1262,6 +1312,25 @@ mod tests {
         };
         assert_eq!(p2pkh.kind_name(), "P2pkh");
         assert!(p2pkh.post_quantum_signing_key_types().is_empty());
+    }
+
+    /// A private key handed to the builder of a witness is not printed by `Debug`, in any of
+    /// its forms; a public key is.
+    #[test]
+    fn should_not_print_a_private_key_in_debug() {
+        let private_key: [u8; 32] = core::array::from_fn(|index| 200 + index as u8);
+        let signing_key = P2pqshSigningKey::PrivateKey(&private_key);
+        assert_eq!(format!("{signing_key:?}"), "PrivateKey(<redacted>)");
+        assert_eq!(format!("{signing_key:x?}"), "PrivateKey(<redacted>)");
+        let pretty = format!("{signing_key:#?}");
+        assert!(pretty.starts_with("PrivateKey("), "{pretty}");
+        assert!(pretty.contains("<redacted>"), "{pretty}");
+        // `Debug` writes a byte as a number, and the pretty form has none.
+        assert!(!pretty.chars().any(|c| c.is_ascii_digit()), "{pretty}");
+        assert_eq!(
+            format!("{:?}", P2pqshSigningKey::PublicKey(&[1, 2, 3])),
+            "PublicKey([1, 2, 3])"
+        );
     }
 
     #[test]
