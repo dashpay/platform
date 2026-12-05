@@ -5,6 +5,7 @@ use platform_serialization_derive::{
 };
 use thiserror::Error;
 
+use crate::consensus::state::token::{TokenNotTradeableError, TokenOrderNotFoundError, TokenOrderFillAmountError, TokenOrderPriceLimitError, TokenOrderNotOwnedError, TokenOrderSelfFillError, TokenOrderDecimalsMismatchError};
 use crate::consensus::state::address_funds::{AddressDoesNotExistError, AddressInvalidNonceError, AddressNotEnoughFundsError, AddressesNotEnoughFundsError};
 use crate::consensus::state::shielded::insufficient_pool_notes_error::InsufficientPoolNotesError;
 use crate::consensus::state::shielded::insufficient_shielded_fee_error::InsufficientShieldedFeeError;
@@ -813,6 +814,33 @@ pub enum StateError {
 
     #[error(transparent)]
     EmergencySwitchAlreadyOffError(EmergencySwitchAlreadyOffError),
+    // The token marketplace (protocol version 16).
+    #[error(transparent)]
+    TokenNotTradeableError(TokenNotTradeableError),
+
+    // The token marketplace (protocol version 16).
+    #[error(transparent)]
+    TokenOrderNotFoundError(TokenOrderNotFoundError),
+
+    // The token marketplace (protocol version 16).
+    #[error(transparent)]
+    TokenOrderFillAmountError(TokenOrderFillAmountError),
+
+    // The token marketplace (protocol version 16).
+    #[error(transparent)]
+    TokenOrderPriceLimitError(TokenOrderPriceLimitError),
+
+    // The token marketplace (protocol version 16).
+    #[error(transparent)]
+    TokenOrderNotOwnedError(TokenOrderNotOwnedError),
+
+    // The token marketplace (protocol version 16).
+    #[error(transparent)]
+    TokenOrderSelfFillError(TokenOrderSelfFillError),
+
+    // The token marketplace (protocol version 16).
+    #[error(transparent)]
+    TokenOrderDecimalsMismatchError(TokenOrderDecimalsMismatchError),
 }
 
 impl From<StateError> for ConsensusError {
@@ -840,6 +868,7 @@ mod tests {
         LookupKeySource,
     };
     use crate::tokens::gas_fees_paid_by::GasFeesPaidBy;
+    use crate::tokens::token_order_side::TokenOrderSide;
     use crate::voting::emergency_switch::EmergencySwitch;
     use crate::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
     use crate::voting::vote_info_storage::yes_no_vote_poll_stored_info::YesNoVotePollStatus;
@@ -1774,8 +1803,7 @@ mod tests {
             )),
             178
         );
-        // A `PrivateDocumentCreateFromShieldedPool`'s target (protocol version 15): the tail of
-        // the enum.
+        // A `PrivateDocumentCreateFromShieldedPool`'s target (protocol version 15).
         assert_eq!(
             discriminant_of(StateError::DocumentTypeNotPrivateError(
                 DocumentTypeNotPrivateError::new(identity_id, "contactRequest".to_string())
@@ -1794,7 +1822,7 @@ mod tests {
             180
         );
         // A dynamic document reference's unmet `documentTypeRequirements` (protocol version
-        // 15): the tail of the enum.
+        // 15).
         assert_eq!(
             discriminant_of(StateError::ReferencedDocumentTypeRequirementNotMetError(
                 ReferencedDocumentTypeRequirementNotMetError::new(
@@ -1805,8 +1833,7 @@ mod tests {
             )),
             181
         );
-        // A document write past its type's total of the summed property (protocol version 15):
-        // the tail of the enum.
+        // A document write past its type's total of the summed property (protocol version 15).
         assert_eq!(
             discriminant_of(StateError::DocumentSumOverflowError(
                 DocumentSumOverflowError::new(
@@ -1818,7 +1845,7 @@ mod tests {
             )),
             182
         );
-        // The emergency switches (protocol version 16): the tail of the enum.
+        // The emergency switches (protocol version 16).
         assert_eq!(
             discriminant_of(StateError::StateTransitionRefusedByEmergencySwitchError(
                 StateTransitionRefusedByEmergencySwitchError::new(
@@ -1833,6 +1860,59 @@ mod tests {
                 EmergencySwitchAlreadyOffError::new(EmergencySwitch::StopTransfersToCore)
             )),
             189
+        );
+        // The token marketplace (protocol version 16): the tail of the enum.
+        assert_eq!(
+            discriminant_of(StateError::TokenNotTradeableError(
+                TokenNotTradeableError::new(Identifier::from([1; 32]))
+            )),
+            190
+        );
+        // The token marketplace (protocol version 16).
+        assert_eq!(
+            discriminant_of(StateError::TokenOrderNotFoundError(
+                TokenOrderNotFoundError::new(Identifier::from([1; 32]), TokenOrderSide::Ask)
+            )),
+            191
+        );
+        // The token marketplace (protocol version 16).
+        assert_eq!(
+            discriminant_of(StateError::TokenOrderFillAmountError(
+                TokenOrderFillAmountError::new(Identifier::from([1; 32]), 1, 2, 3, 4)
+            )),
+            192
+        );
+        // The token marketplace (protocol version 16).
+        assert_eq!(
+            discriminant_of(StateError::TokenOrderPriceLimitError(
+                TokenOrderPriceLimitError::new(Identifier::from([1; 32]), 2, 1)
+            )),
+            193
+        );
+        // The token marketplace (protocol version 16).
+        assert_eq!(
+            discriminant_of(StateError::TokenOrderNotOwnedError(
+                TokenOrderNotOwnedError::new(
+                    Identifier::from([1; 32]),
+                    Identifier::from([1; 32]),
+                    Identifier::from([1; 32])
+                )
+            )),
+            194
+        );
+        // The token marketplace (protocol version 16).
+        assert_eq!(
+            discriminant_of(StateError::TokenOrderSelfFillError(
+                TokenOrderSelfFillError::new(Identifier::from([1; 32]), Identifier::from([1; 32]))
+            )),
+            195
+        );
+        // The token marketplace (protocol version 16).
+        assert_eq!(
+            discriminant_of(StateError::TokenOrderDecimalsMismatchError(
+                TokenOrderDecimalsMismatchError::new(Identifier::from([1; 32]), 8, 2)
+            )),
+            196
         );
     }
 }

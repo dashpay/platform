@@ -1,8 +1,10 @@
+use crate::balances::credits::TokenAmount;
 use crate::consensus::basic::data_contract::{
     NonTransferableTokenShieldedPoolError, NonTransferableTokenTradeableError,
     TokenShieldedPoolIncompatibleRulesError,
 };
 use crate::consensus::basic::state_transition::StateTransitionNotActiveError;
+use crate::consensus::basic::token::InvalidTokenOrderFillRangeError;
 use crate::consensus::basic::unsupported_version_error::UnsupportedVersionError;
 use crate::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Getters;
 use crate::data_contract::associated_token::token_configuration::accessors::v1::TokenConfigurationV1Getters;
@@ -80,6 +82,12 @@ impl TokenConfiguration {
             .marketplace_rules
             .trade_mode()
             .is_tradeable()
+    }
+
+    /// The smallest fill of the token's orders (`marketplaceRules.tradeMode` `Tradeable`'s
+    /// `minFill`), `None` when the token is not tradeable.
+    pub fn min_fill(&self) -> Option<TokenAmount> {
+        self.as_cow_v0().marketplace_rules.trade_mode().min_fill()
     }
 
     /// Checks the configuration's format version against the bounds the platform version
@@ -160,8 +168,9 @@ impl TokenConfiguration {
     /// refused as not active. Software that predates protocol version 15 gives that refusal by
     /// failing to decode the mode; protocol version 15 decodes it and refuses it here, as it has
     /// no way to trade a token. A tradeable token must also be transferable, since filling a
-    /// listing or an offer moves the token from one identity to another. Checked on contract
-    /// create and update.
+    /// listing or an offer moves the token from one identity to another, and its minimum fill
+    /// is from 1 to `i64::MAX` (`InvalidTokenOrderFillRangeError`). Checked on contract create
+    /// and update.
     pub fn validate_marketplace_rules(
         &self,
         token_contract_position: TokenContractPosition,
@@ -201,6 +210,16 @@ impl TokenConfiguration {
             return SimpleConsensusValidationResult::new_with_error(
                 NonTransferableTokenTradeableError::new(token_contract_position).into(),
             );
+        }
+        // An order stores its amounts as signed 8-byte values, so no order is larger than
+        // `i64::MAX`, and a minimum fill of 0 would let a fill take nothing
+        let largest_order = i64::MAX as TokenAmount;
+        if let Some(min_fill) = trade_mode.min_fill() {
+            if min_fill == 0 || min_fill > largest_order {
+                return SimpleConsensusValidationResult::new_with_error(
+                    InvalidTokenOrderFillRangeError::new(min_fill, largest_order).into(),
+                );
+            }
         }
         SimpleConsensusValidationResult::new()
     }
@@ -1223,7 +1242,7 @@ mod marketplace_rules_tests {
         let mut configuration = TokenConfigurationV0::default_most_restrictive();
         configuration
             .marketplace_rules
-            .set_trade_mode(TokenTradeMode::Tradeable);
+            .set_trade_mode(TokenTradeMode::Tradeable { min_fill: 1 });
         TokenConfiguration::V0(configuration)
     }
 
@@ -1274,6 +1293,36 @@ mod marketplace_rules_tests {
         }
     }
 
+    /// The fieldless tradeable mode protocol version 15 decodes is never admitted: refused as
+    /// not active below 16, as 5.1 refuses it, and from 16 as a minimum fill of 0.
+    #[test]
+    fn should_never_admit_the_fieldless_tradeable_mode() {
+        let mut configuration = TokenConfigurationV0::default_most_restrictive();
+        configuration
+            .marketplace_rules
+            .set_trade_mode(TokenTradeMode::TradeableWithoutMinFill);
+        let configurations = BTreeMap::from([(0, TokenConfiguration::V0(configuration))]);
+        let protocol_version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        for platform_version in [protocol_version_14(), protocol_version_15] {
+            assert!(matches!(
+                validate_token_configurations(&configurations, platform_version)
+                    .errors
+                    .as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                )]
+            ));
+        }
+        assert!(matches!(
+            validate_token_configurations(&configurations, protocol_version_admitting_tradeable())
+                .errors
+                .as_slice(),
+            [ConsensusError::BasicError(
+                BasicError::InvalidTokenOrderFillRangeError(error)
+            )] if error.min() == 0
+        ));
+    }
+
     #[test]
     fn should_accept_a_tradeable_transferable_token_from_protocol_version_16() {
         let configurations = BTreeMap::from([(0, tradeable())]);
@@ -1311,8 +1360,11 @@ mod marketplace_rules_tests {
         configuration.set_transferable(false);
         let platform_version = protocol_version_admitting_tradeable();
 
-        let proposed =
-            configuration.validate_trade_mode(&TokenTradeMode::Tradeable, 0, platform_version);
+        let proposed = configuration.validate_trade_mode(
+            &TokenTradeMode::Tradeable { min_fill: 1 },
+            0,
+            platform_version,
+        );
         assert!(matches!(
             proposed.errors.as_slice(),
             [ConsensusError::BasicError(
@@ -1321,10 +1373,42 @@ mod marketplace_rules_tests {
         ));
 
         configuration.apply_token_configuration_item(
-            TokenConfigurationChangeItem::MarketplaceTradeMode(TokenTradeMode::Tradeable),
+            TokenConfigurationChangeItem::MarketplaceTradeMode(TokenTradeMode::Tradeable {
+                min_fill: 1,
+            }),
         );
         let applied = configuration.validate_marketplace_rules(0, platform_version);
         assert_eq!(applied.errors, proposed.errors);
+    }
+
+    /// A tradeable token's minimum fill is from 1 to the largest order, `i64::MAX`.
+    #[test]
+    fn should_refuse_a_minimum_fill_of_0_or_above_the_largest_order() {
+        let largest_order = i64::MAX as TokenAmount;
+        for (min_fill, valid) in [
+            (0, false),
+            (1, true),
+            (largest_order, true),
+            (largest_order + 1, false),
+        ] {
+            let result = tradeable().validate_trade_mode(
+                &TokenTradeMode::Tradeable { min_fill },
+                0,
+                PlatformVersion::latest(),
+            );
+            if valid {
+                assert!(result.is_valid(), "{min_fill}");
+            } else {
+                assert!(
+                    matches!(
+                        result.errors.as_slice(),
+                        [ConsensusError::BasicError(BasicError::InvalidTokenOrderFillRangeError(error))]
+                            if error.min() == min_fill && error.max() == largest_order
+                    ),
+                    "{min_fill}: {result:?}"
+                );
+            }
+        }
     }
 
     /// Proposing the mode every token may have is never refused.

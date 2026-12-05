@@ -252,6 +252,38 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      (`KeyType::proof_of_possession_verify_cost`); the proof of possession of every other
 ///      key type costs what it did.
 ///    - The key type has its own emergency switch, `KeyTypeMlDsa65Hash256`, id 13 (note 2).
+///
+/// 9. **Token listings**: three token transitions of a batch, `TokenPlaceAsk` (lists an amount
+///    of a tradeable token at a price in credits per whole token and moves it into escrow),
+///    `TokenFillAsk` (buys part or all of a listing, paying the seller the change in the
+///    listing's rounded-up running total) and `TokenCancelOrder` (returns what an order holds to
+///    its owner). The batch's `is_allowed` gate refuses each, unpaid, before this version, as
+///    software that cannot decode them refuses them.
+///    - `TokenTradeMode::Tradeable` carries the token's minimum fill (`min_fill`, from 1 to
+///      `i64::MAX`, else `InvalidTokenOrderFillRangeError` 10463, unpaid on contract create and
+///      update, and charged on a `TokenConfigUpdate`), at a new tag (2). The fieldless form
+///      protocol v15 decodes keeps tag 1 (`TradeableWithoutMinFill`) and is never admitted: below
+///      this version it is refused as not active (v15 note 5), and from it as a minimum fill of
+///      0. A 5.1 decoder fails on tag 2 instead of misreading the minimum fill.
+///    - The checks that read nothing beyond the contract (a tradeable token, an amount of at
+///      least its minimum fill, what the listing is worth at its decimals: at most `i64::MAX`
+///      credits, `InvalidTokenOrderValueError` 10465) run with the batch `advanced_structure` 2,
+///      so check_tx refuses them too; the others with state validation. A listing's amount and
+///      price (1 to `i64::MAX`) are checked with the transition's structure, unpaid.
+///    - A listing names no decimals and no minimum fill: it records the token's decimals as the
+///      token has them when it is placed (the token market contract's `generatedFrom`
+///      `sys.tokens.decimals`, v15 note 15), and its fills are priced at them; the token's
+///      minimum fill is read by every fill as the token has it then, and a listing of less is
+///      refused (`InvalidTokenOrderFillRangeError` 10463). A listing of a token its contract does
+///      not define bumps the nonce with the token base rules' error.
+///    - An order of a token with 39 decimals or more (decimals are a `u8`, and a `Conventions`
+///      update is not held to the 16 a contract is) has a whole token of more base units than
+///      any amount times any price: it is worth one credit rounded up, so a listing's first fill
+///      pays 1 and the rest 0, and nothing rounded down.
+///    - Their structure and state validations and their high-level operation converters are 0
+///      in every table. The shipped generations that reach them (the batch's basic structure,
+///      `advanced_structure` 2, state validation 0 and the transformer 0) gain only their arms,
+///      which nothing reaches below this version.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
@@ -261,7 +293,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
-        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3)
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, contract transitions carry format version 3, and contract_client_serialization_version 1 gives a client a contract in the form it is held in (note 3); contract_storage_serialization_version 3 stores a contract as its typed definitions alone (note 6)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
         ..PLATFORM_V15.dpp
