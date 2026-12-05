@@ -245,7 +245,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
-        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3)
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, contract transitions carry format version 3, and contract_client_serialization_version 1 gives a client a contract in the form it is held in (note 3); contract_storage_serialization_version 3 stores a contract as its typed definitions alone (note 6)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
         ..PLATFORM_V15.dpp
