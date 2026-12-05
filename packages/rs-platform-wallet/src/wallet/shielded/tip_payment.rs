@@ -632,8 +632,8 @@ impl PlatformWallet {
     /// transfer plan of the paying account
     /// ([`Self::shielded_plan_spend`]) that the user confirmed: the tip
     /// spends exactly that plan's notes for its fee, or is refused with
-    /// [`PlatformWalletError::ShieldedPlanChanged`] with nothing reserved,
-    /// built or sent. The plan no longer holds when the notes the account
+    /// [`PlatformWalletError::ShieldedPlanChanged`] with nothing reserved or
+    /// sent. The plan no longer holds when the notes the account
     /// would select now differ from the plan's (a note spent, held by another
     /// spend or arrived since, notes that no longer cover the amount and its
     /// fee), when the fee or the network's protocol version changed, or when

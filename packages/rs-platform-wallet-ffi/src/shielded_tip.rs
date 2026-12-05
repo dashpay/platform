@@ -445,7 +445,7 @@ pub unsafe extern "C" fn platform_wallet_manager_send_shielded_tip(
 /// [`platform_wallet_manager_shielded_plan_spend`](crate::platform_wallet_manager_shielded_plan_spend)
 /// that the user confirmed: the tip spends exactly the notes of the plan
 /// `expected_plan_digest` names, for its fee, or is refused with
-/// `ErrorShieldedPlanChanged` (77) with nothing reserved, built or sent
+/// `ErrorShieldedPlanChanged` (77) with nothing reserved or sent
 /// (`PlatformWallet::send_shielded_tip_with_plan`). The plan no longer holds
 /// when the account's notes would now select other notes or another fee,
 /// when the network moved to another protocol version, or when it was made
