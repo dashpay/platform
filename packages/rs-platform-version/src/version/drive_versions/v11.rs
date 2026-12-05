@@ -46,11 +46,11 @@ use crate::version::drive_versions::{
 ///   goes through the rules of an update as any changed contract does: it is written in the
 ///   form it is held in, unless the stored contract is read-only, which an update refuses to
 ///   change (`UpdatingReadOnlyImmutableContract`), so that one stays stored as it was.
-/// * **Frozen listings** (protocol v16 note 11): `DRIVE_TOKEN_METHOD_VERSIONS_V3` reads a frozen
+/// * **Frozen listings** (protocol v16 note 12): `DRIVE_TOKEN_METHOD_VERSIONS_V3` reads a frozen
 ///   identity's open listings (`order_escrow.fetch_frozen_listings`), and
 ///   `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6` has `TokenDestroyFrozenFunds` destroy what they
 ///   hold with its balance (`token_destroy_frozen_funds_transition` 1).
-/// * **Document operations built against their batch** (protocol v16 note 11):
+/// * **Document operations built against their batch** (protocol v16 note 12):
 ///   `lower_document_operation` 1 builds a batch's document adds, updates, deletes and force
 ///   deletes against the batch's operations built before it, so the listings one destroy deletes, which
 ///   share their owner's index trees, empty and remove those trees together, and an insert into

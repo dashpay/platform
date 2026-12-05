@@ -272,6 +272,10 @@ public enum KeySizeValidator {
         case .slhDsaSha2128s:
             // The size is dpp's KeyType::private_key_size (the seed the key pair is generated from).
             return Int(dash_sdk_key_type_private_key_size(keyType.rawValue))
+        case .mlDsa65Hash256:
+            // The size is dpp's KeyType::private_key_size (the seed of the ML-DSA-65 key pair
+            // whose public key the key's data is the hash of).
+            return Int(dash_sdk_key_type_private_key_size(keyType.rawValue))
         }
     }
 

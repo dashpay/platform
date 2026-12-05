@@ -2727,7 +2727,9 @@ mod tests {
         use dpp::identity::state_transition::asset_lock_proof::{
             AssetLockProof, InstantAssetLockProof,
         };
-        use dpp::identity::KeyType::{ECDSA_HASH160, ML_DSA_65, SLH_DSA_SHA2_128S};
+        use dpp::identity::KeyType::{
+            ECDSA_HASH160, ML_DSA_65, ML_DSA_65_HASH256, SLH_DSA_SHA2_128S,
+        };
         use dpp::identity::{KeyType, Purpose, SecurityLevel};
         use dpp::platform_value::Bytes36;
         use dpp::prelude::UserFeeIncrease;
@@ -2867,6 +2869,9 @@ mod tests {
             /// A master key, a critical key and a high level key that are all
             /// SLH_DSA_SHA2_128S keys
             ThreeSlhDsaSha2128s,
+            /// The valid keys, except that the master key and the critical key are
+            /// ML_DSA_65_HASH256 keys
+            MlDsa65Hash256,
         }
 
         /// How an identity create proves its asset lock.
@@ -2957,6 +2962,15 @@ mod tests {
                         platform_version,
                     )
                 }
+                Keys::MlDsa65Hash256 => IdentityPublicKey::random_key_with_known_attributes(
+                    0,
+                    &mut StdRng::seed_from_u64(58),
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::MASTER,
+                    ML_DSA_65_HASH256,
+                    None,
+                    platform_version,
+                ),
             }
             .expect("expected to get key pair");
             signer.add_identity_public_key(first_key.clone(), first_private_key);
@@ -2993,6 +3007,15 @@ mod tests {
                         platform_version,
                     )
                 }
+                Keys::MlDsa65Hash256 => IdentityPublicKey::random_key_with_known_attributes(
+                    1,
+                    &mut StdRng::seed_from_u64(999),
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::CRITICAL,
+                    ML_DSA_65_HASH256,
+                    None,
+                    platform_version,
+                ),
             }
             .expect("expected to get key pair");
             if let Keys::WithAKeyBoundToContract(contract_id) = keys {
@@ -3824,6 +3847,90 @@ mod tests {
             let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
             let platform = new_platform(platform_version.protocol_version);
             let registration = registration(Keys::MlDsa65, platform_version).await;
+
+            let errors = check_tx(
+                &platform,
+                &registration.transition,
+                CheckTxLevel::FirstTimeCheck,
+            );
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                )],
+                "{errors:?}"
+            );
+
+            let refused = process_block(&platform, &[&registration.transition]);
+            assert_matches!(
+                refused.as_slice(),
+                [StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(_))
+                )],
+                "{refused:?}"
+            );
+            assert_eq!(
+                asset_lock_info(&platform, &registration, platform_version),
+                StoredAssetLockInfo::NotPresent
+            );
+            assert_eq!(
+                identity_balance(&platform, &registration, platform_version),
+                None
+            );
+        }
+
+        /// An identity create whose master key and critical key are ML_DSA_65_HASH256 keys
+        /// carries two hashes of 32 bytes and no proof of possession. check_tx admits it, and a
+        /// block creates the identity with both hashes.
+        #[tokio::test]
+        async fn should_create_an_identity_with_ml_dsa_65_hash256_keys() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version.protocol_version);
+            let registration = registration(Keys::MlDsa65Hash256, platform_version).await;
+
+            assert_eq!(
+                check_tx(
+                    &platform,
+                    &registration.transition,
+                    CheckTxLevel::FirstTimeCheck
+                ),
+                vec![]
+            );
+            let created = process_block(&platform, &[&registration.transition]);
+            assert_matches!(
+                created.as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+                "{created:?}"
+            );
+
+            let identity = platform
+                .drive
+                .fetch_full_identity(
+                    registration.identity_id.into_buffer(),
+                    None,
+                    platform_version,
+                )
+                .expect("expected to fetch the identity")
+                .expect("expected the identity to exist");
+            for key_id in [0, 1] {
+                let key = identity
+                    .public_keys()
+                    .get(&key_id)
+                    .expect("expected the key to be stored");
+                assert_eq!(key.key_type(), ML_DSA_65_HASH256);
+                assert_eq!(key.data().len(), 32);
+            }
+        }
+
+        /// Before protocol version 16 this key type does not exist either: check_tx refuses the
+        /// same identity create as not active, and a block refuses it without spending the
+        /// asset lock.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_identity_create_with_ml_dsa_65_hash256_keys_before_protocol_version_16(
+        ) {
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+            let platform = new_platform(platform_version.protocol_version);
+            let registration = registration(Keys::MlDsa65Hash256, platform_version).await;
 
             let errors = check_tx(
                 &platform,
