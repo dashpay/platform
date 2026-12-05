@@ -2473,7 +2473,9 @@ mod tests {
     /// the tests that use them describe claims that could have landed.
     #[test]
     fn should_build_hash_key_fixtures_platform_accepts() {
-        let platform_version = PlatformVersion::latest();
+        // Protocol version 15, the last that lets a new identity register
+        // these classical keys.
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
         assert!(validate_claim_keys_structure(&hash_master_keys(), platform_version).is_ok());
         assert!(validate_claim_keys_structure(&all_hash_keys(), platform_version).is_ok());
     }
@@ -2724,7 +2726,9 @@ mod tests {
             key.set_security_level(SecurityLevel::HIGH);
             key
         };
-        let platform_version = PlatformVersion::latest();
+        // Protocol version 15, the last that lets a new identity register
+        // secp256k1 keys without an expiry.
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
         let valid: BTreeMap<KeyID, IdentityPublicKey> =
             [(0, test_key(0, 1)), (1, high(1, 2))].into();
         assert!(validate_claim_keys_structure(&valid, platform_version).is_ok());
@@ -4082,6 +4086,10 @@ mod tests {
             }
         }
 
+        /// The last protocol version that lets a new identity register a
+        /// secp256k1 key without an expiry.
+        const LAST_VERSION_ADMITTING_CLASSICAL_KEYS: u32 = 15;
+
         /// Two keys with real secp256k1 points, which Platform hashes for
         /// its unique-key index: the master key and one more.
         fn claim_keys() -> BTreeMap<KeyID, IdentityPublicKey> {
@@ -4127,16 +4135,21 @@ mod tests {
             claim_with_keys(claim_keys(), by_id, by_hash).await
         }
 
-        /// [`claim`] with the given keys, on a network whose verified answers
-        /// are signed at the latest protocol version.
+        /// [`claim`] with the given keys, by an SDK and on a network at
+        /// protocol version 15, the last that admits the secp256k1 keys these
+        /// tests claim with. From 16 a claim carries post-quantum keys, which
+        /// wallets do not derive yet.
         async fn claim_with_keys(
             keys: BTreeMap<KeyID, IdentityPublicKey>,
             by_id: impl FnOnce(Identifier) -> Option<Identity>,
             by_hash: impl Fn([u8; 20], Identifier) -> Option<Identity>,
         ) -> (Result<Identity, InvitationError>, Identifier) {
             claim_on(
-                None,
-                Some(PlatformVersion::latest().protocol_version),
+                Some(
+                    PlatformVersion::get(LAST_VERSION_ADMITTING_CLASSICAL_KEYS)
+                        .expect("protocol version 15"),
+                ),
+                Some(LAST_VERSION_ADMITTING_CLASSICAL_KEYS),
                 keys,
                 by_id,
                 by_hash,
@@ -4340,11 +4353,13 @@ mod tests {
                 "got {result:?}"
             );
 
-            // The same keys reach the signer on the latest network version.
-            let latest = PlatformVersion::latest();
+            // The same keys reach the signer on a network at protocol version
+            // 15, the last that admits secp256k1 keys without an expiry.
+            let version_15 = PlatformVersion::get(LAST_VERSION_ADMITTING_CLASSICAL_KEYS)
+                .expect("protocol version 15");
             let (result, _) = claim_on(
-                Some(latest),
-                Some(latest.protocol_version),
+                Some(version_15),
+                Some(version_15.protocol_version),
                 keys,
                 |_| None,
                 |_, _| None,
@@ -4369,10 +4384,11 @@ mod tests {
             use dpp::identity::identity_public_key::v1::IdentityPublicKeyV1;
 
             let v13 = PlatformVersion::get(13).expect("v13");
-            let latest = PlatformVersion::latest().protocol_version;
+            // A newer network: 15, the last that admits these secp256k1 keys.
+            let newer = LAST_VERSION_ADMITTING_CLASSICAL_KEYS;
 
             let (result, _) =
-                claim_on(Some(v13), Some(latest), claim_keys(), |_| None, |_, _| None).await;
+                claim_on(Some(v13), Some(newer), claim_keys(), |_| None, |_, _| None).await;
             assert!(
                 matches!(
                     &result,
@@ -4390,7 +4406,7 @@ mod tests {
                 0,
                 IdentityPublicKey::V1(IdentityPublicKeyV1::from_v0_with_limits(master, None, None)),
             );
-            let (result, _) = claim_on(Some(v13), Some(latest), keys, |_| None, |_, _| None).await;
+            let (result, _) = claim_on(Some(v13), Some(newer), keys, |_| None, |_, _| None).await;
             assert!(
                 matches!(&result, Err(InvitationError::Invalid(message))
                     if message.starts_with("this SDK builds with protocol version 13, but these identity keys need protocol version 14")),
@@ -4406,6 +4422,28 @@ mod tests {
             assert!(
                 matches!(&result, Err(InvitationError::Invalid(message))
                     if message.contains("protocol version was not verified")),
+                "got {result:?}"
+            );
+        }
+
+        /// From protocol version 16 a new identity cannot register a
+        /// secp256k1 key without an expiry, so a claim carrying such keys is
+        /// refused before anything is signed, by the same structure check
+        /// Platform runs.
+        #[tokio::test]
+        async fn should_refuse_classical_keys_on_a_network_at_the_latest_version() {
+            let latest = PlatformVersion::latest();
+            let (result, _) = claim_on(
+                Some(latest),
+                Some(latest.protocol_version),
+                claim_keys(),
+                |_| None,
+                |_, _| None,
+            )
+            .await;
+            assert!(
+                matches!(&result, Err(InvitationError::Invalid(message))
+                    if message.starts_with("Platform would refuse these identity keys")),
                 "got {result:?}"
             );
         }

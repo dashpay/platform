@@ -313,11 +313,14 @@ mod tests {
         .into()
     }
 
+    /// Runs the check at protocol version 15, the last that selects this generation. The
+    /// ECDSA_P384 cases run there too: the key type is refused while a transition is decoded
+    /// before 16, but the check itself reads nothing that differs between 15 and 16.
     fn validate(keys: &[IdentityPublicKeyInCreation]) -> SimpleConsensusValidationResult {
         IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
             keys,
             false,
-            PlatformVersion::latest(),
+            PlatformVersion::get(15).expect("expected protocol version 15"),
         )
         .expect("expected validation to run")
     }

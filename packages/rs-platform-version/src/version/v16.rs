@@ -1,4 +1,5 @@
 use crate::version::dpp_versions::dpp_contract_versions::v8::CONTRACT_VERSIONS_V8;
+use crate::version::dpp_versions::dpp_state_transition_method_versions::v4::STATE_TRANSITION_METHOD_VERSIONS_V4;
 use crate::version::dpp_versions::dpp_validation_versions::v7::DPP_VALIDATION_VERSIONS_V7;
 use crate::version::dpp_versions::dpp_voting_versions::v4::VOTING_VERSION_V4;
 use crate::version::dpp_versions::DPPVersion;
@@ -277,6 +278,28 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - Checking one signature costs `verify_signature_ecdsa_p384`, 400,000 credits, a new
 ///      entry of the signature fee table that no earlier version reads.
 ///    - The key type has its own emergency switch, `KeyTypeEcdsaP384`, id 14 (note 2).
+///
+/// 10. **No new classical identity keys**: from this version a key of a classical type, one a
+///     quantum computer breaks (ECDSA_SECP256K1, BLS12_381, ECDSA_HASH160, BIP13_SCRIPT_HASH,
+///     EDDSA_25519_HASH160 and ECDSA_P384), cannot be added to an identity, and a new identity
+///     cannot be registered with one. Keys already registered keep working: they sign and are
+///     read as before, and their emergency switches are untouched.
+///     - Key structure validation 2 (`STATE_TRANSITION_METHOD_VERSIONS_V4`) refuses such a key
+///       in every transition that carries keys in creation (`IdentityCreate`,
+///       `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool`, `IdentityUpdate`)
+///       with `ClassicalIdentityPublicKeyNotAllowedError` (10541): unpaid in an identity
+///       update, charged to the asset lock or the inputs in an identity create, as every key
+///       structure failure there is.
+///     - It is allowed as a temporary key, an ECDSA_SECP256K1 or ECDSA_P384 key with an expiry
+///       (which the limit rule allows for AUTHENTICATION below MASTER only); as an ECDSA_P384
+///       key at the MEDIUM security level (note 9); and as an ECDSA_SECP256K1 key for
+///       ENCRYPTION or DECRYPTION, which DashPay contact requests use for their key exchange
+///       until a post-quantum one replaces it.
+///     - A new identity's master key is therefore of a post-quantum type: ML_DSA_65,
+///       SLH_DSA_SHA2_128S or ML_DSA_65_HASH256.
+///     - Keys the system writes are not in a transition and are not checked: the keys of
+///       masternode identities, which follow Core's masternode list (BLS12_381, ECDSA_HASH160,
+///       EDDSA_25519_HASH160), and the identities of a devnet's genesis test data.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
@@ -289,6 +312,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
+        state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions (note 10)
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)

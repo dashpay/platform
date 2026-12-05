@@ -107,6 +107,8 @@ mod tests {
             )
             .expect("expected to fetch balances");
 
-        assert_eq!(outcome.identities.len(), 106);
+        // From protocol version 16 the identities register post-quantum keys, which draws
+        // differently from the seeded random number generator than ECDSA keys did.
+        assert_eq!(outcome.identities.len(), 107);
     }
 }

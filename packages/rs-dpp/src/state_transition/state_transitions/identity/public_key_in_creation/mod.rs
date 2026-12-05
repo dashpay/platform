@@ -147,28 +147,31 @@ mod test {
     use crate::version::LATEST_PLATFORM_VERSION;
     use platform_value::BinaryData;
 
+    // The keys are ML_DSA_65_HASH256 keys, whose data is any 32 bytes and which carry no proof
+    // of possession: from protocol version 16 a lasting key of a classical type may not be
+    // added, and these tests are about the other rules of the structure check.
     fn make_master_key(id: u16) -> IdentityPublicKeyInCreation {
         IdentityPublicKeyInCreation::V0(IdentityPublicKeyInCreationV0 {
             id: id.into(),
-            key_type: KeyType::ECDSA_SECP256K1,
+            key_type: KeyType::ML_DSA_65_HASH256,
             purpose: Purpose::AUTHENTICATION,
             security_level: SecurityLevel::MASTER,
             contract_bounds: None,
             read_only: false,
-            data: BinaryData::new(vec![0u8; 33]),
-            signature: BinaryData::new(vec![0u8; 65]),
+            data: BinaryData::new(vec![0u8; 32]),
+            signature: BinaryData::new(vec![]),
         })
     }
 
     fn make_high_key(id: u16) -> IdentityPublicKeyInCreation {
         IdentityPublicKeyInCreation::V0(IdentityPublicKeyInCreationV0 {
             id: id.into(),
-            key_type: KeyType::ECDSA_SECP256K1,
+            key_type: KeyType::ML_DSA_65_HASH256,
             purpose: Purpose::AUTHENTICATION,
             security_level: SecurityLevel::HIGH,
             contract_bounds: None,
             read_only: false,
-            data: BinaryData::new(vec![id as u8; 33]),
+            data: BinaryData::new(vec![id as u8 + 1; 32]),
             signature: BinaryData::new(vec![]),
         })
     }
@@ -176,12 +179,12 @@ mod test {
     fn make_critical_transfer_key(id: u16) -> IdentityPublicKeyInCreation {
         IdentityPublicKeyInCreation::V0(IdentityPublicKeyInCreationV0 {
             id: id.into(),
-            key_type: KeyType::ECDSA_SECP256K1,
+            key_type: KeyType::ML_DSA_65_HASH256,
             purpose: Purpose::TRANSFER,
             security_level: SecurityLevel::CRITICAL,
             contract_bounds: None,
             read_only: false,
-            data: BinaryData::new(vec![id as u8; 33]),
+            data: BinaryData::new(vec![id as u8 + 1; 32]),
             signature: BinaryData::new(vec![]),
         })
     }
@@ -316,12 +319,12 @@ mod test {
         let key1 = make_master_key(0);
         let key2_inner = IdentityPublicKeyInCreationV0 {
             id: 1,
-            key_type: KeyType::ECDSA_SECP256K1,
+            key_type: KeyType::ML_DSA_65_HASH256,
             purpose: Purpose::AUTHENTICATION,
             security_level: SecurityLevel::HIGH,
             contract_bounds: None,
             read_only: false,
-            data: BinaryData::new(vec![0u8; 33]), // same data as key1
+            data: BinaryData::new(vec![0u8; 32]), // same data as key1
             signature: BinaryData::new(vec![]),
         };
         let key2 = IdentityPublicKeyInCreation::V0(key2_inner);
