@@ -13,6 +13,8 @@ use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::action_fees::DocumentActionFees;
 #[cfg(feature = "json-conversion")]
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::class_methods::first_index_listing_too_many_properties;
 use crate::data_contract::document_type::definition::{
     ensure_read_from_its_own_bytes, DocumentTypeDefinition, SchemaDefinitions,
 };
@@ -68,7 +70,11 @@ pub(crate) mod reader_parity;
 #[cfg(test)]
 pub(crate) mod test_storage;
 
+#[cfg(all(feature = "validation", feature = "json-conversion"))]
+mod stored_as_definitions;
 mod unauthenticated;
+#[cfg(all(feature = "validation", feature = "json-conversion"))]
+pub use stored_as_definitions::{ContractKeptAsStored, StoredContractAsDefinitions};
 pub use unauthenticated::UnauthenticatedContractError;
 
 pub mod property_names {
@@ -195,7 +201,10 @@ pub enum DataContractInSerializationFormat {
     /// (`contract_transition_serialization_version`), and from that version a contract held
     /// as typed definitions is stored in it (`contract_storage_serialization_version` 3): the
     /// definitions alone, from which the document types are built when the contract is read.
-    /// Query responses keep format version 1.
+    /// Query responses follow the form the contract is held in, from the same protocol version
+    /// (`contract_client_serialization_version` 1): this format for a contract held as typed
+    /// definitions, format version 1 for one still held with its schemas. Before it they give
+    /// format version 1.
     #[cfg_attr(feature = "serde-conversion", serde(rename = "3"))]
     V3(DataContractInSerializationFormatV3),
 }
@@ -740,6 +749,14 @@ impl DataContractInSerializationFormat {
     /// refuses is left as sent. A contract of typed definitions (format version 3) is walked
     /// from them ([`Self::first_definition_depth_error`]).
     ///
+    /// A contract of typed definitions the walk accepts is then held to the number of
+    /// properties an index may list, with the refusal a block gives that index
+    /// (`first_index_listing_too_many_properties`), in the order of the document types' names:
+    /// the index structure of a document type is as deep as its longest index, and the parse
+    /// that follows in a mempool builds it without that rule. A block may refuse such a
+    /// contract for another rule first, so this is a refusal a block gives the contract, not
+    /// always its first.
+    ///
     /// The check runs from its generation 1 only, and accepts every contract at a platform
     /// version selecting generation 0: that generation takes time exponential in a `$defs`
     /// graph reaching one definition along many paths, which is what the check is there to
@@ -759,8 +776,18 @@ impl DataContractInSerializationFormat {
         {
             return Ok(None);
         }
-        if self.document_definitions().is_some() {
-            return self.first_definition_depth_error(platform_version);
+        if let Some(document_definitions) = self.document_definitions() {
+            if let Some(error) = self.first_definition_depth_error(platform_version)? {
+                return Ok(Some(error));
+            }
+            for (name, DocumentTypeDefinition::V0(definition)) in document_definitions {
+                let refusal =
+                    first_index_listing_too_many_properties(name, definition, platform_version)?;
+                if refusal.is_some() {
+                    return Ok(refusal);
+                }
+            }
+            return Ok(None);
         }
         let carried_schema_defs = self.schema_defs();
         let expanded_schema_defs = carried_schema_defs
@@ -1266,8 +1293,106 @@ impl DataContractInSerializationFormat {
         }
     }
 
-    /// The contract in the format state transitions, query responses and clients carry at
-    /// `platform_version` (`contract_serialization_version`), as reading it into a
+    /// `contract` in the format its bytes are given to a client in at `platform_version`
+    /// (`contract_client_serialization_version`): a query answered without a proof, and the
+    /// bytes an SDK or a wallet keeps a contract in.
+    ///
+    /// Through protocol version 15 that is the format `contract_serialization_version`
+    /// selects, which holds JSON schemas, for every contract
+    /// ([`Self::try_from_platform_versioned`]). From protocol version 16 it is the format of
+    /// the form the contract is held in: one held as typed definitions is given as them
+    /// alone, format version 3, exactly as a node stores it
+    /// ([`Self::try_from_data_contract_for_storage`]), so a query without a proof answers
+    /// with the bytes a proof carries and no schema is written back; one held as JSON
+    /// schemas is given as before. Read back, the contract is held as it was.
+    pub fn try_from_data_contract_for_client(
+        contract: &DataContract,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        match platform_version
+            .dpp
+            .contract_versions
+            .contract_client_serialization_version
+        {
+            0 => Self::try_from_platform_versioned(contract, platform_version),
+            1 if contract.is_held_as_definitions() => {
+                contract
+                    .config()
+                    .ensure_admitted_by_platform_version(platform_version)?;
+                Ok(
+                    DataContractInSerializationFormatV3::try_from_data_contract_for_storage(
+                        contract,
+                        platform_version,
+                    )?
+                    .into(),
+                )
+            }
+            1 => Self::try_from_platform_versioned(contract, platform_version),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "DataContractInSerializationFormat::try_from_data_contract_for_client"
+                    .to_string(),
+                known_versions: vec![0, 1],
+                received: version,
+            }),
+        }
+    }
+
+    /// [`Self::try_from_data_contract_for_client`] of a contract the caller gives up: a
+    /// contract held as JSON schemas gives them to the format, where the borrowing conversion
+    /// copies the contract to take them.
+    pub fn try_from_owned_data_contract_for_client(
+        contract: DataContract,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        match platform_version
+            .dpp
+            .contract_versions
+            .contract_client_serialization_version
+        {
+            1 if contract.is_held_as_definitions() => {
+                Self::try_from_data_contract_for_client(&contract, platform_version)
+            }
+            0 | 1 => Self::try_from_platform_versioned(contract, platform_version),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method:
+                    "DataContractInSerializationFormat::try_from_owned_data_contract_for_client"
+                        .to_string(),
+                known_versions: vec![0, 1],
+                received: version,
+            }),
+        }
+    }
+
+    /// The contract a node stores as this format, in the format a query without a proof
+    /// answers with at `platform_version`, without parsing it
+    /// (`contract_client_serialization_version`): a contract stored as typed definitions
+    /// (format version 3) as it is stored, from protocol version 16, and any other, and every
+    /// contract before that version, in the format that holds schemas
+    /// ([`Self::try_into_carried_format`]).
+    pub(in crate::data_contract) fn try_into_client_format(
+        self,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        match (
+            self,
+            platform_version
+                .dpp
+                .contract_versions
+                .contract_client_serialization_version,
+        ) {
+            (format, 0) => format.try_into_carried_format(platform_version),
+            (format @ DataContractInSerializationFormat::V3(_), 1) => Ok(format),
+            (format, 1) => format.try_into_carried_format(platform_version),
+            (_, version) => Err(ProtocolError::UnknownVersionMismatch {
+                method: "DataContractInSerializationFormat::try_into_client_format".to_string(),
+                known_versions: vec![0, 1],
+                received: version,
+            }),
+        }
+    }
+
+    /// The contract in the format state transitions and clients carried through protocol
+    /// version 15 at `platform_version` (`contract_serialization_version`), as reading it into a
     /// [`DataContract`] without full validation and converting that contract back gives it,
     /// without parsing its document schemas: reading them builds every document type, its
     /// patterns compiled. The fields the contract structure of `platform_version` holds are
@@ -1277,8 +1402,9 @@ impl DataContractInSerializationFormat {
     /// not parse at `platform_version`.
     ///
     /// A contract stored as definitions (format version 3) has its schemas and `$defs` written
-    /// back from them ([`DataContractInSerializationFormatV3::into_schema_form`]): a query
-    /// without proof still answers in the format clients are sent, which holds schemas.
+    /// back from them ([`DataContractInSerializationFormatV3::into_schema_form`]): this format
+    /// holds schemas. A query without a proof answers with it only where clients are given
+    /// schemas ([`Self::try_into_client_format`]).
     pub(in crate::data_contract) fn try_into_carried_format(
         self,
         platform_version: &PlatformVersion,

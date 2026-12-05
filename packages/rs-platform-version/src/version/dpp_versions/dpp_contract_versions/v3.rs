@@ -15,6 +15,7 @@ pub const CONTRACT_VERSIONS_V3: DPPContractVersions = DPPContractVersions {
     },
     contract_storage_serialization_version: 1,
     contract_transition_serialization_version: 1,
+    contract_client_serialization_version: 0,
     contract_storage_document_type_version: 0,
     contract_structure_version: 1,
     created_data_contract_structure: 0,

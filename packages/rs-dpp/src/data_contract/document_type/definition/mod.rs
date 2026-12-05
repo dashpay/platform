@@ -107,8 +107,10 @@
 //! another layout of the bytes. Generation 0 is in [`v0`].
 //!
 //! From protocol version 16 contract create and update transitions carry definitions (contract
-//! format version 3), and document types are registered from them. Stored contracts and query
-//! responses still hold schemas.
+//! format version 3), and document types are registered from them. From the same version a
+//! contract is stored as its definitions, the contracts stored before it are rewritten as
+//! definitions where that leaves them unchanged, and query responses give a contract held as
+//! definitions in that format. A contract the rewrite keeps as stored still holds schemas.
 
 pub mod v0;
 
