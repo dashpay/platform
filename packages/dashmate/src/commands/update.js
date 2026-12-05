@@ -28,11 +28,20 @@ import {
 } from '../ssl/certificateReporting.js';
 import isEnvironmentFlagSet from '../util/isEnvironmentFlagSet.js';
 import isInteractiveSession from '../util/isInteractiveSession.js';
+import quoteShellArgument from '../util/quoteShellArgument.js';
 import { INSTALL_METHODS } from '../update/detectInstallMethod.js';
 import restartUpdatedNode, { probeUpdatedNode } from '../update/restartUpdatedNode.js';
 import { CANDIDATE_STATE } from '../update/resolveUpdateCandidate.js';
 
 const APPLY_COMMAND = 'dashmate update --apply';
+
+/**
+ * @param {string|undefined} configName
+ * @return {string}
+ */
+function formatApplyCommand(configName) {
+  return configName ? `${APPLY_COMMAND} --config ${quoteShellArgument(configName)}` : APPLY_COMMAND;
+}
 
 /**
  * @param {string} question
@@ -304,6 +313,13 @@ export default class UpdateCommand extends ConfigBaseCommand {
       const { flags } = await this.parse(this.constructor);
       this.parsedFlags = flags;
 
+      const expectedVersion = process.env.DASHMATE_EXPECTED_VERSION;
+      if (flags.apply && expectedVersion && expectedVersion !== DASHMATE_VERSION) {
+        throw new Error(
+          `Expected dashmate ${expectedVersion} after package upgrade, but ${DASHMATE_VERSION} started instead.`,
+        );
+      }
+
       if ((flags.apply || flags.upgrade || isInteractiveSession({ flags }))
         && (process.geteuid?.() ?? process.getuid?.()) === 0) {
         this.handoffEnvironment.DASHMATE_HOME_DIR = rootApplyHome();
@@ -504,6 +520,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
             ...this.handoffEnvironment,
             DASHMATE_HOME_DIR: path.resolve(this.container.resolve('homeDir').getPath()),
             DASHMATE_UPDATED_FROM: DASHMATE_VERSION,
+            DASHMATE_EXPECTED_VERSION: version,
             DASHMATE_PACKAGE_UPGRADED: '1',
           },
         });
@@ -512,16 +529,16 @@ export default class UpdateCommand extends ConfigBaseCommand {
         child.once('exit', resolve);
       });
     } catch {
-      await writeBeforeExit(`dashmate is now ${version}; run ${APPLY_COMMAND}`);
+      await writeBeforeExit(`dashmate is now ${version}; run ${formatApplyCommand(this.applyConfigName)}`);
     }
 
     this.applyChild = undefined;
     process.exit(exitCode ?? 1);
   }
 
-  reportCandidate(candidate, approvedMajor) {
+  reportCandidate(candidate, approvedMajor, configName) {
     if (candidate.state === CANDIDATE_STATE.UNKNOWN) {
-      process.stderr.write(`${candidate.message}.\n${candidate.updateInstructions}\nRun ${APPLY_COMMAND} after upgrading manually.\n`);
+      process.stderr.write(`${candidate.message}.\n${candidate.updateInstructions}\nRun ${formatApplyCommand(configName)} after upgrading manually.\n`);
       return 'unknown';
     }
     if (candidate.state === CANDIDATE_STATE.UP_TO_DATE) {
@@ -552,15 +569,16 @@ export default class UpdateCommand extends ConfigBaseCommand {
       return true;
     }
 
-    this.applyRequested = true;
+    this.applyRequested = explicit;
     process.exitCode = 1;
     const approvedMajor = explicit
       ? semver.major(DASHMATE_VERSION)
       : semver.major(candidate.installableVersion);
+    const recoveryCommand = formatApplyCommand(config.getName());
     if (!isDeb) {
-      this.packageOutcome = this.reportCandidate(candidate, approvedMajor);
+      this.packageOutcome = this.reportCandidate(candidate, approvedMajor, config.getName());
       if (this.packageOutcome) {
-        return true;
+        return explicit;
       }
     }
 
@@ -573,9 +591,9 @@ export default class UpdateCommand extends ConfigBaseCommand {
       try {
         rootAccess = await ensureRootAccess({ interactive });
       } catch (e) {
-        process.stderr.write(`${e.message}\nRun ${APPLY_COMMAND} after upgrading manually.\n`);
+        process.stderr.write(`${e.message}\nRun ${recoveryCommand} after upgrading manually.\n`);
         this.packageOutcome = 'failed';
-        return true;
+        return explicit;
       }
     }
 
@@ -586,12 +604,12 @@ export default class UpdateCommand extends ConfigBaseCommand {
           ...refresh.instructions].filter(Boolean).join('\n');
         process.stderr.write(`${details}\n`);
         this.packageOutcome = 'unknown';
-        return true;
+        return explicit;
       }
       candidate = await resolveUpdateCandidate({ installMethod });
-      this.packageOutcome = this.reportCandidate(candidate, approvedMajor);
+      this.packageOutcome = this.reportCandidate(candidate, approvedMajor, config.getName());
       if (this.packageOutcome) {
-        return true;
+        return explicit;
       }
       try {
         rootAccess = await ensureRootAccess({
@@ -599,9 +617,9 @@ export default class UpdateCommand extends ConfigBaseCommand {
           expectedDebVersion: candidate.packageVersion,
         });
       } catch (e) {
-        process.stderr.write(`${e.message}\nRun ${APPLY_COMMAND} after upgrading manually.\n`);
+        process.stderr.write(`${e.message}\nRun ${recoveryCommand} after upgrading manually.\n`);
         this.packageOutcome = 'failed';
-        return true;
+        return explicit;
       }
     }
 
@@ -625,7 +643,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
       });
     } catch (e) {
       await writeBeforeExit(`${e.step ?? 'package upgrade'} (package ${e.packageState ?? 'uncertain'})\n`
-        + `${e.message}\nRun ${APPLY_COMMAND} after recovering the installation.`);
+        + `${e.message}\nRun ${recoveryCommand} after recovering the installation.`);
       process.exit(1);
       return false;
     }

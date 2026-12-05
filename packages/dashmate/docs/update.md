@@ -46,13 +46,13 @@ For a root-owned Dashmate home, run this in root's crontab. The `flock -n` guard
 15 3 * * * flock -n "$HOME/.dashmate-update.cron.lock" dashmate update --upgrade --config=mainnet >> "$HOME/dashmate-update.log" 2>&1
 ```
 
-For an apt installation with a dedicated node user, let root's cron run the two apt commands above or configure unattended-upgrades to install the package. Run the apply job as the user who owns the Dashmate home directory.
+For an apt installation with a dedicated node user, pin `dashmate` to the installed major in apt preferences (or select a version within the installed major in root's cron) before using cron or unattended-upgrades so an unattended upgrade does not cross major versions. Run the apply job as the user who owns the Dashmate home directory.
 
 ```cron
 45 3 * * * flock -n "$HOME/.dashmate-update.cron.lock" dashmate update --apply --config=mainnet >> "$HOME/dashmate-update.log" 2>&1
 ```
 
-For several configs, add one line per `--config`. Use the same lock path and stagger the jobs because the DKG wait can outlast the scheduled interval. The package is shared, so the next config can apply the version the earlier job installed. See the [command reference](commands/update.md) for JSON output and exit status.
+For several configs, run them sequentially inside one locked job instead of separate staggered cron entries (otherwise a long DKG wait can cause a later `flock -n` entry to skip its config for the day). Continue through the remaining configs if one exits non-zero, and return a non-zero exit status if any config failed. The package is shared, so the next config can apply the version the earlier step installed. See the [command reference](commands/update.md) for JSON output and exit status.
 
 ## Update with the node stopped
 
