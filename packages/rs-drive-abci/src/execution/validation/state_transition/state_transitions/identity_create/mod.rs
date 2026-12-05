@@ -4130,12 +4130,14 @@ mod tests {
             }
         }
 
-        /// A state transition holds two signatures of the type and not three, so an identity
-        /// create registering three SLH_DSA_SHA2_128S keys is past `max_state_transition_size`:
-        /// check_tx refuses it for its size, and a block refuses it without spending the asset
-        /// lock. The third key is added by an identity update.
+        /// From protocol version 16 a state transition is up to 65,535 bytes, so an identity
+        /// create registering three SLH_DSA_SHA2_128S keys, with their three proofs of
+        /// possession of 7,856 bytes, fits one: check_tx admits it and a block creates the
+        /// identity with the three keys. Protocol version 15 holds a transition to 20,480
+        /// bytes: there check_tx refuses the same bytes for their size, and a block refuses
+        /// them without spending the asset lock.
         #[tokio::test]
-        async fn should_refuse_unpaid_an_identity_create_with_three_slh_dsa_sha2_128s_keys() {
+        async fn should_create_an_identity_with_three_slh_dsa_sha2_128s_keys() {
             let platform_version = PlatformVersion::latest();
             let max_size = platform_version.system_limits.max_state_transition_size;
             let platform = new_platform(platform_version.protocol_version);
@@ -4145,10 +4147,45 @@ mod tests {
                 .serialize_to_bytes()
                 .expect("expected to serialize")
                 .len() as u64;
-            assert!(size > max_size, "{size} bytes");
+            assert!(size > 3 * 7856 && size <= max_size, "{size} bytes");
 
+            assert_eq!(
+                check_tx(
+                    &platform,
+                    &registration.transition,
+                    CheckTxLevel::FirstTimeCheck
+                ),
+                vec![]
+            );
+            let created = process_block(&platform, &[&registration.transition]);
+            assert_matches!(
+                created.as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+                "{created:?}"
+            );
+            let identity = platform
+                .drive
+                .fetch_full_identity(
+                    registration.identity_id.into_buffer(),
+                    None,
+                    platform_version,
+                )
+                .expect("expected to fetch the identity")
+                .expect("expected the identity to exist");
+            for key_id in [0, 1, 2] {
+                let key = identity
+                    .public_keys()
+                    .get(&key_id)
+                    .expect("expected the key to be stored");
+                assert_eq!(key.key_type(), SLH_DSA_SHA2_128S);
+            }
+
+            let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+            let max_size_15 = version_15.system_limits.max_state_transition_size;
+            assert!(size > max_size_15, "{size} bytes");
+            let platform_15 = new_platform(version_15.protocol_version);
             let errors = check_tx(
-                &platform,
+                &platform_15,
                 &registration.transition,
                 CheckTxLevel::FirstTimeCheck,
             );
@@ -4156,11 +4193,11 @@ mod tests {
                 errors.as_slice(),
                 [ConsensusError::BasicError(
                     BasicError::StateTransitionMaxSizeExceededError(error)
-                )] if error.actual_size_bytes() == size && error.max_size_bytes() == max_size,
+                )] if error.actual_size_bytes() == size && error.max_size_bytes() == max_size_15,
                 "{errors:?}"
             );
 
-            let refused = process_block(&platform, &[&registration.transition]);
+            let refused = process_block(&platform_15, &[&registration.transition]);
             assert_matches!(
                 refused.as_slice(),
                 [StateTransitionExecutionResult::UnpaidConsensusError(
@@ -4169,11 +4206,11 @@ mod tests {
                 "{refused:?}"
             );
             assert_eq!(
-                asset_lock_info(&platform, &registration, platform_version),
+                asset_lock_info(&platform_15, &registration, version_15),
                 StoredAssetLockInfo::NotPresent
             );
             assert_eq!(
-                identity_balance(&platform, &registration, platform_version),
+                identity_balance(&platform_15, &registration, version_15),
                 None
             );
         }
