@@ -13,7 +13,11 @@ use crate::serialization::ValueConvertible;
 use crate::state_transition::errors::{
     InvalidIdentityPublicKeyTypeError, InvalidSignaturePublicKeyError,
 };
+#[cfg(feature = "state-transition-signing")]
+use crate::util::slh_dsa_sha2_128s;
 use bincode::{Decode, DecodeUntrusted, Encode};
+#[cfg(feature = "state-transition-signing")]
+use dashcore::crypto::ecdsa::EcdsaSecretKey;
 #[cfg(feature = "state-transition-signing")]
 use dashcore::Network;
 use derive_more::From;
@@ -234,8 +238,9 @@ impl IdentityPublicKey {
     /// is refused with `InvalidIdentityPublicKeyTypeError` before the private key is read. A
     /// private key that is not this key's is refused with `InvalidSignaturePublicKeyError` and
     /// gives no signature: a private key stored under the wrong public key would otherwise give
-    /// a signature Platform refuses. `network` is passed to that check and does not change a
-    /// signature.
+    /// a signature Platform refuses. An `ECDSA_SECP256K1` key is matched by its point, so a key
+    /// held in uncompressed form (65 bytes) signs as one held compressed (33 bytes).
+    /// `network` is passed to the private key check and does not change a signature.
     #[cfg(feature = "state-transition-signing")]
     pub fn sign_with_private_key(
         &self,
@@ -244,15 +249,55 @@ impl IdentityPublicKey {
         network: Network,
     ) -> Result<BinaryData, ProtocolError> {
         let key_type = self.key_type();
-        if !key_type.signs_with_private_key() {
-            return Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
-                InvalidIdentityPublicKeyTypeError::new(key_type),
-            ));
-        }
-        if !self.validate_private_key_slice(private_key, network)? {
-            return Err(ProtocolError::InvalidSignaturePublicKeyError(
-                InvalidSignaturePublicKeyError::new(self.data().to_vec()),
-            ));
+        let not_this_key = || {
+            ProtocolError::InvalidSignaturePublicKeyError(InvalidSignaturePublicKeyError::new(
+                self.data().to_vec(),
+            ))
+        };
+        match key_type {
+            // The key pair is generated once, for the comparison and for the signature:
+            // generating it costs about a tenth of signing.
+            KeyType::SLH_DSA_SHA2_128S => {
+                let key_pair = slh_dsa_sha2_128s::KeyPair::from_seed(
+                    slh_dsa_sha2_128s::seed_from_private_key(private_key)?,
+                );
+                if key_pair.public_key().as_slice() != self.data().as_slice() {
+                    return Err(not_this_key());
+                }
+                return key_pair
+                    .sign(data)
+                    .map(BinaryData::new)
+                    .map_err(|e| ProtocolError::Error(e.into()));
+            }
+            KeyType::ECDSA_SECP256K1 => {
+                let private_key: &[u8; 32] =
+                    private_key
+                        .try_into()
+                        .map_err(|_| ProtocolError::PrivateKeySizeError {
+                            got: private_key.len() as u32,
+                        })?;
+                let point = EcdsaSecretKey::from_bytes(private_key)
+                    .map_err(|_| not_this_key())?
+                    .public_key();
+                let matches = match self.data().len() {
+                    33 => point.to_compressed().as_slice() == self.data().as_slice(),
+                    65 => point.to_uncompressed().as_slice() == self.data().as_slice(),
+                    _ => false,
+                };
+                if !matches {
+                    return Err(not_this_key());
+                }
+            }
+            _ if !key_type.signs_with_private_key() => {
+                return Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
+                    InvalidIdentityPublicKeyTypeError::new(key_type),
+                ));
+            }
+            _ => {
+                if !self.validate_private_key_slice(private_key, network)? {
+                    return Err(not_this_key());
+                }
+            }
         }
         key_type
             .sign_with_private_key(private_key, data)
@@ -811,6 +856,41 @@ mod sign_with_private_key_tests {
                 ),
                 "{key_type}"
             );
+        }
+    }
+
+    /// An ECDSA key Platform holds uncompressed (65 bytes) signs with its private key as the
+    /// compressed form of the same point does, with the same signature, and the private key of
+    /// another point is refused in either form.
+    #[test]
+    fn should_sign_for_an_ecdsa_key_held_compressed_or_uncompressed() {
+        use dashcore::crypto::ecdsa::EcdsaSecretKey;
+
+        let private_key = [9u8; 32];
+        let point = EcdsaSecretKey::from_bytes(&private_key)
+            .expect("expected a valid scalar")
+            .public_key();
+        let compressed = key_of(KeyType::ECDSA_SECP256K1, point.to_compressed().to_vec());
+        let uncompressed = key_of(KeyType::ECDSA_SECP256K1, point.to_uncompressed().to_vec());
+        let data = b"signable bytes";
+        let from_compressed = compressed
+            .sign_with_private_key(&private_key, data, Network::Testnet)
+            .expect("expected a signature for the compressed key");
+        let from_uncompressed = uncompressed
+            .sign_with_private_key(&private_key, data, Network::Testnet)
+            .expect("expected a signature for the uncompressed key");
+        assert_eq!(from_compressed, from_uncompressed);
+        dashcore::signer::verify_data_signature(
+            data,
+            from_uncompressed.as_slice(),
+            uncompressed.data().as_slice(),
+        )
+        .expect("expected the signature to verify against the uncompressed key");
+        for key in [&compressed, &uncompressed] {
+            assert!(matches!(
+                key.sign_with_private_key(&[10u8; 32], data, Network::Testnet),
+                Err(ProtocolError::InvalidSignaturePublicKeyError(_))
+            ));
         }
     }
 

@@ -20,8 +20,6 @@ use lazy_static::lazy_static;
 #[cfg(feature = "bls-signatures")]
 use crate::bls::{self, BlsError};
 use crate::fee::Credits;
-#[cfg(feature = "state-transition-signing")]
-use crate::state_transition::errors::InvalidIdentityPublicKeyTypeError;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
 use platform_version::version::feature_initial_protocol_versions::{
@@ -429,9 +427,11 @@ impl KeyType {
     ///   32 byte seed.
     ///
     /// Every key type [`KeyType::signs_with_private_key`] refuses is refused here with
-    /// `InvalidIdentityPublicKeyTypeError`. This does not check that `private_key` belongs to
-    /// any public key: `validate_private_key_slice` on the identity key does.
-    #[cfg(feature = "state-transition-signing")]
+    /// `InvalidSigningKeyTypeError`. A failed post-quantum signature keeps its scheme's error
+    /// (`ProtocolError::Error`). This does not check that `private_key` belongs to any public
+    /// key: `IdentityPublicKey::sign_with_private_key` does. Signing a message by private key
+    /// (`PlatformMessageSignable::sign_by_private_key`) signs every type but BLS through here.
+    #[cfg(feature = "message-signing")]
     pub fn sign_with_private_key(
         &self,
         private_key: &[u8],
@@ -443,25 +443,26 @@ impl KeyType {
             }
             KeyType::ML_DSA_65 => {
                 ml_dsa_65::sign(data, ml_dsa_65::seed_from_private_key(private_key)?)
-                    .map_err(|e| ProtocolError::Generic(e.to_string()))
+                    .map_err(|e| ProtocolError::Error(e.into()))
             }
+            // The public key in front of the signature: the identity holds only its hash.
             KeyType::ML_DSA_65_HASH256 => ml_dsa_65::sign_with_public_key(
                 data,
                 ml_dsa_65::seed_from_private_key(private_key)?,
             )
-            .map_err(|e| ProtocolError::Generic(e.to_string())),
+            .map_err(|e| ProtocolError::Error(e.into())),
             KeyType::SLH_DSA_SHA2_128S => slh_dsa_sha2_128s::sign(
                 data,
                 slh_dsa_sha2_128s::seed_from_private_key(private_key)?,
             )
-            .map_err(|e| ProtocolError::Generic(e.to_string())),
+            .map_err(|e| ProtocolError::Error(e.into())),
             KeyType::BLS12_381
             | KeyType::BIP13_SCRIPT_HASH
             | KeyType::EDDSA_25519_HASH160
             | KeyType::ML_KEM_768
-            | KeyType::ML_KEM_1024 => Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
-                InvalidIdentityPublicKeyTypeError::new(*self),
-            )),
+            | KeyType::ML_KEM_1024 => Err(ProtocolError::InvalidSigningKeyTypeError(format!(
+                "key type {self} can not sign with a private key alone"
+            ))),
         }
     }
 
@@ -1506,7 +1507,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "state-transition-signing")]
+    #[cfg(feature = "message-signing")]
     mod sign_with_private_key {
         use super::*;
 
@@ -1591,10 +1592,7 @@ mod tests {
                 );
                 if !key_type.signs_with_private_key() {
                     assert!(
-                        matches!(
-                            signed,
-                            Err(ProtocolError::InvalidIdentityPublicKeyTypeError(_))
-                        ),
+                        matches!(signed, Err(ProtocolError::InvalidSigningKeyTypeError(_))),
                         "{key_type}"
                     );
                 }

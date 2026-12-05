@@ -12,13 +12,12 @@
 //! all rejected by Drive. See
 //! `state_transitions/document/batch_transition/methods/v0/mod.rs:133-138`.
 
-use super::super::signing_key::AvailableSigningKey;
-use super::super::SIGNING_KEY_TYPES;
+use super::super::{unbound_authentication_key, SIGNING_KEY_TYPES};
 use std::sync::Arc;
 
 use dpp::data_contract::DataContract;
 use dpp::identity::signer::Signer;
-use dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
+use dpp::identity::{IdentityPublicKey, SecurityLevel};
 use dpp::prelude::Identifier;
 
 use crate::broadcaster::TransactionBroadcaster;
@@ -53,14 +52,15 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
         drop(wm);
 
-        let signing_key = identity
-            .available_signing_key(
-                signer,
-                Purpose::AUTHENTICATION,
-                &[SecurityLevel::CRITICAL],
-                &SIGNING_KEY_TYPES,
-                false,
-            )?
+        // A token transition is a batch, but the wallet does not check a key's bounds against
+        // a token, so only a key without contract bounds is taken.
+        let signing_key = unbound_authentication_key(
+            &identity,
+            signer,
+            &[SecurityLevel::CRITICAL],
+            &SIGNING_KEY_TYPES,
+            true,
+        )?
             .ok_or_else(|| {
                 PlatformWalletError::InvalidIdentityData(format!(
                     "No signable AUTHENTICATION key at CRITICAL security level on identity {} — \
