@@ -1,3 +1,5 @@
+import sinon from 'sinon';
+
 import { debVersionFromSemver } from '../../../scripts/deb-version.mjs';
 import resolveUpdateCandidate, {
   CANDIDATE_REASON,
@@ -1318,5 +1320,192 @@ describe('resolveUpdateCandidate', () => {
         expect(answer.status).to.equal(FETCH_STATUS.MALFORMED);
       });
     });
+  });
+});
+
+describe('unattended update candidates', () => {
+  const currentVersion = '5.2.0';
+
+  for (const [policy, version] of [['patch', '5.2.1'], ['minor', '5.3.0'], ['major', '6.0.0']]) {
+    it(`should select ${version} for npm policy ${policy} from one versions lookup`, async () => {
+      const runCommand = sinon.stub().resolves('["6.0.0","5.3.0","5.2.1","5.2.2-rc.1","5.1.9"]');
+      const candidate = await resolveUpdateCandidate({
+        currentVersion,
+        policy,
+        platform: 'linux',
+        installMethod: detection(INSTALL_METHODS.NPM, { npmGlobalPrefix: NPM_PREFIX }),
+        registryUrl: REGISTRY_URL,
+        nodeExecPath: NODE_EXEC_PATH,
+        pathExists: async () => true,
+        runCommand,
+        fetchJson: async () => { throw new Error('The dist-tag cannot implement a policy'); },
+      });
+      expect(candidate.installableVersion).to.equal(version);
+      expect(candidate.details.newerOutsidePolicy).to.equal(policy === 'major' ? null : '6.0.0');
+      expect(runCommand.firstCall.args[1]).to.deep.equal([
+        'view', 'dashmate', 'versions', '--json', '--registry', `${REGISTRY_URL}/`,
+      ]);
+      expect(runCommand.firstCall.args[2].timeout).to.be.at.least(15000);
+      expect(runCommand.callCount).to.equal(1);
+    });
+  }
+
+  const aptPolicy = [
+    'dashmate:',
+    '  Installed: 5.2.0-1',
+    '  Candidate: 6.0.0-1',
+    '  Version table:',
+    '     6.0.0-1 900',
+    '        500 https://apt.services.dash.org/dashmate stable/main amd64 Packages',
+    '     1:5.1.9-1 700',
+    '        500 https://apt.services.dash.org/dashmate stable/main amd64 Packages',
+    '     5.2.3-1 600',
+    '        500 https://apt.services.dash.org/dashmate stable/main amd64 Packages',
+    '        500 https://other.invalid/dashmate stable/main amd64 Packages',
+    '     5.2.2-1 300',
+    '        500 https://apt.services.dash.org/dashmate stable/main amd64 Packages',
+    '     5.2.1-1 500',
+    '        100 /var/lib/dpkg/status',
+    '        500 https://apt.services.dash.org/dashmate stable/main amd64 Packages',
+    ' *** 5.2.0-1 400',
+    '        100 /var/lib/dpkg/status',
+  ].join('\n');
+
+  for (const hold of ['ii ', 'hi ', '', null]) {
+    it(`should respect apt source trust, app version, pin priority and hold status ${JSON.stringify(hold)}`, async () => {
+      const runCommand = sinon.stub().rejects(new Error('Unexpected command'));
+      runCommand.withArgs(APT_CACHE_PATH).resolves(aptPolicy);
+      if (hold !== null) {
+        runCommand.withArgs(DPKG_QUERY_PATH).resolves(hold);
+      }
+      runCommand.withArgs(DPKG_PATH, ['--compare-versions', '5.2.1-1', 'gt', '5.2.0-1']).resolves('');
+      runCommand.withArgs(DPKG_PATH, ['--compare-versions', '6.0.0-1', 'gt', '5.2.0-1']).resolves('');
+      const candidate = await resolveUpdateCandidate({
+        currentVersion,
+        policy: 'patch',
+        platform: 'linux',
+        installMethod: detection(INSTALL_METHODS.DEB),
+        runCommand,
+      });
+      expect(candidate.details.newerOutsidePolicy).to.equal('6.0.0');
+      expect(candidate.state).to.equal(hold === 'ii ' ? 'update-available' : 'unknown');
+      expect(candidate.installableVersion).to.equal(hold === 'ii ' ? '5.2.1' : null);
+    });
+  }
+
+  for (const [policy, expected] of [['minor', '5.3.0'], ['major', '6.0.0']]) {
+    it(`should resolve the apt candidate selected by ${policy} policy`, async () => {
+      const table = aptPolicy.replace(
+        '     1:5.1.9-1 700',
+        '     5.3.0-1 500\n        500 https://apt.services.dash.org/dashmate stable/main amd64 Packages\n     1:5.1.9-1 700',
+      );
+      const runCommand = sinon.stub().rejects(new Error('Unexpected command'));
+      runCommand.withArgs(APT_CACHE_PATH).resolves(table);
+      runCommand.withArgs(DPKG_QUERY_PATH).resolves('ii ');
+      for (const version of ['5.2.1-1', '5.3.0-1', '6.0.0-1']) {
+        runCommand.withArgs(DPKG_PATH, ['--compare-versions', version, 'gt', '5.2.0-1']).resolves('');
+      }
+      runCommand.withArgs(DPKG_PATH, ['--compare-versions', '5.2.1-1', 'gt', '5.3.0-1']).rejects(execError(1));
+      const candidate = await resolveUpdateCandidate({
+        currentVersion, policy, platform: 'linux', installMethod: detection(INSTALL_METHODS.DEB), runCommand,
+      });
+      expect(candidate.installableVersion).to.equal(expected);
+      expect(candidate.details.newerOutsidePolicy).to.equal(policy === 'minor' ? '6.0.0' : null);
+    });
+  }
+});
+
+describe('automatic update policy edge cases', () => {
+  const npmOptions = {
+    platform: 'linux',
+    registryUrl: REGISTRY_URL,
+    nodeExecPath: NODE_EXEC_PATH,
+    pathExists: async () => true,
+    installMethod: detection(INSTALL_METHODS.NPM, { npmGlobalPrefix: NPM_PREFIX }),
+  };
+  const aptOptions = { platform: 'linux', installMethod: detection(INSTALL_METHODS.DEB) };
+
+  for (const [payload, expected] of [
+    ['[]', 'up-to-date'],
+    ['{}', 'unknown'],
+    ['"5.2.1"', 'unknown'],
+    ['invalid json', 'unknown'],
+    ['["5.2.1","npm:other@1.0.0"]', 'unknown'],
+    [execError('E404'), 'unknown'],
+    [execError('E401'), 'unknown'],
+    [execError('ETIMEDOUT'), 'unknown'],
+  ]) {
+    it(`should handle npm versions lookup result ${String(payload)} as ${expected}`, async () => {
+      const runCommand = typeof payload === 'string'
+        ? sinon.stub().resolves(payload) : sinon.stub().rejects(payload);
+      const candidate = await resolveUpdateCandidate({
+        ...npmOptions, policy: 'patch', currentVersion: '5.2.0', runCommand,
+      });
+      expect(candidate.state).to.equal(expected);
+      expect(candidate.installableVersion).to.equal(null);
+    });
+  }
+
+  it('should refuse automatic npm prereleases even on the installed prerelease line', async () => {
+    const runCommand = sinon.stub().resolves('["5.2.0-rc.2","5.2.1-rc.1","6.0.0-rc.1"]');
+    const candidate = await resolveUpdateCandidate({
+      ...npmOptions, policy: 'major', currentVersion: '5.2.0-rc.1', runCommand,
+    });
+    expect(candidate.installableVersion).to.equal(null);
+  });
+
+  it('should report an available final npm release outside policy without offering a prerelease', async () => {
+    const runCommand = sinon.stub().resolves('["5.2.1-rc.1","5.3.0","6.0.0","7.0.0-dev.1"]');
+    const candidate = await resolveUpdateCandidate({
+      ...npmOptions, policy: 'patch', currentVersion: '5.2.0', runCommand,
+    });
+    expect(candidate.state).to.equal('up-to-date');
+    expect(candidate.details.newerOutsidePolicy).to.equal('6.0.0');
+  });
+
+  it('should ignore APT prereleases from the testing suite', async () => {
+    const runCommand = sinon.stub().rejects(new Error('Unexpected command'));
+    const row = '5.2.1~rc.1-1';
+    runCommand.withArgs(APT_CACHE_PATH).resolves(policyOutput(row, '5.2.0-1'));
+    runCommand.withArgs(DPKG_QUERY_PATH).resolves('ii ');
+    runCommand.withArgs(DPKG_PATH, ['--compare-versions', row, 'gt', '5.2.0-1']).resolves('');
+    const candidate = await resolveUpdateCandidate({
+      ...aptOptions, policy: 'patch', currentVersion: '5.2.0', runCommand,
+    });
+    expect(candidate.state).to.equal('up-to-date');
+    expect(candidate.details.newerOutsidePolicy).to.equal(null);
+  });
+
+  it('should offer an apt rebuild and settle equal pin priorities with dpkg ordering', async () => {
+    const runCommand = sinon.stub().rejects(new Error('Unexpected command'));
+    const table = policyOutput('5.2.0-2', '5.2.0-1').replace(
+      '     5.2.0-2 500',
+      '     5.2.0-3 500\n        500 https://apt.services.dash.org/dashmate stable/main amd64 Packages\n     5.2.0-2 500',
+    );
+    runCommand.withArgs(APT_CACHE_PATH).resolves(table);
+    runCommand.withArgs(DPKG_QUERY_PATH).resolves('ii ');
+    runCommand.withArgs(DPKG_PATH, ['--compare-versions', '5.2.0-2', 'gt', '5.2.0-3']).rejects(execError(1));
+    runCommand.withArgs(DPKG_PATH, ['--compare-versions', '5.2.0-2', 'gt', '5.2.0-1']).resolves('');
+    runCommand.withArgs(DPKG_PATH, ['--compare-versions', '5.2.0-3', 'gt', '5.2.0-1']).resolves('');
+    const candidate = await resolveUpdateCandidate({
+      ...aptOptions, policy: 'patch', currentVersion: '5.2.0', runCommand,
+    });
+    expect(candidate.reason).to.equal('package-rebuild-available');
+    expect(candidate.packageVersion).to.equal('5.2.0-3');
+  });
+
+  it('should report a newer apt release outside patch policy and refuse a nonpositive source', async () => {
+    const runCommand = sinon.stub().rejects(new Error('Unexpected command'));
+    const table = policyOutput('5.3.0-1', '5.2.0-1').replace(
+      ' *** 5.2.0-1 100',
+      '     5.2.1-1 1000\n        -1 https://apt.services.dash.org/dashmate stable/main amd64 Packages\n *** 5.2.0-1 100',
+    );
+    runCommand.withArgs(APT_CACHE_PATH).resolves(table);
+    runCommand.withArgs(DPKG_PATH, ['--compare-versions', '5.3.0-1', 'gt', '5.2.0-1']).resolves('');
+    const candidate = await resolveUpdateCandidate({
+      ...aptOptions, policy: 'patch', currentVersion: '5.2.0', runCommand,
+    });
+    expect(candidate.state).to.equal('up-to-date');
+    expect(candidate.details.newerOutsidePolicy).to.equal('5.3.0');
   });
 });

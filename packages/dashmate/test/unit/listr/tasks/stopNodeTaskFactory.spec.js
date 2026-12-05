@@ -85,6 +85,23 @@ describe('stopNodeTaskFactory', () => {
     return state;
   }
 
+  it('should stop lingering services without attempting DKG RPC when Core is down', async () => {
+    dockerCompose.getContainersList = async () => [
+      { State: 'exited', Service: 'core' },
+      { State: 'running', Service: 'gateway' },
+      { State: 'running', Service: 'dashmate_helper' },
+      { State: 'exited', Service: 'drive' },
+    ];
+    core.dkgInfo = { active_dkgs: 1, next_dkg: 12, upcoming_dkgs: [] };
+    const state = run({ isSafe: false }, { allowSidecarOnly: true });
+    await clock.tickAsync(10);
+    expect(state.stopped).to.equal(true);
+    expect(rpcClient).to.equal(undefined);
+    expect(dockerCompose.stop).to.have.been.calledOnceWithExactly(config, {
+      profiles: [], serviceNames: ['gateway', 'dashmate_helper'],
+    });
+  });
+
   it('should stop a masternode that no DKG includes', async () => {
     const { stopped } = await stop();
 

@@ -485,6 +485,7 @@ export default function getBaseConfigFactory() {
         enable: true,
       },
       dashmate: {
+        autoUpdate: { mode: 'off' },
         helper: {
           docker: {
             build: {

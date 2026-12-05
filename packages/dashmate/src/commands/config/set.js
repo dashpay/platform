@@ -2,6 +2,8 @@ import { Args } from '@oclif/core';
 import ConfigBaseCommand from '../../oclif/command/ConfigBaseCommand.js';
 import Config from '../../config/Config.js';
 import InvalidOptionPathError from '../../config/errors/InvalidOptionPathError.js';
+import { NETWORK_LOCAL } from '../../constants.js';
+import { getAutoUpdateActivation } from '../../update/autoUpdateScheduler.js';
 import ensureTenderdashNodeKey from '../../tenderdash/ensureTenderdashNodeKey.js';
 
 export default class ConfigSetCommand extends ConfigBaseCommand {
@@ -27,6 +29,10 @@ Sets a configuration option in the default config
     }),
   };
 
+  async autoUpdateActivation(homeDir) {
+    return getAutoUpdateActivation(homeDir);
+  }
+
   /**
    * @param args
    * @param flags
@@ -42,6 +48,7 @@ Sets a configuration option in the default config
     config,
     configFileRepository,
     writeConfigTemplates,
+    homeDir,
   ) {
     // Validate the path against the schema, not against the currently-set
     // value. `config.get(...)` would throw `InvalidOptionPathError` for any
@@ -68,11 +75,13 @@ Sets a configuration option in the default config
     // on exit would write a snapshot that is already out of date, reverting
     // anything saved in between.
     const configName = config.getName();
+    let network;
 
     configFileRepository.update((freshConfigFile) => {
       const freshConfig = freshConfigFile.getConfig(configName);
 
       freshConfig.set(optionPath, value);
+      network = freshConfig.get('network');
 
       // Enabling platform on a fullnode, or leaving masternode mode, needs a
       // node identity saved before the service files are rendered.
@@ -85,5 +94,31 @@ Sets a configuration option in the default config
 
     // eslint-disable-next-line no-console
     console.log(`${optionPath} set to ${optionValue}`);
+
+    if (!['dashmate.autoUpdate', 'dashmate.autoUpdate.mode'].includes(optionPath)) {
+      return;
+    }
+    const mode = optionPath === 'dashmate.autoUpdate.mode' ? value : value?.mode;
+    if (mode && mode !== 'off') {
+      if (network === NETWORK_LOCAL) {
+        process.stderr.write('Automatic updates ignore local network configs.\n');
+      } else {
+        try {
+          const activation = await this.autoUpdateActivation(homeDir);
+          const label = /^\d+ /.test(activation)
+            ? 'Activate automatic updates by adding this line with crontab -e.'
+            : 'Activate automatic updates with this command.';
+          process.stderr.write(`${label}\n${activation}\n`);
+        } catch (error) {
+          process.stderr.write(`${error.message}\n`);
+        }
+        if (mode === 'minor' || mode === 'major') {
+          process.stderr.write('This policy allows unattended protocol upgrades and may upgrade Dash Core.\n');
+        }
+        if (mode === 'major') {
+          process.stderr.write('Major releases may include breaking changes.\n');
+        }
+      }
+    }
   }
 }

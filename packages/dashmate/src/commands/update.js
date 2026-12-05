@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { Errors, Flags } from '@oclif/core';
@@ -15,6 +14,7 @@ import semver from 'semver';
 import {
   DASHMATE_VERSION, NETWORK_LOCAL, NETWORK_MAINNET, NETWORK_TESTNET, OUTPUT_FORMATS,
 } from '../constants.js';
+import { createDkgWaitTimeoutError, DKG_WAIT_TIMEOUT } from '../core/quorum/waitForDKGWindowPass.js';
 import ConfigBaseCommand from '../oclif/command/ConfigBaseCommand.js';
 import MuteOneLineError from '../oclif/errors/MuteOneLineError.js';
 import printArrayOfObjects from '../printers/printArrayOfObjects.js';
@@ -28,19 +28,28 @@ import {
 } from '../ssl/certificateReporting.js';
 import isEnvironmentFlagSet from '../util/isEnvironmentFlagSet.js';
 import isInteractiveSession from '../util/isInteractiveSession.js';
-import quoteShellArgument from '../util/quoteShellArgument.js';
+import renderConfigFlag from '../util/renderConfigFlag.js';
 import { INSTALL_METHODS } from '../update/detectInstallMethod.js';
 import restartUpdatedNode, { probeUpdatedNode } from '../update/restartUpdatedNode.js';
+import rootApplyHome, { assertTrustedConfiguredLogs } from '../update/rootApplyHome.js';
+import { isUpdateWithinPolicy } from '../update/autoUpdatePolicy.js';
+import {
+  getDkgWaitBudget, inspectRunningVersion, isEnrolled, listRunningContainers, MAX_DKG_WAIT_MS,
+} from '../update/autoUpdatePhases.js';
+import { watchPhaseAbort } from '../update/autoUpdateSupervisor.js';
+import { AUTO_UPDATE_DEADLINE_EXCEEDED, createDeadlineError, preStopBudget } from '../update/autoUpdateDeadline.js';
+import { AUTO_UPDATE_STATE, recordConfigOutcome, recordRestart } from '../update/autoUpdateState.js';
 import { CANDIDATE_STATE } from '../update/resolveUpdateCandidate.js';
 
 const APPLY_COMMAND = 'dashmate update --apply';
+const AUTO_UPDATE_PULL_TIMEOUT_MS = 30 * 60000;
 
 /**
  * @param {string|undefined} configName
  * @return {string}
  */
 function formatApplyCommand(configName) {
-  return configName ? `${APPLY_COMMAND} --config ${quoteShellArgument(configName)}` : APPLY_COMMAND;
+  return configName ? `${APPLY_COMMAND} ${renderConfigFlag(configName)}` : APPLY_COMMAND;
 }
 
 /**
@@ -80,191 +89,6 @@ function writeBeforeExit(message) {
  */
 const GATED_NETWORKS = [NETWORK_MAINNET, NETWORK_TESTNET];
 
-const RESERVED_HOME_ENTRIES = new Set([
-  'config.json',
-  '.config.json.lock',
-  '.update-restart.lock',
-  '.env',
-  'service-configs',
-]);
-
-const RESERVED_CONFIG_FILES = new Set([
-  'dynamic-compose.yml',
-  'service.env',
-  'core/dash.conf',
-  'core/insight/dashcore-node.json',
-  'core/tor/torrc',
-  'platform/drive/abci/logger.env',
-  'platform/drive/tenderdash/config.toml',
-  'platform/drive/tenderdash/genesis.json',
-  'platform/drive/tenderdash/node_key.json',
-  'platform/gateway/_zerossl_validation.yaml',
-  'platform/gateway/envoy.yaml',
-  'platform/gateway/rate_limiter/rate_limiter.yaml',
-  'platform/gateway/rate_limiter/statsd_exporter.yaml',
-]);
-
-const RESERVED_CONFIG_PREFIXES = [
-  'platform/gateway/ssl/',
-  'platform/gateway/lego/',
-];
-
-/**
- * Collect configured service log file paths inside the Dashmate home so root
- * apply can permit mode 0666 log outputs created by node startup without
- * loosening checks on configuration, locks, or rendered service templates.
- *
- * @param {string} home
- * @return {Set<string>}
- */
-function collectAllowedWritableLogPaths(home) {
-  const allowed = new Set();
-  const configFilePath = path.join(home, 'config.json');
-  const configStats = fs.lstatSync(configFilePath, { throwIfNoEntry: false });
-  // eslint-disable-next-line no-bitwise
-  if (!configStats?.isFile?.() || configStats.uid !== 0 || (configStats.mode & 0o022)) {
-    return allowed;
-  }
-
-  let parsed;
-  try {
-    parsed = JSON.parse(fs.readFileSync(configFilePath, 'utf8'));
-  } catch {
-    return allowed;
-  }
-
-  const configs = parsed?.configs;
-  if (!configs || typeof configs !== 'object') {
-    return allowed;
-  }
-
-  const configNames = new Set(Object.keys(configs));
-  const addCandidate = (rawPath) => {
-    if (typeof rawPath !== 'string' || rawPath.trim() === '') {
-      return;
-    }
-    const resolved = path.isAbsolute(rawPath)
-      ? path.resolve(rawPath)
-      : path.resolve(home, rawPath);
-    const relative = path.relative(home, resolved);
-    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
-      return;
-    }
-    const segments = relative.split(path.sep);
-    const [topLevel, ...rest] = segments;
-    if (RESERVED_HOME_ENTRIES.has(topLevel)) {
-      return;
-    }
-    if (configNames.has(topLevel)) {
-      const configRelative = rest.join('/');
-      if (!configRelative
-        || RESERVED_CONFIG_FILES.has(configRelative)
-        || RESERVED_CONFIG_PREFIXES.some((prefix) => configRelative.startsWith(prefix))) {
-        return;
-      }
-    }
-    allowed.add(resolved);
-  };
-
-  for (const cfg of Object.values(configs)) {
-    if (!cfg || typeof cfg !== 'object') {
-      continue;
-    }
-    addCandidate(cfg.core?.log?.filePath);
-    if (cfg.platform?.enable) {
-      const abciLogs = cfg.platform.drive?.abci?.logs;
-      if (abciLogs && typeof abciLogs === 'object') {
-        for (const logger of Object.values(abciLogs)) {
-          if (logger?.destination !== 'stdout' && logger?.destination !== 'stderr') {
-            addCandidate(logger?.destination);
-          }
-        }
-      }
-      const gatewayLogs = cfg.platform.gateway?.log?.accessLogs;
-      if (Array.isArray(gatewayLogs)) {
-        for (const log of gatewayLogs) {
-          if (log?.type === 'file') {
-            addCandidate(log?.path);
-          }
-        }
-      }
-      addCandidate(cfg.platform.drive?.tenderdash?.log?.path);
-      addCandidate(cfg.platform.dapi?.rsDapi?.logs?.accessLogPath);
-    }
-  }
-
-  return allowed;
-}
-
-function assertTrustedHomeContents(directory, allowedWritableLogPaths) {
-  for (const name of fs.readdirSync(directory)) {
-    const entry = path.join(directory, name);
-    const stats = fs.lstatSync(entry, { throwIfNoEntry: false });
-    if (!stats) {
-      // A concurrent Dashmate process can remove its lock or a temporary file.
-      continue;
-    }
-    if (!stats.isDirectory() && !stats.isFile()) {
-      throw new Error(`Dashmate home requires a regular file or directory at ${entry}.`);
-    }
-    if (stats.uid !== 0) {
-      throw new Error(`Dashmate home entry ${entry} belongs to uid ${stats.uid}. Run dashmate as that user.`);
-    }
-    // eslint-disable-next-line no-bitwise
-    if ((stats.mode & 0o022) && !(stats.isFile() && allowedWritableLogPaths.has(entry))) {
-      throw new Error(`Dashmate home entry ${entry} allows writes by other users.`);
-    }
-    if (stats.isDirectory()) {
-      assertTrustedHomeContents(entry, allowedWritableLogPaths);
-    }
-  }
-}
-
-/**
- * Resolve the Dashmate home for root without following symlinks.
- *
- * @return {string}
- */
-function rootApplyHome() {
-  if (process.platform !== 'linux') {
-    throw new Error('Running dashmate update --apply as root is supported only on Linux. Run dashmate as the node user.');
-  }
-
-  const home = path.resolve(process.env.DASHMATE_HOME_DIR ?? path.join(os.homedir(), '.dashmate'));
-  const { root } = path.parse(home);
-  const ancestors = home.slice(root.length).split(path.sep).filter(Boolean);
-  let current = root;
-
-  for (const component of ['', ...ancestors]) {
-    current = path.join(current, component);
-    const directory = fs.lstatSync(current, { throwIfNoEntry: false });
-    if (!directory && current === home) {
-      // A sticky parent can accept new entries from other users. Create the
-      // leaf ourselves so it cannot be substituted before initialization.
-      fs.mkdirSync(home, { mode: 0o700 });
-      return home;
-    }
-    if (!directory?.isDirectory()) {
-      throw new Error(`Dashmate home requires a real directory at ${current}.`);
-    }
-    if (directory.uid !== 0) {
-      throw new Error(`Dashmate home path ${current} belongs to uid ${directory.uid}. Run dashmate as that user.`);
-    }
-    // Other users may create entries in sticky ancestors, but only root may
-    // replace an existing root-owned entry. The home itself holds config files.
-    // eslint-disable-next-line no-bitwise
-    if ((directory.mode & 0o022) && (current === home || !(directory.mode & 0o1000))) {
-      throw new Error(`Dashmate home path ${current} allows writes by other users.`);
-    }
-  }
-
-  // Initialization may migrate every config, so check the existing service
-  // files and legacy data as well as the top-level config and lock directories.
-  assertTrustedHomeContents(home, collectAllowedWritableLogPaths(home));
-
-  return home;
-}
-
 function configDigest(repository) {
   return createHash('sha256').update(fs.readFileSync(repository.configFilePath)).digest('hex');
 }
@@ -278,6 +102,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
 
   static flags = {
     ...ConfigBaseCommand.flags,
+    'auto-update': Flags.boolean({ hidden: true, dependsOn: ['apply'] }),
     apply: Flags.boolean({
       description: 'apply the installed dashmate version with a DKG-safe restart if needed',
       exclusive: ['upgrade'],
@@ -312,6 +137,19 @@ export default class UpdateCommand extends ConfigBaseCommand {
     if (packageFlag || terminal) {
       const { flags } = await this.parse(this.constructor);
       this.parsedFlags = flags;
+      if (flags['auto-update'] && process.env.DASHMATE_AUTO_UPDATE_CONTROL_PIPE === '1') {
+        this.autoUpdateCancellation = new AbortController();
+        this.stopWatchingAutoUpdate = watchPhaseAbort(this.autoUpdateCancellation, { pipe: true, signals: false });
+      }
+
+      if (flags['auto-update']) {
+        this.preStopBudget = preStopBudget(this.autoUpdateDeadline, this.autoUpdateCancellation?.signal);
+      }
+      const initOptions = {
+        loadDotenv: false,
+        environment: this.handoffEnvironment,
+        ...(this.preStopBudget ? { signal: this.preStopBudget.signal } : {}),
+      };
 
       const expectedVersion = process.env.DASHMATE_EXPECTED_VERSION;
       if (flags.apply && expectedVersion && expectedVersion !== DASHMATE_VERSION) {
@@ -322,13 +160,26 @@ export default class UpdateCommand extends ConfigBaseCommand {
 
       if ((flags.apply || flags.upgrade || isInteractiveSession({ flags }))
         && (process.geteuid?.() ?? process.getuid?.()) === 0) {
-        this.handoffEnvironment.DASHMATE_HOME_DIR = rootApplyHome();
-        await super.init({ loadDotenv: false, environment: this.handoffEnvironment });
+        this.handoffEnvironment.DASHMATE_HOME_DIR = rootApplyHome().home;
+        await super.init(initOptions);
+        return;
+      }
+
+      if (flags['auto-update']) {
+        await super.init(initOptions);
         return;
       }
     }
 
     await super.init();
+  }
+
+  get autoUpdateDeadline() {
+    const deadline = Number(process.env.DASHMATE_AUTO_UPDATE_DEADLINE ?? (Date.now() + MAX_DKG_WAIT_MS));
+    if (!Number.isSafeInteger(deadline) || deadline <= 0) {
+      throw new Error('Invalid automatic update deadline.');
+    }
+    return deadline;
   }
 
   get isApplying() {
@@ -342,6 +193,8 @@ export default class UpdateCommand extends ConfigBaseCommand {
   }
 
   async finally(error) {
+    this.stopWatchingAutoUpdate?.();
+    this.preStopBudget?.dispose();
     if (!this.isApplying) {
       return super.finally(error);
     }
@@ -356,10 +209,12 @@ export default class UpdateCommand extends ConfigBaseCommand {
       }
     }
 
+    const deferred = this.parsedFlags['auto-update']
+      && [DKG_WAIT_TIMEOUT, AUTO_UPDATE_DEADLINE_EXCEEDED].includes(failure?.code);
     const node = {
       config: this.applyConfigName ?? this.parsedFlags.config ?? null,
       ...(failure
-        ? { state: 'failed', message: failure.message }
+        ? { state: deferred ? 'deferred' : 'failed', message: failure.message }
         : this.appliedNode),
     };
     const ok = !failure && process.exitCode === 0;
@@ -397,6 +252,8 @@ export default class UpdateCommand extends ConfigBaseCommand {
   async applyUpdate(config, {
     docker, dockerCompose, assertPlatformCanStart, checkGatewayCertificate, onPreStopCertificate, flags,
   }) {
+    const signal = this.preStopBudget?.signal ?? this.autoUpdateCancellation?.signal;
+    signal?.throwIfAborted();
     const repository = this.container.resolve('configFileRepository');
     // Save the authoritative config before rendering. On a lost lock, write
     // preserves a rescue copy and throws before any service file is touched.
@@ -426,9 +283,12 @@ export default class UpdateCommand extends ConfigBaseCommand {
       }
     };
     let holdsRestartConfigLock = false;
+    const homeDir = this.container.resolve('homeDir');
+    let recordedRestart = false;
+    const deadline = flags['auto-update'] ? this.autoUpdateDeadline : undefined;
 
     try {
-      return await restartUpdatedNode(config, {
+      const result = await restartUpdatedNode(config, {
         docker,
         dockerCompose,
         assertPlatformCanStart,
@@ -453,10 +313,39 @@ export default class UpdateCommand extends ConfigBaseCommand {
           }
         },
         getServiceList: this.container.resolve('getServiceList'),
-        homeDir: this.container.resolve('homeDir'),
+        homeDir,
+        ...(flags['auto-update'] ? {
+          dkgSignal: signal,
+          dkgTimeoutMs: () => {
+            signal?.throwIfAborted();
+            const remaining = getDkgWaitBudget(deadline);
+            if (remaining <= 0) {
+              throw createDkgWaitTimeoutError();
+            }
+            return remaining;
+          },
+          onBeforeStop: (boundary, expectedReplicas) => {
+            if (!recordedRestart) {
+              signal?.throwIfAborted();
+              assertTrustedConfiguredLogs(homeDir.getPath(), config.getOptions());
+              if (Date.now() >= deadline) {
+                throw createDeadlineError();
+              }
+              if (boundary?.stage === 'stop') {
+                recordRestart(homeDir.joinPath(AUTO_UPDATE_STATE), config.getName(), { expectedReplicas });
+                recordedRestart = true;
+                this.preStopBudget?.dispose();
+              }
+            }
+          },
+        } : {}),
         restartNodeTask: this.container.resolve('restartNodeTask'),
         flags,
       });
+      if (recordedRestart && result.state === 'restarted' && !this.autoUpdateCancellation?.signal.aborted) {
+        recordConfigOutcome(homeDir.joinPath(AUTO_UPDATE_STATE), config.getName(), { outcome: 'restarted' });
+      }
+      return result;
     } finally {
       if (holdsRestartConfigLock) {
         repository.release();
@@ -721,6 +610,20 @@ export default class UpdateCommand extends ConfigBaseCommand {
     renewalRecordRepository, assertPlatformCanStart, interactive,
   }) {
     const { format, verbose: isVerbose } = flags;
+    if (flags['auto-update']) {
+      this.applyConfigName = config.getName();
+      this.preStopBudget ??= preStopBudget(this.autoUpdateDeadline, this.autoUpdateCancellation?.signal);
+      const { signal } = this.preStopBudget;
+      const generateEnvs = this.container.resolve('generateEnvs');
+      const running = await listRunningContainers(docker, generateEnvs(config).COMPOSE_PROJECT_NAME, signal);
+      const { core, version } = await inspectRunningVersion(running, docker, signal);
+      if (!isEnrolled(config) || !core || !version
+        || !isUpdateWithinPolicy(version, DASHMATE_VERSION, config.get('dashmate.autoUpdate.mode'))) {
+        this.appliedNode = { state: 'skipped', message: 'The config no longer needs an automatic update.' };
+        process.exitCode = 0;
+        return;
+      }
+    }
     const apply = flags.apply || this.applyRequested;
     if (apply) {
       this.applyConfigName = config.getName();
@@ -758,6 +661,9 @@ export default class UpdateCommand extends ConfigBaseCommand {
       renewalRecordRepository,
       pull: this.pullResult ?? null,
       obtainAttemptFailed,
+      ...(flags['auto-update'] ? {
+        signal: AbortSignal.any([AbortSignal.timeout(5000), this.preStopBudget.signal]),
+      } : {}),
     });
 
     // A prompt that leaks past the interactivity guard neither throws nor
@@ -770,7 +676,12 @@ export default class UpdateCommand extends ConfigBaseCommand {
     // unhandled rejection can take the process down. updateNode is async and
     // calls getServiceList synchronously, and docker.pull can throw
     // synchronously inside its executor, so this promise really can reject.
-    const settled = updateNode(config).then(
+    const automaticPull = flags['auto-update'] ? {
+      timeoutMs: AUTO_UPDATE_PULL_TIMEOUT_MS,
+      signal: this.preStopBudget?.signal,
+    } : null;
+    const pulling = automaticPull ? updateNode(config, automaticPull) : updateNode(config);
+    const settled = pulling.then(
       (info) => ({ ok: true, info }),
       (error) => ({ ok: false, error }),
     );
