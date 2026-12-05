@@ -8,6 +8,7 @@ use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v11::DRIVE_VERSION_V11;
 use crate::version::protocol_version::PlatformVersion;
 use crate::version::system_data_contract_versions::v5::SYSTEM_DATA_CONTRACT_VERSIONS_V5;
+use crate::version::system_limits::v6::SYSTEM_LIMITS_V6;
 use crate::version::v15::PLATFORM_V15;
 use crate::version::ProtocolVersion;
 
@@ -96,7 +97,12 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      refused unpaid (`StateTransitionNotActiveError`, 10603). Below this version one carrying
 ///      format version 3 is refused the same way, as software that cannot decode the format
 ///      refuses it.
-///    - Query responses and clients keep format version 1 (`contract_serialization_version`).
+///    - A client is given a contract's bytes in the form the contract is held in
+///      (`contract_client_serialization_version` 1), by a query answered without a proof
+///      among others: one held as typed definitions in format version 3, the bytes a node
+///      stores and a proof carries, and one held as JSON schemas in format version 1, as
+///      before. The JSON and value forms of a contract keep format version 1
+///      (`contract_serialization_version`).
 ///
 /// 4. **ML_DSA_65 identity keys**: a key type whose signatures stay secure against a quantum
 ///    computer, the ML-DSA-65 scheme of FIPS 204, exists from this version
@@ -121,12 +127,170 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      of the signature fee table that no earlier version reads.
 ///    - The key type has its own emergency switch, `KeyTypeMlDsa65` (note 2), so the evonodes
 ///      can pause or turn off the scheme alone.
+///
+/// 5. **ML_KEM_768 and ML_KEM_1024 identity keys**: two key types to encrypt to that stay
+///    secure against a quantum computer, the key encapsulation mechanisms ML-KEM-768 and
+///    ML-KEM-1024 of FIPS 203, exist from this version (`ML_KEM_KEY_INITIAL_PROTOCOL_VERSION`).
+///    Like ML_DSA_65 they name no table of their own: the key types are refused while a
+///    transition is decoded, so every method reads them only from this version on.
+///    - `KeyType::ML_KEM_768` is 6 and `KeyType::ML_KEM_1024` is 7. The data is the
+///      encapsulation key, 1,184 and 1,568 bytes, stored whole.
+///    - A transition registering one (`IdentityCreate`, `IdentityUpdate`,
+///      `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool`) is not active before
+///      this version and is refused unpaid there (`StateTransitionNotActiveError`, 10603).
+///    - Key structure validation 1 refuses a key of either type registered for a purpose other
+///      than ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`,
+///      10540), and key data that fails the encapsulation key check of FIPS 203 section 7.2:
+///      another size, or a coefficient that is not below the modulus
+///      (`InvalidIdentityPublicKeyDataError`, 10511). It also refuses two keys of types that
+///      are not unique with the same hash in one transition
+///      (`DuplicatedIdentityPublicKeyBasicError`, 10500): a hash key carrying the hash of an
+///      ML-KEM key added with it is the same entry of the key hash index under other data.
+///    - The keys sign nothing. They carry no proof of possession: a signature beside one is
+///      refused (`SignatureShouldNotBePresentError`, 20008), as beside a hash key. A transition
+///      that names one as its signing key is refused unpaid
+///      (`InvalidIdentityPublicKeyTypeError`, 20001): `validate_state_transition_identity_signed`
+///      does not list the types among those that sign.
+///    - Without a proof of possession a key says nothing of who holds its private key, so the
+///      types are not unique: any number of identities may register the same key, which is
+///      found by its hash among the non-unique key hashes. A unique type would let anyone
+///      register somebody else's public key first and keep its owner from registering it.
+///    - `KeyType::signature_verify_cost` is 0 for both: there is no signature to check. Adding
+///      a key is charged for the bytes it stores, like every key.
+///    - Each type has its own emergency switch, `KeyTypeMlKem768` (10) and `KeyTypeMlKem1024`
+///      (11) (note 2). As for the hash key types, which sign nothing either, the switch
+///      refuses adding a key of the type. Keys already registered stay readable, and
+///      encrypting to one happens in clients, outside consensus.
+///    - Identity update state validation 2 (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`) refuses with
+///      a fee an added key of a type that is not unique whose data the identity already
+///      holds under another key id (`DuplicatedIdentityPublicKeyStateError`, 40206): an
+///      identity is listed once under such a key's hash. This holds for the hash key types
+///      too, where before this version such an update failed when its keys were written.
+///      Each lookup is charged, whether the update goes on or is refused.
+///
+/// 6. **Contracts stored as typed definitions**: from this version a node stores a contract
+///    registered or updated as its typed definitions alone, serialization format version 3
+///    (`contract_storage_serialization_version` 3, `CONTRACT_VERSIONS_V8`), and builds the
+///    contract's document types from them when it reads it. State holds what was declared and
+///    nothing derived from it.
+///    - The first block of this version rewrites the contracts already in state to that
+///      format, every revision a contract keeping its history holds included
+///      (`Drive::rewrite_contracts_as_definitions`, called by `transition_to_version_16`).
+///      Protocol version 15 changed the stored format lazily (v15 note 8); this version
+///      rewrites, so that state holds no JSON schema a definition can stand for.
+///    - DPP decides what one stored contract is rewritten to
+///      (`DataContract::stored_bytes_as_definitions`). It is rewritten only where its
+///      definitions give a node, and a client reading a proof, the contract its stored bytes
+///      give: each document type compiles to the same stored form, and every other field is
+///      equal. A schema registered under earlier rules may read as no definition, or as one
+///      the typed readers read otherwise. Such a contract stays in the bytes it is stored in
+///      and is read from its schemas as before, so nothing a stored contract holds fails the
+///      block.
+///    - A rewritten contract keeps its element flags, and no fee is charged or refunded for
+///      the difference in bytes: for the bytes freed, about half of what the schemas took,
+///      as for the one byte more a contract that declares next to nothing takes.
+///    - Two document types are the same where they differ only in the kind of integer a
+///      constraint of a typed array's elements is written in (`minimum`, `maximum`, `enum`):
+///      a schema may hold the bound of unsigned elements as a signed integer, where a
+///      definition holds it unsigned, and nothing reads the kind.
+///
+/// 7. **SLH_DSA_SHA2_128S identity keys**: a second key type whose signatures stay secure
+///    against a quantum computer, the SLH-DSA-SHA2-128s scheme of FIPS 205, exists from this
+///    version (`SLH_DSA_SHA2_128S_KEY_INITIAL_PROTOCOL_VERSION`). It rests on SHA-256 alone and
+///    not on the lattice problems ML_DSA_65 does, at the price of a 7,856 byte signature that
+///    is slow to make, so it suits a master key and other keys that sign seldom. Like note 4 it
+///    names no table of its own: the key type is refused while a transition is decoded, so
+///    every method reads it only from this version on.
+///    - `KeyType::SLH_DSA_SHA2_128S` is 8. Its data is the 32 byte public key, and its
+///      signature is 7,856 bytes over the signable bytes themselves:
+///      the pure scheme with the empty context string, as for ML_DSA_65. Like an ML_DSA_65 key
+///      it belongs to one identity and is found by its hash.
+///    - A transition registering one (`IdentityCreate`, `IdentityUpdate`,
+///      `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool`) is not active before
+///      this version and is refused unpaid there (`StateTransitionNotActiveError`, 10603).
+///    - Key structure validation 1 refuses key data that is not 32 bytes
+///      (`InvalidIdentityPublicKeyDataError`, 10511), and a key of the type registered for
+///      ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540).
+///    - A proof of possession that does not verify is `BasicSLHDSAError` (20020), and a
+///      transition signature that does not verify is `InvalidStateTransitionSignatureError`
+///      (20002), as for the other key types.
+///    - No limit is added for the signature's size. `max_state_transition_size` (65,535 bytes
+///      from this version, note 9) holds more signatures of the type than a transition may
+///      add keys (`max_public_keys_in_creation`, 6): a transition signed with such a key
+///      adding six more carries seven, about 55,300 bytes. A larger transition is refused
+///      unpaid while it is decoded (`StateTransitionMaxSizeExceededError`, 10602), as any
+///      oversized transition is.
+///    - Checking one signature costs `verify_signature_slh_dsa_sha2_128s`, 75,000 credits, a
+///      new entry of the signature fee table that no earlier version reads.
+///    - The key type has its own emergency switch, `KeyTypeSlhDsaSha2128s` (id 12, note 2), so
+///      the evonodes can pause or turn off the scheme alone.
+///
+/// 8. **ML_DSA_65_HASH256 identity keys**: the hashed form of an ML_DSA_65 key, for a key that
+///    seldom signs, exists from this version
+///    (`ML_DSA_65_HASH256_KEY_INITIAL_PROTOCOL_VERSION`). Like note 4 it names no table of its
+///    own: the key type is refused while a transition is decoded before this version.
+///    - `KeyType::ML_DSA_65_HASH256` is 9. Its data is 32 bytes, the SHA-256 of the encoded
+///      public key with no domain tag. Like the other hash key types it is not unique to an
+///      identity and is registered without a proof of possession; one that carries a
+///      signature is refused (`SignatureShouldNotBePresentError`, 20008). It is found by
+///      `RIPEMD160(SHA256(data))`, which is not the hash the ML_DSA_65 key of the same key
+///      pair is found by.
+///    - A transition signed with one carries the public key in front of the signature: a
+///      signature field of 5,261 bytes, 1,952 of key and 3,309 of signature. The key is
+///      hashed and compared with the stored hash, then the signature is verified with the
+///      scheme of ML_DSA_65 under the context string `ML_DSA_65_HASH256`, where an ML_DSA_65
+///      key signs under the empty one: an identity may hold one key pair in both forms, and a
+///      transition does not sign the id of its signing key, so the context is what keeps a
+///      signature from being handed in under the other form. Any other size, another key and
+///      a signature that does not verify are `InvalidStateTransitionSignatureError` (20002),
+///      unpaid.
+///    - A transition registering one is not active before this version, as in note 4. Key
+///      structure validation 1 refuses key data that is not 32 bytes
+///      (`InvalidIdentityPublicKeyDataError`, 10511) and a key of the type registered for
+///      ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540).
+///    - Checking one signature costs `verify_signature_ml_dsa_65_hash256`, 105,000 credits, a
+///      new entry of the signature fee table that no earlier version reads. Adding a key of
+///      the type checks no signature and is charged none
+///      (`KeyType::proof_of_possession_verify_cost`); the proof of possession of every other
+///      key type costs what it did.
+///    - The key type has its own emergency switch, `KeyTypeMlDsa65Hash256`, id 13 (note 2).
+///
+/// 9. **State transitions of up to 65,535 bytes**: a serialized state transition takes at most
+///    65,535 bytes (`max_state_transition_size`, `SYSTEM_LIMITS_V6`), where every earlier
+///    version takes 20,480. The keys of notes 4, 7 and 8 sign with 3,309 and 7,856 bytes, and
+///    20,480 bytes held three signatures of the first size and two of the second. 65,535 is
+///    the largest length a 16-bit number holds, so a length a transition bounds still fits the
+///    16-bit counts and sizes the code keeps.
+///    - `decode_raw_state_transitions` 1 reads the number and is unchanged: a larger transition
+///      is refused unpaid before it is decoded (`StateTransitionMaxSizeExceededError`, 10602),
+///      in check tx and in a block. Protocol version 15 and earlier keep 20,480.
+///    - No other limit is raised, and none is added. Where 20,480 bytes was what held a
+///      quantity, its own limit holds it now: a shielded transition carries the 16 actions
+///      of `max_shielded_transition_actions` where 6 fit; an identity transition adds the 6
+///      keys of `max_public_keys_in_creation` of any type; a contract a transition carries
+///      is held to the 65,000 bytes of `max_serialized_size`, refused with
+///      `DataContractMaxSerializedSizeExceededError` (10285) where the transition's size
+///      refused it before. A private document create appends 13 entries of 4,096 bytes where
+///      2 fit, its 16 only when they are smaller.
+///      A document, a token price schedule and the other containers a transition carries
+///      whole have no count of their own and grow with the transition.
+///    - There is no per-byte fee for a transition itself: what is stored is paid per byte
+///      stored, and each signature and each shielded action is paid per check. Where a
+///      transition's processing hashes something (the signable bytes of an asset lock funded
+///      transition, a stored document a moderator's deletion or restore hashes), it is charged
+///      for the SHA-256 blocks of the full length (`sha256_block_count` 1,
+///      `DRIVE_ABCI_VALIDATION_VERSIONS_V12`), where earlier versions narrowed the length to 16
+///      bits first; the stored document is not held to the transition size.
+///    - Tenderdash holds a transaction to `max-tx-bytes` of its own configuration, which is
+///      not versioned. A node needs it at 65,535 before this version activates; it admits
+///      nothing new until then, since check tx refuses a transition over 20,480 bytes at
+///      protocol version 15. Dashmate renders it.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2)
-        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2)
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2)
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
@@ -136,5 +300,6 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9)
     ..PLATFORM_V15
 };

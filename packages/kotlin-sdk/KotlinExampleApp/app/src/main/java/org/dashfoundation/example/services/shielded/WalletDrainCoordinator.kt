@@ -31,8 +31,11 @@ import java.util.UUID
  * through [asWalletDrainWallet].
  */
 interface WalletDrainWallet {
-    /** `shieldedFundFromWalletDrain` for [record]. */
-    suspend fun drain(record: WalletDrainOperationRecord): WalletDrainOutcome
+    /**
+     * `shieldedFundFromWalletDrain` for [record], refusing a lock below
+     * [minimumLockDuffs].
+     */
+    suspend fun drain(record: WalletDrainOperationRecord, minimumLockDuffs: Long?): WalletDrainOutcome
 
     /** `shieldedResumeFundFromAssetLock` of [outpoint], paying [record]'s recipient. */
     suspend fun resume(record: WalletDrainOperationRecord, outpoint: WalletDrainOutpoint)
@@ -43,12 +46,16 @@ interface WalletDrainWallet {
 
 /** [WalletDrainWallet] over this manager's wrappers. */
 fun PlatformWalletManager.asWalletDrainWallet(): WalletDrainWallet = object : WalletDrainWallet {
-    override suspend fun drain(record: WalletDrainOperationRecord): WalletDrainOutcome =
+    override suspend fun drain(
+        record: WalletDrainOperationRecord,
+        minimumLockDuffs: Long?,
+    ): WalletDrainOutcome =
         shieldedFundFromWalletDrain(
             walletId = record.walletId,
             operationId = record.operationId,
             fundingAccountIndex = record.fundingAccountIndex,
             recipientRaw43 = record.recipientRaw43,
+            minimumLockDuffs = minimumLockDuffs,
         )
 
     override suspend fun resume(record: WalletDrainOperationRecord, outpoint: WalletDrainOutpoint) =
@@ -433,7 +440,9 @@ class WalletDrainCoordinator(
 
     /**
      * Mints an operation id, stores it, then runs the drain. Nothing is
-     * called when the id cannot be stored.
+     * called when the id cannot be stored. [minimumLockDuffs] is the
+     * confirmed preview's lock value; the SDK refuses a drain that would
+     * carry less.
      */
     suspend fun start(
         walletId: ByteArray,
@@ -441,6 +450,7 @@ class WalletDrainCoordinator(
         fundingAccountIndex: Int,
         recipientRaw43: ByteArray,
         wallet: WalletDrainWallet,
+        minimumLockDuffs: Long? = null,
     ): StartResult {
         val record = WalletDrainOperationRecord(
             operationId = newOperationId(),
@@ -460,7 +470,7 @@ class WalletDrainCoordinator(
             )
         }
         val result = run(record, network, wallet, resuming = null) {
-            attemptError(wallet.drain(record))?.let { throw it }
+            attemptError(wallet.drain(record, minimumLockDuffs))?.let { throw it }
         }
         return when (result) {
             is StartFundingResult.Started -> {

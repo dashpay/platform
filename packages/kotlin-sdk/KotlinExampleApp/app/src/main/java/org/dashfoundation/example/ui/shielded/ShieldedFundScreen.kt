@@ -461,6 +461,7 @@ fun ShieldedFundScreen(
                                     fundingAccountIndex = quote.fundingAccountIndex,
                                     recipientRaw43 = own,
                                     wallet = m.asWalletDrainWallet(),
+                                    minimumLockDuffs = quote.preview.estimatedLockDuffs,
                                 )
                             ) {
                                 is WalletDrainCoordinator.StartResult.Started ->

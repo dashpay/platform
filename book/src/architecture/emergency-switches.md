@@ -53,6 +53,10 @@ run time: which switches exist at a protocol version is
 | `ShieldedPools` | Every state transition that carries a shielded bundle, for the credit pool or for a token's pool, whichever way the value moves: shielding, shielded transfers, unshielding, shielded withdrawals, identities created or topped up from the pool, and in a batch the token actions on a token's pool and documents paid for from one. |
 | `AssetLockFunding` | Every state transition funded by an asset lock: creating an identity from one, topping an identity up from one, funding platform addresses from one and shielding one. |
 | `KeyTypeMlDsa65` | State transitions signed with an `ML_DSA_65` identity key, and adding one. |
+| `KeyTypeMlKem768` | Adding a key of that type (it signs nothing). Keys already registered stay readable, and encrypting to one is done by clients. |
+| `KeyTypeMlKem1024` | Adding a key of that type (it signs nothing). Keys already registered stay readable, and encrypting to one is done by clients. |
+| `KeyTypeSlhDsaSha2128s` | State transitions signed with an `SLH_DSA_SHA2_128S` identity key, and adding one. |
+| `KeyTypeMlDsa65Hash256` | State transitions signed with an `ML_DSA_65_HASH256` identity key, the hashed form of `ML_DSA_65`, and adding one. |
 
 What a switch gates is decided in one function,
 `StateTransition::gating_emergency_switches`.

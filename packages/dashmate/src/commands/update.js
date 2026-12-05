@@ -1,19 +1,29 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { Flags } from '@oclif/core';
 import chalk from 'chalk';
 import { Listr } from 'listr2';
+import semver from 'semver';
 
-import { NETWORK_MAINNET, NETWORK_TESTNET, OUTPUT_FORMATS } from '../constants.js';
+import {
+  DASHMATE_VERSION, NETWORK_MAINNET, NETWORK_TESTNET, OUTPUT_FORMATS,
+} from '../constants.js';
 import ConfigBaseCommand from '../oclif/command/ConfigBaseCommand.js';
 import MuteOneLineError from '../oclif/errors/MuteOneLineError.js';
 import printArrayOfObjects from '../printers/printArrayOfObjects.js';
 import CertificateUnresolvedError from '../ssl/errors/CertificateUnresolvedError.js';
-import { describeStatus } from '../ssl/checkGatewayCertificateFactory.js';
+import {
+  CERTIFICATE_STATUS, describeStatus, gatewayCannotLoadCertificate,
+} from '../ssl/checkGatewayCertificateFactory.js';
 import {
   reportUnresolved as reportUnresolved_,
   writeDiagnostics,
 } from '../ssl/certificateReporting.js';
 import isEnvironmentFlagSet from '../util/isEnvironmentFlagSet.js';
 import isInteractiveSession from '../util/isInteractiveSession.js';
+import restartUpdatedNode from '../update/restartUpdatedNode.js';
 
 /**
  * Networks whose certificate has to be publicly trusted. Local and devnet nodes
@@ -21,23 +31,100 @@ import isInteractiveSession from '../util/isInteractiveSession.js';
  */
 const GATED_NETWORKS = [NETWORK_MAINNET, NETWORK_TESTNET];
 
+function assertTrustedHomeContents(directory) {
+  for (const name of fs.readdirSync(directory)) {
+    const entry = path.join(directory, name);
+    const stats = fs.lstatSync(entry, { throwIfNoEntry: false });
+    if (!stats) {
+      // A concurrent Dashmate process can remove its lock or a temporary file.
+      continue;
+    }
+    if (!stats.isDirectory() && !stats.isFile()) {
+      throw new Error(`Dashmate home requires a regular file or directory at ${entry}.`);
+    }
+    if (stats.uid !== 0) {
+      throw new Error(`Dashmate home entry ${entry} belongs to uid ${stats.uid}. Run dashmate as that user.`);
+    }
+    // eslint-disable-next-line no-bitwise
+    if (stats.mode & 0o022) {
+      throw new Error(`Dashmate home entry ${entry} allows writes by other users.`);
+    }
+    if (stats.isDirectory()) {
+      assertTrustedHomeContents(entry);
+    }
+  }
+}
+
+/**
+ * Resolve the Dashmate home for root without following symlinks.
+ *
+ * @return {string}
+ */
+function rootApplyHome() {
+  if (process.platform !== 'linux') {
+    throw new Error('Running dashmate update --apply as root is supported only on Linux. Run dashmate as the node user.');
+  }
+
+  const home = path.resolve(process.env.DASHMATE_HOME_DIR ?? path.join(os.homedir(), '.dashmate'));
+  const { root } = path.parse(home);
+  const ancestors = home.slice(root.length).split(path.sep).filter(Boolean);
+  let current = root;
+
+  for (const component of ['', ...ancestors]) {
+    current = path.join(current, component);
+    const directory = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!directory && current === home) {
+      // A sticky parent can accept new entries from other users. Create the
+      // leaf ourselves so it cannot be substituted before initialization.
+      fs.mkdirSync(home, { mode: 0o700 });
+      return home;
+    }
+    if (!directory?.isDirectory()) {
+      throw new Error(`Dashmate home requires a real directory at ${current}.`);
+    }
+    if (directory.uid !== 0) {
+      throw new Error(`Dashmate home path ${current} belongs to uid ${directory.uid}. Run dashmate as that user.`);
+    }
+    // Other users may create entries in sticky ancestors, but only root may
+    // replace an existing root-owned entry. The home itself holds config files.
+    // eslint-disable-next-line no-bitwise
+    if ((directory.mode & 0o022) && (current === home || !(directory.mode & 0o1000))) {
+      throw new Error(`Dashmate home path ${current} allows writes by other users.`);
+    }
+  }
+
+  // Initialization may migrate every config, so check the existing service
+  // files and legacy data as well as the top-level config and lock directories.
+  assertTrustedHomeContents(home);
+
+  return home;
+}
+
+function configDigest(repository) {
+  return createHash('sha256').update(fs.readFileSync(repository.configFilePath)).digest('hex');
+}
+
 export default class UpdateCommand extends ConfigBaseCommand {
   // The certificate check can obtain a certificate and record the provider that
-  // issued it, so it holds the configuration lock for its whole run.
+  // issued it. Apply releases the configuration lock before a restart wait.
   static mutatesConfig = true;
 
   static description = 'Update node software';
 
   static flags = {
     ...ConfigBaseCommand.flags,
+    apply: Flags.boolean({
+      description: 'apply the installed dashmate version with a DKG-safe restart if needed',
+      default: false,
+    }),
     format: Flags.string({
       description: 'display output format',
       default: OUTPUT_FORMATS.PLAIN,
       options: Object.values(OUTPUT_FORMATS),
     }),
     'skip-certificate-check': Flags.boolean({
-      description: 'do not act on the gateway certificate check. It still runs and still reports,'
-        + ' but nothing is prompted, obtained or blocked. Also DASHMATE_SKIP_CERTIFICATE_CHECK',
+      description: 'skip certificate enforcement. The check still runs and reports.'
+        + ' Apply still requires loadable gateway certificate files. Also DASHMATE_SKIP_CERTIFICATE_CHECK',
       default: false,
     }),
     'non-interactive': Flags.boolean({
@@ -46,6 +133,148 @@ export default class UpdateCommand extends ConfigBaseCommand {
       default: false,
     }),
   };
+
+  async init() {
+    // Keep the ordinary update on the base command's initialization path.
+    if (this.argv?.some((arg) => arg === '--apply' || arg.startsWith('--apply='))) {
+      const { flags } = await this.parse(this.constructor);
+      this.parsedFlags = flags;
+
+      if (flags.apply && process.geteuid?.() === 0) {
+        const home = rootApplyHome();
+        await super.init({
+          loadDotenv: false,
+          environment: { ...process.env, DASHMATE_HOME_DIR: home },
+        });
+        return;
+      }
+    }
+
+    await super.init();
+  }
+
+  async catch(error) {
+    if (!this.parsedFlags?.apply) {
+      await super.catch(error);
+    }
+  }
+
+  async finally(error) {
+    if (!this.parsedFlags?.apply) {
+      return super.finally(error);
+    }
+
+    let failure = error;
+    try {
+      await super.finally(error);
+    } catch (cleanupError) {
+      failure ??= cleanupError;
+      if (error) {
+        process.stderr.write(`${cleanupError.message}\n`);
+      }
+    }
+
+    const node = {
+      config: this.applyConfigName ?? this.parsedFlags.config ?? null,
+      ...(failure
+        ? { state: 'failed', message: failure.message }
+        : this.appliedNode),
+    };
+    const ok = !failure && process.exitCode === 0;
+    process.exitCode = ok ? 0 : 1;
+
+    if (failure) {
+      process.stderr.write(`${failure.message}\n`);
+    }
+    if (this.parsedFlags.format === OUTPUT_FORMATS.JSON) {
+      const versionHint = semver.valid(process.env.DASHMATE_UPDATED_FROM);
+      const previousVersion = versionHint && !semver.eq(versionHint, DASHMATE_VERSION)
+        ? versionHint
+        : null;
+      this.log(JSON.stringify({
+        ok,
+        dashmate: {
+          version: DASHMATE_VERSION,
+          previousVersion,
+          package: previousVersion ? 'upgraded' : 'not-requested',
+        },
+        images: this.appliedImages ?? [],
+        node,
+      }));
+    } else if (!failure) {
+      this.log(node.message ?? `Restarted ${node.config} with dashmate ${DASHMATE_VERSION}.`);
+    }
+
+    return undefined;
+  }
+
+  async applyUpdate(config, {
+    docker, dockerCompose, assertPlatformCanStart, checkGatewayCertificate, onPreStopCertificate, flags,
+  }) {
+    const repository = this.container.resolve('configFileRepository');
+    // Save the authoritative config before rendering. On a lost lock, write
+    // preserves a rescue copy and throws before any service file is touched.
+    repository.write(this.container.resolve('configFile'));
+    this.container.resolve('writeConfigTemplates')(config);
+    const savedDigest = configDigest(repository);
+    repository.release();
+    this.holdsConfigLock = false;
+
+    if (this.pullError) {
+      throw this.pullError;
+    }
+    if (this.pullResult.failed > 0) {
+      throw new Error('The node was not restarted because some images failed to pull.');
+    }
+
+    const assertGatewayCanStart = ({ beforeStop = false } = {}) => {
+      if (!config.get('platform.enable')) {
+        return;
+      }
+      const verdict = checkGatewayCertificate(config);
+      if (beforeStop) {
+        onPreStopCertificate?.(verdict);
+      }
+      if (gatewayCannotLoadCertificate(verdict)) {
+        throw new Error('The gateway cannot load its certificate files. Repair them before applying the update.');
+      }
+    };
+    let holdsRestartConfigLock = false;
+
+    try {
+      return await restartUpdatedNode(config, {
+        docker,
+        dockerCompose,
+        assertPlatformCanStart,
+        assertGatewayCanStart,
+        checkConfigBeforeStop: () => {
+          // The lease covers the stop and start only. A writer holding it at
+          // this point must not make the restart wait past the safe window.
+          repository.acquire({ wait: false });
+          holdsRestartConfigLock = true;
+          let currentDigest;
+          try {
+            currentDigest = configDigest(repository);
+          } catch (e) {
+            if (e.code !== 'ENOENT') {
+              throw e;
+            }
+          }
+          if (currentDigest !== savedDigest) {
+            throw new Error('The configuration changed while preparing the restart. Run dashmate update --apply again.');
+          }
+        },
+        getServiceList: this.container.resolve('getServiceList'),
+        homeDir: this.container.resolve('homeDir'),
+        restartNodeTask: this.container.resolve('restartNodeTask'),
+        flags,
+      });
+    } finally {
+      if (holdsRestartConfigLock) {
+        repository.release();
+      }
+    }
+  }
 
   /**
    * @param {Object} args
@@ -73,9 +302,14 @@ export default class UpdateCommand extends ConfigBaseCommand {
     assertPlatformCanStart,
   ) {
     const {
+      apply,
       format,
       verbose: isVerbose,
     } = flags;
+
+    if (apply) {
+      this.applyConfigName = config.getName();
+    }
 
     const skipCertificateCheck = flags['skip-certificate-check'] === true
       || isEnvironmentFlagSet(process.env.DASHMATE_SKIP_CERTIFICATE_CHECK);
@@ -90,7 +324,9 @@ export default class UpdateCommand extends ConfigBaseCommand {
     // certificate. The certificate check is skipped until then: its remedies
     // (an obtain, `ssl obtain`) would configure TLS behind setup's back, and
     // setup would then refuse to run.
-    const platformSetupError = await assertPlatformCanStart.findPendingSetup(config);
+    const platformSetupError = apply
+      ? await assertPlatformCanStart.findPendingSetup(config, { willRender: true })
+      : await assertPlatformCanStart.findPendingSetup(config);
 
     if (platformSetupError !== null) {
       const heading = platformSetupError.canStart
@@ -138,7 +374,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
 
       if (!result.ok) {
         // Nothing was fetched at all - not a per-image failure, which resolves
-        // as an error row and has always exited 0. Retained so it can be
+        // as an error row and is reported further down. Retained so it can be
         // raised once the certificate has had its say: returning quietly here
         // hands `update && start` a node whose images were never downloaded,
         // with no exit code for the caller to catch.
@@ -157,16 +393,34 @@ export default class UpdateCommand extends ConfigBaseCommand {
       const colors = {
         updated: chalk.yellow,
         'up to date': chalk.green,
+        'built locally': chalk.gray,
         error: chalk.red,
       };
 
-      printArrayOfObjects(result.info.map(({
-        name, title, updated, image,
+      const rows = result.info.map(({
+        name, title, updated, image, error,
       }) => (format === OUTPUT_FORMATS.PLAIN
         ? { Service: title, Image: image, Updated: colors[updated](updated) }
         : {
-          name, title, updated, image,
-        })), format);
+          name, title, updated, image, error,
+        }));
+      if (apply && format === OUTPUT_FORMATS.JSON) {
+        this.appliedImages = rows;
+      } else {
+        printArrayOfObjects(rows, format);
+      }
+
+      const failedServices = result.info.filter(({ updated }) => updated === 'error');
+
+      if (failedServices.length > 0) {
+        const reasons = failedServices
+          .map(({ title, image, error }) => `  ${title} (${image}): ${error}`)
+          .join('\n');
+
+        // Reported on stderr so machine-readable output on stdout stays parseable
+        // eslint-disable-next-line no-console
+        console.error(`\nFailed to update ${failedServices.length} of ${result.info.length} images:\n\n${reasons}\n`);
+      }
     };
 
     const tasks = new Listr(
@@ -220,8 +474,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
     const unresolved = errors.find((error) => error instanceof CertificateUnresolvedError);
     const unexpected = errors.find((error) => !(error instanceof CertificateUnresolvedError));
 
-    // Under JSON output stdout is exactly one parseable array, so everything a
-    // machine might want about the certificate goes to stderr as one line.
+    // Keep the certificate diagnostics separate from the JSON report.
     if (format === OUTPUT_FORMATS.JSON && context.certificate) {
       writeDiagnostics(context.certificate, config, {
         // Not `skipped`: that name belongs to the verdict's list of checks that
@@ -269,6 +522,49 @@ export default class UpdateCommand extends ConfigBaseCommand {
       );
     }
 
+    if (apply) {
+      let preStopCertificate;
+      try {
+        this.appliedNode = await this.applyUpdate(config, {
+          docker,
+          dockerCompose,
+          assertPlatformCanStart,
+          checkGatewayCertificate,
+          onPreStopCertificate: isGated && !skipCertificateCheck
+            ? (verdict) => { preStopCertificate = verdict; }
+            : undefined,
+          flags,
+        });
+      } finally {
+        if (preStopCertificate) {
+          if (format === OUTPUT_FORMATS.JSON) {
+            writeDiagnostics(preStopCertificate, config, {
+              phase: 'before-restart', enforcementSkipped: false, pull: this.pullResult ?? null,
+            });
+          }
+
+          const initialReasons = unresolved?.getVerdict().reasons ?? [];
+          if (preStopCertificate.status === CERTIFICATE_STATUS.INVALID
+            && (preStopCertificate.reasons.length !== initialReasons.length
+              || preStopCertificate.reasons.some(({ code }, index) => code !== initialReasons[index].code))) {
+            await reportUnresolved(preStopCertificate);
+          } else if (unresolved
+            && format !== OUTPUT_FORMATS.JSON
+            && preStopCertificate.status !== CERTIFICATE_STATUS.INVALID) {
+            process.stderr.write(
+              `Gateway certificate re-checked before restart: the certificate ${describeStatus(preStopCertificate.status)}.\n\n`,
+            );
+          }
+        }
+      }
+      const certificateFailed = preStopCertificate
+        ? preStopCertificate.status === CERTIFICATE_STATUS.INVALID
+        : unresolved !== undefined;
+      process.exitCode = certificateFailed ? 1 : 0;
+
+      return;
+    }
+
     // A pull that fetched nothing is what this command exists to do, so it
     // outranks the certificate: the caller has to see a non-zero exit and the
     // reason, not a muted certificate message.
@@ -280,6 +576,9 @@ export default class UpdateCommand extends ConfigBaseCommand {
       throw new MuteOneLineError(unresolved);
     }
 
-    process.exitCode = 0;
+    // An image that failed to download is reported as a row in the table rather
+    // than thrown, so the exit code is the only thing that tells a caller apart
+    // an update that fetched everything from one that fetched some of it.
+    process.exitCode = this.pullResult?.failed > 0 ? 1 : 0;
   }
 }

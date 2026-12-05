@@ -1201,3 +1201,163 @@ fn should_read_a_code_held_as_a_signed_integer_as_json_reads_it() {
     assert!(read(Value::I64(-1)).is_err());
     assert!(read(Value::I64(3)).is_err());
 }
+
+/// A definition of objects nested `levels` members deep, built in Rust, so past what one
+/// reads or decodes.
+fn objects_nested(levels: usize) -> DocumentTypeDefinition {
+    let mut property: Property = serde_json::from_value(serde_json::json!({ "type": "string" }))
+        .expect("expected the leaf to read");
+    for _ in 0..levels {
+        let mut object: Property = serde_json::from_value(serde_json::json!({ "type": "object" }))
+            .expect("expected the object to read");
+        object.properties = Some(
+            OrderedMap::try_from_entries(vec![("a".to_string(), Nested(property))])
+                .expect("one name"),
+        );
+        property = object;
+    }
+    let mut definition = read(&with_property(platform_value!({ "type": "string" })));
+    definition.properties =
+        OrderedMap::try_from_entries(vec![("a".to_string(), property)]).expect("one name");
+    DocumentTypeDefinition::V0(definition)
+}
+
+/// A definition whose one property gives a literal of `levels` lists inside one another as
+/// an example, built in Rust, so past what one reads or decodes.
+fn lists_nested(levels: usize) -> DocumentTypeDefinition {
+    let mut literal = Literal::Unsigned(1);
+    for _ in 0..levels {
+        literal = Literal::List(vec![Nested(literal)]);
+    }
+    let mut property: Property = serde_json::from_value(serde_json::json!({ "type": "string" }))
+        .expect("expected the property to read");
+    property.examples = Some(vec![literal]);
+    let mut definition = read(&with_property(platform_value!({ "type": "string" })));
+    definition.properties =
+        OrderedMap::try_from_entries(vec![("a".to_string(), property)]).expect("one name");
+    DocumentTypeDefinition::V0(definition)
+}
+
+/// What writing `definition` as a schema answers, and what asking whether it would write
+/// answers, each as the error it gives.
+fn written_and_asked(
+    definition: &DocumentTypeDefinition,
+) -> (Result<(), String>, Result<(), String>) {
+    let platform_version = PlatformVersion::latest();
+    (
+        definition
+            .to_schema(platform_version)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        definition
+            .ensure_writes_as_schema(platform_version)
+            .map_err(|error| error.to_string()),
+    )
+}
+
+/// A build of a document type asks whether its definition would write as a schema, and writes
+/// none. The answer is the one writing gives, with the same error, on both sides of both
+/// bounds: the depth a schema registers, which objects reach first, and the depth a definition
+/// holds, which a chain of lists reaches first.
+#[test]
+fn should_answer_whether_a_definition_writes_as_writing_it_does() {
+    on_a_large_stack(|| {
+        // Each member is two values deeper as a schema: 126 members down the schema is 255
+        // values deep, and 127 down it is 257. Past 128 the definition itself is too deep
+        for levels in [0, 1, 2, 125, 126, 127, 128, 129, 130] {
+            let (written, asked) = written_and_asked(&objects_nested(levels));
+            assert_eq!(asked, written, "{levels} objects");
+            match levels {
+                0..=126 => assert_eq!(written, Ok(()), "{levels} objects"),
+                127 | 128 => {
+                    assert!(
+                        written.as_ref().is_err_and(|error| error
+                            .contains("it nests 257 values deep, past the maximum of 256")),
+                        "{levels} objects: {written:?}"
+                    )
+                }
+                _ => assert!(
+                    written.as_ref().is_err_and(
+                        |error| error.contains("nesting depth 129 exceeds the maximum of 128")
+                    ),
+                    "{levels} objects: {written:?}"
+                ),
+            }
+        }
+        // A list is one value deeper as a schema, so the definition is too deep long before
+        // its schema is
+        for levels in [0, 1, 127, 128, 129, 130] {
+            let (written, asked) = written_and_asked(&lists_nested(levels));
+            assert_eq!(asked, written, "{levels} lists");
+            match levels {
+                0..=128 => assert_eq!(written, Ok(()), "{levels} lists"),
+                _ => assert!(
+                    written.as_ref().is_err_and(
+                        |error| error.contains("nesting depth 129 exceeds the maximum of 128")
+                    ),
+                    "{levels} lists: {written:?}"
+                ),
+            }
+        }
+    });
+}
+
+/// The definitions of a contract are asked one by one, in the order of their names, as they
+/// are written: the refusal is that of the first that does not write, named.
+#[test]
+fn should_answer_whether_the_definitions_of_a_contract_write_as_writing_them_does() {
+    on_a_large_stack(|| {
+        let platform_version = PlatformVersion::latest();
+        let property_of = |definition: DocumentTypeDefinition| {
+            let DocumentTypeDefinition::V0(definition) = definition;
+            definition
+                .properties
+                .get("a")
+                .expect("expected the property")
+                .clone()
+        };
+        let definitions = |named: &[(&str, usize)]| {
+            SchemaDefinitions::V0(
+                named
+                    .iter()
+                    .map(|(name, levels)| (name.to_string(), property_of(objects_nested(*levels))))
+                    .collect::<BTreeMap<_, _>>()
+                    .into(),
+            )
+        };
+        // A definition of a contract is one value less deep than the property of a document
+        // type it is here: 127 members down it is 255 values deep, and 128 down it is 257
+        for (named, refused) in [
+            (vec![("a", 3), ("b", 127)], None),
+            (
+                vec![("a", 3), ("b", 128), ("c", 130)],
+                Some("the definition `b` does not write as a schema: it nests 257 values deep"),
+            ),
+            (
+                vec![("a", 130), ("b", 128)],
+                Some(
+                    "the definition `a` does not write as a schema: document type definition \
+                     nesting depth 129",
+                ),
+            ),
+            (vec![], None),
+        ] {
+            let definitions = definitions(&named);
+            let written = definitions
+                .to_schema_defs(platform_version)
+                .map(|_| ())
+                .map_err(|error| error.to_string());
+            let asked = definitions
+                .ensure_write_as_schema_defs(platform_version)
+                .map_err(|error| error.to_string());
+            assert_eq!(asked, written, "{named:?}");
+            match refused {
+                Some(name) => assert!(
+                    written.as_ref().is_err_and(|error| error.contains(name)),
+                    "{named:?}: {written:?}"
+                ),
+                None => assert_eq!(written, Ok(()), "{named:?}"),
+            }
+        }
+    });
+}

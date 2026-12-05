@@ -1985,13 +1985,14 @@ async fn should_refuse_a_pending_drain_retry_on_a_handle_kept_past_its_removal()
     assert!(persistence.staged.lock().unwrap().is_empty());
 }
 
-/// A batch no proof can carry (one output and six fillers: seven actions, above the six that
-/// fit `max_state_transition_size`) is refused before anything is funded on every funding path:
-/// no lock reaches the observer or the Core broadcaster, a drain records that nothing was sent,
-/// a resumed lock stays as it was, and the drain preview quotes no fee for it.
+/// A batch no proof can carry (one output and sixteen fillers: seventeen actions, above the
+/// sixteen one shielded transition carries from protocol version 16) is refused before anything
+/// is funded on every funding path: no lock reaches the observer or the Core broadcaster, a
+/// drain records that nothing was sent, a resumed lock stays as it was, and the drain preview
+/// quotes no fee for it.
 #[tokio::test]
 async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
-    let dummy_outputs = 6;
+    let dummy_outputs = 16;
     let (mut lock, keys) = drain_lock_fixture();
     lock.operation_id = None;
     let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
@@ -2048,7 +2049,7 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
             .await
             .expect_err("a batch no proof can carry is refused");
         assert!(
-            matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(m) if m.contains("7 actions")),
+            matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(m) if m.contains("17 actions")),
             "{label}: got {error:?}"
         );
         assert_eq!(error.payment_delivery(), expected_delivery, "{label}");
@@ -2075,11 +2076,11 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
         matches!(preview, Err(PlatformWalletError::ShieldedBuildError(_))),
         "the preview quotes no fee for it: {preview:?}"
     );
-    // Five fillers (six actions) still fit.
+    // Fifteen fillers (sixteen actions) still fit.
     wallet
         .shielded_wallet_drain_preview(0, dummy_outputs - 1)
         .await
-        .expect("six actions fit one transition");
+        .expect("sixteen actions fit one transition");
 }
 
 /// A spend plan only reads the notes, so a failed plan (a zero amount, an

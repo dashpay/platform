@@ -14,7 +14,8 @@ import {
   keyTypeSet,
   binaryDataSetHex,
 } from './mocks/PublicKey/index.js';
-import { toHexString } from './utils/hex.ts';
+import { mlKem768SeedHex, mlKem768EncapsulationKeyHex } from './mocks/MlKem/index.js';
+import { fromHexString, toHexString } from './utils/hex.ts';
 
 before(async () => {
   await initWasm();
@@ -240,6 +241,63 @@ describe('IdentityPublicKey', () => {
       expect(pubKey.keyType).to.equal('ML_DSA_65');
     });
 
+    it('should read ML_KEM_768 and ML_KEM_1024 from their names and from the numbers 6 and 7', () => {
+      const pubKey = new wasm.IdentityPublicKey({
+        keyId,
+        purpose,
+        securityLevel,
+        keyType,
+        isReadOnly: false,
+        data: binaryData,
+      });
+
+      pubKey.keyType = 6;
+      expect(pubKey.keyType).to.equal('ML_KEM_768');
+      pubKey.keyType = 7;
+      expect(pubKey.keyType).to.equal('ML_KEM_1024');
+
+      pubKey.keyType = 'ml_kem_768';
+      expect(pubKey.keyType).to.equal('ML_KEM_768');
+      pubKey.keyType = 'ml_kem_1024';
+      expect(pubKey.keyType).to.equal('ML_KEM_1024');
+    });
+
+    it('should read SLH_DSA_SHA2_128S from its name and from the number 8', () => {
+      const pubKey = new wasm.IdentityPublicKey({
+        keyId,
+        purpose,
+        securityLevel,
+        keyType,
+        isReadOnly: false,
+        data: binaryData,
+      });
+
+      pubKey.keyType = 8;
+      expect(pubKey.keyType).to.equal('SLH_DSA_SHA2_128S');
+
+      pubKey.keyType = keyTypeSet;
+      pubKey.keyType = 'slh_dsa_sha2_128s';
+      expect(pubKey.keyType).to.equal('SLH_DSA_SHA2_128S');
+    });
+
+    it('should read ML_DSA_65_HASH256 from its name and from the number 9', () => {
+      const pubKey = new wasm.IdentityPublicKey({
+        keyId,
+        purpose,
+        securityLevel,
+        keyType,
+        isReadOnly: false,
+        data: binaryData,
+      });
+
+      pubKey.keyType = 9;
+      expect(pubKey.keyType).to.equal('ML_DSA_65_HASH256');
+
+      pubKey.keyType = keyTypeSet;
+      pubKey.keyType = 'ml_dsa_65_hash256';
+      expect(pubKey.keyType).to.equal('ML_DSA_65_HASH256');
+    });
+
     it('should refuse a number that is not a key type value', () => {
       const pubKey = new wasm.IdentityPublicKey({
         keyId,
@@ -251,7 +309,7 @@ describe('IdentityPublicKey', () => {
       });
 
       // Each of these used to be cut down to a valid value: 5.5 to 5, -1 and NaN to 0.
-      [5.5, 0.5, -1, 6, 256, NaN, Infinity].forEach((value) => {
+      [5.5, 0.5, -1, 200, 256, NaN, Infinity].forEach((value) => {
         expect(() => {
           pubKey.keyType = value as never;
         }, String(value)).to.throw(/unsupported key type/);
@@ -487,6 +545,27 @@ describe('IdentityPublicKey', () => {
       const privateKey = wasm.PrivateKey.fromWIF(wif);
 
       expect(pubKey.validatePrivateKey(privateKey.toBytes(), wasm.Network.Mainnet)).to.equal(false);
+    });
+
+    it('should match an ML-KEM key with the 64 byte seed it expands from', () => {
+      const pubKey = new wasm.IdentityPublicKey({
+        keyId,
+        purpose: 'ENCRYPTION',
+        securityLevel: 'MEDIUM',
+        keyType: 'ML_KEM_768',
+        isReadOnly: false,
+        data: fromHexString(mlKem768EncapsulationKeyHex),
+      });
+      const seed = fromHexString(mlKem768SeedHex);
+      expect(seed.length).to.equal(64);
+
+      expect(pubKey.validatePrivateKey(seed, wasm.Network.Testnet)).to.equal(true);
+
+      const anotherSeed = new Uint8Array(64).fill(8);
+      expect(pubKey.validatePrivateKey(anotherSeed, wasm.Network.Testnet)).to.equal(false);
+
+      // A private key of another size than the key type takes is an error, not a mismatch.
+      expect(() => pubKey.validatePrivateKey(seed.slice(0, 32), wasm.Network.Testnet)).to.throw();
     });
   });
 });

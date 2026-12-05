@@ -59,8 +59,9 @@ use tokio::sync::oneshot;
 /// hash of a [`PlatformAddress`] (P2PKH).
 ///
 /// This sits outside the standard `dpp::identity::KeyType` enum range
-/// (which only uses 0–5: `ECDSA_SECP256K1`, `BLS12_381`, `ECDSA_HASH160`,
-/// `BIP13_SCRIPT_HASH`, `EDDSA_25519_HASH160`, `ML_DSA_65`). Picking 0xFF guarantees
+/// (which only uses 0–9: `ECDSA_SECP256K1`, `BLS12_381`, `ECDSA_HASH160`,
+/// `BIP13_SCRIPT_HASH`, `EDDSA_25519_HASH160`, `ML_DSA_65`, `ML_KEM_768`,
+/// `ML_KEM_1024`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_HASH256`). Picking 0xFF guarantees
 /// no collision with any future `KeyType` addition while still fitting
 /// the existing `u8` slot in `SignAsyncCallback` / `CanSignCallback`,
 /// so the same C vtable can serve both `Signer<IdentityPublicKey>` and
@@ -68,7 +69,8 @@ use tokio::sync::oneshot;
 ///
 /// The Swift side dispatches on this tag in the trampoline:
 /// a `KeyType` value → look up `PersistentPublicKey` by raw pubkey bytes
-/// (an `ML_DSA_65` key is refused: the Swift signer signs ECDSA only);
+/// (an `ML_DSA_65`, an `SLH_DSA_SHA2_128S` or an `ML_DSA_65_HASH256` key is refused:
+/// the Swift signer signs ECDSA only);
 /// `key_type == 0xFF` → look up `PersistentPlatformAddress` by the
 /// 20-byte address hash. See `KeychainSigner.swift`.
 pub const SIGNER_KEY_TYPE_PLATFORM_ADDRESS_HASH: u8 = 0xFF;
@@ -133,6 +135,10 @@ pub struct SignerVTable {
 /// | 3    | `BIP13_SCRIPT_HASH`     |
 /// | 4    | `EDDSA_25519_HASH160`   |
 /// | 5    | `ML_DSA_65`             |
+/// | 6    | `ML_KEM_768` (signs nothing)  |
+/// | 7    | `ML_KEM_1024` (signs nothing) |
+/// | 8    | `SLH_DSA_SHA2_128S`     |
+/// | 9    | `ML_DSA_65_HASH256`     |
 ///
 /// The two together are sufficient for an FFI signer to look up the
 /// matching private-key handle in its own store (e.g. iOS Keychain keyed
@@ -491,7 +497,7 @@ impl Signer<IdentityPublicKey> for VTableSigner {
 // The `Signer` trait in `rs-dpp` is generic over `K`, so the same
 // `VTableSigner` struct can satisfy both bounds — the FFI vtable
 // chooses what to do based on the `key_type` discriminant byte:
-// the standard `KeyType` values (0–5) for identity-key signing, and
+// the standard `KeyType` values (0–9) for identity-key signing, and
 // [`SIGNER_KEY_TYPE_PLATFORM_ADDRESS_HASH`] (0xFF) for address signing.
 // The byte payload across the FFI is the 20-byte address hash, so the
 // Swift side can look up the matching SwiftData
@@ -905,7 +911,7 @@ pub unsafe extern "C" fn dash_sdk_signer_destroy(handle: *mut SignerHandle) {
 /// - `Inner::Native` delegates to the wrapped Rust `Signer`, which compares
 ///   the key material it holds.
 ///
-/// `key_type` is the `dpp::identity::KeyType` discriminant byte (0–5). This
+/// `key_type` is the `dpp::identity::KeyType` discriminant byte (0–9). This
 /// FFI is for *identity* public keys only; the `0xFF` platform-address tag
 /// (and any other out-of-range byte) returns `false`.
 ///
@@ -932,7 +938,7 @@ pub unsafe extern "C" fn dash_sdk_signer_can_sign(
     }
 
     // This FFI is for identity public keys only. `KeyType::try_from` rejects
-    // anything outside 0–5 (including the 0xFF platform-address tag), so an
+    // anything outside 0–9 (including the 0xFF platform-address tag), so an
     // out-of-range byte fails closed.
     let key_type = match dash_sdk::dpp::identity::KeyType::try_from(key_type) {
         Ok(kt) => kt,
@@ -1540,7 +1546,7 @@ mod tests {
         );
         assert!(
             KeyType::try_from(key_type).is_ok(),
-            "identity-key signing must use a real KeyType discriminant (0–5); got {key_type}"
+            "identity-key signing must use a real KeyType discriminant (0–9); got {key_type}"
         );
     }
 }

@@ -11,10 +11,12 @@
 //! This module seeds the pool from the example app in one user action:
 //! it submits a series of `ShieldFromAssetLock` (Type 18) transitions,
 //! each carrying one real note to the wallet's own default shielded
-//! address plus up to 5 **zero-value anonymity-set filler** outputs
-//! (`dummy_outputs`). Each batch publishes as many Orchard actions as fit
-//! the 20 KiB transaction-size limit (6 today), not the 16-action consensus
-//! cap (`max_shielded_transition_actions`); see [`max_actions_per_batch`]. Inbound transitions (Type 15 Shield, Type
+//! address plus **zero-value anonymity-set filler** outputs
+//! (`dummy_outputs`). Each batch publishes as many Orchard actions as one
+//! transition carries at the network's protocol version: the 16 of the
+//! consensus cap (`max_shielded_transition_actions`) from protocol version
+//! 16, and before it the 6 that fit the 20 KiB transaction-size limit; see
+//! [`max_actions_per_batch`]. Inbound transitions (Type 15 Shield, Type
 //! 18 ShieldFromAssetLock) are NOT subject to the 250-note minimum, so
 //! seeding runs against an empty pool.
 //!
@@ -40,12 +42,13 @@ use crate::wallet::PlatformWallet;
 use crate::PlatformWalletError;
 
 /// Maximum Orchard actions per seeding batch: the most actions one shielded transition carries
-/// on `platform_version`, which is bounded by the transition size limit
-/// (`system_limits.max_state_transition_size`, mirrored by tenderdash's
-/// `mempool.max-tx-bytes = 20480`) and not by the consensus action cap, because the Halo 2
-/// proof grows with the action count. See [`max_shielded_actions_per_transition`] for the
-/// measured sizes. A lock whose InstantSend proof is large (many funding inputs) carries a
-/// smaller batch, sized once its proof is known (`shielded_fund_from_asset_lock`).
+/// on `platform_version`. Through protocol version 15 that is bounded by the transition size
+/// limit (`system_limits.max_state_transition_size`, 20,480 bytes there) and not by the
+/// consensus action cap, because the Halo 2 proof grows with the action count; from protocol
+/// version 16 the limit is 65,535 bytes and the cap is the bound. See
+/// [`max_shielded_actions_per_transition`] for the measured sizes. Where the size binds, a lock
+/// whose InstantSend proof is large (many funding inputs) carries a smaller batch, sized once
+/// its proof is known (`shielded_fund_from_asset_lock`).
 fn max_actions_per_batch(platform_version: &PlatformVersion) -> u64 {
     u64::from(max_shielded_actions_per_transition(platform_version))
 }
@@ -101,7 +104,7 @@ pub struct SeedPoolOutcome {
 impl PlatformWallet {
     /// Seed the shielded pool up to `target_total_notes` by submitting a
     /// series of `ShieldFromAssetLock` (Type 18) batches, each adding up
-    /// to [`max_actions_per_batch`] notes (1 real + up to 5 zero-value
+    /// to [`max_actions_per_batch`] notes (1 real, the others zero-value
     /// anonymity-set fillers).
     ///
     /// Devnet/testnet-only: hard-errors on `Network::Mainnet` (the mainnet
@@ -644,17 +647,21 @@ mod tests {
         // min(remaining, max_actions_per_batch).max(1), dummy_outputs =
         // notes_this_batch - 1, and the on-wire action count must equal
         // max(1 + dummy_outputs, 2). Verify the coupling across the
-        // boundary cases the loop hits (max_actions_per_batch == 6).
-        for (remaining, expected_notes, expected_actions) in [
-            (250u64, 6usize, 6usize), // full batch
-            (6, 6, 6),                // exactly a full batch
-            (4, 4, 4),                // partial batch, > 2 actions
-            (2, 2, 2),                // 1 real + 1 filler -> 2 actions
-            (1, 1, 2),                // 1 real, 0 fillers -> Orchard MIN_ACTIONS=2
+        // boundary cases the loop hits: a full batch is 16 notes from
+        // protocol version 16 and 6 at protocol version 15.
+        let latest = PlatformVersion::latest();
+        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        for (platform_version, remaining, expected_notes, expected_actions) in [
+            (latest, 250u64, 16usize, 16usize), // full batch
+            (latest, 16, 16, 16),               // exactly a full batch
+            (latest, 4, 4, 4),                  // partial batch, > 2 actions
+            (latest, 2, 2, 2),                  // 1 real + 1 filler -> 2 actions
+            (latest, 1, 1, 2),                  // 1 real, 0 fillers -> Orchard MIN_ACTIONS=2
+            (version_15, 250, 6, 6),            // full batch under the 20 KiB limit
+            (version_15, 6, 6, 6),              // exactly a full batch there
         ] {
             let notes_this_batch =
-                std::cmp::min(remaining, max_actions_per_batch(PlatformVersion::latest())).max(1)
-                    as usize;
+                std::cmp::min(remaining, max_actions_per_batch(platform_version)).max(1) as usize;
             assert_eq!(notes_this_batch, expected_notes, "remaining={remaining}");
             let dummy_outputs = notes_this_batch - 1;
             assert_eq!(

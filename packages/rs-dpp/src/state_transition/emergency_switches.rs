@@ -90,8 +90,11 @@ impl StateTransition {
         )
     }
 
-    /// The identity keys this transition adds to an identity, new or existing.
-    fn public_keys_in_creation(&self) -> &[IdentityPublicKeyInCreation] {
+    /// The identity keys this transition adds to an identity, new or existing. The match is
+    /// exhaustive on purpose, and the decoder of a build without `validation` reads the keys
+    /// through it too: a transition added later does not compile until it says which keys it
+    /// registers, for the switches and for the activation of key types alike.
+    pub(super) fn public_keys_in_creation(&self) -> &[IdentityPublicKeyInCreation] {
         match self {
             StateTransition::IdentityCreate(st) => st.public_keys(),
             StateTransition::IdentityUpdate(st) => st.public_keys_to_add(),
@@ -349,6 +352,57 @@ mod tests {
         );
     }
 
+    /// Each ML-KEM key type has its own switch, so the evonodes can stop new keys of one
+    /// parameter set without touching the other or any key that signs: it gates a transition
+    /// adding a key of the type and nothing else.
+    #[test]
+    fn should_gate_adding_an_ml_kem_key_with_the_switch_of_its_type() {
+        let update_adding = |key_type| {
+            StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(
+                IdentityUpdateTransitionV0 {
+                    add_public_keys: vec![IdentityPublicKeyInCreation::V0(
+                        IdentityPublicKeyInCreationV0 {
+                            key_type,
+                            ..Default::default()
+                        },
+                    )],
+                    ..Default::default()
+                },
+            ))
+        };
+        for (key_type, switch, other_switch) in [
+            (
+                KeyType::ML_KEM_768,
+                EmergencySwitch::KeyTypeMlKem768,
+                EmergencySwitch::KeyTypeMlKem1024,
+            ),
+            (
+                KeyType::ML_KEM_1024,
+                EmergencySwitch::KeyTypeMlKem1024,
+                EmergencySwitch::KeyTypeMlKem768,
+            ),
+        ] {
+            assert_eq!(
+                switches(&update_adding(key_type), Some(KeyType::ECDSA_SECP256K1)),
+                vec![EmergencySwitch::KeyTypeEcdsaSecp256k1, switch]
+            );
+            for adding_another in [
+                KeyType::ECDSA_SECP256K1,
+                KeyType::BLS12_381,
+                KeyType::ML_DSA_65,
+            ] {
+                let gating = switches(
+                    &update_adding(adding_another),
+                    Some(KeyType::ECDSA_SECP256K1),
+                );
+                assert!(!gating.contains(&switch), "{adding_another}");
+                assert!(!gating.contains(&other_switch), "{adding_another}");
+            }
+        }
+        assert_eq!(EmergencySwitch::KeyTypeMlKem768.id(), 10);
+        assert_eq!(EmergencySwitch::KeyTypeMlKem1024.id(), 11);
+    }
+
     /// An ML_DSA_65 key has its own switch, so the evonodes can stop the scheme without
     /// touching the ECDSA and BLS keys: it gates a transition signed with such a key and one
     /// adding such a key, and nothing signed with and adding other key types.
@@ -386,6 +440,97 @@ mod tests {
             Some(KeyType::ECDSA_SECP256K1)
         )
         .contains(&EmergencySwitch::KeyTypeMlDsa65));
+    }
+
+    /// An SLH_DSA_SHA2_128S key has its own switch too, apart from the ML_DSA_65 one: the two
+    /// schemes rest on different assumptions, so the evonodes can stop either and leave the
+    /// other signing.
+    #[test]
+    fn should_gate_an_slh_dsa_sha2_128s_key_with_its_own_switch() {
+        let update_adding = |key_type| {
+            StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(
+                IdentityUpdateTransitionV0 {
+                    add_public_keys: vec![IdentityPublicKeyInCreation::V0(
+                        IdentityPublicKeyInCreationV0 {
+                            key_type,
+                            ..Default::default()
+                        },
+                    )],
+                    ..Default::default()
+                },
+            ))
+        };
+        assert_eq!(EmergencySwitch::KeyTypeSlhDsaSha2128s.id(), 12);
+        assert_eq!(
+            switches(&batch(), Some(KeyType::SLH_DSA_SHA2_128S)),
+            vec![EmergencySwitch::KeyTypeSlhDsaSha2128s]
+        );
+        assert_eq!(
+            switches(
+                &update_adding(KeyType::SLH_DSA_SHA2_128S),
+                Some(KeyType::ECDSA_SECP256K1)
+            ),
+            vec![
+                EmergencySwitch::KeyTypeEcdsaSecp256k1,
+                EmergencySwitch::KeyTypeSlhDsaSha2128s
+            ]
+        );
+        assert_eq!(
+            switches(
+                &update_adding(KeyType::ML_DSA_65),
+                Some(KeyType::SLH_DSA_SHA2_128S)
+            ),
+            vec![
+                EmergencySwitch::KeyTypeMlDsa65,
+                EmergencySwitch::KeyTypeSlhDsaSha2128s
+            ]
+        );
+        for (added, signing) in [
+            (KeyType::ML_DSA_65, KeyType::ML_DSA_65),
+            (KeyType::BLS12_381, KeyType::ECDSA_SECP256K1),
+        ] {
+            assert!(!switches(&update_adding(added), Some(signing))
+                .contains(&EmergencySwitch::KeyTypeSlhDsaSha2128s));
+        }
+    }
+
+    /// An ML_DSA_65_HASH256 key has a switch of its own, apart from the one of the ML_DSA_65
+    /// key it is the hash of: each gates only its own key type.
+    #[test]
+    fn should_gate_an_ml_dsa_65_hash256_key_with_its_own_switch() {
+        let update_adding = |key_type| {
+            StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(
+                IdentityUpdateTransitionV0 {
+                    add_public_keys: vec![IdentityPublicKeyInCreation::V0(
+                        IdentityPublicKeyInCreationV0 {
+                            key_type,
+                            ..Default::default()
+                        },
+                    )],
+                    ..Default::default()
+                },
+            ))
+        };
+        assert_eq!(
+            switches(&batch(), Some(KeyType::ML_DSA_65_HASH256)),
+            vec![EmergencySwitch::KeyTypeMlDsa65Hash256]
+        );
+        assert_eq!(
+            switches(
+                &update_adding(KeyType::ML_DSA_65_HASH256),
+                Some(KeyType::ML_DSA_65)
+            ),
+            vec![
+                EmergencySwitch::KeyTypeMlDsa65,
+                EmergencySwitch::KeyTypeMlDsa65Hash256
+            ]
+        );
+        assert!(!switches(
+            &update_adding(KeyType::ML_DSA_65),
+            Some(KeyType::ECDSA_SECP256K1)
+        )
+        .contains(&EmergencySwitch::KeyTypeMlDsa65Hash256));
+        assert_eq!(EmergencySwitch::KeyTypeMlDsa65Hash256.id(), 13);
     }
 
     #[test]

@@ -102,8 +102,10 @@ pub(crate) fn shield_from_asset_lock_num_actions(dummy_outputs: usize) -> usize 
 
 /// Refuse a `ShieldFromAssetLock` batch of `num_actions` that no proof can carry: above
 /// [`max_shielded_actions_per_transition`] even the ChainLock proof's transition exceeds
-/// `max_state_transition_size`. The batch is never shrunk to fit (that would change the fee and
-/// the payout); it is refused before any Core funds are committed or any proof is awaited.
+/// `max_state_transition_size`, or, from protocol version 16, the bundle exceeds
+/// `max_shielded_transition_actions`. The batch is never shrunk to fit (that would change the
+/// fee and the payout); it is refused before any Core funds are committed or any proof is
+/// awaited.
 pub(crate) fn ensure_shield_batch_fits(
     num_actions: usize,
     platform_version: &dpp::version::PlatformVersion,
@@ -481,18 +483,15 @@ impl PlatformWallet {
         let funding = match funding {
             AssetLockFunding::DrainAccountBalance {
                 account,
-                minimum_lock_duffs: _,
-            } => {
-                let minimum_lock_duffs = pool_fee_credits / CREDITS_PER_DUFF + 1;
-                AssetLockFunding::DrainAccountBalance {
-                    account,
-                    minimum_lock_duffs: Some(minimum_lock_duffs),
-                }
-            }
+                minimum_lock_duffs,
+            } => AssetLockFunding::DrainAccountBalance {
+                account,
+                minimum_lock_duffs: Some(drain_lock_floor(minimum_lock_duffs, pool_fee_credits)),
+            },
             AssetLockFunding::DrainWalletBalance {
                 account_index,
                 operation,
-                ..
+                minimum_lock_duffs,
             } => {
                 // Live history recording and the recoverable `sender_ovk`
                 // ciphertext need bound viewing keys, and Core funds must not
@@ -523,7 +522,10 @@ impl PlatformWallet {
                 AssetLockFunding::DrainWalletBalance {
                     account_index,
                     operation,
-                    minimum_lock_duffs: Some(pool_fee_credits / CREDITS_PER_DUFF + 1),
+                    minimum_lock_duffs: Some(drain_lock_floor(
+                        minimum_lock_duffs,
+                        pool_fee_credits,
+                    )),
                 }
             }
             other => other,
@@ -1037,10 +1039,10 @@ impl PlatformWallet {
     ///
     /// `num_actions` is the on-wire Orchard action count of the bundle
     /// (`shield_from_asset_lock_num_actions(dummy_outputs)` — `2` for the
-    /// classic single-output bundle, up to `6` for a pool-seeding batch
-    /// (the 20 KiB `max_state_transition_size` cap, see
-    /// `max_shielded_actions_per_transition` in dpp; not the 16-action
-    /// consensus cap)).
+    /// classic single-output bundle, up to `max_shielded_actions_per_transition`
+    /// (in dpp) for a pool-seeding batch: the 16 of the consensus cap from
+    /// protocol version 16, and the `6` that fit the 20 KiB
+    /// `max_state_transition_size` before it).
     /// `asset_lock_base_cost` (`albc`) is the same constant Type 14 (address
     /// funding) uses, read from `dpp.state_transitions.identities.asset_locks`
     /// and converted duffs→credits.
@@ -1486,6 +1488,15 @@ fn instant_proof_cannot_carry_batch(
             < shield_from_asset_lock_num_actions(dummy_outputs)
 }
 
+/// Returns the lock-value floor of a drain: the smallest whole-duff value above
+/// the pool fee, or the caller's minimum when that is higher. A caller passes
+/// the lock value it showed the user, so a drain that would deliver less is
+/// refused before broadcast.
+fn drain_lock_floor(caller_minimum: Option<u64>, pool_fee_credits: u64) -> u64 {
+    let pool_floor = pool_fee_credits / CREDITS_PER_DUFF + 1;
+    caller_minimum.map_or(pool_floor, |minimum| minimum.max(pool_floor))
+}
+
 /// `lock_value − pool_fee`, the amount a single-recipient
 /// `ShieldFromAssetLock` moves into the pool; errors when the lock cannot
 /// cover the fee with something left to shield.
@@ -1604,6 +1615,15 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
+    #[test]
+    fn should_keep_the_higher_of_the_caller_minimum_and_the_pool_floor() {
+        // A 5,000,000-credit pool fee is 5,000 duffs, so the pool floor is 5,001.
+        assert_eq!(super::drain_lock_floor(None, 5_000_000), 5_001);
+        assert_eq!(super::drain_lock_floor(Some(1), 5_000_000), 5_001);
+        assert_eq!(super::drain_lock_floor(Some(5_001), 5_000_000), 5_001);
+        assert_eq!(super::drain_lock_floor(Some(250_000), 5_000_000), 250_000);
+    }
+
     use dashcore::{Network, OutPoint};
     use dpp::consensus::basic::identity::IdentityAssetLockTransactionOutPointAlreadyConsumedError;
     use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
@@ -1637,7 +1657,9 @@ mod tests {
         };
         use dpp::version::PlatformVersion;
 
-        let version = PlatformVersion::latest();
+        // Protocol version 15, where the 20,480 bytes of a transition bind: six actions
+        // are a full batch and a large InstantSend proof takes room from them.
+        let version = PlatformVersion::get(15).expect("expected protocol version 15");
         let full_batch = 5;
         let instant = |inputs: u32| {
             let mut transaction =
@@ -1684,6 +1706,14 @@ mod tests {
         );
         // The fee is priced from the requested batch alone, whichever proof carries it.
         assert_eq!(shield_from_asset_lock_num_actions(full_batch), 6);
+
+        // From protocol version 16 a transition is up to 65,535 bytes: the InstantSend proof
+        // with the most inputs a lock may have carries the full batch of 16 actions.
+        assert!(!instant_proof_cannot_carry_batch(
+            15,
+            &instant(100),
+            PlatformVersion::latest()
+        ));
     }
 
     // The preflight is a pure length/cardinality check; the

@@ -150,12 +150,14 @@ impl DocumentType {
         // a contract of tokens alone had them refused before the loop. A build without those
         // rules refuses them here, once for the contract and not once per document type, which
         // would cost the number of document types times the size of the definitions each time
-        // a node reads the contract from its state. Nothing reads what they write
+        // a node reads the contract from its state. Nothing reads what they would write, and
+        // nothing is written
         if !full_validation {
-            definitions
-                .map(|definitions| definitions.to_schema_defs(platform_version))
-                .transpose()
-                .map_err(refusal_of_the_contract)?;
+            if let Some(definitions) = definitions {
+                definitions
+                    .ensure_write_as_schema_defs(platform_version)
+                    .map_err(refusal_of_the_contract)?;
+            }
         }
 
         // The checks across document types read each type's definition and the contract's
@@ -196,9 +198,9 @@ fn check_definitions_without_document_types(
 ) -> Result<(), ProtocolError> {
     let SchemaDefinitions::V0(entries) = definitions;
     let size = encoded_size(definitions)?;
-    // Definitions that do not write back are refused as a document type's are; what they write
-    // is not walked
-    if let Err(error) = definitions.to_schema_defs(platform_version) {
+    // Definitions that do not write back are refused as a document type's are; nothing is
+    // written
+    if let Err(error) = definitions.ensure_write_as_schema_defs(platform_version) {
         validation_operations
             .push(ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size));
         return Err(refusal_of_the_contract(error));

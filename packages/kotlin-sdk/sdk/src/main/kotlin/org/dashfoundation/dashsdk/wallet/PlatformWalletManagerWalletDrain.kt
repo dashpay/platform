@@ -75,7 +75,9 @@ suspend fun PlatformWalletManager.shieldedWalletDrainPreview(
  * Store [operationId] durably BEFORE calling. A repeated id names the same
  * operation; never replace it with a new one after an unknown result. Rust
  * picks the inputs and the amount, and associates the asset lock with the id
- * before it is sent.
+ * before it is sent. [minimumLockDuffs] is the lowest asset-lock value the
+ * caller accepts, normally the preview's [WalletDrainPreview.estimatedLockDuffs];
+ * a build below it is refused before it is sent.
  *
  * Never throws for a failed drain: the returned outcome carries the state,
  * the asset lock if one exists and the error together, and a failure that
@@ -90,6 +92,7 @@ suspend fun PlatformWalletManager.shieldedFundFromWalletDrain(
     operationId: UUID,
     fundingAccountIndex: Int = 0,
     recipientRaw43: ByteArray,
+    minimumLockDuffs: Long? = null,
 ): WalletDrainOutcome {
     WalletDrainActiveCalls.enter(managerHandle, walletId, operationId)
     try {
@@ -105,12 +108,13 @@ suspend fun PlatformWalletManager.shieldedFundFromWalletDrain(
             }
             WalletDrainOutcome.decode(
                 mapNativeErrors {
-                    WalletDrainNative.fundFromWalletDrainV2(
+                    WalletDrainNative.fundFromWalletDrainV3(
                         managerHandle,
                         walletId,
                         operationId.toWalletDrainOperationIdBytes(),
                         fundingAccountIndex,
                         recipientRaw43,
+                        minimumLockDuffs ?: 0L,
                         mnemonicResolverHandle,
                     )
                 },

@@ -91,6 +91,31 @@ pub(super) fn check_document_type_definition(
     Ok(())
 }
 
+/// The refusal [`check_document_type_definition`] gives the first index of `definition`, the
+/// definition of the document type `name`, that lists more properties than an index may.
+/// `None` where no index does.
+///
+/// That one rule alone, and so not always the first refusal registration gives the document
+/// type: for a reader about to build it without validation, which holds an index to what a
+/// registered one lists before it builds the index structure.
+pub(in crate::data_contract) fn first_index_listing_too_many_properties(
+    name: &str,
+    definition: &DocumentTypeDefinitionV0,
+    platform_version: &PlatformVersion,
+) -> Result<Option<ConsensusError>, ProtocolError> {
+    let Some(indices) = &definition.indices else {
+        return Ok(None);
+    };
+    let checked = Place::root(name, platform_version).at("indices", |place| {
+        indexes::check_no_index_lists_too_many_properties(place, indices)
+    });
+    match checked {
+        Ok(()) => Ok(None),
+        Err(ProtocolError::ConsensusError(error)) => Ok(Some(*error)),
+        Err(error) => Err(error),
+    }
+}
+
 /// Checks the contract's `definitions` alone, against the rules a document type holds them to
 /// in [`check_document_type_definition`], for a contract that declares no document type. The
 /// refusal names no document type: its document type name is empty.

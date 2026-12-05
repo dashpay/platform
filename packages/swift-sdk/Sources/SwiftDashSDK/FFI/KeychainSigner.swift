@@ -193,8 +193,10 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         case invalidVotingKey(message: String)
         /// The key's type is one this signer cannot produce a signature
         /// for: every path here signs ECDSA secp256k1, so signing an
-        /// ML-DSA-65 key with its stored seed would yield a signature of the
-        /// wrong scheme.
+        /// ML-DSA-65, ML-DSA-65 Hash256 or SLH-DSA-SHA2-128s key with its
+        /// stored seed would yield a signature of the wrong scheme, and an
+        /// ML-KEM key is an
+        /// encryption key that signs nothing.
         case unsupportedKeyType(keyType: UInt8)
 
         public var errorDescription: String? {
@@ -446,9 +448,12 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     // The Rust signer FFI sends one of two payload shapes through the
     // trampoline, distinguished by the `key_type` discriminant byte:
     //
-    //   key_type 0…5   → `Signer<IdentityPublicKey>` flow (5,
-    //                    ML-DSA-65, is refused up front: nothing
-    //                    here signs that scheme).
+    //   key_type 0…9   → `Signer<IdentityPublicKey>` flow (5,
+    //                    ML-DSA-65, 8, SLH-DSA-SHA2-128s, and 9,
+    //                    ML-DSA-65 Hash256, are refused up front:
+    //                    nothing here signs those schemes; 6 and 7,
+    //                    ML-KEM, are refused too: they are encryption
+    //                    keys).
     //                    `pubkey_bytes` are the raw IdentityPublicKey
     //                    `data()` bytes (33-byte compressed secp256k1
     //                    for ECDSA, 20-byte hash for ECDSA_HASH160,
@@ -485,6 +490,20 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// `SIGNER_KEY_TYPE_PLATFORM_ADDRESS_HASH` in `rs-sdk-ffi/src/signer.rs`.
     fileprivate static let platformAddressHashKeyType: UInt8 = 0xFF
 
+    /// Identity key types no path in this signer signs: ML-DSA-65,
+    /// ML-DSA-65 Hash256 and SLH-DSA-SHA2-128s (every path here signs
+    /// ECDSA secp256k1) and ML-KEM-768 / ML-KEM-1024 (encryption keys,
+    /// which never sign).
+    static func refusesKeyType(_ keyType: UInt8) -> Bool {
+        switch KeyType(rawValue: keyType) {
+        case .mlDsa65?, .mlKem768?, .mlKem1024?, .slhDsaSha2128s?, .mlDsa65Hash256?:
+            return true
+        case .ecdsaSecp256k1?, .bls12_381?, .ecdsaHash160?, .bip13ScriptHash?,
+            .eddsa25519Hash160?, nil:
+            return false
+        }
+    }
+
     /// Identity-key lookup: walk SwiftData → Keychain identifier →
     /// Keychain bytes. Two-stage to handle both steady-state (after
     /// registration, both the row and the keychain item are in place)
@@ -510,11 +529,12 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
             )
 
             let row = try? context.fetch(descriptor).first
-            // A stored ML-DSA-65 seed must never reach the ECDSA signer,
+            // A stored ML-DSA-65 (either form) or SLH-DSA-SHA2-128s seed
+            // (or an ML-KEM private key) must never reach the ECDSA signer,
             // whatever key type byte the caller passed. Return before the
-            // Keychain fallback below, which would find the same seed.
-            if let row, row.keyTypeEnum == .mlDsa65 {
-                captured = .failure(.unsupportedKeyType(keyType: KeyType.mlDsa65.rawValue))
+            // Keychain fallback below, which would find the same bytes.
+            if let row, let rowType = row.keyTypeEnum, Self.refusesKeyType(rowType.rawValue) {
+                captured = .failure(.unsupportedKeyType(keyType: rowType.rawValue))
                 return
             }
 
@@ -571,11 +591,12 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// derive-and-sign FFI requires. We do NOT actually derive a key
     /// here; the check is purely "are the prerequisites in place".
     func canSign(publicKey: Data, keyType: UInt8) -> Bool {
-        // Before every lookup: a stored ML-DSA-65 seed (Load Identity and
-        // the key detail screen store any private key Rust validates
-        // against its public key) would otherwise preflight as signable
-        // through the stored-scalar branch, which signs ECDSA.
-        if keyType == KeyType.mlDsa65.rawValue {
+        // Before every lookup: a stored ML-DSA-65 (either form) or
+        // SLH-DSA-SHA2-128s seed (Load Identity and the key detail screen
+        // store any private key Rust validates against its public key)
+        // would otherwise preflight as signable through the stored-scalar
+        // branch, which signs ECDSA. ML-KEM keys never sign.
+        if Self.refusesKeyType(keyType) {
             return false
         }
 
@@ -614,7 +635,7 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                 // `canSign(identityPublicKey:)` always passes ECDSA), so the
                 // stored row's own type decides too. Return before the
                 // Keychain fallback below, which would find the stored seed.
-                if row.keyTypeEnum == .mlDsa65 {
+                if let rowType = row.keyTypeEnum, Self.refusesKeyType(rowType.rawValue) {
                     return
                 }
                 // Stored scalar present (legacy / not-yet-backfilled key).
@@ -681,9 +702,10 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         data: Data
     ) -> Result<Data, Error> {
         // Matches `canSign`: every path below signs ECDSA secp256k1, so an
-        // ML-DSA-65 key fails here instead of being signed with the wrong
-        // scheme.
-        if keyType == KeyType.mlDsa65.rawValue {
+        // ML-DSA-65, ML-DSA-65 Hash256 or SLH-DSA-SHA2-128s key fails here
+        // instead of being signed with the wrong scheme, and an ML-KEM key,
+        // which never signs, fails too.
+        if Self.refusesKeyType(keyType) {
             return .failure(.unsupportedKeyType(keyType: keyType))
         }
 
@@ -922,11 +944,13 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                     row.publicKeyData == publicKey
                 }
             )
-            // No breadcrumb for an ML-DSA-65 row: the resolver derive-signs
-            // ECDSA, so the caller falls through to the stored-key lookup,
-            // which refuses the key with `unsupportedKeyType`.
+            // No breadcrumb for an ML-DSA-65, ML-DSA-65 Hash256,
+            // SLH-DSA-SHA2-128s or ML-KEM row: the resolver derive-signs
+            // ECDSA, so the caller falls
+            // through to the stored-key lookup, which refuses the key with
+            // `unsupportedKeyType`.
             guard let row = try? context.fetch(descriptor).first,
-                row.keyTypeEnum != .mlDsa65,
+                !(row.keyTypeEnum.map { Self.refusesKeyType($0.rawValue) } ?? false),
                 let wid = row.walletId,
                 let path = row.identityDerivationPath,
                 !path.isEmpty,
