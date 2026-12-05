@@ -26,6 +26,12 @@ pub struct DriveAbciValidationVersions {
     /// Refuses, unpaid, a state transition a paused or switched-off emergency switch gates.
     /// `None` (not active) before protocol version 16.
     pub validate_emergency_switches: OptionalFeatureVersion,
+    /// How many SHA-256 blocks a hash of a number of bytes is charged for
+    /// (`sha256_block_count` in drive-abci): 0 narrows the length to 16 bits before dividing
+    /// it by the block size, which counts every length up to 65,535 bytes right and wraps
+    /// past it; 1, from protocol version 16, whose transitions reach 81,920 bytes, divides
+    /// first and holds the count at `u16::MAX`.
+    pub sha256_block_count: FeatureVersion,
     pub penalties: PenaltyAmounts,
     pub event_constants: DriveAbciValidationConstants,
 }

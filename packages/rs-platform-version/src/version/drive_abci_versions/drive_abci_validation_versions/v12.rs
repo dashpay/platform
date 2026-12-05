@@ -19,6 +19,10 @@ use super::{
 ///   (a hash key, an ML_KEM_768 or an ML_KEM_1024 key) whose data the identity already holds
 ///   under another key id is refused with a fee (`DuplicatedIdentityPublicKeyStateError`,
 ///   40206). Drive lists an identity once under such a key's hash and cannot write it twice.
+/// - `sha256_block_count`, 1 rather than 0: a hash is charged for the whole SHA-256 blocks of
+///   its full length, where version 0 narrowed the length to 16 bits first. The count is the
+///   same for every length up to 65,535 bytes; a transition of this version reaches 81,920
+///   bytes, past which version 0 counted a fraction of the blocks, or none.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         state_transitions: DriveAbciStateTransitionValidationVersions {
@@ -37,5 +41,6 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
             ..DRIVE_ABCI_VALIDATION_VERSIONS_V11.state_transitions
         },
         validate_emergency_switches: Some(0),
+        sha256_block_count: 1,
         ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
     };
