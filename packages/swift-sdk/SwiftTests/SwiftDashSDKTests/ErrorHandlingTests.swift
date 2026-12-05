@@ -395,7 +395,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Swift mapping: one that starts folding into `errorUnknown` fails.
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
-        var known: Set<Int> = [29, 31, 91, 92, 98, 99]
+        var known: Set<Int> = [29, 31, 91, 92, 93, 98, 99]
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
@@ -1181,6 +1181,23 @@ final class ErrorHandlingTests: XCTestCase {
         guard case .balanceHistoryInconsistentHeights(let message, _) =
             PlatformWalletError(code: code, message: detail) else {
             return XCTFail("lost typed balance history height error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
+    /// A shielded operation refused because the last Clear did not wipe the
+    /// host's rows keeps its own code and typed case, so the host runs Clear
+    /// again instead of treating it as a store fault.
+    func testShouldReportAnIncompleteShieldedClearByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_CLEAR_INCOMPLETE
+        )
+        XCTAssertEqual(code, .errorShieldedClearIncomplete)
+        XCTAssertEqual(code.rawValue, 93)
+        let detail = "the last shielded Clear reset native state but did not wipe host storage"
+        guard case .shieldedClearIncomplete(let message, _) =
+            PlatformWalletError(code: code, message: detail) else {
+            return XCTFail("lost typed incomplete shielded Clear error")
         }
         XCTAssertEqual(message, detail)
     }

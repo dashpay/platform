@@ -2766,6 +2766,8 @@ mod tests {
         PlatformWalletPersistence,
     };
     use crate::events::{EventHandler, PlatformEventHandler};
+    #[cfg(feature = "shielded")]
+    use crate::test_support::WipeCountingPersistence;
     use crate::wallet::identity::network::contacts::RegisterExternalError;
     #[cfg(feature = "shielded")]
     use crate::wallet::identity::network::derive_ecdsa_identity_auth_keypair_from_master;
@@ -3633,7 +3635,7 @@ mod tests {
             .await;
         fixture
             .wallet
-            .restore_private_contact_payments(&fixture.coordinator)
+            .restore_private_contact_payments()
             .await
             .expect("restored");
         let persister = fixture.wallet.persister();
@@ -3715,7 +3717,7 @@ mod tests {
             .await;
         fixture
             .wallet
-            .restore_private_contact_payments(&fixture.coordinator)
+            .restore_private_contact_payments()
             .await
             .expect("restored");
         let persister = fixture.wallet.persister();
@@ -3746,7 +3748,7 @@ mod tests {
         // request is tracked: in memory only, as its flush was lost.
         fixture
             .wallet
-            .restore_private_contact_payments(&fixture.coordinator)
+            .restore_private_contact_payments()
             .await
             .expect("restored");
         assert_eq!(fixture.journaled().await, 1, "kept for the next process");
@@ -3783,7 +3785,7 @@ mod tests {
             .await;
         fixture
             .wallet
-            .restore_private_contact_payments(&fixture.coordinator)
+            .restore_private_contact_payments()
             .await
             .expect("restored");
         publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
@@ -3872,7 +3874,7 @@ mod tests {
         .await;
         let coordinator = manager.shielded_coordinator().await.expect("configured");
         restarted
-            .restore_private_contact_payments(&coordinator)
+            .restore_private_contact_payments()
             .await
             .expect("restored again");
         assert!(
@@ -3990,7 +3992,7 @@ mod tests {
             .await;
         fixture
             .wallet
-            .restore_private_contact_payments(&fixture.coordinator)
+            .restore_private_contact_payments()
             .await
             .expect("restored");
         publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
@@ -4042,7 +4044,7 @@ mod tests {
             .await;
         fixture
             .wallet
-            .restore_private_contact_payments(&fixture.coordinator)
+            .restore_private_contact_payments()
             .await
             .expect("restored");
         let reference = fixture.journal_snapshot().await[0]
@@ -4072,7 +4074,7 @@ mod tests {
             Some(fixture.wallet.persister().clone());
         fixture
             .wallet
-            .restore_private_contact_payments(&fixture.coordinator)
+            .restore_private_contact_payments()
             .await
             .expect("restored");
         assert!(
@@ -4115,7 +4117,7 @@ mod tests {
             .await;
         fixture
             .wallet
-            .restore_private_contact_payments(&fixture.coordinator)
+            .restore_private_contact_payments()
             .await
             .expect("restored");
         let journal = fixture.journal_snapshot().await;
@@ -4145,7 +4147,7 @@ mod tests {
         }
         fixture
             .wallet
-            .restore_private_contact_payments(&fixture.coordinator)
+            .restore_private_contact_payments()
             .await
             .expect("restored");
         assert_eq!(
@@ -4159,7 +4161,7 @@ mod tests {
             .store(false, Ordering::SeqCst);
         fixture
             .wallet
-            .restore_private_contact_payments(&fixture.coordinator)
+            .restore_private_contact_payments()
             .await
             .expect("restored");
         assert_eq!(fixture.journaled().await, 0, "discharged once flushed");
@@ -4171,7 +4173,7 @@ mod tests {
             .await;
         fixture
             .wallet
-            .restore_private_contact_payments(&fixture.coordinator)
+            .restore_private_contact_payments()
             .await
             .expect("restored");
         publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
@@ -4188,7 +4190,7 @@ mod tests {
             .expect("the entry is read back");
         fixture
             .wallet
-            .restore_private_contact_payments(&fixture.coordinator)
+            .restore_private_contact_payments()
             .await
             .expect("restored");
         assert_eq!(
@@ -4202,7 +4204,7 @@ mod tests {
             .store(false, Ordering::SeqCst);
         fixture
             .wallet
-            .restore_private_contact_payments(&fixture.coordinator)
+            .restore_private_contact_payments()
             .await
             .expect("restored");
         assert_eq!(
@@ -4218,7 +4220,7 @@ mod tests {
             .await;
         fixture
             .wallet
-            .restore_private_contact_payments(&fixture.coordinator)
+            .restore_private_contact_payments()
             .await
             .expect("restored");
         publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
@@ -4239,7 +4241,7 @@ mod tests {
             .read_back_awaiting_flush(&journal_commitment(&fixture).await));
         fixture
             .wallet
-            .restore_private_contact_payments(&fixture.coordinator)
+            .restore_private_contact_payments()
             .await
             .expect("restored");
         assert_eq!(
@@ -4257,7 +4259,7 @@ mod tests {
             .store(true, Ordering::SeqCst);
         fixture
             .wallet
-            .restore_private_contact_payments(&fixture.coordinator)
+            .restore_private_contact_payments()
             .await
             .expect("restored");
         assert_eq!(fixture.journaled().await, 1, "the buffer was lost");
@@ -4303,7 +4305,7 @@ mod tests {
         assert_eq!(fixture.journaled().await, 1);
         fixture
             .wallet
-            .restore_private_contact_payments(&fixture.coordinator)
+            .restore_private_contact_payments()
             .await
             .expect("restored");
         assert_eq!(
@@ -5375,7 +5377,7 @@ mod tests {
                         // record, then a second restoration.
                         coordinator.sync(true, &CancellationToken::new()).await;
                         restarted
-                            .restore_private_contact_payments(&coordinator)
+                            .restore_private_contact_payments()
                             .await
                             .expect("restored again from the journal");
                     }
@@ -9127,15 +9129,13 @@ mod tests {
         let (manager, alice_wallet) =
             wallet_on(persistence, ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
         let dir = tempfile::tempdir().expect("temporary shielded store");
-        let db_path = dir.path().join("tree.sqlite");
-        let coordinator = Arc::new(NetworkShieldedCoordinator::new(
-            Arc::clone(&alice_wallet.identity().sdk),
-            Network::Testnet,
-            db_path.clone(),
-            FileBackedShieldedStore::open_path(&db_path, 100).expect("the store"),
-        ));
+        manager
+            .configure_shielded(dir.path().join("tree.sqlite"))
+            .await
+            .expect("the shielded store is configured");
+        let coordinator = manager.shielded_coordinator().await.expect("coordinator");
         alice_wallet
-            .bind_shielded(&seed(ALICE_PHRASE), &[0], &coordinator)
+            .bind_shielded(&seed(ALICE_PHRASE), &[0])
             .await
             .expect("bound");
         (manager, alice_wallet, alice, bob, dir, coordinator)
@@ -9395,7 +9395,7 @@ mod tests {
         let coordinator = manager.shielded_coordinator().await.expect("coordinator");
         let alice_seed = seed(ALICE_PHRASE);
         alice_wallet
-            .bind_shielded(&alice_seed, &[0], &coordinator)
+            .bind_shielded(&alice_seed, &[0])
             .await
             .expect("bound");
         assert!(coordinator.registered_wallets().await.contains(&wallet_id));
@@ -9405,7 +9405,6 @@ mod tests {
 
         let store = coordinator.store().write().await;
         let mut send = Box::pin(alice_wallet.send_private_contact_request(
-            &coordinator,
             &alice_seed,
             0,
             &alice_id,
@@ -9441,9 +9440,12 @@ mod tests {
             .is_err(),
             "a removal waits for the payment in flight"
         );
-        let refused = tokio::time::timeout(REACHED, coordinator.clear())
-            .await
-            .expect("a Clear does not wait for the payment");
+        let refused = tokio::time::timeout(
+            REACHED,
+            coordinator.clear(&WipeCountingPersistence::default()),
+        )
+        .await
+        .expect("a Clear does not wait for the payment");
         assert!(
             matches!(
                 refused,
@@ -9456,11 +9458,9 @@ mod tests {
         // admission, as no removal is queued yet, and either returned (an
         // unchanged registration) or waits for something the payment or this
         // test holds.
-        let mut bind = Box::pin(futures::future::maybe_done(alice_wallet.bind_shielded(
-            &alice_seed,
-            &[0],
-            &coordinator,
-        )));
+        let mut bind = Box::pin(futures::future::maybe_done(
+            alice_wallet.bind_shielded(&alice_seed, &[0]),
+        ));
         let _ = futures::poll!(&mut bind);
         // Then a removal, polled until it waits: on the gate, behind the
         // payment, with nothing else in this fixture to wait for.
@@ -9504,7 +9504,7 @@ mod tests {
         );
         assert!(!coordinator.has_admitted_operation());
         coordinator
-            .clear()
+            .clear(&WipeCountingPersistence::default())
             .await
             .expect("a Clear goes through once the payment has returned");
     }
@@ -11352,15 +11352,13 @@ mod tests {
         let bob = identity(BOB_PHRASE, BOB);
         let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
         let alice_signer = signer(ALICE_PHRASE, &alice);
-        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let (manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
         let dir = tempfile::tempdir().expect("temporary shielded store");
-        let db_path = dir.path().join("tree.sqlite");
-        let coordinator = Arc::new(NetworkShieldedCoordinator::new(
-            Arc::new(dash_sdk::Sdk::new_mock()),
-            Network::Testnet,
-            db_path.clone(),
-            FileBackedShieldedStore::open_path(&db_path, 100).expect("the store"),
-        ));
+        manager
+            .configure_shielded(dir.path().join("tree.sqlite"))
+            .await
+            .expect("the shielded store");
+        let coordinator = manager.shielded_coordinator().await.expect("configured");
         let subwallet = SubwalletId::new(alice_wallet.wallet_id(), 0);
         let paid = Arc::new(Mutex::new(Vec::new()));
         let pay = {
@@ -11420,7 +11418,7 @@ mod tests {
 
         let mut cx = Context::from_waker(Waker::noop());
         let held_store = coordinator.store().write().await;
-        let mut restore = Box::pin(alice_wallet.restore_private_contact_payments(&coordinator));
+        let mut restore = Box::pin(alice_wallet.restore_private_contact_payments());
         assert!(
             restore.as_mut().poll(&mut cx).is_pending(),
             "waits for the store"
@@ -11505,9 +11503,7 @@ mod tests {
 
         let mut cx = Context::from_waker(Waker::noop());
         let held_store = fixture.coordinator.store().write().await;
-        let mut restore = Box::pin(
-            wallet.restore_pending_private_contact_requests(&fixture.coordinator, &alice_crypto),
-        );
+        let mut restore = Box::pin(wallet.restore_pending_private_contact_requests(&alice_crypto));
         assert!(
             restore.as_mut().poll(&mut cx).is_pending(),
             "waits for the store"
@@ -11709,16 +11705,15 @@ mod tests {
             .await;
             let dir = tempfile::tempdir().expect("temporary shielded store");
             let db_path = dir.path().join("tree.sqlite");
-            let coordinator = Arc::new(NetworkShieldedCoordinator::new(
-                Arc::clone(&wallet.identity().sdk),
-                Network::Testnet,
-                db_path.clone(),
-                FileBackedShieldedStore::open_path(&db_path, 100).expect("the store"),
-            ));
+            manager
+                .configure_shielded(&db_path)
+                .await
+                .expect("the shielded store");
+            let coordinator = manager.shielded_coordinator().await.expect("configured");
             // Bound, the coordinator holds the wallet's persister, on which it
             // notes the discharge.
             wallet
-                .bind_shielded(&seed(ALICE_PHRASE), &[0], &coordinator)
+                .bind_shielded(&seed(ALICE_PHRASE), &[0])
                 .await
                 .expect("bound");
             let subwallet = SubwalletId::new(wallet.wallet_id(), 0);
@@ -12223,7 +12218,7 @@ mod tests {
         // Discharged from that read-back by a restoration.
         fixture
             .wallet
-            .restore_private_contact_payments(&fixture.coordinator)
+            .restore_private_contact_payments()
             .await
             .expect("restored");
         assert!(fixture
@@ -12812,7 +12807,7 @@ mod tests {
         // submission or a restoration notes it.
         fixture
             .wallet
-            .restore_private_contact_payments(&fixture.coordinator)
+            .restore_private_contact_payments()
             .await
             .expect("restored");
         let persister = fixture.wallet.persister();
@@ -13651,7 +13646,7 @@ mod tests {
         ));
         let scan = coordinator.store().write().await;
         let deferred = wallet
-            .restore_private_payments_or_defer(&coordinator)
+            .restore_private_payments_or_defer(&coordinator, None)
             .await
             .expect("deferred for the busy store");
         deferred.abort();
@@ -13701,7 +13696,7 @@ mod tests {
         let bob = identity(BOB_PHRASE, BOB);
         let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
         let alice_signer = signer(ALICE_PHRASE, &alice);
-        let (_manager, wallet) = wallet_on(
+        let (manager, wallet) = wallet_on(
             RecordingPersistence::attesting(
                 PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
             ),
@@ -13721,13 +13716,11 @@ mod tests {
                 [],
             )
             .expect("the record damaged");
-        let coordinator = Arc::new(NetworkShieldedCoordinator::new(
-            Arc::clone(&wallet.identity().sdk),
-            Network::Testnet,
-            path.clone(),
-            FileBackedShieldedStore::open_path(&path, 100).expect("the store"),
-        ));
-        let failed = wallet.restore_private_contact_payments(&coordinator).await;
+        manager
+            .configure_shielded(&path)
+            .await
+            .expect("the shielded store");
+        let failed = wallet.restore_private_contact_payments().await;
         assert!(failed.is_err(), "{failed:?}");
         let view = wallet.identity().dashpay();
         let readiness = view
@@ -14104,13 +14097,16 @@ mod tests {
         assert!(exited.is_err(), "the process exits during the wait");
         drop(before);
 
-        let after = coordinator_at(db_path);
-        let (_restarted_manager, restarted) =
+        let (restarted_manager, restarted) =
             wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
         assert_eq!(restarted.wallet_id(), alice_wallet.wallet_id());
         assert!(!pending_to(&restarted, ALICE, &bob).await);
+        restarted_manager
+            .configure_shielded(&db_path)
+            .await
+            .expect("the shielded store");
         let restored = restarted
-            .restore_pending_private_contact_requests(&after, &alice_crypto)
+            .restore_pending_private_contact_requests(&alice_crypto)
             .await
             .expect("restored from the saved record");
         assert_eq!(restored, vec![(alice.id(), bob.id())]);
@@ -14566,7 +14562,6 @@ mod tests {
 
         // The restart: the reply is not in the store and the host restores
         // nothing; only the bind can.
-        let after = coordinator_at(db_path);
         let restarted_manager = PlatformWalletManager::new(
             Arc::new(dashpay_sdk(&[&alice, &bob], vec![], PlatformVersion::latest(), None).await),
             kept,
@@ -14620,8 +14615,16 @@ mod tests {
             "{public:?}"
         );
 
+        restarted_manager
+            .configure_shielded(&db_path)
+            .await
+            .expect("the shielded store");
+        let after = restarted_manager
+            .shielded_coordinator()
+            .await
+            .expect("configured");
         restarted
-            .bind_shielded(&seed(BOB_PHRASE), &[0], &after)
+            .bind_shielded(&seed(BOB_PHRASE), &[0])
             .await
             .expect("bound");
         assert!(
@@ -14636,7 +14639,7 @@ mod tests {
             let scan = after.store().write().await;
             tokio::time::timeout(
                 Duration::from_secs(5),
-                restarted.bind_shielded(&seed(BOB_PHRASE), &[0], &after),
+                restarted.bind_shielded(&seed(BOB_PHRASE), &[0]),
             )
             .await
             .expect("the rebind does not wait for the store")
@@ -14707,7 +14710,7 @@ mod tests {
         // Read back and recorded durably, its journal record is discharged:
         // the next restoration finds none, and the pair stays free.
         restarted
-            .restore_private_contact_payments(&after)
+            .restore_private_contact_payments()
             .await
             .expect("restored");
         assert!(

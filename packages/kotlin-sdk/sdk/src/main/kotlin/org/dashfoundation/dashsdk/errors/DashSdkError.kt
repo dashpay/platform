@@ -1036,18 +1036,27 @@ sealed class DashSdkError(
         /**
          * `ErrorShieldedOperationInProgress` (native code 84). A shielded
          * Clear was refused because a shielded operation is in flight on the
-         * wallet manager: a bind, an account being added, a token pool
-         * transfer or unshield, a DashPay profile write, a tip address
-         * preparation, or another Clear. Rust does not make Clear wait for
-         * it. Clear returned at once and changed nothing (the sync loop keeps
-         * running, no registration, note or tree leaf was touched), so the
-         * host keeps its Room rows and offers Clear again once the operation
-         * has finished. The SDK's own lifecycle guard raises it too, before
-         * Rust is asked: that one carries no payment class ([delivery] `null`,
-         * not [isRetryable]), since the class and retry are Rust's to give.
+         * wallet manager: a bind, an account being added, a spend from the
+         * pool, a shield, a token pool transfer or unshield, a DashPay
+         * profile write, a tip address preparation, or another Clear. Rust
+         * does not make Clear wait for it. Clear returned at once and changed
+         * nothing (the sync loop keeps running, no registration, note or
+         * tree leaf was touched, no Room row was deleted), so the host
+         * offers Clear again once the operation has finished.
          * ← Swift `PlatformWalletError.shieldedOperationInProgress`.
          */
         class ShieldedOperationInProgress(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorShieldedClearIncomplete` (native code 93). The last shielded
+         * Clear reset native state but did not wipe the host's shielded rows,
+         * so this shielded operation was refused before anything was read,
+         * built or sent. The refusal holds across restarts until a Clear
+         * completes: the host runs Clear again, then the operation.
+         * ← Swift `PlatformWalletError.shieldedClearIncomplete`.
+         */
+        class ShieldedClearIncomplete(message: String, cause: Throwable? = null) :
             PlatformWallet(message, cause)
 
         /**
@@ -1350,6 +1359,7 @@ sealed class DashSdkError(
             86 -> PlatformWallet.ShieldedTipRecipientMismatch(message, cause) // ErrorShieldedTipRecipientMismatch
             87 -> PlatformWallet.ShieldedBalanceBusy(message, cause) // ErrorShieldedBalanceBusy
             91 -> PlatformWallet.ShieldedIdentityCreateInputsConsumed(message, cause) // ErrorShieldedIdentityCreateInputsConsumed
+            93 -> PlatformWallet.ShieldedClearIncomplete(message, cause) // ErrorShieldedClearIncomplete
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
                 // real discriminator.
