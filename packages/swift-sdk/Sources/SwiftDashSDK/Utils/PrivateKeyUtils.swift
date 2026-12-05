@@ -269,6 +269,9 @@ public enum KeySizeValidator {
         case .mlKem768, .mlKem1024:
             // The size is dpp's KeyType::private_key_size (the seed the key pair expands from).
             return Int(dash_sdk_key_type_private_key_size(keyType.rawValue))
+        case .slhDsaSha2128s:
+            // The size is dpp's KeyType::private_key_size (the seed the key pair is generated from).
+            return Int(dash_sdk_key_type_private_key_size(keyType.rawValue))
         }
     }
 

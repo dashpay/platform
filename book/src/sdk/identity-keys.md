@@ -134,6 +134,7 @@ The `KeyType` enum determines the cryptographic algorithm and key size:
 | `ML_DSA_65` | 5 | 1,952 bytes | Yes | ML-DSA-65 (FIPS 204), secure against a quantum computer. From protocol version 16. |
 | `ML_KEM_768` | 6 | 1,184 bytes | No | ML-KEM-768 (FIPS 203) encapsulation key, to encrypt to. Signs nothing. From protocol version 16. |
 | `ML_KEM_1024` | 7 | 1,568 bytes | No | ML-KEM-1024 (FIPS 203) encapsulation key, to encrypt to. Signs nothing. From protocol version 16. |
+| `SLH_DSA_SHA2_128S` | 8 | 32 bytes | Yes | SLH-DSA-SHA2-128s (FIPS 205), hash-based and secure against a quantum computer. From protocol version 16. |
 
 An `ML_DSA_65` key trades size for security against a quantum computer: its public key is
 1,952 bytes and each of its signatures is 3,309 bytes, against 33 and 65 bytes for
@@ -175,11 +176,34 @@ the one implementation: `encapsulate`, `decapsulate`, `encapsulation_key_from_se
 Platform stores and validates these keys. No system contract encrypts to them yet: DashPay
 still uses `ECDSA_SECP256K1` keys.
 
+An `SLH_DSA_SHA2_128S` key is the second post-quantum signing type. SLH-DSA-SHA2-128s
+(FIPS 205) rests on SHA-256 alone, so it stays sound if the lattice problems `ML_DSA_65`
+depends on are broken. Its public key is 32 bytes and each of its signatures is 7,856 bytes.
+Checking one is fast and making one is slow: about 75 milliseconds on an Apple M5 processor,
+and about 320 with its SHA-256 instructions left unused. It suits the master key and other
+keys that sign seldom, and is a poor choice for a key that signs documents all day. Its
+private key is a 32 byte seed: HKDF-SHA256 with no salt and the info `SLH-DSA-SHA2-128s`
+expands it into the 48 bytes `SK.seed || SK.prf || PK.seed` the key pair is generated from.
+The seed must be a secret of its own, fresh random bytes or a key the wallet derives for this
+purpose alone. A seed that is also the private key of an ECDSA key falls with that key, so
+it gives no protection against a quantum computer. A signature is over the signable bytes
+themselves, in the pure scheme with the empty context string and the deterministic variant,
+the same choices `ML_DSA_65` makes.
+It follows the rules of `ML_DSA_65`: active from protocol version 16, registered for
+`AUTHENTICATION` or `TRANSFER` and refused for `ENCRYPTION` and `DECRYPTION` (10540), with
+its own emergency switch, `KeyTypeSlhDsaSha2128s`.
+
+A state transition is at most 20,480 bytes, which holds two signatures of this type and not
+three. A transition signed with an `SLH_DSA_SHA2_128S` key can therefore add one more key of
+the type, and one signed with an ECDSA key can add two; an identity create registers at most
+two. A transition past the limit is refused without a fee
+(`StateTransitionMaxSizeExceededError`, 10602), and the remaining keys go in a later update.
+
 ### Unique vs Non-Unique Keys
 
 This distinction is critical for understanding how keys are stored and enforced:
 
-- **Unique key types** (ECDSA_SECP256K1, BLS12_381, ML_DSA_65): The full public key is stored, and
+- **Unique key types** (ECDSA_SECP256K1, BLS12_381, ML_DSA_65, SLH_DSA_SHA2_128S): The full public key is stored, and
   Platform enforces that no two identities can register the same public key. This is
   checked in both the unique and non-unique hash tables during insertion. If identity A
   registers an ECDSA key, identity B cannot register the same key bytes.
@@ -357,6 +381,7 @@ All key types are hashed to 20 bytes for storage in the hash tables:
 - **BLS12_381** (48 bytes): `RIPEMD160(SHA256(pubkey))`
 - **ML_DSA_65** (1,952 bytes): `RIPEMD160(SHA256(pubkey))`
 - **ML_KEM_768** (1,184 bytes) and **ML_KEM_1024** (1,568 bytes): `RIPEMD160(SHA256(pubkey))`
+- **SLH_DSA_SHA2_128S** (32 bytes): `RIPEMD160(SHA256(pubkey))`
 - **ECDSA_HASH160** (20 bytes): stored as-is (already a hash)
 - **BIP13_SCRIPT_HASH** (20 bytes): stored as-is
 - **EDDSA_25519_HASH160** (20 bytes): stored as-is

@@ -84,6 +84,7 @@ use platform_version::TryIntoPlatformVersioned;
 use platform_version::version::PlatformVersion;
 use crate::drive::Drive;
 use crate::drive::identity::key::fetch::IdentityKeysRequest;
+use crate::verify::contract::ProvedContractBytes;
 use crate::verify::RootHash;
 use dpp::state_transition::batch_transition::token_cancel_order_transition::v0::v0_methods::TokenCancelOrderTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_place_ask_transition::v0::v0_methods::TokenPlaceAskTransitionV0Methods;
@@ -150,6 +151,53 @@ fn first_mismatch_with_carried(
 }
 
 impl Drive {
+    /// The contract a create or update transition carries, as its proof holds it: the root the
+    /// proof computes to and the bytes of the contract, not read. The proof is read as the one
+    /// of the contract with the carried id, keeping its history or not as the carried contract
+    /// says.
+    fn verify_carried_contract_bytes(
+        proof: &[u8],
+        carried: &DataContractInSerializationFormat,
+        carries_owner_balance: bool,
+        platform_version: &PlatformVersion,
+    ) -> Result<(RootHash, Option<ProvedContractBytes>), Error> {
+        Drive::verify_contract_bytes(
+            proof,
+            Some(carried.config().keeps_history()),
+            carries_owner_balance,
+            true,
+            carried.id().into_buffer(),
+            platform_version,
+        )
+    }
+
+    /// The root the proof of a contract create or update computes to, with no contract built,
+    /// and `None` for any other transition. See
+    /// `Drive::verify_state_transition_proof_root_before_contract_build`.
+    pub(super) fn verify_state_transition_proof_root_before_contract_build_v0(
+        state_transition: &StateTransition,
+        proof: &[u8],
+        carries_owner_balance: bool,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<RootHash>, Error> {
+        let carried = match state_transition {
+            StateTransition::DataContractCreate(data_contract_create) => {
+                data_contract_create.data_contract()
+            }
+            StateTransition::DataContractUpdate(data_contract_update) => {
+                data_contract_update.data_contract()
+            }
+            _ => return Ok(None),
+        };
+        let (root_hash, _) = Self::verify_carried_contract_bytes(
+            proof,
+            carried,
+            carries_owner_balance,
+            platform_version,
+        )?;
+        Ok(Some(root_hash))
+    }
+
     /// The verification of generations 0 and 1 of
     /// `verify_state_transition_was_executed_with_proof`. With
     /// `carries_owner_balance` (a producer at `prove_state_transition` generation
@@ -174,18 +222,15 @@ impl Drive {
         let (root_hash, result) = match state_transition {
             StateTransition::DataContractCreate(data_contract_create) => {
                 // we expect to get a contract that matches the state transition
-                let keeps_history = data_contract_create
-                    .data_contract()
-                    .config()
-                    .keeps_history();
-                let (root_hash, contract) = Drive::verify_contract(
+                let (root_hash, contract) = Self::verify_carried_contract_bytes(
                     proof,
-                    Some(keeps_history),
+                    data_contract_create.data_contract(),
                     carries_owner_balance,
-                    true,
-                    data_contract_create.data_contract().id().into_buffer(),
                     platform_version,
                 )?;
+                let contract = contract
+                    .map(|bytes| bytes.into_contract(platform_version))
+                    .transpose()?;
                 let contract = contract.ok_or(Error::Proof(ProofError::IncorrectProof(format!("proof did not contain contract with id {} expected to exist because of state transition (create)", data_contract_create.data_contract().id()))))?;
                 if let Some(mismatch) = first_mismatch_with_carried(
                     &contract,
@@ -199,18 +244,15 @@ impl Drive {
             }
             StateTransition::DataContractUpdate(data_contract_update) => {
                 // we expect to get a contract that matches the state transition
-                let keeps_history = data_contract_update
-                    .data_contract()
-                    .config()
-                    .keeps_history();
-                let (root_hash, contract) = Drive::verify_contract(
+                let (root_hash, contract) = Self::verify_carried_contract_bytes(
                     proof,
-                    Some(keeps_history),
+                    data_contract_update.data_contract(),
                     carries_owner_balance,
-                    true,
-                    data_contract_update.data_contract().id().into_buffer(),
                     platform_version,
                 )?;
+                let contract = contract
+                    .map(|bytes| bytes.into_contract(platform_version))
+                    .transpose()?;
                 let contract = contract.ok_or(Error::Proof(ProofError::IncorrectProof(format!("proof did not contain contract with id {} expected to exist because of state transition (update", data_contract_update.data_contract().id()))))?;
                 if let Some(mismatch) = first_mismatch_with_carried(
                     &contract,
@@ -4395,7 +4437,19 @@ mod tests {
             "expected verification to succeed, got: {:?}",
             result.err()
         );
-        let (_root_hash, proof_result) = result.unwrap();
+        let (root_hash, proof_result) = result.unwrap();
+        // The root alone, read before the contract is built, is the root the verification
+        // gives
+        assert_eq!(
+            Drive::verify_state_transition_proof_root_before_contract_build(
+                &st,
+                &proof,
+                platform_version,
+                platform_version,
+            )
+            .expect("expected the proof to give its root"),
+            Some(root_hash)
+        );
         // The proven contract body equaling the update's target does not
         // prove that THIS update executed (the version may predate the
         // request), so the outcome is a snapshot, not execution evidence.
@@ -4414,6 +4468,142 @@ mod tests {
                 other
             ),
         }
+    }
+
+    /// The proof of a contract create or update carries a contract, which its verification
+    /// builds: its root can be read first, with nothing built. That holds where the bytes the
+    /// proof carries are no contract, which the verification itself refuses. A transition of
+    /// another kind carries no contract, and has no root to read first.
+    #[test]
+    fn should_read_the_root_of_a_contract_proof_before_any_contract_is_built() {
+        use crate::drive::contract::paths::contract_root_path;
+        use crate::error::drive::DriveError;
+        use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
+        use dpp::state_transition::data_contract_create_transition::DataContractCreateTransitionV0;
+        use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransitionV0;
+        use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
+        use dpp::state_transition::state_transitions::identity::identity_create_transition::v0::IdentityCreateTransitionV0;
+        use grovedb::Element;
+
+        let (drive, contract) = setup_drive_and_contract();
+        let platform_version = PlatformVersion::latest();
+        let mut owner = Identity::random_identity(2, Some(21), platform_version)
+            .expect("expected a random identity");
+        owner.set_id(contract.owner_id());
+        drive
+            .add_new_identity(
+                owner,
+                false,
+                &BlockInfo::default(),
+                true,
+                None,
+                platform_version,
+            )
+            .expect("expected to add the contract owner");
+        let carried = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+            &contract,
+            platform_version,
+        )
+        .expect("expected the contract in the format a transition carries");
+        let create = StateTransition::DataContractCreate(DataContractCreateTransition::V0(
+            DataContractCreateTransitionV0 {
+                data_contract: carried.clone(),
+                identity_nonce: 0,
+                user_fee_increase: 0,
+                signature_public_key_id: 0,
+                signature: Default::default(),
+            },
+        ));
+        let update = StateTransition::DataContractUpdate(DataContractUpdateTransition::V0(
+            DataContractUpdateTransitionV0 {
+                identity_contract_nonce: 0,
+                data_contract: carried,
+                user_fee_increase: 0,
+                signature_public_key_id: 0,
+                signature: Default::default(),
+            },
+        ));
+
+        // State holds bytes that are no contract where it held the contract
+        drive
+            .grove_insert(
+                (&contract_root_path(contract.id().as_bytes())).into(),
+                &[0],
+                Element::Item(vec![0xff; 40], None),
+                None,
+                None,
+                &mut vec![],
+                &platform_version.drive,
+            )
+            .expect("expected to replace the stored contract");
+        let state_root_hash = drive
+            .grove
+            .root_hash(None, &platform_version.drive.grove_version)
+            .unwrap()
+            .expect("expected the root hash of state");
+
+        let known_contracts_provider_fn: &ContractLookupFn = &|_id| Ok(None);
+        for transition in [&create, &update] {
+            let proof = drive
+                .prove_state_transition(transition, None, platform_version)
+                .expect("expected to prove the transition")
+                .into_data()
+                .expect("expected proof bytes");
+
+            assert_eq!(
+                Drive::verify_state_transition_proof_root_before_contract_build(
+                    transition,
+                    &proof,
+                    platform_version,
+                    platform_version,
+                )
+                .expect("expected the proof to give its root, no contract being read"),
+                Some(state_root_hash)
+            );
+            Drive::verify_state_transition_was_executed_with_proof(
+                transition,
+                &BlockInfo::default(),
+                &proof,
+                known_contracts_provider_fn,
+                platform_version,
+            )
+            .expect_err("the verification builds the contract, and refuses bytes that are none");
+        }
+
+        let identity_create = StateTransition::IdentityCreate(IdentityCreateTransition::V0(
+            IdentityCreateTransitionV0::default(),
+        ));
+        assert_eq!(
+            Drive::verify_state_transition_proof_root_before_contract_build(
+                &identity_create,
+                &[],
+                platform_version,
+                platform_version,
+            )
+            .expect("a transition carrying no contract has no proof to read first"),
+            None
+        );
+
+        // A generation of the verifier this build does not know is refused
+        let mut unknown_verifier = platform_version.clone();
+        unknown_verifier
+            .drive
+            .methods
+            .verify
+            .state_transition
+            .verify_state_transition_was_executed_with_proof = 255;
+        assert!(matches!(
+            Drive::verify_state_transition_proof_root_before_contract_build(
+                &identity_create,
+                &[],
+                platform_version,
+                &unknown_verifier,
+            ),
+            Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                received: 255,
+                ..
+            }))
+        ));
     }
 
     // -----------------------------------------------------------------------

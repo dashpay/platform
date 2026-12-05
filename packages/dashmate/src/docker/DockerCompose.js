@@ -8,10 +8,14 @@ import util from 'node:util';
 import semver from 'semver';
 
 import { PACKAGE_ROOT_DIR } from '../constants.js';
+import sanitizeRemoteText from '../util/sanitizeRemoteText.js';
+import { formatImagePlatform, getInspectedImagePlatform, parseImagePlatform } from './imagePlatform.js';
 import ContainerIsNotPresentError from './errors/ContainerIsNotPresentError.js';
 import DockerComposeError from './errors/DockerComposeError.js';
 import ServiceAlreadyRunningError from './errors/ServiceAlreadyRunningError.js';
 import ServiceIsNotRunningError from './errors/ServiceIsNotRunningError.js';
+
+const COMPOSE_MIN_VERSION_FOR_DEFAULT_PLATFORM = '2.14.2';
 
 export default class DockerCompose {
   /**
@@ -41,6 +45,8 @@ export default class DockerCompose {
    */
   #isDockerSetupVerified = false;
 
+  #composeVersion;
+
   /**
    * @type {Error}
    */
@@ -62,18 +68,25 @@ export default class DockerCompose {
   #getServiceList;
 
   /**
+   * @type {dockerPull}
+   */
+  #dockerPull;
+
+  /**
    * @param {Docker} docker
    * @param {StartedContainers} startedContainers
    * @param {HomeDir} homeDir
    * @param {generateEnvs} generateEnvs
    * @param {getServiceList} getServiceList
+   * @param {dockerPull} dockerPull
    */
-  constructor(docker, startedContainers, homeDir, generateEnvs, getServiceList) {
+  constructor(docker, startedContainers, homeDir, generateEnvs, getServiceList, dockerPull) {
     this.#docker = docker;
     this.#startedContainers = startedContainers;
     this.#homeDir = homeDir;
     this.#generateEnvs = generateEnvs;
     this.#getServiceList = getServiceList;
+    this.#dockerPull = dockerPull;
   }
 
   /**
@@ -691,6 +704,134 @@ export default class DockerCompose {
   }
 
   /**
+   * Pull images required by the config that are not present on the host
+   *
+   * Docker Compose pulls a missing image only when it creates the container,
+   * which during a restart happens after the node has already been stopped.
+   * A failed pull would then leave the node down, so images are fetched
+   * upfront and the caller can abort while the node is still running.
+   *
+   * @param {Config|Config[]} configOrGroup
+   * @param {Object} [options]
+   * @param {string[]} [options.profiles] - Filter by profiles
+   * @param {function} [options.onProgress] - Called with pull progress messages
+   * @return {Promise<string[]>} images that have been pulled
+   */
+  async pullMissingImages(configOrGroup, { profiles = [], onProgress = undefined } = {}) {
+    await this.throwErrorIfNotInstalled();
+
+    const defaultPlatform = process.env.DOCKER_DEFAULT_PLATFORM;
+    if (defaultPlatform && (!this.#composeVersion
+      || semver.lt(this.#composeVersion, COMPOSE_MIN_VERSION_FOR_DEFAULT_PLATFORM))) {
+      throw new Error('To restart, unset DOCKER_DEFAULT_PLATFORM or upgrade Docker Compose '
+        + `to ${COMPOSE_MIN_VERSION_FOR_DEFAULT_PLATFORM} or higher so container creation honors the requested platform.`);
+    }
+
+    const platform = parseImagePlatform(defaultPlatform);
+    const configs = Array.isArray(configOrGroup) ? configOrGroup : [configOrGroup];
+    let serviceList = configs.flatMap((config) => this.#getServiceList(config));
+
+    if (profiles.length > 0) {
+      // Compose creates a service when one of its profiles is enabled, and
+      // always creates a service that declares no profiles at all
+      serviceList = serviceList.filter((service) => service.profiles.length === 0
+        || service.profiles.some((profile) => profiles.includes(profile)));
+    }
+
+    const localImages = new Set();
+    const remoteImages = new Set();
+    for (const service of serviceList) {
+      if (service.isBuiltLocally) {
+        localImages.add(service.localBuildImage);
+      } else {
+        remoteImages.add(service.image);
+      }
+    }
+
+    // All members share one Docker host. A registry pull must never supply
+    // a tag that another active service expects from a local source build.
+    for (const image of localImages) {
+      const reason = await this.#imageUnavailableReason(image, platform);
+      if (reason) {
+        throw new Error(`Locally built image ${image} ${reason}`);
+      }
+      remoteImages.delete(image);
+    }
+
+    const pulledImages = [];
+
+    for (const image of remoteImages) {
+      if (!await this.#imageUnavailableReason(image, platform)) {
+        continue;
+      }
+
+      try {
+        await this.#dockerPull(image, (message) => {
+          if (onProgress && message?.status) {
+            const progress = message.progress ? ` ${message.progress}` : '';
+
+            onProgress(`${image}: ${message.status}${progress}`);
+          }
+        }, platform && formatImagePlatform(platform));
+      } catch (e) {
+        throw new Error(`Failed to pull image ${image}: ${e.message}`);
+      }
+
+      // Docker can report a successful pull without producing the image,
+      // and the whole point of pulling here is to know the image is on the host
+      const reason = await this.#imageUnavailableReason(image, platform);
+      if (reason) {
+        throw new Error(`Failed to pull image ${image}: it ${platform ? reason : 'is still not present on the host'}`);
+      }
+
+      pulledImages.push(image);
+    }
+
+    return pulledImages;
+  }
+
+  /**
+   * @private
+   * @param {string} image
+   * @param {{os: string, architecture: string, variant?: string}} [platform]
+   * @return {Promise<string|null>} reason the image is unavailable, or null when ready
+   */
+  async #imageUnavailableReason(image, platform) {
+    try {
+      if (!platform) {
+        await this.#docker.getImage(image).inspect();
+        return null;
+      }
+
+      // Dockerode's image.inspect route drops query options. The modem serializes
+      // the OCI selector when the route includes its query delimiter.
+      const metadata = await new Promise((resolve, reject) => {
+        this.#docker.modem.dial({
+          path: `/images/${encodeURIComponent(image)}/json?`,
+          method: 'GET',
+          options: { platform },
+          statusCodes: { 200: true, 404: 'no such image', 500: 'server error' },
+        }, (err, response) => (err ? reject(err) : resolve(response)));
+      });
+
+      // Engines before API 1.49 ignore the inspect selector.
+      const actual = getInspectedImagePlatform(metadata);
+      const target = formatImagePlatform(platform);
+      if (!actual) {
+        return `has no verifiable platform metadata for ${target}`;
+      }
+      const observed = formatImagePlatform(actual);
+      return observed === target ? null : `has platform ${sanitizeRemoteText(observed)}, expected ${target}`;
+    } catch (e) {
+      if (e.statusCode === 404) {
+        return platform ? `is missing for ${formatImagePlatform(platform)}` : 'is missing on the host';
+      }
+
+      throw new Error(`Failed to check image ${image}: ${sanitizeRemoteText(e.message)}`);
+    }
+  }
+
+  /**
    * Logs
    *
    * @param {Config} config
@@ -821,6 +962,7 @@ export default class DockerCompose {
       throw new Error(`Docker Compose V2 is not available in your system. Please follow instructions ${dockerComposeInstallLink}`);
     }
 
+    this.#composeVersion = typeof version === 'string' ? semver.parse(version.trim()) : null;
     if (typeof version !== 'string') {
       if (process.env.DEBUG) {
         // eslint-disable-next-line no-console
@@ -830,7 +972,9 @@ export default class DockerCompose {
       return;
     }
 
-    const parsedVersion = semver.coerce(version);
+    // Keep the permissive minimum-version check for ordinary Compose operations.
+    // Only a complete version from "compose version --short" can confirm feature support.
+    const parsedVersion = this.#composeVersion ?? semver.coerce(version);
 
     if (parsedVersion === null) {
       if (process.env.DEBUG) {
@@ -841,7 +985,7 @@ export default class DockerCompose {
       return;
     }
 
-    if (semver.lt(parsedVersion, DockerCompose.DOCKER_COMPOSE_MIN_VERSION)) {
+    if (parsedVersion.compareMain(DockerCompose.DOCKER_COMPOSE_MIN_VERSION) < 0) {
       throw new Error(`Update Docker Compose to version ${DockerCompose.DOCKER_COMPOSE_MIN_VERSION} or higher. Please follow instructions ${dockerComposeInstallLink}`);
     }
   }

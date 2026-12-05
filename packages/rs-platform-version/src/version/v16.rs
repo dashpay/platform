@@ -189,7 +189,37 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - A rewritten contract keeps its element flags and never takes more bytes than it did.
 ///      No fee is charged or refunded for the difference.
 ///
-/// 7. **Token listings**: three token transitions of a batch, `TokenPlaceAsk` (lists an amount
+/// 7. **SLH_DSA_SHA2_128S identity keys**: a second key type whose signatures stay secure
+///    against a quantum computer, the SLH-DSA-SHA2-128s scheme of FIPS 205, exists from this
+///    version (`SLH_DSA_SHA2_128S_KEY_INITIAL_PROTOCOL_VERSION`). It rests on SHA-256 alone and
+///    not on the lattice problems ML_DSA_65 does, at the price of a 7,856 byte signature that
+///    is slow to make, so it suits a master key and other keys that sign seldom. Like note 4 it
+///    names no table of its own: the key type is refused while a transition is decoded, so
+///    every method reads it only from this version on.
+///    - `KeyType::SLH_DSA_SHA2_128S` is 8. Its data is the 32 byte public key, and its
+///      signature is 7,856 bytes over the signable bytes themselves:
+///      the pure scheme with the empty context string, as for ML_DSA_65. Like an ML_DSA_65 key
+///      it belongs to one identity and is found by its hash.
+///    - A transition registering one (`IdentityCreate`, `IdentityUpdate`,
+///      `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool`) is not active before
+///      this version and is refused unpaid there (`StateTransitionNotActiveError`, 10603).
+///    - Key structure validation 1 refuses key data that is not 32 bytes
+///      (`InvalidIdentityPublicKeyDataError`, 10511), and a key of the type registered for
+///      ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540).
+///    - A proof of possession that does not verify is `BasicSLHDSAError` (20020), and a
+///      transition signature that does not verify is `InvalidStateTransitionSignatureError`
+///      (20002), as for the other key types.
+///    - No limit is added for the signature's size. `max_state_transition_size` (20,480 bytes)
+///      holds two signatures of the type and not three: a transition signed with such a key
+///      can add one more, and one signed with a smaller key can add two. A larger transition
+///      is refused unpaid while it is decoded (`StateTransitionMaxSizeExceededError`, 10602),
+///      as any oversized transition is.
+///    - Checking one signature costs `verify_signature_slh_dsa_sha2_128s`, 75,000 credits, a
+///      new entry of the signature fee table that no earlier version reads.
+///    - The key type has its own emergency switch, `KeyTypeSlhDsaSha2128s` (id 12, note 2), so
+///      the evonodes can pause or turn off the scheme alone.
+///
+/// 8. **Token listings**: three token transitions of a batch, `TokenPlaceAsk` (lists an amount
 ///    of a tradeable token at a price in credits per whole token and moves it into escrow),
 ///    `TokenFillAsk` (buys part or all of a listing, paying the seller the change in the
 ///    listing's rounded-up running total) and `TokenCancelOrder` (returns what an order holds to
@@ -221,12 +251,12 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      `advanced_structure` 2, state validation 0 and the transformer 0) gain only their arms,
 ///      which nothing reaches below this version.
 ///
-/// 8. **Token offers**: `TokenPlaceBid` (offers credits per whole token for an amount of a
+/// 9. **Token offers**: `TokenPlaceBid` (offers credits per whole token for an amount of a
 ///    tradeable token, moving what the offer is worth, rounded up, from the buyer's balance into
 ///    the offer's escrow) and `TokenFillBid` (sells part or all of the amount still wanted, paid
 ///    the change in the offer's running total rounded down out of the escrow); a
 ///    `TokenCancelOrder` of the `bid` side returns the escrow. Refused below this version by the
-///    same `is_allowed` gate as the listings (note 7).
+///    same `is_allowed` gate as the listings (note 8).
 ///    - An offer's terms are checked as a listing's are, and like a listing it names no
 ///      decimals: it records the token's decimals when it is placed (v15 note 15), its escrow is
 ///      worked out at them (an offer worth more than an order holds bumps the nonce with
@@ -238,35 +268,35 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - A sale reads the token's minimum fill as the token has it then.
 ///    - Their validations and converters are 0 in every table.
 ///
-/// 9. **Token marketplace history**: `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects the token
-///    history contract v3, v2 plus the `orderPlaced`, `orderFilled` and `orderCancelled` document
-///    types. A chain born at this version stores it at genesis, and `transition_to_version_16`
-///    applies it keeping the stored contract's storage ownership, as `transition_to_version_14`
-///    did for v2, stored as its typed definitions like every system contract from this version
-///    (note 6). The marketplace transitions of a token that keeps transfer history write the
-///    matching history document. Protocol v15 and earlier keep v2 (`token_history: 2`).
+/// 10. **Token marketplace history**: `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects the token
+///     history contract v3, v2 plus the `orderPlaced`, `orderFilled` and `orderCancelled` document
+///     types. A chain born at this version stores it at genesis, and `transition_to_version_16`
+///     applies it keeping the stored contract's storage ownership, as `transition_to_version_14`
+///     did for v2, stored as its typed definitions like every system contract from this version
+///     (note 6). The marketplace transitions of a token that keeps transfer history write the
+///     matching history document. Protocol v15 and earlier keep v2 (`token_history: 2`).
 ///
-/// 10. **A frozen identity's listings are destroyed with its balance**: a `TokenDestroyFrozenFunds`
-///    also destroys what the frozen identity's open listings of the token hold in escrow, which
-///    its balance no longer holds.
-///    - The transformer reads up to `max_frozen_listings_destroyed_per_transition` (16,
-///      `SYSTEM_LIMITS_V6`, `None` in every earlier table) of them, oldest first, through
-///      `order_escrow.fetch_frozen_listings` `Some(0)` (`DRIVE_TOKEN_METHOD_VERSIONS_V3`, `None`
-///      before), billed to the transition; another destroy takes the next ones. A group destroy
-///      reads them at the signature that proposes it and at the one that completes it.
-///    - `token_destroy_frozen_funds_transition` 1 (`DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6`)
-///      deletes their `ask` documents, removes their escrow and lowers the supply once by the
-///      balance and the escrow together (`TokenDestroyFrozenHolding`); generation 0, which
-///      protocol v15 and earlier keep, destroys the balance alone.
-///    - The deleted listings share their owner's index trees, so a batch's document adds,
-///      updates, deletes and force deletes are built against its earlier operations
-///      (`lower_document_operation` 1, `DRIVE_VERSION_V11`): deletes that empty a tree together
-///      remove it and refund it, and an insert into a tree an earlier delete of the batch empties
-///      keeps the tree. Protocol v15 and earlier keep `lower_document_operation` 0, which builds
-///      only a delete of a type that keeps history against the batch.
+/// 11. **A frozen identity's listings are destroyed with its balance**: a `TokenDestroyFrozenFunds`
+///     also destroys what the frozen identity's open listings of the token hold in escrow, which
+///     its balance no longer holds.
+///     - The transformer reads up to `max_frozen_listings_destroyed_per_transition` (16,
+///       `SYSTEM_LIMITS_V6`, `None` in every earlier table) of them, oldest first, through
+///       `order_escrow.fetch_frozen_listings` `Some(0)` (`DRIVE_TOKEN_METHOD_VERSIONS_V3`, `None`
+///       before), billed to the transition; another destroy takes the next ones. A group destroy
+///       reads them at the signature that proposes it and at the one that completes it.
+///     - `token_destroy_frozen_funds_transition` 1 (`DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6`)
+///       deletes their `ask` documents, removes their escrow and lowers the supply once by the
+///       balance and the escrow together (`TokenDestroyFrozenHolding`); generation 0, which
+///       protocol v15 and earlier keep, destroys the balance alone.
+///     - The deleted listings share their owner's index trees, so a batch's document adds,
+///       updates, deletes and force deletes are built against its earlier operations
+///       (`lower_document_operation` 1, `DRIVE_VERSION_V11`): deletes that empty a tree together
+///       remove it and refund it, and an insert into a tree an earlier delete of the batch empties
+///       keeps the tree. Protocol v15 and earlier keep `lower_document_operation` 0, which builds
+///       only a delete of a type that keeps history against the batch.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
-    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); fetch_frozen_listings Some(0), token_destroy_frozen_funds_transition 1 and lower_document_operation 1 (note 10); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
+    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); fetch_frozen_listings Some(0), token_destroy_frozen_funds_transition 1 and lower_document_operation 1 (note 11); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2)
         validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2)
@@ -278,7 +308,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
         ..PLATFORM_V15.dpp
     },
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_frozen_listings_destroyed_per_transition caps a destroy at 16 listings (note 10)
-    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1); the token history contract v3 records the marketplace's events (note 9)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_frozen_listings_destroyed_per_transition caps a destroy at 16 listings (note 11)
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1); the token history contract v3 records the marketplace's events (note 10)
     ..PLATFORM_V15
 };

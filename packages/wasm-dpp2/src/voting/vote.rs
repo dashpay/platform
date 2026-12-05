@@ -43,7 +43,8 @@ export type EmergencySwitchName =
     | "assetLockFunding"
     | "keyTypeMlDsa65"
     | "keyTypeMlKem768"
-    | "keyTypeMlKem1024";
+    | "keyTypeMlKem1024"
+    | "keyTypeSlhDsaSha2128s";
 
 /**
  * Vote serialized as a plain object.
