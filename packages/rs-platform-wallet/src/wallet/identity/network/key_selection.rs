@@ -1,10 +1,13 @@
 //! Choosing an authentication key to sign with, now that a key may carry limits or contract
 //! bounds, and may be of a post-quantum type.
 
+use dpp::data_contract::TokenContractPosition;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
-use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
+use dpp::identity::identity_public_key::contract_bounds::{
+    BatchedTransitionBoundsCheck, ContractBounds,
+};
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::prelude::Identifier;
@@ -105,27 +108,27 @@ pub(crate) fn unbound_authentication_key<'a>(
 }
 
 /// The first AUTHENTICATION key of `identity` at one of `security_levels` and of one of
-/// `key_types` that may sign a token transition of `token_contract_id` and that `signer` can
-/// sign with: a key without contract bounds, or one bound to that whole contract. A key bound
-/// to a document type never covers a token operation, and a contract group bound is answered
-/// by group membership, state the wallet does not hold; both are passed over, as is a key bound
-/// to another contract. Taken in the order of [`usable_authentication_key`].
+/// `key_types` that may sign an operation on the token at `token_contract_position` of
+/// `token_contract_id` and that `signer` can sign with: a key without contract bounds, or one
+/// whose bounds DPP allows for that token (`ContractBounds::check_token_operation`, the rule
+/// consensus applies to a token transition). A contract group bound is answered by group
+/// membership, state the wallet does not hold, so a group-bound key is passed over. Taken in
+/// the order of [`usable_authentication_key`].
 pub(crate) fn token_authentication_key<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
     token_contract_id: Identifier,
+    token_contract_position: TokenContractPosition,
     security_levels: &[SecurityLevel],
     key_types: &[KeyType],
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
     first_signable_key(identity, signer, key_types, |key| {
         key.purpose() == Purpose::AUTHENTICATION
             && security_levels.contains(&key.security_level())
-            && match key.contract_bounds() {
-                None => true,
-                Some(ContractBounds::SingleContract { id }) => *id == token_contract_id,
-                Some(ContractBounds::SingleContractDocumentType { .. })
-                | Some(ContractBounds::ContractGroup { .. }) => false,
-            }
+            && key.contract_bounds().is_none_or(|bounds| {
+                bounds.check_token_operation(token_contract_id, token_contract_position)
+                    == BatchedTransitionBoundsCheck::Allowed
+            })
     })
 }
 
@@ -663,6 +666,7 @@ mod tests {
             &identity,
             &KeyFilter(|_| true),
             Identifier::from(CONTRACT),
+            0,
             &[SecurityLevel::CRITICAL],
             &SIGNING_KEY_TYPES,
         )

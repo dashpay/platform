@@ -15,7 +15,7 @@
 use super::super::{token_authentication_key, SIGNING_KEY_TYPES};
 use std::sync::Arc;
 
-use dpp::data_contract::DataContract;
+use dpp::data_contract::{DataContract, TokenContractPosition};
 use dpp::identity::signer::Signer;
 use dpp::identity::{IdentityPublicKey, SecurityLevel};
 use dpp::prelude::Identifier;
@@ -32,7 +32,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ///
     /// Key selection is a fixed canonical policy: `Purpose::AUTHENTICATION`
     /// at `SecurityLevel::CRITICAL`, of a type in `SIGNING_KEY_TYPES`, without
-    /// contract bounds or bound to `token_contract_id`.
+    /// contract bounds or with bounds DPP allows for the token at
+    /// `token_contract_position` of `token_contract_id`.
     /// Callers that pass a `signing_key_id` over FFI are advisory —
     /// this Rust path is authoritative and Drive validates the chosen
     /// key matches what the state transition needs.
@@ -40,6 +41,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         &self,
         identity_id: &Identifier,
         token_contract_id: Identifier,
+        token_contract_position: TokenContractPosition,
         signer: &impl Signer<IdentityPublicKey>,
     ) -> Result<IdentityPublicKey, PlatformWalletError> {
         let wm = self.wallet_manager.read().await;
@@ -59,6 +61,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             &identity,
             signer,
             token_contract_id,
+            token_contract_position,
             &[SecurityLevel::CRITICAL],
             &SIGNING_KEY_TYPES,
         )?
@@ -121,7 +124,7 @@ mod signing_tests {
         let signer = lock_checking_signer(wallet.identity());
         let error = wallet
             .identity()
-            .token_resolve_signing_key(&Identifier::default(), Identifier::default(), &signer)
+            .token_resolve_signing_key(&Identifier::default(), Identifier::default(), 0, &signer)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("available to signer"), "{error}");
