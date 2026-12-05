@@ -41,7 +41,7 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use dashcore::OutPoint;
 use dpp::address_funds::{OrchardAddress, PlatformAddress, ORCHARD_ADDRESS_SIZE};
 
-use crate::changeset::{ShieldedRecipientRaw, SHIELDED_RECIPIENT_SIZE};
+use crate::changeset::{AssetLockRecipient, ShieldedRecipientRaw, SHIELDED_RECIPIENT_SIZE};
 use dpp::asset_lock::StoredAssetLockInfo;
 use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::fee::Credits;
@@ -386,7 +386,7 @@ impl PlatformWallet {
                     .asset_locks
                     .tracked_resume_metadata(out_point)
                     .await
-                    .map(|(_, _, status, recipient)| (status, recipient));
+                    .map(|row| (row.status, row.shielded_recipient));
                 match status {
                     Some((status, recorded)) => {
                         resume_recipient(*out_point, &status, recorded, requested_recipient)?
@@ -568,17 +568,20 @@ impl PlatformWallet {
         // to Platform; a resumed one (a drain retried under its operation id
         // arrives here as a resume too) may have been by an earlier call.
         let fresh_lock = !matches!(funding, AssetLockFunding::FromExistingAssetLock { .. });
-        let resolve = self.asset_locks.resolve_funding_observing_out_point(
+        // Boxed: the resolution (a build, or a resume with its authorization
+        // and transport wait) is itself a large future, and this one already
+        // holds the speculative proof beside it.
+        let resolve = Box::pin(self.asset_locks.resolve_funding_observing_out_point(
             funding,
             AssetLockFundingType::AssetLockShieldedAddressTopUp,
             /* destination_index */ 0,
-            Some(recipient.to_raw_bytes()),
+            Some(AssetLockRecipient::Shielded(recipient.to_raw_bytes())),
             asset_lock_signer,
             on_asset_lock_built,
             move |out_point| {
                 let _ = out_point_tx.send(out_point);
             },
-        );
+        ));
         // Resolution never waits on speculation: whatever has not started
         // proving by the time the lock resolves is dropped.
         let (resolution, speculative) = resolve_while_speculating(resolve, speculate).await;
@@ -1898,7 +1901,7 @@ mod tests {
     async fn consumption_report_context_for(
         funding_type: AssetLockFundingType,
     ) -> ConsumptionReportContext {
-        let (wallet_manager, wallet_id, _generation, signer) =
+        let (wallet_manager, wallet_id, generation, signer) =
             funded_wallet_manager(StandardAccountType::BIP44Account).await;
         let persistence = Arc::new(RecordingPersistence::default());
         let sdk = Arc::new(
@@ -1914,6 +1917,7 @@ mod tests {
             Arc::new(Notify::new()),
             Arc::new(AlwaysRejectedBroadcaster),
             WalletPersister::new(wallet_id, Arc::<RecordingPersistence>::clone(&persistence)),
+            Arc::clone(&generation),
         );
         let (transaction, _path) = manager
             .build_asset_lock_transaction(
@@ -1940,6 +1944,7 @@ mod tests {
                 TrackedAssetLock {
                     operation_id: None,
                     shielded_recipient: None,
+                    identity_recipient: None,
                     out_point,
                     transaction,
                     account_index: 0,

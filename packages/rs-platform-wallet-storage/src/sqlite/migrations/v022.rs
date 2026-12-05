@@ -93,7 +93,7 @@ mod tests {
 
     use super::*;
     use crate::sqlite::conn::SQLITE_MAX_BLOB_BYTES;
-    use crate::sqlite::migrations::{self, rewind_v022, wallet_db};
+    use crate::sqlite::migrations::{self, rewind_to_v021, wallet_db};
 
     #[test]
     fn should_roll_back_v022_on_transient_repair_failure_even_in_recovery() {
@@ -118,7 +118,7 @@ mod tests {
             ],
         )
         .unwrap();
-        rewind_v022(&conn);
+        rewind_to_v021(&conn);
         conn.create_scalar_function(
             "migration_busy",
             0,
@@ -198,7 +198,7 @@ mod tests {
             let wallet = [0xC1; 32];
             let mut conn = wallet_db(&wallet);
             conn.execute("INSERT INTO core_transactions (wallet_id, txid, height, finalized, record_blob) VALUES (?1, ?2, 200, 1, ?3)", params![wallet.as_slice(), record.txid.as_byte_array().as_slice(), bytes]).unwrap();
-            rewind_v022(&conn);
+            rewind_to_v021(&conn);
             migrations::run_for_open(&mut conn, LoadPolicy::Strict).unwrap();
             let remaining: (i64, i64) = conn.query_row("SELECT (SELECT count(*) FROM core_transactions), (SELECT count(*) FROM core_transaction_inputs)", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
             assert_eq!(remaining.0, 1, "{name}: mined history must remain");
@@ -291,7 +291,7 @@ mod tests {
             let wallet = [0xB7; 32];
             let mut conn = wallet_db(&wallet);
             conn.execute("INSERT INTO core_transactions (wallet_id, txid, height, finalized, record_blob) VALUES (?1, ?2, NULL, 0, ?3)", params![wallet.as_slice(), txid, bytes]).unwrap();
-            rewind_v022(&conn);
+            rewind_to_v021(&conn);
             migrations::run_for_open(&mut conn, LoadPolicy::Strict).unwrap();
             let indexed: (Vec<u8>, Vec<u8>) = conn
                 .query_row(
@@ -328,7 +328,7 @@ mod tests {
                 backfill_accounting(&tx, LoadPolicy::Recovery)
                     .expect("Recovery skips oversized bodies");
             }
-            rewind_v022(&conn);
+            rewind_to_v021(&conn);
             migrations::run_for_open(&mut conn, LoadPolicy::Recovery)
                 .expect("Recovery completes V022");
             let count: i64 = conn
