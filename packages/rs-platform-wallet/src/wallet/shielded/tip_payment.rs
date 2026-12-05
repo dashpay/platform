@@ -53,7 +53,7 @@ use super::store::ShieldedStore;
 use super::tips::{is_shielded_identity_account, SHIELDED_IDENTITY_ACCOUNT_BASE};
 use super::NetworkShieldedCoordinator;
 use crate::wallet::platform_wallet::{PlatformWallet, WalletId};
-use crate::PlatformWalletError;
+use crate::{PaymentDelivery, PlatformWalletError};
 
 /// Whom a tip to a username pays: the identity the name resolves to and the
 /// shielded address that identity's profile publishes. A review returns it
@@ -227,13 +227,14 @@ pub(super) fn recipient_change(
 }
 
 /// Whether `error` is «the plan no longer holds»
-/// ([`PlatformWalletError::ShieldedPlanChanged`]), also when it comes
-/// wrapped as refused before the dispatch.
-fn is_plan_refusal(error: &PlatformWalletError) -> bool {
+/// ([`PlatformWalletError::ShieldedPlanChanged`]) with nothing sent: bare
+/// or wrapped as refused before the dispatch, never wrapped with evidence
+/// that the payment may have left the wallet.
+pub(super) fn is_plan_refusal(error: &PlatformWalletError) -> bool {
     matches!(
         error.dispatched_source(),
         PlatformWalletError::ShieldedPlanChanged { .. }
-    )
+    ) && error.payment_delivery() == PaymentDelivery::NotSent
 }
 
 /// The recipient `wallet_id` last confirmed for `label`, if any.

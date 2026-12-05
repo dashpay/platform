@@ -38,10 +38,10 @@ use super::operations::shielded_actions;
 use super::prover::CachedOrchardProver;
 use super::store::{PendingRedrive, ShieldedNote, ShieldedStore, SubwalletId};
 use super::tip_payment::{
-    ensure_expected_identity, ensure_recipient_unchanged, parse_shielded_tip_amount,
-    pays_unresolved, recipient_change, resolve_recipient, tip_recipient_label,
-    unresolved_transfer_recipients, ShieldedIdentityBalance, ShieldedTipRecipient,
-    ShieldedTipRecipientChange, ShieldedTipSource,
+    ensure_expected_identity, ensure_recipient_unchanged, is_plan_refusal,
+    parse_shielded_tip_amount, pays_unresolved, recipient_change, resolve_recipient,
+    tip_recipient_label, unresolved_transfer_recipients, ShieldedIdentityBalance,
+    ShieldedTipRecipient, ShieldedTipRecipientChange, ShieldedTipSource,
 };
 use super::viewing_key_bind_tests::{
     add_identity_at_slot, coordinator_at, platform_wallet_with, seed_master_key, temp_dir,
@@ -2564,4 +2564,27 @@ async fn should_refuse_before_the_lookup_through_both_entries() {
             "{case}: the plan is never looked at before the lookup"
         );
     }
+}
+
+/// Only a plan refusal that sent nothing puts the recipient on file back: the
+/// refusal bare or proven before the dispatch, never one that comes with
+/// evidence the payment may have left the wallet.
+#[test]
+fn should_treat_only_a_plan_refusal_that_sent_nothing_as_one() {
+    let changed = || PlatformWalletError::ShieldedPlanChanged {
+        fresh_selection: None,
+    };
+    assert!(is_plan_refusal(&changed()));
+    assert!(is_plan_refusal(
+        &PlatformWalletError::RefusedBeforeDispatch {
+            source: Box::new(changed()),
+        }
+    ));
+    let dispatched = PlatformWalletError::PaymentAlreadyDispatched {
+        held_lock: None,
+        source: Box::new(changed()),
+    };
+    assert_eq!(dispatched.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert!(!is_plan_refusal(&dispatched));
+    assert!(!is_plan_refusal(&PlatformWalletError::ShieldedTipPending));
 }
