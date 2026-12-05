@@ -110,6 +110,13 @@ class KeystoreSignerInstrumentedTest {
             // ML_DSA_65, SLH_DSA_SHA2_128S, ML_DSA_65_HASH256.
             for (keyType in listOf(5, 8, 9)) {
                 assertTrue("key type $keyType", signer.canSignWith(publicKey, keyType))
+            }
+            // Signing decrypts the auth-gated entry, which the CI emulator allows only within
+            // KeystoreManager.AUTH_VALIDITY_SECONDS (30 s) of its single unlock, for every
+            // Keystore test after this one too. Rust's check of an SLH_DSA_SHA2_128S seed
+            // generates its key pair, which takes seconds in a debug build, so the refusal is
+            // exercised with the two ML-DSA-65 forms only; it is the same Rust check.
+            for (keyType in listOf(5, 9)) {
                 val refused = signer.signWithStoredKeyForTesting(publicKey, keyType, payload)
                 assertNull("key type $keyType", refused.signature)
                 assertEquals(
