@@ -8,6 +8,7 @@ import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.junit.After
 import org.dashfoundation.dashsdk.ffi.SignerNative
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -17,6 +18,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.security.KeyStore
+import java.security.MessageDigest
 
 /**
  * Native/device coverage for [KeystoreSigner]'s synchronous capability
@@ -128,6 +130,45 @@ class KeystoreSignerInstrumentedTest {
 
             // Not for want of an entry: the stored key is there and decrypts.
             assertTrue(storage.isPrivateKeyDecryptable(publicKeyHex))
+        }
+        storage.deletePrivateKey(publicKeyHex)
+    }
+
+    /**
+     * A post-quantum key whose seed is stored signs through the ordinary
+     * signer path: an ML-DSA-65 Hash256 key (type 9), whose data is the
+     * SHA-256 of the 1,952-byte ML-DSA-65 public key of the seed, signs with
+     * that public key in front of the 3,309-byte signature, 5,261 bytes in
+     * all. The public key Rust puts in front hashes to the key's data.
+     * ML-DSA-65 keeps the test inside the CI emulator's 30 s Keystore auth
+     * window (see the test above); SLH-DSA-SHA2-128s would not.
+     */
+    @Test
+    fun signsAStoredMlDsa65Hash256SeedWithThePublicKeyInFront() = runBlocking {
+        val seed = ByteArray(32) { 0x2a }
+        // `KeyType::ML_DSA_65_HASH256.public_key_data_from_private_key_data(&[0x2a; 32])`.
+        val publicKeyHex = "b7acce2ddb11f8cc1aa46e2bafac6eacfa2b732ef192bd636ad8d3a56d649c66"
+        val publicKey = ByteArray(32) { index ->
+            publicKeyHex.substring(index * 2, index * 2 + 2).toInt(16).toByte()
+        }
+        storage.storePrivateKey(publicKeyHex, seed)
+        val payload = ByteArray(40) { 3 }
+
+        KeystoreSigner(
+            storage = storage,
+            network = Network.TESTNET,
+            biometricGate = null,
+            platformAddressDao = database.platformAddressDao(),
+        ).use { signer ->
+            val signed = signer.signWithStoredKeyForTesting(publicKey, keyType = 9, payload)
+            assertEquals(SignerNative.SIGNER_ERROR_CODE_GENERIC, signed.code)
+            val signature = signed.signature
+            assertNotNull("no signature: ${signed.message}", signature)
+            assertEquals(5261, signature!!.size)
+            assertArrayEquals(
+                publicKey,
+                MessageDigest.getInstance("SHA-256").digest(signature.copyOfRange(0, 1952)),
+            )
         }
         storage.deletePrivateKey(publicKeyHex)
     }
