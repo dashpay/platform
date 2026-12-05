@@ -38,6 +38,9 @@ use strategy_tests::operations::{
     MaybeOutputAmount, OperationType, OutputCountRange, TokenOp,
     UseExistingAddressesAsOutputChance, YesNoVoteOp,
 };
+use strategy_tests::platform_addresses::{
+    add_random_creditable_address_key, max_p2pqkh_inputs_per_transition, may_be_credited,
+};
 use strategy_tests::KeyMaps;
 
 use dpp::address_funds::fee_strategy::AddressFundsFeeStrategyStep;
@@ -2386,8 +2389,11 @@ impl NetworkStrategy {
         rng: &mut StdRng,
         platform_version: &PlatformVersion,
     ) -> Option<StateTransition> {
-        let inputs =
-            current_addresses_with_balance.take_random_amounts_with_range(amount_range, rng)?;
+        let inputs = current_addresses_with_balance.take_random_amounts_with_range(
+            amount_range,
+            max_p2pqkh_inputs_per_transition(platform_version),
+            rng,
+        )?;
         tracing::trace!(
             ?inputs,
             "Preparing identity top-up transition with addresses"
@@ -2425,8 +2431,11 @@ impl NetworkStrategy {
         rng: &mut StdRng,
         platform_version: &PlatformVersion,
     ) -> Option<(Identity, StateTransition)> {
-        let inputs =
-            current_addresses_with_balance.take_random_amounts_with_range(amount_range, rng)?;
+        let inputs = current_addresses_with_balance.take_random_amounts_with_range(
+            amount_range,
+            max_p2pqkh_inputs_per_transition(platform_version),
+            rng,
+        )?;
         tracing::debug!(
             ?inputs,
             "Preparing identity create from addresses transition"
@@ -2469,7 +2478,7 @@ impl NetworkStrategy {
         // Create output if maybe_output_amount is provided
         let output = maybe_output_amount.as_ref().map(|output_range| {
             let output_amount = rng.gen_range(output_range.clone());
-            let output_address = signer.add_random_address_key(rng);
+            let output_address = add_random_creditable_address_key(signer, rng, platform_version);
             // Register the output address with balance
             current_addresses_with_balance.register_new_address_keep_only_highest(
                 output_address.clone(),
@@ -2511,8 +2520,11 @@ impl NetworkStrategy {
         rng: &mut StdRng,
         platform_version: &PlatformVersion,
     ) -> Option<StateTransition> {
-        let inputs =
-            current_addresses_with_balance.take_random_amounts_with_range(amount_range, rng)?;
+        let inputs = current_addresses_with_balance.take_random_amounts_with_range(
+            amount_range,
+            max_p2pqkh_inputs_per_transition(platform_version),
+            rng,
+        )?;
 
         tracing::debug!(?inputs, "Preparing address funds transfer transition");
 
@@ -2535,12 +2547,15 @@ impl NetworkStrategy {
         let amount_per_output = total_input / output_count as Credits;
         let mut outputs = BTreeMap::new();
 
-        // Collect existing addresses that are not used as inputs (for potential reuse as outputs)
+        // Collect existing addresses that are not used as inputs, of a type that may still be
+        // credited (for potential reuse as outputs)
         let input_addresses: std::collections::HashSet<_> = inputs.keys().cloned().collect();
         let mut available_existing_addresses: Vec<_> = current_addresses_with_balance
             .addresses_with_balance
             .keys()
-            .filter(|addr| !input_addresses.contains(*addr))
+            .filter(|addr| {
+                !input_addresses.contains(*addr) && may_be_credited(addr, platform_version)
+            })
             .cloned()
             .collect();
 
@@ -2569,7 +2584,7 @@ impl NetworkStrategy {
                 existing_address
             } else {
                 // Create a new address
-                let new_address = signer.add_random_address_key(rng);
+                let new_address = add_random_creditable_address_key(signer, rng, platform_version);
                 current_addresses_with_balance
                     .addresses_in_block_with_new_balance
                     .insert(new_address.clone(), (0, amount_per_output));
@@ -2608,8 +2623,11 @@ impl NetworkStrategy {
         rng: &mut StdRng,
         platform_version: &PlatformVersion,
     ) -> Option<StateTransition> {
-        let inputs =
-            current_addresses_with_balance.take_random_amounts_with_range(amount_range, rng)?;
+        let inputs = current_addresses_with_balance.take_random_amounts_with_range(
+            amount_range,
+            max_p2pqkh_inputs_per_transition(platform_version),
+            rng,
+        )?;
 
         let fee_strategy = fee_strategy
             .clone()
@@ -2619,7 +2637,7 @@ impl NetworkStrategy {
         // Determine if we have an output (change address) and its amount
         let output = if let Some(output_amount_range) = maybe_output_amount {
             let output_amount = rng.gen_range(output_amount_range.clone());
-            let output_address = signer.add_random_address_key(rng);
+            let output_address = add_random_creditable_address_key(signer, rng, platform_version);
             current_addresses_with_balance
                 .addresses_in_block_with_new_balance
                 .insert(output_address.clone(), (0, output_amount));
@@ -2676,7 +2694,7 @@ impl NetworkStrategy {
                 platform_version,
             );
 
-        let address = signer.add_random_address_key(rng);
+        let address = add_random_creditable_address_key(signer, rng, platform_version);
         current_addresses_with_balance.register_new_address_keep_only_highest(
             address,
             funded_amount,

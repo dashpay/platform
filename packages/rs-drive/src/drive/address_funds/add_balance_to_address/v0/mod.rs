@@ -125,6 +125,7 @@ mod tests {
             PlatformAddress::P2pkh([1; 20]),
             PlatformAddress::P2sh([1; 20]),
             PlatformAddress::P2pqkh([1; 32]),
+            PlatformAddress::P2pqsh([1; 32]),
         ] {
             let storage_fee = storage_fee_of_a_new_address(address, platform_version);
             assert!(

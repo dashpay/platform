@@ -72,6 +72,9 @@ use crate::operations::FinalizeBlockOperation::IdentityAddKeys;
 use crate::operations::{
     DocumentAction, DocumentOp, FinalizeBlockOperation, IdentityUpdateOp, Operation, OperationType,
 };
+use crate::platform_addresses::{
+    add_random_creditable_address_key, max_p2pqkh_inputs_per_transition, may_be_credited,
+};
 use bincode::{Decode, Encode};
 use dpp::address_funds::fee_strategy::AddressFundsFeeStrategyStep;
 use dpp::address_funds::PlatformAddress;
@@ -144,6 +147,7 @@ use transitions::create_identity_credit_transfer_transition;
 pub mod addresses_with_balance;
 pub mod frequency;
 pub mod operations;
+pub mod platform_addresses;
 pub mod transitions;
 
 /// The core configuration for a Dash Platform testing strategy.
@@ -749,7 +753,7 @@ impl Strategy {
                 };
 
                 // Create a new address for the funding
-                let address = signer.add_random_address_key(rng);
+                let address = add_random_creditable_address_key(signer, rng, platform_version);
                 current_addresses_with_balance.register_new_address(address, funded_amount);
 
                 let mut outputs = BTreeMap::new();
@@ -1494,7 +1498,11 @@ impl Strategy {
 
                         for random_identity in random_identities {
                             let Some(inputs) = current_addresses_with_balance
-                                .take_random_amounts_with_range(amount_range, rng)
+                                .take_random_amounts_with_range(
+                                    amount_range,
+                                    max_p2pqkh_inputs_per_transition(platform_version),
+                                    rng,
+                                )
                             else {
                                 // no funds left
                                 break;
@@ -1927,11 +1935,15 @@ impl Strategy {
                                 let amount_per_output = amount / output_count as u64;
                                 let mut recipient_addresses = BTreeMap::new();
 
-                                // Collect existing addresses that could be reused
+                                // Collect existing addresses that could be reused, of a type
+                                // that may still be credited
                                 let mut available_existing_addresses: Vec<_> =
                                     current_addresses_with_balance
                                         .addresses_with_balance
                                         .keys()
+                                        .filter(|address| {
+                                            may_be_credited(address, platform_version)
+                                        })
                                         .cloned()
                                         .collect();
 
@@ -1966,7 +1978,11 @@ impl Strategy {
                                         existing_address
                                     } else {
                                         // Create a new address
-                                        let new_address = signer.add_random_address_key(rng);
+                                        let new_address = add_random_creditable_address_key(
+                                            signer,
+                                            rng,
+                                            platform_version,
+                                        );
                                         current_addresses_with_balance
                                             .register_new_address(new_address, amount_per_output);
                                         new_address
@@ -1998,7 +2014,11 @@ impl Strategy {
                     ) => {
                         for _i in 0..count {
                             let Some(inputs) = current_addresses_with_balance
-                                .take_random_amounts_with_range(amount_range, rng)
+                                .take_random_amounts_with_range(
+                                    amount_range,
+                                    max_p2pqkh_inputs_per_transition(platform_version),
+                                    rng,
+                                )
                             else {
                                 // no funds left
                                 break;
@@ -2118,7 +2138,11 @@ impl Strategy {
                             // Create output if maybe_output_amount is provided
                             let output = maybe_output_amount.as_ref().map(|output_range| {
                                 let output_amount = rng.gen_range(output_range.clone());
-                                let output_address = signer.add_random_address_key(rng);
+                                let output_address = add_random_creditable_address_key(
+                                    signer,
+                                    rng,
+                                    platform_version,
+                                );
                                 // Register the output address with balance minus fee deduction
                                 let actual_output_amount =
                                     output_amount.saturating_sub(output_fee_deduction);
@@ -2192,7 +2216,8 @@ impl Strategy {
 
                             // Create a new address for the funding
                             // Register with the actual amount after fee deduction (ReduceOutput(0))
-                            let address = signer.add_random_address_key(rng);
+                            let address =
+                                add_random_creditable_address_key(signer, rng, platform_version);
                             let actual_funded_amount = funded_amount.saturating_sub(estimated_fee);
                             current_addresses_with_balance
                                 .register_new_address(address, actual_funded_amount);
@@ -2234,7 +2259,11 @@ impl Strategy {
                     ) => {
                         for _i in 0..count {
                             let Some(inputs) = current_addresses_with_balance
-                                .take_random_amounts_with_range(amount_range, rng)
+                                .take_random_amounts_with_range(
+                                    amount_range,
+                                    max_p2pqkh_inputs_per_transition(platform_version),
+                                    rng,
+                                )
                             else {
                                 eprintln!("no funds left on block {}", block_info.height);
                                 // no funds left
@@ -2345,13 +2374,17 @@ impl Strategy {
                             let remainder = total_input % output_count as Credits;
                             let mut outputs = BTreeMap::new();
 
-                            // Collect existing addresses that are not used as inputs (for potential reuse as outputs)
+                            // Collect existing addresses that are not used as inputs, of a type
+                            // that may still be credited (for potential reuse as outputs)
                             let input_addresses: HashSet<_> = inputs.keys().cloned().collect();
                             let mut available_existing_addresses: Vec<_> =
                                 current_addresses_with_balance
                                     .addresses_with_balance
                                     .keys()
-                                    .filter(|addr| !input_addresses.contains(*addr))
+                                    .filter(|addr| {
+                                        !input_addresses.contains(*addr)
+                                            && may_be_credited(addr, platform_version)
+                                    })
                                     .cloned()
                                     .collect();
 
@@ -2386,7 +2419,7 @@ impl Strategy {
                                     existing_address
                                 } else {
                                     // Create a new address
-                                    signer.add_random_address_key(rng)
+                                    add_random_creditable_address_key(signer, rng, platform_version)
                                 };
 
                                 outputs.insert(address, this_output_amount);
@@ -2533,7 +2566,11 @@ impl Strategy {
                     ) => {
                         for _i in 0..count {
                             let Some(inputs) = current_addresses_with_balance
-                                .take_random_amounts_with_range(amount_range, rng)
+                                .take_random_amounts_with_range(
+                                    amount_range,
+                                    max_p2pqkh_inputs_per_transition(platform_version),
+                                    rng,
+                                )
                             else {
                                 // no funds left
                                 break;
@@ -2614,7 +2651,11 @@ impl Strategy {
                             // Determine if we have an output (change address) and its amount
                             let output = if let Some(output_amount_range) = maybe_output_range {
                                 let output_amount = rng.gen_range(output_amount_range.clone());
-                                let output_address = signer.add_random_address_key(rng);
+                                let output_address = add_random_creditable_address_key(
+                                    signer,
+                                    rng,
+                                    platform_version,
+                                );
                                 // Register with actual amount after fee deduction
                                 let actual_output_amount =
                                     output_amount.saturating_sub(output_fee_deduction);
