@@ -1,3 +1,10 @@
+use crate::version::dpp_versions::dpp_contract_versions::v8::CONTRACT_VERSIONS_V8;
+use crate::version::dpp_versions::dpp_validation_versions::v7::DPP_VALIDATION_VERSIONS_V7;
+use crate::version::dpp_versions::dpp_voting_versions::v4::VOTING_VERSION_V4;
+use crate::version::dpp_versions::DPPVersion;
+use crate::version::drive_abci_versions::drive_abci_method_versions::v12::DRIVE_ABCI_METHOD_VERSIONS_V12;
+use crate::version::drive_abci_versions::drive_abci_validation_versions::v12::DRIVE_ABCI_VALIDATION_VERSIONS_V12;
+use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v11::DRIVE_VERSION_V11;
 use crate::version::protocol_version::PlatformVersion;
 use crate::version::system_data_contract_versions::v5::SYSTEM_DATA_CONTRACT_VERSIONS_V5;
@@ -34,9 +41,166 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - The token market contract v1 (`token_market: 1`, `SYSTEM_DATA_CONTRACT_VERSIONS_V5`) is
 ///      registered at genesis and stored without storage flags by the upgrade. Its `ask` and
 ///      `bid` types hold the open orders.
+///
+/// 2. **Emergency switches**: off switches for single features, defined in code and flipped by
+///    the evonodes (`EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION`). A share of the evonodes
+///    that are not banned pauses the feature a switch gates, and a larger share turns it off:
+///    a quarter pauses it for an hour, a half for six hours, two thirds for ten days, each
+///    once per switch ever, and three quarters turn it off until a later protocol version
+///    turns it back on (`emergency_switch_pause_tiers` and the off share, in `SystemLimits`,
+///    backfilled; `EmergencySwitchStatus::advance` 0, `VOTING_VERSION_V4`).
+///    - The switches of this version (`EmergencySwitch::existing` 0, `VOTING_VERSION_V4`):
+///      `StopTransfersToCore` gates withdrawals to Dash Core, `PlatformAddressSpends` every
+///      transition that names a platform address as an input, one switch per identity key
+///      type gates transitions signed with a key of that type and transitions adding one,
+///      `ShieldedPools` gates every transition that carries a shielded bundle, for the credit
+///      pool or for a token's pool, and `AssetLockFunding` gates every transition funded by an
+///      asset lock.
+///      Which switches gate a transition is `StateTransition::gating_emergency_switches`.
+///    - A flip is a masternode vote, `Vote::EmergencySwitchVote`, which does not decode before
+///      this version. Masternode vote `transform_into_action` 2
+///      (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`) holds it to the rules of a flip: only an
+///      evonode votes, a flip changes at most `max_emergency_switch_flip_changes_per_evonode`
+///      times, it is not withdrawn during a pause, and nothing is voted on a switch that is
+///      off. The vote answers no poll and is paid from no fund: it is free. It is exempt from
+///      the key type switches, since masternode voting keys are `ECDSA_HASH160`.
+///    - Flips and statuses are stored under a new branch of the votes tree
+///      (`DRIVE_VOTE_METHOD_VERSIONS_V5`), created at genesis by `create_initial_state_structure`
+///      5 and by the upgrade to this version through the same helper,
+///      `Drive::insert_emergency_switch_trees`. `register_identity_vote` 2 stores a flip and
+///      `remove_all_votes_given_by_identities` 2 removes the flips of a masternode that left
+///      the list.
+///    - `evaluate_emergency_switches` `Some(0)` (`DRIVE_ABCI_METHOD_VERSIONS_V12`) advances
+///      every switch once per block, after the masternode list is updated and before the
+///      withdrawal steps and the state transitions, so a vote in one block takes effect in the
+///      next. The statuses are kept in the platform state and read from Drive when it is
+///      loaded.
+///    - `validate_emergency_switches` `Some(0)` (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`) refuses
+///      a gated transition without a fee, in check tx and in a block.
+///    - While `StopTransfersToCore` is paused or off, the withdrawal steps that move a
+///      withdrawal towards Core do nothing: `rebroadcast_expired_withdrawal_documents` 3,
+///      `dequeue_and_build_unsigned_withdrawal_transactions` 1 and
+///      `pool_withdrawals_into_transactions_queue` 3, which still reads the Core blocks the
+///      withdrawal limit is measured from. A transaction Core already holds is not recalled.
+///    - The proofs of the statuses and of the flips are verified by
+///      `DRIVE_VERIFY_METHOD_VERSIONS_V5`.
+///
+/// 3. **A document type from its typed definition**: `CONTRACT_VERSIONS_V8` selects
+///    `try_from_definition` 0, which builds a document type from a `DocumentTypeDefinition`, the
+///    typed form of its schema, to the document type its schema builds, and
+///    `create_document_types_from_definitions` 0, which builds every document type of a
+///    contract from its definitions, as serialization format version 3 holds them.
+///    - A contract create or update transition carries its contract in format version 3
+///      (`contract_transition_serialization_version` 3, `CONTRACT_VERSIONS_V8`), and one
+///      carrying format version 0 or 1, the JSON schemas, is not active from this version: it is
+///      refused unpaid (`StateTransitionNotActiveError`, 10603). Below this version one carrying
+///      format version 3 is refused the same way, as software that cannot decode the format
+///      refuses it.
+///    - A client is given a contract's bytes in the form the contract is held in
+///      (`contract_client_serialization_version` 1), by a query answered without a proof
+///      among others: one held as typed definitions in format version 3, the bytes a node
+///      stores and a proof carries, and one held as JSON schemas in format version 1, as
+///      before. The JSON and value forms of a contract keep format version 1
+///      (`contract_serialization_version`).
+///
+/// 4. **ML_DSA_65 identity keys**: a key type whose signatures stay secure against a quantum
+///    computer, the ML-DSA-65 scheme of FIPS 204, exists from this version
+///    (`ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION`). It names no table of its own: the key type is
+///    refused while a transition is decoded, so every method reads it only from this version on.
+///    - `KeyType::ML_DSA_65` is 5. Its data is the 1,952 byte public key, stored whole, and its
+///      signature is 3,309 bytes over the signable bytes themselves, with the empty context
+///      string. Like an ECDSA_SECP256K1 or a BLS12_381 key it belongs to one identity and is
+///      found by its hash.
+///    - A transition registering one (`IdentityCreate`, `IdentityUpdate`,
+///      `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool`) is not active before
+///      this version and is refused unpaid there (`StateTransitionNotActiveError`, 10603), as
+///      software that cannot decode the key type refuses it.
+///    - Key structure validation 1 refuses key data that is not 1,952 bytes
+///      (`InvalidIdentityPublicKeyDataError`, 10511), and a key of the type registered for
+///      ENCRYPTION or DECRYPTION, which a signing key cannot serve
+///      (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540).
+///    - A proof of possession that does not verify is `BasicMLDSAError` (20019), and a
+///      transition signature that does not verify is `InvalidStateTransitionSignatureError`
+///      (20002), as for the other key types.
+///    - Checking one signature costs `verify_signature_ml_dsa_65`, 100,000 credits, a new entry
+///      of the signature fee table that no earlier version reads.
+///    - The key type has its own emergency switch, `KeyTypeMlDsa65` (note 2), so the evonodes
+///      can pause or turn off the scheme alone.
+///
+/// 5. **ML_KEM_768 and ML_KEM_1024 identity keys**: two key types to encrypt to that stay
+///    secure against a quantum computer, the key encapsulation mechanisms ML-KEM-768 and
+///    ML-KEM-1024 of FIPS 203, exist from this version (`ML_KEM_KEY_INITIAL_PROTOCOL_VERSION`).
+///    Like ML_DSA_65 they name no table of their own: the key types are refused while a
+///    transition is decoded, so every method reads them only from this version on.
+///    - `KeyType::ML_KEM_768` is 6 and `KeyType::ML_KEM_1024` is 7. The data is the
+///      encapsulation key, 1,184 and 1,568 bytes, stored whole.
+///    - A transition registering one (`IdentityCreate`, `IdentityUpdate`,
+///      `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool`) is not active before
+///      this version and is refused unpaid there (`StateTransitionNotActiveError`, 10603).
+///    - Key structure validation 1 refuses a key of either type registered for a purpose other
+///      than ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`,
+///      10540), and key data that fails the encapsulation key check of FIPS 203 section 7.2:
+///      another size, or a coefficient that is not below the modulus
+///      (`InvalidIdentityPublicKeyDataError`, 10511). It also refuses two keys of types that
+///      are not unique with the same hash in one transition
+///      (`DuplicatedIdentityPublicKeyBasicError`, 10500): a hash key carrying the hash of an
+///      ML-KEM key added with it is the same entry of the key hash index under other data.
+///    - The keys sign nothing. They carry no proof of possession: a signature beside one is
+///      refused (`SignatureShouldNotBePresentError`, 20008), as beside a hash key. A transition
+///      that names one as its signing key is refused unpaid
+///      (`InvalidIdentityPublicKeyTypeError`, 20001): `validate_state_transition_identity_signed`
+///      does not list the types among those that sign.
+///    - Without a proof of possession a key says nothing of who holds its private key, so the
+///      types are not unique: any number of identities may register the same key, which is
+///      found by its hash among the non-unique key hashes. A unique type would let anyone
+///      register somebody else's public key first and keep its owner from registering it.
+///    - `KeyType::signature_verify_cost` is 0 for both: there is no signature to check. Adding
+///      a key is charged for the bytes it stores, like every key.
+///    - Each type has its own emergency switch, `KeyTypeMlKem768` (10) and `KeyTypeMlKem1024`
+///      (11) (note 2). As for the hash key types, which sign nothing either, the switch
+///      refuses adding a key of the type. Keys already registered stay readable, and
+///      encrypting to one happens in clients, outside consensus.
+///    - Identity update state validation 2 (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`) refuses with
+///      a fee an added key of a type that is not unique whose data the identity already
+///      holds under another key id (`DuplicatedIdentityPublicKeyStateError`, 40206): an
+///      identity is listed once under such a key's hash. This holds for the hash key types
+///      too, where before this version such an update failed when its keys were written.
+///      Each lookup is charged, whether the update goes on or is refused.
+///
+/// 6. **Contracts stored as typed definitions**: from this version a node stores a contract
+///    registered or updated as its typed definitions alone, serialization format version 3
+///    (`contract_storage_serialization_version` 3, `CONTRACT_VERSIONS_V8`), and builds the
+///    contract's document types from them when it reads it. State holds what was declared and
+///    nothing derived from it.
+///    - The first block of this version rewrites the contracts already in state to that
+///      format, every revision a contract keeping its history holds included
+///      (`Drive::rewrite_contracts_as_definitions`, called by `transition_to_version_16`).
+///      Protocol version 15 changed the stored format lazily (v15 note 8); this version
+///      rewrites, so that state holds no JSON schema a definition can stand for.
+///    - DPP decides what one stored contract is rewritten to
+///      (`DataContract::stored_bytes_as_definitions`). It is rewritten only where its
+///      definitions give a node, and a client reading a proof, the contract its stored bytes
+///      give: each document type compiles to the same stored form, and every other field is
+///      equal. A schema registered under earlier rules may read as no definition, or as one
+///      the typed readers read otherwise. Such a contract stays in the bytes it is stored in
+///      and is read from its schemas as before, so nothing a stored contract holds fails the
+///      block.
+///    - A rewritten contract keeps its element flags and never takes more bytes than it did.
+///      No fee is charged or refunded for the difference.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
-    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1)
+    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
+    drive_abci: DriveAbciVersion {
+        methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2)
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2)
+        ..PLATFORM_V15.drive_abci
+    },
+    dpp: DPPVersion {
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3)
+        voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
+        validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
+        ..PLATFORM_V15.dpp
+    },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)
     ..PLATFORM_V15
 };

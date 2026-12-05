@@ -6,11 +6,13 @@ use crate::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMe
 use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use crate::identity::KeyType;
 use crate::util::hash::ripemd160_sha256;
+use crate::util::ml_dsa_65;
+use crate::util::ml_kem;
 use crate::ProtocolError;
 use anyhow::anyhow;
+use dashcore::crypto::ecdsa::EcdsaSecretKey;
 use dashcore::{Network, PublicKey as ECDSAPublicKey};
 use platform_value::{BinaryData, Bytes20};
-use secp256k1::SecretKey;
 impl IdentityPublicKeyHashMethodsV0 for IdentityPublicKeyV0 {
     /// Get the original public key hash
     fn public_key_hash(&self) -> Result<[u8; 20], ProtocolError> {
@@ -28,6 +30,14 @@ impl IdentityPublicKeyHashMethodsV0 for IdentityPublicKeyV0 {
             private_key_bytes,
             network,
         )
+    }
+
+    fn validate_private_key_slice(
+        &self,
+        private_key: &[u8],
+        network: Network,
+    ) -> Result<bool, ProtocolError> {
+        validate_private_key_slice_for_key_data(self.key_type, &self.data, private_key, network)
     }
 }
 
@@ -68,6 +78,57 @@ pub(in crate::identity::identity_public_key) fn public_key_hash_for_key_data(
         KeyType::ECDSA_HASH160 | KeyType::BIP13_SCRIPT_HASH | KeyType::EDDSA_25519_HASH160 => {
             Ok(Bytes20::from_vec(data.to_vec())?.into_buffer())
         }
+        KeyType::ML_DSA_65 => {
+            if data.len() != ml_dsa_65::PUBLIC_KEY_SIZE {
+                Err(ProtocolError::ParsingError(format!(
+                    "the key length is invalid: {} Allowed sizes: {} bytes for ml-dsa-65 key",
+                    data.len(),
+                    ml_dsa_65::PUBLIC_KEY_SIZE
+                )))
+            } else {
+                Ok(ripemd160_sha256(data.as_slice()))
+            }
+        }
+        KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => {
+            if data.len() != key_type.default_size() {
+                Err(ProtocolError::ParsingError(format!(
+                    "the key length is invalid: {} Allowed sizes: {} bytes for {} key",
+                    data.len(),
+                    key_type.default_size(),
+                    key_type
+                )))
+            } else {
+                Ok(ripemd160_sha256(data.as_slice()))
+            }
+        }
+    }
+}
+
+/// Verifies that a private key given as bytes of any length matches a key of the given type
+/// and data. Shared by every key version. An ML-KEM key is matched by the encapsulation key its
+/// 64 byte seed expands into; every other key by its 32 byte private key.
+pub(in crate::identity::identity_public_key) fn validate_private_key_slice_for_key_data(
+    key_type: KeyType,
+    data: &BinaryData,
+    private_key: &[u8],
+    network: Network,
+) -> Result<bool, ProtocolError> {
+    match key_type.ml_kem_parameter_set() {
+        Some(parameter_set) => Ok(ml_kem::encapsulation_key_from_seed(
+            parameter_set,
+            ml_kem::seed_from_private_key(private_key)?,
+        )
+        .as_slice()
+            == data.as_slice()),
+        None => {
+            let private_key: &[u8; 32] =
+                private_key
+                    .try_into()
+                    .map_err(|_| ProtocolError::PrivateKeySizeError {
+                        got: private_key.len() as u32,
+                    })?;
+            validate_private_key_bytes_for_key_data(key_type, data, private_key, network)
+        }
     }
 }
 
@@ -81,13 +142,13 @@ pub(in crate::identity::identity_public_key) fn validate_private_key_bytes_for_k
 ) -> Result<bool, ProtocolError> {
     match key_type {
         KeyType::ECDSA_SECP256K1 => {
-            let secret_key = match SecretKey::from_secret_bytes(*private_key_bytes) {
+            let secret_key = match EcdsaSecretKey::from_bytes(private_key_bytes) {
                 Ok(secret_key) => secret_key,
                 Err(_) => return Ok(false),
             };
-            let public_key = secp256k1::PublicKey::from_secret_key(&secret_key);
+            let public_key = secret_key.public_key();
 
-            Ok(public_key.serialize().as_slice() == data.as_slice())
+            Ok(public_key.to_compressed().as_slice() == data.as_slice())
         }
         KeyType::BLS12_381 => {
             #[cfg(feature = "bls-signatures")]
@@ -107,13 +168,16 @@ pub(in crate::identity::identity_public_key) fn validate_private_key_bytes_for_k
             ));
         }
         KeyType::ECDSA_HASH160 => {
-            let secret_key = match SecretKey::from_secret_bytes(*private_key_bytes) {
+            let secret_key = match EcdsaSecretKey::from_bytes(private_key_bytes) {
                 Ok(secret_key) => secret_key,
                 Err(_) => return Ok(false),
             };
-            let public_key = secp256k1::PublicKey::from_secret_key(&secret_key);
+            let public_key = secret_key.public_key();
 
-            Ok(ripemd160_sha256(public_key.serialize().as_slice()).as_slice() == data.as_slice())
+            Ok(
+                ripemd160_sha256(public_key.to_compressed().as_slice()).as_slice()
+                    == data.as_slice(),
+            )
         }
         KeyType::EDDSA_25519_HASH160 => {
             #[cfg(feature = "ed25519-dalek")]
@@ -132,6 +196,13 @@ pub(in crate::identity::identity_public_key) fn validate_private_key_bytes_for_k
         KeyType::BIP13_SCRIPT_HASH => Err(ProtocolError::NotSupported(
             "Converting a private key to a script hash is not supported".to_string(),
         )),
+        KeyType::ML_DSA_65 => {
+            Ok(ml_dsa_65::public_key_from_seed(private_key_bytes).as_slice() == data.as_slice())
+        }
+        KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => Err(ProtocolError::NotSupported(format!(
+            "the private key of an {key_type} key is a {} byte seed, not 32 bytes: use validate_private_key_slice",
+            ml_kem::SEED_SIZE
+        ))),
     }
 }
 
@@ -307,6 +378,122 @@ mod tests {
             ProtocolError::ParsingError(msg) => assert!(msg.contains("48 bytes for bls key")),
             other => panic!("expected ParsingError, got {:?}", other),
         }
+    }
+
+    /// `RIPEMD160(SHA256(public key))` of the ML-DSA-65 key pair of the seed `07…07`, as OpenSSL
+    /// 4.1.0 gives it (`openssl genpkey -algorithm ML-DSA-65 -pkeyopt hexseed:0707…07`, the raw
+    /// public key through `openssl dgst -sha256 -binary` and `openssl dgst -ripemd160`).
+    const ML_DSA_65_KEY_HASH_OF_SEED_7: &str = "c0442bceeb999841ec0c2676717b2eda476c2237";
+
+    fn ml_dsa_65_key(data: Vec<u8>) -> IdentityPublicKeyV0 {
+        IdentityPublicKeyV0 {
+            id: 0,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::HIGH,
+            contract_bounds: None,
+            key_type: KeyType::ML_DSA_65,
+            data: data.into(),
+            read_only: false,
+            disabled_at: None,
+        }
+    }
+
+    /// An ML_DSA_65 key is found by the hash of its whole 1,952 byte public key. The digest is
+    /// pinned, not only recomputed, so a change of what is hashed cannot pass unnoticed.
+    #[test]
+    fn should_hash_the_whole_ml_dsa_65_public_key() {
+        let data = ml_dsa_65::public_key_from_seed(&[7u8; 32]);
+        assert_eq!(data.len(), ml_dsa_65::PUBLIC_KEY_SIZE);
+        let hash = ml_dsa_65_key(data.clone())
+            .public_key_hash()
+            .expect("expected the hash of a 1,952 byte key");
+        assert_eq!(hash, ripemd160_sha256(data.as_slice()));
+        assert_eq!(hex::encode(hash), ML_DSA_65_KEY_HASH_OF_SEED_7);
+    }
+
+    #[test]
+    fn should_not_hash_ml_dsa_65_key_data_that_is_not_1952_bytes() {
+        for size in [1, 20, 1951, 1953] {
+            match ml_dsa_65_key(vec![7u8; size]).public_key_hash() {
+                Err(ProtocolError::ParsingError(message)) => assert!(
+                    message.contains("1952 bytes for ml-dsa-65 key"),
+                    "{size} bytes: {message}"
+                ),
+                other => panic!("{size} bytes: expected a parsing error, got {other:?}"),
+            }
+        }
+    }
+
+    /// The private key of an ML_DSA_65 key is the seed its public key is expanded from, so
+    /// only that seed matches the key.
+    #[test]
+    fn should_match_an_ml_dsa_65_key_only_with_the_seed_it_is_expanded_from() {
+        let key = ml_dsa_65_key(ml_dsa_65::public_key_from_seed(&[7u8; 32]));
+        assert!(key
+            .validate_private_key_bytes(&[7u8; 32], Network::Testnet)
+            .expect("expected the seed to be checked"));
+        assert!(!key
+            .validate_private_key_bytes(&[8u8; 32], Network::Testnet)
+            .expect("expected the seed to be checked"));
+    }
+
+    /// An ML-KEM key is matched by the 64 byte seed its encapsulation key expands from. A
+    /// private key of another size is an error, not a mismatch, and the method typed for 32
+    /// byte private keys cannot take the seed at all.
+    #[test]
+    fn should_match_an_ml_kem_key_only_with_the_seed_it_is_expanded_from() {
+        use crate::util::ml_kem::{self, MlKemParameterSet};
+
+        for (key_type, parameter_set) in [
+            (KeyType::ML_KEM_768, MlKemParameterSet::MlKem768),
+            (KeyType::ML_KEM_1024, MlKemParameterSet::MlKem1024),
+        ] {
+            let seed = [7u8; ml_kem::SEED_SIZE];
+            let key = IdentityPublicKeyV0 {
+                id: 0,
+                purpose: Purpose::ENCRYPTION,
+                security_level: SecurityLevel::MEDIUM,
+                contract_bounds: None,
+                key_type,
+                data: ml_kem::encapsulation_key_from_seed(parameter_set, &seed).into(),
+                read_only: false,
+                disabled_at: None,
+            };
+            assert!(key
+                .validate_private_key_slice(&seed, Network::Testnet)
+                .expect("expected the seed to be checked"));
+            assert!(!key
+                .validate_private_key_slice(&[8u8; ml_kem::SEED_SIZE], Network::Testnet)
+                .expect("expected the seed to be checked"));
+            assert!(matches!(
+                key.validate_private_key_slice(&[7u8; 32], Network::Testnet),
+                Err(ProtocolError::PrivateKeyWrongSizeError {
+                    expected: 64,
+                    got: 32
+                })
+            ));
+            assert!(matches!(
+                key.validate_private_key_bytes(&[7u8; 32], Network::Testnet),
+                Err(ProtocolError::NotSupported(_))
+            ));
+        }
+    }
+
+    /// A key of any other type is matched through the slice method as through the fixed-size
+    /// one, and a private key that is not 32 bytes is an error.
+    #[test]
+    fn should_match_a_32_byte_private_key_given_as_a_slice_as_before() {
+        let key = ml_dsa_65_key(ml_dsa_65::public_key_from_seed(&[7u8; 32]));
+        assert!(key
+            .validate_private_key_slice(&[7u8; 32], Network::Testnet)
+            .expect("expected the key to be checked"));
+        assert!(!key
+            .validate_private_key_slice(&[8u8; 32], Network::Testnet)
+            .expect("expected the key to be checked"));
+        assert!(matches!(
+            key.validate_private_key_slice(&[7u8; 64], Network::Testnet),
+            Err(ProtocolError::PrivateKeySizeError { got: 64 })
+        ));
     }
 
     #[test]

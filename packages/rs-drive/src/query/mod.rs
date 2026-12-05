@@ -237,6 +237,10 @@ pub mod yes_no_vote_poll_state_query;
 #[cfg(any(feature = "server", feature = "verify"))]
 pub mod masternode_yes_no_vote_query;
 
+/// The emergency switches' statuses and the evonodes' flips of one
+#[cfg(any(feature = "server", feature = "verify"))]
+pub mod emergency_switch_query;
+
 /// Function type for looking up a contract by identifier
 ///
 /// This function is used to look up a contract by its identifier.

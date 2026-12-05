@@ -45,6 +45,20 @@ class IdentityKeysTest {
     }
 
     @Test
+    fun `should name the post-quantum key types by their rs-dpp numbers`() {
+        assertEquals("ML_DSA_65", IdentityKeys.keyTypeName("5"))
+        assertEquals("ML_KEM_768", IdentityKeys.keyTypeName("6"))
+        assertEquals("ML_KEM_1024", IdentityKeys.keyTypeName("7"))
+        assertEquals("ML-DSA-65", IdentityKeys.keyTypeLabel("5"))
+        assertEquals("ML-KEM-768", IdentityKeys.keyTypeLabel("6"))
+        assertEquals("ML-KEM-1024", IdentityKeys.keyTypeLabel("ml_kem_1024"))
+        assertEquals(6, KeyType.ML_KEM_768.ffiValue)
+        assertEquals(7, KeyType.ML_KEM_1024.ffiValue)
+        // The next number names no key type yet.
+        assertEquals("Type 8", IdentityKeys.keyTypeLabel("8"))
+    }
+
+    @Test
     fun securityLevelRankOrdersMasterStrongest() {
         assertEquals(0, IdentityKeys.securityLevelRank("MASTER"))
         assertEquals(1, IdentityKeys.securityLevelRank("1"))

@@ -1,7 +1,9 @@
 use crate::consensus::signature::PublicKeyIsDisabledError;
 use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use crate::identity::{IdentityPublicKey, KeyType};
-use crate::state_transition::errors::{PublicKeyMismatchError, StateTransitionIsNotSignedError};
+use crate::state_transition::errors::{
+    InvalidIdentityPublicKeyTypeError, PublicKeyMismatchError, StateTransitionIsNotSignedError,
+};
 use crate::state_transition::StateTransition;
 use crate::{BlsModule, ProtocolError};
 use platform_version::version::PlatformVersion;
@@ -69,6 +71,22 @@ impl StateTransition {
                 .map(|()| true),
 
             KeyType::BLS12_381 => self.verify_bls_signature_by_public_key(public_key_bytes, bls),
+
+            // No identity holds a key of this type before protocol version 16, so the versions
+            // before it never reach this arm.
+            KeyType::ML_DSA_65 => self
+                .verify_ml_dsa_65_signature_by_public_key(public_key_bytes)
+                .map(|()| true),
+
+            // In place: an ML-KEM key encapsulates and cannot sign, so no signature is its own
+            // and the transition is refused, not waved through as below. No identity holds a
+            // key of these types before protocol version 16, so the versions before it never
+            // reach this arm.
+            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => {
+                Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
+                    InvalidIdentityPublicKeyTypeError::new(public_key.key_type()),
+                ))
+            }
 
             // per https://github.com/dashevo/platform/pull/353, signing and verification is not supported
             KeyType::BIP13_SCRIPT_HASH | KeyType::EDDSA_25519_HASH160 => Ok(true),
