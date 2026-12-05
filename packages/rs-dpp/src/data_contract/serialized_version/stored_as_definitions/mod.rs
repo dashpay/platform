@@ -20,6 +20,7 @@
 
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
+use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::serialized_version::v3::DataContractInSerializationFormatV3;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::data_contract::DataContract;
@@ -103,19 +104,6 @@ pub enum ContractKeptAsStored {
     #[error("the contract read back from its typed definitions is not stored as it was rewritten{}", .0.as_ref().map(|error| format!(": {error}")).unwrap_or_default())]
     NotStoredAsRewritten(Option<String>),
 
-    /// The contract's definitions take more bytes than the bytes it is stored in. The element
-    /// a contract is stored in keeps its storage flags through the rewrite, and they account
-    /// for the bytes it was stored in.
-    #[error(
-        "its typed definitions take {size} bytes, more than the {stored_size} it is stored in"
-    )]
-    TakesMoreBytes {
-        /// The bytes the contract's definitions are stored in.
-        size: u64,
-        /// The bytes the contract is stored in.
-        stored_size: u64,
-    },
-
     /// The contract's definitions take more bytes than a stored contract may.
     #[error("its typed definitions take {size} bytes, and a stored contract at most {max_size}")]
     PastSerializedSizeCap {
@@ -149,12 +137,13 @@ impl DataContract {
     ///
     /// 1. The bytes decode, and a contract is read from them as a node reads its state.
     /// 2. Each of its schemas reads as a typed definition.
-    /// 3. The definitions' bytes are within `max_serialized_size`, and are no more than
-    ///    `stored`: the rewrite keeps the storage flags of the element a contract is stored
-    ///    in, which account for the bytes it was stored in. Definitions take about half the
-    ///    bytes of the schemas they stand for, and more only where there is next to nothing
-    ///    to declare: a contract with no document type whose `$defs` are empty takes one
-    ///    byte more. These two need nothing built, and come before anything is.
+    /// 3. The definitions' bytes are within `max_serialized_size`, which needs nothing
+    ///    built and comes before anything is. They are not held to the bytes of `stored`.
+    ///    Definitions take about half the bytes of the schemas they stand for, and more only
+    ///    where there is next to nothing to declare: a contract with no document type whose
+    ///    `$defs` are empty takes one byte more. The rewrite keeps the storage flags of the
+    ///    element a contract is stored in and charges and refunds nothing, for the bytes it
+    ///    frees as for a byte it adds.
     /// 4. A client reading a proof builds a contract from the definitions
     ///    ([`DataContract::try_from_unauthenticated_stored_format`]): a contract a node
     ///    stores is one a proof of it can be read with. That build stops once the document
@@ -164,7 +153,10 @@ impl DataContract {
     /// 6. Each document type of the contract read back compiles to what the one of the
     ///    stored contract compiles to, in the stored form of a document type, which holds
     ///    everything a node derives from a declaration: properties, indexes, rules, and what
-    ///    the type's documents are checked against.
+    ///    the type's documents are checked against. The constraints of a typed array's
+    ///    elements (`minimum`, `maximum`, `enum`) are compared as the numbers they are: a
+    ///    schema may hold the bound of unsigned elements as a signed integer, where a
+    ///    definition holds a number of zero or more as unsigned, and nothing reads the kind.
     /// 7. The two are the same contract in every other field
     ///    ([`DataContract::declares_the_same_as`]).
     /// 8. A reader that applies the rules of registration, as a client reading under full
@@ -229,18 +221,12 @@ fn rewritten(
     let bytes = bincode::encode_to_vec(&definitions, PLATFORM_BINCODE_CONFIG)
         .map_err(|error| ContractKeptAsStored::DefinitionsDoNotBuild(error.to_string()))?;
 
-    // The two limits on the bytes come first: they need nothing built
+    // The limit on the bytes comes first: it needs nothing built
     let max_serialized_size = u64::from(platform_version.dpp.contract_versions.max_serialized_size);
     if bytes.len() as u64 > max_serialized_size {
         return Err(ContractKeptAsStored::PastSerializedSizeCap {
             size: bytes.len() as u64,
             max_size: max_serialized_size,
-        });
-    }
-    if bytes.len() > stored.len() {
-        return Err(ContractKeptAsStored::TakesMoreBytes {
-            size: bytes.len() as u64,
-            stored_size: stored.len() as u64,
         });
     }
     // Then the build that stops once the document types compile past what a node stores,
@@ -273,7 +259,25 @@ fn rewritten(
         )
         .map_err(|error| another(Some(error)))?;
         if read_back_compiled != compiled {
-            return Err(another(None));
+            // A number among the constraints of a typed array's elements is the same one in
+            // whichever kind of integer the schema and the definition hold it. Few contracts
+            // declare one in two kinds, so the types are compiled again for those alone
+            let compiled_in_one_kind = |document_type: &DocumentType, contract: &DataContract| {
+                DocumentTypeInSerializationFormat::try_from_document_type(
+                    document_type
+                        .clone()
+                        .with_element_constraint_integers_in_one_kind()
+                        .as_ref(),
+                    contract.contract_definitions(),
+                    platform_version,
+                )
+                .map_err(|error| another(Some(error)))
+            };
+            if compiled_in_one_kind(read_back_type, &read_back)?
+                != compiled_in_one_kind(document_type, &loaded)?
+            {
+                return Err(another(None));
+            }
         }
     }
     if !read_back.declares_the_same_as(&loaded, platform_version) {

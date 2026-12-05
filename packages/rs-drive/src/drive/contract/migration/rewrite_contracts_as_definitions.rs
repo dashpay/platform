@@ -71,10 +71,12 @@ impl Drive {
     /// as before, and listed in what this returns. Nothing a stored contract holds fails the
     /// walk: an error here is one of reading or writing state.
     ///
-    /// A rewritten contract keeps its element flags. Its definitions never take more bytes
-    /// than the bytes they replace (DPP leaves a contract whose definitions would as stored),
-    /// so the flags account for at least the bytes now stored, and no fee is charged or
-    /// refunded for the difference. The reference to the latest revision of a contract
+    /// A rewritten contract keeps its element flags, and no fee is charged or refunded for
+    /// the difference in bytes. Definitions take about half the bytes of the schemas they
+    /// replace, and one byte more only for a contract that declares next to nothing (no
+    /// document type, and `$defs` that are empty). The flags of such a contract then account
+    /// for one byte less than it holds: a later change of the element reads the bytes the
+    /// flags do not list as its base epoch's, so nothing fails on it. The reference to the latest revision of a contract
     /// keeping its history is written again after its revisions, as it is stored, so that it
     /// follows the rewritten one. The revisions of a contract are read a few at a time.
     ///
@@ -341,8 +343,13 @@ mod tests {
     use crate::util::storage_flags::StorageFlags;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use dpp::block::block_info::BlockInfo;
+    use dpp::block::epoch::Epoch;
     use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
+    use dpp::data_contract::accessors::v1::DataContractV1Setters;
+    use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
+    use dpp::data_contract::associated_token::token_configuration::TokenConfiguration;
     use dpp::data_contract::config::v0::DataContractConfigSettersV0;
+    use dpp::data_contract::schema::DataContractSchemaMethodsV0;
     use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
     use dpp::data_contract::DataContract;
     use dpp::platform_value::{Identifier, Value};
@@ -351,6 +358,7 @@ mod tests {
     use grovedb::{Element, ElementFlags, PathQuery, Query, SizedQuery};
     use platform_version::TryFromPlatformVersioned;
     use std::borrow::Cow;
+    use std::collections::BTreeMap;
 
     /// The last protocol version that stores a contract with its schemas alone.
     const SCHEMAS_VERSION: u32 = 14;
@@ -576,13 +584,10 @@ mod tests {
                     reference_before
                 );
             }
-            for ((key, bytes, flags), (key_before, bytes_before, flags_before)) in
-                after.iter().zip(before)
-            {
+            for ((key, bytes, flags), (key_before, _, flags_before)) in after.iter().zip(before) {
                 assert_eq!(key, key_before);
                 assert_eq!(flags, flags_before);
                 assert_eq!(bytes.first(), Some(&3));
-                assert!(bytes.len() <= bytes_before.len());
             }
 
             let fetched = drive
@@ -692,6 +697,116 @@ mod tests {
             let again = rewrite(&drive);
             assert_eq!(again.rewritten, 0);
             assert_eq!(again.already_definitions, revisions as usize);
+        }
+    }
+
+    /// A contract that declares next to nothing, tokens alone and `$defs` that are empty,
+    /// takes one byte more as definitions than as schemas. It is rewritten, its flags kept,
+    /// which then account for one byte less than the element holds. Updates of it in later
+    /// epochs, one that grows it and one that shrinks it, are stored as updates of any
+    /// contract are: a byte the flags do not list is read as its base epoch's.
+    #[test]
+    fn should_rewrite_a_contract_that_takes_a_byte_more_and_store_later_updates_of_it() {
+        let latest = PlatformVersion::latest();
+        let schemas_version = version(SCHEMAS_VERSION);
+        let drive = setup_drive_with_initial_state_structure(None);
+        let owner = [9; 32];
+
+        let mut contract =
+            get_data_contract_fixture(None, 0, SCHEMAS_VERSION).data_contract_owned();
+        contract.set_tokens(BTreeMap::from([(
+            0,
+            TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive()),
+        )]));
+        contract
+            .set_document_schemas(
+                BTreeMap::new(),
+                Some(BTreeMap::new()),
+                false,
+                &mut vec![],
+                schemas_version,
+            )
+            .expect("expected a contract of no document type");
+        contract
+            .set_schema_defs(Some(BTreeMap::new()), false, &mut vec![], schemas_version)
+            .expect("expected a contract of empty `$defs`");
+        assert_eq!(contract.schema_defs(), Some(&BTreeMap::new()));
+        let flags = StorageFlags::new_single_epoch(0, Some(owner));
+        drive
+            .apply_contract(
+                &contract,
+                BlockInfo::default(),
+                true,
+                Some(Cow::Owned(flags.clone())),
+                None,
+                schemas_version,
+            )
+            .expect("expected to apply the contract");
+        drive.cache.data_contracts.clear();
+        let [(_, bytes_before, flags_before)] = stored_items(&drive, contract.id())
+            .try_into()
+            .expect("expected one stored contract");
+        assert_eq!(bytes_before.first(), Some(&1));
+
+        let outcome = rewrite(&drive);
+        assert_eq!(outcome.rewritten, 1);
+        assert_eq!(outcome.kept, 0);
+        assert_eq!(outcome.bytes_after, outcome.bytes_before + 1);
+        let [(_, bytes, flags_after)] = stored_items(&drive, contract.id())
+            .try_into()
+            .expect("expected one stored contract");
+        assert_eq!(bytes.first(), Some(&3));
+        assert_eq!(bytes.len(), bytes_before.len() + 1);
+        assert_eq!(flags_after, flags_before);
+
+        // The contract as a node holds it now, stored again in later epochs: once with the
+        // time of its update, which takes more bytes, and once without it, which takes fewer
+        let id = contract.id().to_buffer();
+        let mut updated = drive
+            .fetch_contract(id, None, None, None, latest)
+            .value
+            .expect("expected the fetch to succeed")
+            .expect("expected the contract")
+            .contract
+            .clone();
+        assert!(updated.is_held_as_definitions());
+        let mut stored_size = bytes.len();
+        for (revision, updated_at, grows) in [(2, Some(1_755_000_000_000), true), (3, None, false)]
+        {
+            updated.set_version(revision);
+            updated.set_updated_at(updated_at);
+            updated.set_updated_at_block_height(updated_at);
+            let epoch = Epoch::new(revision as u16).expect("expected an epoch");
+            drive
+                .apply_contract(
+                    &updated,
+                    BlockInfo {
+                        time_ms: u64::from(revision) * 1_000,
+                        height: u64::from(revision),
+                        core_height: 1,
+                        epoch,
+                    },
+                    true,
+                    Some(Cow::Owned(StorageFlags::new_single_epoch(
+                        epoch.index,
+                        Some(owner),
+                    ))),
+                    None,
+                    latest,
+                )
+                .unwrap_or_else(|error| panic!("expected update {revision} to be stored: {error}"));
+            drive.cache.data_contracts.clear();
+            let [(_, bytes, _)] = stored_items(&drive, contract.id())
+                .try_into()
+                .expect("expected one stored contract");
+            assert_eq!(bytes.len() > stored_size, grows, "update {revision}");
+            stored_size = bytes.len();
+            let fetched = drive
+                .fetch_contract(id, None, None, None, latest)
+                .value
+                .expect("expected the fetch to succeed")
+                .expect("expected the contract");
+            assert_eq!(fetched.contract, updated);
         }
     }
 
