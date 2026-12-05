@@ -33,6 +33,7 @@ pub mod drive_vote_method_versions;
 pub mod v1;
 pub mod v10;
 pub mod v11;
+pub mod v12;
 pub mod v2;
 pub mod v3;
 pub mod v4;

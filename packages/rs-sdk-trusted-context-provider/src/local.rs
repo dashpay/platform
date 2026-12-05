@@ -193,9 +193,9 @@ impl ContractSource for LocalContextResolver {
 
 #[cfg(all(test, any(feature = "dpns-contract", feature = "all-system-contracts")))]
 mod tests {
-    /// The token marketplace starts with protocol version 16.
+    /// The token marketplace starts with protocol version 17.
     fn token_marketplace_version() -> &'static dpp::version::PlatformVersion {
-        &dpp::version::v16::PLATFORM_V16
+        &dpp::version::v17::PLATFORM_V17
     }
 
     use std::sync::Arc;
@@ -260,11 +260,11 @@ mod tests {
         assert_eq!(resolver.token_configuration(&token_id), Some(config));
     }
 
-    /// The token market contract does not exist before protocol version 16.
+    /// The token market contract does not exist before protocol version 17.
     /// The SPV and adaptive providers read contracts only from the resolver,
     /// so it must refuse a contract preloaded under that id there itself.
     #[test]
-    fn should_refuse_a_preloaded_token_market_contract_before_protocol_16() {
+    fn should_refuse_a_preloaded_token_market_contract_before_protocol_17() {
         let resolver = LocalContextResolver::new();
         let mut contract = app_contract();
         let id = SystemDataContract::TokenMarket.id();

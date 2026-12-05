@@ -133,15 +133,15 @@ pub enum TokenTransition {
     #[display("TokenDirectPurchaseToPoolTransition({})", "_0")]
     DirectPurchaseToPool(TokenDirectPurchaseToPoolTransition),
 
-    /// Lists a tradeable token for sale (the token marketplace, protocol version 16).
+    /// Lists a tradeable token for sale (the token marketplace, protocol version 17).
     #[display("TokenPlaceAskTransition({})", "_0")]
     PlaceAsk(TokenPlaceAskTransition),
 
-    /// Buys from an open listing (the token marketplace, protocol version 16).
+    /// Buys from an open listing (the token marketplace, protocol version 17).
     #[display("TokenFillAskTransition({})", "_0")]
     FillAsk(TokenFillAskTransition),
 
-    /// Cancels one of the signer's open orders (the token marketplace, protocol version 16).
+    /// Cancels one of the signer's open orders (the token marketplace, protocol version 17).
     #[display("TokenCancelOrderTransition({})", "_0")]
     CancelOrder(TokenCancelOrderTransition),
 }

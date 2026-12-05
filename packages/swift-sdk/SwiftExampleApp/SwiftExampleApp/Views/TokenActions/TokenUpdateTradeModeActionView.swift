@@ -10,7 +10,7 @@ import SwiftDashSDK
 /// turns into `TokenConfigurationChangeItem::MarketplaceTradeMode`. A
 /// tradeable mode carries the minimum fill typed here. Platform decides
 /// whether the token may become tradeable (it must be transferable, and the
-/// network at protocol version 16 or later; setting `NotTradeable` has
+/// network at protocol version 17 or later; setting `NotTradeable` has
 /// neither condition) and which minimum fills it admits; this form does not
 /// check any of them and shows Platform's refusal as it arrives.
 ///

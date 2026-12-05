@@ -1,6 +1,6 @@
 # Token Marketplace
 
-From protocol version 16 a token can be tradeable: its holders can sell it to each other on
+From protocol version 17 a token can be tradeable: its holders can sell it to each other on
 Platform at a price they set, and anyone can make an offer for it. Nothing of the market exists
 before that version: no escrow tree, no token market contract and no tradeable token. Nobody has
 to trust the other
@@ -44,7 +44,7 @@ configuration update).
 |---|---|
 | `NotTradeable` (the default) | Holders cannot list the token or make offers for it on Platform |
 | `Tradeable` | Holders can list the token and make offers for it |
-| `TradeableWithoutMinFill` | The fieldless `Tradeable` protocol version 15 decodes, kept at its bincode tag (1) so 5.1 and 5.2 read those bytes alike and a 5.1 decoder fails on `Tradeable` (tag 2). Never admitted: not active below 16, and from 16 a minimum fill of 0 (`InvalidTokenOrderFillRangeError`, 10463) |
+| `TradeableWithoutMinFill` | The fieldless `Tradeable` protocol versions 15 and 16 decode, kept at its bincode tag (1) so 5.1, 5.2 and 5.3 read those bytes alike and a 5.1 or 5.2 decoder fails on `Tradeable` (tag 2). Never admitted: not active below 17, and from 17 a minimum fill of 0 (`InvalidTokenOrderFillRangeError`, 10463) |
 
 The mode is set when the token is created, or later by a `TokenConfigUpdate` with the
 `MarketplaceTradeMode` item, which `tradeModeChangeRules` governs like every other configuration
@@ -56,8 +56,8 @@ created tradeable becomes tradeable only if its issuer kept the right to change 
 
 | Rule | Refused with | Where |
 |---|---|---|
-| `Tradeable` before protocol version 16 | `StateTransitionNotActiveError` (10603), as `TokenTradeModeTradeable` on a contract and `TokenConfigUpdateMarketplaceTradeModeTradeable` on an update | Contract create and update, and the batch carrying the update, before anything is charged. Software built for protocol version 15 (5.1) knows only the earlier fieldless form of the mode, which no protocol version admits, and cannot decode `Tradeable` with its `minFill`; older software decodes neither. Both refuse the contract or the update while decoding it, without a state change, rather than with 10603. Newer software running at protocol version 15 decodes the mode and refuses it with 10603: protocol version 15 has no transitions that place or fill an order, so no contract stores the mode before they exist |
-| `Tradeable` on a [non-transferable token](non-transferable-tokens.md), from protocol version 16 | `NonTransferableTokenTradeableError` (10281) | Contract create and update before anything is charged, and the advanced structure validation of a `TokenConfigUpdate`, which charges the signer and runs in check_tx too, so the mempool refuses the update |
+| `Tradeable` before protocol version 17 | `StateTransitionNotActiveError` (10603), as `TokenTradeModeTradeable` on a contract and `TokenConfigUpdateMarketplaceTradeModeTradeable` on an update | Contract create and update, and the batch carrying the update, before anything is charged. Software built for protocol version 15 (5.1) or 16 (5.2) knows only the earlier fieldless form of the mode, which no protocol version admits, and cannot decode `Tradeable` with its `minFill`; older software decodes neither. Both refuse the contract or the update while decoding it, without a state change, rather than with 10603. Newer software running at protocol version 15 or 16 decodes the mode and refuses it with 10603: protocol versions 15 and 16 have no transitions that place or fill an order, so no contract stores the mode before they exist |
+| `Tradeable` on a [non-transferable token](non-transferable-tokens.md), from protocol version 17 | `NonTransferableTokenTradeableError` (10281) | Contract create and update before anything is charged, and the advanced structure validation of a `TokenConfigUpdate`, which charges the signer and runs in check_tx too, so the mempool refuses the update |
 
 A non-transferable token cannot be tradeable because filling a listing or an offer moves the token
 from the seller to the buyer, which is the transfer the token refuses. `transferable` is fixed
@@ -66,7 +66,7 @@ when the token is created, so the trade mode is the only half of the rule an upd
 ## Where orders and escrow live
 
 Open orders are documents of the token market system contract
-(`AE6yYq65VdfGCg2MSyV9vV7cWGiFWjbwBuy7THesDh4e`), registered at genesis from protocol version 16
+(`AE6yYq65VdfGCg2MSyV9vV7cWGiFWjbwBuy7THesDh4e`), registered at genesis from protocol version 17
 and inserted by the upgrade to 16. It has two document types, `ask` (a listing) and `bid` (an
 offer), each with three indexes:
 

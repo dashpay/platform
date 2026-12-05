@@ -331,16 +331,17 @@ mod tests {
             }
         }
 
-        /// The token market contract joins the genesis state at protocol version 16, with the
+        /// The token market contract joins the genesis state at protocol version 17, with the
         /// token marketplace.
         #[test]
-        pub fn should_register_the_token_market_contract_only_from_protocol_version_16() {
+        pub fn should_register_the_token_market_contract_only_from_protocol_version_17() {
             let token_market_id = SystemDataContract::TokenMarket.id();
 
             for (platform_version, expected) in [
                 (PlatformVersion::get(14).expect("protocol 14"), false),
                 (PlatformVersion::get(15).expect("protocol 15"), false),
-                (PlatformVersion::get(16).expect("protocol 16"), true),
+                (PlatformVersion::get(16).expect("protocol 16"), false),
+                (PlatformVersion::get(17).expect("protocol 17"), true),
             ] {
                 let initial_protocol_version = platform_version.protocol_version;
                 let platform = TestPlatformBuilder::new()
