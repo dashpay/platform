@@ -168,7 +168,8 @@ impl IdentityWallet {
     ///      id this build step assigns is overwritten.
     ///   3. Selects the signing `IdentityPublicKey` with
     ///      [`Self::select_document_create_signing_key`]: the owner's
-    ///      AUTHENTICATION key (ECDSA_SECP256K1, else ECDSA_HASH160) that
+    ///      AUTHENTICATION key of a type in `SIGNING_KEY_TYPES` (ECDSA
+    ///      first, then the post-quantum types) that
     ///      the document type's security level allows, whose contract
     ///      bounds cover the type and every type its create may consume,
     ///      and that `signer` can sign with. Returns a clear error
@@ -535,11 +536,11 @@ impl IdentityWallet {
     /// `owner_identity_id` from the in-process wallet manager, for
     /// [`Self::erase_document_with_signer`], which takes an explicit key.
     ///
-    /// The key must exist, be AUTHENTICATION-purpose and be
-    /// ECDSA_SECP256K1, the purpose `create` uses: signing with a
-    /// non-AUTHENTICATION key, e.g. a TRANSFER/CRITICAL key, is rejected
-    /// by consensus with "requires AUTHENTICATION". `signer` must be able
-    /// to sign with it.
+    /// The key must exist, be AUTHENTICATION-purpose (the purpose `create`
+    /// uses: signing with a non-AUTHENTICATION key, e.g. a TRANSFER/CRITICAL
+    /// key, is rejected by consensus with "requires AUTHENTICATION") and be
+    /// of a type in [`SIGNING_KEY_TYPES`]: either ECDSA form or a
+    /// post-quantum signing type. `signer` must be able to sign with it.
     async fn resolve_authentication_signing_key(
         &self,
         owner_identity_id: &Identifier,
@@ -828,8 +829,9 @@ impl IdentityWallet {
     /// revisions; read the document's history to see how many remain and
     /// submit another erase while there are any.
     ///
-    /// Signs with the explicit `signing_key_id` (AUTHENTICATION +
-    /// ECDSA) and broadcasts via `Sdk::document_erase` on the
+    /// Signs with the explicit `signing_key_id` (an AUTHENTICATION key of a
+    /// type in `SIGNING_KEY_TYPES`, which `signer` can sign with) and
+    /// broadcasts via `Sdk::document_erase` on the
     /// platform-wallet 8 MB worker stack. Returns the document's
     /// `Identifier` once Platform has proved it absent from ordinary
     /// reads. That absence predates the erase, so the return is an
