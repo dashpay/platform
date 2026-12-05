@@ -2641,3 +2641,57 @@ async fn should_refuse_a_version_the_transfer_is_not_active_at_before_the_plan()
     assert_eq!(outcomes[0], outcomes[1]);
     assert_eq!(outcomes[0].1, PaymentDelivery::NotSent);
 }
+
+/// A network on a protocol version the SDK has no tables for is told before
+/// the plan, as the tip without a plan tells it: the tip with a plan that
+/// does not fit is refused for the version, with the same class, and the
+/// recipient stays recorded as that tip records it, with nothing held.
+#[tokio::test]
+async fn should_refuse_a_network_version_the_sdk_cannot_price_before_the_plan() {
+    let (wallet, seed, _id, coordinator) = tip_race_fixture("tip_plan_unpriceable").await;
+    let unsupported = PlatformVersion::latest().protocol_version + 1;
+    wallet
+        .sdk
+        .mock_verified_protocol_version(unsupported)
+        .expect("a mock SDK");
+    let payer = SubwalletId::new(wallet.wallet_id(), 0);
+    save_tip_note(&coordinator, payer, 5, BIG_NOTE).await;
+    let paid = recipient(2, keys_of(3, 0).default_address.to_raw_address_bytes());
+    let before = account_state(&coordinator, payer).await;
+
+    let mut outcomes = Vec::new();
+    for (label, plan) in [("a11ce", None), ("b0b", Some([0xEE; 32]))] {
+        let error = send_resolved_with(
+            &wallet,
+            &coordinator,
+            &seed[..],
+            ShieldedTipSource::Account(0),
+            0,
+            label,
+            &paid,
+            1_000,
+            plan.as_ref(),
+        )
+        .await
+        .expect_err("the network version cannot be priced");
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::NetworkProtocolVersionUnsupported { network, .. }
+                    if *network == unsupported
+            ),
+            "plan {plan:?}: {error:?}"
+        );
+        assert_eq!(
+            on_file(&coordinator, &wallet, label).await,
+            Some(paid.clone())
+        );
+        assert_eq!(account_state(&coordinator, payer).await, before);
+        outcomes.push((
+            std::mem::discriminant(error.dispatched_source()),
+            error.payment_delivery(),
+        ));
+    }
+    assert_eq!(outcomes[0], outcomes[1]);
+    assert_eq!(outcomes[0].1, PaymentDelivery::NotSent);
+}
