@@ -47,7 +47,7 @@ use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+use dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
 use dpp::platform_value::{BinaryData, Value};
 use dpp::prelude::{DataContract, Identifier};
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
@@ -401,12 +401,12 @@ impl IdentityWallet {
             contract_id,
             document_type_names,
             &levels,
-            &[KeyType::ECDSA_SECP256K1, KeyType::ECDSA_HASH160],
+            &SIGNING_KEY_TYPES,
         )?
         .cloned()
         .ok_or_else(|| {
             PlatformWalletError::InvalidIdentityData(format!(
-                "No ECDSA (or ECDSA_HASH160) authentication key at a security level satisfying \
+                "No signable authentication key at a security level satisfying \
                  {required_level}, with contract bounds allowing the {} type of contract \
                  {contract_id}, found on identity {signing_identity_id}",
                 document_type_names.join(" + ")
@@ -573,10 +573,10 @@ impl IdentityWallet {
                 key.purpose()
             )));
         }
-        if key.key_type() != KeyType::ECDSA_SECP256K1 {
+        if !SIGNING_KEY_TYPES.contains(&key.key_type()) {
             return Err(PlatformWalletError::InvalidIdentityData(format!(
                 "Signing key {signing_key_id} on identity {owner_identity_id} has key type {:?}, \
-                 but a document state transition must be signed with an ECDSA_SECP256K1 key",
+                 which the wallet does not sign a document state transition with",
                 key.key_type()
             )));
         }
@@ -1195,6 +1195,7 @@ mod tests {
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::v0::IdentityV0;
     use dpp::identity::Identity;
+    use dpp::identity::KeyType;
     use dpp::platform_value::platform_value;
     use dpp::version::PlatformVersion;
 
@@ -1498,7 +1499,7 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(error, PlatformWalletError::InvalidIdentityData(ref message)
-                if message.contains("No ECDSA (or ECDSA_HASH160) authentication key")),
+                if message.contains("No signable authentication key")),
             "{error:?}"
         );
     }

@@ -20,6 +20,8 @@ use lazy_static::lazy_static;
 #[cfg(feature = "bls-signatures")]
 use crate::bls::{self, BlsError};
 use crate::fee::Credits;
+#[cfg(feature = "state-transition-signing")]
+use crate::state_transition::errors::InvalidIdentityPublicKeyTypeError;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
 use platform_version::version::feature_initial_protocol_versions::{
@@ -389,6 +391,77 @@ impl KeyType {
                 known_versions: vec![0],
                 received: version,
             }),
+        }
+    }
+
+    /// Whether [`KeyType::sign_with_private_key`] signs for a key of this type: the two
+    /// secp256k1 ECDSA forms and the post-quantum signature types, each signed from its 32 byte
+    /// private key alone. A BLS key is signed through a `BlsModule`, which that function does
+    /// not take; Platform checks no signature by an EdDSA or a script hash key, and an ML-KEM
+    /// key signs nothing. A signer that holds the private key of a key answers whether it can
+    /// sign for the key's type here, before it reads any secret. The match is exhaustive on
+    /// purpose: a key type added later does not compile until it is placed.
+    pub const fn signs_with_private_key(&self) -> bool {
+        match self {
+            KeyType::ECDSA_SECP256K1
+            | KeyType::ECDSA_HASH160
+            | KeyType::ML_DSA_65
+            | KeyType::SLH_DSA_SHA2_128S
+            | KeyType::ML_DSA_65_HASH256 => true,
+            KeyType::BLS12_381
+            | KeyType::BIP13_SCRIPT_HASH
+            | KeyType::EDDSA_25519_HASH160
+            | KeyType::ML_KEM_768
+            | KeyType::ML_KEM_1024 => false,
+        }
+    }
+
+    /// Signs `data` with `private_key`, the private key of a key of this type, in the form
+    /// Platform checks a signature by such a key:
+    ///
+    /// - `ECDSA_SECP256K1` and `ECDSA_HASH160`: the 65 byte recoverable ECDSA signature of the
+    ///   double SHA-256 of `data`, by the 32 byte secp256k1 scalar.
+    /// - `ML_DSA_65`: the 3,309 byte ML-DSA-65 signature by the key pair of the 32 byte seed.
+    /// - `ML_DSA_65_HASH256`: the 1,952 byte public key and then the ML-DSA-65 signature under
+    ///   the context [`ml_dsa_65::PUBLIC_KEY_HASH_SIGNING_CONTEXT`], 5,261 bytes, as the identity
+    ///   holds only the hash of the public key.
+    /// - `SLH_DSA_SHA2_128S`: the 7,856 byte SLH-DSA-SHA2-128s signature by the key pair of the
+    ///   32 byte seed.
+    ///
+    /// Every key type [`KeyType::signs_with_private_key`] refuses is refused here with
+    /// `InvalidIdentityPublicKeyTypeError`. This does not check that `private_key` belongs to
+    /// any public key: `validate_private_key_slice` on the identity key does.
+    #[cfg(feature = "state-transition-signing")]
+    pub fn sign_with_private_key(
+        &self,
+        private_key: &[u8],
+        data: &[u8],
+    ) -> Result<Vec<u8>, ProtocolError> {
+        match self {
+            KeyType::ECDSA_SECP256K1 | KeyType::ECDSA_HASH160 => {
+                Ok(dashcore::signer::sign(data, private_key)?.to_vec())
+            }
+            KeyType::ML_DSA_65 => {
+                ml_dsa_65::sign(data, ml_dsa_65::seed_from_private_key(private_key)?)
+                    .map_err(|e| ProtocolError::Generic(e.to_string()))
+            }
+            KeyType::ML_DSA_65_HASH256 => ml_dsa_65::sign_with_public_key(
+                data,
+                ml_dsa_65::seed_from_private_key(private_key)?,
+            )
+            .map_err(|e| ProtocolError::Generic(e.to_string())),
+            KeyType::SLH_DSA_SHA2_128S => slh_dsa_sha2_128s::sign(
+                data,
+                slh_dsa_sha2_128s::seed_from_private_key(private_key)?,
+            )
+            .map_err(|e| ProtocolError::Generic(e.to_string())),
+            KeyType::BLS12_381
+            | KeyType::BIP13_SCRIPT_HASH
+            | KeyType::EDDSA_25519_HASH160
+            | KeyType::ML_KEM_768
+            | KeyType::ML_KEM_1024 => Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
+                InvalidIdentityPublicKeyTypeError::new(*self),
+            )),
         }
     }
 
@@ -1431,5 +1504,120 @@ mod tests {
             ml_dsa_65::public_key_hash(&ml_dsa_65::public_key_from_seed(&private_key))
                 .expect("expected the hash of a 1,952 byte key")
         );
+    }
+
+    #[cfg(feature = "state-transition-signing")]
+    mod sign_with_private_key {
+        use super::*;
+
+        /// Checks `signature` over `data` the way Platform checks a signature by a key of
+        /// `key_type` whose data is `key_data`.
+        fn verify_as_platform_does(
+            key_type: KeyType,
+            key_data: &[u8],
+            data: &[u8],
+            signature: &[u8],
+        ) {
+            let verified = match key_type {
+                KeyType::ECDSA_SECP256K1 => {
+                    dashcore::signer::verify_data_signature(data, signature, key_data)
+                        .map_err(|e| e.to_string())
+                }
+                KeyType::ECDSA_HASH160 => dashcore::signer::verify_hash_signature(
+                    &dashcore::signer::double_sha(data),
+                    signature,
+                    key_data,
+                )
+                .map_err(|e| e.to_string()),
+                KeyType::ML_DSA_65 => ml_dsa_65::verify_data_signature(data, signature, key_data)
+                    .map_err(|e| e.to_string()),
+                KeyType::ML_DSA_65_HASH256 => {
+                    ml_dsa_65::verify_data_signature_with_public_key(data, signature, key_data)
+                        .map_err(|e| e.to_string())
+                }
+                KeyType::SLH_DSA_SHA2_128S => {
+                    slh_dsa_sha2_128s::verify_data_signature(data, signature, key_data)
+                        .map_err(|e| e.to_string())
+                }
+                other => panic!("{other} signs nothing with a private key"),
+            };
+            assert_eq!(verified, Ok(()), "{key_type}");
+        }
+
+        /// Every key type that signs with its private key gives a signature of its own scheme and
+        /// size, which verifies against the key data that private key gives.
+        #[test]
+        fn should_sign_with_the_private_key_in_the_form_platform_checks() {
+            let private_key = [5u8; 32];
+            let data = b"signable bytes of a state transition";
+            let expected_sizes = [
+                (KeyType::ECDSA_SECP256K1, 65),
+                (KeyType::ECDSA_HASH160, 65),
+                (KeyType::ML_DSA_65, ml_dsa_65::SIGNATURE_SIZE),
+                (
+                    KeyType::ML_DSA_65_HASH256,
+                    ml_dsa_65::SIGNATURE_WITH_PUBLIC_KEY_SIZE,
+                ),
+                (
+                    KeyType::SLH_DSA_SHA2_128S,
+                    slh_dsa_sha2_128s::SIGNATURE_SIZE,
+                ),
+            ];
+            for (key_type, expected_size) in expected_sizes {
+                assert!(key_type.signs_with_private_key(), "{key_type}");
+                let key_data = key_type
+                    .public_key_data_from_private_key_data(&private_key, Network::Testnet)
+                    .expect("expected the key data of the private key");
+                let signature = key_type
+                    .sign_with_private_key(&private_key, data)
+                    .expect("expected a signature");
+                assert_eq!(signature.len(), expected_size, "{key_type}");
+                verify_as_platform_does(key_type, &key_data, data, &signature);
+            }
+        }
+
+        /// The key types `signs_with_private_key` refuses are the ones `sign_with_private_key`
+        /// refuses, so a signer that asks the first before it reads a secret never reaches a
+        /// refusal of the second.
+        #[test]
+        fn should_refuse_to_sign_exactly_for_the_key_types_that_do_not_sign_with_a_private_key() {
+            for key_type in KeyType::all_key_types() {
+                let private_key = vec![5u8; key_type.private_key_size()];
+                let signed = key_type.sign_with_private_key(&private_key, b"data");
+                assert_eq!(
+                    signed.is_ok(),
+                    key_type.signs_with_private_key(),
+                    "{key_type}: {signed:?}"
+                );
+                if !key_type.signs_with_private_key() {
+                    assert!(
+                        matches!(
+                            signed,
+                            Err(ProtocolError::InvalidIdentityPublicKeyTypeError(_))
+                        ),
+                        "{key_type}"
+                    );
+                }
+            }
+        }
+
+        /// A post-quantum seed of the wrong size is refused rather than cut or padded.
+        #[test]
+        fn should_refuse_a_post_quantum_seed_that_is_not_32_bytes() {
+            for key_type in [
+                KeyType::ML_DSA_65,
+                KeyType::ML_DSA_65_HASH256,
+                KeyType::SLH_DSA_SHA2_128S,
+            ] {
+                assert!(
+                    key_type.sign_with_private_key(&[5u8; 31], b"data").is_err(),
+                    "{key_type}"
+                );
+                assert!(
+                    key_type.sign_with_private_key(&[5u8; 33], b"data").is_err(),
+                    "{key_type}"
+                );
+            }
+        }
     }
 }

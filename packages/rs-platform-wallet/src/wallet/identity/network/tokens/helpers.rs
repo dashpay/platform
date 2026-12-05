@@ -13,11 +13,12 @@
 //! `state_transitions/document/batch_transition/methods/v0/mod.rs:133-138`.
 
 use super::super::signing_key::AvailableSigningKey;
+use super::super::SIGNING_KEY_TYPES;
 use std::sync::Arc;
 
 use dpp::data_contract::DataContract;
 use dpp::identity::signer::Signer;
-use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+use dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
 use dpp::prelude::Identifier;
 
 use crate::broadcaster::TransactionBroadcaster;
@@ -57,12 +58,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 signer,
                 Purpose::AUTHENTICATION,
                 &[SecurityLevel::CRITICAL],
-                &[KeyType::ECDSA_SECP256K1],
+                &SIGNING_KEY_TYPES,
                 false,
             )?
             .ok_or_else(|| {
                 PlatformWalletError::InvalidIdentityData(format!(
-                    "No AUTHENTICATION ECDSA_SECP256K1 key at CRITICAL security level on identity {} — \
+                    "No signable AUTHENTICATION key at CRITICAL security level on identity {} — \
                      identities registered before this fix may need an IdentityUpdate to add a CRITICAL key, \
                      or re-registration",
                     identity_id

@@ -1232,7 +1232,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 signer,
                 Purpose::AUTHENTICATION,
                 &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
-                &[KeyType::ECDSA_SECP256K1],
+                &SIGNING_KEY_TYPES,
                 false,
             )?
             .cloned()

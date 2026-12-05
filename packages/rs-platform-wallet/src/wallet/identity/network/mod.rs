@@ -71,7 +71,9 @@ pub(crate) use top_up_from_addresses::TopUpScope;
 mod transfer;
 mod transfer_to_addresses;
 mod update;
-pub(crate) use key_selection::{usable_authentication_key, usable_authentication_key_for_types};
+pub(crate) use key_selection::{
+    usable_authentication_key, usable_authentication_key_for_types, SIGNING_KEY_TYPES,
+};
 mod withdrawal;
 pub(crate) use withdrawal::{select_owner_withdrawal_key, select_transfer_withdrawal_key};
 

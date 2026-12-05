@@ -6,7 +6,6 @@ use dpp::fee::Credits;
 
 use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
-use dpp::identity::KeyType;
 use dpp::identity::Purpose;
 use dpp::identity::SecurityLevel;
 use dpp::prelude::Identifier;
@@ -262,7 +261,7 @@ impl IdentityWallet {
                     signer,
                     Purpose::AUTHENTICATION,
                     &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
-                    &[KeyType::ECDSA_SECP256K1],
+                    &SIGNING_KEY_TYPES,
                     false,
                 )?
                 .ok_or_else(|| {

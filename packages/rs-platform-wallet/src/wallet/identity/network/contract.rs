@@ -35,7 +35,7 @@ use dpp::data_contract::config::v2::DataContractConfigGettersV2;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::INITIAL_DATA_CONTRACT_VERSION;
 use dpp::identity::signer::Signer;
-use dpp::identity::{IdentityPublicKey, KeyType, PartialIdentity, Purpose, SecurityLevel};
+use dpp::identity::{IdentityPublicKey, PartialIdentity, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
@@ -165,16 +165,15 @@ impl IdentityWallet {
                 .map(|m| m.identity.clone())
                 .ok_or(PlatformWalletError::IdentityNotFound(*owner_identity_id))?;
             drop(wm);
-            // Contract create requires CRITICAL + AUTHENTICATION +
-            // ECDSA_SECP256K1 specifically — DPP rejects HIGH /
-            // MEDIUM / non-ECDSA keys on this state-transition
+            // Contract create requires a CRITICAL AUTHENTICATION key;
+            // DPP rejects HIGH / MEDIUM keys on this state-transition
             // shape.
             identity
                 .available_signing_key(
                     signer,
                     Purpose::AUTHENTICATION,
                     &[SecurityLevel::CRITICAL],
-                    &[KeyType::ECDSA_SECP256K1],
+                    &SIGNING_KEY_TYPES,
                     false,
                 )?
                 .ok_or_else(|| {
@@ -403,16 +402,15 @@ impl IdentityWallet {
                 .map(|m| m.identity.clone())
                 .ok_or(PlatformWalletError::IdentityNotFound(*owner_identity_id))?;
             drop(wm);
-            // Contract update requires the same CRITICAL +
-            // AUTHENTICATION + ECDSA_SECP256K1 key as create — DPP
-            // rejects HIGH / MEDIUM / non-ECDSA keys on this
-            // state-transition shape.
+            // Contract update requires the same CRITICAL
+            // AUTHENTICATION key as create; DPP rejects HIGH / MEDIUM
+            // keys on this state-transition shape.
             identity
                 .available_signing_key(
                     signer,
                     Purpose::AUTHENTICATION,
                     &[SecurityLevel::CRITICAL],
-                    &[KeyType::ECDSA_SECP256K1],
+                    &SIGNING_KEY_TYPES,
                     false,
                 )?
                 .ok_or_else(|| {

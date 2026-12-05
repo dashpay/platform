@@ -12,6 +12,22 @@ use dpp::prelude::Identifier;
 use super::signing_key::first_available;
 use crate::util::now_ms;
 
+/// The key types the wallet signs an identity's state transition with when it picks the key
+/// itself: both ECDSA forms and the post-quantum signature types Platform checks, so an
+/// identity whose keys are post-quantum (every identity created from protocol version 16) can
+/// sign. The order is the one [`usable_authentication_key_preferring_types`] takes them in,
+/// smallest signature first: ECDSA (65 bytes), ML_DSA_65 (3,309), ML_DSA_65_HASH256 (5,261, the
+/// public key with it), SLH_DSA_SHA2_128S (7,856, and slow to make). No key of a post-quantum
+/// type exists before protocol version 16. Listing a type does not make a signer sign it: a key
+/// the host's signer cannot sign with is passed over through `can_sign_with`.
+pub(crate) const SIGNING_KEY_TYPES: [KeyType; 5] = [
+    KeyType::ECDSA_SECP256K1,
+    KeyType::ECDSA_HASH160,
+    KeyType::ML_DSA_65,
+    KeyType::ML_DSA_65_HASH256,
+    KeyType::SLH_DSA_SHA2_128S,
+];
+
 /// The first AUTHENTICATION key of `identity` at one of `security_levels`, of one of
 /// `key_types`, that can sign a `document_type_name` document of `contract_id` now
 /// AND that `signer` reports it can sign with.
@@ -410,6 +426,114 @@ mod tests {
             .unwrap()
             .map(|key| key.id());
             assert_eq!(chosen, Some(2), "first key bound to {bound_to}");
+        }
+    }
+
+    fn key_of_type(id: KeyID, key_type: KeyType) -> IdentityPublicKey {
+        IdentityPublicKey::V0(IdentityPublicKeyV0 {
+            id,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::HIGH,
+            contract_bounds: None,
+            key_type,
+            read_only: false,
+            data: BinaryData::new(vec![id as u8; key_type.default_size()]),
+            disabled_at: None,
+        })
+    }
+
+    fn pick_of(identity: &Identity, signer: &impl Signer<IdentityPublicKey>) -> Option<KeyID> {
+        usable_authentication_key(
+            identity,
+            signer,
+            Identifier::from(CONTRACT),
+            DOCUMENT_TYPE,
+            &LEVELS,
+            &SIGNING_KEY_TYPES,
+        )
+        .unwrap()
+        .map(|key| key.id())
+    }
+
+    /// An identity whose keys are all post-quantum, as every identity created from protocol
+    /// version 16 is, signs with one of them.
+    #[test]
+    fn should_take_a_post_quantum_key_of_an_identity_without_an_ecdsa_key() {
+        for key_type in [
+            KeyType::ML_DSA_65,
+            KeyType::ML_DSA_65_HASH256,
+            KeyType::SLH_DSA_SHA2_128S,
+        ] {
+            let identity = identity(vec![key_of_type(1, key_type)]);
+            assert_eq!(
+                pick_of(&identity, &KeyFilter(|_| true)),
+                Some(1),
+                "{key_type}"
+            );
+        }
+    }
+
+    /// A post-quantum key the signer cannot sign with is passed over for one it can, and an
+    /// ML-KEM key, which signs nothing, is never taken.
+    #[test]
+    fn should_pass_over_a_key_the_signer_cannot_sign_with_or_that_signs_nothing() {
+        let identity = identity(vec![
+            key_of_type(1, KeyType::ML_KEM_768),
+            key_of_type(2, KeyType::ML_DSA_65),
+            key_of_type(3, KeyType::ECDSA_SECP256K1),
+        ]);
+        let ecdsa_only =
+            KeyFilter(|key: &IdentityPublicKey| key.key_type() == KeyType::ECDSA_SECP256K1);
+        assert_eq!(pick_of(&identity, &ecdsa_only), Some(3));
+        assert_eq!(pick_of(&identity, &KeyFilter(|_| true)), Some(2));
+    }
+
+    /// Where the types are taken in order, the smallest signature comes first: ECDSA, then
+    /// ML_DSA_65, then its hashed form, then SLH_DSA_SHA2_128S.
+    #[test]
+    fn should_prefer_the_smallest_signature_when_the_types_are_taken_in_order() {
+        let pick_preferring = |keys: Vec<IdentityPublicKey>| {
+            usable_authentication_key_preferring_types(
+                &identity(keys),
+                &KeyFilter(|_| true),
+                Identifier::from(CONTRACT),
+                &[DOCUMENT_TYPE],
+                &LEVELS,
+                &SIGNING_KEY_TYPES,
+            )
+            .unwrap()
+            .map(|key| key.key_type())
+        };
+        assert_eq!(
+            pick_preferring(vec![
+                key_of_type(1, KeyType::SLH_DSA_SHA2_128S),
+                key_of_type(2, KeyType::ML_DSA_65),
+                key_of_type(3, KeyType::ECDSA_SECP256K1),
+            ]),
+            Some(KeyType::ECDSA_SECP256K1)
+        );
+        assert_eq!(
+            pick_preferring(vec![
+                key_of_type(1, KeyType::SLH_DSA_SHA2_128S),
+                key_of_type(2, KeyType::ML_DSA_65_HASH256),
+                key_of_type(3, KeyType::ML_DSA_65),
+            ]),
+            Some(KeyType::ML_DSA_65)
+        );
+        assert_eq!(
+            pick_preferring(vec![
+                key_of_type(1, KeyType::SLH_DSA_SHA2_128S),
+                key_of_type(2, KeyType::ML_DSA_65_HASH256),
+            ]),
+            Some(KeyType::ML_DSA_65_HASH256)
+        );
+    }
+
+    /// The wallet picks only key types Platform checks a signature of.
+    #[test]
+    fn should_list_only_key_types_a_private_key_signs_for() {
+        for key_type in SIGNING_KEY_TYPES {
+            assert!(key_type.signs_with_private_key(), "{key_type}");
         }
     }
 }
