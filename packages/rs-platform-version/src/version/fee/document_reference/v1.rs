@@ -30,8 +30,10 @@ use crate::version::fee::document_reference::FeeDocumentReferenceVersion;
 /// layer holds a key of at most 256 bytes and about 100 bytes of hashes and flags, so a layer
 /// costs at most about 18,500 credits; the primary key tree's root node and the document read
 /// each hold a document of at most 20 KiB, about 412,000 credits each. That is at most about
-/// 30 x 18,500 + 2 x 412,000, 1,400,000 credits. Check tx reserves 12,000,000 credits
-/// (0.00012 DASH), well above it, for each lookup query a create's references may make. It
+/// 30 x 18,500 + 2 x 412,000, 1,400,000 credits. From protocol version 16 a state transition,
+/// and so a document, is at most 80 KiB, about 1,650,000 credits each, at most about 3,900,000
+/// credits in all. Check tx reserves 12,000,000 credits
+/// (0.00012 DASH), well above either, for each lookup query a create's references may make. It
 /// bounds the balance a signer is held to, not the gas the transition is counted as wanting,
 /// which check tx reports without it. The field is added in place: only check tx reads it, and
 /// no lookup parses before protocol version 14.

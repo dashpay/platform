@@ -8,6 +8,7 @@ use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v11::DRIVE_VERSION_V11;
 use crate::version::protocol_version::PlatformVersion;
 use crate::version::system_data_contract_versions::v5::SYSTEM_DATA_CONTRACT_VERSIONS_V5;
+use crate::version::system_limits::v6::SYSTEM_LIMITS_V6;
 use crate::version::v15::PLATFORM_V15;
 use crate::version::ProtocolVersion;
 
@@ -213,11 +214,12 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - A proof of possession that does not verify is `BasicSLHDSAError` (20020), and a
 ///      transition signature that does not verify is `InvalidStateTransitionSignatureError`
 ///      (20002), as for the other key types.
-///    - No limit is added for the signature's size. `max_state_transition_size` (20,480 bytes)
-///      holds two signatures of the type and not three: a transition signed with such a key
-///      can add one more, and one signed with a smaller key can add two. A larger transition
-///      is refused unpaid while it is decoded (`StateTransitionMaxSizeExceededError`, 10602),
-///      as any oversized transition is.
+///    - No limit is added for the signature's size. `max_state_transition_size` (81,920 bytes
+///      from this version, note 9) holds more signatures of the type than a transition may
+///      add keys (`max_public_keys_in_creation`, 6): a transition signed with such a key
+///      adding six more carries seven, about 55,300 bytes. A larger transition is refused
+///      unpaid while it is decoded (`StateTransitionMaxSizeExceededError`, 10602), as any
+///      oversized transition is.
 ///    - Checking one signature costs `verify_signature_slh_dsa_sha2_128s`, 75,000 credits, a
 ///      new entry of the signature fee table that no earlier version reads.
 ///    - The key type has its own emergency switch, `KeyTypeSlhDsaSha2128s` (id 12, note 2), so
@@ -252,6 +254,29 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      (`KeyType::proof_of_possession_verify_cost`); the proof of possession of every other
 ///      key type costs what it did.
 ///    - The key type has its own emergency switch, `KeyTypeMlDsa65Hash256`, id 13 (note 2).
+///
+/// 9. **State transitions of up to 81,920 bytes**: a serialized state transition takes at most
+///    81,920 bytes (`max_state_transition_size`, `SYSTEM_LIMITS_V6`), four times the 20,480 of
+///    every earlier version. The keys of notes 4, 7 and 8 sign with 3,309 and 7,856 bytes, and
+///    20,480 bytes held three signatures of the first size and two of the second.
+///    - `decode_raw_state_transitions` 1 reads the number and is unchanged: a larger transition
+///      is refused unpaid before it is decoded (`StateTransitionMaxSizeExceededError`, 10602),
+///      in check tx and in a block. Protocol version 15 and earlier keep 20,480.
+///    - No other limit is raised, and none is added. Where 20,480 bytes was what held a
+///      quantity, its own limit holds it now: a shielded transition carries the 16 actions
+///      of `max_shielded_transition_actions` where 6 fit; an identity transition adds the 6
+///      keys of `max_public_keys_in_creation` of any type; a contract a transition carries
+///      is held to the 65,000 bytes of `max_serialized_size`, refused with
+///      `DataContractMaxSerializedSizeExceededError` (10285) where the transition's size
+///      refused it before; a private document create appends its 16 entries of 4,096 bytes.
+///      A document, a token price schedule and the other containers a transition carries
+///      whole have no count of their own and grow with the transition.
+///    - The fee of a transition does not depend on its size: what is stored is paid per byte
+///      stored, and each signature and each shielded action is paid per check.
+///    - Tenderdash holds a transaction to `max-tx-bytes` of its own configuration, which is
+///      not versioned. A node needs it at 81,920 before this version activates; it admits
+///      nothing new until then, since check tx refuses a transition over 20,480 bytes at
+///      protocol version 15. Dashmate renders it.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
@@ -267,5 +292,6 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 81,920 bytes, four times the 20,480 of every earlier version (note 9)
     ..PLATFORM_V15
 };

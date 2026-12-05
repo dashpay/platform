@@ -6222,7 +6222,8 @@ mod tests {
         /// A state transition holds two SLH_DSA_SHA2_128S signatures: an identity whose master
         /// key is of the type adds another key of the type, which is how it rotates to a new
         /// one. The update carries its own signature and the added key's proof of possession,
-        /// 15,712 bytes of signatures in a transition of at most 20,480.
+        /// 15,712 bytes of signatures, which the 20,480 bytes of a transition before protocol
+        /// version 16 would hold too.
         #[tokio::test]
         async fn should_add_one_slh_dsa_sha2_128s_key_in_an_update_signed_by_one() {
             let platform_version = PlatformVersion::latest();
@@ -6254,58 +6255,29 @@ mod tests {
             );
         }
 
-        /// A state transition does not hold three: the same identity adding two keys of the
-        /// type in one update is past `max_state_transition_size`. The update is refused for its
-        /// size before anything in it is read, by check_tx and unpaid by a block, and the
-        /// identity is left as it was. The two keys go in two updates.
+        /// From protocol version 16 a state transition is up to 81,920 bytes and holds three
+        /// signatures of the type: the same identity adds two keys of the type in one update,
+        /// which carries 23,568 bytes of signatures. Protocol version 15 holds a transition to
+        /// 20,480 bytes, so the same bytes are refused there for their size before anything in
+        /// them is read, by check_tx and unpaid by a block.
         #[tokio::test]
-        async fn should_refuse_unpaid_two_slh_dsa_sha2_128s_keys_in_an_update_signed_by_one() {
+        async fn should_add_two_slh_dsa_sha2_128s_keys_in_an_update_signed_by_one() {
             let platform_version = PlatformVersion::latest();
             let max_size = platform_version.system_limits.max_state_transition_size;
             let platform = new_platform(platform_version);
             let owner = owner(&platform, KeyType::SLH_DSA_SHA2_128S, platform_version);
-            let identity_before = stored_identity(&platform, &owner, platform_version);
             let transition = update_adding_slh_dsa_sha2_128s_keys(&owner, 2).await;
 
             let size = serialized_size(&transition);
-            assert!(size > max_size, "{size} bytes");
+            assert!(
+                size > 3 * slh_dsa_sha2_128s::SIGNATURE_SIZE as u64 && size <= max_size,
+                "{size} bytes"
+            );
 
             let errors = check_tx(&platform, &transition, platform_version);
-            assert_matches!(
-                errors.as_slice(),
-                [ConsensusError::BasicError(
-                    BasicError::StateTransitionMaxSizeExceededError(error)
-                )] if error.actual_size_bytes() == size && error.max_size_bytes() == max_size,
-                "{errors:?}"
-            );
-            assert_matches!(
-                process_block(&platform, &transition, platform_version),
-                StateTransitionExecutionResult::UnpaidConsensusError(ConsensusError::BasicError(
-                    BasicError::StateTransitionMaxSizeExceededError(_)
-                ))
-            );
-            assert_eq!(
-                stored_identity(&platform, &owner, platform_version),
-                identity_before
-            );
-        }
-
-        /// Signed by a key with a small signature, an update adds two SLH_DSA_SHA2_128S keys,
-        /// and three are past `max_state_transition_size`.
-        #[tokio::test]
-        async fn should_add_two_slh_dsa_sha2_128s_keys_and_not_three_in_an_update_signed_by_an_ecdsa_key(
-        ) {
-            let platform_version = PlatformVersion::latest();
-            let max_size = platform_version.system_limits.max_state_transition_size;
-
-            let platform = new_platform(platform_version);
-            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
-            let two = update_adding_slh_dsa_sha2_128s_keys(&owner, 2).await;
-            assert!(serialized_size(&two) <= max_size);
-            let errors = check_tx(&platform, &two, platform_version);
             assert!(errors.is_empty(), "{errors:?}");
             assert_matches!(
-                process_block(&platform, &two, platform_version),
+                process_block(&platform, &transition, platform_version),
                 StateTransitionExecutionResult::SuccessfulExecution { .. }
             );
             let identity = stored_identity(&platform, &owner, platform_version);
@@ -6322,30 +6294,61 @@ mod tests {
                 );
             }
 
-            let platform = new_platform(platform_version);
-            let owner_of_three =
-                ml_dsa_65_keys::owner(&platform, ECDSA_SECP256K1, platform_version);
-            let identity_before = stored_identity(&platform, &owner_of_three, platform_version);
-            let three = update_adding_slh_dsa_sha2_128s_keys(&owner_of_three, 3).await;
-            assert!(serialized_size(&three) > max_size);
-            let errors = check_tx(&platform, &three, platform_version);
+            let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+            let max_size_15 = version_15.system_limits.max_state_transition_size;
+            assert!(size > max_size_15, "{size} bytes");
+            let platform_15 = new_platform(version_15);
+            let errors = check_tx(&platform_15, &transition, version_15);
             assert_matches!(
                 errors.as_slice(),
                 [ConsensusError::BasicError(
-                    BasicError::StateTransitionMaxSizeExceededError(_)
-                )],
+                    BasicError::StateTransitionMaxSizeExceededError(error)
+                )] if error.actual_size_bytes() == size && error.max_size_bytes() == max_size_15,
                 "{errors:?}"
             );
             assert_matches!(
-                process_block(&platform, &three, platform_version),
+                process_block(&platform_15, &transition, version_15),
                 StateTransitionExecutionResult::UnpaidConsensusError(ConsensusError::BasicError(
                     BasicError::StateTransitionMaxSizeExceededError(_)
                 ))
             );
-            assert_eq!(
-                stored_identity(&platform, &owner_of_three, platform_version),
-                identity_before
+        }
+
+        /// Signed by a key with a small signature, an update adds three SLH_DSA_SHA2_128S keys,
+        /// which the 20,480 bytes of a transition before protocol version 16 did not hold.
+        #[tokio::test]
+        async fn should_add_three_slh_dsa_sha2_128s_keys_in_an_update_signed_by_an_ecdsa_key() {
+            let platform_version = PlatformVersion::latest();
+            let max_size = platform_version.system_limits.max_state_transition_size;
+            let max_size_15 = PlatformVersion::get(15)
+                .expect("expected protocol version 15")
+                .system_limits
+                .max_state_transition_size;
+
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let three = update_adding_slh_dsa_sha2_128s_keys(&owner, 3).await;
+            let size = serialized_size(&three);
+            assert!(size > max_size_15 && size <= max_size, "{size} bytes");
+            let errors = check_tx(&platform, &three, platform_version);
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_matches!(
+                process_block(&platform, &three, platform_version),
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
             );
+            let identity = stored_identity(&platform, &owner, platform_version);
+            for position in 0..3 {
+                assert_eq!(
+                    identity
+                        .public_keys()
+                        .get(&(ADDED_KEY_ID + position as KeyID))
+                        .expect("expected the added key to be stored")
+                        .data()
+                        .as_slice(),
+                    slh_dsa_sha2_128s::public_key_from_seed(&seed_of_added_key(position))
+                        .as_slice()
+                );
+            }
         }
     }
 

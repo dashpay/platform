@@ -397,11 +397,12 @@ extension PlatformWalletManager {
 
     /// Seed the shielded pool's anonymity set up to `targetTotalNotes`
     /// by submitting a series of `ShieldFromAssetLock` (Type 18) batches,
-    /// each adding up to 6 notes (1 real note to the wallet's own default
-    /// shielded address + up to 5 zero-value anonymity-set fillers). 6 is
-    /// `MAX_ACTIONS_PER_BATCH` in rs-platform-wallet's `seed_pool.rs` —
-    /// the most that fits the 20 KiB `max_state_transition_size`, NOT the
-    /// 16-action consensus cap.
+    /// each adding as many notes as one shielded transition carries at the
+    /// network's protocol version (1 real note to the wallet's own default
+    /// shielded address, the others zero-value anonymity-set fillers): 16,
+    /// the consensus action cap, from protocol version 16, and before it
+    /// the 6 that fit the 20 KiB `max_state_transition_size`. The bound is
+    /// `max_actions_per_batch` in rs-platform-wallet's `seed_pool.rs`.
     ///
     /// **Devnet/testnet only** — the Rust side hard-errors on mainnet
     /// (`Network.mainnet`). It exists so a freshly-reset devnet can satisfy
