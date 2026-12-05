@@ -94,9 +94,10 @@ pub enum AssetLockBuildAmount {
     /// flows on it) abandons an over-ceiling build before it is tracked or
     /// broadcast, with its reservation released
     /// ([`PlatformWalletError::AssetLockFeeAboveCeiling`]). The build-only
-    /// [`AssetLockManager::build_asset_lock_transaction_with_funding`] refuses
-    /// this variant before building: it hands the transaction back unsent,
-    /// with no fee to hold to the ceiling.
+    /// [`AssetLockManager::build_asset_lock_transaction_with_funding`], whose
+    /// result carries no fee, rejects this variant with
+    /// [`PlatformWalletError::InvalidParameter`] before it selects or reserves
+    /// anything; no transaction is built.
     ExactWithFeeCeiling {
         /// Amount to lock, in duffs.
         amount_duffs: u64,
