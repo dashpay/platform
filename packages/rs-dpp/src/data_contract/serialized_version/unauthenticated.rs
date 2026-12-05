@@ -131,16 +131,64 @@ impl DataContract {
     ///
     /// The steps before this one are the caller's: the bytes held to the size of their
     /// format, decoded under a memory budget, and read to their last byte.
+    ///
+    /// At a protocol version that builds no document type from a definition (before 16) a
+    /// contract in format version 3 is refused by its build as not supported, as it always
+    /// was, without the walk.
     pub fn try_from_unauthenticated_stored_format(
         value: DataContractInSerializationFormat,
         platform_version: &PlatformVersion,
     ) -> Result<Self, UnauthenticatedContractError> {
-        value
-            .ensure_definitions_walk_before_unvalidated_build(platform_version)
-            .map_err(UnauthenticatedContractError::DefinitionsWalk)?;
-        if let Some(refusal) = first_index_listing_too_many_properties(&value) {
-            return Err(refusal);
+        // A protocol version that builds no document type from a definition refuses a
+        // contract of them in its build, as it always did, and has no walk of them to run
+        let builds_definitions = platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .class_method_versions
+            .create_document_types_from_definitions
+            .is_some();
+        if builds_definitions {
+            value
+                .ensure_definitions_walk_before_unvalidated_build(platform_version)
+                .map_err(UnauthenticatedContractError::DefinitionsWalk)?;
+            if let Some(refusal) = first_index_listing_too_many_properties(&value) {
+                return Err(refusal);
+            }
         }
+        Self::built_within_the_compiled_size_cap(value, false, platform_version)
+    }
+
+    /// The contract `value` holds, built under the rules of registration from bytes nothing
+    /// vouches for, as [`Self::try_from_platform_versioned`] builds it under full validation,
+    /// and stopped as [`Self::try_from_unauthenticated_stored_format`] stops: once the
+    /// document types built from typed definitions compile to more than
+    /// `max_compiled_contract_size`.
+    ///
+    /// The rules of registration run the walk and hold each index to its properties
+    /// themselves, but the size a contract compiles to is not one of them: registration
+    /// holds a contract to it in a step of its own, after the contract is built
+    /// (`DataContract::validate_compiled_size`). A reader that asks for full validation
+    /// would otherwise build a contract whole that no node stores.
+    ///
+    /// Kept to the contract's own readers: the walk of registration runs before the first
+    /// document type is counted, and costs the number of document types times the size of
+    /// the definitions, so the caller must have held the bytes the format was decoded from to
+    /// `max_serialized_size`, as the untrusted decoders do.
+    pub(in crate::data_contract) fn try_from_untrusted_format_under_registration_rules(
+        value: DataContractInSerializationFormat,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, UnauthenticatedContractError> {
+        Self::built_within_the_compiled_size_cap(value, true, platform_version)
+    }
+
+    /// `value` built, a contract of typed definitions one document type at a time under the
+    /// compiled size budget, and any other as it always was.
+    fn built_within_the_compiled_size_cap(
+        value: DataContractInSerializationFormat,
+        full_validation: bool,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, UnauthenticatedContractError> {
         match (
             value,
             platform_version
@@ -152,7 +200,7 @@ impl DataContract {
                 let mut budget = CompiledSizeFloorBudget::new(platform_version);
                 DataContractV1::try_from_platform_versioned_v3(
                     definitions,
-                    false,
+                    full_validation,
                     Some(&mut budget),
                     &mut vec![],
                     platform_version,
@@ -171,10 +219,13 @@ impl DataContract {
             }
             // Any other format, and a contract structure that builds no contract from
             // definitions and refuses format version 3 itself
-            (value, _) => {
-                Self::try_from_platform_versioned(value, false, &mut vec![], platform_version)
-                    .map_err(UnauthenticatedContractError::Build)
-            }
+            (value, _) => Self::try_from_platform_versioned(
+                value,
+                full_validation,
+                &mut vec![],
+                platform_version,
+            )
+            .map_err(UnauthenticatedContractError::Build),
         }
     }
 }
@@ -192,7 +243,7 @@ fn first_index_listing_too_many_properties(
                 .indices
                 .iter()
                 .flatten()
-                .find(|index| index.properties_count() > MAX_INDEX_PROPERTIES)
+                .find(|index| index.lists_too_many_properties())
                 .map(
                     |index| UnauthenticatedContractError::IndexListsTooManyProperties {
                         document_type: document_type.clone(),

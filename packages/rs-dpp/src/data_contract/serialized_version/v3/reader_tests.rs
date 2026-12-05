@@ -1010,3 +1010,93 @@ fn should_refuse_the_depth_check_a_definition_that_does_not_write_back_as_a_bloc
         .join()
         .expect("expected the checks to pass");
 }
+
+/// A document type of `count` string properties and one index listing them all.
+fn indexed_by(count: u64) -> JsonValue {
+    let properties: serde_json::Map<String, JsonValue> = (0..count)
+        .map(|position| (format!("p{position}"), text(position)))
+        .collect();
+    let listed: Vec<JsonValue> = (0..count)
+        .map(|position| json!({ format!("p{position}"): "asc" }))
+        .collect();
+    json!({
+        "type": "object",
+        "properties": properties,
+        "indices": [{ "name": "all", "properties": listed }],
+        "additionalProperties": false
+    })
+}
+
+/// A mempool refuses a contract of definitions whose index lists more properties than an index
+/// may before it parses the contract, with the refusal a block gives it, and accepts the most
+/// an index may list.
+#[test]
+fn should_refuse_in_a_mempool_an_index_listing_more_properties_than_a_block_admits() {
+    let latest = PlatformVersion::latest();
+
+    let within = definitions_of(json!({ "item": indexed_by(10) }), None);
+    assert_eq!(
+        within
+            .first_schema_depth_error_for_mempool(latest)
+            .expect("expected the check to run"),
+        None
+    );
+    DataContract::try_from_platform_versioned(within, true, &mut vec![], latest)
+        .expect("expected a block to register an index of ten properties");
+
+    // The document type refused is not the first by name: every document type is checked
+    let past = definitions_of(json!({ "a": indexed_by(10), "item": indexed_by(11) }), None);
+    let mempool_error = past
+        .first_schema_depth_error_for_mempool(latest)
+        .expect("expected the check to run")
+        .expect("expected the mempool to refuse the index");
+    let block_error = DataContract::try_from_platform_versioned(past, true, &mut vec![], latest)
+        .expect_err("expected a block to refuse the index");
+    assert_eq!(
+        ProtocolError::ConsensusError(Box::new(mempool_error)).to_string(),
+        block_error.to_string()
+    );
+    assert!(
+        block_error
+            .to_string()
+            .contains("11 entries are not 1 to 10"),
+        "{block_error}"
+    );
+    assert!(
+        block_error.to_string().contains("indices.0.properties"),
+        "{block_error}"
+    );
+}
+
+/// The mempool's refusal of an index does not depend on how many properties past the limit it
+/// lists: an index of thousands is refused as one of eleven is, without the contract being
+/// built.
+#[test]
+fn should_refuse_in_a_mempool_an_index_of_thousands_of_properties_without_building_it() {
+    let latest = PlatformVersion::latest();
+    let mut format = definitions_of(json!({ "item": indexed_by(11) }), None);
+    let DataContractInSerializationFormat::V3(v3) = &mut format else {
+        panic!("expected format version 3");
+    };
+    let DocumentTypeDefinition::V0(definition) = v3
+        .document_definitions
+        .get_mut("item")
+        .expect("expected the document type");
+    let index = definition
+        .indices
+        .as_mut()
+        .and_then(|indices| indices.first_mut())
+        .expect("expected the index");
+    let properties = index.properties.as_mut().expect("expected its properties");
+    let listed = properties.first().expect("expected a property").clone();
+    properties.resize(4000, listed);
+
+    let error = format
+        .first_schema_depth_error_for_mempool(latest)
+        .expect("expected the check to run")
+        .expect("expected the mempool to refuse the index");
+    assert!(
+        error.to_string().contains("4000 entries are not 1 to 10"),
+        "{error}"
+    );
+}
