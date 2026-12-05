@@ -213,7 +213,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      can add one more, and one signed with a smaller key can add two. A larger transition
 ///      is refused unpaid while it is decoded (`StateTransitionMaxSizeExceededError`, 10602),
 ///      as any oversized transition is.
-///    - Checking one signature costs `verify_signature_slh_dsa_sha2_128s`, 300,000 credits, a
+///    - Checking one signature costs `verify_signature_slh_dsa_sha2_128s`, 75,000 credits, a
 ///      new entry of the signature fee table that no earlier version reads.
 ///    - The key type has its own emergency switch, `KeyTypeSlhDsaSha2128s` (id 12, note 2), so
 ///      the evonodes can pause or turn off the scheme alone.

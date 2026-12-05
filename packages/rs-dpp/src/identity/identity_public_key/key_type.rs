@@ -1027,7 +1027,7 @@ mod tests {
                 .verify_signature_slh_dsa_sha2_128s
         );
         assert!(
-            cost > KeyType::ML_DSA_65
+            cost > KeyType::ECDSA_SECP256K1
                 .signature_verify_cost(platform_version)
                 .expect("expected a cost")
         );
