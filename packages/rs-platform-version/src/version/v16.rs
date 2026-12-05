@@ -185,8 +185,13 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      the typed readers read otherwise. Such a contract stays in the bytes it is stored in
 ///      and is read from its schemas as before, so nothing a stored contract holds fails the
 ///      block.
-///    - A rewritten contract keeps its element flags and never takes more bytes than it did.
-///      No fee is charged or refunded for the difference.
+///    - A rewritten contract keeps its element flags, and no fee is charged or refunded for
+///      the difference in bytes: for the bytes freed, about half of what the schemas took,
+///      as for the one byte more a contract that declares next to nothing takes.
+///    - Two document types are the same where they differ only in the kind of integer a
+///      constraint of a typed array's elements is written in (`minimum`, `maximum`, `enum`):
+///      a schema may hold the bound of unsigned elements as a signed integer, where a
+///      definition holds it unsigned, and nothing reads the kind.
 ///
 /// 7. **SLH_DSA_SHA2_128S identity keys**: a second key type whose signatures stay secure
 ///    against a quantum computer, the SLH-DSA-SHA2-128s scheme of FIPS 205, exists from this
