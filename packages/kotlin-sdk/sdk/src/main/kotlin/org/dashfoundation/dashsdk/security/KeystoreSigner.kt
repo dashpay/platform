@@ -306,9 +306,10 @@ class KeystoreSigner(
                 )
             } catch (e: DashSDKException) {
                 // Rust refused to sign: a private key that is not this key's
-                // (or of the wrong size) is a key this signer cannot use, so it
-                // completes as key unavailable and key selection moves on;
-                // anything else stays a generic failure.
+                // (or not of its type's size) is Rust's `NotFound`, a key this
+                // signer cannot use, so it completes as key unavailable and key
+                // selection moves on; a failed signature (`CryptoError`) and
+                // anything else stay a generic failure.
                 val code = storedKeySignErrorCodeFor(e)
                 complete(
                     null,
@@ -562,17 +563,18 @@ class KeystoreSigner(
         /**
          * Structured completion code for a failed
          * [SignerNative.signWithIdentityPrivateKey] call [e]: Rust's
-         * `CryptoError` ([DashSDKException.CODE_CRYPTO_ERROR]: the stored
-         * private key is not the key's, has the wrong size, or signing failed)
-         * means this signer cannot use the key and maps to
-         * [SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE]; every other code
-         * stays [SignerNative.SIGNER_ERROR_CODE_GENERIC]. Pure, so the
+         * `NotFound` ([DashSDKException.CODE_NOT_FOUND]: the stored private
+         * key is not the key's, or not of the size its type takes) means this
+         * signer has no usable private key for the key and maps to
+         * [SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE]; every other code,
+         * `CryptoError` (a failed signature) included, stays
+         * [SignerNative.SIGNER_ERROR_CODE_GENERIC]. Pure, so the
          * classification is unit-testable without the native signer handle.
          * Counterpart of `keychainSignerCompletionErrorCode(for:)` mapping
          * `storedPrivateKeyUnusable` on iOS.
          */
         internal fun storedKeySignErrorCodeFor(e: DashSDKException): Int =
-            if (e.code == DashSDKException.CODE_CRYPTO_ERROR) {
+            if (e.code == DashSDKException.CODE_NOT_FOUND) {
                 SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE
             } else {
                 SignerNative.SIGNER_ERROR_CODE_GENERIC

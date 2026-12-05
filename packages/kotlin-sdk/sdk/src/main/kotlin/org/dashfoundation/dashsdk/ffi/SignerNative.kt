@@ -60,9 +60,11 @@ internal object SignerNative {
      * [publicKey] (the bytes the signer callback received), then signs
      * [data]. Caller zeroes [privateKey] after the call.
      * @throws DashSDKException with the FFI error code on failure:
-     *   [DashSDKException.CODE_CRYPTO_ERROR] when the private key is not the
-     *   key's, has the wrong size, or signing failed; `InvalidParameter` (1)
-     *   for a key type [identityPrivateKeySignsKeyType] refuses.
+     *   [DashSDKException.CODE_NOT_FOUND] when the private key is not the
+     *   key's or not of the size its type takes;
+     *   [DashSDKException.CODE_CRYPTO_ERROR] when signing failed;
+     *   `InvalidParameter` (1) for a key type
+     *   [identityPrivateKeySignsKeyType] refuses.
      */
     external fun signWithIdentityPrivateKey(
         keyType: Int,

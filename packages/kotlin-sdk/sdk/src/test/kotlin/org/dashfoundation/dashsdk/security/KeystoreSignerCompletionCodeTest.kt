@@ -53,19 +53,37 @@ class KeystoreSignerCompletionCodeTest {
     }
 
     /**
-     * Rust's `CryptoError` from the stored-key sign (the stored private key
-     * is not the key's, has the wrong size, or signing failed) means the
-     * signer cannot use the key: the typed key-unavailable code, so key
-     * selection moves on instead of reporting an opaque failure.
+     * Rust's `NotFound` from the stored-key sign (the stored private key is
+     * not the key's, or not of the size its type takes) means the signer has
+     * no usable private key for the key: the typed key-unavailable code, so
+     * key selection moves on instead of reporting an opaque failure.
      */
     @Test
-    fun shouldClassifyAStoredKeyRustRefusesToSignWithAsKeyUnavailable() {
+    fun shouldClassifyAStoredKeyThatIsNotTheKeysAsKeyUnavailable() {
         assertEquals(
             SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE,
             KeystoreSigner.storedKeySignErrorCodeFor(
                 DashSDKException(
+                    DashSDKException.CODE_NOT_FOUND,
+                    "No private key of the ML_DSA_65 key: invalid signature public key",
+                ),
+            ),
+        )
+    }
+
+    /**
+     * Rust's `CryptoError` from the stored-key sign is a failed signature with
+     * a private key that is the key's: the key is there, so the failure stays
+     * generic and is not reported as a missing key.
+     */
+    @Test
+    fun shouldKeepAFailedSignatureGeneric() {
+        assertEquals(
+            SignerNative.SIGNER_ERROR_CODE_GENERIC,
+            KeystoreSigner.storedKeySignErrorCodeFor(
+                DashSDKException(
                     DashSDKException.CODE_CRYPTO_ERROR,
-                    "Failed to sign for the ML_DSA_65 key: invalid signature public key",
+                    "Failed to sign for the ML_DSA_65 key: signing failed",
                 ),
             ),
         )

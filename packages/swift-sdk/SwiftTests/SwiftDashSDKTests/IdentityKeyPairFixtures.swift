@@ -25,8 +25,9 @@ func identityKeyData(privateKey: Data, keyType: KeyType, network: Network = .tes
 }
 
 /// Asserts that `result` is Rust's refusal to sign with the stored private
-/// key (`storedPrivateKeyUnusable` for `keyType`, the requested type), and
-/// that the sign trampoline completes it as `SigningKeyUnavailable`.
+/// key because it is not the key's (`NotFound`, which the signer reports as
+/// `storedPrivateKeyUnusable` for `keyType`, the requested type), and that
+/// the sign trampoline completes it as `SigningKeyUnavailable`.
 func assertStoredPrivateKeyUnusable(
     _ result: Result<Data, KeychainSigner.Error>,
     keyType: UInt8,

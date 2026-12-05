@@ -40,9 +40,10 @@ enum IdentityPrivateKeySigner {
     ///     signature.
     /// - Returns: The signature.
     /// - Throws: `SDKError` carrying Rust's error code:
-    ///   `SDKError.cryptoError` when the private key is not the key's, has
-    ///   the wrong size, or signing failed; `SDKError.invalidParameter` for a
-    ///   key type ``signsKeyType(_:)`` refuses or an empty buffer.
+    ///   `SDKError.notFound` when the private key is not the key's or not of
+    ///   the size its type takes; `SDKError.cryptoError` when signing failed;
+    ///   `SDKError.invalidParameter` for a key type ``signsKeyType(_:)``
+    ///   refuses or an empty buffer.
     static func sign(
         data: Data,
         keyType: UInt8,

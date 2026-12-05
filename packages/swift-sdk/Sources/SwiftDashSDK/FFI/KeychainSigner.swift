@@ -206,11 +206,12 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         /// Refused before any private key is read.
         case unsupportedKeyType(keyType: UInt8)
         /// Rust refused to sign with the private key stored for this key
-        /// (`dash_sdk_sign_with_identity_private_key` returned `CryptoError`):
-        /// it is not the key's private key, has the wrong size, or signing
-        /// failed. Completes with `SigningKeyUnavailable`, so key selection
+        /// (`dash_sdk_sign_with_identity_private_key` returned `NotFound`):
+        /// it is not the key's private key, or not of the size its type
+        /// takes. Completes with `SigningKeyUnavailable`, so key selection
         /// treats the key as one this signer cannot use rather than signing
-        /// something Platform would refuse.
+        /// something Platform would refuse. A failed signature with the
+        /// key's own private key is `ffiSignFailed` instead.
         case storedPrivateKeyUnusable(keyType: UInt8, message: String)
 
         public var errorDescription: String? {
@@ -1108,20 +1109,21 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     }
 
     /// Maps an `IdentityPrivateKeySigner` outcome onto this signer's errors.
-    /// Rust's `CryptoError` (the stored private key is not the key's, has the
-    /// wrong size, or signing failed) becomes `storedPrivateKeyUnusable`,
-    /// which completes as `SigningKeyUnavailable`. Every other code,
-    /// `InvalidParameter` included, becomes `ffiSignFailed`: an unsupported
-    /// key type is refused before the call by the same Rust predicate, so an
-    /// `InvalidParameter` here can only be an empty buffer, a marshalling
-    /// fault rather than a key type this signer does not sign.
-    fileprivate static func identityKeySignResult(
+    /// Rust's `NotFound` (`SDKError.notFound`: the stored private key is not
+    /// the key's, or not of the size its type takes) becomes
+    /// `storedPrivateKeyUnusable`, which completes as `SigningKeyUnavailable`.
+    /// Every other code becomes `ffiSignFailed`, which completes as generic:
+    /// `CryptoError`, a failed signature with the key's own private key, and
+    /// `InvalidParameter`, which can only be an empty buffer here, a
+    /// marshalling fault, since an unsupported key type is refused before the
+    /// call by the same Rust predicate.
+    static func identityKeySignResult(
         keyType: UInt8,
         _ sign: () throws -> Data
     ) -> Result<Data, Error> {
         do {
             return .success(try sign())
-        } catch SDKError.cryptoError(let message) {
+        } catch SDKError.notFound(let message) {
             return .failure(.storedPrivateKeyUnusable(keyType: keyType, message: message))
         } catch {
             return .failure(.ffiSignFailed(message: error.localizedDescription))
@@ -1390,8 +1392,9 @@ enum KeychainSignerCompletionErrorCode {
 /// Classify a `KeychainSigner.Error` for the completion's structured
 /// `error_code`: the "no usable stored key" outcomes (missing row/scalar, a
 /// keychain entry the identifier no longer resolves, or a stored private key
-/// Rust refused to sign with) are `signingKeyUnavailable`; everything else
-/// stays `generic`.
+/// Rust found is not the key's or not of its type's size) are
+/// `signingKeyUnavailable`; everything else, a failed signature
+/// (`ffiSignFailed`) included, stays `generic`.
 func keychainSignerCompletionErrorCode(for error: KeychainSigner.Error) -> Int32 {
     switch error {
     case .publicKeyNotFound, .privateKeyMissingFromKeychain, .storedPrivateKeyUnusable:

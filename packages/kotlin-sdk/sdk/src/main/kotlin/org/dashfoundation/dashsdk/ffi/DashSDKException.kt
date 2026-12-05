@@ -85,9 +85,19 @@ class DashSDKException(
     companion object {
         /**
          * `DashSDKErrorCode::CryptoError` in `rs-sdk-ffi/src/error.rs`: a
-         * cryptographic operation failed, for example a stored private key
-         * that is not the key's (`dash_sdk_sign_with_identity_private_key`).
+         * cryptographic operation failed, for example a signature
+         * `dash_sdk_sign_with_identity_private_key` could not make with a
+         * private key that is the key's.
          */
         internal const val CODE_CRYPTO_ERROR = 6
+
+        /**
+         * `DashSDKErrorCode::NotFound` in `rs-sdk-ffi/src/error.rs`: what was
+         * asked for does not exist, for example a stored private key that is
+         * not the key's or not of the size its type takes
+         * (`dash_sdk_sign_with_identity_private_key`), so no private key of
+         * that key was given.
+         */
+        internal const val CODE_NOT_FOUND = 7
     }
 }

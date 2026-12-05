@@ -29,7 +29,7 @@ use jni::JNIEnv;
 use rs_sdk_ffi::{
     dash_sdk_identity_private_key_signs_key_type, dash_sdk_sign_with_identity_private_key,
     dash_sdk_sign_with_mnemonic_and_path, dash_sdk_signer_create_with_ctx, dash_sdk_signer_destroy,
-    DashSDKErrorCode, FFINetwork, SignCompletionCallback, SignerHandle, SIGN_WITH_MNEMONIC_OK,
+    DashSDKErrorCode, SignCompletionCallback, SignerHandle, SIGN_WITH_MNEMONIC_OK,
 };
 use std::ffi::{c_void, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -304,9 +304,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_identity
 /// that key's before signing.
 ///
 /// Throws `DashSDKException` with the FFI error code on failure: `InvalidParameter` for a key
-/// type Rust does not sign this way (a value outside a byte included), `CryptoError` for a
-/// private key that is not the key's, of the wrong size, or a failed signature. The private
-/// key is copied into a buffer zeroed as soon as the call returns; the caller zeroes its array.
+/// type Rust does not sign this way (a value outside a byte included), `NotFound` for a private
+/// key that is not the key's or not of the size its type takes, and `CryptoError` for a failed
+/// signature. The private key is copied into a buffer zeroed as soon as the call returns; the
+/// caller zeroes its array.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWithIdentityPrivateKey(
     mut env: JNIEnv,
@@ -470,12 +471,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWith
         }
         mnemonic_bytes.push(0);
 
-        let network = match network {
-            0 => FFINetwork::Mainnet,
-            2 => FFINetwork::Devnet,
-            3 => FFINetwork::Regtest,
-            _ => FFINetwork::Testnet,
-        };
+        let network = net_from_ord(network);
 
         // ECDSA compact-recoverable signatures are 65 bytes; 128 leaves
         // headroom without an ABI change (matches the Swift buffer).
