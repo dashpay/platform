@@ -167,7 +167,7 @@ A witness that carries its key is checked from the transition alone. One that le
 | One SLH-DSA-SHA2-128s signature verification | `verify_signature_slh_dsa_sha2_128s`, 75,000 credits |
 | Hashing a carried key to the address | SHA-256 by its blocks: 31 blocks, 155,100 credits, for ML-DSA-65; 1 block, 5,100 credits, for SLH-DSA-SHA2-128s |
 | Reading a stored key | `fetch_address_public_key_processing_cost`, 10,000 credits |
-| Storing a key | the storage it takes, once |
+| Asking for a key to be stored | the storage it takes, once, and the hash of the key to its address that Drive does before it writes, by its blocks again (155,100 credits for ML-DSA-65), on every request, also when the key is stored already |
 
 A witness that carries an ML-DSA-65 key therefore costs 255,100 credits to check and one that uses the stored key 110,000. These schemes hash the message themselves, so no hash of the signable bytes is charged, as one is for an ECDSA witness.
 
