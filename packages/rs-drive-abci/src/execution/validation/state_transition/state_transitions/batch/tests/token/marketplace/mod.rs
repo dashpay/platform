@@ -3303,14 +3303,31 @@ mod history {
     /// A closed offer is proved by its `orderPlaced` record, whose decimals priced the escrow
     /// it took: that escrow is at most the buyer's signed limit, so the record of an offer that
     /// took 10,000 credits proves the placement signed with a limit of 10,000 and not one
-    /// re-signed with 9,999, which the node would have refused.
+    /// re-signed with 9,999, which the node would have refused. The token's decimals change to
+    /// 9 after the offer closes, which would price it at 1,000: the limit is checked at the
+    /// record's decimals, not at the token's as the client holds it now.
     #[tokio::test]
     async fn should_not_prove_a_closed_offer_whose_signed_limit_is_below_its_escrow() {
-        let mut market = tradeable_market();
+        let mut market = market_with(
+            make_token_tradeable_with_owner_conventions_and_freezes,
+            dash_to_credits!(1.0),
+        );
         let (place, order_id) = market.place_bid(1_000, PRICE).await;
         market.assert_executes(&place, &BlockInfo::default());
         let sale = market.fill_bid(order_id, 1, 1_000, 1, false).await;
         market.assert_executes(&sale, &BlockInfo::default());
+        market.set_decimals(9).await;
+        market.refresh_contract();
+        assert_eq!(
+            market
+                .contract
+                .tokens()
+                .get(&0)
+                .expect("expected the token")
+                .conventions()
+                .decimals(),
+            9
+        );
         let with_limit = |max_total_price: Credits| {
             let StateTransition::Batch(BatchTransition::V1(mut batch)) = place.clone() else {
                 panic!("expected a batch of token transitions");
