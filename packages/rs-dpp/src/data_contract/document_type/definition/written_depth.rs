@@ -17,6 +17,13 @@
 //! and bytes are lists; everything else holds no other value. A list and an object each nest
 //! one level, one at the root included, empty or not. A test holds the depth counted here to
 //! the depth of the JSON written, for every kind and over generated definitions.
+//!
+//! One thing it does not mirror: JSON keeps the last value an object is given under a name, and
+//! this counts every value it is given. A type that writes one name twice in an object, as two
+//! flattened maps sharing a name would, could be counted deeper than its JSON nests. No type
+//! of the grammar does: a group of keywords writes each keyword once, and a map of names
+//! never holds a name twice (`OrderedMap`, `SortedMap`). It is for those types, not for any
+//! value `serde` serializes.
 
 use serde::ser::{
     Impossible, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant,
@@ -29,6 +36,10 @@ use std::fmt;
 /// How deep the JSON `value` is written as nests: 0 for a value holding no other, and one
 /// more for each list or object inside another, the outermost included. An error where `value`
 /// refuses to be serialized, with the message writing it as JSON gives.
+///
+/// For a value that writes no name twice in one object, as every type of the grammar is: a
+/// value written under a name and then written over is counted all the same (see the module
+/// documentation).
 pub(super) fn written_depth<T: Serialize + ?Sized>(value: &T) -> Result<usize, NotWritten> {
     let deepest = Cell::new(0);
     value.serialize(Depth {
@@ -693,6 +704,27 @@ mod tests {
             ],
         });
         assert_as_written(&json!({ "a": [1, { "b": [[], {}] }], "c": null }));
+    }
+
+    /// What the depth is not held to: an object given one name twice keeps the last value in
+    /// JSON, and both are counted here. No type of the grammar writes a name twice.
+    #[test]
+    fn should_count_a_value_written_over_under_the_same_name() {
+        #[derive(Debug, Serialize)]
+        struct NamedTwice {
+            #[serde(flatten)]
+            first: BTreeMap<String, Vec<Vec<u8>>>,
+            #[serde(flatten)]
+            second: BTreeMap<String, u8>,
+        }
+        let value = NamedTwice {
+            first: BTreeMap::from([("name".to_string(), vec![vec![1]])]),
+            second: BTreeMap::from([("name".to_string(), 1)]),
+        };
+        let json = serde_json::to_value(&value).expect("expected the value to write");
+        assert_eq!(json, json!({ "name": 1 }));
+        assert_eq!(depth_of(&json), 1);
+        assert_eq!(written_depth(&value).expect("expected a depth"), 3);
     }
 
     #[test]

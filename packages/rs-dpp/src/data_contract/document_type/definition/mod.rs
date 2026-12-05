@@ -416,7 +416,7 @@ fn deeper_than_a_schema_registers(
 
 /// The error of a definition that does not write as a schema.
 #[cfg(feature = "json-conversion")]
-fn write_error(what: &str, error: impl std::fmt::Display) -> ProtocolError {
+fn write_error(what: impl std::fmt::Display, error: impl std::fmt::Display) -> ProtocolError {
     ProtocolError::DataContractError(DataContractError::InvalidContractStructure(format!(
         "{what} does not write as a schema: {error}"
     )))
@@ -443,14 +443,18 @@ fn definition_schema<T: Serialize>(
 /// writes no schema: for a build that is held to what writes back and reads nothing of what
 /// is written. The definition is serialized as it is to be written, into nothing
 /// ([`written_depth`]), so a value of it that refuses to be written refuses here, and the
-/// depth its schema would nest to is counted as it goes.
+/// depth its schema would nest to is counted as it goes. `what` names the definition in the
+/// refusal, and is written only for one: a definition that writes costs no text.
 #[cfg(feature = "json-conversion")]
 fn ensure_definition_writes<T: Serialize>(
-    what: &str,
+    what: impl std::fmt::Display,
     definition: &T,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
-    let depth = written_depth(definition).map_err(|error| write_error(what, error))?;
+    let depth = match written_depth(definition) {
+        Ok(depth) => depth,
+        Err(error) => return Err(write_error(what, error)),
+    };
     let max_depth = max_schema_depth(platform_version);
     if depth > max_depth {
         // The first value the walk of the written schema finds past the bound is one level
@@ -722,7 +726,7 @@ impl SchemaDefinitions {
             SchemaDefinitions::V0(definitions) => {
                 definitions.iter().try_for_each(|(name, property)| {
                     ensure_definition_writes(
-                        &format!("the definition `{name}`"),
+                        format_args!("the definition `{name}`"),
                         property,
                         platform_version,
                     )
