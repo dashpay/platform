@@ -28,12 +28,14 @@ use crate::version::fee::document_reference::FeeDocumentReferenceVersion;
 /// subtree and reads the key's node directly by its key (GroveDB's `Merk::get`), not by walking
 /// the tree: two seeks (2,000 credits each) and two nodes' bytes (20 a byte). A node of an index
 /// layer holds a key of at most 256 bytes and about 100 bytes of hashes and flags, so a layer
-/// costs at most about 18,500 credits; the primary key tree's root node and the document read
-/// each hold a document of at most 20 KiB, about 412,000 credits each. That is at most about
-/// 30 x 18,500 + 2 x 412,000, 1,400,000 credits. From protocol version 16 a state transition,
-/// and so a document, is at most 65,535 bytes, about 1,313,000 credits each, at most about 3,200,000
-/// credits in all. Check tx reserves 12,000,000 credits
-/// (0.00012 DASH), well above either, for each lookup query a create's references may make. It
+/// costs at most about 18,500 credits. If the primary key tree's root node and the document
+/// read each hold a 20 KiB document, about 412,000 credits each, the lookup costs about
+/// 30 x 18,500 + 2 x 412,000, 1,400,000 credits; if both hold documents of 65,535 bytes,
+/// the size of a protocol version 16 transition, about 1,313,000 credits each, about 3,200,000.
+/// These are examples, not bounds: a transition's size caps the bytes it carries, and a stored
+/// document can take more than its transition did (a typed array stores every element at its
+/// full width). Check tx reserves 12,000,000 credits (0.00012 DASH), well above either, for
+/// each lookup query a create's references may make. It
 /// bounds the balance a signer is held to, not the gas the transition is counted as wanting,
 /// which check tx reports without it. The field is added in place: only check tx reads it, and
 /// no lookup parses before protocol version 14.
