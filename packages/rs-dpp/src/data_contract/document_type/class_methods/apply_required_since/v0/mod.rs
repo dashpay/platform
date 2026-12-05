@@ -1,19 +1,15 @@
-use std::collections::BTreeMap;
-
-use platform_value::Value;
-
-use crate::data_contract::document_type::property_names;
+use super::DeclaredRequiredSince;
 use crate::data_contract::errors::DataContractError;
 
 /// Generation 0 parse rules: the keyword is admitted only on a top-level
 /// property listed in `required`, and its value is a contract version of at
 /// least 1 fitting in a u32.
 pub(super) fn apply_required_since_v0(
-    inner_properties: &BTreeMap<String, &Value>,
+    declared: Option<DeclaredRequiredSince<'_>>,
     is_required: bool,
     is_top_level: bool,
 ) -> Result<Option<u32>, DataContractError> {
-    let Some(required_since_value) = inner_properties.get(property_names::REQUIRED_SINCE) else {
+    let Some(declared) = declared else {
         return Ok(None);
     };
 
@@ -29,9 +25,7 @@ pub(super) fn apply_required_since_v0(
         ));
     }
 
-    let required_since: u32 = required_since_value
-        .to_integer()
-        .map_err(|e| DataContractError::ValueWrongType(e.to_string()))?;
+    let required_since: u32 = declared.version()?;
 
     if required_since == 0 {
         return Err(DataContractError::InvalidContractStructure(

@@ -13,12 +13,15 @@ impl IdentityPublicKeyInCreation {
     ) -> Result<Self, ProtocolError> {
         let mut public_key_with_witness: Self = public_key.clone().into();
         match public_key.key_type() {
-            KeyType::ECDSA_SECP256K1 | KeyType::BLS12_381 => {
+            KeyType::ECDSA_SECP256K1 | KeyType::BLS12_381 | KeyType::ML_DSA_65 => {
                 public_key_with_witness
                     .set_signature(signer.sign(&public_key, state_transition_bytes).await?);
             }
             KeyType::ECDSA_HASH160 | KeyType::BIP13_SCRIPT_HASH | KeyType::EDDSA_25519_HASH160 => {
                 // don't sign (on purpose)
+            }
+            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => {
+                // an ML-KEM key cannot sign, so it has no proof of possession to give
             }
         }
         // dbg!(format!("signed signature {} data {} public key {}",hex::encode(public_key_with_witness.signature.as_slice()),  hex::encode(data), hex::encode(public_key.data.as_slice())));

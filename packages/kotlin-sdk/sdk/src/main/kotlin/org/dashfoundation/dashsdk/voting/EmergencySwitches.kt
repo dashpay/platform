@@ -1,0 +1,116 @@
+package org.dashfoundation.dashsdk.voting
+
+import org.dashfoundation.dashsdk.Sdk
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.mapNativeErrors
+import org.dashfoundation.dashsdk.ffi.EmergencySwitchesNative
+import org.dashfoundation.dashsdk.wallet.op
+
+/**
+ * Emergency switches (protocol version 16): code-defined off switches for single Platform
+ * features, flipped by the evonodes with a masternode vote. A share of the evonodes pauses
+ * the feature a switch gates; three quarters turn it off for good. Kotlin counterpart of the
+ * Swift SDK's `SDK+EmergencySwitches.swift`; reach it through `Sdk.emergencySwitches`.
+ *
+ * Thin wrapper over [EmergencySwitchesNative]: rs-sdk and Platform decide everything (which
+ * switches exist, who may flip one, how often, what a flip does), every read is proved, and
+ * nothing is checked here. Every call runs under the SDK's query gate, so closing the SDK
+ * waits for it. A switch is named by its camelCase name, as [EmergencySwitchStatus.emergencySwitch]
+ * writes it.
+ */
+class EmergencySwitches internal constructor(private val sdk: Sdk) {
+
+    /**
+     * Where every switch that exists at the SDK's protocol version stands, in id order;
+     * empty below protocol version 16. A switch nobody has voted on is listed with the
+     * default status.
+     */
+    suspend fun statuses(): List<EmergencySwitchStatus> = sdk.queryGate.op {
+        val json = mapNativeErrors { EmergencySwitchesNative.getSwitches(sdk.handle) }
+            ?: throw DashSdkError.InternalError("EmergencySwitchesNative.getSwitches returned nothing")
+        EmergencySwitchStatus.listFromJson(json)
+    }
+
+    /**
+     * One page of the evonodes' flips of [emergencySwitch], in pro_tx_hash order.
+     *
+     * @param startAfterProTxHash the 32-byte wire-order pro_tx_hash of the last flip of the
+     *   previous page ([EmergencySwitchFlip.proTxHashBytes]); null for the first page.
+     * @param limit the most flips to return; 0 for the SDK's default. A page shorter than
+     *   the limit is the last.
+     */
+    suspend fun flips(
+        emergencySwitch: String,
+        startAfterProTxHash: ByteArray? = null,
+        limit: Int = 0,
+    ): List<EmergencySwitchFlip> = sdk.queryGate.op {
+        val json = mapNativeErrors {
+            EmergencySwitchesNative.getFlips(sdk.handle, emergencySwitch, startAfterProTxHash, limit)
+        } ?: throw DashSdkError.InternalError("EmergencySwitchesNative.getFlips returned nothing")
+        EmergencySwitchFlip.listFromJson(json)
+    }
+
+    /**
+     * Flip [emergencySwitch] for an evonode ([flipped] true), or withdraw its flip ([flipped]
+     * false), and wait for the response: the vote is signed with the masternode voting key
+     * derived from [votingPrivateKey] and broadcast for [proTxHash]. Platform decides whether
+     * the vote is accepted (only an evonode's counts, a flip changes a limited number of
+     * times, and it is not withdrawn while the feature is paused); a refused vote throws
+     * Platform's error.
+     *
+     * @param proTxHash 32-byte pro_tx_hash in wire order: the orientation `Txid` stores,
+     *   which a parsed ProRegTx yields. NOT the byte order of the hex Core displays, which
+     *   is its reverse (see [VoteCasting.castVote]).
+     * @param votingPrivateKey 32-byte masternode voting private key; not stored.
+     */
+    suspend fun vote(
+        emergencySwitch: String,
+        flipped: Boolean,
+        proTxHash: ByteArray,
+        votingPrivateKey: ByteArray,
+    ) = sdk.queryGate.op {
+        mapNativeErrors {
+            EmergencySwitchesNative.vote(
+                sdk.handle,
+                emergencySwitch,
+                flipped,
+                proTxHash,
+                votingPrivateKey,
+                sdk.network.ffiValue,
+            )
+        }
+    }
+
+    /**
+     * Flip [emergencySwitch] for an evonode, or withdraw its flip, with [voter], the signer of
+     * its stored voting key: the vote of the `votingPrivateKey` overload. Kotlin counterpart
+     * of the signer form of `SDK.castEmergencySwitchVote` in Swift's
+     * `SDK+EmergencySwitches.swift`.
+     *
+     * Call it inside `PlatformWalletManager.withStoredMasternodeVotingKey`, which supplies
+     * [voter]. The voter's signer and the SDK both stay alive until the call returns.
+     *
+     * @param proTxHash 32-byte pro_tx_hash in wire order, as for the `votingPrivateKey`
+     *   overload.
+     * @throws IllegalStateException when [voter] is used after its call ended.
+     */
+    suspend fun vote(
+        emergencySwitch: String,
+        flipped: Boolean,
+        proTxHash: ByteArray,
+        voter: MasternodeVotingSigner,
+    ): Unit = voter.withSignerHandle { signerHandle ->
+        sdk.queryGate.op {
+            mapNativeErrors {
+                EmergencySwitchesNative.voteWithSigner(
+                    sdk.handle,
+                    emergencySwitch,
+                    flipped,
+                    proTxHash,
+                    voter.votingAddress,
+                    signerHandle,
+                )
+            }
+        }
+    }
+}

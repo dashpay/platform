@@ -41,6 +41,7 @@ pub mod document_split_sum;
 /// Single-value aggregate sum recovered from a sum-tree proof.
 /// Lights up alongside grovedb PR 670; see the file's docs.
 pub mod document_sum;
+pub mod emergency_switches;
 pub mod groups;
 pub mod identity_keys_remaining_budgets;
 pub mod identity_token_balance;

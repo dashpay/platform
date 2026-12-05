@@ -5743,6 +5743,105 @@
                 ]
               }
             ]
+          },
+          {
+            "id": "votes.emergency_switches",
+            "key": {
+              "type": "fixed",
+              "hex": "73",
+              "label": "EmergencySwitches",
+              "constant": "EMERGENCY_SWITCHES_TREE_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 16,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/votes/emergency_switch/paths.rs",
+            "description": "Emergency switches: off switches for single features, defined in code and flipped by the evonodes. A share of the evonodes pauses the feature a switch gates, and a larger share turns it off.",
+            "children": [
+              {
+                "id": "votes.emergency_switches.statuses",
+                "key": {
+                  "type": "fixed",
+                  "hex": "00",
+                  "label": "EmergencySwitchStatuses",
+                  "constant": "EMERGENCY_SWITCH_STATUSES_TREE_KEY"
+                },
+                "kinds": [
+                  "Tree"
+                ],
+                "since": 16,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/votes/emergency_switch/paths.rs",
+                "description": "Where each switch stands. A switch nobody has voted on has no entry: its status is the default one.",
+                "children": [
+                  {
+                    "id": "votes.emergency_switches.statuses.status",
+                    "key": {
+                      "type": "dynamic",
+                      "name": "switch_id",
+                      "matcher": {
+                        "type": "len",
+                        "len": 2
+                      },
+                      "encoding": "u16_be",
+                      "description": "The switch's id: its position in the EmergencySwitch enum, u16 big endian"
+                    },
+                    "kinds": [
+                      "Item"
+                    ],
+                    "value": "serialized EmergencySwitchStatus",
+                    "since": 16,
+                    "presence": "always",
+                    "source": "packages/rs-drive/src/drive/votes/emergency_switch/paths.rs",
+                    "description": "How many evonodes had the switch flipped when a block last advanced it, which of its pauses have fired, until when the feature is paused, and since when it is off.",
+                    "children": []
+                  }
+                ]
+              },
+              {
+                "id": "votes.emergency_switches.flips",
+                "key": {
+                  "type": "fixed",
+                  "hex": "01",
+                  "label": "EmergencySwitchFlips",
+                  "constant": "EMERGENCY_SWITCH_FLIPS_TREE_KEY"
+                },
+                "kinds": [
+                  "Tree"
+                ],
+                "since": 16,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/votes/emergency_switch/paths.rs",
+                "description": "Each evonode's flip of each switch. The flips of one switch are the keys that start with its id.",
+                "children": [
+                  {
+                    "id": "votes.emergency_switches.flips.flip",
+                    "key": {
+                      "type": "dynamic",
+                      "name": "switch_id_and_pro_tx_hash",
+                      "matcher": {
+                        "type": "len",
+                        "len": 34
+                      },
+                      "encoding": "raw",
+                      "description": "The switch's id, u16 big endian, followed by the evonode's pro tx hash"
+                    },
+                    "kinds": [
+                      "Item"
+                    ],
+                    "value": "serialized EmergencySwitchFlip",
+                    "since": 16,
+                    "presence": "always",
+                    "source": "packages/rs-drive/src/drive/votes/emergency_switch/paths.rs",
+                    "description": "Whether the evonode has the switch flipped, and how many times it changed that. Stays when the flip is withdrawn, and is dropped when the masternode leaves the list.",
+                    "children": []
+                  }
+                ]
+              }
+            ]
           }
         ]
       },
@@ -6795,7 +6894,10 @@
           "hex": "63"
         },
         "right": {
-          "hex": "65"
+          "hex": "65",
+          "right": {
+            "hex": "73"
+          }
         }
       }
     },
@@ -6847,6 +6949,15 @@
         },
         "right": {
           "hex": "03"
+        }
+      }
+    },
+    "votes.emergency_switches": {
+      "origin": "genesis@16",
+      "tree": {
+        "hex": "00",
+        "right": {
+          "hex": "01"
         }
       }
     },

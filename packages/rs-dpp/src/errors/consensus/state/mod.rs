@@ -5,6 +5,7 @@ pub mod data_contract;
 pub mod data_trigger;
 pub mod decision_proposal;
 pub mod document;
+pub mod emergency_switch;
 pub mod group;
 pub mod identity;
 pub mod prefunded_specialized_balances;

@@ -9,7 +9,6 @@ use crate::data_contract::document_type::schema::validation_schema::{
 };
 use crate::data_contract::document_type::DocumentTypeRef;
 use crate::data_contract::errors::DataContractError;
-use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::DataContract;
 use crate::document::{Document, DocumentV0Getters};
 use crate::validation::SimpleConsensusValidationResult;
@@ -120,16 +119,17 @@ impl DataContract {
     /// ([`native_validator_of`]): a type read back from its stored form is checked against the
     /// typed validation schema stored with it, by the generation that built it, or refused when
     /// it was stored without one; any other against the one the builder `platform_version`
-    /// selects builds from its schema.
+    /// selects builds from its schema, or from its typed definition where it holds one.
     fn native_validator<'v>(
         &self,
         document_type: &'v DocumentTypeRef,
         platform_version: &PlatformVersion,
     ) -> Result<Result<&'v DocumentSchemaValidator, &'v DataContractError>, ProtocolError> {
+        // A type held as a typed definition, which only protocol version 16 builds or
+        // loads, is read from it; any other from its schema, as before
         native_validator_of(
             document_type.json_schema_validator_ref(),
-            document_type.schema(),
-            self.schema_defs(),
+            document_type.declared_in(self.contract_definitions()),
             platform_version,
         )
     }
