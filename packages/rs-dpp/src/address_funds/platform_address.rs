@@ -69,7 +69,7 @@ pub enum PlatformAddress {
     /// - bech32m encoding type byte: 0x00
     /// - storage key type byte: 0x02
     P2pqkh([u8; 32]),
-    /// Pay to post-quantum script hash (protocol version 16): the SHA-256 of a domain tag, a
+    /// Pay to post-quantum script hash (protocol version 16): the tagged hash (BIP-340) of a
     /// threshold and a set of keys, each as its key type and the hash of its public key
     /// (`AddressKeySet::hash`). It is spent with the signatures of `threshold` of the keys,
     /// and replaces P2SH, which on Platform only ever means a multisig.

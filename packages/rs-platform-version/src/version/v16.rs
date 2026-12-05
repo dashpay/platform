@@ -295,9 +295,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      entry of the processing fee table that no earlier version reads. Storing a key is
 ///      charged as the storage it takes. `for_address_balance_update` 2 describes address
 ///      keys of 33 bytes and the tree of the stored public keys under `[AddressBalances]`.
-///    - `PlatformAddress::P2pqsh` holds 32 bytes: the SHA-256 of the domain tag
-///      `DASH_PLATFORM_P2PQSH`, a threshold, a number of keys, and for each key its key type
-///      and the hash of its public key under the tag `DASH_PLATFORM_P2PQSH_KEY`. It is
+///    - `PlatformAddress::P2pqsh` holds 32 bytes: the BIP-340 tagged hash, under the tag
+///      `DASH_PLATFORM_P2PQSH`, of a threshold, a number of keys, and for each key its key
+///      type and the tagged hash of its public key under `DASH_PLATFORM_P2PQSH_KEY`. It is
 ///      stored under type byte 3 and written `dash1m…` (bech32m type byte 0xd8). A set
 ///      holds from 1 to `max_p2pqsh_keys` keys (16, `SYSTEM_LIMITS_V6`, `None` before) of
 ///      type `ML_DSA_65`, `SLH_DSA_SHA2_128S` or `ECDSA_SECP256K1`, and its classical keys

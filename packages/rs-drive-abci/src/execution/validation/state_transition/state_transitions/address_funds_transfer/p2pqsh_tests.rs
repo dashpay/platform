@@ -141,14 +141,14 @@ async fn should_spend_from_a_two_of_three_p2pqsh_address_with_any_two_of_its_key
         balance_and_nonce(&platform, &input).map(|(nonce, _)| nonce),
         Some(3)
     );
-    // Two ML-DSA-65 verifications, the two revealed keys hashed (32 blocks each) and the set
-    // (3 blocks), at the least. Which two keys sign does not change what is charged.
+    // Two ML-DSA-65 verifications, the two revealed keys hashed (31 blocks each) and the set
+    // (2 blocks), at the least. Which two keys sign does not change what is charged.
     let fee_version = &platform_version.fee_version;
     assert!(
         fees[1].processing_fee
             >= 2 * fee_version.signature.verify_signature_ml_dsa_65
                 + fee_version.hashing.single_sha256_base
-                + 67 * fee_version.hashing.sha256_per_block
+                + 64 * fee_version.hashing.sha256_per_block
     );
     assert_eq!(fees[1].processing_fee, fees[2].processing_fee);
 }

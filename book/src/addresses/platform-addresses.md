@@ -29,7 +29,7 @@ pub enum PlatformAddress {
 }
 ```
 
-A `P2pkh` address contains a `Hash160(compressed_pubkey)`, just like on Core. A `P2sh` address contains a `Hash160(redeem_script)`, supporting standard multisig scripts. Both rest on secp256k1. A `P2pqkh` address contains the SHA-256 of a post-quantum public key, and a `P2pqsh` address the SHA-256 of a threshold and a set of keys; both are described in [Post-Quantum Addresses](#post-quantum-addresses) below.
+A `P2pkh` address contains a `Hash160(compressed_pubkey)`, just like on Core. A `P2sh` address contains a `Hash160(redeem_script)`, supporting standard multisig scripts. Both rest on secp256k1. A `P2pqkh` address contains a tagged SHA-256 hash of a post-quantum public key, and a `P2pqsh` address one of a threshold and a set of keys; both are described in [Post-Quantum Addresses](#post-quantum-addresses) below.
 
 The variants are appended and never reordered: the enum is encoded by the position of its variant, in storage keys and in state transitions alike.
 
@@ -177,10 +177,17 @@ A spend from a `P2pqkh` address is gated by the switch of the key type its witne
 `P2sh` on Platform only ever means a multisig: there is no script. `P2pqsh` is what replaces it, a threshold and a set of keys:
 
 ```
-key_hash = SHA-256("DASH_PLATFORM_P2PQSH_KEY" || key_type || public_key)
-P2pqsh   = SHA-256("DASH_PLATFORM_P2PQSH" || threshold || key_count
-                   || (key_type || key_hash) for each key)
+key_hash = tagged_hash("DASH_PLATFORM_P2PQSH_KEY", key_type || public_key)
+P2pqsh   = tagged_hash("DASH_PLATFORM_P2PQSH", threshold || key_count
+                       || (key_type || key_hash) for each key)
 ```
+
+Both are tagged hashes as BIP-340 defines them, like the hash of a `P2pqkh` address, each under a tag of its own. Two vectors, pinned in the tests:
+
+| What is hashed | Hash |
+|---|---|
+| The key hash of an `SLH_DSA_SHA2_128S` public key of 32 bytes `0x09` | `03a8b9c07280e92334f6400293c9456050df5c0286250a70dc8a6c0437cd057f` |
+| The set of threshold 1 with an `ML_DSA_65` key of key hash 32 bytes `0x01` and an `SLH_DSA_SHA2_128S` key of key hash 32 bytes `0x02` | `659c3bde28fefe32627e3732f52083836de8e382f51a7e3def3eeee63d13ce04` |
 
 The address commits to the hash of each key and not to the key, so a spend reveals only the keys that sign it. `AddressKeySet` in `packages/rs-dpp/src/address_funds/address_key_set.rs` is the one place that holds a set to its rules:
 

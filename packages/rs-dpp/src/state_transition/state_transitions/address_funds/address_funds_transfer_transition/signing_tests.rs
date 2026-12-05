@@ -67,7 +67,8 @@ struct P2pqshEntry {
 /// The address of the set of `threshold` and `keys`, hashed by hand and held to no rule, so
 /// that a test can spend from a set no address should be spent from.
 fn p2pqsh_address(threshold: u8, keys: &[(KeyType, [u8; 32])]) -> PlatformAddress {
-    let mut preimage = P2PQSH_HASH_DOMAIN_TAG.to_vec();
+    let tag_hash = hash_single(P2PQSH_HASH_DOMAIN_TAG);
+    let mut preimage = [tag_hash, tag_hash].concat();
     preimage.extend_from_slice(&[threshold, keys.len() as u8]);
     for (key_type, seed) in keys {
         let public_key = AddressKeySet::public_key_from_private_key(*key_type, seed)
@@ -1742,9 +1743,9 @@ async fn should_verify_a_p2pqsh_witness_signed_by_threshold_keys_of_its_set() {
         );
         assert_eq!(operations.ecdsa_signature_verifications, 0);
         assert_eq!(operations.message_hash_count, 0);
-        // Two keys of 24 + 1 + 1,952 bytes hashed, 32 blocks each, and the set of
-        // 20 + 2 + 3 * 33 bytes, 3 blocks.
-        assert_eq!(operations.public_key_hash_blocks, 2 * 32 + 3);
+        // Two keys of 1 + 1,952 bytes hashed, 31 blocks each, and the set of
+        // 2 + 3 * 33 bytes, 2 blocks. The block of each tag is a constant.
+        assert_eq!(operations.public_key_hash_blocks, 2 * 31 + 2);
         assert_eq!(witness.post_quantum_signing_key_types(), [ML_DSA, ML_DSA]);
     }
 }

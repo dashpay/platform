@@ -1,9 +1,11 @@
 //! The key set of a `P2pqsh` platform address, and the signatures that spend from one.
 //!
-//! A `P2pqsh` address is the SHA-256 of [`P2PQSH_HASH_DOMAIN_TAG`], a threshold, the number of
-//! keys, and for each key its key type and the hash of its public key. A spend is authorized by
-//! the signatures of exactly `threshold` keys of the set. It is what replaces `P2sh`, which on
-//! Platform only ever means a multisig: there is no script.
+//! A `P2pqsh` address is the tagged hash, as BIP-340 defines one and as a `P2pqkh` address is,
+//! of a threshold, the number of keys, and for each key its key type and the hash of its public
+//! key, under the tag [`P2PQSH_HASH_DOMAIN_TAG`]. The hash of a key is a tagged hash too, under
+//! [`P2PQSH_KEY_HASH_DOMAIN_TAG`]. A spend is authorized by the signatures of exactly
+//! `threshold` keys of the set. It is what replaces `P2sh`, which on Platform only ever means a
+//! multisig: there is no script.
 //!
 //! The address commits to the hash of each key and not to the key, so a spend reveals only the
 //! keys that sign it: two of three ML-DSA-65 keys are 3,904 bytes of key and one hash, where
@@ -27,18 +29,36 @@ use crate::identity::KeyType;
 use crate::util::{ecdsa, ml_dsa_65, slh_dsa_sha2_128s};
 use crate::ProtocolError;
 use dashcore::crypto::ecdsa::EcdsaSecretKey;
+use dashcore::hashes::{sha256, sha256t, HashEngine};
 use dashcore::signer;
 use platform_version::version::PlatformVersion;
-use sha2::{Digest, Sha256};
 
 /// The size of the hash of a `P2pqsh` address, and of the hash of each key of its set.
 pub const P2PQSH_HASH_SIZE: usize = 32;
 
-/// What the hash of a `P2pqsh` address starts with, before the threshold and the keys.
+/// The tag of the tagged hash a `P2pqsh` address is.
 pub const P2PQSH_HASH_DOMAIN_TAG: &[u8] = b"DASH_PLATFORM_P2PQSH";
 
-/// What the hash of a key of a set starts with, before the key type and the public key.
+/// The tag of the tagged hash of a key of a set.
 pub const P2PQSH_KEY_HASH_DOMAIN_TAG: &[u8] = b"DASH_PLATFORM_P2PQSH_KEY";
+
+/// The tagged hash engine of a `P2pqsh` address: SHA-256 started on the hash of
+/// [`P2PQSH_HASH_DOMAIN_TAG`], twice, a block computed when this is compiled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct P2pqshHashTag;
+
+impl sha256t::Tag for P2pqshHashTag {
+    const MIDSTATE: sha256::Midstate = sha256::Midstate::hash_tag(P2PQSH_HASH_DOMAIN_TAG);
+}
+
+/// The tagged hash engine of a key of a set: SHA-256 started on the hash of
+/// [`P2PQSH_KEY_HASH_DOMAIN_TAG`], twice, a block computed when this is compiled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct P2pqshKeyHashTag;
+
+impl sha256t::Tag for P2pqshKeyHashTag {
+    const MIDSTATE: sha256::Midstate = sha256::Midstate::hash_tag(P2PQSH_KEY_HASH_DOMAIN_TAG);
+}
 
 /// The context a key of a set signs under.
 pub const P2PQSH_SIGNING_CONTEXT: &[u8] = b"DASH_PLATFORM_ADDRESS_SET";
@@ -193,9 +213,9 @@ impl AddressKeySet {
         &self.keys
     }
 
-    /// The hash a set commits to for `public_key` of `key_type`: the SHA-256 of
-    /// [`P2PQSH_KEY_HASH_DOMAIN_TAG`], the number of the key type as one byte, and the encoded
-    /// public key (a compressed key of 33 bytes for `ECDSA_SECP256K1`).
+    /// The hash a set commits to for `public_key` of `key_type`: the tagged hash, under
+    /// [`P2PQSH_KEY_HASH_DOMAIN_TAG`], of the number of the key type as one byte followed by
+    /// the encoded public key (a compressed key of 33 bytes for `ECDSA_SECP256K1`).
     ///
     /// # Errors
     /// `AddressWitnessError` when a set may not hold the key type, or when `public_key` does
@@ -212,38 +232,38 @@ impl AddressKeySet {
                 public_key.len()
             )));
         }
-        let mut hasher = Sha256::new();
-        hasher.update(P2PQSH_KEY_HASH_DOMAIN_TAG);
-        hasher.update([key_type as u8]);
-        hasher.update(public_key);
-        Ok(hasher.finalize().into())
+        let mut engine = sha256t::Hash::<P2pqshKeyHashTag>::engine();
+        engine.input(&[key_type as u8]);
+        engine.input(public_key);
+        Ok(sha256t::Hash::from_engine(engine).to_byte_array())
     }
 
-    /// The number of bytes hashed for the key hash of a public key of `public_key_size`
-    /// bytes: the domain tag, the key type and the key.
+    /// The number of bytes a node hashes for the key hash of a public key of
+    /// `public_key_size` bytes: the key type and the key. The block the tag fills is a
+    /// constant and is not hashed again.
     pub const fn key_hashed_size(public_key_size: usize) -> usize {
-        P2PQSH_KEY_HASH_DOMAIN_TAG.len() + 1 + public_key_size
+        1 + public_key_size
     }
 
-    /// The number of bytes hashed into the address: the domain tag, the threshold, the number
-    /// of keys, and the key type and key hash of each key.
+    /// The number of bytes a node hashes into the address: the threshold, the number of keys,
+    /// and the key type and key hash of each key. The block the tag fills is a constant and is
+    /// not hashed again.
     pub fn hashed_size(&self) -> usize {
-        P2PQSH_HASH_DOMAIN_TAG.len() + 2 + self.keys.len() * (1 + P2PQSH_HASH_SIZE)
+        2 + self.keys.len() * (1 + P2PQSH_HASH_SIZE)
     }
 
-    /// The hash of the address of this set: the SHA-256 of [`P2PQSH_HASH_DOMAIN_TAG`], the
-    /// threshold as one byte, the number of keys as one byte, and for each key the number of
-    /// its key type as one byte followed by its key hash.
+    /// The hash of the address of this set: the tagged hash, under
+    /// [`P2PQSH_HASH_DOMAIN_TAG`], of the threshold as one byte, the number of keys as one
+    /// byte, and for each key the number of its key type as one byte followed by its key hash.
     pub fn hash(&self) -> [u8; P2PQSH_HASH_SIZE] {
-        let mut hasher = Sha256::new();
-        hasher.update(P2PQSH_HASH_DOMAIN_TAG);
+        let mut engine = sha256t::Hash::<P2pqshHashTag>::engine();
         // `new` holds the number of keys to `max_p2pqsh_keys`, a byte.
-        hasher.update([self.threshold, self.keys.len() as u8]);
+        engine.input(&[self.threshold, self.keys.len() as u8]);
         for key in &self.keys {
-            hasher.update([key.key_type as u8]);
-            hasher.update(key.key_hash);
+            engine.input(&[key.key_type as u8]);
+            engine.input(&key.key_hash);
         }
-        hasher.finalize().into()
+        sha256t::Hash::from_engine(engine).to_byte_array()
     }
 
     /// The `P2pqsh` address of this set.
@@ -443,19 +463,28 @@ mod tests {
         }
     }
 
+    /// The bytes of a BIP-340 tagged hash of `message` under `tag`, written out:
+    /// `SHA-256(SHA-256(tag) || SHA-256(tag) || message)`.
+    fn tagged_hash(tag: &[u8], message: &[u8]) -> [u8; 32] {
+        let tag_hash = hash_single(tag);
+        let mut preimage = tag_hash.to_vec();
+        preimage.extend_from_slice(&tag_hash);
+        preimage.extend_from_slice(message);
+        hash_single(&preimage)
+    }
+
     #[test]
     fn should_hash_a_key_with_its_tag_and_its_type() {
         let public_key = ml_dsa_65::public_key_from_seed(&SEED);
-        let mut preimage = b"DASH_PLATFORM_P2PQSH_KEY".to_vec();
-        preimage.push(5);
-        preimage.extend_from_slice(&public_key);
+        let mut message = vec![5];
+        message.extend_from_slice(&public_key);
         assert_eq!(
             AddressKeySet::key_hash(KeyType::ML_DSA_65, &public_key).unwrap(),
-            hash_single(&preimage)
+            tagged_hash(b"DASH_PLATFORM_P2PQSH_KEY", &message)
         );
         assert_eq!(
             AddressKeySet::key_hashed_size(public_key.len()),
-            preimage.len()
+            message.len()
         );
         // Not the hash of the P2PQKH address of the same key, nor the data of an
         // ML_DSA_65_HASH256 identity key of it.
@@ -488,18 +517,19 @@ mod tests {
             hashed(KeyType::SLH_DSA_SHA2_128S, 2),
         ];
         let key_set = set(1, keys.clone()).expect("expected a set");
-        let mut preimage = b"DASH_PLATFORM_P2PQSH".to_vec();
-        preimage.extend_from_slice(&[1, 2]);
-        preimage.push(5);
-        preimage.extend_from_slice(&[1; 32]);
-        preimage.push(8);
-        preimage.extend_from_slice(&[2; 32]);
-        assert_eq!(key_set.hashed_size(), preimage.len());
-        assert_eq!(key_set.hash(), hash_single(&preimage));
-        assert_eq!(
-            key_set.address(),
-            PlatformAddress::P2pqsh(hash_single(&preimage))
-        );
+        let mut message = vec![1, 2];
+        message.push(5);
+        message.extend_from_slice(&[1; 32]);
+        message.push(8);
+        message.extend_from_slice(&[2; 32]);
+        let expected = tagged_hash(b"DASH_PLATFORM_P2PQSH", &message);
+        assert_eq!(key_set.hashed_size(), message.len());
+        assert_eq!(key_set.hash(), expected);
+        assert_eq!(key_set.address(), PlatformAddress::P2pqsh(expected));
+        // Not the plain hash of the same bytes with the tag in front of them.
+        let mut prefixed = b"DASH_PLATFORM_P2PQSH".to_vec();
+        prefixed.extend_from_slice(&message);
+        assert_ne!(key_set.hash(), hash_single(&prefixed));
         assert_eq!(key_set.threshold(), 1);
         assert_eq!(key_set.keys(), keys.as_slice());
 
@@ -510,6 +540,31 @@ mod tests {
         for other in [other_threshold, other_order, other_type] {
             assert_ne!(other.hash(), key_set.hash());
         }
+    }
+
+    /// The hash of a key and the address of a set are consensus. These are vectors for another
+    /// implementation to check itself against, and a change to either hash fails here.
+    #[test]
+    fn should_keep_the_hash_of_a_key_and_the_address_of_a_set() {
+        assert_eq!(
+            hex::encode(
+                AddressKeySet::key_hash(KeyType::SLH_DSA_SHA2_128S, &[9; 32])
+                    .expect("expected a key hash")
+            ),
+            "03a8b9c07280e92334f6400293c9456050df5c0286250a70dc8a6c0437cd057f"
+        );
+        let key_set = set(
+            1,
+            vec![
+                hashed(KeyType::ML_DSA_65, 1),
+                hashed(KeyType::SLH_DSA_SHA2_128S, 2),
+            ],
+        )
+        .expect("expected a set");
+        assert_eq!(
+            hex::encode(key_set.hash()),
+            "659c3bde28fefe32627e3732f52083836de8e382f51a7e3def3eeee63d13ce04"
+        );
     }
 
     #[test]
