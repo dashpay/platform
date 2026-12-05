@@ -267,13 +267,13 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - A sale reads the token's minimum fill as the token has it then.
 ///    - Their validations and converters are 0 in every table.
 ///
-/// 9. **Token marketplace history**: `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects the token
-///    history contract v3, v2 plus the `orderPlaced`, `orderFilled` and `orderCancelled` document
-///    types. A chain born at this version stores it at genesis, and `transition_to_version_16`
-///    applies it keeping the stored contract's storage ownership, as `transition_to_version_14`
-///    did for v2, stored as its typed definitions like every system contract from this version
-///    (note 6). The marketplace transitions of a token that keeps transfer history write the
-///    matching history document. Protocol v15 and earlier keep v2 (`token_history: 2`).
+/// 10. **Token marketplace history**: `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects the token
+///     history contract v3, v2 plus the `orderPlaced`, `orderFilled` and `orderCancelled` document
+///     types. A chain born at this version stores it at genesis, and `transition_to_version_16`
+///     applies it keeping the stored contract's storage ownership, as `transition_to_version_14`
+///     did for v2, stored as its typed definitions like every system contract from this version
+///     (note 6). The marketplace transitions of a token that keeps transfer history write the
+///     matching history document. Protocol v15 and earlier keep v2 (`token_history: 2`).
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
@@ -288,6 +288,6 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
         ..PLATFORM_V15.dpp
     },
-    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1); the token history contract v3 records the marketplace's events (note 9)
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1); the token history contract v3 records the marketplace's events (note 10)
     ..PLATFORM_V15
 };
