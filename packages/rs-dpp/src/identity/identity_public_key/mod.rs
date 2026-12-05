@@ -240,6 +240,9 @@ impl IdentityPublicKey {
     /// gives no signature: a private key stored under the wrong public key would otherwise give
     /// a signature Platform refuses. An `ECDSA_SECP256K1` key is matched by its point, so a key
     /// held in uncompressed form (65 bytes) signs as one held compressed (33 bytes).
+    /// `validate_private_key_bytes` and `validate_private_key_slice` answer `false` for the same
+    /// 65-byte key: they compare the compressed encoding, which wallet discovery and the
+    /// mnemonic resolver's binding rely on (#6553 changes them together).
     /// `network` is passed to the private key check and does not change a signature.
     #[cfg(feature = "state-transition-signing")]
     pub fn sign_with_private_key(
@@ -771,6 +774,7 @@ mod random_tests {
 #[cfg(all(test, feature = "state-transition-signing"))]
 mod sign_with_private_key_tests {
     use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+    use crate::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
     use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use crate::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
     use crate::util::{ml_dsa_65, slh_dsa_sha2_128s};
@@ -892,6 +896,16 @@ mod sign_with_private_key_tests {
                 Err(ProtocolError::InvalidSignaturePublicKeyError(_))
             ));
         }
+        // The ownership check compares the compressed encoding only: wallet discovery and the
+        // mnemonic resolver's binding rely on it, and #6553 changes them together.
+        assert!(matches!(
+            compressed.validate_private_key_slice(&private_key, Network::Testnet),
+            Ok(true)
+        ));
+        assert!(matches!(
+            uncompressed.validate_private_key_slice(&private_key, Network::Testnet),
+            Ok(false)
+        ));
     }
 
     /// A key type that does not sign with a private key is refused before the private key is
