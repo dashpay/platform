@@ -1,0 +1,64 @@
+import Foundation
+
+// MARK: - Emergency switches (protocol version 16)
+//
+// The values the `dash_sdk_emergency_switch*` reads of `rs-sdk-ffi` return,
+// decoded from their JSON (`packages/rs-sdk-ffi/src/emergency_switch/json.rs`).
+// A switch is named by its camelCase name (for example
+// `"stopTransfersToCore"`), the name rs-dpp gives it; the list of switches
+// lives in Rust and is not mirrored here, so a switch added by a later
+// protocol version decodes without a Swift change.
+
+/// Where one emergency switch stands
+/// (`dash_sdk_emergency_switches_get`). A switch nobody has voted on has the
+/// default status: nothing flipped, not paused, not off.
+public struct EmergencySwitchStatus: Decodable, Sendable, Equatable, Identifiable {
+    /// The switch's camelCase name, the name the vote and the flips read
+    /// take.
+    public let emergencySwitch: String
+    /// The switch's id.
+    public let id: UInt16
+    /// How many evonodes had flipped the switch when its status was last
+    /// advanced.
+    public let flippedEvonodes: UInt32
+    /// How many evonodes there were when its status was last advanced.
+    public let totalEvonodes: UInt32
+    /// How many pause tiers have fired.
+    public let pauseTiersFired: UInt8
+    /// The end of the last pause, milliseconds since the Unix epoch; `nil`
+    /// when the switch was never paused.
+    public let pausedUntilMs: UInt64?
+    /// When the switch turned off, milliseconds since the Unix epoch; `nil`
+    /// while it is not off.
+    public let offSinceMs: UInt64?
+    /// Whether the switch is off for good.
+    public let off: Bool
+
+    /// The end of the last pause.
+    public var pausedUntil: Date? { pausedUntilMs.map(Date.init(millisecondsSince1970:)) }
+
+    /// When the switch turned off.
+    public var offSince: Date? { offSinceMs.map(Date.init(millisecondsSince1970:)) }
+}
+
+/// An evonode's flip of an emergency switch
+/// (`dash_sdk_emergency_switch_flips_get`). An evonode that withdrew its flip
+/// is still listed, with `flipped` false.
+public struct EmergencySwitchFlip: Decodable, Sendable, Equatable {
+    /// The evonode's pro_tx_hash as hex of the **wire-order** bytes, the
+    /// orientation the vote and the flips paging take (not the hex Core
+    /// displays, which is its reverse).
+    public let proTxHash: String
+    /// Whether the evonode's flip is on.
+    public let flipped: Bool
+    /// How many times the evonode changed its flip.
+    public let changes: UInt16
+
+    /// The 32 wire-order bytes `proTxHash` writes, the bytes
+    /// ``SDK/emergencySwitchFlips(emergencySwitch:startAfterProTxHash:limit:)``
+    /// takes to continue after this flip; `nil` for malformed hex.
+    public var proTxHashBytes: Data? {
+        guard let bytes = Data(hexString: proTxHash), bytes.count == 32 else { return nil }
+        return bytes
+    }
+}

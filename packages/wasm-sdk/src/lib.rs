@@ -7,6 +7,7 @@ pub mod decision_proposals;
 pub mod document_create_cost;
 pub mod document_type_layout;
 pub mod dpns;
+pub mod emergency_switches;
 pub mod encrypted_for;
 pub mod error;
 pub mod logging;

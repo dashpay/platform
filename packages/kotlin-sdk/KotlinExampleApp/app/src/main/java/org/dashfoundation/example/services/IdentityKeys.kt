@@ -24,7 +24,8 @@ object IdentityKeys {
     /** DPP `KeyType` discriminants, in rawValue order. */
     private val KEY_TYPE_NAMES = listOf(
         "ECDSA_SECP256K1", "BLS12_381", "ECDSA_HASH160",
-        "BIP13_SCRIPT_HASH", "EDDSA_25519_HASH160",
+        "BIP13_SCRIPT_HASH", "EDDSA_25519_HASH160", "ML_DSA_65",
+        "ML_KEM_768", "ML_KEM_1024",
     )
 
     /** Canonical DPP purpose name for a raw Room value ("0" or "AUTHENTICATION"). */
@@ -47,6 +48,7 @@ object IdentityKeys {
     /** Display names in rawValue order, ← Swift `KeyType.name`. */
     private val KEY_TYPE_LABELS = listOf(
         "ECDSA secp256k1", "BLS12-381", "ECDSA Hash160", "BIP13 Script Hash", "EdDSA 25519 Hash160",
+        "ML-DSA-65", "ML-KEM-768", "ML-KEM-1024",
     )
 
     /**

@@ -90,6 +90,13 @@ impl MasternodeVoteStateTransitionTransformIntoActionValidationV0 for Masternode
                         "yes/no votes need transform_into_action version 1",
                     )))
                 }
+                // Unreachable in the same way: no vote on an emergency switch decodes before
+                // 16, and version 2 transforms one without coming here.
+                Vote::EmergencySwitchVote(_) => {
+                    return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                        "votes on emergency switches need transform_into_action version 2",
+                    )))
+                }
             }
         }
 

@@ -34,6 +34,7 @@ use crate::execution::validation::state_transition::processor::traits::shielded_
 use crate::execution::validation::state_transition::processor::addresses_minimum_balance::StateTransitionAddressesMinimumBalanceValidationV0;
 use crate::execution::validation::state_transition::processor::advanced_structure_with_state::StateTransitionStructureKnownInStateValidationV0;
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
+use crate::execution::validation::state_transition::processor::emergency_switches::StateTransitionEmergencySwitchValidationV0;
 use crate::execution::validation::state_transition::processor::identity_balance::StateTransitionIdentityBalanceValidationV0;
 use crate::execution::validation::state_transition::processor::identity_based_signature::StateTransitionIdentityBasedSignatureValidationV0;
 use crate::execution::validation::state_transition::processor::identity_nonces::{StateTransitionHasIdentityNonceValidationV0, StateTransitionIdentityNonceValidationV0};
@@ -240,6 +241,26 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
             } else {
                 None
             };
+
+            // An emergency switch that is paused or off refuses what it gates, as a block
+            // does, at the time of the last committed block. Not active before protocol
+            // version 16.
+            //
+            // Check tx has no block of its own, so it reads the last committed block's time
+            // and the statuses that block left. It is therefore one block behind in both
+            // directions: a vote that reaches a share is acted on here once the next block has
+            // counted it, and a pause that ended is lifted here once a block at or past its
+            // end is committed. A transition refused in that last stretch is accepted when
+            // sent again; one admitted too early is refused by the block without a fee.
+            let result = state_transition.validate_emergency_switches(
+                maybe_identity.as_ref(),
+                platform.state,
+                platform.state.last_block_info().time_ms,
+                platform_version,
+            )?;
+            if !result.is_valid() {
+                return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+            }
 
             // A contract create or update is held to the mempool's pattern bound before the
             // balance pre-check estimates its registration fee: before protocol version 15 the
@@ -526,6 +547,28 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
             )))
         }
         CheckTxLevel::Recheck => {
+            // A transition admitted before an emergency switch was flipped leaves the mempool
+            // once the switch gates it. A recheck verifies no signature and loads no signing
+            // key, so while the switch of a key type refuses the signing key is read for it:
+            // without that, a transition signed with a key of a gated type would stay in every
+            // mempool until a proposer tried it.
+            let last_block_time_ms = platform.state.last_block_info().time_ms;
+            let signing_identity = state_transition.emergency_switch_signing_identity_for_recheck(
+                platform.drive,
+                platform.state,
+                last_block_time_ms,
+                platform_version,
+            )?;
+            let result = state_transition.validate_emergency_switches(
+                signing_identity.as_ref(),
+                platform.state,
+                last_block_time_ms,
+                platform_version,
+            )?;
+            if !result.is_valid() {
+                return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+            }
+
             if let Some(asset_lock_proof) = state_transition.optional_asset_lock_proof() {
                 let mut signable_bytes_hasher =
                     SignableBytesHasher::Bytes(state_transition.signable_bytes()?);

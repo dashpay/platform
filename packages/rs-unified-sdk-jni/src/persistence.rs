@@ -47,7 +47,7 @@
 
 #![allow(clippy::missing_safety_doc)]
 
-use crate::support::{guard, net_from_ord, JVM};
+use crate::support::{guard, net_from_ord, read_jcstring, JVM};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::jstring;
 use jni::JNIEnv;
@@ -956,7 +956,6 @@ unsafe extern "C" fn tramp_persist_account_address_pools(
                             JValue::Byte(a.pool_type_tag as i8),
                             JValue::Int(a.address_index as i32),
                             JValue::Bool(a.is_used as u8),
-                            JValue::Long(a.balance as i64),
                             (&base58).into(),
                             (&path).into(),
                         ],
@@ -1099,7 +1098,7 @@ const ACCOUNT_REGISTRATION_DESCRIPTOR: &str = "([BBBIII[B[B[B)I";
 
 /// `onPersistAccountAddressPoolEntry`'s descriptor, shared the same way.
 const ACCOUNT_ADDRESS_POOL_ENTRY_DESCRIPTOR: &str =
-    "([BBBIII[B[BB[BZBIZJLjava/lang/String;Ljava/lang/String;)I";
+    "([BBBIII[B[BB[BZBIZLjava/lang/String;Ljava/lang/String;)I";
 
 unsafe fn persist_changeset_sweep_batch(
     env: &mut JNIEnv,
@@ -3835,7 +3834,6 @@ fn build_core_address_pools(
                             }
                             let address_index = env.get_field(&r, "addressIndex", "I")?.i()? as u32;
                             let is_used = env.get_field(&r, "isUsed", "Z")?.z()?;
-                            let balance = env.get_field(&r, "balance", "J")?.j()? as u64;
                             // Both required — a null / interior-NUL aborts
                             // the load (the loader rejects a null and a row
                             // missing its path is the signing-break case).
@@ -3849,7 +3847,6 @@ fn build_core_address_pools(
                                     pool_type_tag,
                                     address_index,
                                     is_used,
-                                    balance,
                                     address_base58: ptr::null(),
                                     derivation_path: ptr::null(),
                                 },
@@ -4427,6 +4424,13 @@ fn build_contact_restore(
         accepted_accounts_len: 0,
         has_external_account_reference,
         external_account_reference,
+        // The Kotlin host does not store a contact request's shielded address
+        // yet (neither the ciphertext nor what the wallet read from it), so a
+        // restore hands the wallet none.
+        encrypted_shielded_address: ptr::null(),
+        encrypted_shielded_address_len: 0,
+        has_contact_shielded_address: false,
+        contact_shielded_address: [0u8; 43],
     };
     Ok(ContactRestoreStaged {
         row,
@@ -4492,10 +4496,13 @@ fn build_identity_key_restore(
     })
 }
 
-/// Read an optional Java `String?` field into an owned `CString` (null /
-/// interior-NUL → `None`). Used for the identity-key contract-bounds
-/// doc-type; the `CString` is later handed to the FFI struct via
-/// `into_raw` and reclaimed with `CString::from_raw` in the free path.
+/// Read an optional Java `String?` field into an owned `CString` (null →
+/// `None`; a malformed string or an interior NUL fails the load, as it does
+/// in [`read_req_cstring_field`], rather than dropping the value). Used for
+/// the optional text of restored rows: payment txid and memo, contact-profile
+/// and contact-request text, and the identity-key contract-bounds doc type.
+/// The `CString` is later handed to the FFI struct via `into_raw` and
+/// reclaimed with `CString::from_raw` in the free path.
 fn read_opt_cstring_field(
     env: &mut JNIEnv,
     holder: &JObject,
@@ -4505,8 +4512,12 @@ fn read_opt_cstring_field(
     if obj.is_null() {
         return Ok(None);
     }
-    let s: String = env.get_string(&JString::from(obj))?.into();
-    Ok(CString::new(s).ok())
+    read_jcstring(env, &JString::from(obj))
+        .map(Some)
+        .map_err(|e| {
+            log::error!("load: optional string field `{field}` {e}");
+            e.into()
+        })
 }
 
 /// Read a REQUIRED Java `String` field into an owned `CString`. Unlike
@@ -4530,10 +4541,9 @@ fn read_req_cstring_field(
             "null",
         ));
     }
-    let s: String = env.get_string(&JString::from(obj))?.into();
-    CString::new(s).map_err(|_| {
-        log::error!("load: required string field `{field}` contains an interior NUL");
-        jni::errors::Error::WrongJValueType("String without interior NUL", "String with NUL")
+    read_jcstring(env, &JString::from(obj)).map_err(|e| {
+        log::error!("load: required string field `{field}` {e}");
+        e.into()
     })
 }
 

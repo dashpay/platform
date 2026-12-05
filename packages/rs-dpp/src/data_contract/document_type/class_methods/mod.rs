@@ -7,17 +7,27 @@ use crate::data_contract::errors::DataContractError;
 use crate::ProtocolError;
 
 pub(crate) mod apply_required_since;
+// Builds each document type through `try_from_definition`, which writes back the schema a
+// definition declares, for the document type to keep
+#[cfg(feature = "json-conversion")]
+mod create_document_types_from_definitions;
 mod create_document_types_from_document_schemas;
 mod parse_typed_array;
 mod should_use_creator_id;
 mod system_properties;
+// Writes back the schema a definition declares, for the document type to keep
+#[cfg(feature = "json-conversion")]
+mod try_from_definition;
 mod try_from_schema;
 
+#[cfg(test)]
+pub(crate) use try_from_schema::written_back_decoy;
 #[cfg(all(test, feature = "validation"))]
 pub(in crate::data_contract) use try_from_schema::DOCUMENT_SCHEMA_ROOT_KEYS;
 #[cfg(feature = "validation")]
 pub(in crate::data_contract) use try_from_schema::{
-    first_repeated_key_of_definitions, first_repeated_key_of_schema,
+    first_index_listing_too_many_properties, first_repeated_key_of_definitions,
+    first_repeated_key_of_schema,
 };
 pub use try_from_schema::{
     referenced_peer_kind_error, referenced_peer_kind_mismatch, referenced_reads_error,

@@ -1,6 +1,7 @@
 pub mod v1;
 pub mod v10;
 pub mod v11;
+pub mod v12;
 pub mod v2;
 pub mod v3;
 pub mod v4;
@@ -22,6 +23,9 @@ pub struct DriveAbciValidationVersions {
     pub validate_minimum_shielded_fee: FeatureVersion,
     pub process_state_transition: FeatureVersion,
     pub state_transition_to_execution_event_for_check_tx: FeatureVersion,
+    /// Refuses, unpaid, a state transition a paused or switched-off emergency switch gates.
+    /// `None` (not active) before protocol version 16.
+    pub validate_emergency_switches: OptionalFeatureVersion,
     pub penalties: PenaltyAmounts,
     pub event_constants: DriveAbciValidationConstants,
 }
