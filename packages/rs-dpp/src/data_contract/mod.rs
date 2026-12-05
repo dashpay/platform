@@ -379,8 +379,10 @@ fn decode_serialization_format_trusted<C: Config>(
 /// ([`DataContractInSerializationFormat::ensure_one_form`]).
 ///
 /// A contract of typed definitions (format version 3) is decoded from at most
-/// `max_serialized_size` bytes: a transition is smaller than that and carries the whole
-/// contract, and a node stores one in no more, so a longer one is no node's. The bound is on
+/// `max_serialized_size` bytes: a node stores one in no more, so a longer one is no node's. A
+/// transition, which carries the whole contract, is decoded as a transition and not here:
+/// from protocol version 16 it takes up to 65,535 bytes, and registration refuses the longer
+/// contract one carries (`DataContractMaxSerializedSizeExceededError`). The bound is on
 /// what the decoder is given, so a longer contract is refused before its definitions are
 /// decoded or checked for their one form, and it is what bounds the walk of registration that
 /// runs before a document type is built, which visits the contract's definitions once for

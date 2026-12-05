@@ -386,7 +386,15 @@ tx-recv-rate-punish-peer = false
 
 # Maximum size of a single transaction.
 # NOTE: the max size of a tx transmitted over the network is {max-tx-bytes}.
-max-tx-bytes = 20480
+#
+# Not an option: it has to be at least the largest state transition any protocol
+# version this release runs admits (`max_state_transition_size` in Drive: 20480
+# through protocol version 15, 65535 from 16). Drive refuses a larger transition
+# for the protocol version in force, so this is not what holds a version to its
+# own size. A node left at a smaller value keeps large transactions out of its
+# mempool and drops the peers that relay them, since the mempool channel's
+# message capacity is taken from this value too.
+max-tx-bytes = 65535
 
 # Maximum size of a batch of transactions to send to a peer
 # Including space needed by encoding (one varint per transaction).
