@@ -2872,6 +2872,9 @@ mod tests {
             /// The valid keys, except that the master key and the critical key are
             /// ML_DSA_65_HASH256 keys
             MlDsa65Hash256,
+            /// The valid keys, and an ECDSA_P384 authentication key (id 3) at this security
+            /// level, without an expiry
+            EcdsaP384(SecurityLevel),
         }
 
         /// How an identity create proves its asset lock.
@@ -2930,7 +2933,8 @@ mod tests {
                 Keys::Valid
                 | Keys::WithAHashKeyOfSize(_)
                 | Keys::WithAKeyBoundToContract(_)
-                | Keys::MlKem(_) => IdentityPublicKey::random_ecdsa_master_authentication_key(
+                | Keys::MlKem(_)
+                | Keys::EcdsaP384(_) => IdentityPublicKey::random_ecdsa_master_authentication_key(
                     0,
                     Some(58),
                     platform_version,
@@ -2980,7 +2984,8 @@ mod tests {
                 | Keys::WithoutAMasterKey
                 | Keys::WithAHashKeyOfSize(_)
                 | Keys::WithAKeyBoundToContract(_)
-                | Keys::MlKem(_) => {
+                | Keys::MlKem(_)
+                | Keys::EcdsaP384(_) => {
                     IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
                         1,
                         Some(999),
@@ -3096,6 +3101,28 @@ mod tests {
             };
 
             let mut public_keys = BTreeMap::from([(0, first_key), (1, second_key), (2, hash_key)]);
+            if let Keys::EcdsaP384(security_level) = keys {
+                let private_key = [0x38u8; 48];
+                let key: IdentityPublicKey = IdentityPublicKeyV0 {
+                    id: 3,
+                    purpose: Purpose::AUTHENTICATION,
+                    security_level,
+                    contract_bounds: None,
+                    key_type: KeyType::ECDSA_P384,
+                    read_only: false,
+                    data: dpp::util::ecdsa_p384::public_key_from_private_key(&private_key)
+                        .expect("expected a public key")
+                        .into(),
+                    disabled_at: None,
+                }
+                .into();
+                // Its private key is 48 bytes, held apart from the 32 byte ones.
+                signer.add_identity_public_key_with_private_key_bytes(
+                    key.clone(),
+                    private_key.to_vec(),
+                );
+                public_keys.insert(3, key);
+            }
             if let Keys::MlKem(key_type) = keys {
                 // An ML-KEM key cannot sign, so it is added without a proof of possession and
                 // the signer holds nothing for it.
@@ -3956,6 +3983,93 @@ mod tests {
             assert_eq!(
                 asset_lock_info(&platform, &registration, platform_version),
                 StoredAssetLockInfo::NotPresent
+            );
+            assert_eq!(
+                identity_balance(&platform, &registration, platform_version),
+                None
+            );
+        }
+
+        /// An identity create may register an ECDSA_P384 key at the MEDIUM security level,
+        /// with its 96 byte proof of possession: check_tx admits it, and a block creates the
+        /// identity with the key.
+        #[tokio::test]
+        async fn should_create_an_identity_with_an_ecdsa_p384_key_at_medium() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version.protocol_version);
+            let registration =
+                registration(Keys::EcdsaP384(SecurityLevel::MEDIUM), platform_version).await;
+
+            assert_eq!(
+                check_tx(
+                    &platform,
+                    &registration.transition,
+                    CheckTxLevel::FirstTimeCheck
+                ),
+                vec![]
+            );
+            let created = process_block(&platform, &[&registration.transition]);
+            assert_matches!(
+                created.as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+                "{created:?}"
+            );
+
+            let identity = platform
+                .drive
+                .fetch_full_identity(
+                    registration.identity_id.into_buffer(),
+                    None,
+                    platform_version,
+                )
+                .expect("expected to fetch the identity")
+                .expect("expected the identity to exist");
+            let key = identity
+                .public_keys()
+                .get(&3)
+                .expect("expected the key to be stored");
+            assert_eq!(key.key_type(), KeyType::ECDSA_P384);
+            assert_eq!(key.data().len(), 49);
+        }
+
+        /// Above MEDIUM an ECDSA_P384 key needs an expiry. An identity create registering one
+        /// without fails the key structure check: check_tx refuses it, and a block charges it to
+        /// the asset lock like any other key structure failure, as the asset lock key signs the
+        /// keys an identity create registers.
+        #[tokio::test]
+        async fn should_charge_the_asset_lock_for_an_identity_create_with_a_lasting_ecdsa_p384_key_above_medium(
+        ) {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version.protocol_version);
+            let registration =
+                registration(Keys::EcdsaP384(SecurityLevel::HIGH), platform_version).await;
+
+            let errors = check_tx(
+                &platform,
+                &registration.transition,
+                CheckTxLevel::FirstTimeCheck,
+            );
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::ClassicalIdentityPublicKeyNotAllowedError(error)
+                )] if error.public_key_id() == 3,
+                "{errors:?}"
+            );
+            let charged = process_block(&platform, &[&registration.transition]);
+            assert_matches!(
+                charged.as_slice(),
+                [StateTransitionExecutionResult::PaidConsensusError {
+                    error: ConsensusError::BasicError(
+                        BasicError::ClassicalIdentityPublicKeyNotAllowedError(_)
+                    ),
+                    ..
+                }],
+                "{charged:?}"
+            );
+            assert_matches!(
+                asset_lock_info(&platform, &registration, platform_version),
+                StoredAssetLockInfo::PartiallyConsumed(_)
             );
             assert_eq!(
                 identity_balance(&platform, &registration, platform_version),

@@ -29,10 +29,10 @@ import org.dashfoundation.dashsdk.persistence.dao.PlatformAddressDao
  * decrypt retried — the Rust side tolerates the latency (5-minute bound).
  *
  * Identity keys (a DPP `KeyType` value) are looked up directly from [storage] by
- * public-key hex. The stored key is signed through Rust's ECDSA helper, so a
- * key of a type that helper does not sign for (BLS, the post-quantum types)
- * is refused in [canSignWith] and in signing, on Rust's verdict
- * ([SignerNative.storedKeySignerSupportsKeyType]) and before anything is
+ * public-key hex. The stored key is signed through Rust's ECDSA secp256k1
+ * helper, so a key of a type that helper does not sign for (BLS, ECDSA P-384,
+ * the post-quantum types) is refused in [canSignWith] and in signing, on
+ * Rust's verdict ([SignerNative.storedKeySignerSupportsKeyType]) and before anything is
  * decrypted. Counterpart of `KeychainSigner.refusesKeyType` on iOS. Platform-payment addresses (`keyType == 0xFF`,
  * `Signer<PlatformAddress>`) are handled separately: their private keys are
  * NEVER persisted (the production wallet is external-signable and holds only
@@ -196,9 +196,10 @@ class KeystoreSigner(
             signPlatformAddressOnDemand(pubkeyBytes, data, complete)
             return
         }
-        // The stored-key path signs ECDSA whatever it is handed. A key of
-        // another type must fail here, before its entry is decrypted, not
-        // come back signed with the wrong scheme. Rust decides which types.
+        // The stored-key path signs ECDSA secp256k1 whatever it is handed. A
+        // key of another type must fail here, before its entry is decrypted,
+        // not come back signed with the wrong scheme or curve. Rust decides
+        // which types.
         if (!SignerNative.storedKeySignerSupportsKeyType(keyType)) {
             complete(
                 null,
@@ -422,9 +423,10 @@ class KeystoreSigner(
                 }
             }
         } else if (!SignerNative.storedKeySignerSupportsKeyType(keyType)) {
-            // An entry can sit under a key of a type the ECDSA helper does
-            // not sign for (a scalar re-derived for a disabled key another
-            // client added, an imported seed). Matches [dispatchSign].
+            // An entry can sit under a key of a type the ECDSA secp256k1
+            // helper does not sign for (a scalar re-derived for a disabled
+            // key another client added, an imported seed). Matches
+            // [dispatchSign].
             false
         } else {
             // Ciphertext presence is not signing capability after Android

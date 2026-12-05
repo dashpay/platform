@@ -73,6 +73,7 @@ use crate::consensus::basic::document::{
     MissingDocumentTransitionActionError, MissingDocumentTransitionTypeError,
     MissingDocumentTypeError, MissingPositionsInDocumentTypePropertiesError, NonceOutOfBoundsError,
 };
+use crate::consensus::basic::identity::ClassicalIdentityPublicKeyNotAllowedError;
 use crate::consensus::basic::identity::ContractGroupBoundKeyNotAllowedInShieldedIdentityCreationError;
 use crate::consensus::basic::identity::IdentityKeyLimitsUpdateEmptyError;
 use crate::consensus::basic::identity::IdentityPublicKeyLimitsNotAllowedInShieldedIdentityCreationError;
@@ -919,6 +920,11 @@ pub enum BasicError {
     // transition carrying typed definitions can reach (protocol version 16).
     #[error(transparent)]
     DataContractMaxSerializedSizeExceededError(DataContractMaxSerializedSizeExceededError),
+
+    // A key of a classical key type registered where its type is not allowed (protocol
+    // version 16).
+    #[error(transparent)]
+    ClassicalIdentityPublicKeyNotAllowedError(ClassicalIdentityPublicKeyNotAllowedError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -931,7 +937,7 @@ impl From<BasicError> for ConsensusError {
 mod tests {
     use super::*;
     use crate::consensus::basic::document::PropertyConstraintViolation;
-    use crate::identity::{KeyType, Purpose};
+    use crate::identity::{KeyType, Purpose, SecurityLevel};
     use platform_value::Identifier;
 
     /// `BasicError` is bincode-encoded positionally, so a variant inserted anywhere but the tail
@@ -1210,12 +1216,25 @@ mod tests {
             215
         );
         // A contract over the size Drive stores a contract at, in schema form (protocol
-        // version 16): the tail of the enum.
+        // version 16).
         assert_eq!(
             discriminant_of(BasicError::DataContractMaxSerializedSizeExceededError(
                 DataContractMaxSerializedSizeExceededError::new(65_001, 65_000)
             )),
             216
+        );
+        // A key of a classical key type registered where its type is not allowed (protocol
+        // version 16): the tail of the enum.
+        assert_eq!(
+            discriminant_of(BasicError::ClassicalIdentityPublicKeyNotAllowedError(
+                ClassicalIdentityPublicKeyNotAllowedError::new(
+                    1,
+                    KeyType::ECDSA_P384,
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::HIGH
+                )
+            )),
+            217
         );
     }
 

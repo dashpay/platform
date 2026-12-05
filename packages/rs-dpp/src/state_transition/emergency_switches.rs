@@ -533,6 +533,45 @@ mod tests {
         assert_eq!(EmergencySwitch::KeyTypeMlDsa65Hash256.id(), 13);
     }
 
+    /// An ECDSA_P384 key has a switch of its own, apart from the one of ECDSA_SECP256K1: the
+    /// evonodes can stop one curve and leave the other signing.
+    #[test]
+    fn should_gate_an_ecdsa_p384_key_with_its_own_switch() {
+        let update_adding = |key_type| {
+            StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(
+                IdentityUpdateTransitionV0 {
+                    add_public_keys: vec![IdentityPublicKeyInCreation::V0(
+                        IdentityPublicKeyInCreationV0 {
+                            key_type,
+                            ..Default::default()
+                        },
+                    )],
+                    ..Default::default()
+                },
+            ))
+        };
+        assert_eq!(EmergencySwitch::KeyTypeEcdsaP384.id(), 14);
+        assert_eq!(
+            switches(&batch(), Some(KeyType::ECDSA_P384)),
+            vec![EmergencySwitch::KeyTypeEcdsaP384]
+        );
+        assert_eq!(
+            switches(
+                &update_adding(KeyType::ECDSA_P384),
+                Some(KeyType::ML_DSA_65)
+            ),
+            vec![
+                EmergencySwitch::KeyTypeMlDsa65,
+                EmergencySwitch::KeyTypeEcdsaP384
+            ]
+        );
+        assert!(!switches(
+            &update_adding(KeyType::ECDSA_SECP256K1),
+            Some(KeyType::ECDSA_SECP256K1)
+        )
+        .contains(&EmergencySwitch::KeyTypeEcdsaP384));
+    }
+
     #[test]
     fn should_gate_a_spend_from_a_platform_address_and_not_a_transition_without_inputs() {
         let transfer = StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(

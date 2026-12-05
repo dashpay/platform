@@ -32,6 +32,11 @@ ml-kem = { version = "=0.3.4", default-features = false, features = ["zeroize"] 
 # SLH_DSA_SHA2_128S signatures verify, and makes the key pair of a private key; see the pinned
 # vectors in src/util/slh_dsa_sha2_128s.rs.
 slh-dsa = { version = "=0.2.0", default-features = false, features = ["zeroize"] }
+# Consensus-critical exact pin: from protocol version 16 this crate decides which ECDSA_P384
+# keys are points of the curve and which of their signatures verify; see the pinned vectors in
+# src/util/ecdsa_p384.rs. The `ecdsa` feature brings the curve arithmetic and SHA-384 and nothing
+# else: no random source, no tables that need `std`, so it builds for wasm32 as it is.
+p384 = { version = "=0.14.0", default-features = false, features = ["ecdsa"] }
 # Expands the 32 byte private key of an SLH_DSA_SHA2_128S key into the three values its key
 # pair is generated from; see src/util/slh_dsa_sha2_128s.rs.
 hkdf = { version = "0.12.4" }

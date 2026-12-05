@@ -700,6 +700,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     "ML_DSA_65_HASH256 keys are not derived from the wallet".to_string(),
                 ));
             }
+            KeyType::ECDSA_P384 => {
+                return Err(PlatformWalletError::InvalidIdentityData(
+                    "ECDSA_P384 keys are not derived from the wallet".to_string(),
+                ));
+            }
         };
 
         let path = Self::identity_auth_derivation_path(

@@ -6349,6 +6349,400 @@ mod tests {
         }
     }
 
+    mod ecdsa_p384_keys {
+        use super::ml_dsa_65_keys::{
+            check_tx, new_platform, owner, process_block, stored_identity, update,
+            update_for_purpose, Owner, ADDED_KEY_ID,
+        };
+        use super::*;
+        use dpp::consensus::basic::BasicError;
+        use dpp::consensus::signature::SignatureError;
+        use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
+        use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
+        use dpp::identity::TimestampMillis;
+        use dpp::state_transition::public_key_in_creation::v1::IdentityPublicKeyInCreationV1;
+        use dpp::util::ecdsa_p384;
+
+        /// The private key of the added key: a P-384 scalar.
+        const ADDED_KEY_PRIVATE_KEY: [u8; ecdsa_p384::PRIVATE_KEY_SIZE] =
+            [0x38; ecdsa_p384::PRIVATE_KEY_SIZE];
+
+        fn added_key_data() -> Vec<u8> {
+            ecdsa_p384::public_key_from_private_key(&ADDED_KEY_PRIVATE_KEY)
+                .expect("expected a public key")
+        }
+
+        /// An identity update adding an ECDSA_P384 authentication key at `security_level`,
+        /// whose proof of possession is made with `proving_private_key`.
+        async fn update_adding_an_ecdsa_p384_key(
+            owner: &Owner,
+            security_level: SecurityLevel,
+            proving_private_key: [u8; ecdsa_p384::PRIVATE_KEY_SIZE],
+        ) -> StateTransition {
+            update_for_purpose(
+                owner,
+                KeyType::ECDSA_P384,
+                Purpose::AUTHENTICATION,
+                security_level,
+                added_key_data(),
+                |signable_bytes| {
+                    ecdsa_p384::sign(signable_bytes, &proving_private_key)
+                        .expect("expected to sign")
+                },
+            )
+            .await
+        }
+
+        /// An identity update adding an ECDSA_P384 authentication key at `security_level` as a
+        /// version 1 key that expires at `expires_at`, with its proof of possession, signed by
+        /// the owner's master key.
+        async fn update_adding_a_temporary_ecdsa_p384_key(
+            owner: &Owner,
+            security_level: SecurityLevel,
+            expires_at: TimestampMillis,
+        ) -> StateTransition {
+            let transition_adding = |key: IdentityPublicKeyInCreationV1| -> StateTransition {
+                let update_transition: IdentityUpdateTransition = IdentityUpdateTransitionV0 {
+                    identity_id: owner.identity.id(),
+                    revision: 1,
+                    nonce: 1,
+                    add_public_keys: vec![key.into()],
+                    disable_public_keys: vec![],
+                    user_fee_increase: 0,
+                    signature_public_key_id: owner.master_key.id(),
+                    signature: Default::default(),
+                }
+                .into();
+                update_transition.into()
+            };
+            let mut key = IdentityPublicKeyInCreationV1 {
+                id: ADDED_KEY_ID,
+                key_type: KeyType::ECDSA_P384,
+                purpose: Purpose::AUTHENTICATION,
+                security_level,
+                contract_bounds: None,
+                read_only: false,
+                data: added_key_data().into(),
+                total_budget: None,
+                expires_at: Some(expires_at),
+                signature: Default::default(),
+            };
+            // The expiry is part of the signable bytes: the added key and the master key both
+            // sign over it.
+            let signable_bytes = transition_adding(key.clone())
+                .signable_bytes()
+                .expect("expected signable bytes");
+            key.signature = ecdsa_p384::sign(&signable_bytes, &ADDED_KEY_PRIVATE_KEY)
+                .expect("expected to sign")
+                .into();
+            let mut transition = transition_adding(key);
+            transition.set_signature(
+                owner
+                    .signer
+                    .sign(&owner.master_key, signable_bytes.as_slice())
+                    .await
+                    .expect("expected to sign"),
+            );
+            transition
+        }
+
+        /// An ECDSA_P384 key at the MEDIUM security level is added the way any key that signs
+        /// is: with its proof of possession. It belongs to one identity, which is found by the
+        /// key's hash, and the check of its proof is charged as one P-384 signature check.
+        #[tokio::test]
+        async fn should_add_an_ecdsa_p384_key_at_medium_with_its_proof_of_possession() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let transition = update_adding_an_ecdsa_p384_key(
+                &owner,
+                SecurityLevel::MEDIUM,
+                ADDED_KEY_PRIVATE_KEY,
+            )
+            .await;
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert!(errors.is_empty(), "{errors:?}");
+            let StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } =
+                process_block(&platform, &transition, platform_version)
+            else {
+                panic!("expected the update to succeed");
+            };
+            assert!(
+                fee_result.processing_fee
+                    > platform_version
+                        .fee_version
+                        .signature
+                        .verify_signature_ecdsa_p384,
+                "{fee_result:?}"
+            );
+
+            let identity = stored_identity(&platform, &owner, platform_version);
+            assert_eq!(identity.revision(), 1);
+            let added_key = identity
+                .public_keys()
+                .get(&ADDED_KEY_ID)
+                .expect("expected the added key to be stored");
+            assert_eq!(added_key.key_type(), KeyType::ECDSA_P384);
+            assert_eq!(added_key.security_level(), SecurityLevel::MEDIUM);
+            assert_eq!(added_key.data().as_slice(), added_key_data().as_slice());
+            assert_eq!(
+                platform
+                    .drive
+                    .fetch_identity_id_by_unique_public_key_hash(
+                        added_key
+                            .public_key_hash()
+                            .expect("expected the key's hash"),
+                        None,
+                        platform_version,
+                    )
+                    .expect("expected to look the key hash up"),
+                Some(owner.identity.id().to_buffer())
+            );
+        }
+
+        /// A temporary ECDSA_P384 key, one with an expiry, may be added above MEDIUM: at HIGH
+        /// and at CRITICAL. It is stored with its expiry.
+        #[tokio::test]
+        async fn should_add_a_temporary_ecdsa_p384_key_above_medium() {
+            let platform_version = PlatformVersion::latest();
+            for security_level in [SecurityLevel::HIGH, SecurityLevel::CRITICAL] {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                let transition =
+                    update_adding_a_temporary_ecdsa_p384_key(&owner, security_level, 5_000_000)
+                        .await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert!(errors.is_empty(), "{security_level:?}: {errors:?}");
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::SuccessfulExecution { .. },
+                    "{security_level:?}"
+                );
+                let identity = stored_identity(&platform, &owner, platform_version);
+                let added_key = identity
+                    .public_keys()
+                    .get(&ADDED_KEY_ID)
+                    .expect("expected the added key to be stored");
+                assert_eq!(added_key.security_level(), security_level);
+                assert_eq!(added_key.expires_at(), Some(5_000_000));
+            }
+        }
+
+        /// Above MEDIUM, an ECDSA_P384 key without an expiry would be a lasting classical key.
+        /// It fails basic structure validation: check_tx refuses it and a block refuses it
+        /// unpaid, and the identity is left as it was.
+        #[tokio::test]
+        async fn should_refuse_unpaid_a_lasting_ecdsa_p384_key_above_medium() {
+            let platform_version = PlatformVersion::latest();
+            for security_level in [SecurityLevel::HIGH, SecurityLevel::CRITICAL] {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                let identity_before = stored_identity(&platform, &owner, platform_version);
+                let transition =
+                    update_adding_an_ecdsa_p384_key(&owner, security_level, ADDED_KEY_PRIVATE_KEY)
+                        .await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::ClassicalIdentityPublicKeyNotAllowedError(error)
+                    )] if error.public_key_id() == ADDED_KEY_ID
+                        && error.key_type() == KeyType::ECDSA_P384
+                        && error.security_level() == security_level,
+                    "{security_level:?}: {errors:?}"
+                );
+                assert_eq!(errors[0].code(), 10541);
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::BasicError(
+                            BasicError::ClassicalIdentityPublicKeyNotAllowedError(_)
+                        )
+                    ),
+                    "{security_level:?}"
+                );
+                assert_eq!(
+                    stored_identity(&platform, &owner, platform_version),
+                    identity_before,
+                    "{security_level:?}"
+                );
+            }
+        }
+
+        /// The proof of possession of an added ECDSA_P384 key must be that key's signature. One
+        /// made by another key is refused by check_tx, and unpaid by a block.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ecdsa_p384_key_whose_proof_of_possession_does_not_verify()
+        {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let identity_before = stored_identity(&platform, &owner, platform_version);
+            let transition =
+                update_adding_an_ecdsa_p384_key(&owner, SecurityLevel::MEDIUM, [0x66; 48]).await;
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::SignatureError(
+                    SignatureError::BasicECDSAP384Error(_)
+                )],
+                "{errors:?}"
+            );
+            assert_eq!(errors[0].code(), 20021);
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::SignatureError(SignatureError::BasicECDSAP384Error(_))
+                )
+            );
+            assert_eq!(
+                stored_identity(&platform, &owner, platform_version),
+                identity_before
+            );
+        }
+
+        /// The data of an ECDSA_P384 key is a compressed point of the curve. Data of another
+        /// size, or 49 bytes that are no such point, fail basic structure validation before any
+        /// signature is checked.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ecdsa_p384_key_whose_data_is_not_a_compressed_point() {
+            let platform_version = PlatformVersion::latest();
+            let mut not_on_the_curve = vec![0xff; ecdsa_p384::PUBLIC_KEY_SIZE];
+            not_on_the_curve[0] = 0x02;
+            for data in [vec![0x02; 33], vec![0x04; 97], not_on_the_curve] {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                // The proof of possession is never looked at, so it is not made.
+                let transition = update_for_purpose(
+                    &owner,
+                    KeyType::ECDSA_P384,
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::MEDIUM,
+                    data.clone(),
+                    |_| vec![0x5a; ecdsa_p384::SIGNATURE_SIZE],
+                )
+                .await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::InvalidIdentityPublicKeyDataError(error)
+                    )] if error.public_key_id() == ADDED_KEY_ID,
+                    "{} bytes: {errors:?}",
+                    data.len()
+                );
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::BasicError(BasicError::InvalidIdentityPublicKeyDataError(
+                            _
+                        ))
+                    ),
+                    "{} bytes",
+                    data.len()
+                );
+            }
+        }
+
+        /// An ECDSA_P384 key alone authenticates: added for TRANSFER it fails basic structure
+        /// validation, unpaid.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ecdsa_p384_transfer_key() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let transition = update_for_purpose(
+                &owner,
+                KeyType::ECDSA_P384,
+                Purpose::TRANSFER,
+                SecurityLevel::CRITICAL,
+                added_key_data(),
+                |signable_bytes| {
+                    ecdsa_p384::sign(signable_bytes, &ADDED_KEY_PRIVATE_KEY)
+                        .expect("expected to sign")
+                },
+            )
+            .await;
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(error)
+                )] if error.key_type() == KeyType::ECDSA_P384
+                    && error.purpose() == Purpose::TRANSFER,
+                "{errors:?}"
+            );
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::UnpaidConsensusError(ConsensusError::BasicError(
+                    BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(_)
+                ))
+            );
+        }
+
+        /// The key type exists from protocol version 16. Before it an identity update adding
+        /// an ECDSA_P384 key is not active: check_tx refuses it and a block refuses it unpaid.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ecdsa_p384_key_before_protocol_version_16() {
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let identity_before = stored_identity(&platform, &owner, platform_version);
+            let transition = update_adding_an_ecdsa_p384_key(
+                &owner,
+                SecurityLevel::MEDIUM,
+                ADDED_KEY_PRIVATE_KEY,
+            )
+            .await;
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                )],
+                "{errors:?}"
+            );
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::UnpaidConsensusError(ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                ))
+            );
+            assert_eq!(
+                stored_identity(&platform, &owner, platform_version),
+                identity_before
+            );
+        }
+
+        /// `update` is the plain form of the helper, for a high level key: an ECDSA_P384 key
+        /// added through it is refused, as HIGH needs an expiry.
+        #[tokio::test]
+        async fn should_refuse_a_high_level_ecdsa_p384_key_added_without_limits() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let transition = update(&owner, KeyType::ECDSA_P384, added_key_data(), |bytes| {
+                ecdsa_p384::sign(bytes, &ADDED_KEY_PRIVATE_KEY).expect("expected to sign")
+            })
+            .await;
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::ClassicalIdentityPublicKeyNotAllowedError(_)
+                )],
+                "{errors:?}"
+            );
+        }
+    }
+
     mod proofs_of_possession_of_added_keys {
         use super::*;
         use crate::execution::check_tx::CheckTxLevel;

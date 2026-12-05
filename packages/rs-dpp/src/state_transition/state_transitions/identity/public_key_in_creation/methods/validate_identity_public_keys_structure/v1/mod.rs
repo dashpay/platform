@@ -1,7 +1,7 @@
 use crate::consensus::basic::identity::{
-    DuplicatedIdentityPublicKeyBasicError, IdentityPublicKeyLimitsNotAllowedError,
-    IdentityPublicKeyTypeNotAllowedForPurposeError, InvalidIdentityPublicKeyBudgetError,
-    InvalidIdentityPublicKeyDataError,
+    ClassicalIdentityPublicKeyNotAllowedError, DuplicatedIdentityPublicKeyBasicError,
+    IdentityPublicKeyLimitsNotAllowedError, IdentityPublicKeyTypeNotAllowedForPurposeError,
+    InvalidIdentityPublicKeyBudgetError, InvalidIdentityPublicKeyDataError,
 };
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
@@ -10,6 +10,7 @@ use crate::state_transition::public_key_in_creation::accessors::{
     IdentityPublicKeyInCreationV0Getters, IdentityPublicKeyInCreationV1Getters,
 };
 use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
+use crate::util::ecdsa_p384;
 use crate::util::ml_dsa_65;
 use crate::util::ml_kem;
 use crate::util::slh_dsa_sha2_128s;
@@ -23,10 +24,12 @@ const HASH_KEY_DATA_SIZE: usize = 20;
 
 impl IdentityPublicKeyInCreation {
     /// v1 runs the v0 checks, then decides which keys may carry a budget or an expiry, then
-    /// refuses an ML_DSA_65, SLH_DSA_SHA2_128S, ML_DSA_65_HASH256, ML_KEM_768 or ML_KEM_1024
-    /// key for a purpose it cannot serve, then checks the size of each hash key's, each
-    /// ML_DSA_65 key's, each SLH_DSA_SHA2_128S key's and each ML-KEM key's data, and that the
-    /// data of an ML-KEM key is an encapsulation key.
+    /// refuses an ML_DSA_65, SLH_DSA_SHA2_128S, ML_DSA_65_HASH256, ML_KEM_768, ML_KEM_1024 or
+    /// ECDSA_P384 key for a purpose it cannot serve, then refuses an ECDSA_P384 key above
+    /// MEDIUM without an expiry, then checks the size of each hash key's, each ML_DSA_65 key's,
+    /// each SLH_DSA_SHA2_128S key's, each ECDSA_P384 key's and each ML-KEM key's data, that the
+    /// data of an ML-KEM key is an encapsulation key, and that the data of an ECDSA_P384 key is
+    /// a compressed point of the curve.
     ///
     /// Limits exist to hand an application a key that can only do so much, so they are only
     /// allowed on AUTHENTICATION keys below the MASTER security level: the master key is what
@@ -64,6 +67,15 @@ impl IdentityPublicKeyInCreation {
     /// An ML_DSA_65_HASH256 key is the hash of an ML_DSA_65 key and is held to the same two
     /// rules: its data must be the 32 bytes of a SHA-256, and it is refused for ENCRYPTION and
     /// DECRYPTION. It also exists from protocol version 16 only.
+    ///
+    /// An ECDSA_P384 key is a classical key, which a quantum computer breaks, and is allowed in
+    /// two places only. It is registered for AUTHENTICATION and refused for every other purpose.
+    /// There it is allowed at the MEDIUM security level, or as a temporary key: one with an
+    /// expiry, which the limit rule above allows below MASTER only. A key at another security
+    /// level without an expiry is refused (`ClassicalIdentityPublicKeyNotAllowedError`); a
+    /// budget alone does not make a key temporary, as it does not bound how long the key can
+    /// be attacked. Its data must be the 49 bytes of a compressed point of the curve. It exists
+    /// from protocol version 16 only.
     ///
     /// Last, no two keys of types that are not unique may have the same hash. v0 refuses the
     /// same key data twice; this refuses a hash key whose data is the hash of an ML-KEM key or
@@ -126,6 +138,8 @@ impl IdentityPublicKeyInCreation {
                     KeyType::ML_DSA_65
                     | KeyType::SLH_DSA_SHA2_128S
                     | KeyType::ML_DSA_65_HASH256 => for_encryption_or_decryption,
+                    // A classical key alone authenticates and does nothing else.
+                    KeyType::ECDSA_P384 => identity_public_key.purpose() != Purpose::AUTHENTICATION,
                     // A key to encrypt to cannot sign.
                     KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => !for_encryption_or_decryption,
                     KeyType::ECDSA_SECP256K1
@@ -140,6 +154,32 @@ impl IdentityPublicKeyInCreation {
                     identity_public_key.id(),
                     identity_public_key.key_type(),
                     identity_public_key.purpose(),
+                )
+                .into()
+            })
+            .collect();
+        if !validation_errors.is_empty() {
+            return Ok(SimpleConsensusValidationResult::new_with_errors(
+                validation_errors,
+            ));
+        }
+
+        // A classical ECDSA_P384 key authenticates at the MEDIUM security level, or with an
+        // expiry. Unreachable before protocol version 16, where no transition carrying one is
+        // active.
+        let validation_errors: Vec<ConsensusError> = identity_public_keys_with_witness
+            .iter()
+            .filter(|identity_public_key| {
+                identity_public_key.key_type() == KeyType::ECDSA_P384
+                    && identity_public_key.security_level() != SecurityLevel::MEDIUM
+                    && identity_public_key.expires_at().is_none()
+            })
+            .map(|identity_public_key| {
+                ClassicalIdentityPublicKeyNotAllowedError::new(
+                    identity_public_key.id(),
+                    identity_public_key.key_type(),
+                    identity_public_key.purpose(),
+                    identity_public_key.security_level(),
                 )
                 .into()
             })
@@ -172,6 +212,8 @@ impl IdentityPublicKeyInCreation {
                     KeyType::SLH_DSA_SHA2_128S => slh_dsa_sha2_128s::PUBLIC_KEY_SIZE,
                     // Unreachable before protocol version 16 in the same way.
                     KeyType::ML_DSA_65_HASH256 => ml_dsa_65::PUBLIC_KEY_HASH_SIZE,
+                    // Unreachable before protocol version 16 in the same way.
+                    KeyType::ECDSA_P384 => ecdsa_p384::PUBLIC_KEY_SIZE,
                     KeyType::ECDSA_SECP256K1 | KeyType::BLS12_381 => return None,
                 };
                 let problem = if data.len() != required_size {
@@ -179,6 +221,12 @@ impl IdentityPublicKeyInCreation {
                         "{key_type} key data must be {required_size} bytes, got {}",
                         data.len()
                     ))
+                } else if key_type == KeyType::ECDSA_P384 {
+                    // A compressed point of the curve, not the compact form SEC 1 also writes in
+                    // 49 bytes, and not an x coordinate no point has.
+                    ecdsa_p384::validate_public_key(data.as_slice())
+                        .err()
+                        .map(|error| format!("{key_type} key data is not a public key: {error}"))
                 } else {
                     // The modulus check of FIPS 203 section 7.2, for data of the right size.
                     key_type
@@ -1130,6 +1178,232 @@ mod tests {
 
         // The full key and its hash in one set: two entries of two tables.
         let result = validate(&[hash256_key, other_key(KeyType::ML_DSA_65, public_key)]);
+        assert!(result.is_valid(), "{:?}", result.errors);
+    }
+
+    fn ecdsa_p384_key(
+        id: u32,
+        purpose: Purpose,
+        security_level: SecurityLevel,
+        expires_at: Option<u64>,
+        total_budget: Option<u64>,
+    ) -> IdentityPublicKeyInCreation {
+        let data = ecdsa_p384::public_key_from_private_key(&[id as u8 + 2; 48])
+            .expect("expected a public key");
+        if expires_at.is_none() && total_budget.is_none() {
+            IdentityPublicKeyInCreationV0 {
+                id,
+                key_type: KeyType::ECDSA_P384,
+                purpose,
+                security_level,
+                contract_bounds: None,
+                read_only: false,
+                data: BinaryData::new(data),
+                signature: BinaryData::default(),
+            }
+            .into()
+        } else {
+            IdentityPublicKeyInCreationV1 {
+                id,
+                key_type: KeyType::ECDSA_P384,
+                purpose,
+                security_level,
+                contract_bounds: None,
+                read_only: false,
+                data: BinaryData::new(data),
+                total_budget,
+                expires_at,
+                signature: BinaryData::default(),
+            }
+            .into()
+        }
+    }
+
+    /// An ECDSA_P384 key alone is allowed in two places: at the MEDIUM security level, and as a
+    /// temporary key, one with an expiry, at CRITICAL or HIGH.
+    #[test]
+    fn should_accept_an_ecdsa_p384_key_at_medium_or_with_an_expiry() {
+        for (security_level, expires_at, total_budget) in [
+            (SecurityLevel::MEDIUM, None, None),
+            (SecurityLevel::MEDIUM, Some(2_000), None),
+            (SecurityLevel::MEDIUM, None, Some(1_000)),
+            (SecurityLevel::HIGH, Some(2_000), None),
+            (SecurityLevel::CRITICAL, Some(2_000), None),
+            (SecurityLevel::CRITICAL, Some(2_000), Some(1_000)),
+        ] {
+            let result = validate(&[ecdsa_p384_key(
+                1,
+                Purpose::AUTHENTICATION,
+                security_level,
+                expires_at,
+                total_budget,
+            )]);
+            assert!(
+                result.is_valid(),
+                "{security_level:?} expiring {expires_at:?} with budget {total_budget:?}: {:?}",
+                result.errors
+            );
+        }
+    }
+
+    /// Without an expiry an ECDSA_P384 key above MEDIUM is a lasting classical key, which is
+    /// refused. A budget alone does not make it temporary. Every such key of the set is
+    /// reported.
+    #[test]
+    fn should_reject_an_ecdsa_p384_key_above_medium_without_an_expiry() {
+        for (security_level, total_budget) in [
+            (SecurityLevel::MASTER, None),
+            (SecurityLevel::CRITICAL, None),
+            (SecurityLevel::HIGH, None),
+            (SecurityLevel::HIGH, Some(1_000)),
+        ] {
+            let result = validate(&[ecdsa_p384_key(
+                1,
+                Purpose::AUTHENTICATION,
+                security_level,
+                None,
+                total_budget,
+            )]);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::ClassicalIdentityPublicKeyNotAllowedError(e)
+                    )] if e.public_key_id() == 1
+                        && e.key_type() == KeyType::ECDSA_P384
+                        && e.purpose() == Purpose::AUTHENTICATION
+                        && e.security_level() == security_level
+                ),
+                "{security_level:?} with budget {total_budget:?}: {:?}",
+                result.errors
+            );
+        }
+
+        let result = validate(&[
+            ecdsa_p384_key(0, Purpose::AUTHENTICATION, SecurityLevel::HIGH, None, None),
+            ecdsa_p384_key(
+                1,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::MEDIUM,
+                None,
+                None,
+            ),
+            ecdsa_p384_key(
+                2,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::CRITICAL,
+                None,
+                None,
+            ),
+        ]);
+        let reported: Vec<_> = result
+            .errors
+            .iter()
+            .map(|error| match error {
+                ConsensusError::BasicError(
+                    BasicError::ClassicalIdentityPublicKeyNotAllowedError(e),
+                ) => e.public_key_id(),
+                other => panic!("unexpected error {other:?}"),
+            })
+            .collect();
+        assert_eq!(reported, vec![0, 2]);
+    }
+
+    /// A MASTER key must not run out, so it can carry no expiry: an ECDSA_P384 master key is
+    /// refused with an expiry by the limit rule, and without one by the rule for classical
+    /// keys.
+    #[test]
+    fn should_reject_an_ecdsa_p384_master_key_with_an_expiry_as_a_master_key_with_limits() {
+        let result = validate(&[ecdsa_p384_key(
+            1,
+            Purpose::AUTHENTICATION,
+            SecurityLevel::MASTER,
+            Some(2_000),
+            None,
+        )]);
+        assert!(
+            matches!(
+                result.errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::IdentityPublicKeyLimitsNotAllowedError(e)
+                )] if e.public_key_id() == 1
+            ),
+            "{:?}",
+            result.errors
+        );
+    }
+
+    /// An ECDSA_P384 key alone authenticates: it is refused for TRANSFER, ENCRYPTION and
+    /// DECRYPTION, at the one security level each allows.
+    #[test]
+    fn should_reject_an_ecdsa_p384_key_for_a_purpose_other_than_authentication() {
+        for (purpose, security_level) in [
+            (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+            (Purpose::ENCRYPTION, SecurityLevel::MEDIUM),
+            (Purpose::DECRYPTION, SecurityLevel::MEDIUM),
+        ] {
+            let result = validate(&[ecdsa_p384_key(1, purpose, security_level, None, None)]);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(e)
+                    )] if e.public_key_id() == 1
+                        && e.key_type() == KeyType::ECDSA_P384
+                        && e.purpose() == purpose
+                ),
+                "{purpose:?}: {:?}",
+                result.errors
+            );
+        }
+    }
+
+    /// The data of an ECDSA_P384 key is the 49 bytes of a compressed point of the curve: data
+    /// of another size, the uncompressed point and 49 bytes that are no compressed point are
+    /// refused before any proof of possession is looked at.
+    #[test]
+    fn should_reject_ecdsa_p384_key_data_that_is_not_a_compressed_point() {
+        let valid = ecdsa_p384::public_key_from_private_key(&[3; 48]).expect("expected a key");
+        let key = |data: Vec<u8>| -> IdentityPublicKeyInCreation {
+            IdentityPublicKeyInCreationV0 {
+                id: 1,
+                key_type: KeyType::ECDSA_P384,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::MEDIUM,
+                contract_bounds: None,
+                read_only: false,
+                data: BinaryData::new(data),
+                signature: BinaryData::default(),
+            }
+            .into()
+        };
+        let mut compact_form = valid.clone();
+        compact_form[0] = 0x05;
+        let mut not_a_field_element = vec![0xff; 49];
+        not_a_field_element[0] = 0x02;
+
+        for (data, label) in [
+            (vec![], "no data"),
+            (vec![2; 33], "the size of a secp256k1 key"),
+            (valid[1..].to_vec(), "a byte short"),
+            ([valid.clone(), vec![0]].concat(), "a byte long"),
+            (vec![4; 97], "the size of an uncompressed point"),
+            (compact_form, "the compact form"),
+            (not_a_field_element, "no point of the curve"),
+        ] {
+            let result = validate(&[key(data)]);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::InvalidIdentityPublicKeyDataError(e)
+                    )] if e.public_key_id() == 1
+                ),
+                "{label}: {:?}",
+                result.errors
+            );
+        }
+        let result = validate(&[key(valid)]);
         assert!(result.is_valid(), "{:?}", result.errors);
     }
 
