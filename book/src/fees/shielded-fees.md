@@ -311,11 +311,16 @@ add a flat component on top of this base:
   `unshield_address_storage_fee = shielded_unshield_address_storage_bytes × per_byte_rate`,
   independent of action count. The allowance is a constant of the protocol version's validation
   table, sized to the storage a balance written to a new address takes:
-  - through protocol version 15, `222 × 27,400 = 6,082,800` credits, so the 2-action Unshield
-    fee is `114,140,000 + 6,082,800 = 120,222,800` credits;
-  - from protocol version 16, `246 × 27,400 = 6,740,400` credits, so it is
-    `114,140,000 + 6,740,400 = 120,880,400` credits. A new `P2pqkh` address has a 33 byte key
-    where the earlier address types have 21, and its balance takes 6,723,000 credits of storage.
+  - through protocol version 15, 222 effective bytes, `222 × 27,400 = 6,082,800` credits at the
+    current storage rate;
+  - from protocol version 16, 246 effective bytes, `246 × 27,400 = 6,740,400` credits. A new
+    `P2pqkh` address has a 33 byte key where the earlier address types have 21, and its
+    balance takes 6,723,000 credits of storage.
+
+  With the base of protocol versions 14 and 15 above, the 2-action Unshield fee is
+  `114,140,000 + 6,082,800 = 120,222,800` credits at those versions, and
+  `114,140,000 + 6,740,400 = 120,880,400` credits from protocol version 16. Protocol version
+  13 has another base, so its total differs (168,934,000 credits for two actions).
 
   See the [Fee Extraction](#fee-extraction-by-transition-type) Unshield row for why this
   component exists.
@@ -415,7 +420,7 @@ leaving the pool. Of that, `unshielding_amount − fee_amount` is credited to th
 platform address (`Unshield`) or written into the Core withdrawal document
 (`ShieldedWithdrawal`), and `fee_amount` is booked as the transition fee. For `Unshield`
 that fee is `compute_shielded_unshield_fee` — the base fee **plus** the flat
-`AddBalanceToAddress` output-write storage cost (`+6,082,800` credits), since `Unshield`
+`AddBalanceToAddress` output-write storage cost (the versioned allowance above), since `Unshield`
 also writes the net to a transparent platform address. For `ShieldedWithdrawal` it is
 `compute_shielded_withdrawal_fee` — the same base fee **plus** the flat Core
 withdrawal-document storage cost (`+112,340,000` credits), since ShieldedWithdrawal also

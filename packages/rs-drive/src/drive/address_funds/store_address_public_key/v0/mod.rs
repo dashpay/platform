@@ -1,7 +1,8 @@
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
-use crate::fees::op::LowLevelDriveOperation;
+use crate::fees::op::LowLevelDriveOperation::FunctionOperation;
+use crate::fees::op::{FunctionOp, HashFunction, LowLevelDriveOperation};
 use crate::util::estimated_layers::EstimatedLayers;
 use crate::util::grove_operations::{BatchInsertApplyType, QueryTarget};
 use crate::util::object_size_info::PathKeyElementInfo::PathKeyElement;
@@ -23,13 +24,25 @@ impl Drive {
         // reached, so a key of another address means the caller is wrong, not the spender.
         // This is the guard a witness that leaves its key out relies on: it is verified with
         // the stored key, which is not hashed to the address again, so nothing but a key that
-        // hashes to its address may ever be written here. The spender paid for this hash
-        // when the witness was verified; it is not metered a second time.
+        // hashes to its address may ever be written here.
         if public_key.address() != address {
             return Err(Error::Drive(DriveError::CorruptedCodeExecution(
                 "the public key to store does not hash to its address",
             )));
         }
+        // The hash above is work of its own, beside the one the witness was charged for, so
+        // it is charged here, by its SHA-256 blocks, in the estimate and when applied alike,
+        // whether the key is then written or was stored already. The block the tag fills is
+        // a constant and is not counted, as for the witness.
+        let hashed_size = u16::try_from(public_key.hashed_size()).map_err(|_| {
+            Error::Drive(DriveError::CorruptedCodeExecution(
+                "a public key an address may use is hashed in fewer than 65,536 bytes",
+            ))
+        })?;
+        let mut drive_operations = vec![FunctionOperation(FunctionOp::new_with_byte_count(
+            HashFunction::Sha256,
+            hashed_size,
+        ))];
 
         let element = Element::new_item(public_key.to_storage_bytes());
 
@@ -50,7 +63,6 @@ impl Drive {
             BatchInsertApplyType::StatefulBatchInsert
         };
 
-        let mut drive_operations = vec![];
         self.batch_insert_if_not_exists::<0>(
             PathKeyElement((
                 Drive::address_public_keys_path(),
@@ -71,7 +83,7 @@ mod tests {
     use crate::drive::Drive;
     use crate::error::drive::DriveError;
     use crate::error::Error;
-    use crate::fees::op::LowLevelDriveOperation;
+    use crate::fees::op::{FunctionOp, HashFunction, LowLevelDriveOperation};
     use crate::util::batch::drive_op_batch::{AddressFundsOperationType, DriveOperation};
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use dpp::address_funds::{AddressPublicKey, PlatformAddress};
@@ -144,6 +156,66 @@ mod tests {
                 .expect("root hash"),
             root_hash
         );
+    }
+
+    /// The guard hashes the key to its address before anything is written, so its SHA-256
+    /// blocks are charged, in the estimate and when the key is applied, and also when the
+    /// address already has the key and nothing is written.
+    #[test]
+    fn should_charge_the_hash_of_the_key_to_its_address() {
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(None);
+        let public_key = ml_dsa_65_key(7);
+        let hash_operation = |operations: &[LowLevelDriveOperation]| {
+            operations
+                .iter()
+                .filter(|operation| {
+                    matches!(
+                        operation,
+                        LowLevelDriveOperation::FunctionOperation(function)
+                            if *function == FunctionOp::new_with_byte_count(
+                                HashFunction::Sha256,
+                                (1 + 1952) as u16
+                            )
+                    )
+                })
+                .count()
+        };
+
+        let mut estimated_layers = Some(Default::default());
+        let estimated = drive
+            .store_address_public_key_operations(
+                public_key.address(),
+                public_key.clone(),
+                &mut estimated_layers,
+                None,
+                platform_version,
+            )
+            .expect("expected the estimated operations");
+        assert_eq!(hash_operation(&estimated), 1);
+
+        let applied = drive
+            .store_address_public_key_operations(
+                public_key.address(),
+                public_key.clone(),
+                &mut None,
+                None,
+                platform_version,
+            )
+            .expect("expected the operations");
+        assert_eq!(hash_operation(&applied), 1);
+
+        store(&drive, &public_key);
+        let repeated = drive
+            .store_address_public_key_operations(
+                public_key.address(),
+                public_key.clone(),
+                &mut None,
+                None,
+                platform_version,
+            )
+            .expect("expected the operations");
+        assert_eq!(hash_operation(&repeated), 1);
     }
 
     #[test]
