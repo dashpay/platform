@@ -9,6 +9,7 @@ use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v11::DRIVE_VERSION_V11;
 use crate::version::protocol_version::PlatformVersion;
 use crate::version::system_data_contract_versions::v5::SYSTEM_DATA_CONTRACT_VERSIONS_V5;
+use crate::version::system_limits::v6::SYSTEM_LIMITS_V6;
 use crate::version::v15::PLATFORM_V15;
 use crate::version::ProtocolVersion;
 
@@ -214,11 +215,12 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - A proof of possession that does not verify is `BasicSLHDSAError` (20020), and a
 ///      transition signature that does not verify is `InvalidStateTransitionSignatureError`
 ///      (20002), as for the other key types.
-///    - No limit is added for the signature's size. `max_state_transition_size` (20,480 bytes)
-///      holds two signatures of the type and not three: a transition signed with such a key
-///      can add one more, and one signed with a smaller key can add two. A larger transition
-///      is refused unpaid while it is decoded (`StateTransitionMaxSizeExceededError`, 10602),
-///      as any oversized transition is.
+///    - No limit is added for the signature's size. `max_state_transition_size` (65,535 bytes
+///      from this version, note 9) holds more signatures of the type than a transition may
+///      add keys (`max_public_keys_in_creation`, 6): a transition signed with such a key
+///      adding six more carries seven, about 55,300 bytes. A larger transition is refused
+///      unpaid while it is decoded (`StateTransitionMaxSizeExceededError`, 10602), as any
+///      oversized transition is.
 ///    - Checking one signature costs `verify_signature_slh_dsa_sha2_128s`, 75,000 credits, a
 ///      new entry of the signature fee table that no earlier version reads.
 ///    - The key type has its own emergency switch, `KeyTypeSlhDsaSha2128s` (id 12, note 2), so
@@ -254,32 +256,63 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      key type costs what it did.
 ///    - The key type has its own emergency switch, `KeyTypeMlDsa65Hash256`, id 13 (note 2).
 ///
-/// 9. **ECDSA_P384 identity keys**: ECDSA on the NIST P-384 curve with SHA-384 (FIPS 186-5)
-///    exists from this version (`ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION`). It is a classical
-///    key, which a quantum computer breaks, on a larger curve than ECDSA_SECP256K1: a 49 byte
-///    key and a 96 byte signature, for uses where a post-quantum signature is too large. Like
-///    note 4 it names no table of its own: the key type is refused while a transition is
-///    decoded before this version.
-///    - `KeyType::ECDSA_P384` is 10. Its data is the compressed point; key structure
-///      validation 1 refuses data of another size, another encoding of the point and 49 bytes
-///      that are no point of the curve (`InvalidIdentityPublicKeyDataError`, 10511). It
-///      belongs to one identity, is found by `RIPEMD160(SHA256(data))` and is added with a
-///      proof of possession.
-///    - A signature is `r || s` over the SHA-384 of the signable bytes, with `s` in the lower
-///      half of its range so that one signature has one encoding. A proof of possession that
-///      does not verify is `BasicECDSAP384Error` (20021); a transition signature that does not
-///      is `InvalidStateTransitionSignatureError` (20002), unpaid.
-///    - By itself it is allowed for AUTHENTICATION only, and there at the MEDIUM security
-///      level or with an expiry (a temporary key, which the limit rule allows below MASTER
-///      only). Key structure validation 1 refuses one for another purpose
-///      (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540) and one above MEDIUM
-///      without an expiry, a MASTER key included (`ClassicalIdentityPublicKeyNotAllowedError`,
-///      10541, a new error appended to `BasicError`).
-///    - Checking one signature costs `verify_signature_ecdsa_p384`, 400,000 credits, a new
-///      entry of the signature fee table that no earlier version reads.
-///    - The key type has its own emergency switch, `KeyTypeEcdsaP384`, id 14 (note 2).
+/// 9. **State transitions of up to 65,535 bytes**: a serialized state transition takes at most
+///    65,535 bytes (`max_state_transition_size`, `SYSTEM_LIMITS_V6`), where every earlier
+///    version takes 20,480. The keys of notes 4, 7 and 8 sign with 3,309 and 7,856 bytes, and
+///    20,480 bytes held three signatures of the first size and two of the second. 65,535 is
+///    the largest length a 16-bit number holds, so a length a transition bounds still fits the
+///    16-bit counts and sizes the code keeps.
+///    - `decode_raw_state_transitions` 1 reads the number and is unchanged: a larger transition
+///      is refused unpaid before it is decoded (`StateTransitionMaxSizeExceededError`, 10602),
+///      in check tx and in a block. Protocol version 15 and earlier keep 20,480.
+///    - No other limit is raised, and none is added. Where 20,480 bytes was what held a
+///      quantity, its own limit holds it now: a shielded transition carries the 16 actions
+///      of `max_shielded_transition_actions` where 6 fit; an identity transition adds the 6
+///      keys of `max_public_keys_in_creation` of any type; a contract a transition carries
+///      is held to the 65,000 bytes of `max_serialized_size`, refused with
+///      `DataContractMaxSerializedSizeExceededError` (10285) where the transition's size
+///      refused it before. A private document create appends 13 entries of 4,096 bytes where
+///      2 fit, its 16 only when they are smaller.
+///      A document, a token price schedule and the other containers a transition carries
+///      whole have no count of their own and grow with the transition.
+///    - There is no per-byte fee for a transition itself: what is stored is paid per byte
+///      stored, and each signature and each shielded action is paid per check. Where a
+///      transition's processing hashes something (the signable bytes of an asset lock funded
+///      transition, a stored document a moderator's deletion or restore hashes), it is charged
+///      for the SHA-256 blocks of the full length (`sha256_block_count` 1,
+///      `DRIVE_ABCI_VALIDATION_VERSIONS_V12`), where earlier versions narrowed the length to 16
+///      bits first; the stored document is not held to the transition size.
+///    - Tenderdash holds a transaction to `max-tx-bytes` of its own configuration, which is
+///      not versioned. A node needs it at 65,535 before this version activates; it admits
+///      nothing new until then, since check tx refuses a transition over 20,480 bytes at
+///      protocol version 15. Dashmate renders it.
 ///
-/// 10. **No new classical identity keys**: from this version a key of a classical type, one a
+/// 10. **ECDSA_P384 identity keys**: ECDSA on the NIST P-384 curve with SHA-384 (FIPS 186-5)
+///     exists from this version (`ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION`). It is a classical
+///     key, which a quantum computer breaks, on a larger curve than ECDSA_SECP256K1: a 49 byte
+///     key and a 96 byte signature, for uses where a post-quantum signature is too large. Like
+///     note 4 it names no table of its own: the key type is refused while a transition is
+///     decoded before this version.
+///     - `KeyType::ECDSA_P384` is 10. Its data is the compressed point; key structure
+///       validation 1 refuses data of another size, another encoding of the point and 49 bytes
+///       that are no point of the curve (`InvalidIdentityPublicKeyDataError`, 10511). It
+///       belongs to one identity, is found by `RIPEMD160(SHA256(data))` and is added with a
+///       proof of possession.
+///     - A signature is `r || s` over the SHA-384 of the signable bytes, with `s` in the lower
+///       half of its range so that one signature has one encoding. A proof of possession that
+///       does not verify is `BasicECDSAP384Error` (20021); a transition signature that does not
+///       is `InvalidStateTransitionSignatureError` (20002), unpaid.
+///     - By itself it is allowed for AUTHENTICATION only, and there at the MEDIUM security
+///       level or with an expiry (a temporary key, which the limit rule allows below MASTER
+///       only). Key structure validation 1 refuses one for another purpose
+///       (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540) and one above MEDIUM
+///       without an expiry, a MASTER key included (`ClassicalIdentityPublicKeyNotAllowedError`,
+///       10541, a new error appended to `BasicError`).
+///     - Checking one signature costs `verify_signature_ecdsa_p384`, 400,000 credits, a new
+///       entry of the signature fee table that no earlier version reads.
+///     - The key type has its own emergency switch, `KeyTypeEcdsaP384`, id 14 (note 2).
+///
+/// 11. **No new classical identity keys**: from this version a key of a classical type, one a
 ///     quantum computer breaks (ECDSA_SECP256K1, BLS12_381, ECDSA_HASH160, BIP13_SCRIPT_HASH,
 ///     EDDSA_25519_HASH160 and ECDSA_P384), cannot be added to an identity, and a new identity
 ///     cannot be registered with one. Keys already registered keep working: they sign and are
@@ -292,7 +325,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       structure failure there is.
 ///     - It is allowed as a temporary key, an ECDSA_SECP256K1 or ECDSA_P384 key with an expiry
 ///       (which the limit rule allows for AUTHENTICATION below MASTER only); as an ECDSA_P384
-///       key at the MEDIUM security level (note 9); and as an ECDSA_SECP256K1 key for
+///       key at the MEDIUM security level (note 10); and as an ECDSA_SECP256K1 key for
 ///       ENCRYPTION or DECRYPTION, which DashPay contact requests use for their key exchange
 ///       until a post-quantum one replaces it.
 ///     - A new identity's master key is therefore of a post-quantum type: ML_DSA_65,
@@ -312,9 +345,10 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
-        state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions (note 10)
+        state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions (note 11)
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9)
     ..PLATFORM_V15
 };
