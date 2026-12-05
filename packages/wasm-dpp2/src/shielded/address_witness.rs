@@ -50,13 +50,31 @@ export interface AddressWitnessP2pqkhStoredKeyObject {
 }
 
 /**
- * Address witness (P2PKH, P2SH or P2PQKH) in Object form.
+ * One key of the set of a P2PQSH witness in Object form: a key that does not sign gives the
+ * hash of its public key, a key that signs gives its public key and its signature.
+ */
+export type P2pqshKeyWitnessObject =
+    | { $type: "hash"; keyType: number; keyHash: Uint8Array }
+    | { $type: "signature"; keyType: number; publicKey: Uint8Array; signature: Uint8Array };
+
+/**
+ * Address witness for P2PQSH spending in Object form: the threshold and every key of the set.
+ */
+export interface AddressWitnessP2pqshObject {
+    $type: "p2pqsh";
+    threshold: number;
+    keys: P2pqshKeyWitnessObject[];
+}
+
+/**
+ * Address witness (P2PKH, P2SH, P2PQKH or P2PQSH) in Object form.
  */
 export type AddressWitnessObject =
     | AddressWitnessP2pkhObject
     | AddressWitnessP2shObject
     | AddressWitnessP2pqkhObject
-    | AddressWitnessP2pqkhStoredKeyObject;
+    | AddressWitnessP2pqkhStoredKeyObject
+    | AddressWitnessP2pqshObject;
 
 /**
  * Address witness for P2PKH spending in JSON form.
@@ -97,13 +115,30 @@ export interface AddressWitnessP2pqkhStoredKeyJSON {
 }
 
 /**
- * Address witness (P2PKH, P2SH or P2PQKH) in JSON form.
+ * One key of the set of a P2PQSH witness in JSON form.
+ */
+export type P2pqshKeyWitnessJSON =
+    | { $type: "hash"; keyType: number; keyHash: string }
+    | { $type: "signature"; keyType: number; publicKey: string; signature: string };
+
+/**
+ * Address witness for P2PQSH spending in JSON form.
+ */
+export interface AddressWitnessP2pqshJSON {
+    $type: "p2pqsh";
+    threshold: number;
+    keys: P2pqshKeyWitnessJSON[];
+}
+
+/**
+ * Address witness (P2PKH, P2SH, P2PQKH or P2PQSH) in JSON form.
  */
 export type AddressWitnessJSON =
     | AddressWitnessP2pkhJSON
     | AddressWitnessP2shJSON
     | AddressWitnessP2pqkhJSON
-    | AddressWitnessP2pqkhStoredKeyJSON;
+    | AddressWitnessP2pqkhStoredKeyJSON
+    | AddressWitnessP2pqshJSON;
 "#;
 
 #[wasm_bindgen]
@@ -118,8 +153,11 @@ extern "C" {
 /// The input witness data required to spend from a PlatformAddress.
 ///
 /// Captures the different spending patterns for P2PKH (recoverable signature only),
-/// P2SH (signatures + redeem script) and P2PQKH (a post-quantum signature, with the
-/// public key or with the key stored for the address) addresses.
+/// P2SH (signatures + redeem script), P2PQKH (a post-quantum signature, with the
+/// public key or with the key stored for the address) and P2PQSH (the key set and the
+/// signatures of `threshold` of its keys) addresses.
+///
+/// A P2PQSH witness is built from its Object or JSON form (`fromObject`, `fromJSON`).
 #[wasm_bindgen(js_name = "AddressWitness")]
 #[derive(Clone, Debug)]
 pub struct AddressWitnessWasm(AddressWitness);
@@ -219,7 +257,7 @@ impl AddressWitnessWasm {
         }))
     }
 
-    /// Returns the witness kind: "p2pkh", "p2sh", "p2pqkh" or "p2pqkhStoredKey".
+    /// Returns the witness kind: "p2pkh", "p2sh", "p2pqkh", "p2pqkhStoredKey" or "p2pqsh".
     #[wasm_bindgen(getter)]
     pub fn kind(&self) -> String {
         match self.0 {
@@ -227,6 +265,26 @@ impl AddressWitnessWasm {
             AddressWitness::P2sh { .. } => "p2sh".to_string(),
             AddressWitness::P2pqkh { .. } => "p2pqkh".to_string(),
             AddressWitness::P2pqkhStoredKey { .. } => "p2pqkhStoredKey".to_string(),
+            AddressWitness::P2pqsh { .. } => "p2pqsh".to_string(),
+        }
+    }
+
+    /// Returns true if this is a witness of a P2PQSH address.
+    #[wasm_bindgen(js_name = "isP2pqsh", getter)]
+    pub fn is_p2pqsh(&self) -> bool {
+        self.0.is_p2pqsh()
+    }
+
+    /// Returns the threshold of a P2PQSH witness, the number of keys of its set that sign,
+    /// or `null` for every other witness.
+    #[wasm_bindgen(getter)]
+    pub fn threshold(&self) -> Option<u8> {
+        match &self.0 {
+            AddressWitness::P2pqsh { threshold, .. } => Some(*threshold),
+            AddressWitness::P2pkh { .. }
+            | AddressWitness::P2sh { .. }
+            | AddressWitness::P2pqkh { .. }
+            | AddressWitness::P2pqkhStoredKey { .. } => None,
         }
     }
 
@@ -250,7 +308,8 @@ impl AddressWitnessWasm {
             AddressWitness::P2pqkh { public_key, .. } => Some(public_key.to_vec()),
             AddressWitness::P2pkh { .. }
             | AddressWitness::P2sh { .. }
-            | AddressWitness::P2pqkhStoredKey { .. } => None,
+            | AddressWitness::P2pqkhStoredKey { .. }
+            | AddressWitness::P2pqsh { .. } => None,
         }
     }
 
@@ -264,7 +323,8 @@ impl AddressWitnessWasm {
             } => Some(*store_public_key),
             AddressWitness::P2pkh { .. }
             | AddressWitness::P2sh { .. }
-            | AddressWitness::P2pqkhStoredKey { .. } => None,
+            | AddressWitness::P2pqkhStoredKey { .. }
+            | AddressWitness::P2pqsh { .. } => None,
         }
     }
 
@@ -280,14 +340,15 @@ impl AddressWitnessWasm {
         self.0.is_p2sh()
     }
 
-    /// Returns the signature bytes for a P2PKH or a P2PQKH witness, or `null` for P2SH.
+    /// Returns the signature bytes for a P2PKH or a P2PQKH witness, or `null` for P2SH and
+    /// P2PQSH, which hold more than one.
     #[wasm_bindgen(getter)]
     pub fn signature(&self) -> Option<Vec<u8>> {
         match &self.0 {
             AddressWitness::P2pkh { signature }
             | AddressWitness::P2pqkh { signature, .. }
             | AddressWitness::P2pqkhStoredKey { signature, .. } => Some(signature.to_vec()),
-            AddressWitness::P2sh { .. } => None,
+            AddressWitness::P2sh { .. } | AddressWitness::P2pqsh { .. } => None,
         }
     }
 
@@ -303,7 +364,8 @@ impl AddressWitnessWasm {
             ),
             AddressWitness::P2pkh { .. }
             | AddressWitness::P2pqkh { .. }
-            | AddressWitness::P2pqkhStoredKey { .. } => None,
+            | AddressWitness::P2pqkhStoredKey { .. }
+            | AddressWitness::P2pqsh { .. } => None,
         }
     }
 

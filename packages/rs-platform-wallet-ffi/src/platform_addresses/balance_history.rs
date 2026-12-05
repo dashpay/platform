@@ -136,8 +136,8 @@ pub unsafe extern "C" fn platform_address_wallet_free_balance_history(
 ///
 /// Every address and string is built before any entry takes ownership of
 /// one, so a failure leaves nothing to free. The history lists the wallet's
-/// own addresses, which are never `P2pqkh`; one would fail the call rather
-/// than be dropped from the history.
+/// own addresses, which are never `P2pqkh` or `P2pqsh`; one would fail the
+/// call rather than be dropped from the history.
 fn balance_history_into_ffi(
     history: AddressBalanceHistory,
 ) -> Result<
@@ -300,26 +300,31 @@ mod tests {
     }
 
     #[test]
-    fn should_fail_rather_than_drop_a_p2pqkh_address_from_the_history() {
-        let history = AddressBalanceHistory {
-            network: Network::Testnet,
-            recent: vec![AddressBalanceChangeEntry {
-                block_height: 12,
-                address: PlatformAddress::P2pkh([7; 20]),
-                change: AddressBalanceChange::Added(400),
-            }],
-            compacted: vec![CompactedAddressBalanceChangeEntry {
-                start_block_height: 1,
-                end_block_height: 5,
-                address: PlatformAddress::P2pqkh([9; 32]),
-                change: CompactedAddressBalanceChange::SetFinal(50),
-            }],
-            proved_height: 12,
-        };
+    fn should_fail_rather_than_drop_a_post_quantum_address_from_the_history() {
+        for address in [
+            PlatformAddress::P2pqkh([9; 32]),
+            PlatformAddress::P2pqsh([10; 32]),
+        ] {
+            let history = AddressBalanceHistory {
+                network: Network::Testnet,
+                recent: vec![AddressBalanceChangeEntry {
+                    block_height: 12,
+                    address: PlatformAddress::P2pkh([7; 20]),
+                    change: AddressBalanceChange::Added(400),
+                }],
+                compacted: vec![CompactedAddressBalanceChangeEntry {
+                    start_block_height: 1,
+                    end_block_height: 5,
+                    address,
+                    change: CompactedAddressBalanceChange::SetFinal(50),
+                }],
+                proved_height: 12,
+            };
 
-        let error =
-            balance_history_into_ffi(history).expect_err("a P2pqkh address cannot be marshalled");
-        assert_eq!(error, P2PQKH_NOT_REPRESENTABLE);
+            let error = balance_history_into_ffi(history)
+                .expect_err("a post-quantum address cannot be marshalled");
+            assert_eq!(error, POST_QUANTUM_ADDRESS_NOT_REPRESENTABLE);
+        }
     }
 
     #[test]

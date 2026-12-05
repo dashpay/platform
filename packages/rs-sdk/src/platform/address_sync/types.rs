@@ -12,7 +12,7 @@ use std::hash::Hash;
 ///
 /// The server stores address-funds entries keyed by
 /// `PlatformAddress::to_bytes()` (1-byte variant tag + the hash: 20 bytes
-/// for a P2PKH or a P2SH address, 32 for a P2PQKH address).
+/// for a P2PKH or a P2SH address, 32 for a P2PQKH or a P2PQSH address).
 /// Any provider type used as
 /// [`AddressProvider::Address`](super::provider::AddressProvider::Address)
 /// must encode to those same bytes — regardless of what the provider

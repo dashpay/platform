@@ -137,8 +137,8 @@ pub unsafe extern "C" fn platform_address_wallet_addresses_with_balances(
 
     let option = PLATFORM_ADDRESS_WALLET_STORAGE.with_item(handle, |wallet| {
         let balances = runtime().block_on(wallet.addresses_with_balances());
-        // The wallet's own addresses are all P2pkh; a P2pqkh one fails the
-        // call rather than being dropped from the list.
+        // The wallet's own addresses are all P2pkh; a P2pqkh or P2pqsh one
+        // fails the call rather than being dropped from the list.
         balances
             .into_iter()
             .map(|(address, balance)| {

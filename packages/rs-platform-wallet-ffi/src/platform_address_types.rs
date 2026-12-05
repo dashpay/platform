@@ -19,7 +19,7 @@ use std::os::raw::c_char;
 ///
 /// `address_type` mirrors the [`PlatformAddress`] variant discriminant
 /// (`0 = P2pkh`, `1 = P2sh`) and is preserved faithfully by the
-/// [`TryFrom<PlatformAddress>`] direction, which fails for `P2pqkh`. The **reverse** direction
+/// [`TryFrom<PlatformAddress>`] direction, which fails for `P2pqkh` and `P2pqsh`. The **reverse** direction
 /// ([`TryFrom<PlatformAddressFFI>`]) used by the platform-address
 /// transfer/withdraw entry points (`parse_outputs`,
 /// `parse_explicit_inputs`, `parse_explicit_inputs_with_nonces`) accepts
@@ -41,8 +41,8 @@ pub struct PlatformAddressFFI {
 
 impl TryFrom<PlatformAddress> for PlatformAddressFFI {
     type Error = &'static str;
-    /// Fails for a `P2pqkh` address: its 32-byte hash does not fit the
-    /// 20-byte `hash` field, and it has no `address_type` here.
+    /// Fails for a `P2pqkh` or `P2pqsh` address: its 32-byte hash does not
+    /// fit the 20-byte `hash` field, and it has no `address_type` here.
     fn try_from(addr: PlatformAddress) -> Result<Self, Self::Error> {
         match addr {
             PlatformAddress::P2pkh(hash) => Ok(Self {
@@ -53,14 +53,17 @@ impl TryFrom<PlatformAddress> for PlatformAddressFFI {
                 address_type: 1,
                 hash,
             }),
-            PlatformAddress::P2pqkh(_) => Err(P2PQKH_NOT_REPRESENTABLE),
+            PlatformAddress::P2pqkh(_) | PlatformAddress::P2pqsh(_) => {
+                Err(POST_QUANTUM_ADDRESS_NOT_REPRESENTABLE)
+            }
         }
     }
 }
 
-/// The error for a `P2pqkh` address that reaches a `PlatformAddressFFI`.
-pub const P2PQKH_NOT_REPRESENTABLE: &str =
-    "post-quantum platform addresses (P2PQKH) are not supported by this FFI yet: \
+/// The error for a `P2pqkh` or `P2pqsh` address that reaches a
+/// `PlatformAddressFFI`.
+pub const POST_QUANTUM_ADDRESS_NOT_REPRESENTABLE: &str =
+    "post-quantum platform addresses (P2PQKH or P2PQSH) are not supported by this FFI yet: \
      PlatformAddressFFI carries a 20-byte hash";
 
 impl TryFrom<PlatformAddressFFI> for PlatformAddress {
@@ -621,7 +624,7 @@ impl AddressBalanceChangeEntryFFI {
     /// leave the crate are the ones
     /// `platform_address_wallet_free_balance_history` releases.
     /// `address` is `entry.address` already marshalled, which fails for a
-    /// `P2pqkh` address.
+    /// `P2pqkh` or `P2pqsh` address.
     pub(crate) fn from_entry(
         entry: AddressBalanceChangeEntry,
         address: PlatformAddressFFI,
@@ -701,7 +704,7 @@ impl CompactedAddressBalanceChangeEntryFFI {
     /// arrays of these that leave the crate are the ones
     /// `platform_address_wallet_free_balance_history` releases.
     /// `address` is `entry.address` already marshalled, which fails for a
-    /// `P2pqkh` address.
+    /// `P2pqkh` or `P2pqsh` address.
     pub(crate) fn from_entry(
         entry: CompactedAddressBalanceChangeEntry,
         address: PlatformAddressFFI,
@@ -908,12 +911,17 @@ mod tests {
     }
 
     #[test]
-    fn should_refuse_to_marshal_a_p2pqkh_address_and_round_trip_p2pkh_and_p2sh() {
-        assert_eq!(
-            PlatformAddressFFI::try_from(PlatformAddress::P2pqkh([0x55; 32]))
-                .expect_err("a 32-byte hash does not fit PlatformAddressFFI"),
-            P2PQKH_NOT_REPRESENTABLE,
-        );
+    fn should_refuse_to_marshal_a_post_quantum_address_and_round_trip_p2pkh_and_p2sh() {
+        for address in [
+            PlatformAddress::P2pqkh([0x55; 32]),
+            PlatformAddress::P2pqsh([0x56; 32]),
+        ] {
+            assert_eq!(
+                PlatformAddressFFI::try_from(address)
+                    .expect_err("a 32-byte hash does not fit PlatformAddressFFI"),
+                POST_QUANTUM_ADDRESS_NOT_REPRESENTABLE,
+            );
+        }
 
         let p2pkh = PlatformAddressFFI::try_from(PlatformAddress::P2pkh([0x66; 20]))
             .expect("P2pkh is representable");

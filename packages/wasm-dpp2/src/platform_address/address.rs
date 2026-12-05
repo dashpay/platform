@@ -22,7 +22,7 @@ const PLATFORM_ADDRESS_TS_HELPERS: &str = r#"
 /**
  * A Platform address can be provided as:
  * - A PlatformAddress object
- * - A Uint8Array (type byte + hash: 21 bytes for P2PKH and P2SH, 33 for P2PQKH)
+ * - A Uint8Array (type byte + hash: 21 bytes for P2PKH and P2SH, 33 for P2PQKH and P2PQSH)
  * - A bech32m string (e.g., "dash1..." or "tdash1...")
  */
 export type PlatformAddressLike = PlatformAddress | Uint8Array | string;
@@ -254,7 +254,7 @@ impl PlatformAddressWasm {
     ///
     /// Accepts:
     /// - A bech32m string (e.g., "dash1..." or "tdash1...")
-    /// - A Uint8Array (type byte + hash: 21 bytes for P2PKH and P2SH, 33 for P2PQKH)
+    /// - A Uint8Array (type byte + hash: 21 bytes for P2PKH and P2SH, 33 for P2PQKH and P2PQSH)
     /// - An existing PlatformAddress object
     #[wasm_bindgen(constructor)]
     pub fn constructor(address: PlatformAddressLikeJs) -> WasmDppResult<PlatformAddressWasm> {
@@ -269,7 +269,7 @@ impl PlatformAddressWasm {
     }
 
     /// Returns the raw bytes of the address: the type byte and the hash, 21 bytes for a
-    /// P2PKH or a P2SH address and 33 for a P2PQKH address.
+    /// P2PKH or a P2SH address and 33 for a P2PQKH or a P2PQSH address.
     #[wasm_bindgen(js_name = "toBytes")]
     pub fn to_bytes(&self) -> Vec<u8> {
         self.0.to_bytes()
@@ -281,7 +281,7 @@ impl PlatformAddressWasm {
         hex::encode(self.0.to_bytes())
     }
 
-    /// Returns the address type: "P2PKH", "P2SH" or "P2PQKH".
+    /// Returns the address type: "P2PKH", "P2SH", "P2PQKH" or "P2PQSH".
     #[wasm_bindgen(js_name = "addressType", getter)]
     pub fn address_type(&self) -> String {
         self.0.type_name().to_string()
@@ -306,8 +306,15 @@ impl PlatformAddressWasm {
         self.0.is_p2pqkh()
     }
 
+    /// Returns true if this is a P2PQSH address (protocol version 16): the hash of a
+    /// threshold and a set of keys.
+    #[wasm_bindgen(js_name = "isP2pqsh", getter)]
+    pub fn is_p2pqsh(&self) -> bool {
+        self.0.is_p2pqsh()
+    }
+
     /// Returns the hash portion of the address: 20 bytes for a P2PKH or a P2SH address and
-    /// 32 for a P2PQKH address.
+    /// 32 for a P2PQKH or a P2PQSH address.
     #[wasm_bindgen(js_name = "hash")]
     pub fn hash(&self) -> Vec<u8> {
         self.0.hash().to_vec()
@@ -330,7 +337,7 @@ impl PlatformAddressWasm {
     }
 
     /// Creates a PlatformAddress from raw bytes: the type byte and the hash, 21 bytes for a
-    /// P2PKH or a P2SH address and 33 for a P2PQKH address.
+    /// P2PKH or a P2SH address and 33 for a P2PQKH or a P2PQSH address.
     #[wasm_bindgen(js_name = "fromBytes")]
     pub fn from_bytes(bytes: Vec<u8>) -> WasmDppResult<PlatformAddressWasm> {
         // The bytes of one address and nothing more; reject over-length input that bincode

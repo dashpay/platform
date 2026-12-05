@@ -1,7 +1,10 @@
+use crate::address_funds::AddressKeySet;
+use crate::address_funds::AddressKeySetKey;
 use crate::address_funds::AddressPublicKey;
 use crate::address_funds::AddressWitness;
 use crate::address_funds::AddressWitnessVerificationOperations;
 use crate::address_funds::P2pqkhWitnessForm;
+use crate::address_funds::P2pqshKeyWitness;
 use crate::address_funds::P2PQKH_HASH_SIZE;
 use crate::prelude::AddressNonce;
 #[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]
@@ -66,6 +69,13 @@ pub enum PlatformAddress {
     /// - bech32m encoding type byte: 0x00
     /// - storage key type byte: 0x02
     P2pqkh([u8; 32]),
+    /// Pay to post-quantum script hash (protocol version 16): the tagged hash (BIP-340) of a
+    /// threshold and a set of keys, each as its key type and the hash of its public key
+    /// (`AddressKeySet::hash`). It is spent with the signatures of `threshold` of the keys,
+    /// and replaces P2SH, which on Platform only ever means a multisig.
+    /// - bech32m encoding type byte: 0xd8
+    /// - storage key type byte: 0x03
+    P2pqsh([u8; 32]),
 }
 
 #[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]
@@ -365,6 +375,9 @@ impl PlatformAddress {
     /// Type byte for P2PQKH addresses in bech32m encoding (user-facing). Its five high bits
     /// are the first character of the data part, so such an address reads `dash1q…`.
     pub const P2PQKH_TYPE: u8 = 0x00;
+    /// Type byte for P2PQSH addresses in bech32m encoding (user-facing). Such an address
+    /// reads `dash1m…`.
+    pub const P2PQSH_TYPE: u8 = 0xd8;
 
     /// Returns the appropriate HRP (Human-Readable Part) for the given network.
     ///
@@ -383,11 +396,11 @@ impl PlatformAddress {
     /// The encoding follows DIP-0018:
     /// - Format: `<HRP>1<data-part>`
     /// - Data: type_byte (0xb0 for P2PKH, 0x80 for P2SH) || 20-byte hash, or
-    ///   type_byte 0x00 for P2PQKH || 32-byte hash
+    ///   type_byte (0x00 for P2PQKH, 0xd8 for P2PQSH) || 32-byte hash
     /// - Checksum: bech32m (BIP-350)
     ///
-    /// NOTE: This uses bech32m type bytes (0xb0/0x80/0x00) for user-facing addresses,
-    /// NOT the storage type bytes (0x00/0x01/0x02) used in GroveDB keys.
+    /// NOTE: This uses bech32m type bytes (0xb0/0x80/0x00/0xd8) for user-facing addresses,
+    /// NOT the storage type bytes (0x00/0x01/0x02/0x03) used in GroveDB keys.
     ///
     /// # Example
     /// ```ignore
@@ -400,7 +413,8 @@ impl PlatformAddress {
         let hrp = Hrp::parse(hrp_str).expect("HRP is valid");
 
         // Build the payload: type_byte || hash
-        // Using bech32m type bytes (0xb0/0x80/0x00), NOT storage type bytes (0x00/0x01/0x02)
+        // Using bech32m type bytes (0xb0/0x80/0x00/0xd8), NOT storage type bytes
+        // (0x00/0x01/0x02/0x03)
         let mut payload = Vec::with_capacity(1 + P2PQKH_HASH_SIZE);
         match self {
             PlatformAddress::P2pkh(hash) => {
@@ -413,6 +427,10 @@ impl PlatformAddress {
             }
             PlatformAddress::P2pqkh(hash) => {
                 payload.push(Self::P2PQKH_TYPE);
+                payload.extend_from_slice(hash);
+            }
+            PlatformAddress::P2pqsh(hash) => {
+                payload.push(Self::P2PQSH_TYPE);
                 payload.extend_from_slice(hash);
             }
         }
@@ -434,8 +452,9 @@ impl PlatformAddress {
     pub fn from_bech32m_string(s: &str) -> Result<Self, ProtocolError> {
         let (_, data) = decode_platform_bech32m(s)?;
 
-        // Parse using bech32m type bytes (0xb0/0x80/0x00), NOT storage type bytes. The type
-        // byte says how long the hash is: 20 bytes for P2PKH and P2SH, 32 for P2PQKH.
+        // Parse using bech32m type bytes (0xb0/0x80/0x00/0xd8), NOT storage type bytes. The
+        // type byte says how long the hash is: 20 bytes for P2PKH and P2SH, 32 for P2PQKH and
+        // P2PQSH.
         let Some((address_type, hash)) = data.split_first() else {
             return Err(ProtocolError::DecodingError(format!(
                 "invalid Platform address length: expected {} or {} bytes, got 0",
@@ -445,7 +464,7 @@ impl PlatformAddress {
         };
         let expected_hash_size = match *address_type {
             Self::P2PKH_TYPE | Self::P2SH_TYPE => ADDRESS_HASH_SIZE,
-            Self::P2PQKH_TYPE => P2PQKH_HASH_SIZE,
+            Self::P2PQKH_TYPE | Self::P2PQSH_TYPE => P2PQKH_HASH_SIZE,
             _ => {
                 return Err(ProtocolError::DecodingError(format!(
                     "invalid address type: 0x{:02x}",
@@ -473,6 +492,9 @@ impl PlatformAddress {
             Self::P2PQKH_TYPE => Ok(PlatformAddress::P2pqkh(
                 hash.try_into().map_err(invalid_hash_length)?,
             )),
+            Self::P2PQSH_TYPE => Ok(PlatformAddress::P2pqsh(
+                hash.try_into().map_err(invalid_hash_length)?,
+            )),
             _ => Err(ProtocolError::DecodingError(format!(
                 "invalid address type: 0x{:02x}",
                 address_type
@@ -495,7 +517,7 @@ impl PlatformAddress {
     }
 
     /// Converts the PlatformAddress to a dashcore Address with the specified network. `None`
-    /// for a P2PQKH address: Dash Core has no address of a post-quantum key.
+    /// for a P2PQKH or a P2PQSH address: Dash Core has no address of a post-quantum key.
     pub fn to_address_with_network(&self, network: Network) -> Option<Address> {
         match self {
             PlatformAddress::P2pkh(hash) => Some(Address::new(
@@ -506,15 +528,15 @@ impl PlatformAddress {
                 network,
                 Payload::ScriptHash(ScriptHash::from_byte_array(*hash)),
             )),
-            PlatformAddress::P2pqkh(_) => None,
+            PlatformAddress::P2pqkh(_) | PlatformAddress::P2pqsh(_) => None,
         }
     }
 
     /// Converts the PlatformAddress to bytes for storage keys.
-    /// Format: [variant_index (1 byte)] + [hash (20 bytes, or 32 for P2pqkh)]
+    /// Format: [variant_index (1 byte)] + [hash (20 bytes, or 32 for P2pqkh and P2pqsh)]
     ///
     /// Uses bincode serialization which produces: 0x00 for P2pkh, 0x01 for P2sh, 0x02 for
-    /// P2pqkh. These bytes are used as keys in GroveDB.
+    /// P2pqkh, 0x03 for P2pqsh. These bytes are used as keys in GroveDB.
     pub fn to_bytes(&self) -> Vec<u8> {
         bincode::encode_to_vec(self, bincode::config::standard())
             .expect("PlatformAddress serialization cannot fail")
@@ -533,10 +555,10 @@ impl PlatformAddress {
     }
 
     /// Creates a PlatformAddress from storage bytes.
-    /// Format: [variant_index (1 byte)] + [hash (20 bytes, or 32 for P2pqkh)]
+    /// Format: [variant_index (1 byte)] + [hash (20 bytes, or 32 for P2pqkh and P2pqsh)]
     ///
     /// Uses bincode deserialization which expects: 0x00 for P2pkh, 0x01 for P2sh, 0x02 for
-    /// P2pqkh. Bytes after the address are ignored.
+    /// P2pqkh, 0x03 for P2pqsh. Bytes after the address are ignored.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ProtocolError> {
         let (address, _): (Self, usize) =
             bincode::decode_from_slice_untrusted(bytes, bincode::config::standard()).map_err(
@@ -547,7 +569,7 @@ impl PlatformAddress {
 
     /// Creates a PlatformAddress from bytes that are its storage bytes and nothing more: the
     /// type byte and a hash of the size of that type, 21 bytes for P2PKH and P2SH and 33 for
-    /// P2PQKH.
+    /// P2PQKH and P2PQSH.
     ///
     /// [`Self::from_bytes`] reads the address the type byte names and ignores what follows,
     /// so bytes a caller means as one address can be longer than the address they decode to.
@@ -568,31 +590,34 @@ impl PlatformAddress {
     }
 
     /// The size of the storage bytes of the address ([`Self::to_bytes`]): the type byte and
-    /// the hash, 21 bytes for P2PKH and P2SH and 33 for P2PQKH.
+    /// the hash, 21 bytes for P2PKH and P2SH and 33 for P2PQKH and P2PQSH.
     pub fn byte_len(&self) -> usize {
         1 + self.hash().len()
     }
 
-    /// The name of the address type: "P2PKH", "P2SH" or "P2PQKH".
+    /// The name of the address type: "P2PKH", "P2SH", "P2PQKH" or "P2PQSH".
     pub fn type_name(&self) -> &'static str {
         match self {
             PlatformAddress::P2pkh(_) => "P2PKH",
             PlatformAddress::P2sh(_) => "P2SH",
             PlatformAddress::P2pqkh(_) => "P2PQKH",
+            PlatformAddress::P2pqsh(_) => "P2PQSH",
         }
     }
 
     /// Returns the hash portion of the address: 20 bytes for P2PKH and P2SH, 32 for P2PQKH
+    /// and P2PQSH
     pub fn hash(&self) -> &[u8] {
         match self {
             PlatformAddress::P2pkh(hash) => hash,
             PlatformAddress::P2sh(hash) => hash,
             PlatformAddress::P2pqkh(hash) => hash,
+            PlatformAddress::P2pqsh(hash) => hash,
         }
     }
 
     /// The protocol version the address type exists from: 11, with platform addresses, for
-    /// the two types they started with, and 16 for P2PQKH. A transition that names an address
+    /// the two types they started with, and 16 for P2PQKH and P2PQSH. A transition that names an address
     /// of the type is not active before it, so no such address holds credits earlier. The
     /// match is exhaustive on purpose: an address type added later does not compile until it
     /// says when it starts.
@@ -601,7 +626,9 @@ impl PlatformAddress {
             PlatformAddress::P2pkh(_) | PlatformAddress::P2sh(_) => {
                 ADDRESS_FUNDS_INITIAL_PROTOCOL_VERSION
             }
-            PlatformAddress::P2pqkh(_) => POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION,
+            PlatformAddress::P2pqkh(_) | PlatformAddress::P2pqsh(_) => {
+                POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION
+            }
         }
     }
 
@@ -618,6 +645,11 @@ impl PlatformAddress {
     /// Returns true if this is a P2PQKH address
     pub fn is_p2pqkh(&self) -> bool {
         matches!(self, PlatformAddress::P2pqkh(_))
+    }
+
+    /// Returns true if this is a P2PQSH address
+    pub fn is_p2pqsh(&self) -> bool {
+        matches!(self, PlatformAddress::P2pqsh(_))
     }
 
     /// Verifies that the provided witness matches this address and that signatures are valid.
@@ -641,6 +673,14 @@ impl PlatformAddress {
     ///   the witness names must be the stored key's, and the signature must be valid for the
     ///   signable bytes with the stored key. The stored key is NOT hashed to the address
     ///   here: see `stored_public_key` below
+    ///
+    /// For P2PQSH addresses:
+    /// - The witness must be `AddressWitness::P2pqsh`, which lists every key of the set
+    /// - The set must be one an address can be spent from (`AddressKeySet::new`): its size,
+    ///   its threshold and its key types (`ML_DSA_65` and `SLH_DSA_SHA2_128S`)
+    /// - The threshold and the keys must hash to this address
+    /// - Exactly `threshold` of the keys must sign, each with a signature valid for the
+    ///   signable bytes under the signing context of a set
     ///
     /// # Arguments
     /// * `witness` - The witness containing signature(s) and either a public key (P2PKH) or redeem script (P2SH)
@@ -852,39 +892,133 @@ impl PlatformAddress {
                     stored_public_key,
                 ))
             }
-            (PlatformAddress::P2pkh(_), AddressWitness::P2sh { .. }) => {
-                Err(ProtocolError::AddressWitnessError(
-                    "P2PKH address requires P2pkh witness, got P2sh".to_string(),
-                ))
+            (PlatformAddress::P2pqsh(address_hash), AddressWitness::P2pqsh { threshold, keys }) => {
+                // The size of the set before anything is hashed, so that a witness listing
+                // more keys than a set may hold costs nothing.
+                AddressKeySet::check_key_count(keys.len(), platform_version)?;
+                // The hash each key of the set is committed to by: given for a key that does
+                // not sign, and taken of the public key of one that does.
+                let mut public_key_hash_blocks = 0u16;
+                let mut set_keys = Vec::with_capacity(keys.len());
+                for key in keys {
+                    let key_hash = match key {
+                        P2pqshKeyWitness::Hash { key_hash, .. } => key_hash.to_buffer(),
+                        P2pqshKeyWitness::Signature {
+                            key_type,
+                            public_key,
+                            ..
+                        } => {
+                            public_key_hash_blocks = public_key_hash_blocks.saturating_add(
+                                AddressWitnessVerificationOperations::sha256_blocks(
+                                    AddressKeySet::key_hashed_size(public_key.len()),
+                                ),
+                            );
+                            AddressKeySet::key_hash(*key_type, public_key.as_slice())?
+                        }
+                    };
+                    set_keys.push(AddressKeySetKey {
+                        key_type: key.key_type(),
+                        key_hash,
+                    });
+                }
+                // The rules of a set: its threshold and its key types.
+                let key_set = AddressKeySet::new(*threshold, set_keys, platform_version)?;
+                // The hash before any signature: a set that is not this address's costs its
+                // hashing and no signature verification.
+                if &key_set.hash() != address_hash {
+                    return Err(ProtocolError::AddressWitnessError(format!(
+                        "the key set of the witness does not hash to the address {}",
+                        hex::encode(address_hash)
+                    )));
+                }
+                let signing_keys = keys.iter().filter(|key| key.signs()).count();
+                if signing_keys != usize::from(*threshold) {
+                    return Err(ProtocolError::AddressWitnessError(format!(
+                        "{signing_keys} keys of the set sign, its threshold is {threshold}: exactly that many sign"
+                    )));
+                }
+
+                let mut operations = AddressWitnessVerificationOperations {
+                    public_key_hash_blocks: public_key_hash_blocks.saturating_add(
+                        AddressWitnessVerificationOperations::sha256_blocks(key_set.hashed_size()),
+                    ),
+                    ..Default::default()
+                };
+                for key in keys {
+                    let P2pqshKeyWitness::Signature {
+                        key_type,
+                        public_key,
+                        signature,
+                    } = key
+                    else {
+                        continue;
+                    };
+                    AddressKeySet::verify_signature(
+                        *key_type,
+                        public_key.as_slice(),
+                        signable_bytes,
+                        signature.as_slice(),
+                    )
+                    .map_err(|e| {
+                        ProtocolError::AddressWitnessError(format!(
+                            "P2PQSH signature verification failed: {}",
+                            e
+                        ))
+                    })?;
+                    operations.count_key_set_signature(*key_type);
+                }
+
+                Ok(operations)
             }
-            (PlatformAddress::P2sh(_), AddressWitness::P2pkh { .. }) => {
-                Err(ProtocolError::AddressWitnessError(
-                    "P2SH address requires P2sh witness, got P2pkh".to_string(),
-                ))
-            }
+            // A witness of another address type than the address is.
             (
                 PlatformAddress::P2pkh(_),
-                AddressWitness::P2pqkh { .. } | AddressWitness::P2pqkhStoredKey { .. },
-            ) => Err(ProtocolError::AddressWitnessError(
-                "P2PKH address requires P2pkh witness, got P2pqkh".to_string(),
+                AddressWitness::P2sh { .. }
+                | AddressWitness::P2pqkh { .. }
+                | AddressWitness::P2pqkhStoredKey { .. }
+                | AddressWitness::P2pqsh { .. },
+            ) => Err(Self::witness_of_another_address_type(
+                "P2PKH", "P2pkh", witness,
             )),
             (
                 PlatformAddress::P2sh(_),
-                AddressWitness::P2pqkh { .. } | AddressWitness::P2pqkhStoredKey { .. },
-            ) => Err(ProtocolError::AddressWitnessError(
-                "P2SH address requires P2sh witness, got P2pqkh".to_string(),
+                AddressWitness::P2pkh { .. }
+                | AddressWitness::P2pqkh { .. }
+                | AddressWitness::P2pqkhStoredKey { .. }
+                | AddressWitness::P2pqsh { .. },
+            ) => Err(Self::witness_of_another_address_type(
+                "P2SH", "P2sh", witness,
             )),
-            (PlatformAddress::P2pqkh(_), AddressWitness::P2pkh { .. }) => {
-                Err(ProtocolError::AddressWitnessError(
-                    "P2PQKH address requires P2pqkh witness, got P2pkh".to_string(),
-                ))
-            }
-            (PlatformAddress::P2pqkh(_), AddressWitness::P2sh { .. }) => {
-                Err(ProtocolError::AddressWitnessError(
-                    "P2PQKH address requires P2pqkh witness, got P2sh".to_string(),
-                ))
-            }
+            (
+                PlatformAddress::P2pqkh(_),
+                AddressWitness::P2pkh { .. }
+                | AddressWitness::P2sh { .. }
+                | AddressWitness::P2pqsh { .. },
+            ) => Err(Self::witness_of_another_address_type(
+                "P2PQKH", "P2pqkh", witness,
+            )),
+            (
+                PlatformAddress::P2pqsh(_),
+                AddressWitness::P2pkh { .. }
+                | AddressWitness::P2sh { .. }
+                | AddressWitness::P2pqkh { .. }
+                | AddressWitness::P2pqkhStoredKey { .. },
+            ) => Err(Self::witness_of_another_address_type(
+                "P2PQSH", "P2pqsh", witness,
+            )),
         }
+    }
+
+    /// The error of a witness that is of another address type than the address it is for.
+    fn witness_of_another_address_type(
+        address_type: &str,
+        required: &str,
+        witness: &AddressWitness,
+    ) -> ProtocolError {
+        ProtocolError::AddressWitnessError(format!(
+            "{address_type} address requires {required} witness, got {}",
+            witness.kind_name()
+        ))
     }
 
     /// Parses a multisig redeem script and extracts the threshold (M) and public keys.
@@ -2041,7 +2175,7 @@ mod tests {
         assert!(PlatformAddress::from_bytes(&short_p2pqkh).is_err());
         assert!(PlatformAddress::from_bytes_exact(&short_p2pqkh).is_err());
 
-        assert!(PlatformAddress::from_bytes_exact(&[0x03; 33]).is_err());
+        assert!(PlatformAddress::from_bytes_exact(&[0x04; 33]).is_err());
         assert!(PlatformAddress::from_bytes_exact(&[]).is_err());
     }
 
@@ -2136,6 +2270,71 @@ mod tests {
                 PlatformAddress::P2sh([0xFF; 20]),
                 PlatformAddress::P2pqkh([0x00; 32]),
             ]
+        );
+    }
+
+    // ========================
+    // P2PQSH addresses
+    // ========================
+
+    #[test]
+    fn should_store_a_p2pqsh_address_under_type_byte_3_and_write_it_with_an_m() {
+        let address = PlatformAddress::P2pqsh([0xC3; 32]);
+        let bytes = address.to_bytes();
+        let mut expected = vec![0x03];
+        expected.extend_from_slice(&[0xC3; 32]);
+        assert_eq!(bytes, expected);
+        assert_eq!(address.byte_len(), 33);
+        assert_eq!(PlatformAddress::from_bytes_exact(&bytes).unwrap(), address);
+        assert!(PlatformAddress::from_bytes_exact(&bytes[..21]).is_err());
+        assert_eq!(address.hash(), &[0xC3; 32]);
+        assert!(address.is_p2pqsh());
+        assert!(!address.is_p2pqkh());
+        assert_eq!(address.type_name(), "P2PQSH");
+        assert_eq!(address.to_string(), format!("P2PQSH({})", "c3".repeat(32)));
+        assert_eq!(address.initial_protocol_version(), 16);
+        assert_eq!(address.to_address_with_network(Network::Mainnet), None);
+
+        for (network, prefix) in [(Network::Mainnet, "dash1m"), (Network::Testnet, "tdash1m")] {
+            let encoded = address.to_bech32m_string(network);
+            assert!(encoded.starts_with(prefix), "{encoded}");
+            assert_eq!(
+                PlatformAddress::from_bech32m_string(&encoded).unwrap(),
+                address
+            );
+        }
+        // The same hash under the P2PQKH type is another address, in both forms.
+        let p2pqkh = PlatformAddress::P2pqkh([0xC3; 32]);
+        assert_ne!(p2pqkh, address);
+        assert_ne!(p2pqkh.to_bytes(), bytes);
+        assert_ne!(
+            p2pqkh.to_bech32m_string(Network::Mainnet),
+            address.to_bech32m_string(Network::Mainnet)
+        );
+        // A 20 byte hash under the P2PQSH type is refused.
+        let hrp = Hrp::parse(PLATFORM_HRP_MAINNET).unwrap();
+        let mut payload = vec![PlatformAddress::P2PQSH_TYPE];
+        payload.extend_from_slice(&[0x11; 20]);
+        let short = bech32::encode::<Bech32m>(hrp, &payload).unwrap();
+        assert!(PlatformAddress::from_bech32m_string(&short).is_err());
+        // And it sorts last, as its variant comes last.
+        assert!(p2pqkh < address);
+    }
+
+    #[test]
+    fn should_round_trip_a_p2pqsh_address_through_json_and_value() {
+        use crate::serialization::{JsonConvertible, ValueConvertible};
+        let original = PlatformAddress::P2pqsh([0xC3; 32]);
+        let json = original.to_json().expect("to_json");
+        assert_eq!(json, serde_json::json!(format!("03{}", "c3".repeat(32))));
+        assert_eq!(
+            PlatformAddress::from_json(json).expect("from_json"),
+            original
+        );
+        let value = original.to_object().expect("to_object");
+        assert_eq!(
+            PlatformAddress::from_object(value).expect("from_object"),
+            original
         );
     }
 }

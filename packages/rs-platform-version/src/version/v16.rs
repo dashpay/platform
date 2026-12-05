@@ -8,6 +8,7 @@ use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v11::DRIVE_VERSION_V11;
 use crate::version::protocol_version::PlatformVersion;
 use crate::version::system_data_contract_versions::v5::SYSTEM_DATA_CONTRACT_VERSIONS_V5;
+use crate::version::system_limits::v6::SYSTEM_LIMITS_V6;
 use crate::version::v15::PLATFORM_V15;
 use crate::version::ProtocolVersion;
 
@@ -253,8 +254,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      key type costs what it did.
 ///    - The key type has its own emergency switch, `KeyTypeMlDsa65Hash256`, id 13 (note 2).
 ///
-/// 9. **Post-quantum platform addresses**: a platform address type whose spends stay secure
-///    against a quantum computer exists from this version
+/// 9. **Post-quantum platform addresses**: two platform address types whose spends stay
+///    secure against a quantum computer exist from this version
 ///    (`POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION`). A transition that names
 ///    such an address, as an input or as anything it pays to, or that carries a witness of
 ///    one, is refused while it is decoded before this version
@@ -302,9 +303,24 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      versions have 222 (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`): a balance written to a new
 ///      `P2pqkh` address takes 6,723,000 credits of storage, and one written to a new
 ///      address of the earlier types 6,075,000. An unshield costs 657,600 credits more.
-///    - Emergency switches (note 2): a spend from a `P2pqkh` address is gated by the switch
-///      of the key type its witness names, and `PlatformAddressSpends` gates a spend from a
-///      `P2pkh` or a `P2sh` address alone.
+///    - `PlatformAddress::P2pqsh` holds 32 bytes: the BIP-340 tagged hash, under the tag
+///      `DASH_PLATFORM_P2PQSH`, of a threshold, a number of keys, and for each key its key
+///      type and the tagged hash of its public key under `DASH_PLATFORM_P2PQSH_KEY`. It is
+///      stored under type byte 3 and written `dash1m…` (bech32m type byte 0xd8). A set
+///      holds from 1 to `max_p2pqsh_keys` keys (16, `SYSTEM_LIMITS_V6`, `None` before) of
+///      type `ML_DSA_65` or `SLH_DSA_SHA2_128S`, and a threshold from 1 to its number of
+///      keys. No other key type is taken: a key of a set is post-quantum.
+///    - `AddressWitness::P2pqsh` lists every key of the set in order, each with its public
+///      key and signature when it signs or the hash of its public key when it does not. It
+///      verifies when the set is within those rules, hashes to the address, and exactly
+///      `threshold` keys sign. A key of a set signs under the context
+///      `DASH_PLATFORM_ADDRESS_SET`, so its signature is not a witness of the `P2pqkh`
+///      address of the same key. A set has no stored key. Each signature is charged
+///      at the verification fee of its key type, and each revealed key and the set by their
+///      SHA-256 blocks.
+///    - Emergency switches (note 2): a spend from a `P2pqkh` or a `P2pqsh` address is gated
+///      by the switch of each key type that signs it, and
+///      `PlatformAddressSpends` gates a spend from a `P2pkh` or a `P2sh` address alone.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 9)
@@ -320,5 +336,6 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 9)
     ..PLATFORM_V15
 };
