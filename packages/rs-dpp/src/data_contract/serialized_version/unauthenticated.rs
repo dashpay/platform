@@ -20,9 +20,10 @@
 //!   stored as, not what they take in memory, and the document type that takes the sum over
 //!   the cap is built whole before it is counted.
 //!
-//! The walk itself visits the contract's definitions once for each document type, so it
-//! costs the number of document types times the size of the definitions, both within
-//! `max_serialized_size`, and keeps nothing.
+//! The walk itself reads the contract's definitions once for all its document types, and each
+//! document type once, so a contract it accepts costs it the size of the contract, which the
+//! caller held to `max_serialized_size`. One it refuses costs one walk more, of the document
+//! type at fault with the definitions.
 //!
 //! A mempool and a block build a transition's contract, and a node reads its state, through
 //! [`DataContract::try_from_platform_versioned`], as before.
@@ -110,11 +111,10 @@ impl DataContract {
     ///    through however many definitions it reaches it, so no definition is built into
     ///    one document type twice and one document type builds no more properties than the
     ///    definitions declare. That counts properties, not bytes: a nested property is also
-    ///    kept under its whole dotted path. The walk visits the
-    ///    contract's definitions once for each document type, whether or not the document
-    ///    type refers to any: the number of document types times the size of the
-    ///    definitions, both held by the size the caller held the bytes to. It runs before
-    ///    the budget of the next step and is not counted by it.
+    ///    kept under its whole dotted path. The contract's definitions are read once for
+    ///    all its document types, and each document type once, so the walk costs the size
+    ///    of the contract, which the caller held the bytes to. It runs before the budget of
+    ///    the next step and is not counted by it.
     /// 2. The document types are built one at a time, and a lower bound of what each
     ///    compiles to is added to a running sum ([`CompiledSizeFloorBudget`]). Once the sum
     ///    is over `max_compiled_contract_size` the build stops, after the document type that
