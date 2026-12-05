@@ -491,7 +491,7 @@ async fn tc010b_recovered_from_chain_lock_roundtrip() {
         ),
         "SQLite must support reconciliation of the asset-lock rows it restores"
     );
-    assert!(!persister
+    assert!(persister
         .persistence_capabilities()
         .contains(platform_wallet::changeset::PersistenceCapabilities::WALLET_RESTORE));
     let w = wid(0xFB);
@@ -711,6 +711,7 @@ fn tc012_dashpay_overlay_roundtrip() {
         avatar_hash: None,
         avatar_fingerprint: None,
         public_message: Some("public".into()),
+        ..Default::default()
     };
     let payment = PaymentEntry::new_sent(Identifier::from([0x66; 32]), 7_500, Some("lunch".into()));
 

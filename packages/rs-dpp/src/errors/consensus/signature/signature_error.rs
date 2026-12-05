@@ -5,11 +5,11 @@ use crate::consensus::signature::PublicKeyExpiredError;
 use crate::consensus::signature::PublicKeyWithLimitsCannotSignDataContractTransitionError;
 use crate::consensus::signature::PublicKeyWithLimitsCannotUpdateKeyLimitsError;
 use crate::consensus::signature::{
-    BasicBLSError, BasicECDSAError, IdentityNotFoundError, InvalidIdentityPublicKeyTypeError,
-    InvalidSignaturePublicKeySecurityLevelError, InvalidStateTransitionSignatureError,
-    MissingPublicKeyError, PublicKeyIsDisabledError, PublicKeySecurityLevelNotMetError,
-    SignatureShouldNotBePresentError, UncompressedPublicKeyNotAllowedError,
-    WrongPublicKeyPurposeError,
+    BasicBLSError, BasicECDSAError, BasicMLDSAError, BasicSLHDSAError, IdentityNotFoundError,
+    InvalidIdentityPublicKeyTypeError, InvalidSignaturePublicKeySecurityLevelError,
+    InvalidStateTransitionSignatureError, MissingPublicKeyError, PublicKeyIsDisabledError,
+    PublicKeySecurityLevelNotMetError, SignatureShouldNotBePresentError,
+    UncompressedPublicKeyNotAllowedError, WrongPublicKeyPurposeError,
 };
 use crate::consensus::ConsensusError;
 use bincode::{Decode, DecodeUntrusted, Encode};
@@ -99,6 +99,14 @@ pub enum SignatureError {
     PublicKeyWithLimitsCannotSignDataContractTransitionError(
         PublicKeyWithLimitsCannotSignDataContractTransitionError,
     ),
+
+    // An ML_DSA_65 key's proof of possession does not verify (protocol version 16).
+    #[error(transparent)]
+    BasicMLDSAError(BasicMLDSAError),
+
+    // An SLH_DSA_SHA2_128S key's proof of possession does not verify (protocol version 16).
+    #[error(transparent)]
+    BasicSLHDSAError(BasicSLHDSAError),
 }
 
 impl From<SignatureError> for ConsensusError {
@@ -172,6 +180,20 @@ mod tests {
                 )
             ),
             18
+        );
+        assert_eq!(
+            discriminant_of(SignatureError::BasicMLDSAError(BasicMLDSAError::new(
+                "message".to_string()
+            ))),
+            19
+        );
+        // An SLH_DSA_SHA2_128S key's proof of possession (protocol version 16): the tail of
+        // the enum.
+        assert_eq!(
+            discriminant_of(SignatureError::BasicSLHDSAError(BasicSLHDSAError::new(
+                "message".to_string()
+            ))),
+            20
         );
     }
 }

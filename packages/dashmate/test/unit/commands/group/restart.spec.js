@@ -1,6 +1,7 @@
 import { Parser } from '@oclif/core';
 import { Listr } from 'listr2';
 import GroupRestartCommand from '../../../../src/commands/group/restart.js';
+import DockerCompose from '../../../../src/docker/DockerCompose.js';
 import getConfigMock from '../../../../src/test/mock/getConfigMock.js';
 
 describe('Group restart command', () => {
@@ -41,6 +42,7 @@ describe('Group restart command', () => {
       startGroupNodesTask,
       buildServicesTask,
       configGroup,
+      () => {},
     );
   }
 
@@ -57,7 +59,6 @@ describe('Group restart command', () => {
 
   it('should not stop any node when a required image can not be pulled', async () => {
     dockerCompose.pullMissingImages
-      .withArgs(configGroup[1])
       .rejects(new Error('Failed to pull image dashpay/drive:4: no space left on device'));
 
     const error = await run().then(() => null, (e) => e);
@@ -74,7 +75,7 @@ describe('Group restart command', () => {
   it('should make sure images of every node are present before stopping the first one', async () => {
     await run();
 
-    expect(dockerCompose.pullMissingImages).to.have.been.calledTwice();
+    expect(dockerCompose.pullMissingImages).to.have.been.calledOnceWith(configGroup);
     expect(dockerCompose.pullMissingImages).to.have.been.calledBefore(stopNodeTask);
     expect(stopNodeTask).to.have.been.calledTwice();
     expect(startGroupNodesTask).to.have.been.calledOnce();
@@ -92,6 +93,104 @@ describe('Group restart command', () => {
 
     expect(buildServicesTask).to.have.been.calledOnceWith(buildConfig);
     expect(buildServicesTask).to.have.been.calledBefore(stopNodeTask);
+  });
+
+  it('should build from the last eligible member when it enables an extra rs-dapi build', async () => {
+    const [first, last] = configGroup;
+    buildDriveFromSources(first);
+    buildDriveFromSources(last);
+    last.get.withArgs('platform.dapi.rsDapi.docker.build.enabled').returns(true);
+
+    await run();
+
+    expect(buildServicesTask).to.have.been.calledOnceWith(last);
+    expect(buildServicesTask).to.have.been.calledBefore(stopNodeTask);
+  });
+
+  describe('with different local builds on two members', () => {
+    const drive = 'drive:local';
+    const helper = 'dashmate-helper:local';
+    const core = 'dashpay/dashd:23';
+    let first;
+    let last;
+    let images;
+    let completedInspections;
+    let pull;
+
+    beforeEach(function it() {
+      this.sinon.stub(process, 'env').value({ ...process.env, DOCKER_DEFAULT_PLATFORM: '' });
+      [first, last] = configGroup;
+      first.get.withArgs('dashmate.helper.docker.build.enabled').returns(true);
+      buildDriveFromSources(last);
+
+      images = new Set();
+      completedInspections = [];
+      const services = new Map([
+        [first, [
+          { image: drive, profiles: [] },
+          {
+            image: 'dashpay/dashmate-helper:5', localBuildImage: helper, isBuiltLocally: true, profiles: [],
+          },
+        ]],
+        [last, [
+          {
+            image: drive, localBuildImage: drive, isBuiltLocally: true, profiles: [],
+          },
+          { image: core, profiles: [] },
+        ]],
+      ]);
+      const docker = {
+        getImage: (image) => ({
+          inspect: async () => {
+            await new Promise((resolve) => { setImmediate(resolve); });
+            if (!images.has(image)) {
+              throw Object.assign(new Error('missing image'), { statusCode: 404 });
+            }
+            completedInspections.push(image);
+          },
+        }),
+      };
+      pull = this.sinon.stub().callsFake(async (image) => { images.add(image); });
+      dockerCompose = new DockerCompose(docker, null, null, null, (c) => services.get(c), pull);
+      this.sinon.stub(dockerCompose, 'throwErrorIfNotInstalled').resolves();
+
+      buildServicesTask.withArgs(last).callsFake(async () => {
+        await new Promise((resolve) => { setImmediate(resolve); });
+        images.add(drive);
+      });
+    });
+
+    it('should inspect the selected build output and every member before stopping', async () => {
+      images.add(helper);
+      stopNodeTask.callsFake(() => {
+        expect(completedInspections).to.include.members([drive, helper, core]);
+      });
+
+      await run();
+
+      expect(buildServicesTask).to.have.been.calledOnceWith(last);
+      expect(pull).to.have.been.calledOnceWith(core);
+      expect(stopNodeTask.firstCall.firstArg).to.equal(last);
+      expect(stopNodeTask.secondCall.firstArg).to.equal(first);
+    });
+
+    [helper, drive].forEach((missing) => {
+      it(`should abort before any pull or stop if ${missing} is missing after the build`, async () => {
+        if (missing === drive) {
+          images.add(helper);
+          buildServicesTask.withArgs(last).resolves();
+        }
+
+        const error = await run().then(() => null, (e) => e);
+
+        expect(error, 'restart must fail').to.not.equal(null);
+        expect(error.getError().message).to.include(missing);
+        expect(buildServicesTask).to.have.been.calledOnceWith(last);
+        expect(pull).to.not.have.been.called();
+        expect(stopNodeTask).to.not.have.been.called();
+        expect(startGroupNodesTask).to.not.have.been.called();
+      });
+    });
   });
 
   it('should not stop any node when a local image can not be built', async () => {

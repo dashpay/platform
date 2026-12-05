@@ -248,17 +248,6 @@ struct CreateIdentityView: View {
     @Query(sort: [SortDescriptor(\PersistentAssetLock.updatedAt, order: .reverse)])
     private var allAssetLocks: [PersistentAssetLock]
 
-    /// All wallets' unspent shielded notes. The shielded funding
-    /// picker spans multiple wallets, so this uses the all-wallets
-    /// predicate and `shieldedPoolBalance(for:)` scopes by walletId in
-    /// memory — a single-walletId `@Query` couldn't serve every row
-    /// the picker needs. Being a `@Query` (rather than a one-off
-    /// `modelContext.fetch`) makes the funding option and denomination
-    /// list update live: rows arriving while this sheet is open
-    /// re-render the view.
-    @Query(filter: PersistentShieldedNote.unspentPredicate)
-    private var unspentShieldedNotes: [PersistentShieldedNote]
-
     // MARK: - Selection state
 
     /// The source wallet selection. `nil` encodes "pick nothing yet";
@@ -319,8 +308,14 @@ struct CreateIdentityView: View {
     /// User-facing error surfaced via the `.alert` modifier.
     @State private var submitError: SubmitError? = nil
 
-    /// Success payload. Populated after the identity is persisted;
-    /// the submit section swaps to a success banner and auto-dismiss.
+    /// The last Platform-payment registration's failure. While it holds its
+    /// slot (the identity may exist, or no class) no registration starts
+    /// from this form (`PaymentFailure.permitsFreshPayment`). It clears on a
+    /// success, a later `.notSent` failure or the user's confirmed release.
+    @State private var platformPaymentFailure: PaymentFailure? = nil
+
+    /// Success payload, set as soon as the registration succeeds: the form
+    /// gives way to the success section, so it cannot be submitted again.
     @State private var createdIdentityId: Data? = nil
 
     /// Active registration controller for the Core-funded path.
@@ -384,6 +379,8 @@ struct CreateIdentityView: View {
                     // continues to run if this sheet is dismissed.
                     RegistrationProgressSection(controller: controller)
                     terminalSection(for: controller)
+                } else if let createdIdentityId {
+                    createdSection(createdIdentityId)
                 } else if let lock = preselectedAssetLock {
                     // Path B (Resumable Registrations → Resume):
                     // wallet + lock + slot are all pinned by the
@@ -393,6 +390,7 @@ struct CreateIdentityView: View {
                     // user already chose the lock on the Identities
                     // tab; re-prompting would be noise.
                     resumeSummarySection(for: lock)
+                    platformPaymentHoldSection
                     if canSubmit {
                         submitSection
                     }
@@ -402,6 +400,7 @@ struct CreateIdentityView: View {
                     amountSection
                     identityIndexSection
                     dashpayKeysSection
+                    platformPaymentHoldSection
                     if canSubmit {
                         submitSection
                     }
@@ -417,7 +416,7 @@ struct CreateIdentityView: View {
             }
             .alert(item: $submitError) { err in
                 Alert(
-                    title: Text("Could not create identity"),
+                    title: Text(err.title),
                     message: Text(err.message),
                     dismissButton: .default(Text("OK"))
                 )
@@ -464,13 +463,13 @@ struct CreateIdentityView: View {
                     .padding(.top, 4)
                 }
             }
-        case .failed(let message):
+        case .failed(let failure):
             Section {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("Registration failed", systemImage: "xmark.octagon.fill")
+                    Label(failure.title, systemImage: "xmark.octagon.fill")
                         .foregroundColor(.red)
                         .font(.headline)
-                    Text(message)
+                    Text(failure.message)
                         .font(.callout)
                         .foregroundColor(.primary)
                         .textSelection(.enabled)
@@ -655,6 +654,7 @@ struct CreateIdentityView: View {
         // Whether to surface the shielded-pool funding row. Computed
         // once so the picker body and the footer text stay in lockstep.
         let showShielded = shieldedOptionAvailable(for: walletId)
+        let shieldedPending = shieldedBalancePending(for: walletId)
         Section {
             Picker("Funding Source", selection: $fundingSelection) {
                 Text("Select…")
@@ -685,6 +685,14 @@ struct CreateIdentityView: View {
                 // denomination on every funding-source change.
                 amountDash = defaultAmountString(for: newValue)
                 selectedDenomination = nil
+            }
+            if shieldedPending {
+                // The option appears once the wallet's shielded balance
+                // is known and positive.
+                Text("Shielded Balance: waiting for this wallet's shielded balance.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("createIdentity.fundingSource.shieldedPending")
             }
         } header: {
             Text("Funding Source")
@@ -774,14 +782,22 @@ struct CreateIdentityView: View {
         // which requires a wallet selection, so `selectedWalletId` is
         // non-nil here; the `?? 0` is a defensive fallback that yields an
         // empty `affordable` list rather than a crash.
-        let poolBalance = selectedWalletId.map { shieldedPoolBalance(for: $0) } ?? 0
+        let knownPoolBalance = selectedWalletId.flatMap { knownShieldedPoolBalance(for: $0) }
+        let poolBalance = knownPoolBalance ?? 0
         // Denominations the pool can cover. Computed off the live
         // per-wallet pool balance so the list shrinks as the pool
         // drains (e.g. after a prior shielded spend this session).
         let affordable = shieldedIdentityCreateDenominations
             .filter { $0 <= poolBalance }
         Section {
-            if affordable.isEmpty {
+            if knownPoolBalance == nil {
+                // The balance went out of the cache after the option was
+                // picked (for example a Clear or a failed bind): say so
+                // rather than advising to shield more on an assumed zero.
+                Text("The shielded balance is not known yet.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            } else if affordable.isEmpty {
                 // Defensive: the option is gated on `shieldedBalance > 0`,
                 // but the smallest denomination can still exceed a
                 // small positive balance. Surface why no denomination
@@ -813,10 +829,10 @@ struct CreateIdentityView: View {
         } header: {
             Text("Denomination")
         } footer: {
-            let available = Self.formatDash(
-                raw: poolBalance,
-                divisor: Double(Self.creditsPerDash)
-            )
+            // A figure only for a known balance; a known zero still shows 0.
+            let available: String = knownPoolBalance.map {
+                Self.formatDash(raw: $0, divisor: Double(Self.creditsPerDash))
+            } ?? "not known yet"
             Text(
                 "Available shielded: \(available). The whole denomination "
                 + "leaves the pool; the metered fee is taken FROM it (the new "
@@ -830,11 +846,8 @@ struct CreateIdentityView: View {
 
     private var walletlessSection: some View {
         Section {
-            TextEditor(text: $walletlessProof)
-                .font(.system(.footnote, design: .monospaced))
+            PlainTextEditor(text: $walletlessProof, textStyle: .footnote)
                 .frame(minHeight: 120)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
         } header: {
             Text("Asset Lock Proof")
         } footer: {
@@ -953,6 +966,38 @@ struct CreateIdentityView: View {
         }
     }
 
+    /// A completed registration with no controller (Platform payment).
+    private func createdSection(_ identityId: Data) -> some View {
+        Section {
+            Label("Identity created", systemImage: "checkmark.seal.fill")
+                .foregroundColor(.green)
+                .font(.headline)
+            Text(identityId.toBase58String())
+                .font(.system(.caption, design: .monospaced))
+                .foregroundColor(.secondary)
+                .textSelection(.enabled)
+            Button("Done") { dismiss() }
+        }
+    }
+
+    /// A held Platform-payment failure: what it says, and the confirmed
+    /// release when it has no lock to resume.
+    @ViewBuilder
+    private var platformPaymentHoldSection: some View {
+        if let failure = platformPaymentFailure, failure.holdsSlot {
+            Section("Registration on hold") {
+                Text(failure.title)
+                    .font(.headline)
+                Text(failure.message)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                ReleasePaymentHoldButton(failure: failure) {
+                    platformPaymentFailure = nil
+                }
+            }
+        }
+    }
+
     private var submitSection: some View {
         // The active progress / success / error UI lives on the
         // pushed `RegistrationProgressView` destination, NOT
@@ -976,7 +1021,10 @@ struct CreateIdentityView: View {
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!canSubmit || isCreating)
+            .disabled(
+                !canSubmit || isCreating
+                    || !PaymentFailure.permitsFreshPayment(after: platformPaymentFailure)
+            )
         }
     }
 
@@ -1071,6 +1119,20 @@ struct CreateIdentityView: View {
     /// The walletless raw-proof branch stays disabled via `canSubmit`
     /// until its FFI entry point lands.
     private func submit() {
+        // A held Platform-payment failure refuses every new registration
+        // from this form, checked before any key is persisted.
+        if let failure = platformPaymentFailure,
+           !PaymentFailure.permitsFreshPayment(after: failure) {
+            submitError = .init(title: failure.title, message: failure.message)
+            return
+        }
+        // A rebuild counts every in-flight registration, whatever funds it,
+        // before it stops SPV, so none may start once the rebuild has
+        // reserved its slot. Checked before any key is persisted.
+        if let refusal = AppState.fundingRefusal(isRebuildingSdk: platformState.isRebuildingSdk) {
+            submitError = .init(message: refusal)
+            return
+        }
         guard
             let identityIndex = identityIndex,
             case .wallet(let walletId) = walletSelection
@@ -1093,7 +1155,7 @@ struct CreateIdentityView: View {
         // Keychain (not handed across the FFI).
         //
         // We pre-persist ONLY the identity-key private keys, looked
-        // up by pubkey bytes (`key_type < 5` dispatch). Identity keys
+        // up by pubkey bytes (the identity-key dispatch). Identity keys
         // ARE meant to live in the Keychain as primary storage —
         // they are not seed-derived afresh per request, but read
         // back from the Keychain by the trampoline.
@@ -1240,6 +1302,9 @@ struct CreateIdentityView: View {
         let controller = coordinator.startRegistration(
             walletId: walletId,
             identityIndex: identityIndex,
+            // Names the lock this body resumes, so a slot whose failure
+            // holds that lock may restart through it (and only it).
+            resuming: .resuming(txid: txidRaw, vout: vout),
             body: {
                 let (identityId, _) = try await managedWallet.resumeIdentityWithAssetLock(
                     outPointTxid: txidRaw,
@@ -1384,24 +1449,29 @@ struct CreateIdentityView: View {
                     addressSigner: signer
                 )
 
-                try await MainActor.run {
-                    try persistCreatedIdentity(
+                await MainActor.run {
+                    self.platformPaymentFailure = nil
+                    recordCreatedIdentity(
                         identityId: created.identityId,
+                        walletId: walletId,
+                        identityIndex: identityIndex,
                         network: network
                     )
-                    markIdentitySlotUsed(
-                        walletId: walletId,
-                        identityIndex: identityIndex
-                    )
-                    try modelContext.save()
-                    self.createdIdentityId = created.identityId
                     self.isCreating = false
                 }
             } catch {
+                // A failed registration reads by Rust's payment class and
+                // is kept, so a holding one refuses the next submit; an
+                // error that is not an SDK error shows as its own message
+                // and keeps any hold.
+                let failure = PaymentFailure.ofPayment(error)
                 await MainActor.run {
-                    self.submitError = .init(
-                        message: error.localizedDescription
+                    self.platformPaymentFailure = PaymentFailure.keptAfter(
+                        self.platformPaymentFailure,
+                        error: error
                     )
+                    self.submitError = failure.map { SubmitError(title: $0.title, message: $0.message) }
+                        ?? SubmitError(message: error.localizedDescription)
                     self.isCreating = false
                 }
             }
@@ -1506,22 +1576,12 @@ struct CreateIdentityView: View {
             for await phase in phaseStream(controller: controller) {
                 switch phase {
                 case .completed(let identityId):
-                    do {
-                        try persistCreatedIdentity(
-                            identityId: identityId,
-                            network: network
-                        )
-                        markIdentitySlotUsed(
-                            walletId: walletId,
-                            identityIndex: identityIndex
-                        )
-                        try modelContext.save()
-                        self.createdIdentityId = identityId
-                    } catch {
-                        self.submitError = .init(
-                            message: error.localizedDescription
-                        )
-                    }
+                    recordCreatedIdentity(
+                        identityId: identityId,
+                        walletId: walletId,
+                        identityIndex: identityIndex,
+                        network: network
+                    )
                     self.isCreating = false
                     // Do NOT clear `activeController` here — the
                     // pushed `RegistrationProgressView` destination
@@ -1533,8 +1593,8 @@ struct CreateIdentityView: View {
                     // anyway and is purged by the coordinator's
                     // ~30 s post-completion retention.
                     return
-                case .failed(let message):
-                    self.submitError = .init(message: message)
+                case .failed(let failure):
+                    self.submitError = .init(title: failure.title, message: failure.message)
                     self.isCreating = false
                     // Same rationale as `.completed`: keep the
                     // controller so the destination can render
@@ -1690,6 +1750,29 @@ struct CreateIdentityView: View {
         row.lastUpdated = Date()
     }
 
+    /// Records a registration that succeeded. A local save that fails is
+    /// reported as that, never as a failed registration, and the form stays
+    /// closed (`createdIdentityId`): the payment went through.
+    private func recordCreatedIdentity(
+        identityId: Data,
+        walletId: Data,
+        identityIndex: UInt32,
+        network: Network
+    ) {
+        createdIdentityId = identityId
+        do {
+            markIdentitySlotUsed(walletId: walletId, identityIndex: identityIndex)
+            try persistCreatedIdentity(identityId: identityId, network: network)
+            try modelContext.save()
+        } catch {
+            submitError = .init(
+                title: "Identity created",
+                message: "The identity was registered, but this device could not save its details: "
+                    + error.localizedDescription
+            )
+        }
+    }
+
     /// Flip `isUsed` on the consumed identity-registration slot so
     /// `usedIdentityIndices` (which unions the flag with the
     /// `PersistentIdentity` rows) skips it. For confirmed registrations
@@ -1811,31 +1894,41 @@ struct CreateIdentityView: View {
         // pool balance > 0 + a Type-20 fallback platform address exists.
         // No longer gated on the single UI mirror (`boundWalletId`), so
         // ANY loaded+bound wallet can fund from its own pool.
+        shieldedFundingEligible(for: walletId)
+            && shieldedPoolBalance(for: walletId) > 0
+    }
+
+    /// Whether the wallet meets every shielded funding condition except the
+    /// balance: engine-bound (its default Orchard address resolves) and a
+    /// Type-20 fallback platform address exists.
+    private func shieldedFundingEligible(for walletId: Data) -> Bool {
         let engineBound = (try? walletManager.shieldedDefaultAddress(
             walletId: walletId,
             account: 0
         )) != nil
-        return engineBound
-            && shieldedPoolBalance(for: walletId) > 0
-            && shieldedFallbackAddressBytes(for: walletId) != nil
+        return engineBound && shieldedFallbackAddressBytes(for: walletId) != nil
     }
 
-    /// Per-wallet shielded pool balance: sum of `walletId`'s unspent
-    /// `PersistentShieldedNote` values, filtered in memory from the
-    /// `unspentShieldedNotes` `@Query` (rather than the single-mirror
-    /// `shieldedService.shieldedBalance`). Correct for ANY loaded
-    /// wallet, not just the mirror's `firstWallet`.
-    ///
-    /// Reactive via `@Query`: note rows arriving while this sheet is
-    /// open re-render the view, so the funding option and denomination
-    /// list stay live (vs. the previous one-off `modelContext.fetch`,
-    /// which froze the balance at first render). One shared query
-    /// materialized once per render also removes the per-call-site
-    /// FetchDescriptor round-trip.
+    /// Whether the shielded option is missing only because the wallet's
+    /// shielded balance is not known yet, so the section can say so.
+    private func shieldedBalancePending(for walletId: Data) -> Bool {
+        knownShieldedPoolBalance(for: walletId) == nil && shieldedFundingEligible(for: walletId)
+    }
+
+    /// Per-wallet shielded funding balance: account 0's spendable credits
+    /// as Rust pushes them, because shielded identity funding spends from
+    /// account 0. Read per wallet from `walletManager.shieldedBalances`
+    /// (rather than the single-mirror `shieldedService.shieldedBalance`),
+    /// so it is correct for ANY loaded wallet, not just the mirror's
+    /// `firstWallet`. Not known yet counts as 0, so the shielded option is
+    /// not offered.
     private func shieldedPoolBalance(for walletId: Data) -> UInt64 {
-        unspentShieldedNotes
-            .filter { $0.walletId == walletId }
-            .reduce(0) { $0 + $1.value }
+        knownShieldedPoolBalance(for: walletId) ?? 0
+    }
+
+    /// Account 0's spendable credits, or `nil` while not known yet.
+    private func knownShieldedPoolBalance(for walletId: Data) -> UInt64? {
+        walletManager.spendableShieldedCredits(walletId: walletId, account: 0)
     }
 
     /// The wallet id currently chosen in the source-wallet picker, or
@@ -2316,5 +2409,8 @@ private struct FundingAccountOption: Identifiable {
 /// time the error changes.
 private struct SubmitError: Identifiable {
     let id = UUID()
+    /// The failed payment's title (`PaymentFailure.title`), or the generic
+    /// one for an error no payment raised.
+    var title = "Could not create identity"
     let message: String
 }

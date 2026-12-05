@@ -1,8 +1,10 @@
 # SwiftExampleApp → KotlinExampleApp Parity Checklist
 
 > Executable capability status and authoritative totals live in
-> [`PARITY_SUMMARY.md`](PARITY_SUMMARY.md), generated from
 > [`docs/sdk/sdk-parity-manifest.json`](../../docs/sdk/sdk-parity-manifest.json).
+> The rendered summary is not committed: read it in the job summary of the
+> "Build and test Kotlin SDK" CI run, or print it locally with
+> `python3 scripts/check_sdk_parity_manifest.py --print-summary`.
 > This checklist remains the detailed view-by-view mapping.
 
 One row per Swift view in
@@ -134,7 +136,7 @@ rebuilt `libdash_sdk_jni.so` and a network at protocol version 15.
 | --- | --- | --- |
 | DecisionProposalsView.swift | ui/identity/DecisionProposalsScreen.kt · `DecisionProposalsList` | ported: Open / Mine / Newest listings, paged, over `Sdk.decisionProposals.listByEndDate` / `listByOwner` / `listByCreatedAt`; reached from the Platform Queries list (`votingQueries.decisionProposalsLink`) as on iOS |
 | DecisionProposalDetailView.swift | ui/identity/DecisionProposalDetailScreen.kt · `DecisionProposalDetail` | ported: proposal, rule, poll state (open tallies or finished result) and poll id; masternode vote and answer lookup over `castVote` / `masternodeVote` with the contest screen's credential form (voting key masked, FLAG_SECURE held while the dialog is open) |
-| DecisionProposalFormViews.swift | ui/identity/DecisionProposalsScreen.kt · `CreateDecisionProposal` (create); ui/identity/DecisionProposalDetailScreen.kt (edit dialog) | ported: create through `PlatformWalletManager.decisionProposals.create` (`platform_wallet_decision_proposal_create`, returning the proposal id and the confirmed document); edit through `.edit` (`platform_wallet_decision_proposal_edit`; the wallet picks the signing key and a concurrent edit is refused with consensus code 40106). The create runs in a back-stack-entry ViewModel with Back held while it runs, and the edit dialog cannot be dismissed while it runs. The end date is entered as days from now rather than with a date picker |
+| DecisionProposalFormViews.swift | ui/identity/DecisionProposalsScreen.kt · `CreateDecisionProposal` (create); ui/identity/DecisionProposalDetailScreen.kt (edit dialog) | ported: create through `PlatformWalletManager.decisionProposals.create` (`platform_wallet_decision_proposal_create`, returning the proposal id and the confirmed document); edit through `.edit` (`platform_wallet_decision_proposal_edit`; the wallet picks the signing key and a concurrent edit is refused with consensus code 40106). The create runs in a back-stack-entry ViewModel with Back held while it runs, and the edit dialog cannot be dismissed while it runs. The end date is entered as days from now rather than with a date picker; both pass it through `dash_sdk_decision_proposal_get_end_date` (Kotlin `Sdk.decisionProposals.endDate`, Swift `SDK.decisionProposalEndDate`) before the create |
 
 Multiple choice proposals (protocol version 15): questions answered by the
 choices entered for them. The Kotlin SDK bridges every
@@ -207,7 +209,7 @@ version 15.
   TransitionDetailView, WalletMemoryExplorerView, and CoreContentView)
 - **deferred**: 0
 
-The generated [`PARITY_SUMMARY.md`](PARITY_SUMMARY.md) remains authoritative
-for capability totals. Partial view rows above name their concrete remaining
+The manifest and its rendered summary remain authoritative for capability
+totals. Partial view rows above name their concrete remaining
 FFI, persistence, device, or restart gate; deliberately unavailable catalog
 operations surface the missing bridge at the point of use.

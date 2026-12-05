@@ -1,0 +1,5 @@
+{
+  "stdout": "\u001b[2m◼\u001b[22m Gateway certificate\n\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[2m◼\u001b[22m Gateway certificate\n\u001b[2m◼\u001b[22m Update node software\n\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[93m⠋\u001b[39m Gateway certificate\n\u001b[2m◼\u001b[22m Update node software\n\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[32m✔\u001b[39m Gateway certificate\n\u001b[2m◼\u001b[22m Update node software\n\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[32m✔\u001b[39m Gateway certificate\n\u001b[93m⠋\u001b[39m Update node software\n╔═════════╤═══════╤════════════╗\n║ Service │ Image │ Updated    ║\n╟─────────┼───────┼────────────╢\n║ FAKE    │ fake  │ up to date ║\n╚═════════╧═══════╧════════════╝\n\n\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[32m✔\u001b[39m Gateway certificate\n\u001b[32m✔\u001b[39m Update node software\n\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[32m✔\u001b[39m Gateway certificate\n\u001b[32m✔\u001b[39m Update node software\n",
+  "stderr": "",
+  "exitCode": 0
+}

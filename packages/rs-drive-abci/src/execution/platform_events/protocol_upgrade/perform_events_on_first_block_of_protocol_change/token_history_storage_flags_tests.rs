@@ -8,15 +8,19 @@ use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::random_document::CreateRandomDocument;
 use dpp::data_contracts::SystemDataContract;
 use dpp::document::DocumentV0Getters;
+use dpp::system_data_contracts::load_system_data_contract;
 use dpp::version::PlatformVersion;
 use drive::drive::contract::paths::{
     all_contracts_global_root_path, contract_other_path, contract_root_path, CONTRACT_VERSION_KEY,
 };
+use drive::drive::credit_pools::epochs::operations_factory::EpochOperations;
 use drive::fees::op::LowLevelDriveOperation;
 use drive::grovedb::batch::QualifiedGroveDbOp;
 use drive::grovedb::operations::delete::DeleteOptions;
 use drive::grovedb::query_result_type::{QueryResultElement, QueryResultType};
 use drive::grovedb::{Element, PathQuery, Query, SizedQuery, TransactionArg};
+use drive::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
+use drive::util::batch::GroveDbOpBatch;
 use drive::util::object_size_info::DocumentInfo::DocumentRefInfo;
 use drive::util::object_size_info::{DocumentAndContractInfo, OwnedDocumentInfo};
 use drive::util::storage_flags::StorageFlags;
@@ -353,10 +357,19 @@ fn insert_claim(platform: &TempPlatform<MockCoreRPCLike>) {
 #[test]
 fn should_preserve_token_history_flag_owners_and_allocation_epochs() {
     // The version 14 activation re-stores TokenHistory in format version 1; a network jumping
-    // from 13 to 15 re-stores it compiled (format version 2), which grows it more
-    for (pv, growth, existing_allocation_bytes, new_allocation_bytes) in [
-        (PlatformVersion::get(14).expect("PV14"), 105, 156, 108),
-        (PlatformVersion::latest(), 7995, 8047, 8000),
+    // from 13 to 15 re-stores it compiled (format version 2), which grows it more; one jumping
+    // from 13 to 16 re-stores it as its typed definitions alone (format version 3), as a system
+    // contract is held from that version, which takes fewer bytes than it was stored in
+    for (pv, grows) in [
+        (
+            PlatformVersion::get(14).expect("PV14"),
+            Some((105, 156, 108)),
+        ),
+        (
+            PlatformVersion::get(15).expect("PV15"),
+            Some((8006, 8058, 8011)),
+        ),
+        (PlatformVersion::latest(), None),
     ] {
         for (flags, epoch) in [
             (StorageFlags::new_single_epoch(3, Some([0; 32])), 3),
@@ -399,6 +412,20 @@ fn should_preserve_token_history_flag_owners_and_allocation_epochs() {
                 .drive
                 .commit_transaction(tx, &pv.drive)
                 .expect("commit fixture flags");
+            // An epoch that stored bytes had a block, which recorded its protocol version:
+            // bytes an update frees are refunded at the rate of that version
+            let mut epochs = GroveDbOpBatch::new();
+            for stored_in in [3, 5, 7] {
+                epochs.push(
+                    Epoch::new(stored_in)
+                        .expect("epoch")
+                        .update_protocol_version_operation(13),
+                );
+            }
+            platform
+                .drive
+                .grove_apply_batch(epochs, false, None, &pv.drive)
+                .expect("record the protocol version of the epochs the flags name");
             let tx = platform.drive.grove.start_transaction();
             platform
                 .perform_events_on_first_block_of_protocol_change(
@@ -421,14 +448,40 @@ fn should_preserve_token_history_flag_owners_and_allocation_epochs() {
             let new_flags = StorageFlags::from_element_flags_ref(&new_flags)
                 .expect("decode flags")
                 .expect("nonempty flags");
+            assert_eq!(new_flags.owner_id(), flags.owner_id());
+            assert_eq!(new_flags.base_epoch(), flags.base_epoch());
+            let Some((growth, existing_allocation_bytes, new_allocation_bytes)) = grows else {
+                // Stored as its definitions the contract takes fewer bytes. The bytes freed
+                // come off the epochs that paid for them, the latest first, and no epoch is
+                // given any: here the few bytes a later epoch paid for are all freed
+                assert_eq!(bytes.first(), Some(&3));
+                assert_eq!(
+                    bytes,
+                    load_system_data_contract(SystemDataContract::TokenHistory, pv)
+                        .expect("token history contract")
+                        .serialize_to_storage_bytes(pv)
+                        .expect("stored token history contract")
+                );
+                assert!(bytes.len() < old_len);
+                assert_eq!(new_flags.epoch_index_map(), None);
+                assert_eq!(
+                    document_elements(&platform, documents_path(), Some(&tx)),
+                    documents
+                );
+                assert!(platform
+                    .drive
+                    .grove
+                    .verify_grovedb(Some(&tx), true, false, &pv.drive.grove_version)
+                    .expect("native integrity")
+                    .is_empty());
+                continue;
+            };
             assert_eq!(
                 bytes.len(),
                 old_len + growth,
                 "protocol version {}",
                 pv.protocol_version
             );
-            assert_eq!(new_flags.owner_id(), flags.owner_id());
-            assert_eq!(new_flags.base_epoch(), flags.base_epoch());
             if let Some(old_allocations) = flags.epoch_index_map() {
                 for (allocation_epoch, bytes) in old_allocations {
                     if *allocation_epoch != epoch {

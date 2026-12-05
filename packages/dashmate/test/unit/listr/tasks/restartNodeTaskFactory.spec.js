@@ -1,5 +1,6 @@
 import { Listr } from 'listr2';
 import restartNodeTaskFactory from '../../../../src/listr/tasks/restartNodeTaskFactory.js';
+import reindexNodeTaskFactory from '../../../../src/listr/tasks/reindexNodeTaskFactory.js';
 import getConfigMock from '../../../../src/test/mock/getConfigMock.js';
 
 describe('restartNodeTask', () => {
@@ -48,6 +49,32 @@ describe('restartNodeTask', () => {
     expect(startNodeTask).to.have.not.been.called();
   });
 
+  it('should keep the existing build and stop order when reindex uses restart', async function it() {
+    config.get.withArgs('dashmate.helper.docker.build.enabled').returns(true);
+    const writeConfig = this.sinon.stub();
+    const stopError = new Error('stop refused');
+    stopNodeTask.throws(stopError);
+    dockerCompose.isNodeRunning = this.sinon.stub().resolves(true);
+    dockerCompose.pullMissingImages.rejects(new Error('registry unavailable'));
+    const reindex = reindexNodeTaskFactory(
+      dockerCompose,
+      startNodeTask,
+      restartNodeTask,
+      null,
+      null,
+      null,
+      () => 'reindex=1',
+      null,
+      writeConfig,
+    );
+
+    expect(await reindex(config).run({ isForce: true }).catch((error) => error)).to.equal(stopError);
+    expect(writeConfig).to.have.been.calledBefore(buildServicesTask);
+    expect(buildServicesTask).to.have.been.calledBefore(stopNodeTask);
+    expect(dockerCompose.pullMissingImages).not.to.have.been.called();
+    expect(startNodeTask).not.to.have.been.called();
+  });
+
   it('should make sure all images are present before stopping the node', async () => {
     await restartNodeTask(config).run({});
 
@@ -57,6 +84,14 @@ describe('restartNodeTask', () => {
     expect(dockerCompose.pullMissingImages).to.have.been.calledBefore(stopNodeTask);
     expect(stopNodeTask).to.have.been.calledOnceWithExactly(config);
     expect(startNodeTask).to.have.been.calledOnceWithExactly(config);
+  });
+
+  it('should pass the last restart check to the stop task', async () => {
+    const beforeStop = () => {};
+
+    await restartNodeTask(config, { beforeStop }).run({});
+
+    expect(stopNodeTask).to.have.been.calledOnceWithExactly(config, { beforeStop });
   });
 
   it('should not pull images of services a platform only restart leaves alone', async () => {

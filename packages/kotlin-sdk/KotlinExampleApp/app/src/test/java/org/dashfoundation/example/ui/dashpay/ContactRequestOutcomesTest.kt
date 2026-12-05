@@ -3,6 +3,8 @@ package org.dashfoundation.example.ui.dashpay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
+import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.example.ui.wallet.shieldedOperationMayHaveGoneThrough
 import org.junit.Assert.assertEquals
@@ -29,7 +31,10 @@ class ContactRequestOutcomesTest {
 
     @Test
     fun shouldKeepAnUnconfirmedPrivateSubmissionPending() {
-        val error = DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed("result could not be confirmed")
+        val error = DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed(
+            "result could not be confirmed",
+            classed(PaymentDelivery.MAYBE_SENT),
+        )
         assertEquals(
             ContactRequestSubmissionOutcome.MayHaveGoneThrough,
             ContactRequestSubmissionOutcome.of(error),
@@ -45,19 +50,88 @@ class ContactRequestOutcomesTest {
      */
     @Test
     fun shouldKeepAnUnconfirmedStateTransitionPending() {
-        val wallet = DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed("result could not be confirmed")
+        val wallet = DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed(
+            "result could not be confirmed",
+            classed(PaymentDelivery.MAYBE_SENT),
+        )
         val sdk = DashSdkError.StateTransitionResultUnconfirmed("result could not be confirmed")
         assertEquals(ContactRequestSubmissionOutcome.MayHaveGoneThrough, ContactRequestSubmissionOutcome.of(wallet))
         assertEquals(ContactRequestSubmissionOutcome.MayHaveGoneThrough, ContactRequestSubmissionOutcome.of(sdk))
         assertTrue(shieldedOperationMayHaveGoneThrough(wallet))
         assertTrue(
             shieldedOperationMayHaveGoneThrough(
-                DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed("not proved"),
+                DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed(
+                    "not proved",
+                    classed(PaymentDelivery.MAYBE_SENT),
+                ),
             ),
         )
         assertFalse(
             shieldedOperationMayHaveGoneThrough(
-                DashSdkError.PlatformWallet.ShieldedBroadcastFailed("never sent"),
+                DashSdkError.PlatformWallet.ShieldedBroadcastFailed(
+                    "never sent",
+                    classed(PaymentDelivery.NOT_SENT),
+                ),
+            ),
+        )
+    }
+
+    /**
+     * A shielded send and a contact request read the native payment class,
+     * not the error's type: any type the wallet classed as maybe sent or
+     * holding a lock may have gone through, and an unconfirmed type it
+     * classed as not sent does not.
+     */
+    @Test
+    fun shouldReadThePaymentClassNotTheErrorType() {
+        val maybeSent = DashSdkError.PlatformWallet.WalletOperation(
+            "verdict after a dispatch",
+            classed(PaymentDelivery.MAYBE_SENT),
+        )
+        val lockHeld = DashSdkError.PlatformWallet.WalletOperation("lock held", classed(PaymentDelivery.LOCK_HELD))
+        val notSent = DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed(
+            "never sent",
+            classed(PaymentDelivery.NOT_SENT),
+        )
+        assertTrue(shieldedOperationMayHaveGoneThrough(maybeSent))
+        assertTrue(shieldedOperationMayHaveGoneThrough(lockHeld))
+        assertFalse(shieldedOperationMayHaveGoneThrough(notSent))
+        // An SDK error with no class (a timeout, a network error) is
+        // unresolved, as on every payment screen: it may have gone through.
+        // Only a throwable that is not an SDK error (the screen's own check)
+        // did not.
+        assertTrue(shieldedOperationMayHaveGoneThrough(DashSdkError.Timeout("proof wait timed out")))
+        assertTrue(shieldedOperationMayHaveGoneThrough(DashSdkError.NetworkError("connection reset")))
+        assertFalse(shieldedOperationMayHaveGoneThrough(IllegalArgumentException("amount is zero")))
+        assertEquals(ContactRequestSubmissionOutcome.MayHaveGoneThrough, ContactRequestSubmissionOutcome.of(maybeSent))
+        assertEquals(ContactRequestSubmissionOutcome.MayHaveGoneThrough, ContactRequestSubmissionOutcome.of(lockHeld))
+        assertEquals(ContactRequestSubmissionOutcome.Failed(notSent.message!!), ContactRequestSubmissionOutcome.of(notSent))
+    }
+
+    /**
+     * Both contact-request holds keep their own outcome so the screens mark
+     * the contact pending, whatever their class: the wallet classes the
+     * private hold as not sent and not retryable (an earlier request blocks
+     * it) and the public one as maybe sent.
+     */
+    @Test
+    fun shouldKeepAHoldsOutcomeOverItsPaymentClass() {
+        assertEquals(
+            ContactRequestSubmissionOutcome.PrivateRequestPending,
+            ContactRequestSubmissionOutcome.of(
+                DashSdkError.PlatformWallet.PrivateContactRequestPending(
+                    "held",
+                    classed(PaymentDelivery.NOT_SENT, retryable = false),
+                ),
+            ),
+        )
+        assertEquals(
+            ContactRequestSubmissionOutcome.PublicRequestUnconfirmed,
+            ContactRequestSubmissionOutcome.of(
+                DashSdkError.PlatformWallet.PublicContactRequestUnconfirmed(
+                    "held",
+                    classed(PaymentDelivery.MAYBE_SENT),
+                ),
             ),
         )
     }
@@ -590,7 +664,10 @@ class ContactRequestOutcomesTest {
         // wallet holds the pair, the signed transition kept.
         wallet.publicUnconfirmed = setOf("01")
         val accepted = ContactRequestSubmissionOutcome.of(
-            DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed("result could not be confirmed"),
+            DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed(
+                "result could not be confirmed",
+                classed(PaymentDelivery.MAYBE_SENT),
+            ),
         )
         assertEquals(ContactRequestSubmissionOutcome.MayHaveGoneThrough, accepted)
         snapshot = snapshot.withOutcome(accepted, "01")
@@ -637,6 +714,93 @@ class ContactRequestOutcomesTest {
         assertNull(rowMessage(snapshot, "01"))
     }
 
+    /**
+     * With "Send privately" on, Add Contact's collision dialog accepts with a
+     * private reply, paid from the shielded balance, and says so.
+     */
+    @Test
+    fun shouldAcceptACollisionPrivatelyWhenSendPrivatelyIsOn() {
+        val accept = CollisionAccept.of(sendPrivately = true)
+        assertEquals(CollisionAccept.PrivateReply, accept)
+        assertEquals("Accept privately", accept.buttonTitle)
+        assertEquals(
+            "This person already sent you a request. Accept it with a private reply instead? " +
+                "The reply is paid from this wallet's shielded balance, and no public request " +
+                "names you as its sender.",
+            accept.message,
+        )
+    }
+
+    /** With it off, the dialog leaves the reply to the wallet, which replies the way the request came. */
+    @Test
+    fun shouldAcceptACollisionInKindWhenSendPrivatelyIsOff() {
+        val accept = CollisionAccept.of(sendPrivately = false)
+        assertEquals(CollisionAccept.ReplyInKind, accept)
+        assertEquals("Accept", accept.buttonTitle)
+        assertEquals("This person already sent you a request. Accept it instead?", accept.message)
+    }
+
+    /**
+     * Add Contact fixes the submission at the tap: turning "Send privately"
+     * off, editing the label or picking another name afterwards does not
+     * change the request, the collision accept or the notice.
+     */
+    @Test
+    fun shouldKeepTheChoicesMadeAtTheTapThroughLaterEdits() {
+        val recipient = byteArrayOf(1, 2, 3)
+        var sendPrivately = true
+        var label = "  Main wallet "
+        var dpns: String? = "alice"
+        val submission = ContactRequestSubmission.of(recipient, sendPrivately, label, dpns)
+        sendPrivately = false
+        label = "Other"
+        dpns = "bob"
+        recipient[0] = 9
+
+        assertTrue(submission.sendPrivately)
+        assertEquals("Main wallet", submission.accountLabel)
+        assertEquals("alice", submission.dpnsLabel)
+        assertEquals(1.toByte(), submission.recipient[0])
+        assertEquals(CollisionAccept.PrivateReply, submission.collisionAccept)
+        assertFalse(sendPrivately)
+        assertEquals("Other", label)
+        assertEquals("bob", dpns)
+    }
+
+    /** A private submission that may have gone through names the read that shows it; a public one the next sync. */
+    @Test
+    fun shouldNameThePrivateReadForAPrivateSubmissionThatMayHaveGoneThrough() {
+        val private = ContactRequestSubmission.of(byteArrayOf(1), sendPrivately = true, accountLabel = "", dpnsLabel = null)
+        assertNull(private.accountLabel)
+        assertEquals(
+            "This may have gone through. It shows up once private requests are read: pull to refresh " +
+                "on Requests, or tap Sync private requests on Add Contact. Do not submit it again.",
+            private.mayHaveGoneThroughMessage,
+        )
+        val public = ContactRequestSubmission.of(byteArrayOf(1), sendPrivately = false, accountLabel = "", dpnsLabel = null)
+        assertEquals(ContactRequestSubmissionOutcome.MAY_HAVE_GONE_THROUGH_MESSAGE, public.mayHaveGoneThroughMessage)
+        assertEquals(CollisionAccept.ReplyInKind, public.collisionAccept)
+    }
+
+    /**
+     * An accept that may have gone through never points at the public sync
+     * alone: an in-kind accept may have replied privately.
+     */
+    @Test
+    fun shouldPointAnAcceptThatMayHaveGoneThroughAtAReadOfPrivateRequests() {
+        val inKind = ContactRequestSubmission.of(byteArrayOf(1), sendPrivately = false, accountLabel = "", dpnsLabel = null)
+        assertEquals(
+            "This may have gone through. It shows up once Requests is refreshed: pull to refresh on " +
+                "Requests, which reads public and private requests. Do not submit it again.",
+            inKind.acceptMayHaveGoneThroughMessage,
+        )
+        val private = ContactRequestSubmission.of(byteArrayOf(1), sendPrivately = true, accountLabel = "", dpnsLabel = null)
+        assertEquals(
+            ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
+            private.acceptMayHaveGoneThroughMessage,
+        )
+    }
+
     /** An unconfirmed submission marks only its own contact, and a read that does not cover it leaves the mark. */
     @Test
     fun shouldKeepAnUnconfirmedSubmissionAReadDidNotCover() {
@@ -672,6 +836,19 @@ class ContactRequestOutcomesTest {
         assertTrue(cancelled)
     }
 }
+
+/** The native exception a wallet failure carries, with the payment class the wallet gave it. */
+private fun classed(
+    delivery: PaymentDelivery,
+    retryable: Boolean = delivery == PaymentDelivery.NOT_SENT,
+): DashSDKException =
+    DashSDKException(
+        code = 0,
+        message = "classed",
+        consensusError = null,
+        paymentDelivery = delivery,
+        retryable = retryable,
+    )
 
 /** A read of both holds that found [contacts] held for a private request and none awaiting a public request's outcome. */
 private fun privatelyHeld(vararg contacts: String): ContactRequestHolds =

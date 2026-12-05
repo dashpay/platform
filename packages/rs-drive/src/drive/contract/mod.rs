@@ -18,6 +18,10 @@ pub(crate) mod get_fetch;
 mod insert;
 #[cfg(feature = "server")]
 mod migration;
+#[cfg(feature = "server")]
+pub use migration::{
+    ContractKeptInState, ContractsRewrittenAsDefinitions, KEPT_CONTRACTS_REPORTED,
+};
 /// The banlist and the suspension list a moderated contract keeps.
 pub mod moderation;
 #[cfg(feature = "server")]
@@ -143,8 +147,15 @@ mod tests {
     }
 
     pub(in crate::drive::contract) fn setup_reference_contract() -> (Drive, DataContract) {
-        let drive: Drive = setup_drive_with_initial_state_structure(None);
-        let platform_version = PlatformVersion::latest();
+        setup_reference_contract_at(PlatformVersion::latest())
+    }
+
+    /// [`setup_reference_contract`] with the drive and the contract set up at
+    /// `platform_version`.
+    pub(in crate::drive::contract) fn setup_reference_contract_at(
+        platform_version: &PlatformVersion,
+    ) -> (Drive, DataContract) {
+        let drive: Drive = setup_drive_with_initial_state_structure(Some(platform_version));
 
         let contract_path = "tests/supporting_files/contract/references/references.json";
 

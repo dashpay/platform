@@ -157,6 +157,36 @@
       "is_tree": false,
       "is_opaque": false,
       "is_reference": false
+    },
+    {
+      "name": "ProvableCountProvableBigSumTree",
+      "is_tree": true,
+      "is_opaque": false,
+      "is_reference": false
+    },
+    {
+      "name": "CountBigSumTree",
+      "is_tree": true,
+      "is_opaque": false,
+      "is_reference": false
+    },
+    {
+      "name": "ProvableBigSumTree",
+      "is_tree": true,
+      "is_opaque": false,
+      "is_reference": false
+    },
+    {
+      "name": "ProvableBigSumIndexedTree",
+      "is_tree": true,
+      "is_opaque": false,
+      "is_reference": false
+    },
+    {
+      "name": "ProvableCountProvableBigSumIndexedTree",
+      "is_tree": true,
+      "is_opaque": false,
+      "is_reference": false
     }
   ],
   "flag_kinds": [
@@ -3015,7 +3045,11 @@
                           "CountSumTree",
                           "ProvableCountSumTree",
                           "ProvableCountProvableSumTree",
-                          "PrivateDocumentStore"
+                          "PrivateDocumentStore",
+                          "BigSumTree",
+                          "ProvableBigSumTree",
+                          "CountBigSumTree",
+                          "ProvableCountProvableBigSumTree"
                         ],
                         "kinds_note": "Chosen by the document type's documentsCountable and documentsSummable settings; see primary_key_tree_type.rs. A private document store for a private type; see private_document_store.rs.",
                         "flags": [
@@ -3263,7 +3297,11 @@
                           "ProvableCountProvableSumTree",
                           "ProvableCountIndexedTree",
                           "ProvableSumIndexedTree",
-                          "ProvableCountProvableSumIndexedTree"
+                          "ProvableCountProvableSumIndexedTree",
+                          "ProvableBigSumTree",
+                          "ProvableCountProvableBigSumTree",
+                          "ProvableBigSumIndexedTree",
+                          "ProvableCountProvableBigSumIndexedTree"
                         ],
                         "kinds_note": "A plain tree unless the index is range countable, range summable or ranked, or the level carries a ranking's counts or sums up to an earlier level; see ranked_index_tree_type.rs.",
                         "flags": [
@@ -3295,7 +3333,10 @@
                               "CountSumTree",
                               "ProvableCountSumTree",
                               "ProvableCountProvableSumTree",
-                              "SumItem"
+                              "SumItem",
+                              "BigSumTree",
+                              "CountBigSumTree",
+                              "ProvableCountProvableBigSumTree"
                             ],
                             "kinds_note": "A plain tree unless the index is countable or summable, so each value carries its count or sum. At the last property of a summableOffCountIndex index, a sum item counting the source index's entries for the value, in place of the tree.",
                             "flags": [
@@ -3326,7 +3367,11 @@
                                   "ProvableCountSumTree",
                                   "ProvableCountProvableSumTree",
                                   "Reference",
-                                  "ReferenceWithSumItem"
+                                  "ReferenceWithSumItem",
+                                  "BigSumTree",
+                                  "ProvableBigSumTree",
+                                  "CountBigSumTree",
+                                  "ProvableCountProvableBigSumTree"
                                 ],
                                 "kinds_note": "The end of an index: a tree of members, or for a unique index the one reference itself.",
                                 "flags": [
@@ -3395,7 +3440,11 @@
                                   "ProvableCountProvableSumTree",
                                   "ProvableCountIndexedTree",
                                   "ProvableSumIndexedTree",
-                                  "ProvableCountProvableSumIndexedTree"
+                                  "ProvableCountProvableSumIndexedTree",
+                                  "ProvableBigSumTree",
+                                  "ProvableCountProvableBigSumTree",
+                                  "ProvableBigSumIndexedTree",
+                                  "ProvableCountProvableBigSumIndexedTree"
                                 ],
                                 "kinds_note": "A plain tree unless the index is range countable, range summable or ranked, or the level carries a ranking's counts or sums up to an earlier level; see ranked_index_tree_type.rs.",
                                 "flags": [
@@ -5658,11 +5707,11 @@
                   "EpochOwned",
                   "None"
                 ],
-                "flags_note": "The owner is the identity whose contested document started the poll. A yes/no poll is opened by the system and carries none.",
+                "flags_note": "The owner is the identity whose contested document started the poll. A yes/no poll is opened by the system and carries none, and so does a contest the system lists under the left open end date.",
                 "since": 1,
                 "presence": "always",
                 "source": "packages/rs-drive/src/drive/votes/paths.rs",
-                "description": "The polls ending at this time.",
+                "description": "The polls ending at this time. The last key, VOTE_POLLS_LEFT_OPEN_END_DATE (i64::MAX), is a time no block reaches: it lists the contests whose end left them open because the winner could not be awarded its document (protocol version 15). Such a contest keeps its contenders, documents, votes, record and prefunded balance.",
                 "children": [
                   {
                     "id": "votes.end_date_queries.end_date.poll",
@@ -5683,12 +5732,111 @@
                       "EpochOwned",
                       "None"
                     ],
-                    "flags_note": "The owner is the identity whose contested document started the poll. A yes/no poll is opened by the system and carries none.",
+                    "flags_note": "The owner is the identity whose contested document started the poll. A yes/no poll is opened by the system and carries none, and so does a contest the system lists under the left open end date.",
                     "value": "serialized VotePoll",
                     "since": 1,
                     "presence": "always",
                     "source": "packages/rs-drive/src/drive/votes/paths.rs",
                     "description": "One poll ending at this time.",
+                    "children": []
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "votes.emergency_switches",
+            "key": {
+              "type": "fixed",
+              "hex": "73",
+              "label": "EmergencySwitches",
+              "constant": "EMERGENCY_SWITCHES_TREE_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 16,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/votes/emergency_switch/paths.rs",
+            "description": "Emergency switches: off switches for single features, defined in code and flipped by the evonodes. A share of the evonodes pauses the feature a switch gates, and a larger share turns it off.",
+            "children": [
+              {
+                "id": "votes.emergency_switches.statuses",
+                "key": {
+                  "type": "fixed",
+                  "hex": "00",
+                  "label": "EmergencySwitchStatuses",
+                  "constant": "EMERGENCY_SWITCH_STATUSES_TREE_KEY"
+                },
+                "kinds": [
+                  "Tree"
+                ],
+                "since": 16,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/votes/emergency_switch/paths.rs",
+                "description": "Where each switch stands. A switch nobody has voted on has no entry: its status is the default one.",
+                "children": [
+                  {
+                    "id": "votes.emergency_switches.statuses.status",
+                    "key": {
+                      "type": "dynamic",
+                      "name": "switch_id",
+                      "matcher": {
+                        "type": "len",
+                        "len": 2
+                      },
+                      "encoding": "u16_be",
+                      "description": "The switch's id: its position in the EmergencySwitch enum, u16 big endian"
+                    },
+                    "kinds": [
+                      "Item"
+                    ],
+                    "value": "serialized EmergencySwitchStatus",
+                    "since": 16,
+                    "presence": "always",
+                    "source": "packages/rs-drive/src/drive/votes/emergency_switch/paths.rs",
+                    "description": "How many evonodes had the switch flipped when a block last advanced it, which of its pauses have fired, until when the feature is paused, and since when it is off.",
+                    "children": []
+                  }
+                ]
+              },
+              {
+                "id": "votes.emergency_switches.flips",
+                "key": {
+                  "type": "fixed",
+                  "hex": "01",
+                  "label": "EmergencySwitchFlips",
+                  "constant": "EMERGENCY_SWITCH_FLIPS_TREE_KEY"
+                },
+                "kinds": [
+                  "Tree"
+                ],
+                "since": 16,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/votes/emergency_switch/paths.rs",
+                "description": "Each evonode's flip of each switch. The flips of one switch are the keys that start with its id.",
+                "children": [
+                  {
+                    "id": "votes.emergency_switches.flips.flip",
+                    "key": {
+                      "type": "dynamic",
+                      "name": "switch_id_and_pro_tx_hash",
+                      "matcher": {
+                        "type": "len",
+                        "len": 34
+                      },
+                      "encoding": "raw",
+                      "description": "The switch's id, u16 big endian, followed by the evonode's pro tx hash"
+                    },
+                    "kinds": [
+                      "Item"
+                    ],
+                    "value": "serialized EmergencySwitchFlip",
+                    "since": 16,
+                    "presence": "always",
+                    "source": "packages/rs-drive/src/drive/votes/emergency_switch/paths.rs",
+                    "description": "Whether the evonode has the switch flipped, and how many times it changed that. Stays when the flip is withdrawn, and is dropped when the masternode leaves the list.",
                     "children": []
                   }
                 ]
@@ -6746,7 +6894,10 @@
           "hex": "63"
         },
         "right": {
-          "hex": "65"
+          "hex": "65",
+          "right": {
+            "hex": "73"
+          }
         }
       }
     },
@@ -6798,6 +6949,15 @@
         },
         "right": {
           "hex": "03"
+        }
+      }
+    },
+    "votes.emergency_switches": {
+      "origin": "genesis@16",
+      "tree": {
+        "hex": "00",
+        "right": {
+          "hex": "01"
         }
       }
     },

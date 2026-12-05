@@ -1,10 +1,17 @@
 mod equal_ignoring_time_based_fields;
+mod held_definitions;
 mod registration_cost;
 pub mod schema;
 #[cfg(feature = "validation")]
+pub mod validate_compiled_size;
+#[cfg(feature = "validation")]
 pub mod validate_document;
 #[cfg(feature = "validation")]
+pub mod validate_gained_requirements;
+#[cfg(feature = "validation")]
 pub mod validate_groups;
+#[cfg(feature = "validation")]
+pub mod validate_no_transient_summed_property;
 #[cfg(feature = "validation")]
 pub mod validate_schema_patterns;
 #[cfg(feature = "validation")]

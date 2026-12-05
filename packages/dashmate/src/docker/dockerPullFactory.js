@@ -32,9 +32,10 @@ export default function dockerPullFactory(docker) {
    * @param {string} image
    * @param {function} [onProgress] - called with every pull stream message, its
    *                                  text made safe to print
+   * @param {string} [platform] - target OS/architecture for the image pull
    * @return {Promise<*>}
    */
-  function dockerPull(image, onProgress = undefined) {
+  function dockerPull(image, onProgress = undefined, platform = undefined) {
     const onSafeProgress = onProgress && ((message) => onProgress(
       Object.fromEntries(Object.entries(message ?? {}).map(([key, value]) => (
         [key, sanitizeRemoteText(value)]
@@ -42,7 +43,7 @@ export default function dockerPullFactory(docker) {
     ));
 
     return new Promise((resolve, reject) => {
-      docker.pull(image, (err, stream) => {
+      const onPull = (err, stream) => {
         if (err) {
           reject(sanitizeError(err));
 
@@ -68,7 +69,13 @@ export default function dockerPullFactory(docker) {
 
           resolve(output);
         }, onSafeProgress);
-      });
+      };
+
+      if (platform) {
+        docker.pull(image, { platform }, onPull);
+      } else {
+        docker.pull(image, onPull);
+      }
     });
   }
 

@@ -14,6 +14,8 @@ pub const CONTRACT_VERSIONS_V3: DPPContractVersions = DPPContractVersions {
         default_current_version: 1,
     },
     contract_storage_serialization_version: 1,
+    contract_transition_serialization_version: 1,
+    contract_client_serialization_version: 0,
     contract_storage_document_type_version: 0,
     contract_structure_version: 1,
     created_data_contract_structure: 0,
@@ -32,6 +34,9 @@ pub const CONTRACT_VERSIONS_V3: DPPContractVersions = DPPContractVersions {
         equal_ignoring_time_fields: 0,
         registration_cost: 1,
         validate_schema_patterns: None,
+        validate_no_transient_summed_property: None,
+        validate_gained_requirements: None,
+        validate_compiled_size: 0,
     },
     document_type_versions: DocumentTypeVersions {
         index_versions: DocumentTypeIndexVersions {
@@ -40,6 +45,8 @@ pub const CONTRACT_VERSIONS_V3: DPPContractVersions = DPPContractVersions {
         class_method_versions: DocumentTypeClassMethodVersions {
             try_from_schema: 1,
             create_document_types_from_document_schemas: 1,
+            try_from_definition: None,
+            create_document_types_from_definitions: None,
         },
         structure_version: 0,
         schema: DocumentTypeSchemaVersions {

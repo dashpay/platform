@@ -13,6 +13,7 @@ use dpp::identity::PartialIdentity;
 use dpp::prelude::{AddressNonce, UserFeeIncrease};
 
 use dpp::version::PlatformVersion;
+use drive::drive::votes::resolved::votes::ResolvedVote;
 use drive::state_transition_action::StateTransitionAction;
 
 use crate::execution::types::execution_operation::ValidationOperation;
@@ -187,7 +188,6 @@ pub(in crate::execution) enum ExecutionEvent<'a> {
         additional_fixed_fee_cost: Option<Credits>,
     },
     /// A drive event that is free
-    #[allow(dead_code)] // TODO investigate why `variant `Free` is never constructed`
     Free {
         /// the operations that should be performed
         operations: Vec<DriveOperation<'a>>,
@@ -343,9 +343,19 @@ impl ExecutionEvent<'_> {
                     )))
                 }
             }
-            StateTransitionAction::MasternodeVoteAction(_) => {
+            StateTransitionAction::MasternodeVoteAction(ref masternode_vote_action) => {
+                // A vote on an emergency switch (protocol version 16) answers no poll, so no
+                // fund pays for it: it is free, and bounded by how many times an evonode may
+                // change its flip.
+                let is_free = matches!(
+                    masternode_vote_action.vote_ref(),
+                    ResolvedVote::EmergencySwitchVote(_)
+                );
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
+                if is_free {
+                    return Ok(ExecutionEvent::Free { operations });
+                }
 
                 Ok(ExecutionEvent::PaidFixedCost {
                     operations,

@@ -1,4 +1,5 @@
 import { promises as fsPromises } from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -6,11 +7,10 @@ import { INSTALL_METHODS } from '../../../src/update/detectInstallMethod.js';
 import upgradePackage, {
   assertArgv,
   ensureRootAccess,
-  isRunningAsRoot,
   PackageUpgradeError,
   PACKAGE_STATE,
   ROOT_ACCESS,
-  RUNNING_AS_ROOT_WARNING,
+  refreshAptLists,
   UPGRADE_STEP,
 } from '../../../src/update/upgradePackage.js';
 
@@ -31,6 +31,8 @@ const NODE_EXEC_PATH = `${NPM_PREFIX}/bin/node`;
 
 const VERSION = '4.2.0';
 const DEB_VERSION = '4.2.0-1';
+const REGISTRY_URL = 'https://registry.npmjs.org/';
+const NPM_INSTALL_MANUALLY = `npm install -g --prefix ${NPM_PREFIX} --registry ${REGISTRY_URL} dashmate@${VERSION}`;
 
 /**
  * The complete argv of the privileged apt invocation, written out rather than derived.
@@ -43,8 +45,6 @@ const APT_ARGS = [
   '--only-upgrade',
   '--no-remove',
   '-y',
-  '-o', 'Dir::Etc::sourcelist=/etc/apt/sources.list.d/dashmate.sources',
-  '-o', 'Dir::Etc::sourceparts=/dev/null',
   '-o', 'DPkg::Lock::Timeout=600',
   '-o', 'Dpkg::Options::=--force-confold',
   `dashmate=${DEB_VERSION}`,
@@ -59,11 +59,52 @@ const APT_ENV_ARGS = [
   'LC_ALL=C',
   'DEBIAN_FRONTEND=noninteractive',
   APT_GET,
-  ...APT_ARGS,
 ];
 
-const SUDO_APT_ARGV = ['-n', '--', ...APT_ENV_ARGS];
-const SUDO_PREFLIGHT_ARGV = ['-n', '-l', '--', ...APT_ENV_ARGS];
+const SUDO_APT_ARGV = ['-n', '--', ...APT_ENV_ARGS, ...APT_ARGS];
+const SUDO_PREFLIGHT_ARGV = ['-n', '-l', '-l', '--', ...APT_ENV_ARGS, ...APT_ARGS];
+const REFRESH_ARGS = ['update', '--error-on=any'];
+const SUDO_REFRESH_PROBE_ARGV = ['-n', '-l', '-l', '--', ...APT_ENV_ARGS, ...REFRESH_ARGS];
+const SUDO_REFRESH_ARGV = ['-n', '--', ...APT_ENV_ARGS, ...REFRESH_ARGS];
+const SUDO_NOPASSWD_ENTRY = [
+  'Sudoers entry: /etc/sudoers.d/dashmate',
+  '    RunAsUsers: root',
+  '    Options: !authenticate',
+  '    Commands:',
+  '        /usr/bin/env -i ...',
+  '    Matched: /usr/bin/env -i ...',
+].join('\n');
+const SUDO_PASSWD_OVERRIDE_ENTRY = [
+  'Sudoers entry: /etc/sudoers.d/dashmate',
+  '    RunAsUsers: root',
+  '    Options: !authenticate, authenticate',
+  '    Commands:',
+  '        /usr/bin/env -i ...',
+  '    Matched: /usr/bin/env -i ...',
+].join('\n');
+const SUDO_WRAPPED_NOPASSWD_ENTRY = [
+  'Sudoers entry: /etc/sudoers.d/dashmate',
+  '    RunAsUsers: root',
+  '    Options: setenv, noexec,',
+  '        !authenticate',
+  '    Commands:',
+  '        /usr/bin/env -i ...',
+  '    Matched: /usr/bin/env -i ...',
+].join('\n');
+const SUDO_WRAPPED_PASSWD_OVERRIDE_ENTRY = [
+  'Sudoers entry: /etc/sudoers.d/dashmate',
+  '    RunAsUsers: root',
+  '    Options: setenv, !authenticate,',
+  '        authenticate',
+  '    Commands:',
+  '        /usr/bin/env -i ...',
+  '    Matched: /usr/bin/env -i ...',
+].join('\n');
+const MANUAL_APT_UPDATE = ['sudo apt-get update', 'sudo apt-get install --only-upgrade dashmate'];
+const MANUAL_APT_UPDATE_PINNED = [
+  MANUAL_APT_UPDATE[0],
+  `${MANUAL_APT_UPDATE[1]}=${DEB_VERSION}`,
+];
 
 /**
  * An environment of the kind a real operator shell hands us: the variables the module must pass
@@ -218,9 +259,7 @@ describe('upgradePackage', () => {
       const [apt] = invocationsOf(ENV);
 
       // env still rebuilds the environment: sudo is not the only way something can be inherited
-      expect([ENV, ...apt.args]).to.deep.equal(APT_ENV_ARGS.map(
-        (arg) => (arg === 'HOME=/root' ? 'HOME=/home/dash' : arg),
-      ));
+      expect([ENV, ...apt.args]).to.deep.equal([...APT_ENV_ARGS, ...APT_ARGS]);
     });
 
     it('should audit dpkg before it touches the package', async () => {
@@ -343,7 +382,7 @@ describe('upgradePackage', () => {
       expect(error.packageState).to.equal(PACKAGE_STATE.INTACT);
     });
 
-    it('should name the scoping when apt cannot resolve a dependency from our sources alone', async () => {
+    it('should explain dependency failures reported by apt', async () => {
       stubFailingApt({
         exitCode: 100,
         stderr: 'The following packages have unmet dependencies:\n dashmate : Depends: libssl3 but it is not installable',
@@ -351,18 +390,17 @@ describe('upgradePackage', () => {
 
       const error = await expect(upgrade()).to.be.rejectedWith(PackageUpgradeError);
 
-      expect(error.message).to.include('scoped to the dashmate repository');
+      expect(error.message).to.include('could not resolve package dependencies');
       expect(error.instructions).to.include('sudo apt-get install --only-upgrade dashmate=4.2.0-1');
     });
 
-    it('should tell the operator to fix sudoers, not their password, when sudo refuses the command', async () => {
+    it('should give manual recovery commands when sudo refuses the install', async () => {
       stubFailingApt({ exitCode: 1, stderr: SUDOERS_REFUSAL });
 
       const error = await expect(upgrade()).to.be.rejectedWith(PackageUpgradeError);
 
       expect(error.message).to.include('sudoers policy');
-      // the rule has to name env, because that is what sudo is asked to run
-      expect(error.instructions.join('\n')).to.include(`Add to sudoers: <user> ALL=(root) NOPASSWD: ${ENV} -i`);
+      expect(error.instructions).to.include.members(MANUAL_APT_UPDATE_PINNED);
     });
 
     it('should report the package state as uncertain when dashmate no longer runs after apt failed', async () => {
@@ -445,7 +483,9 @@ describe('upgradePackage', () => {
 
       const [npm] = invocationsOf(NPM_PATH);
 
-      expect(npm.args).to.deep.equal(['install', '-g', `dashmate@${VERSION}`]);
+      expect(npm.args).to.deep.equal([
+        'install', '-g', '--prefix', NPM_PREFIX, '--registry', REGISTRY_URL, `dashmate@${VERSION}`,
+      ]);
     });
 
     it('should verify the upgrade by running the installed binary when the manifest cannot be read', async () => {
@@ -457,16 +497,42 @@ describe('upgradePackage', () => {
 
       expect(result.installedVersion).to.equal(VERSION);
       expect(result.verifiedBy).to.equal(`${NPM_BIN_PATH} --version`);
+      expect(invocationsOf(NPM_BIN_PATH)[0].options.env.PATH.split(':')[0]).to.equal(path.dirname(NODE_EXEC_PATH));
     });
 
-    it('should report an npm upgrade performed as root, which the rest of the update must not continue from', async () => {
+    it('should install from the selected registry in the prefix verification reads', async () => {
+      readFile.withArgs(NPM_MANIFEST_PATH).resolves(JSON.stringify({ version: VERSION }));
+      const registryUrl = 'https://mirror.example.com/npm/';
+
+      await upgradeNpm({ registryUrl });
+
+      expect(invocationsOf(NPM_PATH)[0].args).to.deep.equal([
+        'install', '-g', '--prefix', NPM_PREFIX, '--registry', registryUrl, `dashmate@${VERSION}`,
+      ]);
+      expect(readFile).to.have.been.calledOnceWith(NPM_MANIFEST_PATH);
+    });
+
+    it('should preserve a prefix containing spaces and Unicode in npm arguments and recovery', async () => {
+      const prefix = '/home/dash/Préfixe npm';
+      pathExists.withArgs(path.join(prefix, 'bin', 'npm')).resolves(true);
+      runCommand.withArgs(path.join(prefix, 'bin', 'npm')).resolves(commandResult({ exitCode: 1 }));
+
+      const error = await expect(upgradeNpm({ npmGlobalPrefix: prefix, binPath: null }))
+        .to.be.rejectedWith(PackageUpgradeError);
+
+      expect(error.instructions).to.include(
+        `npm install -g --prefix '${prefix}' --registry ${REGISTRY_URL} dashmate@${VERSION}`,
+      );
+      expect(runCommand.firstCall.args[1]).to.include(prefix);
+    });
+
+    it('should allow npm upgrades as root', async () => {
       readFile.withArgs(NPM_MANIFEST_PATH).resolves(JSON.stringify({ version: VERSION }));
 
       const result = await upgradeNpm({ euid: 0 });
 
       expect(result.elevation).to.equal(ROOT_ACCESS.ALREADY_ROOT);
-      expect(result.warnings).to.include(RUNNING_AS_ROOT_WARNING);
-      expect(result.warnings.join(' ')).to.include('/root/.dashmate');
+      expect(result.warnings).to.deep.equal([]);
     });
 
     it('should fail when npm exits 0 but the installed version is not the one requested', async () => {
@@ -480,7 +546,7 @@ describe('upgradePackage', () => {
     });
 
     it('should not report an upgrade it could not verify as done, and not call it broken either', async () => {
-      const error = await expect(upgradeNpm({ npmGlobalPrefix: null, binPath: null }))
+      const error = await expect(upgradeNpm({ binPath: null }))
         .to.be.rejectedWith(PackageUpgradeError);
 
       expect(error.step).to.equal(UPGRADE_STEP.VERIFY_INSTALLED_VERSION);
@@ -488,7 +554,7 @@ describe('upgradePackage', () => {
       expect(error.message).to.include('probably did happen');
     });
 
-    it('should print the sudo form of the command when npm cannot write to its global prefix', async () => {
+    it('should keep the unprivileged command and give ownership guidance on EACCES instead of suggesting sudo npm', async () => {
       runCommand.withArgs(NPM_PATH).resolves(commandResult({
         exitCode: 243,
         stderr: 'npm ERR! code EACCES\nnpm ERR! syscall mkdir\nnpm ERR! path /usr/lib/node_modules/dashmate',
@@ -498,23 +564,24 @@ describe('upgradePackage', () => {
       const error = await expect(upgradeNpm()).to.be.rejectedWith(PackageUpgradeError);
 
       expect(error.step).to.equal(UPGRADE_STEP.NPM_INSTALL);
-      expect(error.instructions).to.deep.equal([`sudo npm install -g dashmate@${VERSION}`]);
-      expect(error.message).to.include(`sudo npm install -g dashmate@${VERSION}`);
-      // an operator whose node came from a version manager must not be told to use sudo blindly
+      expect(error.instructions).to.deep.equal([NPM_INSTALL_MANUALLY]);
+      expect(error.message).to.not.include('sudo npm');
+      expect(error.message).to.include('ownership');
       expect(error.message).to.include('nvm');
       expect(error.packageState).to.equal(PACKAGE_STATE.INTACT);
     });
 
-    it('should recognise EPERM as the same permission failure as EACCES', async () => {
+    it('should never recommend sudo npm when EPERM or permission text appears in npm output', async () => {
       runCommand.withArgs(NPM_PATH).resolves(commandResult({
-        exitCode: 243,
-        stderr: 'npm ERR! code EPERM\nnpm ERR! syscall rename',
+        exitCode: 1,
+        stderr: 'npm ERR! code EPERM\nnpm ERR! Registry error: permission denied',
       }));
       runCommand.withArgs(NPM_BIN_PATH).resolves(commandResult({ stdout: 'dashmate/4.1.0 linux-x64' }));
 
       const error = await expect(upgradeNpm()).to.be.rejectedWith(PackageUpgradeError);
 
-      expect(error.instructions).to.deep.equal([`sudo npm install -g dashmate@${VERSION}`]);
+      expect(error.instructions).to.deep.equal([NPM_INSTALL_MANUALLY]);
+      expect(error.message).to.not.include('sudo npm');
     });
 
     it('should print the plain form of the command when npm failed for another reason', async () => {
@@ -526,7 +593,7 @@ describe('upgradePackage', () => {
 
       const error = await expect(upgradeNpm()).to.be.rejectedWith(PackageUpgradeError);
 
-      expect(error.instructions).to.deep.equal([`npm install -g dashmate@${VERSION}`]);
+      expect(error.instructions).to.deep.equal([NPM_INSTALL_MANUALLY]);
       expect(error.message).to.include('No matching version found');
     });
 
@@ -537,7 +604,7 @@ describe('upgradePackage', () => {
       const error = await expect(upgradeNpm()).to.be.rejectedWith(PackageUpgradeError);
 
       expect(error.packageState).to.equal(PACKAGE_STATE.UNCERTAIN);
-      expect(error.instructions).to.deep.equal([`npm install -g dashmate@${VERSION}`]);
+      expect(error.instructions).to.deep.equal([NPM_INSTALL_MANUALLY]);
     });
 
     it('should never retry a failed global install', async () => {
@@ -558,15 +625,47 @@ describe('upgradePackage', () => {
       expect(runInteractiveCommand).to.have.not.been.called();
     });
 
-    it('should fall back to the npm beside the running node when the global prefix is unknown', async () => {
-      pathExists.withArgs(NPM_PATH).resolves(false);
-      pathExists.withArgs(path.join(path.dirname(NODE_EXEC_PATH), 'npm')).resolves(true);
+    it('should never install globally without a detected destination', async () => {
+      const error = await expect(upgradeNpm({ npmGlobalPrefix: null }))
+        .to.be.rejectedWith(PackageUpgradeError);
 
-      runCommand.withArgs(NPM_BIN_PATH).resolves(commandResult({ stdout: 'dashmate/4.2.0' }));
+      expect(error.step).to.equal(UPGRADE_STEP.VALIDATE_INPUT);
+      expect(runCommand).to.have.not.been.called();
+    });
 
-      const result = await upgradeNpm({ npmGlobalPrefix: null });
+    it('should reject an invalid install registry before running npm', async () => {
+      const error = await expect(upgradeNpm({ registryUrl: 'http://mirror.example.com/npm/' }))
+        .to.be.rejectedWith(PackageUpgradeError);
 
-      expect(result.installedVersion).to.equal(VERSION);
+      expect(error.step).to.equal(UPGRADE_STEP.VALIDATE_INPUT);
+      expect(runCommand).to.have.not.been.called();
+    });
+
+    it('should let verbose npm finish and keep the end of its diagnostic', async () => {
+      const prefix = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'dashmate-npm-test-'));
+
+      try {
+        const bin = path.join(prefix, 'bin');
+        await fsPromises.mkdir(bin);
+        await fsPromises.writeFile(path.join(bin, 'npm'), `#!${process.execPath}
+const verbose = 'x'.repeat(9 * 1024 * 1024);
+process.stdout.write(verbose);
+process.stderr.write(verbose + '\\nfinal npm diagnostic');
+process.exitCode = 17;
+`, { mode: 0o755 });
+        pathExists.withArgs(path.join(bin, 'npm')).resolves(true);
+
+        const error = await expect(upgradeNpm({
+          npmGlobalPrefix: prefix, binPath: null, runCommand: undefined,
+        })).to.be.rejectedWith(PackageUpgradeError);
+
+        expect(error.exitCode).to.equal(17);
+        expect(error.packageState).to.equal(PACKAGE_STATE.UNVERIFIED);
+        expect(error.output).to.include('final npm diagnostic');
+        expect(error.output.length).to.be.below(5000);
+      } finally {
+        await fsPromises.rm(prefix, { recursive: true });
+      }
     });
 
     it('should refuse to look npm up on PATH when it cannot be found beside the installation', async () => {
@@ -577,7 +676,7 @@ describe('upgradePackage', () => {
 
       expect(error.step).to.equal(UPGRADE_STEP.LOCATE_NPM);
       expect(error.packageState).to.equal(PACKAGE_STATE.UNCHANGED);
-      expect(error.instructions).to.deep.equal([`npm install -g dashmate@${VERSION}`]);
+      expect(error.instructions).to.deep.equal([NPM_INSTALL_MANUALLY]);
     });
   });
 
@@ -660,28 +759,12 @@ describe('upgradePackage', () => {
       expect(result.installedVersion).to.equal('4.2.0~rc.3-1');
     });
 
-    it('should refuse an apt sources path outside the sources directory', async () => {
-      const error = await expect(upgrade({ sourcesFilePath: '/tmp/evil/dashmate.sources' }))
-        .to.be.rejectedWith(PackageUpgradeError);
-
-      expect(error.step).to.equal(UPGRADE_STEP.VALIDATE_INPUT);
-      expect(error.message).to.include('/etc/apt/sources.list.d');
-      expect(runCommand).to.have.not.been.called();
-    });
-
-    it('should refuse an apt sources path that traverses out of the sources directory', async () => {
-      const error = await expect(upgrade({ sourcesFilePath: '/etc/apt/sources.list.d/../../shadow' }))
+    it('should reject a Debian prerelease when the caller approved the stable release', async () => {
+      const error = await expect(upgrade({ expectedDebVersion: '4.2.0~rc.3-1' }))
         .to.be.rejectedWith(PackageUpgradeError);
 
       expect(error.step).to.equal(UPGRADE_STEP.VALIDATE_INPUT);
       expect(runCommand).to.have.not.been.called();
-    });
-
-    it('should refuse an apt sources path with whitespace in it', async () => {
-      const error = await expect(upgrade({ sourcesFilePath: '/etc/apt/sources.list.d/dash mate.sources' }))
-        .to.be.rejectedWith(PackageUpgradeError);
-
-      expect(error.step).to.equal(UPGRADE_STEP.VALIDATE_INPUT);
     });
 
     it('should refuse an install method it cannot drive', async () => {
@@ -799,8 +882,6 @@ describe('upgradePackage', () => {
       return ensureRootAccess({
         euid: 1000,
         env: HOSTILE_ENV,
-        instructions: ['sudo apt-get install --only-upgrade dashmate=4.2.0-1'],
-        sourcesFilePath: '/etc/apt/sources.list.d/dashmate.sources',
         expectedDebVersion: DEB_VERSION,
         runCommand,
         runInteractiveCommand,
@@ -813,23 +894,88 @@ describe('upgradePackage', () => {
       pathExists.withArgs(SUDO).resolves(true);
     });
 
-    it('should ask sudo about the exact command it will run, not about an unrelated one', async () => {
+    it('should ask sudo about the exact refresh and install commands', async () => {
       runCommand.withArgs(SUDO, SUDO_PREFLIGHT_ARGV).resolves(commandResult());
 
       const rootAccess = await preflight();
 
       expect(rootAccess.elevation).to.equal(ROOT_ACCESS.SUDO);
-      expect(invocationsOf(SUDO)[0].args).to.deep.equal(SUDO_PREFLIGHT_ARGV);
+      expect(invocationsOf(SUDO).map(({ args }) => args)).to.deep.equal([
+        SUDO_REFRESH_PROBE_ARGV, SUDO_PREFLIGHT_ARGV,
+      ]);
       expect(runInteractiveCommand).to.have.not.been.called();
     });
 
-    it('should fall back to asking whether sudo works at all when there is no command to ask about', async () => {
-      runCommand.withArgs(SUDO, ['-n', 'true']).resolves(commandResult());
+    it('should skip sudo -v when every probed apt rule is explicitly passwordless', async () => {
+      runCommand.withArgs(SUDO, SUDO_REFRESH_PROBE_ARGV)
+        .resolves(commandResult({ stdout: SUDO_NOPASSWD_ENTRY }));
+      runCommand.withArgs(SUDO, SUDO_PREFLIGHT_ARGV)
+        .resolves(commandResult({ stdout: SUDO_WRAPPED_NOPASSWD_ENTRY }));
 
-      const rootAccess = await preflight({ sourcesFilePath: null, expectedDebVersion: null });
+      const rootAccess = await preflight({ allowPrompt: true, isTTY: true });
 
       expect(rootAccess.elevation).to.equal(ROOT_ACCESS.SUDO);
-      expect(invocationsOf(SUDO)[0].args).to.deep.equal(['-n', 'true']);
+      expect(runInteractiveCommand).to.have.not.been.called();
+    });
+
+    it('should still authenticate interactively when wrapped sudo options re-enable authenticate', async () => {
+      runCommand.withArgs(SUDO, SUDO_REFRESH_PROBE_ARGV)
+        .resolves(commandResult({ stdout: SUDO_NOPASSWD_ENTRY }));
+      runCommand.withArgs(SUDO, SUDO_PREFLIGHT_ARGV)
+        .resolves(commandResult({ stdout: SUDO_WRAPPED_PASSWD_OVERRIDE_ENTRY }));
+
+      const rootAccess = await preflight({ allowPrompt: true, isTTY: true });
+
+      expect(rootAccess.elevation).to.equal(ROOT_ACCESS.SUDO);
+      expect(runInteractiveCommand).to.have.been.calledOnceWith(SUDO, ['-v']);
+    });
+
+    it('should still authenticate interactively when only one of the apt commands is passwordless', async () => {
+      runCommand.withArgs(SUDO, SUDO_REFRESH_PROBE_ARGV)
+        .resolves(commandResult({ stdout: SUDO_NOPASSWD_ENTRY }));
+      runCommand.withArgs(SUDO, SUDO_PREFLIGHT_ARGV)
+        .resolves(commandResult({ stdout: SUDO_PASSWD_OVERRIDE_ENTRY }));
+
+      const rootAccess = await preflight({ allowPrompt: true, isTTY: true });
+
+      expect(rootAccess.elevation).to.equal(ROOT_ACCESS.SUDO);
+      expect(runInteractiveCommand).to.have.been.calledOnceWith(SUDO, ['-v']);
+    });
+
+    it('should authenticate interactively even when sudo lists permitted commands without a password', async () => {
+      const rootAccess = await preflight({ allowPrompt: true, isTTY: true });
+
+      expect(rootAccess.elevation).to.equal(ROOT_ACCESS.SUDO);
+      expect(runInteractiveCommand).to.have.been.calledOnceWith(SUDO, ['-v']);
+    });
+
+    it('should allow a permitted apt command when sudo validation separately requires a password', async () => {
+      runInteractiveCommand.withArgs(SUDO, ['-v']).resolves(commandResult({ exitCode: 1 }));
+
+      const rootAccess = await preflight({ interactive: true, isTTY: true });
+
+      expect(rootAccess.elevation).to.equal(ROOT_ACCESS.SUDO);
+      expect(runInteractiveCommand).to.have.been.calledOnceWith(SUDO, ['-v']);
+      expect(invocationsOf(SUDO).map(({ args }) => args)).to.deep.equal([
+        SUDO_REFRESH_PROBE_ARGV, SUDO_PREFLIGHT_ARGV, ['-v'],
+      ]);
+    });
+
+    it('should stop on interrupted sudo validation even when the permission probe passed', async () => {
+      runInteractiveCommand.withArgs(SUDO, ['-v'])
+        .resolves(commandResult({ exitCode: null, signal: 'SIGINT' }));
+
+      const error = await expect(preflight({ interactive: true, isTTY: true }))
+        .to.be.rejectedWith(PackageUpgradeError);
+
+      expect(error.step).to.equal(UPGRADE_STEP.ROOT_ACCESS);
+    });
+
+    it('should probe the fixed refresh argv before the refreshed candidate is known', async () => {
+      const rootAccess = await preflight({ expectedDebVersion: null });
+
+      expect(rootAccess.elevation).to.equal(ROOT_ACCESS.SUDO);
+      expect(invocationsOf(SUDO).map(({ args }) => args)).to.deep.equal([SUDO_REFRESH_PROBE_ARGV]);
     });
 
     it('should refuse to go further when root cannot be reached without a prompt', async () => {
@@ -842,7 +988,7 @@ describe('upgradePackage', () => {
 
       expect(error.step).to.equal(UPGRADE_STEP.ROOT_ACCESS);
       expect(error.packageState).to.equal(PACKAGE_STATE.UNCHANGED);
-      expect(error.instructions).to.deep.equal(['sudo apt-get install --only-upgrade dashmate=4.2.0-1']);
+      expect(error.instructions).to.deep.equal(MANUAL_APT_UPDATE_PINNED);
       expect(error.message).to.include('sudo apt-get install --only-upgrade dashmate=4.2.0-1');
       // nothing may hang waiting for a password nobody can type
       expect(runInteractiveCommand).to.have.not.been.called();
@@ -856,7 +1002,7 @@ describe('upgradePackage', () => {
 
       expect(error.message).to.include('sudoers policy');
       expect(error.message).to.not.include('would ask for a password');
-      expect(error.instructions.join('\n')).to.include(`Add to sudoers: <user> ALL=(root) NOPASSWD: ${ENV} -i`);
+      expect(error.instructions).to.deep.equal(MANUAL_APT_UPDATE_PINNED);
       // authenticating cannot help, so it is never offered
       expect(runInteractiveCommand).to.have.not.been.called();
     });
@@ -883,7 +1029,11 @@ describe('upgradePackage', () => {
       expect(rootAccess.elevation).to.equal(ROOT_ACCESS.SUDO);
       expect(runInteractiveCommand).to.have.been.calledOnceWith(SUDO, ['-v']);
       // and the exact command is re-checked afterwards, still without a prompt
-      expect(runCommand.secondCall.args[1]).to.deep.equal(SUDO_PREFLIGHT_ARGV);
+      expect(invocationsOf(SUDO).map(({ args }) => args)).to.deep.equal([
+        SUDO_REFRESH_PROBE_ARGV, SUDO_PREFLIGHT_ARGV,
+        SUDO_REFRESH_PROBE_ARGV, SUDO_PREFLIGHT_ARGV,
+        ['-v'],
+      ]);
     });
 
     it('should refuse to prompt when there is no terminal, even when asked to', async () => {
@@ -910,7 +1060,7 @@ describe('upgradePackage', () => {
       const rootAccess = await preflight({ euid: 0 });
 
       expect(rootAccess.elevation).to.equal(ROOT_ACCESS.ALREADY_ROOT);
-      expect(rootAccess.warnings[0]).to.include('/root/.dashmate');
+      expect(rootAccess.warnings).to.deep.equal([]);
       expect(runCommand).to.have.not.been.called();
     });
 
@@ -942,11 +1092,40 @@ describe('upgradePackage', () => {
       expect(error.message).to.include('has expired');
       expect(error.packageState).to.equal(PACKAGE_STATE.INTACT);
     });
+  });
 
-    it('should tell a command whether it is running as root before the command builds anything', () => {
-      expect(isRunningAsRoot({ euid: 0 })).to.be.true();
-      expect(isRunningAsRoot({ euid: 1000 })).to.be.false();
-      expect(isRunningAsRoot({ euid: null })).to.be.false();
+  describe('apt refresh', () => {
+    const sudo = { elevation: ROOT_ACCESS.SUDO, euid: 1000, authenticated: true, warnings: [] };
+    const root = { elevation: ROOT_ACCESS.ALREADY_ROOT, euid: 0, authenticated: true, warnings: [] };
+
+    it('should refresh configured sources through the privileged allowlist', async () => {
+      const result = await refreshAptLists({ rootAccess: sudo, runCommand });
+
+      expect(result.state).to.equal('refreshed');
+      expect(runCommand).to.have.been.calledOnceWith(SUDO, SUDO_REFRESH_ARGV);
+    });
+
+    it('should refresh directly with a clean root environment when already root', async () => {
+      const result = await refreshAptLists({ rootAccess: root, runCommand });
+
+      expect(result.state).to.equal('refreshed');
+      expect(runCommand).to.have.been.calledOnceWith(ENV, [...APT_ENV_ARGS.slice(1), ...REFRESH_ARGS]);
+    });
+
+    [
+      'E: Some index files failed to download.',
+      'E: Command line option --error-on=any is not understood.',
+    ].forEach((stderr) => {
+      it(`should leave the candidate unknown if refresh reports "${stderr}"`, async () => {
+        runCommand.withArgs(SUDO, SUDO_REFRESH_ARGV).resolves(commandResult({ exitCode: 100, stderr }));
+
+        const result = await refreshAptLists({ rootAccess: sudo, runCommand });
+
+        expect(result.state).to.equal('unknown');
+        expect(result.output).to.include(stderr);
+        expect(result.instructions).to.deep.equal(MANUAL_APT_UPDATE);
+        expect(runCommand).to.have.been.calledOnce();
+      });
     });
   });
 
@@ -1128,11 +1307,11 @@ describe('upgradePackage', () => {
     });
 
     it('should keep the newlines that make output readable', async () => {
-      stubFailingApt({ exitCode: 100, stderr: 'E: first line\nE: second line' });
+      stubFailingApt({ exitCode: 100, stderr: 'E: first\u202e line\nE:\tsecond \u2066line\u2069' });
 
       const error = await expect(upgrade()).to.be.rejectedWith(PackageUpgradeError);
 
-      expect(error.output).to.equal('E: first line\nE: second line');
+      expect(error.output).to.equal('E: first line\nE:\tsecond line');
     });
 
     it('should bound how much package manager output it repeats', async () => {
