@@ -145,8 +145,9 @@ pub unsafe extern "C" fn dash_sdk_identity_private_key_signs_key_type(key_type: 
 /// - `InvalidParameter`: a null pointer, a byte that is no key type, or a key type
 ///   [`dash_sdk_identity_private_key_signs_key_type`] refuses (dpp's
 ///   `InvalidIdentityPublicKeyTypeError`).
-/// - `CryptoError`: a private key that is not the key's, of the wrong size, or a failed
-///   signature.
+/// - `NotFound`: the private key is not the key's, or not of the size its type takes, so no
+///   private key of this key was given; a host reports the key as unavailable.
+/// - `CryptoError`: signing itself failed.
 ///
 /// `network` is passed to the private key check and does not change a signature.
 ///
@@ -213,6 +214,15 @@ pub unsafe extern "C" fn dash_sdk_sign_with_identity_private_key(
         Err(e @ ProtocolError::InvalidIdentityPublicKeyTypeError(_)) => DashSDKResult::error(
             DashSDKError::new(DashSDKErrorCode::InvalidParameter, e.to_string()),
         ),
+        // The private key handed in is not this key's, or not of its size: no private key of
+        // this key was found, which a host reports as the key being unavailable.
+        Err(
+            e @ (ProtocolError::InvalidSignaturePublicKeyError(_)
+            | ProtocolError::PrivateKeySizeError { .. }),
+        ) => DashSDKResult::error(DashSDKError::new(
+            DashSDKErrorCode::NotFound,
+            format!("No private key of the {key_type} key: {e}"),
+        )),
         Err(e) => DashSDKResult::error(DashSDKError::new(
             DashSDKErrorCode::CryptoError,
             format!("Failed to sign for the {key_type} key: {e}"),
@@ -697,7 +707,9 @@ mod tests {
             .expect("expected the SLH-DSA-SHA2-128s signature to verify");
     }
 
-    /// A private key stored under another key's public key gives an error and no signature.
+    /// A private key stored under another key's public key, or of the wrong size, gives
+    /// `NotFound` (the key is unavailable) and no signature, not `CryptoError`, which is kept
+    /// for a failed signature.
     #[test]
     fn should_refuse_a_stored_private_key_that_is_not_the_keys() {
         let key_data = KeyType::ML_DSA_65
@@ -705,8 +717,13 @@ mod tests {
             .expect("expected the key data of the private key");
         let refused = sign_through_ffi(KeyType::ML_DSA_65, &key_data, &[0x22u8; 32], b"data");
         assert!(
-            matches!(refused, Err((DashSDKErrorCode::CryptoError, _))),
+            matches!(refused, Err((DashSDKErrorCode::NotFound, _))),
             "{refused:?}"
+        );
+        let wrong_size = sign_through_ffi(KeyType::ML_DSA_65, &key_data, &[0x21u8; 31], b"data");
+        assert!(
+            matches!(wrong_size, Err((DashSDKErrorCode::NotFound, _))),
+            "{wrong_size:?}"
         );
     }
 
