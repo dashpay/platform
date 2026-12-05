@@ -90,8 +90,9 @@ class KeystoreSignerInstrumentedTest {
             biometricGate = null,
             platformAddressDao = database.platformAddressDao(),
         ).use { signer ->
-            // BLS12_381, ML_DSA_65, ML_KEM_768, ML_KEM_1024, SLH_DSA_SHA2_128S.
-            for (keyType in listOf(1, 5, 6, 7, 8)) {
+            // BLS12_381, ML_DSA_65, ML_KEM_768, ML_KEM_1024, SLH_DSA_SHA2_128S,
+            // ML_DSA_65_HASH256.
+            for (keyType in listOf(1, 5, 6, 7, 8, 9)) {
                 assertFalse("key type $keyType", signer.canSignWith(publicKey, keyType))
                 val refused = signer.signWithStoredKeyForTesting(publicKey, keyType, payload)
                 assertNull("key type $keyType", refused.signature)

@@ -310,7 +310,7 @@ final class SlhDsaSha2128sKeyTypeTests: XCTestCase {
     }
 
     func testSignerRefusesExactlyTheTypesItCannotSign() {
-        for keyType in [KeyType.mlDsa65, .mlKem768, .mlKem1024, .slhDsaSha2128s] {
+        for keyType in [KeyType.mlDsa65, .mlKem768, .mlKem1024, .slhDsaSha2128s, .mlDsa65Hash256] {
             XCTAssertTrue(KeychainSigner.refusesKeyType(keyType.rawValue), keyType.name)
         }
         for keyType in [KeyType.ecdsaSecp256k1, .bls12_381, .ecdsaHash160, .bip13ScriptHash, .eddsa25519Hash160] {

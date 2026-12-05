@@ -99,7 +99,8 @@ impl SingleKeySigner {
             | KeyType::ML_DSA_65
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
-            | KeyType::SLH_DSA_SHA2_128S => false,
+            | KeyType::SLH_DSA_SHA2_128S
+            | KeyType::ML_DSA_65_HASH256 => false,
         }
     }
 }

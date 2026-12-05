@@ -44,7 +44,8 @@ export type EmergencySwitchName =
     | "keyTypeMlDsa65"
     | "keyTypeMlKem768"
     | "keyTypeMlKem1024"
-    | "keyTypeSlhDsaSha2128s";
+    | "keyTypeSlhDsaSha2128s"
+    | "keyTypeMlDsa65Hash256";
 
 /**
  * Vote serialized as a plain object.
