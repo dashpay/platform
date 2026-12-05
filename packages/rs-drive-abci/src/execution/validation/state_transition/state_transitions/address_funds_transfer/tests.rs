@@ -3,9 +3,9 @@
 mod tests {
     use crate::config::{PlatformConfig, PlatformTestConfig};
     use crate::execution::validation::state_transition::state_transitions::test_helpers::{
-        create_dummy_witness, create_platform_address, setup_address_with_balance,
-        TestAddressSigner, TestHash as Hash, TestScriptBuf as ScriptBuf, OP_CHECKSIG, OP_DROP,
-        OP_PUSHNUM_1, OP_RETURN,
+        create_dummy_witness, create_output_address_for, create_p2pqkh_address,
+        create_platform_address, setup_address_with_balance, TestAddressSigner, TestHash as Hash,
+        TestScriptBuf as ScriptBuf, OP_CHECKSIG, OP_DROP, OP_PUSHNUM_1, OP_RETURN,
     };
     use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
     use crate::test::helpers::setup::TestPlatformBuilder;
@@ -1403,7 +1403,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(2);
+            let output_address = create_p2pqkh_address(2);
 
             setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(1.0));
 
@@ -1478,7 +1478,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(2);
+            let output_address = create_p2pqkh_address(2);
 
             // Set up with nonce 5
             let current_nonce: AddressNonce = 5;
@@ -2659,7 +2659,7 @@ mod tests {
             let mut signer = TestAddressSigner::new();
             // Create a 2-of-3 multisig address
             let input_address = signer.add_p2sh_multisig(2, &[[1u8; 32], [2u8; 32], [3u8; 32]]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(1.0));
 
@@ -2719,7 +2719,7 @@ mod tests {
             let mut signer = TestAddressSigner::new();
             // Create a 1-of-2 multisig address
             let input_address = signer.add_p2sh_multisig(1, &[[1u8; 32], [2u8; 32]]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(1.0));
 
@@ -2780,7 +2780,7 @@ mod tests {
             // Create a 3-of-5 multisig address
             let input_address = signer
                 .add_p2sh_multisig(3, &[[1u8; 32], [2u8; 32], [3u8; 32], [4u8; 32], [5u8; 32]]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(1.0));
 
@@ -3488,7 +3488,7 @@ mod tests {
             let mut signer = TestAddressSigner::new();
             let p2pkh_address = signer.add_p2pkh([1u8; 32]);
             let p2sh_address = signer.add_p2sh_multisig(2, &[[2u8; 32], [3u8; 32], [4u8; 32]]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             setup_address_with_balance(&mut platform, p2pkh_address, 0, dash_to_credits!(1.0));
             setup_address_with_balance(&mut platform, p2sh_address, 0, dash_to_credits!(1.0));
@@ -3565,7 +3565,7 @@ mod tests {
             let mut signer = TestAddressSigner::new();
             let input_address_1 = signer.add_p2pkh([1u8; 32]);
             let input_address_2 = signer.add_p2pkh([2u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             setup_address_with_balance(&mut platform, input_address_1, 0, dash_to_credits!(1.0));
             setup_address_with_balance(&mut platform, input_address_2, 0, dash_to_credits!(1.0));
@@ -3633,8 +3633,8 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address_1 = create_platform_address(98);
-            let output_address_2 = create_platform_address(99);
+            let output_address_1 = create_p2pqkh_address(98);
+            let output_address_2 = create_p2pqkh_address(99);
 
             setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(2.0));
 
@@ -3702,8 +3702,8 @@ mod tests {
             let mut signer = TestAddressSigner::new();
             let input_address_1 = signer.add_p2pkh([1u8; 32]);
             let input_address_2 = signer.add_p2pkh([2u8; 32]);
-            let output_address_1 = create_platform_address(98);
-            let output_address_2 = create_platform_address(99);
+            let output_address_1 = create_p2pqkh_address(98);
+            let output_address_2 = create_p2pqkh_address(99);
 
             setup_address_with_balance(&mut platform, input_address_1, 0, dash_to_credits!(1.0));
             setup_address_with_balance(&mut platform, input_address_2, 0, dash_to_credits!(1.0));
@@ -3771,7 +3771,7 @@ mod tests {
                 .set_genesis_state();
 
             let mut signer = TestAddressSigner::new();
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             // Create exactly 16 inputs (maximum allowed)
             let mut inputs = BTreeMap::new();
@@ -3848,7 +3848,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             let initial_balance = dash_to_credits!(1.0);
             let transfer_amount = dash_to_credits!(0.1);
@@ -3930,7 +3930,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             let initial_nonce: AddressNonce = 5;
             setup_address_with_balance(
@@ -4010,7 +4010,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             let transfer_amount = dash_to_credits!(0.1);
             let output_initial_balance = dash_to_credits!(0.5);
@@ -4088,7 +4088,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             let transfer_amount = dash_to_credits!(0.1);
             setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(1.0));
@@ -4170,7 +4170,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             let initial_balance = dash_to_credits!(1.0);
             let transfer_amount = dash_to_credits!(0.1);
@@ -4268,7 +4268,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             let initial_balance = dash_to_credits!(1.0);
             let transfer_amount = dash_to_credits!(0.1);
@@ -4369,7 +4369,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(1.0));
 
@@ -4532,7 +4532,7 @@ mod tests {
             let mut signer = TestAddressSigner::new();
             // Degenerate 1-of-1 multisig
             let input_address = signer.add_p2sh_multisig(1, &[[1u8; 32]]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(1.0));
 
@@ -4599,7 +4599,7 @@ mod tests {
             let mut signer = TestAddressSigner::new();
             let p2sh_address_1 = signer.add_p2sh_multisig(2, &[[1u8; 32], [2u8; 32], [3u8; 32]]);
             let p2sh_address_2 = signer.add_p2sh_multisig(2, &[[4u8; 32], [5u8; 32], [6u8; 32]]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             setup_address_with_balance(&mut platform, p2sh_address_1, 0, dash_to_credits!(1.0));
             setup_address_with_balance(&mut platform, p2sh_address_2, 0, dash_to_credits!(1.0));
@@ -4771,7 +4771,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             // Set up input with exact balance we want to transfer
             let exact_balance = dash_to_credits!(0.1);
@@ -4841,7 +4841,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             // Minimum input is 100,000 credits, minimum output is 500,000 credits
             // We need to satisfy BOTH minimums
@@ -4912,7 +4912,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             // Minimum output is 500,000 credits
             let min_output = 500_000u64;
@@ -4988,7 +4988,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             // Set up with nonce 0 (initial state)
             setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(1.0));
@@ -5064,7 +5064,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             // Set up with nonce at u32::MAX - 1
             let high_nonce: AddressNonce = u32::MAX - 1;
@@ -5132,7 +5132,7 @@ mod tests {
             let mut signer = TestAddressSigner::new();
             let input_address_1 = signer.add_p2pkh([1u8; 32]);
             let input_address_2 = signer.add_p2pkh([2u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             // Different nonces for each input
             setup_address_with_balance(&mut platform, input_address_1, 5, dash_to_credits!(1.0));
@@ -5223,7 +5223,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             let transition = create_signed_address_funds_transfer_transition(
                 &signer,
@@ -5363,8 +5363,8 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address_1 = create_platform_address(98);
-            let output_address_2 = create_platform_address(99);
+            let output_address_1 = create_p2pqkh_address(98);
+            let output_address_2 = create_p2pqkh_address(99);
 
             setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(2.0));
 
@@ -5442,8 +5442,8 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address_1 = create_platform_address(98);
-            let output_address_2 = create_platform_address(99);
+            let output_address_1 = create_p2pqkh_address(98);
+            let output_address_2 = create_p2pqkh_address(99);
 
             setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(2.0));
 
@@ -5666,8 +5666,8 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output1 = create_platform_address(98);
-            let output2 = create_platform_address(99);
+            let output1 = create_p2pqkh_address(98);
+            let output2 = create_p2pqkh_address(99);
 
             // Setup address with 1 DASH
             let total_balance = dash_to_credits!(1.0);
@@ -5764,7 +5764,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(2.0));
 
@@ -5971,7 +5971,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             // Set up with exactly what we're transferring
             let exact_amount = dash_to_credits!(0.1);
@@ -6057,7 +6057,7 @@ mod tests {
                 .collect();
 
             let input_address = signer.add_p2sh_multisig(15, &seeds);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             // Use 1.1 DASH balance and transfer 1.0 DASH, leaving 0.1 DASH for fee pre-check
             let balance = dash_to_credits!(1.1);
@@ -6312,8 +6312,9 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let source_address = signer.add_p2pkh([1u8; 32]);
-            let middle_address = signer.add_p2pkh([2u8; 32]);
-            let final_address = create_platform_address(99);
+            // The middle address is credited, so it is of a type that may be: P2PQKH.
+            let middle_address = signer.add_p2pqkh([2u8; 32]);
+            let final_address = create_p2pqkh_address(99);
 
             // Only source has funds initially
             // Use balance that leaves some remaining for fee pre-check
@@ -6427,7 +6428,7 @@ mod tests {
             let mut signer = TestAddressSigner::new();
             let input1 = signer.add_p2pkh([1u8; 32]);
             let input2 = signer.add_p2pkh([2u8; 32]);
-            let shared_output = create_platform_address(99);
+            let shared_output = create_p2pqkh_address(99);
 
             // Use balance that leaves some remaining for fee pre-check
             let balance = dash_to_credits!(1.0);
@@ -6545,7 +6546,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_p2pqkh_address(99);
 
             // Very large amount (but not overflowing)
             // Use balance that leaves some remaining for fee pre-check
@@ -7523,10 +7524,13 @@ mod tests {
             }
         }
 
-        #[tokio::test]
-        async fn test_fee_simple_p2pkh_1_input_1_output_deduct_from_input() {
+        /// The fees of the transfer of [`test_fee_simple_p2pkh_1_input_1_output_deduct_from_input`] at
+        /// `platform_version`, to an output of a type that version may credit: a P2PQKH
+        /// output from protocol version 16 and a P2PKH output before it.
+        async fn fees_of_simple_p2pkh_1_input_1_output_deduct_from_input(
+            platform_version: &PlatformVersion,
+        ) -> (Credits, Credits, Credits) {
             // Simple P2PKH transfer: 1 input -> 1 output, fee deducted from input
-            let platform_version = PlatformVersion::latest();
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
                     disable_instant_lock_signature_verification: true,
@@ -7537,13 +7541,13 @@ mod tests {
 
             let mut platform = TestPlatformBuilder::new()
                 .with_config(platform_config)
-                .with_latest_protocol_version()
+                .with_initial_protocol_version(platform_version.protocol_version)
                 .build_with_mock_rpc()
                 .set_genesis_state();
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_output_address_for(99, platform_version);
 
             let transfer_amount = dash_to_credits!(0.5);
             let initial_balance = dash_to_credits!(1.0);
@@ -7583,11 +7587,19 @@ mod tests {
                 )
                 .expect("expected to process");
 
+            extract_fees(&processing_result.execution_results()[0])
+        }
+
+        #[tokio::test]
+        async fn test_fee_simple_p2pkh_1_input_1_output_deduct_from_input() {
+            // Simple P2PKH transfer: 1 input -> 1 output, fee deducted from input
             let (processing_fee, storage_fee, total_fee) =
-                extract_fees(&processing_result.execution_results()[0]);
+                fees_of_simple_p2pkh_1_input_1_output_deduct_from_input(PlatformVersion::latest())
+                    .await;
 
             // Pin down exact fee values
-            // These values are for: P2PKH, 1 input, 1 output, DeductFromInput, user_fee_increase=0
+            // These values are for: P2PKH, 1 input, 1 output (P2PQKH), DeductFromInput,
+            // user_fee_increase=0
             println!(
                 "P2PKH 1-in-1-out DeductFromInput: processing={}, storage={}, total={}",
                 processing_fee, storage_fee, total_fee
@@ -7595,26 +7607,29 @@ mod tests {
 
             // Assert exact values - UPDATE THESE if fees legitimately change
             assert_eq!(
-                processing_fee, 459680,
-                "Processing fee changed! Was 459680, now {}",
+                processing_fee, 469680,
+                "Processing fee changed! Was 469680, now {}",
                 processing_fee
             );
             assert_eq!(
-                storage_fee, 6075000,
-                "Storage fee changed! Was 6075000, now {}",
+                storage_fee, 6723000,
+                "Storage fee changed! Was 6723000, now {}",
                 storage_fee
             );
             assert_eq!(
-                total_fee, 6534680,
-                "Total fee changed! Was 6534680, now {}",
+                total_fee, 7192680,
+                "Total fee changed! Was 7192680, now {}",
                 total_fee
             );
         }
 
-        #[tokio::test]
-        async fn test_fee_simple_p2pkh_1_input_1_output_reduce_output() {
+        /// The fees of the transfer of [`test_fee_simple_p2pkh_1_input_1_output_reduce_output`] at
+        /// `platform_version`, to an output of a type that version may credit: a P2PQKH
+        /// output from protocol version 16 and a P2PKH output before it.
+        async fn fees_of_simple_p2pkh_1_input_1_output_reduce_output(
+            platform_version: &PlatformVersion,
+        ) -> (Credits, Credits, Credits) {
             // Simple P2PKH transfer: 1 input -> 1 output, fee reduced from output
-            let platform_version = PlatformVersion::latest();
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
                     disable_instant_lock_signature_verification: true,
@@ -7625,13 +7640,13 @@ mod tests {
 
             let mut platform = TestPlatformBuilder::new()
                 .with_config(platform_config)
-                .with_latest_protocol_version()
+                .with_initial_protocol_version(platform_version.protocol_version)
                 .build_with_mock_rpc()
                 .set_genesis_state();
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_output_address_for(99, platform_version);
 
             let transfer_amount = dash_to_credits!(0.5);
             let initial_balance = dash_to_credits!(1.0);
@@ -7671,8 +7686,15 @@ mod tests {
                 )
                 .expect("expected to process");
 
+            extract_fees(&processing_result.execution_results()[0])
+        }
+
+        #[tokio::test]
+        async fn test_fee_simple_p2pkh_1_input_1_output_reduce_output() {
+            // Simple P2PKH transfer: 1 input -> 1 output, fee reduced from output
             let (processing_fee, storage_fee, total_fee) =
-                extract_fees(&processing_result.execution_results()[0]);
+                fees_of_simple_p2pkh_1_input_1_output_reduce_output(PlatformVersion::latest())
+                    .await;
 
             println!(
                 "P2PKH 1-in-1-out ReduceOutput: processing={}, storage={}, total={}",
@@ -7681,8 +7703,43 @@ mod tests {
 
             // Assert exact values
             assert_eq!(
-                processing_fee, 459680,
-                "Processing fee changed! Was 459680, now {}",
+                processing_fee, 469680,
+                "Processing fee changed! Was 469680, now {}",
+                processing_fee
+            );
+            assert_eq!(
+                storage_fee, 6723000,
+                "Storage fee changed! Was 6723000, now {}",
+                storage_fee
+            );
+            assert_eq!(
+                total_fee, 7192680,
+                "Total fee changed! Was 7192680, now {}",
+                total_fee
+            );
+        }
+
+        /// [`test_fee_simple_p2pkh_1_input_1_output_reduce_output`] at protocol version 15, which is shipped, to a
+        /// P2PKH output. The values are those pinned before protocol version 16 stopped
+        /// crediting P2PKH addresses, less the 760 credits of processing that the tree of the
+        /// stored public keys adds at 16, which protocol version 15 does not have.
+        #[tokio::test]
+        async fn test_fee_simple_p2pkh_1_input_1_output_reduce_output_protocol_version_15() {
+            let (processing_fee, storage_fee, total_fee) =
+                fees_of_simple_p2pkh_1_input_1_output_reduce_output(
+                    PlatformVersion::get(15).expect("expected version 15"),
+                )
+                .await;
+
+            println!(
+                "P2PKH 1-in-1-out ReduceOutput: processing={}, storage={}, total={}",
+                processing_fee, storage_fee, total_fee
+            );
+
+            // Assert exact values
+            assert_eq!(
+                processing_fee, 458920,
+                "Processing fee changed! Was 458920, now {}",
                 processing_fee
             );
             assert_eq!(
@@ -7691,16 +7748,19 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 6534680,
-                "Total fee changed! Was 6534680, now {}",
+                total_fee, 6533920,
+                "Total fee changed! Was 6533920, now {}",
                 total_fee
             );
         }
 
-        #[tokio::test]
-        async fn test_fee_p2pkh_2_inputs_1_output() {
+        /// The fees of the transfer of [`test_fee_p2pkh_2_inputs_1_output`] at
+        /// `platform_version`, to an output of a type that version may credit: a P2PQKH
+        /// output from protocol version 16 and a P2PKH output before it.
+        async fn fees_of_p2pkh_2_inputs_1_output(
+            platform_version: &PlatformVersion,
+        ) -> (Credits, Credits, Credits) {
             // P2PKH: 2 inputs -> 1 output
-            let platform_version = PlatformVersion::latest();
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
                     disable_instant_lock_signature_verification: true,
@@ -7711,14 +7771,14 @@ mod tests {
 
             let mut platform = TestPlatformBuilder::new()
                 .with_config(platform_config)
-                .with_latest_protocol_version()
+                .with_initial_protocol_version(platform_version.protocol_version)
                 .build_with_mock_rpc()
                 .set_genesis_state();
 
             let mut signer = TestAddressSigner::new();
             let input1 = signer.add_p2pkh([1u8; 32]);
             let input2 = signer.add_p2pkh([2u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_output_address_for(99, platform_version);
 
             let amount_per_input = dash_to_credits!(0.5);
             setup_address_with_balance(&mut platform, input1, 0, amount_per_input * 2);
@@ -7759,8 +7819,14 @@ mod tests {
                 )
                 .expect("expected to process");
 
+            extract_fees(&processing_result.execution_results()[0])
+        }
+
+        #[tokio::test]
+        async fn test_fee_p2pkh_2_inputs_1_output() {
+            // P2PKH: 2 inputs -> 1 output
             let (processing_fee, storage_fee, total_fee) =
-                extract_fees(&processing_result.execution_results()[0]);
+                fees_of_p2pkh_2_inputs_1_output(PlatformVersion::latest()).await;
 
             println!(
                 "P2PKH 2-in-1-out: processing={}, storage={}, total={}",
@@ -7769,8 +7835,42 @@ mod tests {
 
             // Assert exact values - 2 inputs should cost more processing than 1 input
             assert_eq!(
-                processing_fee, 590040,
-                "Processing fee changed! Was 590040, now {}",
+                processing_fee, 602040,
+                "Processing fee changed! Was 602040, now {}",
+                processing_fee
+            );
+            assert_eq!(
+                storage_fee, 6723000,
+                "Storage fee changed! Was 6723000, now {}",
+                storage_fee
+            );
+            assert_eq!(
+                total_fee, 7325040,
+                "Total fee changed! Was 7325040, now {}",
+                total_fee
+            );
+        }
+
+        /// [`test_fee_p2pkh_2_inputs_1_output`] at protocol version 15, which is shipped, to a
+        /// P2PKH output. The values are those pinned before protocol version 16 stopped
+        /// crediting P2PKH addresses, less the 760 credits of processing that the tree of the
+        /// stored public keys adds at 16, which protocol version 15 does not have.
+        #[tokio::test]
+        async fn test_fee_p2pkh_2_inputs_1_output_protocol_version_15() {
+            let (processing_fee, storage_fee, total_fee) = fees_of_p2pkh_2_inputs_1_output(
+                PlatformVersion::get(15).expect("expected version 15"),
+            )
+            .await;
+
+            println!(
+                "P2PKH 2-in-1-out: processing={}, storage={}, total={}",
+                processing_fee, storage_fee, total_fee
+            );
+
+            // Assert exact values - 2 inputs should cost more processing than 1 input
+            assert_eq!(
+                processing_fee, 589280,
+                "Processing fee changed! Was 589280, now {}",
                 processing_fee
             );
             assert_eq!(
@@ -7779,16 +7879,19 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 6665040,
-                "Total fee changed! Was 6665040, now {}",
+                total_fee, 6664280,
+                "Total fee changed! Was 6664280, now {}",
                 total_fee
             );
         }
 
-        #[tokio::test]
-        async fn test_fee_p2pkh_1_input_2_outputs() {
+        /// The fees of the transfer of [`test_fee_p2pkh_1_input_2_outputs`] at
+        /// `platform_version`, to an output of a type that version may credit: a P2PQKH
+        /// output from protocol version 16 and a P2PKH output before it.
+        async fn fees_of_p2pkh_1_input_2_outputs(
+            platform_version: &PlatformVersion,
+        ) -> (Credits, Credits, Credits) {
             // P2PKH: 1 input -> 2 outputs
-            let platform_version = PlatformVersion::latest();
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
                     disable_instant_lock_signature_verification: true,
@@ -7799,14 +7902,14 @@ mod tests {
 
             let mut platform = TestPlatformBuilder::new()
                 .with_config(platform_config)
-                .with_latest_protocol_version()
+                .with_initial_protocol_version(platform_version.protocol_version)
                 .build_with_mock_rpc()
                 .set_genesis_state();
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output1 = create_platform_address(98);
-            let output2 = create_platform_address(99);
+            let output1 = create_output_address_for(98, platform_version);
+            let output2 = create_output_address_for(99, platform_version);
 
             let total_amount = dash_to_credits!(1.0);
             setup_address_with_balance(&mut platform, input_address, 0, total_amount * 2);
@@ -7846,8 +7949,14 @@ mod tests {
                 )
                 .expect("expected to process");
 
+            extract_fees(&processing_result.execution_results()[0])
+        }
+
+        #[tokio::test]
+        async fn test_fee_p2pkh_1_input_2_outputs() {
+            // P2PKH: 1 input -> 2 outputs
             let (processing_fee, storage_fee, total_fee) =
-                extract_fees(&processing_result.execution_results()[0]);
+                fees_of_p2pkh_1_input_2_outputs(PlatformVersion::latest()).await;
 
             println!(
                 "P2PKH 1-in-2-out: processing={}, storage={}, total={}",
@@ -7856,8 +7965,42 @@ mod tests {
 
             // Assert exact values - 2 outputs should cost more storage than 1 output
             assert_eq!(
-                processing_fee, 562060,
-                "Processing fee changed! Was 562060, now {}",
+                processing_fee, 587060,
+                "Processing fee changed! Was 587060, now {}",
+                processing_fee
+            );
+            assert_eq!(
+                storage_fee, 13446000,
+                "Storage fee changed! Was 13446000, now {}",
+                storage_fee
+            );
+            assert_eq!(
+                total_fee, 14033060,
+                "Total fee changed! Was 14033060, now {}",
+                total_fee
+            );
+        }
+
+        /// [`test_fee_p2pkh_1_input_2_outputs`] at protocol version 15, which is shipped, to a
+        /// P2PKH output. The values are those pinned before protocol version 16 stopped
+        /// crediting P2PKH addresses, less the 760 credits of processing that the tree of the
+        /// stored public keys adds at 16, which protocol version 15 does not have.
+        #[tokio::test]
+        async fn test_fee_p2pkh_1_input_2_outputs_protocol_version_15() {
+            let (processing_fee, storage_fee, total_fee) = fees_of_p2pkh_1_input_2_outputs(
+                PlatformVersion::get(15).expect("expected version 15"),
+            )
+            .await;
+
+            println!(
+                "P2PKH 1-in-2-out: processing={}, storage={}, total={}",
+                processing_fee, storage_fee, total_fee
+            );
+
+            // Assert exact values - 2 outputs should cost more storage than 1 output
+            assert_eq!(
+                processing_fee, 561300,
+                "Processing fee changed! Was 561300, now {}",
                 processing_fee
             );
             assert_eq!(
@@ -7866,16 +8009,19 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 12712060,
-                "Total fee changed! Was 12712060, now {}",
+                total_fee, 12711300,
+                "Total fee changed! Was 12711300, now {}",
                 total_fee
             );
         }
 
-        #[tokio::test]
-        async fn test_fee_p2sh_2_of_3_multisig() {
+        /// The fees of the transfer of [`test_fee_p2sh_2_of_3_multisig`] at
+        /// `platform_version`, to an output of a type that version may credit: a P2PQKH
+        /// output from protocol version 16 and a P2PKH output before it.
+        async fn fees_of_p2sh_2_of_3_multisig(
+            platform_version: &PlatformVersion,
+        ) -> (Credits, Credits, Credits) {
             // P2SH 2-of-3 multisig: 1 input -> 1 output
-            let platform_version = PlatformVersion::latest();
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
                     disable_instant_lock_signature_verification: true,
@@ -7886,7 +8032,7 @@ mod tests {
 
             let mut platform = TestPlatformBuilder::new()
                 .with_config(platform_config)
-                .with_latest_protocol_version()
+                .with_initial_protocol_version(platform_version.protocol_version)
                 .build_with_mock_rpc()
                 .set_genesis_state();
 
@@ -7902,7 +8048,7 @@ mod tests {
                 .collect();
 
             let input_address = signer.add_p2sh_multisig(2, &seeds);
-            let output_address = create_platform_address(99);
+            let output_address = create_output_address_for(99, platform_version);
 
             let amount = dash_to_credits!(1.0);
             setup_address_with_balance(&mut platform, input_address, 0, amount * 2);
@@ -7941,8 +8087,14 @@ mod tests {
                 )
                 .expect("expected to process");
 
+            extract_fees(&processing_result.execution_results()[0])
+        }
+
+        #[tokio::test]
+        async fn test_fee_p2sh_2_of_3_multisig() {
+            // P2SH 2-of-3 multisig: 1 input -> 1 output
             let (processing_fee, storage_fee, total_fee) =
-                extract_fees(&processing_result.execution_results()[0]);
+                fees_of_p2sh_2_of_3_multisig(PlatformVersion::latest()).await;
 
             println!(
                 "P2SH 2-of-3 multisig 1-in-1-out: processing={}, storage={}, total={}",
@@ -7951,8 +8103,42 @@ mod tests {
 
             // Assert exact values - P2SH with 2 signatures
             assert_eq!(
-                processing_fee, 479680,
-                "Processing fee changed! Was 479680, now {}",
+                processing_fee, 489680,
+                "Processing fee changed! Was 489680, now {}",
+                processing_fee
+            );
+            assert_eq!(
+                storage_fee, 6723000,
+                "Storage fee changed! Was 6723000, now {}",
+                storage_fee
+            );
+            assert_eq!(
+                total_fee, 7212680,
+                "Total fee changed! Was 7212680, now {}",
+                total_fee
+            );
+        }
+
+        /// [`test_fee_p2sh_2_of_3_multisig`] at protocol version 15, which is shipped, to a
+        /// P2PKH output. The values are those pinned before protocol version 16 stopped
+        /// crediting P2PKH addresses, less the 760 credits of processing that the tree of the
+        /// stored public keys adds at 16, which protocol version 15 does not have.
+        #[tokio::test]
+        async fn test_fee_p2sh_2_of_3_multisig_protocol_version_15() {
+            let (processing_fee, storage_fee, total_fee) = fees_of_p2sh_2_of_3_multisig(
+                PlatformVersion::get(15).expect("expected version 15"),
+            )
+            .await;
+
+            println!(
+                "P2SH 2-of-3 multisig 1-in-1-out: processing={}, storage={}, total={}",
+                processing_fee, storage_fee, total_fee
+            );
+
+            // Assert exact values - P2SH with 2 signatures
+            assert_eq!(
+                processing_fee, 478920,
+                "Processing fee changed! Was 478920, now {}",
                 processing_fee
             );
             assert_eq!(
@@ -7961,16 +8147,19 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 6554680,
-                "Total fee changed! Was 6554680, now {}",
+                total_fee, 6553920,
+                "Total fee changed! Was 6553920, now {}",
                 total_fee
             );
         }
 
-        #[tokio::test]
-        async fn test_fee_p2sh_3_of_5_multisig() {
+        /// The fees of the transfer of [`test_fee_p2sh_3_of_5_multisig`] at
+        /// `platform_version`, to an output of a type that version may credit: a P2PQKH
+        /// output from protocol version 16 and a P2PKH output before it.
+        async fn fees_of_p2sh_3_of_5_multisig(
+            platform_version: &PlatformVersion,
+        ) -> (Credits, Credits, Credits) {
             // P2SH 3-of-5 multisig: 1 input -> 1 output
-            let platform_version = PlatformVersion::latest();
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
                     disable_instant_lock_signature_verification: true,
@@ -7981,7 +8170,7 @@ mod tests {
 
             let mut platform = TestPlatformBuilder::new()
                 .with_config(platform_config)
-                .with_latest_protocol_version()
+                .with_initial_protocol_version(platform_version.protocol_version)
                 .build_with_mock_rpc()
                 .set_genesis_state();
 
@@ -7997,7 +8186,7 @@ mod tests {
                 .collect();
 
             let input_address = signer.add_p2sh_multisig(3, &seeds);
-            let output_address = create_platform_address(99);
+            let output_address = create_output_address_for(99, platform_version);
 
             let amount = dash_to_credits!(1.0);
             setup_address_with_balance(&mut platform, input_address, 0, amount * 2);
@@ -8036,8 +8225,14 @@ mod tests {
                 )
                 .expect("expected to process");
 
+            extract_fees(&processing_result.execution_results()[0])
+        }
+
+        #[tokio::test]
+        async fn test_fee_p2sh_3_of_5_multisig() {
+            // P2SH 3-of-5 multisig: 1 input -> 1 output
             let (processing_fee, storage_fee, total_fee) =
-                extract_fees(&processing_result.execution_results()[0]);
+                fees_of_p2sh_3_of_5_multisig(PlatformVersion::latest()).await;
 
             println!(
                 "P2SH 3-of-5 multisig 1-in-1-out: processing={}, storage={}, total={}",
@@ -8046,8 +8241,42 @@ mod tests {
 
             // Assert exact values - 3-of-5 multisig
             assert_eq!(
-                processing_fee, 494680,
-                "Processing fee changed! Was 494680, now {}",
+                processing_fee, 504680,
+                "Processing fee changed! Was 504680, now {}",
+                processing_fee
+            );
+            assert_eq!(
+                storage_fee, 6723000,
+                "Storage fee changed! Was 6723000, now {}",
+                storage_fee
+            );
+            assert_eq!(
+                total_fee, 7227680,
+                "Total fee changed! Was 7227680, now {}",
+                total_fee
+            );
+        }
+
+        /// [`test_fee_p2sh_3_of_5_multisig`] at protocol version 15, which is shipped, to a
+        /// P2PKH output. The values are those pinned before protocol version 16 stopped
+        /// crediting P2PKH addresses, less the 760 credits of processing that the tree of the
+        /// stored public keys adds at 16, which protocol version 15 does not have.
+        #[tokio::test]
+        async fn test_fee_p2sh_3_of_5_multisig_protocol_version_15() {
+            let (processing_fee, storage_fee, total_fee) = fees_of_p2sh_3_of_5_multisig(
+                PlatformVersion::get(15).expect("expected version 15"),
+            )
+            .await;
+
+            println!(
+                "P2SH 3-of-5 multisig 1-in-1-out: processing={}, storage={}, total={}",
+                processing_fee, storage_fee, total_fee
+            );
+
+            // Assert exact values - 3-of-5 multisig
+            assert_eq!(
+                processing_fee, 493920,
+                "Processing fee changed! Was 493920, now {}",
                 processing_fee
             );
             assert_eq!(
@@ -8056,16 +8285,19 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 6569680,
-                "Total fee changed! Was 6569680, now {}",
+                total_fee, 6568920,
+                "Total fee changed! Was 6568920, now {}",
                 total_fee
             );
         }
 
-        #[tokio::test]
-        async fn test_fee_with_user_fee_increase() {
+        /// The fees of the transfer of [`test_fee_with_user_fee_increase`] at
+        /// `platform_version`, to an output of a type that version may credit: a P2PQKH
+        /// output from protocol version 16 and a P2PKH output before it.
+        async fn fees_of_with_user_fee_increase(
+            platform_version: &PlatformVersion,
+        ) -> (Credits, Credits, Credits) {
             // Test that user_fee_increase adds to the processing fee
-            let platform_version = PlatformVersion::latest();
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
                     disable_instant_lock_signature_verification: true,
@@ -8076,13 +8308,13 @@ mod tests {
 
             let mut platform = TestPlatformBuilder::new()
                 .with_config(platform_config)
-                .with_latest_protocol_version()
+                .with_initial_protocol_version(platform_version.protocol_version)
                 .build_with_mock_rpc()
                 .set_genesis_state();
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_output_address_for(99, platform_version);
 
             let amount = dash_to_credits!(1.0);
             setup_address_with_balance(&mut platform, input_address, 0, amount * 2);
@@ -8124,8 +8356,14 @@ mod tests {
                 )
                 .expect("expected to process");
 
+            extract_fees(&processing_result.execution_results()[0])
+        }
+
+        #[tokio::test]
+        async fn test_fee_with_user_fee_increase() {
+            // Test that user_fee_increase adds to the processing fee
             let (processing_fee, storage_fee, total_fee) =
-                extract_fees(&processing_result.execution_results()[0]);
+                fees_of_with_user_fee_increase(PlatformVersion::latest()).await;
 
             println!(
                 "P2PKH with user_fee_increase=100: processing={}, storage={}, total={}",
@@ -8141,8 +8379,50 @@ mod tests {
 
             // Assert exact values
             assert_eq!(
-                processing_fee, 919360,
-                "Processing fee changed! Was 919360, now {}",
+                processing_fee, 939360,
+                "Processing fee changed! Was 939360, now {}",
+                processing_fee
+            );
+            assert_eq!(
+                storage_fee, 6723000,
+                "Storage fee changed! Was 6723000, now {}",
+                storage_fee
+            );
+            assert_eq!(
+                total_fee, 7662360,
+                "Total fee changed! Was 7662360, now {}",
+                total_fee
+            );
+        }
+
+        /// [`test_fee_with_user_fee_increase`] at protocol version 15, which is shipped, to a
+        /// P2PKH output. The values are those pinned before protocol version 16 stopped
+        /// crediting P2PKH addresses, less the 760 credits of processing that the tree of the
+        /// stored public keys adds at 16, which protocol version 15 does not have.
+        /// The fee increase of 100% doubles that difference, to 1,520 credits.
+        #[tokio::test]
+        async fn test_fee_with_user_fee_increase_protocol_version_15() {
+            let (processing_fee, storage_fee, total_fee) = fees_of_with_user_fee_increase(
+                PlatformVersion::get(15).expect("expected version 15"),
+            )
+            .await;
+
+            println!(
+                "P2PKH with user_fee_increase=100: processing={}, storage={}, total={}",
+                processing_fee, storage_fee, total_fee
+            );
+
+            // Base processing fee is 457440, with user_fee_increase=100 it should be higher
+            // The exact formula depends on implementation
+            assert!(
+                processing_fee > 457440,
+                "Processing fee with user_fee_increase should be higher than base"
+            );
+
+            // Assert exact values
+            assert_eq!(
+                processing_fee, 917840,
+                "Processing fee changed! Was 917840, now {}",
                 processing_fee
             );
             assert_eq!(
@@ -8151,16 +8431,19 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 6994360,
-                "Total fee changed! Was 6994360, now {}",
+                total_fee, 6992840,
+                "Total fee changed! Was 6992840, now {}",
                 total_fee
             );
         }
 
-        #[tokio::test]
-        async fn test_fee_maximum_16_inputs() {
+        /// The fees of the transfer of [`test_fee_maximum_16_inputs`] at
+        /// `platform_version`, to an output of a type that version may credit: a P2PQKH
+        /// output from protocol version 16 and a P2PKH output before it.
+        async fn fees_of_maximum_16_inputs(
+            platform_version: &PlatformVersion,
+        ) -> (Credits, Credits, Credits) {
             // Maximum inputs (16) to verify fee scaling
-            let platform_version = PlatformVersion::latest();
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
                     disable_instant_lock_signature_verification: true,
@@ -8171,12 +8454,12 @@ mod tests {
 
             let mut platform = TestPlatformBuilder::new()
                 .with_config(platform_config)
-                .with_latest_protocol_version()
+                .with_initial_protocol_version(platform_version.protocol_version)
                 .build_with_mock_rpc()
                 .set_genesis_state();
 
             let mut signer = TestAddressSigner::new();
-            let output_address = create_platform_address(99);
+            let output_address = create_output_address_for(99, platform_version);
 
             let amount_per_input = dash_to_credits!(0.1);
             let mut inputs = BTreeMap::new();
@@ -8223,8 +8506,14 @@ mod tests {
                 )
                 .expect("expected to process");
 
+            extract_fees(&processing_result.execution_results()[0])
+        }
+
+        #[tokio::test]
+        async fn test_fee_maximum_16_inputs() {
+            // Maximum inputs (16) to verify fee scaling
             let (processing_fee, storage_fee, total_fee) =
-                extract_fees(&processing_result.execution_results()[0]);
+                fees_of_maximum_16_inputs(PlatformVersion::latest()).await;
 
             println!(
                 "P2PKH 16-in-1-out: processing={}, storage={}, total={}",
@@ -8239,8 +8528,47 @@ mod tests {
 
             // Assert exact values
             assert_eq!(
-                processing_fee, 2960440,
-                "Processing fee changed! Was 2960440, now {}",
+                processing_fee, 2970440,
+                "Processing fee changed! Was 2970440, now {}",
+                processing_fee
+            );
+            assert_eq!(
+                storage_fee, 6723000,
+                "Storage fee changed! Was 6723000, now {}",
+                storage_fee
+            );
+            assert_eq!(
+                total_fee, 9693440,
+                "Total fee changed! Was 9693440, now {}",
+                total_fee
+            );
+        }
+
+        /// [`test_fee_maximum_16_inputs`] at protocol version 15, which is shipped, to a
+        /// P2PKH output. The values are those pinned before protocol version 16 stopped
+        /// crediting P2PKH addresses, less the 760 credits of processing that the tree of the
+        /// stored public keys adds at 16, which protocol version 15 does not have.
+        #[tokio::test]
+        async fn test_fee_maximum_16_inputs_protocol_version_15() {
+            let (processing_fee, storage_fee, total_fee) =
+                fees_of_maximum_16_inputs(PlatformVersion::get(15).expect("expected version 15"))
+                    .await;
+
+            println!(
+                "P2PKH 16-in-1-out: processing={}, storage={}, total={}",
+                processing_fee, storage_fee, total_fee
+            );
+
+            // 16 inputs should have higher processing fee than 1 input (base is ~457K)
+            assert!(
+                processing_fee > 457440,
+                "16 inputs should have processing fee > single input"
+            );
+
+            // Assert exact values
+            assert_eq!(
+                processing_fee, 2959680,
+                "Processing fee changed! Was 2959680, now {}",
                 processing_fee
             );
             assert_eq!(
@@ -8249,16 +8577,19 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 9035440,
-                "Total fee changed! Was 9035440, now {}",
+                total_fee, 9034680,
+                "Total fee changed! Was 9034680, now {}",
                 total_fee
             );
         }
 
-        #[tokio::test]
-        async fn test_fee_new_output_address_vs_existing() {
+        /// The fees of [`test_fee_new_output_address_vs_existing`] at `platform_version`, to
+        /// an output of a type that version may credit: the fees of a transfer to a new
+        /// address, then those of the same transfer to an address that already exists.
+        async fn fees_of_new_output_address_vs_existing(
+            platform_version: &PlatformVersion,
+        ) -> ((Credits, Credits, Credits), (Credits, Credits, Credits)) {
             // Compare fee when output address already exists vs new address
-            let platform_version = PlatformVersion::latest();
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
                     disable_instant_lock_signature_verification: true,
@@ -8270,13 +8601,13 @@ mod tests {
             // Test 1: Transfer to NEW address (doesn't exist yet)
             let mut platform1 = TestPlatformBuilder::new()
                 .with_config(platform_config.clone())
-                .with_latest_protocol_version()
+                .with_initial_protocol_version(platform_version.protocol_version)
                 .build_with_mock_rpc()
                 .set_genesis_state();
 
             let mut signer1 = TestAddressSigner::new();
             let input1 = signer1.add_p2pkh([1u8; 32]);
-            let new_output = create_platform_address(99);
+            let new_output = create_output_address_for(99, platform_version);
 
             let amount = dash_to_credits!(0.5);
             setup_address_with_balance(&mut platform1, input1, 0, amount * 2);
@@ -8320,13 +8651,13 @@ mod tests {
             // Test 2: Transfer to EXISTING address
             let mut platform2 = TestPlatformBuilder::new()
                 .with_config(platform_config)
-                .with_latest_protocol_version()
+                .with_initial_protocol_version(platform_version.protocol_version)
                 .build_with_mock_rpc()
                 .set_genesis_state();
 
             let mut signer2 = TestAddressSigner::new();
             let input2 = signer2.add_p2pkh([1u8; 32]);
-            let existing_output = create_platform_address(99);
+            let existing_output = create_output_address_for(99, platform_version);
 
             setup_address_with_balance(&mut platform2, input2, 0, amount * 2);
             // Pre-create the output address
@@ -8368,6 +8699,20 @@ mod tests {
             let (proc_fee_existing, storage_fee_existing, total_fee_existing) =
                 extract_fees(&result2.execution_results()[0]);
 
+            (
+                (proc_fee_new, storage_fee_new, total_fee_new),
+                (proc_fee_existing, storage_fee_existing, total_fee_existing),
+            )
+        }
+
+        #[tokio::test]
+        async fn test_fee_new_output_address_vs_existing() {
+            // Compare fee when output address already exists vs new address
+            let (
+                (proc_fee_new, storage_fee_new, total_fee_new),
+                (proc_fee_existing, storage_fee_existing, total_fee_existing),
+            ) = fees_of_new_output_address_vs_existing(PlatformVersion::latest()).await;
+
             println!(
                 "Fee to NEW address: processing={}, storage={}, total={}",
                 proc_fee_new, storage_fee_new, total_fee_new
@@ -8387,15 +8732,61 @@ mod tests {
 
             // Assert exact values for new address
             assert_eq!(
-                total_fee_new, 6534680,
-                "Total fee to new address changed! Was 6534680, now {}",
+                total_fee_new, 7192680,
+                "Total fee to new address changed! Was 7192680, now {}",
                 total_fee_new
             );
 
             // Assert exact values for existing address (much cheaper - only updates balance)
             assert_eq!(
-                total_fee_existing, 448160,
-                "Total fee to existing address changed! Was 448160, now {}",
+                total_fee_existing, 453840,
+                "Total fee to existing address changed! Was 453840, now {}",
+                total_fee_existing
+            );
+        }
+
+        /// [`test_fee_new_output_address_vs_existing`] at protocol version 15, which is
+        /// shipped, to a P2PKH output. The values are those pinned before protocol version 16
+        /// stopped crediting P2PKH addresses, less the 760 credits of processing that the tree
+        /// of the stored public keys adds at 16, which protocol version 15 does not have.
+        #[tokio::test]
+        async fn test_fee_new_output_address_vs_existing_protocol_version_15() {
+            let (
+                (proc_fee_new, storage_fee_new, total_fee_new),
+                (proc_fee_existing, storage_fee_existing, total_fee_existing),
+            ) = fees_of_new_output_address_vs_existing(
+                PlatformVersion::get(15).expect("expected version 15"),
+            )
+            .await;
+
+            println!(
+                "Fee to NEW address: processing={}, storage={}, total={}",
+                proc_fee_new, storage_fee_new, total_fee_new
+            );
+            println!(
+                "Fee to EXISTING address: processing={}, storage={}, total={}",
+                proc_fee_existing, storage_fee_existing, total_fee_existing
+            );
+
+            // Fee should be higher for new address (needs to create the entry in GroveDB)
+            assert!(
+                total_fee_new > total_fee_existing,
+                "Total fee for new address ({}) should be > existing address ({})",
+                total_fee_new,
+                total_fee_existing
+            );
+
+            // Assert exact values for new address
+            assert_eq!(
+                total_fee_new, 6533920,
+                "Total fee to new address changed! Was 6533920, now {}",
+                total_fee_new
+            );
+
+            // Assert exact values for existing address (much cheaper - only updates balance)
+            assert_eq!(
+                total_fee_existing, 447400,
+                "Total fee to existing address changed! Was 447400, now {}",
                 total_fee_existing
             );
         }
@@ -8405,8 +8796,9 @@ mod tests {
         /// longer: loading it costs 760 credits more (38 bytes at 20 credits a byte), once
         /// for a transition that changes an address balance. Protocol version 15, which is
         /// shipped, has no such tree and charges what it did: 458,920 credits of processing
-        /// for the transfer that costs 459,680 at 16
-        /// (`test_fee_simple_p2pkh_1_input_1_output_deduct_from_input`).
+        /// for the transfer of `test_fee_simple_p2pkh_1_input_1_output_deduct_from_input` to
+        /// a P2PKH output, which cost 459,680 at 16 until protocol version 16 stopped crediting
+        /// P2PKH addresses. This is that test's twin at protocol version 15.
         #[tokio::test]
         async fn should_charge_a_transfer_at_protocol_version_15_what_it_did_before_the_stored_keys_tree(
         ) {
@@ -8941,7 +9333,7 @@ mod tests {
                 dash_to_credits!(10.0),
             );
 
-            let recipient = create_platform_address(2);
+            let recipient = create_p2pqkh_address(2);
 
             // First transaction: nonce = u32::MAX (should succeed)
             let transition1 = create_signed_address_funds_transfer_transition(
@@ -9056,7 +9448,7 @@ mod tests {
             inputs.insert(third, (1 as AddressNonce, third_input));
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(100), total_transfer);
+            outputs.insert(create_p2pqkh_address(100), total_transfer);
 
             // Fee strategy: deduct from index 0 (first), then index 1 (should be second).
             // Bug: after first is drained and removed, index 1 becomes third.
@@ -9177,7 +9569,7 @@ mod tests {
             }
             let mut outputs = BTreeMap::new();
             outputs.insert(
-                create_platform_address(100),
+                create_output_address_for(100, platform_version),
                 dash_to_credits!(0.1) * u64::from(input_count),
             );
 
@@ -9361,7 +9753,10 @@ mod tests {
                 let mut inputs = BTreeMap::new();
                 inputs.insert(input_address, (1, dash_to_credits!(0.1)));
                 let mut outputs = BTreeMap::new();
-                outputs.insert(create_platform_address(2), dash_to_credits!(0.1));
+                outputs.insert(
+                    create_output_address_for(2, platform_version),
+                    dash_to_credits!(0.1),
+                );
                 let signed = AddressFundsTransferTransitionV0::try_from_inputs_with_signer(
                     inputs,
                     outputs,

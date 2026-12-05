@@ -4,8 +4,8 @@ mod tests {
     use crate::config::{PlatformConfig, PlatformTestConfig};
     use crate::execution::check_tx::CheckTxLevel;
     use crate::execution::validation::state_transition::state_transitions::test_helpers::{
-        create_dummy_witness, create_platform_address, setup_address_with_balance,
-        TestAddressSigner, TestHash,
+        create_dummy_witness, create_output_address_for, create_p2pqkh_address,
+        create_platform_address, setup_address_with_balance, TestAddressSigner, TestHash,
     };
     use crate::platform_types::platform::{Platform, PlatformRef};
     use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
@@ -1148,8 +1148,8 @@ mod tests {
             let inputs = BTreeMap::new();
             let mut outputs = BTreeMap::new();
             // One explicit output and one remainder
-            outputs.insert(create_platform_address(1), Some(dash_to_credits!(0.5))); // Explicit output
-            outputs.insert(create_platform_address(2), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), Some(dash_to_credits!(0.5))); // Explicit output
+            outputs.insert(create_p2pqkh_address(2), None); // Remainder recipient
 
             let transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -1244,8 +1244,11 @@ mod tests {
                 let mut rng = StdRng::seed_from_u64(567);
                 let (asset_lock_proof, asset_lock_pk) = create_asset_lock_proof_with_key(&mut rng);
                 let mut outputs = BTreeMap::new();
-                outputs.insert(create_platform_address(1), Some(dash_to_credits!(0.5)));
-                outputs.insert(create_platform_address(2), None);
+                outputs.insert(
+                    create_output_address_for(1, platform_version),
+                    Some(dash_to_credits!(0.5)),
+                );
+                outputs.insert(create_output_address_for(2, platform_version), None);
                 let signed = create_signed_address_funding_from_asset_lock_transition(
                     asset_lock_proof,
                     &asset_lock_pk,
@@ -1317,9 +1320,9 @@ mod tests {
             // No inputs - funding from asset lock to multiple outputs
             let inputs = BTreeMap::new();
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), Some(dash_to_credits!(0.3)));
-            outputs.insert(create_platform_address(2), Some(dash_to_credits!(0.3)));
-            outputs.insert(create_platform_address(3), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), Some(dash_to_credits!(0.3)));
+            outputs.insert(create_p2pqkh_address(2), Some(dash_to_credits!(0.3)));
+            outputs.insert(create_p2pqkh_address(3), None); // Remainder recipient
 
             let transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -1404,8 +1407,8 @@ mod tests {
             // (`PlatformAddress`'s derived `Ord`), which is what makes
             // `ReduceOutput(0)` charge the fee to the change rather than to
             // the payee.
-            let remainder = create_platform_address(0x0A);
-            let third_party = create_platform_address(0xBB);
+            let remainder = create_p2pqkh_address(0x0A);
+            let third_party = create_p2pqkh_address(0xBB);
             assert!(
                 remainder < third_party,
                 "test setup: the remainder address must sort first"
@@ -1500,8 +1503,8 @@ mod tests {
 
             let mut outputs = BTreeMap::new();
             // Explicit output plus remainder
-            outputs.insert(create_platform_address(2), Some(dash_to_credits!(0.5))); // Explicit output
-            outputs.insert(create_platform_address(3), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(2), Some(dash_to_credits!(0.5))); // Explicit output
+            outputs.insert(create_p2pqkh_address(3), None); // Remainder recipient
 
             let transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -1573,8 +1576,8 @@ mod tests {
             let inputs = BTreeMap::new();
             let mut outputs = BTreeMap::new();
             // Explicit output of 2 DASH - more than the 1 DASH asset lock
-            outputs.insert(create_platform_address(1), Some(dash_to_credits!(2.0)));
-            outputs.insert(create_platform_address(2), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), Some(dash_to_credits!(2.0)));
+            outputs.insert(create_p2pqkh_address(2), None); // Remainder recipient
 
             let transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -1651,8 +1654,8 @@ mod tests {
 
             let mut outputs = BTreeMap::new();
             // Explicit output of exactly 1.5 DASH (= 1 DASH asset lock + 0.5 DASH input)
-            outputs.insert(create_platform_address(1), Some(dash_to_credits!(1.5)));
-            outputs.insert(create_platform_address(2), None); // Remainder - should be removed
+            outputs.insert(create_p2pqkh_address(1), Some(dash_to_credits!(1.5)));
+            outputs.insert(create_p2pqkh_address(2), None); // Remainder - should be removed
 
             let transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -1690,7 +1693,7 @@ mod tests {
 
             // Verify the explicit output address received funds (minus fees)
             let output_balance =
-                get_address_balance(&platform, create_platform_address(1), &transaction);
+                get_address_balance(&platform, create_p2pqkh_address(1), &transaction);
             assert!(
                 output_balance > 0,
                 "Output address should have received funds"
@@ -1704,7 +1707,7 @@ mod tests {
 
             // Verify the remainder address received nothing (was removed)
             let remainder_balance =
-                get_address_balance(&platform, create_platform_address(2), &transaction);
+                get_address_balance(&platform, create_p2pqkh_address(2), &transaction);
             assert_eq!(
                 remainder_balance, 0,
                 "Remainder address should have received nothing when funds exactly match"
@@ -1738,8 +1741,8 @@ mod tests {
             let inputs = BTreeMap::new();
             let mut outputs = BTreeMap::new();
             // Explicit output of 0.3 DASH - less than the 1 DASH asset lock
-            outputs.insert(create_platform_address(1), Some(dash_to_credits!(0.3)));
-            outputs.insert(create_platform_address(2), None); // Remainder - should receive ~0.7 DASH minus fees
+            outputs.insert(create_p2pqkh_address(1), Some(dash_to_credits!(0.3)));
+            outputs.insert(create_p2pqkh_address(2), None); // Remainder - should receive ~0.7 DASH minus fees
 
             let transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -1777,7 +1780,7 @@ mod tests {
 
             // Verify the explicit output received its amount (minus fees from ReduceOutput(0))
             let explicit_balance =
-                get_address_balance(&platform, create_platform_address(1), &transaction);
+                get_address_balance(&platform, create_p2pqkh_address(1), &transaction);
             assert!(
                 explicit_balance > 0 && explicit_balance < dash_to_credits!(0.3),
                 "Explicit output should have received funds minus fees"
@@ -1785,7 +1788,7 @@ mod tests {
 
             // Verify the remainder address received the surplus
             let remainder_balance =
-                get_address_balance(&platform, create_platform_address(2), &transaction);
+                get_address_balance(&platform, create_p2pqkh_address(2), &transaction);
             assert!(
                 remainder_balance > 0,
                 "Remainder address should have received surplus funds"
@@ -2215,8 +2218,8 @@ mod tests {
             inputs.insert(p2sh_address, (1 as AddressNonce, dash_to_credits!(0.5)));
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), Some(dash_to_credits!(0.5)));
-            outputs.insert(create_platform_address(2), None); // Remainder
+            outputs.insert(create_p2pqkh_address(1), Some(dash_to_credits!(0.5)));
+            outputs.insert(create_p2pqkh_address(2), None); // Remainder
 
             let transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -2287,8 +2290,8 @@ mod tests {
             inputs.insert(p2sh_address, (1 as AddressNonce, dash_to_credits!(0.3)));
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), Some(dash_to_credits!(0.5)));
-            outputs.insert(create_platform_address(2), None); // Remainder
+            outputs.insert(create_p2pqkh_address(1), Some(dash_to_credits!(0.5)));
+            outputs.insert(create_p2pqkh_address(2), None); // Remainder
 
             let transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -2616,7 +2619,7 @@ mod tests {
 
             let mut outputs = BTreeMap::new();
             // 16 * 0.05 = 0.8 from inputs + 1.0 from asset lock = 1.8 total
-            outputs.insert(create_platform_address(100), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(100), None); // Remainder recipient
 
             let transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -2679,9 +2682,9 @@ mod tests {
             // Create exactly 16 outputs (the maximum allowed)
             let mut outputs = BTreeMap::new();
             for i in 1..=15u8 {
-                outputs.insert(create_platform_address(i), Some(dash_to_credits!(0.05)));
+                outputs.insert(create_p2pqkh_address(i), Some(dash_to_credits!(0.05)));
             }
-            outputs.insert(create_platform_address(16), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(16), None); // Remainder recipient
 
             let transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -2755,7 +2758,7 @@ mod tests {
 
             let mut outputs = BTreeMap::new();
             // 0.6 from inputs + 1.0 from asset lock = 1.6 total
-            outputs.insert(create_platform_address(10), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(10), None); // Remainder recipient
 
             let transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -2827,8 +2830,8 @@ mod tests {
             inputs.insert(input_address, (1 as AddressNonce, dash_to_credits!(0.3)));
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), Some(dash_to_credits!(0.6)));
-            outputs.insert(create_platform_address(2), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), Some(dash_to_credits!(0.6)));
+            outputs.insert(create_p2pqkh_address(2), None); // Remainder recipient
 
             // Multiple fee strategy steps: first try input, then outputs
             let transition = create_signed_address_funding_from_asset_lock_transition(
@@ -2897,7 +2900,7 @@ mod tests {
             inputs.insert(input_address, (1 as AddressNonce, dash_to_credits!(0.5)));
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             // Only DeductFromInput, fees come from input surplus
             let transition = create_signed_address_funding_from_asset_lock_transition(
@@ -2965,7 +2968,7 @@ mod tests {
 
             let inputs = BTreeMap::new();
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof.clone(),
@@ -3149,7 +3152,7 @@ mod tests {
             let (asset_lock_proof, asset_lock_pk) = create_asset_lock_proof_with_key(&mut rng);
 
             let inputs = BTreeMap::new();
-            let output_address = create_platform_address(1);
+            let output_address = create_p2pqkh_address(1);
             let mut outputs = BTreeMap::new();
             outputs.insert(output_address, None); // Remainder recipient
 
@@ -3238,7 +3241,7 @@ mod tests {
             inputs.insert(input_address, (1 as AddressNonce, input_amount));
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(2), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(2), None); // Remainder recipient
 
             let transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -3565,7 +3568,7 @@ mod tests {
 
             let mut outputs = BTreeMap::new();
             // Output receives remainder after fees
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let state_transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -3631,7 +3634,7 @@ mod tests {
 
             let mut outputs = BTreeMap::new();
             // Output gets the remainder after fees
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let signer = TestAddressSigner::new();
             let state_transition = create_signed_address_funding_from_asset_lock_transition(
@@ -3686,7 +3689,7 @@ mod tests {
                 ..Default::default()
             };
 
-            let output_address = create_platform_address(1);
+            let output_address = create_p2pqkh_address(1);
             let asset_lock_value = dash_to_credits!(1.0); // From fixture
 
             // First transaction: NO fee increase
@@ -3872,7 +3875,7 @@ mod tests {
             let (asset_lock_proof, asset_lock_pk) = create_asset_lock_proof_with_key(&mut rng);
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let state_transition =
                 create_signed_address_funding_from_asset_lock_transition_with_fee_increase(
@@ -3939,10 +3942,10 @@ mod tests {
             let (asset_lock_proof, asset_lock_pk) = create_asset_lock_proof_with_key(&mut rng);
 
             let mut outputs1 = BTreeMap::new();
-            outputs1.insert(create_platform_address(1), None); // Remainder recipient
+            outputs1.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let mut outputs2 = BTreeMap::new();
-            outputs2.insert(create_platform_address(2), None); // Remainder recipient
+            outputs2.insert(create_p2pqkh_address(2), None); // Remainder recipient
 
             let signer = TestAddressSigner::new();
 
@@ -4026,7 +4029,7 @@ mod tests {
             let (asset_lock_proof, asset_lock_pk) = create_asset_lock_proof_with_key(&mut rng);
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let signer = TestAddressSigner::new();
 
@@ -4076,7 +4079,7 @@ mod tests {
 
             // Now try to use the same asset lock again
             let mut outputs2 = BTreeMap::new();
-            outputs2.insert(create_platform_address(2), None); // Remainder recipient
+            outputs2.insert(create_p2pqkh_address(2), None); // Remainder recipient
 
             let state_transition2 = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -4152,7 +4155,7 @@ mod tests {
             inputs.insert(input_address, (1 as AddressNonce, dash_to_credits!(0.5))); // First nonce should be 1
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let state_transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -4396,7 +4399,7 @@ mod tests {
             inputs.insert(input_address, (high_nonce + 1, dash_to_credits!(0.5)));
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let state_transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -4755,7 +4758,7 @@ mod tests {
                 .build_with_mock_rpc()
                 .set_genesis_state();
 
-            let output_address = create_platform_address(1);
+            let output_address = create_p2pqkh_address(1);
             // Set up output address with existing balance
             setup_address_with_balance(&mut platform, output_address, 0, dash_to_credits!(1.0));
 
@@ -4855,7 +4858,7 @@ mod tests {
             assert_eq!(inputs.len(), 1);
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let state_transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -4993,7 +4996,7 @@ mod tests {
 
             let mut outputs = BTreeMap::new();
             // Output receives remainder after fees
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let signer = TestAddressSigner::new();
             let state_transition = create_signed_address_funding_from_asset_lock_transition(
@@ -5341,7 +5344,7 @@ mod tests {
             inputs.insert(p2sh_address2, (1 as AddressNonce, dash_to_credits!(0.5)));
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let state_transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -5402,9 +5405,9 @@ mod tests {
             let (asset_lock_proof, asset_lock_pk) = create_asset_lock_proof_with_key(&mut rng);
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), Some(dash_to_credits!(0.3)));
-            outputs.insert(create_platform_address(2), Some(dash_to_credits!(0.3)));
-            outputs.insert(create_platform_address(3), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), Some(dash_to_credits!(0.3)));
+            outputs.insert(create_p2pqkh_address(2), Some(dash_to_credits!(0.3)));
+            outputs.insert(create_p2pqkh_address(3), None); // Remainder recipient
 
             let signer = TestAddressSigner::new();
 
@@ -5557,7 +5560,7 @@ mod tests {
             // Asset lock: 1 DASH
             // Total: 1601 DASH
             // Output receives remainder after fees
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let state_transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -5636,7 +5639,7 @@ mod tests {
             );
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let signer = TestAddressSigner::new();
             let state_transition = create_signed_address_funding_from_asset_lock_transition(
@@ -5709,7 +5712,7 @@ mod tests {
             let platform = platform.set_genesis_state_with_activation_info(0, 1);
             fast_forward_to_block(&platform, 0, 1, 200, 0, false);
 
-            let recipient = create_platform_address(1);
+            let recipient = create_p2pqkh_address(1);
             let mut outputs = BTreeMap::new();
             outputs.insert(recipient, None);
 
@@ -6353,7 +6356,7 @@ mod tests {
             inputs.insert(p2sh_address, (1 as AddressNonce, dash_to_credits!(0.5)));
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let state_transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -6422,7 +6425,7 @@ mod tests {
             inputs.insert(p2sh_address, (1 as AddressNonce, dash_to_credits!(0.5)));
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let state_transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -6491,7 +6494,7 @@ mod tests {
             inputs.insert(p2sh_address, (1 as AddressNonce, dash_to_credits!(0.5)));
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let signable_bytes =
                 get_signable_bytes_for_transition(&asset_lock_proof, &inputs, &outputs);
@@ -6568,7 +6571,7 @@ mod tests {
             inputs.insert(p2sh_address, (1 as AddressNonce, dash_to_credits!(0.5)));
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let state_transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -6645,7 +6648,7 @@ mod tests {
             inputs.insert(input_address, (initial_nonce + 1, dash_to_credits!(0.5)));
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let state_transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -6709,7 +6712,7 @@ mod tests {
             let asset_lock_outpoint = asset_lock_proof.out_point().expect("should have outpoint");
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let signer = TestAddressSigner::new();
             let state_transition = create_signed_address_funding_from_asset_lock_transition(
@@ -6771,7 +6774,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([122u8; 32]);
-            let output_address = create_platform_address(1);
+            let output_address = create_p2pqkh_address(1);
 
             let initial_input_balance = dash_to_credits!(2.0);
             let input_amount = dash_to_credits!(1.0);
@@ -7235,7 +7238,7 @@ mod tests {
             let (asset_lock_proof, asset_lock_pk) = create_asset_lock_proof_with_key(&mut rng);
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let signer = TestAddressSigner::new();
             let state_transition = create_signed_address_funding_from_asset_lock_transition(
@@ -7306,7 +7309,7 @@ mod tests {
             let (asset_lock_proof, asset_lock_pk) = create_asset_lock_proof_with_key(&mut rng);
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let signer = TestAddressSigner::new();
             let state_transition = create_signed_address_funding_from_asset_lock_transition(
@@ -7484,7 +7487,7 @@ mod tests {
 
             let mut outputs = BTreeMap::new();
             // Output receives remainder after fee deduction
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let signer = TestAddressSigner::new();
             let state_transition = create_signed_address_funding_from_asset_lock_transition(
@@ -7554,7 +7557,7 @@ mod tests {
             let (asset_lock_proof, asset_lock_pk) = create_asset_lock_proof_with_key(&mut rng);
 
             // Create address with all-zero hash
-            let zero_address = PlatformAddress::P2pkh([0u8; 20]);
+            let zero_address = PlatformAddress::P2pqkh([0u8; 32]);
 
             let mut outputs = BTreeMap::new();
             outputs.insert(zero_address, None); // Remainder recipient
@@ -7619,7 +7622,7 @@ mod tests {
             let (asset_lock_proof, asset_lock_pk) = create_asset_lock_proof_with_key(&mut rng);
 
             // Create address with all-FF hash
-            let max_address = PlatformAddress::P2pkh([0xFFu8; 20]);
+            let max_address = PlatformAddress::P2pqkh([0xFFu8; 32]);
 
             let mut outputs = BTreeMap::new();
             outputs.insert(max_address, None); // Remainder recipient
@@ -7694,7 +7697,7 @@ mod tests {
             inputs.insert(input_address, (1 as AddressNonce, dash_to_credits!(0.5)));
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             // Combined strategy: first try output, then remaining input balance
             let state_transition = create_signed_address_funding_from_asset_lock_transition(
@@ -7767,7 +7770,7 @@ mod tests {
             inputs.insert(input_address, (1 as AddressNonce, dash_to_credits!(0.5)));
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let state_transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -7835,7 +7838,7 @@ mod tests {
             let (asset_lock_proof, asset_lock_pk) = create_asset_lock_proof_with_key(&mut rng);
 
             let mut outputs = BTreeMap::new();
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let signer = TestAddressSigner::new();
             let state_transition = create_signed_address_funding_from_asset_lock_transition(
@@ -7944,7 +7947,7 @@ mod tests {
             inputs1.insert(input_address, (1 as AddressNonce, dash_to_credits!(2.0)));
 
             let mut outputs1 = BTreeMap::new();
-            outputs1.insert(create_platform_address(1), None); // Remainder recipient
+            outputs1.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let state_transition1 = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof1,
@@ -7964,7 +7967,7 @@ mod tests {
             inputs2.insert(input_address, (1 as AddressNonce, dash_to_credits!(3.0)));
 
             let mut outputs2 = BTreeMap::new();
-            outputs2.insert(create_platform_address(2), None); // Remainder recipient
+            outputs2.insert(create_p2pqkh_address(2), None); // Remainder recipient
 
             let state_transition2 = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof2,
@@ -8051,7 +8054,7 @@ mod tests {
             inputs1.insert(input_address, (1 as AddressNonce, dash_to_credits!(2.0)));
 
             let mut outputs1 = BTreeMap::new();
-            outputs1.insert(create_platform_address(1), None); // Remainder recipient
+            outputs1.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let state_transition1 = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof1,
@@ -8071,7 +8074,7 @@ mod tests {
             inputs2.insert(input_address, (2 as AddressNonce, dash_to_credits!(3.0)));
 
             let mut outputs2 = BTreeMap::new();
-            outputs2.insert(create_platform_address(2), None); // Remainder recipient
+            outputs2.insert(create_p2pqkh_address(2), None); // Remainder recipient
 
             let state_transition2 = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof2,
@@ -8157,7 +8160,7 @@ mod tests {
             inputs1.insert(input_address, (1 as AddressNonce, dash_to_credits!(3.0)));
 
             let mut outputs1 = BTreeMap::new();
-            outputs1.insert(create_platform_address(1), None); // Remainder recipient
+            outputs1.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let state_transition1 = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof1,
@@ -8178,7 +8181,7 @@ mod tests {
             inputs2.insert(input_address, (2 as AddressNonce, dash_to_credits!(3.0)));
 
             let mut outputs2 = BTreeMap::new();
-            outputs2.insert(create_platform_address(2), None); // Remainder recipient
+            outputs2.insert(create_p2pqkh_address(2), None); // Remainder recipient
 
             let state_transition2 = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof2,
@@ -8491,7 +8494,7 @@ mod tests {
 
             let mut outputs = BTreeMap::new();
             // Output receives remainder
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let signer = TestAddressSigner::new();
             let state_transition =
@@ -8723,7 +8726,7 @@ mod tests {
 
             let mut outputs = BTreeMap::new();
             // Remainder recipient - gets whatever is left from the partially consumed asset lock
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let address_funding_transition =
                 create_signed_address_funding_from_asset_lock_transition(
@@ -8934,7 +8937,7 @@ mod tests {
 
             let mut outputs = BTreeMap::new();
             // Remainder recipient receives whatever is left from the asset lock
-            outputs.insert(create_platform_address(1), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), None); // Remainder recipient
 
             let address_funding_transition =
                 create_signed_address_funding_from_asset_lock_transition(
@@ -9042,8 +9045,8 @@ mod tests {
             let inputs = BTreeMap::new();
             let mut outputs = BTreeMap::new();
             // Explicit output of 2 DASH - more than the 1 DASH asset lock (will fail)
-            outputs.insert(create_platform_address(1), Some(dash_to_credits!(2.0)));
-            outputs.insert(create_platform_address(2), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), Some(dash_to_credits!(2.0)));
+            outputs.insert(create_p2pqkh_address(2), None); // Remainder recipient
 
             let transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -9181,8 +9184,8 @@ mod tests {
 
             let mut outputs = BTreeMap::new();
             // Try to send 3 DASH total - more than asset_lock (1) + input spend (0.1) = 1.1 DASH
-            outputs.insert(create_platform_address(1), Some(dash_to_credits!(3.0)));
-            outputs.insert(create_platform_address(2), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), Some(dash_to_credits!(3.0)));
+            outputs.insert(create_p2pqkh_address(2), None); // Remainder recipient
 
             // Fee strategy: Deduct from input first
             let transition = create_signed_address_funding_from_asset_lock_transition(
@@ -9342,8 +9345,8 @@ mod tests {
             let mut outputs = BTreeMap::new();
             // Outputs (3 DASH) exceed asset_lock (1) + input spend (0.1) -> insufficient-funds
             // penalty path, with the fee deducted from the input address first.
-            outputs.insert(create_platform_address(1), Some(dash_to_credits!(3.0)));
-            outputs.insert(create_platform_address(2), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), Some(dash_to_credits!(3.0)));
+            outputs.insert(create_p2pqkh_address(2), None); // Remainder recipient
 
             let transition = create_signed_address_funding_from_asset_lock_transition(
                 asset_lock_proof,
@@ -9524,8 +9527,8 @@ mod tests {
 
             let mut outputs = BTreeMap::new();
             // Try to send 3 DASH - more than available, will fail
-            outputs.insert(create_platform_address(1), Some(dash_to_credits!(3.0)));
-            outputs.insert(create_platform_address(2), None); // Remainder recipient
+            outputs.insert(create_p2pqkh_address(1), Some(dash_to_credits!(3.0)));
+            outputs.insert(create_p2pqkh_address(2), None); // Remainder recipient
 
             // Fee strategy: Deduct from input first, then reduce output (but output won't be created)
             let transition = create_signed_address_funding_from_asset_lock_transition(
@@ -9701,7 +9704,7 @@ mod tests {
             inputs.insert(second, (1 as AddressNonce, second_input));
             inputs.insert(third, (1 as AddressNonce, third_input));
 
-            let remainder_address = create_platform_address(100);
+            let remainder_address = create_p2pqkh_address(100);
             let mut outputs = BTreeMap::new();
             outputs.insert(remainder_address, None); // remainder output
 
@@ -9922,8 +9925,8 @@ mod tests {
             let asset_lock_credits = dash_to_credits!(1.0);
 
             // Pure asset lock funding — no address inputs
-            let output_addr = create_platform_address(1);
-            let remainder_addr = create_platform_address(2);
+            let output_addr = create_p2pqkh_address(1);
+            let remainder_addr = create_p2pqkh_address(2);
 
             let explicit_amount = dash_to_credits!(0.3);
             let mut outputs = BTreeMap::new();
@@ -10105,7 +10108,7 @@ mod tests {
             let mut inputs = BTreeMap::new();
             inputs.insert(input_address, (1 as AddressNonce, input_amount));
 
-            let remainder_address = create_platform_address(2);
+            let remainder_address = create_p2pqkh_address(2);
             let mut outputs = BTreeMap::new();
             outputs.insert(remainder_address, None); // Single remainder output
 
@@ -10213,8 +10216,8 @@ mod tests {
             let mut inputs = BTreeMap::new();
             inputs.insert(input_address, (1 as AddressNonce, input_amount));
 
-            let explicit_address = create_platform_address(2);
-            let remainder_address = create_platform_address(3);
+            let explicit_address = create_p2pqkh_address(2);
+            let remainder_address = create_p2pqkh_address(3);
             let explicit_amount = dash_to_credits!(0.2);
 
             let mut outputs = BTreeMap::new();

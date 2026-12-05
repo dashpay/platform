@@ -3,7 +3,7 @@
 mod tests {
     use crate::config::{PlatformConfig, PlatformTestConfig};
     use crate::execution::validation::state_transition::state_transitions::test_helpers::{
-        create_dummy_witness, create_platform_address,
+        create_dummy_witness, create_p2pqkh_address, create_platform_address,
         setup_address_with_balance_and_system_credits as setup_address_with_balance,
         TestAddressSigner, TestScriptBuf as ScriptBuf, OP_RETURN,
     };
@@ -1046,7 +1046,7 @@ mod tests {
             inputs.insert(input_address, (1 as AddressNonce, dash_to_credits!(1.5)));
 
             // Change output to a different address
-            let output = Some((create_platform_address(2), dash_to_credits!(0.3)));
+            let output = Some((create_p2pqkh_address(2), dash_to_credits!(0.3)));
 
             let transition = create_signed_address_credit_withdrawal_transition(
                 &signer,
@@ -1185,7 +1185,7 @@ mod tests {
             inputs.insert(input_address, (1 as AddressNonce, dash_to_credits!(1.5)));
 
             // Deduct fee from output instead of input
-            let output = Some((create_platform_address(2), dash_to_credits!(0.5)));
+            let output = Some((create_p2pqkh_address(2), dash_to_credits!(0.5)));
 
             let transition = create_signed_address_credit_withdrawal_transition(
                 &signer,
@@ -1424,7 +1424,7 @@ mod tests {
             let input_address = signer.add_p2pkh([1u8; 32]);
             setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(2.0));
 
-            let output_address = create_platform_address(2);
+            let output_address = create_p2pqkh_address(2);
 
             // Verify output address doesn't exist initially
             let output_initial = platform
@@ -2994,7 +2994,7 @@ mod tests {
             inputs.insert(input_address, (1 as AddressNonce, dash_to_credits!(1.5)));
 
             // Output to another address
-            let output = Some((create_platform_address(2), dash_to_credits!(0.5)));
+            let output = Some((create_p2pqkh_address(2), dash_to_credits!(0.5)));
 
             // Combined strategy: try input first, then reduce output if needed
             let transition = create_signed_address_credit_withdrawal_transition(
@@ -5206,7 +5206,7 @@ mod tests {
             let input_address = signer.add_p2pkh([1u8; 32]);
             setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(2.0));
 
-            let change_address = create_platform_address(99);
+            let change_address = create_p2pqkh_address(99);
 
             let mut rng = StdRng::seed_from_u64(567);
 

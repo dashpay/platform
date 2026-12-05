@@ -69,6 +69,8 @@ A P2PKH or a P2SH `PlatformAddress` can be converted to and from `dashcore::Addr
 
 A platform address is a reusable account: a balance and a nonce. After its first spend its public key is known, and from then on everything a P2PKH or P2SH address holds or later receives rests on secp256k1 alone. Their 20-byte hash also gives only about 80 bits against a quantum preimage search. From protocol version 16 the `P2pqkh` address type has neither weakness.
 
+From protocol version 16 a state transition may also no longer credit a P2PKH or a P2SH address. An output, a change output, a recipient, the output of an unshield, the surplus of an asset lock and the address credited when a shielded identity creation fails are refused without a fee, in check tx and in a block, when they are of either type (`DeprecatedPlatformAddressTypeError`, 10830). Both types stay spendable as inputs, so what they hold can move to a P2PQKH or a P2PQSH address. DPP holds the rule (`validate_credited_address_types`, selected by `deprecated_output_address_types`); every structure validation of a transition that pays to a platform address calls it.
+
 ### The address
 
 The address is 32 bytes:

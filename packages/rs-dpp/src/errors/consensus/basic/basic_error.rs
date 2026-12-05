@@ -106,12 +106,12 @@ use crate::consensus::basic::moderation_charter::{
     ModerationCharterMalformedFieldError, ModerationCharterRewardSplitNotOneHundredError,
 };
 use crate::consensus::basic::state_transition::{
-    FeeStrategyDuplicateError, FeeStrategyEmptyError, FeeStrategyIndexOutOfBoundsError,
-    FeeStrategyTooManyStepsError, InputBelowMinimumError, InputOutputBalanceMismatchError,
-    InputWitnessCountMismatchError, InputsNotLessThanOutputsError, InsufficientFundingAmountError,
-    InvalidRemainderOutputCountError, InvalidStateTransitionTypeError,
-    MissingStateTransitionTypeError, OutputAddressAlsoInputError, OutputBelowMinimumError,
-    OutputsNotGreaterThanInputsError, ShieldedEmptyProofError,
+    DeprecatedPlatformAddressTypeError, FeeStrategyDuplicateError, FeeStrategyEmptyError,
+    FeeStrategyIndexOutOfBoundsError, FeeStrategyTooManyStepsError, InputBelowMinimumError,
+    InputOutputBalanceMismatchError, InputWitnessCountMismatchError, InputsNotLessThanOutputsError,
+    InsufficientFundingAmountError, InvalidRemainderOutputCountError,
+    InvalidStateTransitionTypeError, MissingStateTransitionTypeError, OutputAddressAlsoInputError,
+    OutputBelowMinimumError, OutputsNotGreaterThanInputsError, ShieldedEmptyProofError,
     ShieldedEncryptedNoteSizeMismatchError, ShieldedImplicitFeeCapExceededError,
     ShieldedInvalidDenominationError, ShieldedInvalidValueBalanceError, ShieldedNoActionsError,
     ShieldedTooManyActionsError, ShieldedZeroAnchorError, StateTransitionMaxSizeExceededError,
@@ -919,6 +919,11 @@ pub enum BasicError {
     // transition carrying typed definitions can reach (protocol version 16).
     #[error(transparent)]
     DataContractMaxSerializedSizeExceededError(DataContractMaxSerializedSizeExceededError),
+
+    // A transition crediting a platform address of a type that may no longer receive credits,
+    // P2PKH or P2SH (protocol version 16).
+    #[error(transparent)]
+    DeprecatedPlatformAddressTypeError(DeprecatedPlatformAddressTypeError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -930,6 +935,7 @@ impl From<BasicError> for ConsensusError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::address_funds::PlatformAddress;
     use crate::consensus::basic::document::PropertyConstraintViolation;
     use crate::identity::{KeyType, Purpose};
     use platform_value::Identifier;
@@ -1210,12 +1216,20 @@ mod tests {
             215
         );
         // A contract over the size Drive stores a contract at, in schema form (protocol
-        // version 16): the tail of the enum.
+        // version 16).
         assert_eq!(
             discriminant_of(BasicError::DataContractMaxSerializedSizeExceededError(
                 DataContractMaxSerializedSizeExceededError::new(65_001, 65_000)
             )),
             216
+        );
+        // A transition crediting a P2PKH or a P2SH address (protocol version 16): the tail of
+        // the enum.
+        assert_eq!(
+            discriminant_of(BasicError::DeprecatedPlatformAddressTypeError(
+                DeprecatedPlatformAddressTypeError::new(PlatformAddress::P2pkh([1; 20]))
+            )),
+            217
         );
     }
 

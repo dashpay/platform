@@ -1,4 +1,5 @@
 use crate::version::dpp_versions::dpp_contract_versions::v8::CONTRACT_VERSIONS_V8;
+use crate::version::dpp_versions::dpp_state_transition_versions::v6::STATE_TRANSITION_VERSIONS_V6;
 use crate::version::dpp_versions::dpp_validation_versions::v7::DPP_VALIDATION_VERSIONS_V7;
 use crate::version::dpp_versions::dpp_voting_versions::v4::VOTING_VERSION_V4;
 use crate::version::dpp_versions::DPPVersion;
@@ -321,6 +322,24 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - Emergency switches (note 2): a spend from a `P2pqkh` or a `P2pqsh` address is gated
 ///      by the switch of each key type that signs it, and
 ///      `PlatformAddressSpends` gates a spend from a `P2pkh` or a `P2sh` address alone.
+///
+/// 10. **ECDSA platform addresses take no more credits**: from this version a state transition
+///     may not credit a `PlatformAddress::P2pkh` or a `PlatformAddress::P2sh`, the two address
+///     types spent with an ECDSA signature, which a quantum computer could forge. An address of
+///     either type stays spendable as an input, so the credits it holds can move to a `P2pqkh`
+///     or a `P2pqsh` address (note 9); nothing held in state changes.
+///     - Basic structure validation refuses, without a fee, in check tx and in a block, a
+///       transition that names such an address where it pays to: an output of
+///       `AddressFundsTransfer` or of `AddressFundingFromAssetLock`, the change output of
+///       `AddressCreditWithdrawal`, `IdentityCreateFromAddresses` or
+///       `IdentityTopUpFromAddresses`, a recipient of `IdentityCreditTransferToAddresses`, the
+///       output of `Unshield`, the surplus output of `ShieldFromAssetLock`, and the address
+///       `IdentityCreateFromShieldedPool` credits when the identity cannot be created
+///       (`DeprecatedPlatformAddressTypeError`, 10830).
+///     - DPP holds the rule once, `validate_credited_address_types`, which reads
+///       `deprecated_output_address_types` (`Some(0)`, `STATE_TRANSITION_VERSIONS_V6`; `None`
+///       before, where every address type may be credited). Its match over the address types is
+///       exhaustive, so a type added later has to say whether it may be credited.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 9)
@@ -333,6 +352,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
+        state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 10)
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)
