@@ -1552,8 +1552,10 @@ fn tc_p4_012_load_query_count_bounded() {
          (N=1 → {count_one}, N=10 → {count_ten}, delta → {delta})"
     );
     let per_wallet = delta / 9;
+    // 21 since the DashPay backfill record's extent read joined each
+    // wallet's snapshot; its cover-set read runs only when an extent exists.
     assert!(
-        (1..=20).contains(&per_wallet),
+        (1..=21).contains(&per_wallet),
         "per-wallet statement count must be small + bounded, got {per_wallet}"
     );
     // Shared (wallet-count-independent) overhead: the `list_ids` +
