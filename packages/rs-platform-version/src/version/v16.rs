@@ -284,6 +284,23 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      in every table. The shipped generations that reach them (the batch's basic structure,
 ///      `advanced_structure` 2, state validation 0 and the transformer 0) gain only their arms,
 ///      which nothing reaches below this version.
+///
+/// 10. **Token offers**: `TokenPlaceBid` (offers credits per whole token for an amount of a
+///     tradeable token, moving what the offer is worth, rounded up, from the buyer's balance into
+///     the offer's escrow) and `TokenFillBid` (sells part or all of the amount still wanted, paid
+///     the change in the offer's running total rounded down out of the escrow); a
+///     `TokenCancelOrder` of the `bid` side returns the escrow. Refused below this version by the
+///     same `is_allowed` gate as the listings (note 9).
+///     - An offer's terms are checked as a listing's are, and like a listing it names no
+///       decimals: it records the token's decimals when it is placed (v15 note 15), its escrow is
+///       worked out at them (an offer worth more than an order holds bumps the nonce with
+///       `InvalidTokenOrderValueError` 10465), and every sale into it is priced at them.
+///     - The buyer signs `max_total_price`, the most the escrow may be: an offer whose escrow at
+///       the token's decimals when it executes is more bumps the nonce with
+///       `TokenOrderPriceLimitError` 40754, so a conventions update between signing and execution
+///       never takes more than the buyer signed for.
+///     - A sale reads the token's minimum fill as the token has it then.
+///     - Their validations and converters are 0 in every table.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
