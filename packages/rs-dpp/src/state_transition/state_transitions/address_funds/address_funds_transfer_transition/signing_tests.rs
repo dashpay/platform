@@ -1374,9 +1374,9 @@ async fn should_verify_a_p2pqkh_witness_without_the_public_key_only_with_the_sto
             platform_version,
         )
         .expect("should verify with the stored key");
-    assert_eq!(operations.p2pqkh_public_key_hash_blocks, 0);
+    assert_eq!(operations.public_key_hash_blocks, 0);
     assert_eq!(
-        operations.p2pqkh_signature_verifications,
+        operations.keyed_signature_verifications,
         [(KeyType::ML_DSA_65, 1)].into()
     );
 

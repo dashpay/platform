@@ -329,7 +329,7 @@ fn add_witness_verification_operations_to_context(
     // Add the signature verifications of P2PQKH witnesses, each at the verification cost of
     // the key type that signed. These schemes take the signable bytes as they are, so there is
     // no hash of the message to charge.
-    for (key_type, verifications) in &operations.p2pqkh_signature_verifications {
+    for (key_type, verifications) in &operations.keyed_signature_verifications {
         for _ in 0..*verifications {
             execution_context.add_operation(ValidationOperation::SignatureVerification(
                 SignatureVerificationOperation::new(*key_type),
@@ -340,9 +340,9 @@ fn add_witness_verification_operations_to_context(
     // Add the hashing of the public keys P2PQKH witnesses carry: the SHA-256 of a domain tag,
     // the key type and the key, by its blocks. A witness verified with the stored public key
     // hashes nothing.
-    if operations.p2pqkh_public_key_hash_blocks > 0 {
+    if operations.public_key_hash_blocks > 0 {
         execution_context.add_operation(ValidationOperation::SingleSha256(
-            operations.p2pqkh_public_key_hash_blocks,
+            operations.public_key_hash_blocks,
         ));
     }
 

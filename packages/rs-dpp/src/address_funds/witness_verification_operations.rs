@@ -33,15 +33,16 @@ pub struct AddressWitnessVerificationOperations {
     /// The second SHA256 (finalization) is always 1 block (32-byte input).
     pub signable_bytes_len: usize,
 
-    /// Number of signature verifications performed for P2PQKH witnesses, by the key type
-    /// that signed: ML_DSA_65 or SLH_DSA_SHA2_128S. These schemes take the signable bytes as
-    /// they are, so no hash of the message is counted for them.
-    pub p2pqkh_signature_verifications: BTreeMap<KeyType, u16>,
+    /// Number of signature verifications performed for the witnesses that name the type of
+    /// the key that signed, by that key type: the witnesses of post-quantum addresses. The
+    /// post-quantum schemes take the signable bytes as they are, so no hash of the message
+    /// is counted for them.
+    pub keyed_signature_verifications: BTreeMap<KeyType, u16>,
 
-    /// Number of SHA-256 blocks hashed to check the public keys P2PQKH witnesses carry
-    /// against their addresses. A witness that uses the stored public key hashes none: the
-    /// key was hashed to the address when it was stored.
-    pub p2pqkh_public_key_hash_blocks: u16,
+    /// Number of SHA-256 blocks hashed to check the public keys witnesses carry against
+    /// their addresses. A witness that uses the stored public key hashes none: the key was
+    /// hashed to the address when it was stored.
+    pub public_key_hash_blocks: u16,
 }
 
 /// The number of blocks SHA-256 processes for a message of `len` bytes: the message, one
@@ -93,8 +94,8 @@ impl AddressWitnessVerificationOperations {
     /// address and one signature is verified with it.
     pub fn for_p2pqkh(public_key: &AddressPublicKey) -> Self {
         Self {
-            p2pqkh_signature_verifications: [(public_key.key_type(), 1)].into(),
-            p2pqkh_public_key_hash_blocks: sha256_blocks(public_key.hashed_size()),
+            keyed_signature_verifications: [(public_key.key_type(), 1)].into(),
+            public_key_hash_blocks: sha256_blocks(public_key.hashed_size()),
             ..Default::default()
         }
     }
@@ -103,7 +104,7 @@ impl AddressWitnessVerificationOperations {
     /// verification. Reading the stored key is the reader's operation, not counted here.
     pub fn for_p2pqkh_stored_key(public_key: &AddressPublicKey) -> Self {
         Self {
-            p2pqkh_signature_verifications: [(public_key.key_type(), 1)].into(),
+            keyed_signature_verifications: [(public_key.key_type(), 1)].into(),
             ..Default::default()
         }
     }
@@ -124,21 +125,21 @@ impl AddressWitnessVerificationOperations {
             .saturating_add(other.script_hash_verifications);
         // Use the max signable_bytes_len since all signatures sign the same bytes
         self.signable_bytes_len = self.signable_bytes_len.max(other.signable_bytes_len);
-        for (key_type, count) in &other.p2pqkh_signature_verifications {
+        for (key_type, count) in &other.keyed_signature_verifications {
             let total = self
-                .p2pqkh_signature_verifications
+                .keyed_signature_verifications
                 .entry(*key_type)
                 .or_default();
             *total = total.saturating_add(*count);
         }
-        self.p2pqkh_public_key_hash_blocks = self
-            .p2pqkh_public_key_hash_blocks
-            .saturating_add(other.p2pqkh_public_key_hash_blocks);
+        self.public_key_hash_blocks = self
+            .public_key_hash_blocks
+            .saturating_add(other.public_key_hash_blocks);
     }
 
     /// Total number of signature verifications
     pub fn total_signature_verifications(&self) -> u16 {
-        self.p2pqkh_signature_verifications
+        self.keyed_signature_verifications
             .values()
             .fold(self.ecdsa_signature_verifications, |total, count| {
                 total.saturating_add(*count)
@@ -197,24 +198,23 @@ mod tests {
 
         let carried = AddressWitnessVerificationOperations::for_p2pqkh(&ml_dsa_65);
         // 20 bytes of tag, 1 of key type and 1,952 of key, with 9 of padding: 31 blocks.
-        assert_eq!(carried.p2pqkh_public_key_hash_blocks, 31);
+        assert_eq!(carried.public_key_hash_blocks, 31);
         assert_eq!(
-            carried.p2pqkh_signature_verifications,
+            carried.keyed_signature_verifications,
             [(KeyType::ML_DSA_65, 1)].into()
         );
         assert_eq!(carried.ecdsa_signature_verifications, 0);
         assert_eq!(carried.message_hash_count, 0);
         // 20 + 1 + 32 + 9 = 62 bytes: one block.
         assert_eq!(
-            AddressWitnessVerificationOperations::for_p2pqkh(&slh_dsa)
-                .p2pqkh_public_key_hash_blocks,
+            AddressWitnessVerificationOperations::for_p2pqkh(&slh_dsa).public_key_hash_blocks,
             1
         );
 
         let stored = AddressWitnessVerificationOperations::for_p2pqkh_stored_key(&ml_dsa_65);
-        assert_eq!(stored.p2pqkh_public_key_hash_blocks, 0);
+        assert_eq!(stored.public_key_hash_blocks, 0);
         assert_eq!(
-            stored.p2pqkh_signature_verifications,
+            stored.keyed_signature_verifications,
             [(KeyType::ML_DSA_65, 1)].into()
         );
 
@@ -223,10 +223,10 @@ mod tests {
         total.combine(&stored);
         total.combine(&AddressWitnessVerificationOperations::for_p2pqkh(&slh_dsa));
         assert_eq!(
-            total.p2pqkh_signature_verifications,
+            total.keyed_signature_verifications,
             [(KeyType::ML_DSA_65, 2), (KeyType::SLH_DSA_SHA2_128S, 1)].into()
         );
-        assert_eq!(total.p2pqkh_public_key_hash_blocks, 32);
+        assert_eq!(total.public_key_hash_blocks, 32);
         assert_eq!(total.total_signature_verifications(), 4);
     }
 }

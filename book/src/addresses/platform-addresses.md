@@ -268,8 +268,8 @@ pub struct AddressWitnessVerificationOperations {
     pub pubkey_hash_verifications: u16,
     pub script_hash_verifications: u16,
     pub signable_bytes_len: usize,
-    pub p2pqkh_signature_verifications: BTreeMap<KeyType, u16>,
-    pub p2pqkh_public_key_hash_blocks: u16,
+    pub keyed_signature_verifications: BTreeMap<KeyType, u16>,
+    pub public_key_hash_blocks: u16,
 }
 ```
 
