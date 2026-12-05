@@ -156,7 +156,7 @@ extension ShieldedSpendPlan {
 
 /// Run `body` with a pointer to `plan`'s 32-byte digest, or `nil` with no
 /// plan; a digest of any other length throws before any FFI call.
-private func withPlanDigest<R>(
+func withPlanDigest<R>(
     _ plan: ShieldedSpendPlan?,
     _ body: (UnsafePointer<UInt8>?) throws -> R
 ) throws -> R {

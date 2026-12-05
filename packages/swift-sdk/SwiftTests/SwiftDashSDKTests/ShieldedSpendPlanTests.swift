@@ -299,6 +299,48 @@ final class ShieldedSpendPlanTests: XCTestCase {
         await manager.shutdown()
     }
 
+    // MARK: - A shielded tip against a plan
+
+    private static let tipRecipient = ShieldedTipRecipient(
+        identityId: Data(repeating: 2, count: 32), address: Data(repeating: 4, count: 43))
+
+    /// The tip keeps its signature beside the overload taking a plan, and
+    /// both reach the FFI: the original with no plan, the overload with a
+    /// 32-byte digest (`invalidHandle` from the test manager's handle).
+    func testShouldKeepTheTipSignatureBesideItsPlanOverload() async {
+        let manager = makeManager()
+        let tip: (Data, ShieldedTipSource, String, ShieldedTipRecipient, Data?, UInt64, String?,
+                  MnemonicResolver) async throws -> Void =
+            manager.sendShieldedTip(
+                walletId:source:username:expectedRecipient:contactIdentityId:amount:memo:resolver:)
+        let planned: (Data, ShieldedTipSource, String, ShieldedTipRecipient, Data?, UInt64, String?,
+                      MnemonicResolver, ShieldedSpendPlan) async throws -> Void =
+            manager.sendShieldedTip(
+                walletId:source:username:expectedRecipient:contactIdentityId:amount:memo:resolver:plan:)
+        let resolver = MnemonicResolver()
+        await assertThrows("tip", Self.isInvalidHandle) {
+            try await tip(Self.walletId, .account(0), "alice", Self.tipRecipient, nil, 1, nil,
+                          resolver)
+        }
+        await assertThrows("tip with a plan", Self.isInvalidHandle) {
+            try await planned(Self.walletId, .account(0), "alice", Self.tipRecipient, nil, 1, nil,
+                              resolver, self.plan(kind: .transfer))
+        }
+        await manager.shutdown()
+    }
+
+    /// A malformed plan is invalid input, refused before any FFI call.
+    func testShouldRejectAWrongLengthTipPlanDigestBeforeTheFFI() async {
+        let manager = makeManager()
+        await assertThrows("tip with a plan", Self.isInvalidParameter) {
+            try await manager.sendShieldedTip(
+                walletId: Self.walletId, source: .account(0), username: "alice",
+                expectedRecipient: Self.tipRecipient, amount: 1, resolver: MnemonicResolver(),
+                plan: self.plan(kind: .transfer, digestCount: 31))
+        }
+        await manager.shutdown()
+    }
+
     /// Records which native spend export ran, the digest it was handed and,
     /// for a withdrawal, the Core fee rate.
     private final class SpendLog: @unchecked Sendable {
