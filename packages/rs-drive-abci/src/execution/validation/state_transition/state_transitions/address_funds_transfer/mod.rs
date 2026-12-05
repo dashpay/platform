@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod deprecated_output_tests;
+#[cfg(test)]
 mod p2pqkh_tests;
 #[cfg(test)]
 mod p2pqsh_tests;

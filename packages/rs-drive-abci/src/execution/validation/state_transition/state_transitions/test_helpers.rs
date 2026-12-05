@@ -42,6 +42,7 @@ use grovedb_commitment_tree::{
     Anchor, Authorized as OrchardAuthorized, Builder, Bundle, BundleType, DashMemo,
     Flags as OrchardFlags, FullViewingKey, NoteValue, ProvingKey, Scope, SpendingKey,
 };
+use platform_version::version::feature_initial_protocol_versions::POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION;
 use platform_version::version::PlatformVersion;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -517,6 +518,28 @@ pub fn create_platform_address(seed: u8) -> PlatformAddress {
     hash[0] = seed;
     hash[19] = seed;
     PlatformAddress::P2pkh(hash)
+}
+
+/// A P2PQKH address from a seed, for an output that is never spent. From protocol version 16
+/// a transition may not credit a P2PKH or a P2SH address, so an output is of this type.
+pub fn create_p2pqkh_address(seed: u8) -> PlatformAddress {
+    let mut hash = [0u8; 32];
+    hash[0] = seed;
+    hash[31] = seed;
+    PlatformAddress::P2pqkh(hash)
+}
+
+/// An address a transition may credit at `platform_version`, from a seed, for an output that is
+/// never spent: a P2PQKH address from the version the post-quantum address types exist from,
+/// where a P2PKH address may no longer be credited, and a P2PKH address before it, where a
+/// P2PQKH address is not active yet.
+pub fn create_output_address_for(seed: u8, platform_version: &PlatformVersion) -> PlatformAddress {
+    if platform_version.protocol_version >= POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION
+    {
+        create_p2pqkh_address(seed)
+    } else {
+        create_platform_address(seed)
+    }
 }
 
 /// Helper function to create a dummy P2PKH witness for testing structure validation
