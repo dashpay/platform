@@ -5,12 +5,13 @@ use crate::version::drive_versions::drive_contract_method_versions::{
 use crate::version::drive_versions::drive_identity_method_versions::{
     DriveIdentityCostEstimationMethodVersions, DriveIdentityMethodVersions,
 };
+use crate::version::drive_versions::drive_state_transition_method_versions::v6::DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6;
 use crate::version::drive_versions::drive_token_method_versions::v3::DRIVE_TOKEN_METHOD_VERSIONS_V3;
 use crate::version::drive_versions::drive_verify_method_versions::v5::DRIVE_VERIFY_METHOD_VERSIONS_V5;
 use crate::version::drive_versions::drive_vote_method_versions::v5::DRIVE_VOTE_METHOD_VERSIONS_V5;
 use crate::version::drive_versions::v10::DRIVE_VERSION_V10;
 use crate::version::drive_versions::{
-    DriveInitializationMethodVersions, DriveMethodVersions,
+    DriveBatchOperationsMethodVersion, DriveInitializationMethodVersions, DriveMethodVersions,
     DrivePrefundedSpecializedMethodVersions, DriveVersion,
 };
 
@@ -45,6 +46,17 @@ use crate::version::drive_versions::{
 ///   goes through the rules of an update as any changed contract does: it is written in the
 ///   form it is held in, unless the stored contract is read-only, which an update refuses to
 ///   change (`UpdatingReadOnlyImmutableContract`), so that one stays stored as it was.
+/// * **Frozen listings** (protocol v16 note 12): `DRIVE_TOKEN_METHOD_VERSIONS_V3` reads a frozen
+///   identity's open listings (`order_escrow.fetch_frozen_listings`), and
+///   `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6` has `TokenDestroyFrozenFunds` destroy what they
+///   hold with its balance (`token_destroy_frozen_funds_transition` 1).
+/// * **Document operations built against their batch** (protocol v16 note 12):
+///   `lower_document_operation` 1 builds a batch's document adds, updates, deletes and force
+///   deletes against the batch's operations built before it, so the listings one destroy deletes, which
+///   share their owner's index trees, empty and remove those trees together, and an insert into
+///   a tree an earlier delete of the batch empties keeps the tree. `apply_drive_operations` 2 and
+///   `convert_drive_operations_to_grove_operations` 2 are unchanged: the lowering reads the
+///   field.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
@@ -52,7 +64,12 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
         initialization: DriveInitializationMethodVersions {
             create_initial_state_structure: 5, // changed in v11: the token order escrow trees
         },
-        token: DRIVE_TOKEN_METHOD_VERSIONS_V3, // changed in v11: escrow methods, escrow in the token conservation check
+        token: DRIVE_TOKEN_METHOD_VERSIONS_V3, // changed in v11: escrow methods, escrow in the token conservation check; a frozen identity's listings are read
+        batch_operations: DriveBatchOperationsMethodVersion {
+            lower_document_operation: 1, // changed in v11: document adds, updates, deletes and force deletes are built against the batch's earlier operations
+            ..DRIVE_VERSION_V10.methods.batch_operations
+        },
+        state_transitions: DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6, // changed in v11: TokenDestroyFrozenFunds also destroys the frozen identity's escrowed listings
         vote: DRIVE_VOTE_METHOD_VERSIONS_V5, // changed in v11: the emergency switches' flips and statuses; register_identity_vote 2 and remove_all_votes_given_by_identities 2 know a flip
         verify: DRIVE_VERIFY_METHOD_VERSIONS_V5, // changed in v11: the emergency switch status and flip proof verifiers
         contract: DriveContractMethodVersions {

@@ -3,6 +3,7 @@ pub mod v2;
 pub mod v3;
 pub mod v4;
 pub mod v5;
+pub mod v6;
 
 /// One pause tier of an emergency switch: the share of the evonodes that fires it, as a
 /// fraction, and how long the gated feature is paused when it fires.
@@ -219,7 +220,14 @@ pub struct SystemLimits {
     /// a single GroveDB batch. Within one such batch the ordinary document Add/Update/Delete
     /// conversions are blind to each other: the check that decides whether an index group tree
     /// has become empty and should be removed sees committed state plus only the operations of
-    /// its own conversion.
+    /// its own conversion. From protocol version 16 (`lower_document_operation` 1) a document
+    /// add, update, delete and force delete (`AddDocument`, `UpdateDocument`, `DeleteDocument`,
+    /// `ForceDeleteDocument`, `ForceDeleteReadDocument`) is built against the batch's operations
+    /// built before it, so this blindness is gone there for those; protocol version 15 and
+    /// earlier keep it. The other document operations still see only their own conversion's
+    /// operations at every version: a contested or withdrawal add, an add that deletes the
+    /// documents it consumes, an erase, an index-only delete (`DeleteIndexOnlyDocument`) and a
+    /// group of operations for one document type.
     ///
     /// While the cap is 1, no two document operations can share a GroveDB batch *by way of a
     /// batch state transition*, so on that route the blindness has nothing to act on. Raise it
@@ -291,9 +299,11 @@ pub struct SystemLimits {
     ///   identity contract nonce, so two transitions of one kind by one signer in a batch would
     ///   write the same record; raising the cap needs the order id in that key.
     ///
-    /// Five cases in `rs-drive`'s `batched_group_drain` suite are `#[ignore]`d for exactly this
-    /// reason; the rest of that suite runs. Anyone raising this cap should un-ignore those five
-    /// first and make them pass.
+    /// Five cases in `rs-drive`'s `batched_group_drain` suite specify the group drain this cap
+    /// guards against; they run at protocol version 16, whose `lower_document_operation` 1
+    /// removes the hazard for documents, and the phantom group `lower_document_operation` 0
+    /// leaves is characterized at 15. The other dependencies above still stand: raising the cap
+    /// needs them resolved, not just these five.
     pub max_transitions_in_documents_batch: u16,
     pub withdrawal_transactions_per_block_limit: u16,
     pub retry_signing_expired_withdrawal_documents_per_block_limit: u16,
@@ -472,6 +482,10 @@ pub struct SystemLimits {
     /// must stay at least this where it is read. Read by the contested document create
     /// state validation v2 (protocol version 14) and never reached before.
     pub max_contenders_per_contest: u16,
+    /// Most open listings of a frozen identity one `TokenDestroyFrozenFunds` destroys with its
+    /// balance, oldest first; another destroys the next ones. `None` before protocol version 16,
+    /// which reads it (`order_escrow.fetch_frozen_listings`).
+    pub max_frozen_listings_destroyed_per_transition: Option<u16>,
     // This the max redemption cycles we can process if we don't use a constant distribution
     // For a constant perpetual distribution this is very cheap since it's just a multiplication
     // For other distributions we much calculate at each cycle the rewards, so we don't want to

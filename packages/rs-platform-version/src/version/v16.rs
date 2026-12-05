@@ -8,6 +8,7 @@ use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v11::DRIVE_VERSION_V11;
 use crate::version::protocol_version::PlatformVersion;
 use crate::version::system_data_contract_versions::v5::SYSTEM_DATA_CONTRACT_VERSIONS_V5;
+use crate::version::system_limits::v6::SYSTEM_LIMITS_V6;
 use crate::version::v15::PLATFORM_V15;
 use crate::version::ProtocolVersion;
 
@@ -309,9 +310,28 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     did for v2, stored as its typed definitions like every system contract from this version
 ///     (note 6). The marketplace transitions of a token that keeps transfer history write the
 ///     matching history document. Protocol v15 and earlier keep v2 (`token_history: 2`).
+///
+/// 12. **A frozen identity's listings are destroyed with its balance**: a `TokenDestroyFrozenFunds`
+///     also destroys what the frozen identity's open listings of the token hold in escrow, which
+///     its balance no longer holds.
+///     - The transformer reads up to `max_frozen_listings_destroyed_per_transition` (16,
+///       `SYSTEM_LIMITS_V6`, `None` in every earlier table) of them, oldest first, through
+///       `order_escrow.fetch_frozen_listings` `Some(0)` (`DRIVE_TOKEN_METHOD_VERSIONS_V3`, `None`
+///       before), billed to the transition; another destroy takes the next ones. A group destroy
+///       reads them at the signature that proposes it and at the one that completes it.
+///     - `token_destroy_frozen_funds_transition` 1 (`DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6`)
+///       deletes their `ask` documents, removes their escrow and lowers the supply once by the
+///       balance and the escrow together (`TokenDestroyFrozenHolding`); generation 0, which
+///       protocol v15 and earlier keep, destroys the balance alone.
+///     - The deleted listings share their owner's index trees, so a batch's document adds,
+///       updates, deletes and force deletes are built against its earlier operations
+///       (`lower_document_operation` 1, `DRIVE_VERSION_V11`): deletes that empty a tree together
+///       remove it and refund it, and an insert into a tree an earlier delete of the batch empties
+///       keeps the tree. Protocol v15 and earlier keep `lower_document_operation` 0, which builds
+///       only a delete of a type that keeps history against the batch.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
-    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
+    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); fetch_frozen_listings Some(0), token_destroy_frozen_funds_transition 1 and lower_document_operation 1 (note 12); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2)
         validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2)
@@ -323,6 +343,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
         ..PLATFORM_V15.dpp
     },
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_frozen_listings_destroyed_per_transition caps a destroy at 16 listings (note 12)
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1); the token history contract v3 records the marketplace's events (note 11)
     ..PLATFORM_V15
 };
