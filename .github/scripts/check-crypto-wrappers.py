@@ -63,8 +63,11 @@ def stale_allowances(metadata):
 
 
 def main() -> int:
+    # Every feature on, so a dependency only an optional feature enables is in the graph too.
     metadata = json.loads(
-        subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--locked"])
+        subprocess.check_output(
+            ["cargo", "metadata", "--format-version", "1", "--locked", "--all-features"]
+        )
     )
     found = violations(metadata)
     stale = stale_allowances(metadata)
