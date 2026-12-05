@@ -20,11 +20,12 @@
 use crate::results::{unwrap_handle, unwrap_signature};
 use crate::support::{guard, read_jcstring, read_jstring, throw_sdk_exception, JCStringError, JVM};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString};
-use jni::sys::{jbyteArray, jint, jlong};
+use jni::sys::{jboolean, jbyteArray, jint, jlong};
 use jni::JNIEnv;
 use rs_sdk_ffi::{
     dash_sdk_sign_with_mnemonic_and_path, dash_sdk_signer_create_from_private_key,
-    dash_sdk_signer_create_with_ctx, dash_sdk_signer_destroy, dash_sdk_signer_sign, FFINetwork,
+    dash_sdk_signer_create_with_ctx, dash_sdk_signer_destroy,
+    dash_sdk_signer_from_private_key_supports_key_type, dash_sdk_signer_sign, FFINetwork,
     SignCompletionCallback, SignerHandle, SIGN_WITH_MNEMONIC_OK,
 };
 use std::ffi::{c_void, CString};
@@ -272,6 +273,23 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_complete
         };
         unsafe { complete_with_error(*pending, error_code, &message) };
     });
+}
+
+/// Whether [`Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWithPrivateKey`] gives a
+/// signature of the key's own scheme for an identity key of `key_type`: Rust's answer
+/// (`dash_sdk_signer_from_private_key_supports_key_type`), so the Kotlin signer keeps no list
+/// of key types. A value outside a byte is no key type and is `false`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_storedKeySignerSupportsKeyType(
+    mut env: JNIEnv,
+    _class: JClass,
+    key_type: jint,
+) -> jboolean {
+    guard(&mut env, 0, |_env| {
+        u8::try_from(key_type).is_ok_and(|key_type| unsafe {
+            dash_sdk_signer_from_private_key_supports_key_type(key_type)
+        }) as jboolean
+    })
 }
 
 /// One-shot ECDSA sign helper: build a single-key signer from raw private

@@ -408,6 +408,7 @@ private fun KeyType.displayName(): String = when (this) {
     KeyType.ML_DSA_65 -> "ML-DSA-65"
     KeyType.ML_KEM_768 -> "ML-KEM-768"
     KeyType.ML_KEM_1024 -> "ML-KEM-1024"
+    KeyType.SLH_DSA_SHA2_128S -> "SLH-DSA-SHA2-128s"
 }
 
 private fun KeyPurpose.displayName(): String = when (this) {

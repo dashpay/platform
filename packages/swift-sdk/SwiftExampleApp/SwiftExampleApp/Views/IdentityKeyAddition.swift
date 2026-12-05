@@ -205,6 +205,7 @@ extension KeyType {
         case "MLDSA65": self = .mlDsa65
         case "MLKEM768": self = .mlKem768
         case "MLKEM1024": self = .mlKem1024
+        case "SLHDSASHA2128S": self = .slhDsaSha2128s
         default: return nil
         }
     }

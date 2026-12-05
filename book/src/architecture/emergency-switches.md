@@ -55,6 +55,7 @@ run time: which switches exist at a protocol version is
 | `KeyTypeMlDsa65` | State transitions signed with an `ML_DSA_65` identity key, and adding one. |
 | `KeyTypeMlKem768` | Adding a key of that type (it signs nothing). Keys already registered stay readable, and encrypting to one is done by clients. |
 | `KeyTypeMlKem1024` | Adding a key of that type (it signs nothing). Keys already registered stay readable, and encrypting to one is done by clients. |
+| `KeyTypeSlhDsaSha2128s` | State transitions signed with an `SLH_DSA_SHA2_128S` identity key, and adding one. |
 
 What a switch gates is decided in one function,
 `StateTransition::gating_emergency_switches`.
