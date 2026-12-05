@@ -201,7 +201,10 @@ pub enum DataContractInSerializationFormat {
     /// (`contract_transition_serialization_version`), and from that version a contract held
     /// as typed definitions is stored in it (`contract_storage_serialization_version` 3): the
     /// definitions alone, from which the document types are built when the contract is read.
-    /// Query responses keep format version 1.
+    /// Query responses follow the form the contract is held in, from the same protocol version
+    /// (`contract_client_serialization_version` 1): this format for a contract held as typed
+    /// definitions, format version 1 for one still held with its schemas. Before it they give
+    /// format version 1.
     #[cfg_attr(feature = "serde-conversion", serde(rename = "3"))]
     V3(DataContractInSerializationFormatV3),
 }
