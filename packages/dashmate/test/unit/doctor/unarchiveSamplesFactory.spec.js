@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import { gzipSync } from 'zlib';
 import { create, Header } from 'tar';
+import getBaseConfigFactory from '../../../configs/defaults/getBaseConfigFactory.js';
 import archiveSamples from '../../../src/doctor/archiveSamples.js';
 import Samples from '../../../src/doctor/Samples.js';
 import unarchiveSamplesFactory from '../../../src/doctor/unarchiveSamplesFactory.js';
@@ -76,7 +77,7 @@ describe('unarchiveSamplesFactory', () => {
     const collected = new Samples();
     collected.setActivation(activation);
 
-    await archiveSamples(collected, testRoot);
+    await archiveSamples(collected, testRoot, getBaseConfigFactory()());
 
     const [archiveName] = fs.readdirSync(testRoot).filter((name) => name.endsWith('.tar.gz'));
 
