@@ -429,10 +429,11 @@ const DEFINITIONS_FORMAT_VERSION: u32 = 3;
 /// to, and one of typed definitions stopped once its document types compile to more than a
 /// node stores, which is no rule of registration but a check of its own after the build
 /// ([`build_untrusted_under_registration_rules`]). The rules of registration are compiled
-/// with the `validation` feature: a build without it reads a contract of schemas with the
-/// checks it has, as it always did, and has none for a contract of typed definitions, which
-/// it refuses as not supported. Full validation means the same in every build: a contract
-/// is validated, or it is not read.
+/// with the `validation` feature. A build without it reads a contract of schemas (format
+/// versions 0 to 2) with the checks it has, fewer than the rules of registration, as it
+/// always did. It has none for a contract of typed definitions (format version 3), which
+/// it refuses as not supported: for that format full validation means the same in every
+/// build, the contract is validated or it is not read.
 ///
 /// Asked for none, nothing vouches for the bytes and no rule is applied, so the build is the
 /// one for bytes nothing has authenticated
@@ -677,11 +678,12 @@ impl DataContract {
     ///   without validation, held to what a node stores before and while its document types
     ///   are built, as that reader reads it when asked for no validation.
     ///
-    /// So this never refuses a contract of typed definitions for want of the rules of
-    /// registration, which [`versioned_deserialize_untrusted`] asked for full validation
-    /// does in a build without them: there full validation is a promise, and here it is not
-    /// asked for. A caller that must have a contract validated asks that reader, and a caller
-    /// that wants none asks it for none.
+    /// So the two differ for one format in one build: a contract of typed definitions, in a
+    /// build without the rules of registration. [`versioned_deserialize_untrusted`] asked
+    /// for full validation refuses it there as not supported, and this reads it without
+    /// validation. A contract of JSON schemas is read the same by both, in every build. A
+    /// caller that must have a contract of definitions validated asks that reader, and a
+    /// caller that wants no validation of any format asks it for none.
     ///
     /// Building a contract of typed definitions takes the `json-conversion` feature: without
     /// it one that declares a document type or `$defs` is refused as not supported, here as

@@ -207,21 +207,41 @@ mod tests {
         let bytes = dpp::bincode::encode_to_vec(&format, PLATFORM_BINCODE_CONFIG)
             .expect("expected the contract to encode");
         assert_eq!(bytes[0], 3);
+        // The same contract with the one document type that declares such a requirement:
+        // small enough for the reader with a decoding limit of its own to decode it, so
+        // that reader is held to the refusal of registration too, and not to its limit
+        let mut one_type = format.clone();
+        let DataContractInSerializationFormat::V3(definitions) = &mut one_type else {
+            panic!("expected a contract of typed definitions");
+        };
+        definitions
+            .document_definitions
+            .retain(|name, _| name == "joinRequest");
+        assert_eq!(definitions.document_definitions.len(), 1);
+        let one_type_bytes = dpp::bincode::encode_to_vec(&one_type, PLATFORM_BINCODE_CONFIG)
+            .expect("expected the contract to encode");
 
-        let (registered, read) = validated_reads(&bytes, format, platform_version);
-        let refusal = registered.expect_err("expected registration to refuse the contract");
-        let validates = !refusal.contains("only with the `validation` feature");
-        if validates {
-            assert!(refusal.contains("boundTo"), "{refusal}");
-        }
-        for (reader, read) in ["whole", "with what follows", "limited"]
-            .into_iter()
-            .zip(read)
-        {
-            let read = read.expect_err("expected a reader asked to validate to refuse it");
-            // The limited reader refuses a contract of this size before it reads it
-            if reader != "limited" {
-                assert_eq!(read, refusal, "{reader}");
+        let mut validates = false;
+        for (contract, bytes, format, limited_reads_it) in [
+            ("the whole contract", &bytes, format, false),
+            ("one document type of it", &one_type_bytes, one_type, true),
+        ] {
+            let (registered, read) = validated_reads(bytes, format, platform_version);
+            let refusal = registered.expect_err("expected registration to refuse the contract");
+            validates = !refusal.contains("only with the `validation` feature");
+            if validates {
+                assert!(refusal.contains("boundTo"), "{contract}: {refusal}");
+            }
+            for (reader, read) in ["whole", "with what follows", "limited"]
+                .into_iter()
+                .zip(read)
+            {
+                let read = read.expect_err("expected a reader asked to validate to refuse it");
+                // The limited reader refuses the whole contract for its size, before it
+                // reads it
+                if reader != "limited" || limited_reads_it {
+                    assert_eq!(read, refusal, "{contract}, {reader}");
+                }
             }
         }
 
