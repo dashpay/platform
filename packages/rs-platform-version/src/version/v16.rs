@@ -97,7 +97,12 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      refused unpaid (`StateTransitionNotActiveError`, 10603). Below this version one carrying
 ///      format version 3 is refused the same way, as software that cannot decode the format
 ///      refuses it.
-///    - Query responses and clients keep format version 1 (`contract_serialization_version`).
+///    - A client is given a contract's bytes in the form the contract is held in
+///      (`contract_client_serialization_version` 1), by a query answered without a proof
+///      among others: one held as typed definitions in format version 3, the bytes a node
+///      stores and a proof carries, and one held as JSON schemas in format version 1, as
+///      before. The JSON and value forms of a contract keep format version 1
+///      (`contract_serialization_version`).
 ///
 /// 4. **ML_DSA_65 identity keys**: a key type whose signatures stay secure against a quantum
 ///    computer, the ML-DSA-65 scheme of FIPS 204, exists from this version
@@ -163,7 +168,28 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      too, where before this version such an update failed when its keys were written.
 ///      Each lookup is charged, whether the update goes on or is refused.
 ///
-/// 6. **Token listings**: three token transitions of a batch, `TokenPlaceAsk` (lists an amount
+/// 6. **Contracts stored as typed definitions**: from this version a node stores a contract
+///    registered or updated as its typed definitions alone, serialization format version 3
+///    (`contract_storage_serialization_version` 3, `CONTRACT_VERSIONS_V8`), and builds the
+///    contract's document types from them when it reads it. State holds what was declared and
+///    nothing derived from it.
+///    - The first block of this version rewrites the contracts already in state to that
+///      format, every revision a contract keeping its history holds included
+///      (`Drive::rewrite_contracts_as_definitions`, called by `transition_to_version_16`).
+///      Protocol version 15 changed the stored format lazily (v15 note 8); this version
+///      rewrites, so that state holds no JSON schema a definition can stand for.
+///    - DPP decides what one stored contract is rewritten to
+///      (`DataContract::stored_bytes_as_definitions`). It is rewritten only where its
+///      definitions give a node, and a client reading a proof, the contract its stored bytes
+///      give: each document type compiles to the same stored form, and every other field is
+///      equal. A schema registered under earlier rules may read as no definition, or as one
+///      the typed readers read otherwise. Such a contract stays in the bytes it is stored in
+///      and is read from its schemas as before, so nothing a stored contract holds fails the
+///      block.
+///    - A rewritten contract keeps its element flags and never takes more bytes than it did.
+///      No fee is charged or refunded for the difference.
+///
+/// 7. **Token listings**: three token transitions of a batch, `TokenPlaceAsk` (lists an amount
 ///    of a tradeable token at a price in credits per whole token and moves it into escrow),
 ///    `TokenFillAsk` (buys part or all of a listing, paying the seller the change in the
 ///    listing's rounded-up running total) and `TokenCancelOrder` (returns what an order holds to
@@ -195,12 +221,12 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      `advanced_structure` 2, state validation 0 and the transformer 0) gain only their arms,
 ///      which nothing reaches below this version.
 ///
-/// 7. **Token offers**: `TokenPlaceBid` (offers credits per whole token for an amount of a
+/// 8. **Token offers**: `TokenPlaceBid` (offers credits per whole token for an amount of a
 ///    tradeable token, moving what the offer is worth, rounded up, from the buyer's balance into
 ///    the offer's escrow) and `TokenFillBid` (sells part or all of the amount still wanted, paid
 ///    the change in the offer's running total rounded down out of the escrow); a
 ///    `TokenCancelOrder` of the `bid` side returns the escrow. Refused below this version by the
-///    same `is_allowed` gate as the listings (note 6).
+///    same `is_allowed` gate as the listings (note 7).
 ///    - An offer's terms are checked as a listing's are, and like a listing it names no
 ///      decimals: it records the token's decimals when it is placed (v15 note 15), its escrow is
 ///      worked out at them (an offer worth more than an order holds bumps the nonce with
@@ -212,14 +238,15 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - A sale reads the token's minimum fill as the token has it then.
 ///    - Their validations and converters are 0 in every table.
 ///
-/// 8. **Token marketplace history**: `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects the token
+/// 9. **Token marketplace history**: `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects the token
 ///    history contract v3, v2 plus the `orderPlaced`, `orderFilled` and `orderCancelled` document
 ///    types. A chain born at this version stores it at genesis, and `transition_to_version_16`
 ///    applies it keeping the stored contract's storage ownership, as `transition_to_version_14`
-///    did for v2. The marketplace transitions of a token that keeps transfer history write the
+///    did for v2, stored as its typed definitions like every system contract from this version
+///    (note 6). The marketplace transitions of a token that keeps transfer history write the
 ///    matching history document. Protocol v15 and earlier keep v2 (`token_history: 2`).
 ///
-/// 9. **A frozen identity's listings are destroyed with its balance**: a `TokenDestroyFrozenFunds`
+/// 10. **A frozen identity's listings are destroyed with its balance**: a `TokenDestroyFrozenFunds`
 ///    also destroys what the frozen identity's open listings of the token hold in escrow, which
 ///    its balance no longer holds.
 ///    - The transformer reads up to `max_frozen_listings_destroyed_per_transition` (16,
@@ -239,7 +266,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      keeps history against the batch.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
-    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); fetch_frozen_listings Some(0), token_destroy_frozen_funds_transition 1 and lower_document_operation 1 (note 9); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
+    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); fetch_frozen_listings Some(0), token_destroy_frozen_funds_transition 1 and lower_document_operation 1 (note 10); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2)
         validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2)
@@ -251,7 +278,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
         ..PLATFORM_V15.dpp
     },
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_frozen_listings_destroyed_per_transition caps a destroy at 16 listings (note 9)
-    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1); the token history contract v3 records the marketplace's events (note 8)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_frozen_listings_destroyed_per_transition caps a destroy at 16 listings (note 10)
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1); the token history contract v3 records the marketplace's events (note 9)
     ..PLATFORM_V15
 };

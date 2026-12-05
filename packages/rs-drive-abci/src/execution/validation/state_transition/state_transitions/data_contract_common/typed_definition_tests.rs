@@ -1070,6 +1070,85 @@ async fn should_refuse_an_invalid_contested_pattern_in_check_tx_as_in_a_block() 
     assert!(refused_pattern(&error), "{error:?}");
 }
 
+/// A document type of `count` properties and one index listing them all.
+fn schema_indexed_by(count: u64) -> Value {
+    let properties: Vec<(Value, Value)> = (0..count)
+        .map(|position| {
+            (
+                Value::Text(format!("p{position}")),
+                platform_value!({ "type": "string", "maxLength": 63u64, "position": position }),
+            )
+        })
+        .collect();
+    let listed: Vec<Value> = (0..count)
+        .map(|position| {
+            Value::Map(vec![(
+                Value::Text(format!("p{position}")),
+                Value::Text("asc".to_string()),
+            )])
+        })
+        .collect();
+    platform_value!({
+        "type": "object",
+        "properties": Value::Map(properties),
+        "indices": [{ "name": "all", "properties": Value::Array(listed) }],
+        "additionalProperties": false,
+    })
+}
+
+/// A create carrying a definition whose index lists more properties than an index may is
+/// refused in `check_tx` before its non-validating parse builds the document type, with the
+/// error the block refuses it with and charges for. The most an index may list registers.
+#[tokio::test]
+async fn should_refuse_an_index_listing_too_many_properties_in_check_tx_as_in_a_block() {
+    let create_indexed_by = |count: u64| {
+        create_at(
+            DEFINITIONS_VERSION,
+            |owner_id| fixture_contract(owner_id, DEFINITIONS_VERSION),
+            vec![],
+            move |carried| {
+                edit_carried_schemas(
+                    carried,
+                    |schemas, _| {
+                        schemas.insert("item".to_string(), schema_indexed_by(count));
+                    },
+                    platform_version(DEFINITIONS_VERSION),
+                )
+            },
+        )
+    };
+
+    let within = create_indexed_by(10).await;
+    assert!(carries_definitions(&within.carried));
+    assert_matches!(
+        within.outcome.check_tx.as_deref(),
+        Ok([]),
+        "check_tx: {:?}",
+        within.outcome.check_tx
+    );
+    assert_matches!(
+        within.outcome.block,
+        StateTransitionExecutionResult::SuccessfulExecution { .. }
+    );
+
+    let past = create_indexed_by(11).await;
+    assert!(carries_definitions(&past.carried));
+    let refused_index = |error: &ConsensusError| {
+        let message = error.to_string();
+        message.contains("indices.0.properties") && message.contains("11 entries are not 1 to 10")
+    };
+    assert_matches!(
+        past.outcome.check_tx.as_deref(),
+        Ok([error]) if refused_index(error),
+        "check_tx: {:?}",
+        past.outcome.check_tx
+    );
+    // The block refuses it with the same error, and charges for it
+    let (paid, error) = refusal_of(&past.outcome);
+    assert!(paid);
+    assert!(refused_index(&error), "{error:?}");
+}
+
 /// The stack the deep contracts below are checked on: a test thread's 2 MiB is less than an
 /// unoptimized build takes to read, write and check a definition nested this deep, where a
 /// node's workers have 8 MiB and an optimized build.
@@ -1610,6 +1689,7 @@ fn stored_definitions_size(carried: &DataContractInSerializationFormat) -> usize
 /// Drive held a contract to before it stored definitions.
 fn schema_form_size(carried: &DataContractInSerializationFormat) -> usize {
     registered_at_16(carried)
+        .into_schema_holding()
         .serialize_to_bytes_with_platform_version(platform_version(DEFINITIONS_VERSION))
         .expect("expected the contract in schema form")
         .len()
