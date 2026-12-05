@@ -107,8 +107,11 @@ pub(crate) fn contract_of_schemas(
 mod tests {
     use super::{built_from_written_back_schemas, contract_of_schemas};
     use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
+    use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
     use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
-    use crate::data_contract::document_type::definitions_written_back;
+    use crate::data_contract::document_type::definition::schemas_written;
+    use crate::data_contract::document_type::{definitions_written_back, write_backs};
     use crate::data_contract::serialized_version::{
         DataContractInSerializationFormat, UnauthenticatedContractError,
     };
@@ -182,14 +185,12 @@ mod tests {
         assert!(!holds_a_built_validator(&oracle));
     }
 
-    /// A contract read without the rules of registration, as a node reads one stored as its
-    /// definitions each time it is not in its cache, writes its `$defs` back once, to refuse
-    /// those that do not write, and not once for each document type: that would cost the
-    /// number of document types times the size of the definitions on every read. Under the
-    /// rules of registration each document type writes them back, where the order of its
-    /// refusals is that one.
+    /// A contract of definitions is built without a schema being written: not its document
+    /// types', and not its `$defs`. A node reads one stored as its definitions each time it is
+    /// not in its cache, without the rules of registration, and registers one under them. Each
+    /// asks whether the definitions would write, to refuse those that do not, and writes none.
     #[test]
-    fn should_write_the_definitions_of_a_contract_back_once_when_it_is_read_from_state() {
+    fn should_write_no_schema_to_read_or_register_a_contract_of_definitions() {
         let platform_version = PlatformVersion::latest();
         let referring = json!({
             "type": "object",
@@ -216,7 +217,9 @@ mod tests {
         )
         .expect("expected the contract as definitions");
 
-        let before = definitions_written_back();
+        let written = || (schemas_written(), definitions_written_back(), write_backs());
+
+        let before = written();
         let read = DataContract::try_from_platform_versioned(
             format.clone(),
             false,
@@ -225,12 +228,51 @@ mod tests {
         )
         .expect("expected the contract to be read");
         assert_eq!(read.document_types().len(), 3);
-        assert_eq!(definitions_written_back() - before, 1);
+        assert_eq!(written(), before, "a read from state wrote a schema");
 
-        let before = definitions_written_back();
-        DataContract::try_from_platform_versioned(format, true, &mut vec![], platform_version)
-            .expect("expected the contract to register");
-        assert!(definitions_written_back() - before >= 3);
+        let before = written();
+        DataContract::try_from_platform_versioned(
+            format.clone(),
+            true,
+            &mut vec![],
+            platform_version,
+        )
+        .expect("expected the contract to register");
+        assert_eq!(written(), before, "registration wrote a schema");
+
+        // The same contract with tokens alone, whose `$defs` are checked on their own
+        let DataContractInSerializationFormat::V3(mut tokens_alone) = format else {
+            panic!("expected format version 3");
+        };
+        tokens_alone.document_definitions.clear();
+        tokens_alone.tokens.insert(
+            0,
+            TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive()),
+        );
+        let before = written();
+        let registered = DataContract::try_from_platform_versioned(
+            DataContractInSerializationFormat::V3(tokens_alone),
+            true,
+            &mut vec![],
+            platform_version,
+        )
+        .expect("expected the contract of tokens alone to register");
+        assert!(registered.document_types().is_empty());
+        assert_eq!(
+            written(),
+            before,
+            "registration of tokens alone wrote a schema"
+        );
+
+        // Asked for, the schema is written, once
+        let before = write_backs();
+        let first = read
+            .document_types()
+            .get("first")
+            .expect("expected the document type");
+        first.schema();
+        first.schema();
+        assert_eq!(write_backs(), before + 1);
     }
 
     /// The walk a reader of unauthenticated definitions runs before it builds anything holds a
