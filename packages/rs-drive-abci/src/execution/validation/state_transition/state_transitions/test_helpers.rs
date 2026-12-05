@@ -12,7 +12,9 @@ use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::platform_types::state_transitions_processing_result::StateTransitionsProcessingResult;
 use crate::rpc::core::MockCoreRPCLike;
 use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
-use dpp::address_funds::{AddressWitness, OrchardAddress, PlatformAddress};
+use dpp::address_funds::{
+    AddressPublicKey, AddressWitness, OrchardAddress, P2pqkhWitnessForm, PlatformAddress,
+};
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::ConsensusError;
 use dpp::dashcore::blockdata::script::ScriptBuf;
@@ -20,6 +22,7 @@ use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
 use dpp::dashcore::hashes::{sha256, Hash};
 use dpp::dashcore::PublicKey;
 use dpp::identity::signer::Signer;
+use dpp::identity::KeyType;
 use dpp::platform_value::BinaryData;
 use dpp::prelude::AddressNonce;
 use dpp::serialization::PlatformSerializable;
@@ -72,11 +75,21 @@ pub struct P2shMultisigEntry {
     pub redeem_script: Vec<u8>,
 }
 
-/// A test signer that can sign for P2PKH and P2SH multisig addresses
+/// A P2PQKH entry: the key type, the 32 byte private key, and the form the signer gives the
+/// witnesses of the address
+#[derive(Debug, Clone)]
+pub struct P2pqkhKeyEntry {
+    pub key_type: KeyType,
+    pub private_key: [u8; 32],
+    pub witness_form: P2pqkhWitnessForm,
+}
+
+/// A test signer that can sign for P2PKH, P2SH multisig and P2PQKH addresses
 #[derive(Debug, Default)]
 pub struct TestAddressSigner {
     pub p2pkh_keys: HashMap<[u8; 20], P2pkhKeyEntry>,
     pub p2sh_entries: HashMap<[u8; 20], P2shMultisigEntry>,
+    pub p2pqkh_keys: HashMap<[u8; 32], P2pqkhKeyEntry>,
 }
 
 impl TestAddressSigner {
@@ -141,6 +154,61 @@ impl TestAddressSigner {
         );
 
         PlatformAddress::P2sh(script_hash)
+    }
+
+    /// Adds a P2PQKH address of an ML-DSA-65 key. Its witnesses carry the public key and do
+    /// not ask for it to be stored, until [`Self::set_p2pqkh_witness_form`] says otherwise.
+    pub fn add_p2pqkh(&mut self, seed: [u8; 32]) -> PlatformAddress {
+        self.add_p2pqkh_of_key_type(KeyType::ML_DSA_65, seed)
+    }
+
+    /// Adds a P2PQKH address of a key of `key_type`, as [`Self::add_p2pqkh`] does.
+    pub fn add_p2pqkh_of_key_type(&mut self, key_type: KeyType, seed: [u8; 32]) -> PlatformAddress {
+        let public_key = AddressPublicKey::from_private_key(key_type, &seed)
+            .expect("expected a key type an address may use");
+        let hash = public_key.hash();
+        self.p2pqkh_keys.insert(
+            hash,
+            P2pqkhKeyEntry {
+                key_type,
+                private_key: seed,
+                witness_form: P2pqkhWitnessForm::CarriesPublicKey,
+            },
+        );
+        PlatformAddress::P2pqkh(hash)
+    }
+
+    /// Sets the form of the witnesses this signer makes for a P2PQKH address from now on.
+    pub fn set_p2pqkh_witness_form(&mut self, address: &PlatformAddress, form: P2pqkhWitnessForm) {
+        let PlatformAddress::P2pqkh(hash) = address else {
+            panic!("expected a P2PQKH address");
+        };
+        self.p2pqkh_keys
+            .get_mut(hash)
+            .expect("expected a P2PQKH key for the address")
+            .witness_form = form;
+    }
+
+    /// The public key of a P2PQKH address this signer holds the key of.
+    pub fn p2pqkh_public_key(&self, address: &PlatformAddress) -> AddressPublicKey {
+        let PlatformAddress::P2pqkh(hash) = address else {
+            panic!("expected a P2PQKH address");
+        };
+        let entry = self
+            .p2pqkh_keys
+            .get(hash)
+            .expect("expected a P2PQKH key for the address");
+        AddressPublicKey::from_private_key(entry.key_type, &entry.private_key)
+            .expect("expected a public key")
+    }
+
+    fn p2pqkh_entry(&self, hash: &[u8; 32]) -> Result<&P2pqkhKeyEntry, ProtocolError> {
+        self.p2pqkh_keys.get(hash).ok_or_else(|| {
+            ProtocolError::Generic(format!(
+                "No P2PQKH key found for address hash {}",
+                hex::encode(hash)
+            ))
+        })
     }
 
     /// Get the private key bytes for a P2PKH address (for signing the transition)
@@ -267,6 +335,16 @@ impl Signer<PlatformAddress> for TestAddressSigner {
                 }
                 Ok(BinaryData::new(all_sigs))
             }
+            PlatformAddress::P2pqkh(hash) => {
+                let entry = self.p2pqkh_entry(hash)?;
+                AddressPublicKey::sign_witness(
+                    entry.key_type,
+                    &entry.private_key,
+                    entry.witness_form,
+                    data,
+                )
+                .map(BinaryData::new)
+            }
         }
     }
 
@@ -307,6 +385,32 @@ impl Signer<PlatformAddress> for TestAddressSigner {
                     redeem_script: BinaryData::new(entry.redeem_script.clone()),
                 })
             }
+            PlatformAddress::P2pqkh(hash) => {
+                let entry = self.p2pqkh_entry(hash)?;
+                match entry.witness_form {
+                    P2pqkhWitnessForm::CarriesPublicKey => AddressWitness::p2pqkh_from_private_key(
+                        entry.key_type,
+                        &entry.private_key,
+                        data,
+                        false,
+                    ),
+                    P2pqkhWitnessForm::CarriesPublicKeyToStore => {
+                        AddressWitness::p2pqkh_from_private_key(
+                            entry.key_type,
+                            &entry.private_key,
+                            data,
+                            true,
+                        )
+                    }
+                    P2pqkhWitnessForm::UsesStoredPublicKey => {
+                        AddressWitness::p2pqkh_stored_key_from_private_key(
+                            entry.key_type,
+                            &entry.private_key,
+                            data,
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -314,6 +418,7 @@ impl Signer<PlatformAddress> for TestAddressSigner {
         match key {
             PlatformAddress::P2pkh(hash) => self.p2pkh_keys.contains_key(hash),
             PlatformAddress::P2sh(hash) => self.p2sh_entries.contains_key(hash),
+            PlatformAddress::P2pqkh(hash) => self.p2pqkh_keys.contains_key(hash),
         }
     }
 }

@@ -139,6 +139,39 @@ pub fn verify_data_signature(
         .map_err(|_| MlDsa65Error::VerifyFailed)
 }
 
+/// Signs `data` with the key pair `seed` expands into, under the context string `context`
+/// (FIPS 204, `ctx`): the deterministic variant, as [`sign`] is. A signature made under one
+/// context string verifies under no other, the empty one of [`sign`] included, so a caller
+/// that signs for a purpose of its own names it here. A context string longer than 255 bytes
+/// is not one, and signing with it fails.
+pub fn sign_with_context(
+    data: &[u8],
+    seed: &[u8; SEED_SIZE],
+    context: &[u8],
+) -> Result<Vec<u8>, MlDsa65Error> {
+    SigningKey::<MlDsa65>::from_seed(&Seed::from(*seed))
+        .expanded_key()
+        .sign_deterministic(data, context)
+        .map(|signature| signature.encode().to_vec())
+        .map_err(|_| MlDsa65Error::SigningFailed)
+}
+
+/// Verifies that `signature` is a signature over `data` made by the owner of `public_key`
+/// under the context string `context`.
+pub fn verify_data_signature_with_context(
+    data: &[u8],
+    signature: &[u8],
+    public_key: &[u8],
+    context: &[u8],
+) -> Result<(), MlDsa65Error> {
+    let (public_key, signature) = decode_public_key_and_signature(public_key, signature)?;
+    if public_key.verify_with_context(data, context, &signature) {
+        Ok(())
+    } else {
+        Err(MlDsa65Error::VerifyFailed)
+    }
+}
+
 /// The hash an ML_DSA_65_HASH256 identity key stores for `public_key`, the 1,952 bytes of an
 /// encoded public key: its SHA-256. Bytes of any other size are not an encoded public key (a
 /// key still in a DER or PEM wrapper, or a truncated one), and their digest would register as
@@ -331,6 +364,58 @@ mod tests {
         assert_eq!(
             hex::encode(hash_double(&signature)),
             "0c5d1550c4d72e91f7d23c7b6b2770a8c5796725b83b157b2fd79e58c54d9870"
+        );
+    }
+
+    /// A signature made under a context string verifies under that one alone: not under the
+    /// empty one an ML_DSA_65 identity key signs under, not under the one of the hashed key
+    /// type, and the signatures of those do not verify under it.
+    #[test]
+    fn should_verify_a_signature_only_under_the_context_it_was_made_under() {
+        let context = b"a context of its own";
+        let public_key = public_key_from_seed(&SEED);
+        let signature = sign_with_context(b"message", &SEED, context).expect("expected to sign");
+        assert_eq!(signature.len(), SIGNATURE_SIZE);
+        assert_eq!(
+            verify_data_signature_with_context(b"message", &signature, &public_key, context),
+            Ok(())
+        );
+        assert_eq!(
+            sign_with_context(b"message", &SEED, context),
+            Ok(signature.clone())
+        );
+        for other in [
+            &b""[..],
+            PUBLIC_KEY_HASH_SIGNING_CONTEXT,
+            b"another context",
+        ] {
+            assert_eq!(
+                verify_data_signature_with_context(b"message", &signature, &public_key, other),
+                Err(MlDsa65Error::VerifyFailed)
+            );
+        }
+        assert_eq!(
+            verify_data_signature(b"message", &signature, &public_key),
+            Err(MlDsa65Error::VerifyFailed)
+        );
+        let under_the_empty_context = sign(b"message", &SEED).expect("expected to sign");
+        assert_eq!(
+            verify_data_signature_with_context(
+                b"message",
+                &under_the_empty_context,
+                &public_key,
+                context
+            ),
+            Err(MlDsa65Error::VerifyFailed)
+        );
+        // The empty context string is the one `sign` signs under.
+        assert_eq!(
+            sign_with_context(b"message", &SEED, b""),
+            Ok(under_the_empty_context)
+        );
+        assert_eq!(
+            sign_with_context(b"message", &SEED, &[0; 256]),
+            Err(MlDsa65Error::SigningFailed)
         );
     }
 

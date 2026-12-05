@@ -1,0 +1,538 @@
+//! The public key of a `P2pqkh` platform address, and the signatures that spend from one.
+//!
+//! A `P2pqkh` address is the SHA-256 of [`P2PQKH_HASH_DOMAIN_TAG`], the number of a key type
+//! and a public key of that type. The key type is inside the hash, so one address type covers
+//! every signature scheme an address may use, and the 32 byte hash gives 128 bits against a
+//! quantum preimage search and against collisions.
+//!
+//! The domain tag keeps the hash apart from every other hash of the same key: the data of an
+//! `ML_DSA_65_HASH256` identity key is the plain SHA-256 of an ML-DSA-65 public key, and an
+//! address is never equal to one.
+//!
+//! A witness signs the signable bytes of its transition as they are, with nothing hashed
+//! beforehand, under a context string (FIPS 204 and FIPS 205, `ctx`) that names the form of the
+//! witness ([`P2pqkhWitnessForm`]). An identity key of the same key pair signs under the empty
+//! context string, or under the one of `ML_DSA_65_HASH256`, so a signature made for an identity
+//! does not verify as a witness and a witness does not verify as one. The witnesses of a
+//! transition are not part of its signable bytes, so the context string is also what binds the
+//! form: a witness cannot be rewritten into another form, and the request to store the key
+//! cannot be added to a witness or taken off it, by anyone but the holder of the private key.
+
+use crate::address_funds::PlatformAddress;
+use crate::identity::KeyType;
+use crate::util::{ml_dsa_65, slh_dsa_sha2_128s};
+use crate::ProtocolError;
+use platform_value::BinaryData;
+use sha2::{Digest, Sha256};
+
+/// The size of the hash of a `P2pqkh` address.
+pub const P2PQKH_HASH_SIZE: usize = 32;
+
+/// What the hash of a `P2pqkh` address starts with, before the key type and the public key.
+pub const P2PQKH_HASH_DOMAIN_TAG: &[u8] = b"DASH_PLATFORM_P2PQKH";
+
+/// The form of a witness that spends from a `P2pqkh` address: how it hands in the public key.
+/// Each form signs under a context string of its own, so a signature made for one form
+/// verifies for no other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum P2pqkhWitnessForm {
+    /// The witness carries the public key, and the key is not stored.
+    CarriesPublicKey,
+    /// The witness carries the public key and asks that it be stored for the address.
+    CarriesPublicKeyToStore,
+    /// The witness leaves the public key out: it is the one stored for the address.
+    UsesStoredPublicKey,
+}
+
+impl P2pqkhWitnessForm {
+    /// The context string a witness of this form is signed and verified under.
+    pub const fn signing_context(&self) -> &'static [u8] {
+        match self {
+            P2pqkhWitnessForm::CarriesPublicKey => b"DASH_PLATFORM_ADDRESS",
+            P2pqkhWitnessForm::CarriesPublicKeyToStore => b"DASH_PLATFORM_ADDRESS_STORE_KEY",
+            P2pqkhWitnessForm::UsesStoredPublicKey => b"DASH_PLATFORM_ADDRESS_STORED_KEY",
+        }
+    }
+}
+
+/// The sizes of an encoded public key and of an encoded signature of `key_type`, when a
+/// `P2pqkh` address may use the key type: the signature schemes that are post-quantum. `None`
+/// for every other key type. A key encapsulation key signs nothing, a classical key is what
+/// the address type exists to replace, and a hash of a key is not a key.
+///
+/// The one place that says which key types an address may use. The match is exhaustive on
+/// purpose: a key type added later does not compile until it says whether an address may use
+/// it.
+const fn scheme_sizes(key_type: KeyType) -> Option<(usize, usize)> {
+    match key_type {
+        KeyType::ML_DSA_65 => Some((ml_dsa_65::PUBLIC_KEY_SIZE, ml_dsa_65::SIGNATURE_SIZE)),
+        KeyType::SLH_DSA_SHA2_128S => Some((
+            slh_dsa_sha2_128s::PUBLIC_KEY_SIZE,
+            slh_dsa_sha2_128s::SIGNATURE_SIZE,
+        )),
+        KeyType::ECDSA_SECP256K1
+        | KeyType::BLS12_381
+        | KeyType::ECDSA_HASH160
+        | KeyType::BIP13_SCRIPT_HASH
+        | KeyType::EDDSA_25519_HASH160
+        | KeyType::ML_KEM_768
+        | KeyType::ML_KEM_1024
+        | KeyType::ML_DSA_65_HASH256 => None,
+    }
+}
+
+fn key_type_not_allowed(key_type: KeyType) -> ProtocolError {
+    ProtocolError::AddressWitnessError(format!(
+        "a P2PQKH address does not take a key of type {key_type}: it takes an ML_DSA_65 or an SLH_DSA_SHA2_128S key"
+    ))
+}
+
+/// The public key of a `P2pqkh` platform address: the key type and the encoded public key the
+/// address is the hash of. Holding one means the key type is one an address may use and the
+/// key has the size of an encoded key of that type.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AddressPublicKey {
+    key_type: KeyType,
+    data: BinaryData,
+}
+
+impl AddressPublicKey {
+    /// Whether a `P2pqkh` address may use a key of `key_type`: `ML_DSA_65` and
+    /// `SLH_DSA_SHA2_128S`.
+    pub const fn is_allowed_key_type(key_type: KeyType) -> bool {
+        scheme_sizes(key_type).is_some()
+    }
+
+    /// The size of a witness signature made with a key of `key_type`, when an address may use
+    /// the key type.
+    pub const fn signature_size(key_type: KeyType) -> Option<usize> {
+        match scheme_sizes(key_type) {
+            Some((_, signature_size)) => Some(signature_size),
+            None => None,
+        }
+    }
+
+    /// The public key `data` of `key_type`.
+    ///
+    /// # Errors
+    /// `AddressWitnessError` when an address may not use the key type, or when `data` does not
+    /// have the size of an encoded public key of the type.
+    pub fn new(key_type: KeyType, data: impl Into<BinaryData>) -> Result<Self, ProtocolError> {
+        let data = data.into();
+        let (public_key_size, _) =
+            scheme_sizes(key_type).ok_or_else(|| key_type_not_allowed(key_type))?;
+        if data.len() != public_key_size {
+            return Err(ProtocolError::AddressWitnessError(format!(
+                "the public key is {} bytes, a {key_type} public key is {public_key_size} bytes",
+                data.len()
+            )));
+        }
+        Ok(Self { key_type, data })
+    }
+
+    /// The public key of the key pair the 32 byte `private_key` generates for `key_type`.
+    ///
+    /// # Errors
+    /// `AddressWitnessError` when an address may not use the key type, and
+    /// `PrivateKeySizeError` when the private key is not 32 bytes.
+    pub fn from_private_key(key_type: KeyType, private_key: &[u8]) -> Result<Self, ProtocolError> {
+        let data = match key_type {
+            KeyType::ML_DSA_65 => {
+                ml_dsa_65::public_key_from_seed(ml_dsa_65::seed_from_private_key(private_key)?)
+            }
+            KeyType::SLH_DSA_SHA2_128S => slh_dsa_sha2_128s::public_key_from_seed(
+                slh_dsa_sha2_128s::seed_from_private_key(private_key)?,
+            ),
+            KeyType::ECDSA_SECP256K1
+            | KeyType::BLS12_381
+            | KeyType::ECDSA_HASH160
+            | KeyType::BIP13_SCRIPT_HASH
+            | KeyType::EDDSA_25519_HASH160
+            | KeyType::ML_KEM_768
+            | KeyType::ML_KEM_1024
+            | KeyType::ML_DSA_65_HASH256 => return Err(key_type_not_allowed(key_type)),
+        };
+        Ok(Self {
+            key_type,
+            data: data.into(),
+        })
+    }
+
+    /// The key type.
+    pub fn key_type(&self) -> KeyType {
+        self.key_type
+    }
+
+    /// The encoded public key.
+    pub fn data(&self) -> &BinaryData {
+        &self.data
+    }
+
+    /// The number of bytes hashed into the address: the domain tag, the key type and the key.
+    pub fn hashed_size(&self) -> usize {
+        P2PQKH_HASH_DOMAIN_TAG.len() + 1 + self.data.len()
+    }
+
+    /// The hash of the address of this key: the SHA-256 of [`P2PQKH_HASH_DOMAIN_TAG`], the
+    /// number of the key type as one byte, and the encoded public key.
+    pub fn hash(&self) -> [u8; P2PQKH_HASH_SIZE] {
+        let mut hasher = Sha256::new();
+        hasher.update(P2PQKH_HASH_DOMAIN_TAG);
+        hasher.update([self.key_type as u8]);
+        hasher.update(self.data.as_slice());
+        hasher.finalize().into()
+    }
+
+    /// The `P2pqkh` address of this key.
+    pub fn address(&self) -> PlatformAddress {
+        PlatformAddress::P2pqkh(self.hash())
+    }
+
+    /// Verifies that `signature` is the signature of a witness of `form` over `data`, made by
+    /// the owner of this key.
+    ///
+    /// # Errors
+    /// `AddressWitnessError` when the signature does not have the size of one of the key type,
+    /// is not well formed, or does not verify under the context string of `form`.
+    pub fn verify_witness_signature(
+        &self,
+        form: P2pqkhWitnessForm,
+        data: &[u8],
+        signature: &[u8],
+    ) -> Result<(), ProtocolError> {
+        let context = form.signing_context();
+        match self.key_type {
+            KeyType::ML_DSA_65 => ml_dsa_65::verify_data_signature_with_context(
+                data,
+                signature,
+                self.data.as_slice(),
+                context,
+            )
+            .map_err(|e| ProtocolError::AddressWitnessError(e.to_string())),
+            KeyType::SLH_DSA_SHA2_128S => slh_dsa_sha2_128s::verify_data_signature_with_context(
+                data,
+                signature,
+                self.data.as_slice(),
+                context,
+            )
+            .map_err(|e| ProtocolError::AddressWitnessError(e.to_string())),
+            KeyType::ECDSA_SECP256K1
+            | KeyType::BLS12_381
+            | KeyType::ECDSA_HASH160
+            | KeyType::BIP13_SCRIPT_HASH
+            | KeyType::EDDSA_25519_HASH160
+            | KeyType::ML_KEM_768
+            | KeyType::ML_KEM_1024
+            | KeyType::ML_DSA_65_HASH256 => Err(key_type_not_allowed(self.key_type)),
+        }
+    }
+
+    /// Signs `data` as a witness of `form`, with the key pair the 32 byte `private_key`
+    /// generates for `key_type`. Signing is deterministic: the same key, form and data always
+    /// give the same signature.
+    ///
+    /// # Errors
+    /// `AddressWitnessError` when an address may not use the key type or signing fails, and
+    /// `PrivateKeySizeError` when the private key is not 32 bytes.
+    pub fn sign_witness(
+        key_type: KeyType,
+        private_key: &[u8],
+        form: P2pqkhWitnessForm,
+        data: &[u8],
+    ) -> Result<Vec<u8>, ProtocolError> {
+        let context = form.signing_context();
+        match key_type {
+            KeyType::ML_DSA_65 => ml_dsa_65::sign_with_context(
+                data,
+                ml_dsa_65::seed_from_private_key(private_key)?,
+                context,
+            )
+            .map_err(|e| ProtocolError::AddressWitnessError(e.to_string())),
+            KeyType::SLH_DSA_SHA2_128S => slh_dsa_sha2_128s::sign_with_context(
+                data,
+                slh_dsa_sha2_128s::seed_from_private_key(private_key)?,
+                context,
+            )
+            .map_err(|e| ProtocolError::AddressWitnessError(e.to_string())),
+            KeyType::ECDSA_SECP256K1
+            | KeyType::BLS12_381
+            | KeyType::ECDSA_HASH160
+            | KeyType::BIP13_SCRIPT_HASH
+            | KeyType::EDDSA_25519_HASH160
+            | KeyType::ML_KEM_768
+            | KeyType::ML_KEM_1024
+            | KeyType::ML_DSA_65_HASH256 => Err(key_type_not_allowed(key_type)),
+        }
+    }
+
+    /// The bytes stored for the address: the number of the key type as one byte, followed by
+    /// the encoded public key.
+    pub fn to_storage_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(1 + self.data.len());
+        bytes.push(self.key_type as u8);
+        bytes.extend_from_slice(self.data.as_slice());
+        bytes
+    }
+
+    /// Reads the bytes [`Self::to_storage_bytes`] gives.
+    ///
+    /// # Errors
+    /// `DecodingError` when the bytes are empty or start with a number that is not a key type,
+    /// and `AddressWitnessError` as [`Self::new`] gives it.
+    pub fn from_storage_bytes(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        let Some((key_type, data)) = bytes.split_first() else {
+            return Err(ProtocolError::DecodingError(
+                "a stored address public key is empty".to_string(),
+            ));
+        };
+        let key_type = KeyType::try_from(*key_type).map_err(|_| {
+            ProtocolError::DecodingError(format!(
+                "a stored address public key starts with {key_type}, which is not a key type"
+            ))
+        })?;
+        Self::new(key_type, data.to_vec())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::hash::hash_single;
+
+    const SEED: [u8; 32] = [7; 32];
+
+    const FORMS: [P2pqkhWitnessForm; 3] = [
+        P2pqkhWitnessForm::CarriesPublicKey,
+        P2pqkhWitnessForm::CarriesPublicKeyToStore,
+        P2pqkhWitnessForm::UsesStoredPublicKey,
+    ];
+
+    #[test]
+    fn should_allow_only_the_post_quantum_signature_schemes() {
+        use strum::IntoEnumIterator;
+        let allowed: Vec<KeyType> = KeyType::iter()
+            .filter(|key_type| AddressPublicKey::is_allowed_key_type(*key_type))
+            .collect();
+        assert_eq!(allowed, [KeyType::ML_DSA_65, KeyType::SLH_DSA_SHA2_128S]);
+        for key_type in KeyType::iter() {
+            let from_private_key = AddressPublicKey::from_private_key(key_type, &SEED);
+            let signed = AddressPublicKey::sign_witness(
+                key_type,
+                &SEED,
+                P2pqkhWitnessForm::CarriesPublicKey,
+                b"message",
+            );
+            if key_type == KeyType::ML_DSA_65 {
+                assert!(from_private_key.is_ok());
+                assert!(signed.is_ok());
+            } else if key_type != KeyType::SLH_DSA_SHA2_128S {
+                // SLH-DSA key generation is slow; it is covered below.
+                assert!(
+                    matches!(from_private_key, Err(ProtocolError::AddressWitnessError(_))),
+                    "{key_type}"
+                );
+                assert!(
+                    matches!(signed, Err(ProtocolError::AddressWitnessError(_))),
+                    "{key_type}"
+                );
+                assert!(AddressPublicKey::new(key_type, vec![0; 33]).is_err());
+                assert_eq!(AddressPublicKey::signature_size(key_type), None);
+            }
+        }
+        assert_eq!(
+            AddressPublicKey::signature_size(KeyType::ML_DSA_65),
+            Some(3309)
+        );
+        assert_eq!(
+            AddressPublicKey::signature_size(KeyType::SLH_DSA_SHA2_128S),
+            Some(7856)
+        );
+    }
+
+    #[test]
+    fn should_hash_the_domain_tag_the_key_type_and_the_key() {
+        let public_key = AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &SEED)
+            .expect("expected a public key");
+        let mut preimage = b"DASH_PLATFORM_P2PQKH".to_vec();
+        preimage.push(5);
+        preimage.extend_from_slice(public_key.data().as_slice());
+        assert_eq!(public_key.hashed_size(), preimage.len());
+        assert_eq!(public_key.hashed_size(), 20 + 1 + 1952);
+        assert_eq!(public_key.hash(), hash_single(&preimage));
+        assert_eq!(
+            public_key.address(),
+            PlatformAddress::P2pqkh(hash_single(&preimage))
+        );
+        // Not the data of an ML_DSA_65_HASH256 identity key of the same key pair.
+        assert_ne!(
+            public_key.hash(),
+            ml_dsa_65::public_key_hash_from_seed(&SEED)
+        );
+    }
+
+    /// The key type is inside the hash: the same bytes as a key of another type are another
+    /// address.
+    #[test]
+    fn should_give_the_same_key_bytes_another_address_under_another_key_type() {
+        let slh_dsa = AddressPublicKey::new(KeyType::SLH_DSA_SHA2_128S, vec![9; 32])
+            .expect("expected a public key");
+        let mut preimage = b"DASH_PLATFORM_P2PQKH".to_vec();
+        preimage.push(8);
+        preimage.extend_from_slice(&[9; 32]);
+        assert_eq!(slh_dsa.hash(), hash_single(&preimage));
+        preimage[20] = 5;
+        assert_ne!(slh_dsa.hash(), hash_single(&preimage));
+    }
+
+    #[test]
+    fn should_refuse_a_public_key_of_the_wrong_size() {
+        for (key_type, size) in [(KeyType::ML_DSA_65, 1952), (KeyType::SLH_DSA_SHA2_128S, 32)] {
+            assert!(AddressPublicKey::new(key_type, vec![1; size]).is_ok());
+            for wrong in [0, size - 1, size + 1] {
+                assert!(
+                    matches!(
+                        AddressPublicKey::new(key_type, vec![1; wrong]),
+                        Err(ProtocolError::AddressWitnessError(_))
+                    ),
+                    "{key_type} {wrong}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn should_verify_a_witness_signature_only_in_the_form_it_was_made_for() {
+        let public_key = AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &SEED)
+            .expect("expected a public key");
+        for form in FORMS {
+            let signature =
+                AddressPublicKey::sign_witness(KeyType::ML_DSA_65, &SEED, form, b"message")
+                    .expect("expected to sign");
+            for verified_as in FORMS {
+                let result =
+                    public_key.verify_witness_signature(verified_as, b"message", &signature);
+                assert_eq!(
+                    result.is_ok(),
+                    form == verified_as,
+                    "{form:?} {verified_as:?}"
+                );
+            }
+            assert!(public_key
+                .verify_witness_signature(form, b"another message", &signature)
+                .is_err());
+        }
+    }
+
+    /// One key pair can be an identity key and the key of an address. The signature an
+    /// identity key makes, under the empty context string or under the one of the hashed key
+    /// type, is not a witness, and a witness is not the signature of an identity key.
+    #[test]
+    fn should_not_verify_an_identity_signature_as_a_witness_or_a_witness_as_one() {
+        let public_key = AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &SEED)
+            .expect("expected a public key");
+        let identity_signature = ml_dsa_65::sign(b"message", &SEED).expect("expected to sign");
+        let hashed_key_signature =
+            ml_dsa_65::sign_with_public_key(b"message", &SEED).expect("expected to sign");
+        for form in FORMS {
+            assert!(public_key
+                .verify_witness_signature(form, b"message", &identity_signature)
+                .is_err());
+            assert!(public_key
+                .verify_witness_signature(
+                    form,
+                    b"message",
+                    &hashed_key_signature[ml_dsa_65::PUBLIC_KEY_SIZE..]
+                )
+                .is_err());
+            let witness_signature =
+                AddressPublicKey::sign_witness(KeyType::ML_DSA_65, &SEED, form, b"message")
+                    .expect("expected to sign");
+            assert!(ml_dsa_65::verify_data_signature(
+                b"message",
+                &witness_signature,
+                public_key.data().as_slice()
+            )
+            .is_err());
+            let mut with_public_key = public_key.data().to_vec();
+            with_public_key.extend_from_slice(&witness_signature);
+            assert!(ml_dsa_65::verify_data_signature_with_public_key(
+                b"message",
+                &with_public_key,
+                &ml_dsa_65::public_key_hash_from_seed(&SEED)
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn should_sign_and_verify_with_an_slh_dsa_key() {
+        let public_key = AddressPublicKey::from_private_key(KeyType::SLH_DSA_SHA2_128S, &SEED)
+            .expect("expected a public key");
+        assert_eq!(public_key.data().len(), 32);
+        let form = P2pqkhWitnessForm::CarriesPublicKey;
+        let signature =
+            AddressPublicKey::sign_witness(KeyType::SLH_DSA_SHA2_128S, &SEED, form, b"message")
+                .expect("expected to sign");
+        assert_eq!(signature.len(), 7856);
+        assert!(public_key
+            .verify_witness_signature(form, b"message", &signature)
+            .is_ok());
+        assert!(public_key
+            .verify_witness_signature(
+                P2pqkhWitnessForm::CarriesPublicKeyToStore,
+                b"message",
+                &signature
+            )
+            .is_err());
+        let identity_signature =
+            slh_dsa_sha2_128s::sign(b"message", &SEED).expect("expected to sign");
+        assert!(public_key
+            .verify_witness_signature(form, b"message", &identity_signature)
+            .is_err());
+    }
+
+    #[test]
+    fn should_refuse_a_signature_of_the_wrong_size_or_of_another_scheme() {
+        let public_key = AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &SEED)
+            .expect("expected a public key");
+        let form = P2pqkhWitnessForm::CarriesPublicKey;
+        for size in [0, 65, 3308, 3310, 7856] {
+            assert!(
+                matches!(
+                    public_key.verify_witness_signature(form, b"message", &vec![1; size]),
+                    Err(ProtocolError::AddressWitnessError(_))
+                ),
+                "{size}"
+            );
+        }
+        assert!(matches!(
+            AddressPublicKey::sign_witness(KeyType::ML_DSA_65, &[7; 31], form, b"message"),
+            Err(ProtocolError::PrivateKeySizeError { got: 31 })
+        ));
+    }
+
+    #[test]
+    fn should_store_the_key_type_in_front_of_the_key_and_read_it_back() {
+        let public_key = AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &SEED)
+            .expect("expected a public key");
+        let stored = public_key.to_storage_bytes();
+        assert_eq!(stored.len(), 1953);
+        assert_eq!(stored[0], 5);
+        assert_eq!(&stored[1..], public_key.data().as_slice());
+        assert_eq!(
+            AddressPublicKey::from_storage_bytes(&stored).expect("expected to read the key"),
+            public_key
+        );
+        assert!(matches!(
+            AddressPublicKey::from_storage_bytes(&[]),
+            Err(ProtocolError::DecodingError(_))
+        ));
+        assert!(matches!(
+            AddressPublicKey::from_storage_bytes(&[200, 1, 2]),
+            Err(ProtocolError::DecodingError(_))
+        ));
+        // A key type an address may not use, and a key of the wrong size.
+        assert!(AddressPublicKey::from_storage_bytes(&[0; 34]).is_err());
+        assert!(AddressPublicKey::from_storage_bytes(&stored[..1952]).is_err());
+    }
+}

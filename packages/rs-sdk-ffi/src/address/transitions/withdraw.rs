@@ -219,7 +219,12 @@ unsafe fn dash_sdk_address_withdraw_funds_inner(
             }
         };
 
-        signer.add_key(&address, private_key);
+        if let Err(e) = signer.add_key(&address, private_key) {
+            return DashSDKResult::error(DashSDKError::new(
+                DashSDKErrorCode::InvalidParameter,
+                format!("Input {}: {}", i, e),
+            ));
+        }
         input_map.insert(address, input.amount);
     }
 

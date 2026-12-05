@@ -1,14 +1,22 @@
+use crate::address_funds::{AddressPublicKey, P2pqkhWitnessForm};
+use crate::identity::KeyType;
 #[cfg(feature = "json-conversion")]
 use crate::serialization::json_safe_fields;
 #[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]
 use crate::serialization::JsonConvertible;
 #[cfg(all(feature = "value-conversion", feature = "serde-conversion"))]
 use crate::serialization::ValueConvertible;
+use crate::ProtocolError;
 use bincode::de::BorrowDecoder;
 use bincode::enc::Encoder;
 use bincode::error::{DecodeError, EncodeError};
 use bincode::Encode;
 use platform_value::BinaryData;
+use platform_version::version::feature_initial_protocol_versions::{
+    ADDRESS_FUNDS_INITIAL_PROTOCOL_VERSION,
+    POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION,
+};
+use platform_version::version::ProtocolVersion;
 #[cfg(feature = "serde-conversion")]
 use serde::{Deserialize, Serialize};
 
@@ -18,11 +26,13 @@ pub const MAX_P2SH_SIGNATURES: usize = 17;
 
 /// The input witness data required to spend from a PlatformAddress.
 ///
-/// This enum captures the different spending patterns for P2PKH and P2SH addresses.
+/// This enum captures the different spending patterns for P2PKH, P2SH and P2PQKH addresses.
 ///
 /// Wire shape (internally tagged on `type`, camelCase variants/fields):
 ///   `{ "$type": "p2pkh", "signature": <BinaryData> }`
 ///   `{ "$type": "p2sh", "signatures": [<BinaryData>, ...], "redeemScript": <BinaryData> }`
+///   `{ "$type": "p2pqkh", "keyType": <number>, "publicKey": <BinaryData>, "signature": <BinaryData>, "storePublicKey": <bool> }`
+///   `{ "$type": "p2pqkhStoredKey", "keyType": <number>, "signature": <BinaryData> }`
 ///
 /// Note: `MAX_P2SH_SIGNATURES` is enforced by the bincode `Decode` path (the
 /// load-bearing wire format). The serde JSON/Value deserialize path does not
@@ -59,6 +69,44 @@ pub enum AddressWitness {
         #[cfg_attr(feature = "serde-conversion", serde(rename = "redeemScript"))]
         redeem_script: BinaryData,
     },
+    /// P2PQKH witness that carries the public key (protocol version 16)
+    ///
+    /// Used for spending from a pay-to-post-quantum-key-hash address. A signature of these
+    /// schemes does not give the public key back, so the witness carries it: the key type and
+    /// the key hash to the address, and the signature verifies with the key. Always valid for
+    /// the address, whatever is stored for it.
+    #[cfg_attr(feature = "serde-conversion", serde(rename = "p2pqkh"))]
+    P2pqkh {
+        /// The type of the public key: a signature scheme an address may use
+        /// (`AddressPublicKey::is_allowed_key_type`)
+        #[cfg_attr(feature = "serde-conversion", serde(rename = "keyType"))]
+        key_type: KeyType,
+        /// The encoded public key
+        #[cfg_attr(feature = "serde-conversion", serde(rename = "publicKey"))]
+        public_key: BinaryData,
+        /// The signature over the signable bytes, under the context string of the form
+        /// (`P2pqkhWitnessForm`), which also binds `store_public_key`
+        signature: BinaryData,
+        /// Asks that the public key be stored for the address, so that later witnesses can
+        /// leave it out (`P2pqkhStoredKey`). The spender pays the storage of the key, once:
+        /// when the address already has a stored key nothing is written or charged.
+        #[cfg_attr(feature = "serde-conversion", serde(rename = "storePublicKey"))]
+        store_public_key: bool,
+    },
+    /// P2PQKH witness that leaves the public key out (protocol version 16)
+    ///
+    /// Valid only when the public key of the address is stored: an earlier witness asked for
+    /// that with `store_public_key`. The signature verifies with the stored key.
+    #[cfg_attr(feature = "serde-conversion", serde(rename = "p2pqkhStoredKey"))]
+    P2pqkhStoredKey {
+        /// The type of the stored public key. It is named here so the size of the signature,
+        /// the verification fee and the emergency switch of the scheme are known before the
+        /// stored key is read; a witness naming another type than the stored key's is refused.
+        #[cfg_attr(feature = "serde-conversion", serde(rename = "keyType"))]
+        key_type: KeyType,
+        /// The signature over the signable bytes, under the context string of the form
+        signature: BinaryData,
+    },
 }
 
 impl Encode for AddressWitness {
@@ -75,6 +123,26 @@ impl Encode for AddressWitness {
                 1u8.encode(encoder)?;
                 signatures.encode(encoder)?;
                 redeem_script.encode(encoder)?;
+            }
+            AddressWitness::P2pqkh {
+                key_type,
+                public_key,
+                signature,
+                store_public_key,
+            } => {
+                2u8.encode(encoder)?;
+                key_type.encode(encoder)?;
+                public_key.encode(encoder)?;
+                signature.encode(encoder)?;
+                store_public_key.encode(encoder)?;
+            }
+            AddressWitness::P2pqkhStoredKey {
+                key_type,
+                signature,
+            } => {
+                3u8.encode(encoder)?;
+                key_type.encode(encoder)?;
+                signature.encode(encoder)?;
             }
         }
         Ok(())
@@ -107,6 +175,26 @@ macro_rules! impl_address_witness_decode {
                         Ok(AddressWitness::P2sh {
                             signatures,
                             redeem_script,
+                        })
+                    }
+                    2 => {
+                        let key_type = KeyType::$method(decoder)?;
+                        let public_key = BinaryData::$method(decoder)?;
+                        let signature = BinaryData::$method(decoder)?;
+                        let store_public_key = bool::$method(decoder)?;
+                        Ok(AddressWitness::P2pqkh {
+                            key_type,
+                            public_key,
+                            signature,
+                            store_public_key,
+                        })
+                    }
+                    3 => {
+                        let key_type = KeyType::$method(decoder)?;
+                        let signature = BinaryData::$method(decoder)?;
+                        Ok(AddressWitness::P2pqkhStoredKey {
+                            key_type,
+                            signature,
                         })
                     }
                     _ => Err(DecodeError::OtherString(format!(
@@ -147,6 +235,26 @@ impl<'de, C> bincode::BorrowDecode<'de, C> for AddressWitness {
                     redeem_script,
                 })
             }
+            2 => {
+                let key_type = KeyType::borrow_decode(decoder)?;
+                let public_key = BinaryData::borrow_decode(decoder)?;
+                let signature = BinaryData::borrow_decode(decoder)?;
+                let store_public_key = bool::borrow_decode(decoder)?;
+                Ok(AddressWitness::P2pqkh {
+                    key_type,
+                    public_key,
+                    signature,
+                    store_public_key,
+                })
+            }
+            3 => {
+                let key_type = KeyType::borrow_decode(decoder)?;
+                let signature = BinaryData::borrow_decode(decoder)?;
+                Ok(AddressWitness::P2pqkhStoredKey {
+                    key_type,
+                    signature,
+                })
+            }
             _ => Err(DecodeError::OtherString(format!(
                 "Invalid AddressWitness discriminant: {}",
                 discriminant
@@ -180,6 +288,26 @@ impl AddressWitness {
                     data.extend_from_slice(sig.as_slice());
                 }
             }
+            AddressWitness::P2pqkh {
+                key_type,
+                public_key,
+                signature,
+                store_public_key,
+            } => {
+                data.push(2u8);
+                data.push(*key_type as u8);
+                data.push(u8::from(*store_public_key));
+                data.extend_from_slice(public_key.as_slice());
+                data.extend_from_slice(signature.as_slice());
+            }
+            AddressWitness::P2pqkhStoredKey {
+                key_type,
+                signature,
+            } => {
+                data.push(3u8);
+                data.push(*key_type as u8);
+                data.extend_from_slice(signature.as_slice());
+            }
         }
 
         BASE64_STANDARD.encode(&data)
@@ -188,9 +316,133 @@ impl AddressWitness {
     /// Returns the redeem script if this is a P2SH witness
     pub fn redeem_script(&self) -> Option<&BinaryData> {
         match self {
-            AddressWitness::P2pkh { .. } => None,
+            AddressWitness::P2pkh { .. }
+            | AddressWitness::P2pqkh { .. }
+            | AddressWitness::P2pqkhStoredKey { .. } => None,
             AddressWitness::P2sh { redeem_script, .. } => Some(redeem_script),
         }
+    }
+
+    /// The protocol version the kind of witness exists from: 11, with platform addresses, for
+    /// the two kinds they started with, and 16 for the two that spend from a `P2pqkh` address.
+    /// A transition that carries one is not active before it. The match is exhaustive on
+    /// purpose: a kind added later does not compile until it says when it starts.
+    pub fn initial_protocol_version(&self) -> ProtocolVersion {
+        match self {
+            AddressWitness::P2pkh { .. } | AddressWitness::P2sh { .. } => {
+                ADDRESS_FUNDS_INITIAL_PROTOCOL_VERSION
+            }
+            AddressWitness::P2pqkh { .. } | AddressWitness::P2pqkhStoredKey { .. } => {
+                POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION
+            }
+        }
+    }
+
+    /// The key type a witness of a `P2pqkh` address names, in either form. `None` for a
+    /// witness of the earlier address types, which are signed with ECDSA keys.
+    pub fn p2pqkh_key_type(&self) -> Option<KeyType> {
+        match self {
+            AddressWitness::P2pkh { .. } | AddressWitness::P2sh { .. } => None,
+            AddressWitness::P2pqkh { key_type, .. }
+            | AddressWitness::P2pqkhStoredKey { key_type, .. } => Some(*key_type),
+        }
+    }
+
+    /// The form of a witness of a `P2pqkh` address, which names the context string its
+    /// signature is made under. `None` for a witness of the earlier address types.
+    pub fn p2pqkh_form(&self) -> Option<P2pqkhWitnessForm> {
+        match self {
+            AddressWitness::P2pkh { .. } | AddressWitness::P2sh { .. } => None,
+            AddressWitness::P2pqkh {
+                store_public_key: false,
+                ..
+            } => Some(P2pqkhWitnessForm::CarriesPublicKey),
+            AddressWitness::P2pqkh {
+                store_public_key: true,
+                ..
+            } => Some(P2pqkhWitnessForm::CarriesPublicKeyToStore),
+            AddressWitness::P2pqkhStoredKey { .. } => Some(P2pqkhWitnessForm::UsesStoredPublicKey),
+        }
+    }
+
+    /// Whether the witness leaves the public key out, so that verifying it needs the public
+    /// key stored for its address.
+    pub fn uses_stored_public_key(&self) -> bool {
+        matches!(self, AddressWitness::P2pqkhStoredKey { .. })
+    }
+
+    /// The public key the witness asks to have stored for its address: the key a `P2pqkh`
+    /// witness carries with `store_public_key` set. `None` for every other witness.
+    ///
+    /// Also `None` for such a witness whose key type is not one an address may use, or whose
+    /// key does not have the size of one: that witness does not verify, so the transition
+    /// carrying it is never applied and has nothing stored.
+    pub fn public_key_to_store(&self) -> Option<AddressPublicKey> {
+        match self {
+            AddressWitness::P2pqkh {
+                key_type,
+                public_key,
+                store_public_key: true,
+                ..
+            } => AddressPublicKey::new(*key_type, public_key.clone()).ok(),
+            AddressWitness::P2pqkh {
+                store_public_key: false,
+                ..
+            }
+            | AddressWitness::P2pkh { .. }
+            | AddressWitness::P2sh { .. }
+            | AddressWitness::P2pqkhStoredKey { .. } => None,
+        }
+    }
+
+    /// A `P2pqkh` witness that carries the public key of the 32 byte `private_key` of
+    /// `key_type`, signed over `signable_bytes`.
+    ///
+    /// # Errors
+    /// As `AddressPublicKey::from_private_key` and `AddressPublicKey::sign_witness`.
+    pub fn p2pqkh_from_private_key(
+        key_type: KeyType,
+        private_key: &[u8],
+        signable_bytes: &[u8],
+        store_public_key: bool,
+    ) -> Result<Self, ProtocolError> {
+        let public_key = AddressPublicKey::from_private_key(key_type, private_key)?;
+        let form = if store_public_key {
+            P2pqkhWitnessForm::CarriesPublicKeyToStore
+        } else {
+            P2pqkhWitnessForm::CarriesPublicKey
+        };
+        let signature =
+            AddressPublicKey::sign_witness(key_type, private_key, form, signable_bytes)?;
+        Ok(AddressWitness::P2pqkh {
+            key_type,
+            public_key: public_key.data().clone(),
+            signature: signature.into(),
+            store_public_key,
+        })
+    }
+
+    /// A `P2pqkh` witness that leaves the public key out, signed over `signable_bytes` with
+    /// the 32 byte `private_key` of `key_type`. It verifies only once the public key is stored
+    /// for the address.
+    ///
+    /// # Errors
+    /// As `AddressPublicKey::sign_witness`.
+    pub fn p2pqkh_stored_key_from_private_key(
+        key_type: KeyType,
+        private_key: &[u8],
+        signable_bytes: &[u8],
+    ) -> Result<Self, ProtocolError> {
+        let signature = AddressPublicKey::sign_witness(
+            key_type,
+            private_key,
+            P2pqkhWitnessForm::UsesStoredPublicKey,
+            signable_bytes,
+        )?;
+        Ok(AddressWitness::P2pqkhStoredKey {
+            key_type,
+            signature: signature.into(),
+        })
     }
 
     /// Returns true if this is a P2PKH witness
@@ -201,6 +453,14 @@ impl AddressWitness {
     /// Returns true if this is a P2SH witness
     pub fn is_p2sh(&self) -> bool {
         matches!(self, AddressWitness::P2sh { .. })
+    }
+
+    /// Returns true if this is a witness of a P2PQKH address, in either form
+    pub fn is_p2pqkh(&self) -> bool {
+        matches!(
+            self,
+            AddressWitness::P2pqkh { .. } | AddressWitness::P2pqkhStoredKey { .. }
+        )
     }
 }
 
@@ -516,9 +776,9 @@ mod tests {
 
     #[test]
     fn test_invalid_discriminant_decode_fails() {
-        // Manually craft a payload with discriminant 2 (invalid)
+        // Manually craft a payload with discriminant 200 (invalid)
         let mut data = vec![];
-        bincode::encode_into_std_write(&2u8, &mut data, config::standard()).unwrap();
+        bincode::encode_into_std_write(&200u8, &mut data, config::standard()).unwrap();
         // Add some dummy data
         data.extend_from_slice(&[0x00, 0x00, 0x00]);
 
@@ -640,12 +900,154 @@ mod tests {
     #[test]
     fn test_borrow_decode_invalid_discriminant_fails() {
         let mut data = vec![];
-        bincode::encode_into_std_write(&3u8, &mut data, config::standard()).unwrap();
+        bincode::encode_into_std_write(&200u8, &mut data, config::standard()).unwrap();
         data.extend_from_slice(&[0x00; 10]);
 
         let result: Result<(AddressWitness, usize), _> =
             bincode::decode_from_slice(&data, config::standard());
         assert!(result.is_err());
+    }
+
+    // --- P2PQKH witnesses ---
+
+    fn p2pqkh_witness(store_public_key: bool) -> AddressWitness {
+        AddressWitness::P2pqkh {
+            key_type: KeyType::ML_DSA_65,
+            public_key: BinaryData::new(vec![0xAA; 1952]),
+            signature: BinaryData::new(vec![0xBB; 3309]),
+            store_public_key,
+        }
+    }
+
+    fn p2pqkh_stored_key_witness() -> AddressWitness {
+        AddressWitness::P2pqkhStoredKey {
+            key_type: KeyType::SLH_DSA_SHA2_128S,
+            signature: BinaryData::new(vec![0xCC; 7856]),
+        }
+    }
+
+    /// The bytes of the two P2PQKH witness kinds on the wire: discriminant 2 for the one that
+    /// carries its public key and 3 for the one that leaves it out, then the key type as its
+    /// number, the key and the signature each behind their length, and the flag.
+    #[test]
+    fn should_encode_the_p2pqkh_witnesses_as_discriminants_2_and_3() {
+        for store_public_key in [false, true] {
+            let witness = p2pqkh_witness(store_public_key);
+            let encoded = bincode::encode_to_vec(&witness, config::standard()).unwrap();
+            // 1,952 and 3,309 are past 250, so each length is the marker 251 and two bytes.
+            let mut expected = vec![2u8, 5, 251, 0xA0, 0x07];
+            expected.extend_from_slice(&[0xAA; 1952]);
+            expected.extend_from_slice(&[251, 0xED, 0x0C]);
+            expected.extend_from_slice(&[0xBB; 3309]);
+            expected.push(u8::from(store_public_key));
+            assert_eq!(encoded, expected);
+            let (decoded, read): (AddressWitness, usize) =
+                bincode::decode_from_slice(&encoded, config::standard()).unwrap();
+            assert_eq!(read, encoded.len());
+            assert_eq!(decoded, witness);
+        }
+
+        let witness = p2pqkh_stored_key_witness();
+        let encoded = bincode::encode_to_vec(&witness, config::standard()).unwrap();
+        let mut expected = vec![3u8, 8, 251, 0xB0, 0x1E];
+        expected.extend_from_slice(&[0xCC; 7856]);
+        assert_eq!(encoded, expected);
+        let (decoded, read): (AddressWitness, usize) =
+            bincode::decode_from_slice(&encoded, config::standard()).unwrap();
+        assert_eq!(read, encoded.len());
+        assert_eq!(decoded, witness);
+    }
+
+    #[test]
+    fn should_decode_the_p2pqkh_witnesses_from_untrusted_bytes() {
+        for witness in [
+            p2pqkh_witness(false),
+            p2pqkh_witness(true),
+            p2pqkh_stored_key_witness(),
+        ] {
+            let encoded = bincode::encode_to_vec(&witness, config::standard()).unwrap();
+            let (decoded, read): (AddressWitness, usize) =
+                bincode::decode_from_slice_untrusted(&encoded, config::standard()).unwrap();
+            assert_eq!(read, encoded.len());
+            assert_eq!(decoded, witness);
+        }
+        // A number that is not a key type does not decode.
+        let mut encoded =
+            bincode::encode_to_vec(p2pqkh_stored_key_witness(), config::standard()).unwrap();
+        encoded[1] = 200;
+        assert!(
+            bincode::decode_from_slice::<AddressWitness, _>(&encoded, config::standard()).is_err()
+        );
+        assert!(bincode::decode_from_slice_untrusted::<AddressWitness, _>(
+            &encoded,
+            config::standard()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn should_tell_the_p2pqkh_witness_forms_apart() {
+        let carrying = p2pqkh_witness(false);
+        let storing = p2pqkh_witness(true);
+        let stored = p2pqkh_stored_key_witness();
+        let p2pkh = AddressWitness::P2pkh {
+            signature: BinaryData::new(vec![0x30; 65]),
+        };
+
+        assert_eq!(
+            carrying.p2pqkh_form(),
+            Some(P2pqkhWitnessForm::CarriesPublicKey)
+        );
+        assert_eq!(
+            storing.p2pqkh_form(),
+            Some(P2pqkhWitnessForm::CarriesPublicKeyToStore)
+        );
+        assert_eq!(
+            stored.p2pqkh_form(),
+            Some(P2pqkhWitnessForm::UsesStoredPublicKey)
+        );
+        assert_eq!(p2pkh.p2pqkh_form(), None);
+
+        assert_eq!(carrying.p2pqkh_key_type(), Some(KeyType::ML_DSA_65));
+        assert_eq!(stored.p2pqkh_key_type(), Some(KeyType::SLH_DSA_SHA2_128S));
+        assert_eq!(p2pkh.p2pqkh_key_type(), None);
+
+        assert!(stored.uses_stored_public_key());
+        assert!(!carrying.uses_stored_public_key());
+        assert!(!storing.uses_stored_public_key());
+
+        // Only the witness that asks has a key to store.
+        assert_eq!(
+            storing.public_key_to_store(),
+            Some(AddressPublicKey::new(KeyType::ML_DSA_65, vec![0xAA; 1952]).unwrap())
+        );
+        assert_eq!(carrying.public_key_to_store(), None);
+        assert_eq!(stored.public_key_to_store(), None);
+        assert_eq!(p2pkh.public_key_to_store(), None);
+        // One that asks with a key of a type an address may not use has none either.
+        let not_allowed = AddressWitness::P2pqkh {
+            key_type: KeyType::ECDSA_SECP256K1,
+            public_key: BinaryData::new(vec![0x02; 33]),
+            signature: BinaryData::new(vec![]),
+            store_public_key: true,
+        };
+        assert_eq!(not_allowed.public_key_to_store(), None);
+
+        for witness in [&carrying, &storing, &stored] {
+            assert!(witness.is_p2pqkh());
+            assert!(!witness.is_p2pkh());
+            assert!(!witness.is_p2sh());
+            assert_eq!(witness.redeem_script(), None);
+            assert_eq!(witness.initial_protocol_version(), 16);
+        }
+        assert_eq!(p2pkh.initial_protocol_version(), 11);
+
+        // The three forms, and the same form of another key type, have ids of their own.
+        let ids: std::collections::BTreeSet<String> = [&carrying, &storing, &stored, &p2pkh]
+            .into_iter()
+            .map(AddressWitness::unique_id)
+            .collect();
+        assert_eq!(ids.len(), 4);
     }
 }
 
@@ -707,6 +1109,78 @@ mod json_convertible_tests {
             })
         );
         let recovered = AddressWitness::from_json(json).expect("from_json");
+        assert_eq!(original, recovered);
+    }
+
+    #[test]
+    fn json_round_trip_p2pqkh_with_full_wire_shape() {
+        use crate::identity::KeyType;
+        use crate::serialization::JsonConvertible;
+        let original = AddressWitness::P2pqkh {
+            key_type: KeyType::ML_DSA_65,
+            public_key: BinaryData::new(vec![0xd4; 3]),
+            signature: BinaryData::new(vec![0xe5; 3]),
+            store_public_key: true,
+        };
+        let json = original.to_json().expect("to_json");
+        assert_eq!(
+            json,
+            json!({
+                "$type": "p2pqkh",
+                "keyType": 5,
+                "publicKey": "1NTU",
+                "signature": "5eXl",
+                "storePublicKey": true,
+            })
+        );
+        let recovered = AddressWitness::from_json(json).expect("from_json");
+        assert_eq!(original, recovered);
+    }
+
+    #[test]
+    fn json_round_trip_p2pqkh_stored_key_with_full_wire_shape() {
+        use crate::identity::KeyType;
+        use crate::serialization::JsonConvertible;
+        let original = AddressWitness::P2pqkhStoredKey {
+            key_type: KeyType::SLH_DSA_SHA2_128S,
+            signature: BinaryData::new(vec![0xe5; 3]),
+        };
+        let json = original.to_json().expect("to_json");
+        assert_eq!(
+            json,
+            json!({
+                "$type": "p2pqkhStoredKey",
+                "keyType": 8,
+                "signature": "5eXl",
+            })
+        );
+        let recovered = AddressWitness::from_json(json).expect("from_json");
+        assert_eq!(original, recovered);
+    }
+
+    #[test]
+    fn value_round_trip_p2pqkh_with_full_wire_shape() {
+        use crate::identity::KeyType;
+        use crate::serialization::ValueConvertible;
+        use platform_value::Value;
+        let original = AddressWitness::P2pqkh {
+            key_type: KeyType::ML_DSA_65,
+            public_key: BinaryData::new(vec![0xd4; 3]),
+            signature: BinaryData::new(vec![0xe5; 3]),
+            store_public_key: false,
+        };
+        let value = original.to_object().expect("to_object");
+        assert_eq!(
+            value,
+            platform_value!({
+                "$type": "p2pqkh",
+                "keyType": 5u8,
+                "publicKey": Value::Bytes(vec![0xd4; 3]),
+                "signature": Value::Bytes(vec![0xe5; 3]),
+                "storePublicKey": false,
+            })
+        );
+        let recovered = AddressWitness::from_object(value).expect("from_object");
         assert_eq!(original, recovered);
     }
 

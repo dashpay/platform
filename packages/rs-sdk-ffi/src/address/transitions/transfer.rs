@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::panic::{self, AssertUnwindSafe};
 
 use crate::sdk::SDKWrapper;
+use crate::signer::p2pqkh_signing_not_supported;
 use crate::types::{
     DashSDKAddressInfoEntry, DashSDKAddressInfoMap, DashSDKAddressTransferInput,
     DashSDKAddressTransferOutput, SDKHandle,
@@ -33,22 +34,33 @@ impl AddressSigner {
         Self::default()
     }
 
-    pub fn add_key(&mut self, address: &PlatformAddress, private_key: PrivateKey) {
-        let hash = match address {
-            PlatformAddress::P2pkh(hash) => *hash,
-            PlatformAddress::P2sh(hash) => *hash,
-        };
-        self.keys.insert(hash, private_key);
+    /// Adds the private key of `address`. Refuses a `P2pqkh` address: this
+    /// signer holds ECDSA keys only.
+    pub fn add_key(
+        &mut self,
+        address: &PlatformAddress,
+        private_key: PrivateKey,
+    ) -> Result<(), ProtocolError> {
+        let hash = address_hash(address)?;
+        self.keys.insert(*hash, private_key);
+        Ok(())
+    }
+}
+
+/// The 20-byte hash the keys are stored under, or an error for a `P2pqkh`
+/// address.
+fn address_hash(address: &PlatformAddress) -> Result<&[u8; 20], ProtocolError> {
+    match address {
+        PlatformAddress::P2pkh(hash) => Ok(hash),
+        PlatformAddress::P2sh(hash) => Ok(hash),
+        PlatformAddress::P2pqkh(_) => Err(p2pqkh_signing_not_supported()),
     }
 }
 
 #[async_trait::async_trait]
 impl Signer<PlatformAddress> for AddressSigner {
     async fn sign(&self, key: &PlatformAddress, data: &[u8]) -> Result<BinaryData, ProtocolError> {
-        let hash = match key {
-            PlatformAddress::P2pkh(hash) => hash,
-            PlatformAddress::P2sh(hash) => hash,
-        };
+        let hash = address_hash(key)?;
 
         let private_key = self.keys.get(hash).ok_or_else(|| {
             ProtocolError::Generic(format!(
@@ -70,10 +82,7 @@ impl Signer<PlatformAddress> for AddressSigner {
         key: &PlatformAddress,
         data: &[u8],
     ) -> Result<AddressWitness, ProtocolError> {
-        let hash = match key {
-            PlatformAddress::P2pkh(hash) => hash,
-            PlatformAddress::P2sh(hash) => hash,
-        };
+        let hash = address_hash(key)?;
 
         let private_key = self.keys.get(hash).ok_or_else(|| {
             ProtocolError::Generic(format!(
@@ -94,11 +103,10 @@ impl Signer<PlatformAddress> for AddressSigner {
     }
 
     fn can_sign_with(&self, key: &PlatformAddress) -> bool {
-        let hash = match key {
-            PlatformAddress::P2pkh(hash) => hash,
-            PlatformAddress::P2sh(hash) => hash,
-        };
-        self.keys.contains_key(hash)
+        match address_hash(key) {
+            Ok(hash) => self.keys.contains_key(hash),
+            Err(_) => false,
+        }
     }
 }
 
@@ -247,7 +255,12 @@ unsafe fn dash_sdk_address_transfer_funds_inner(
             }
         };
 
-        signer.add_key(&address, private_key);
+        if let Err(e) = signer.add_key(&address, private_key) {
+            return DashSDKResult::error(DashSDKError::new(
+                DashSDKErrorCode::InvalidParameter,
+                format!("Input {}: {}", i, e),
+            ));
+        }
         input_map.insert(address, input.amount);
     }
 
@@ -333,5 +346,48 @@ unsafe fn dash_sdk_address_transfer_funds_inner(
     match result {
         Ok(map) => DashSDKResult::success_address_info_map(map),
         Err(e) => DashSDKResult::error(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn private_key() -> PrivateKey {
+        PrivateKey::from_byte_array(&[0x11; 32], Network::Testnet).expect("valid secret key")
+    }
+
+    #[test]
+    fn should_refuse_the_key_of_a_p2pqkh_address() {
+        let mut signer = AddressSigner::new();
+        let address = PlatformAddress::P2pqkh([0x22; 32]);
+
+        let error = signer
+            .add_key(&address, private_key())
+            .expect_err("a P2pqkh address must be refused");
+        assert!(error.to_string().contains("post-quantum"));
+        assert!(!signer.can_sign_with(&address));
+    }
+
+    #[tokio::test]
+    async fn should_refuse_to_sign_for_a_p2pqkh_address_and_still_sign_p2pkh() {
+        let mut signer = AddressSigner::new();
+        let p2pkh = PlatformAddress::P2pkh([0x33; 20]);
+        signer
+            .add_key(&p2pkh, private_key())
+            .expect("a P2pkh key is accepted");
+        assert!(signer.can_sign_with(&p2pkh));
+        let witness = signer
+            .sign_create_witness(&p2pkh, b"data")
+            .await
+            .expect("P2pkh signs");
+        assert!(matches!(witness, AddressWitness::P2pkh { .. }));
+
+        let p2pqkh = PlatformAddress::P2pqkh([0x33; 32]);
+        let error = signer
+            .sign_create_witness(&p2pqkh, b"data")
+            .await
+            .expect_err("a P2pqkh address must be refused");
+        assert!(error.to_string().contains("post-quantum"));
     }
 }

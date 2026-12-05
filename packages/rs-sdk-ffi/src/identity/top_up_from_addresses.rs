@@ -160,7 +160,12 @@ unsafe fn dash_sdk_identity_top_up_from_addresses_inner(
             }
         };
 
-        signer.add_key(&address, private_key);
+        if let Err(e) = signer.add_key(&address, private_key) {
+            return DashSDKResult::error(DashSDKError::new(
+                DashSDKErrorCode::InvalidParameter,
+                format!("Input {}: {}", i, e),
+            ));
+        }
         input_map.insert(address, input.amount);
     }
 

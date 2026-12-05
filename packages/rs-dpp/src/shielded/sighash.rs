@@ -234,7 +234,8 @@ pub fn identity_top_up_from_shielded_extra_sighash_data_v0(
 /// Builds the transparent `extra_data` bound into an `IdentityCreateFromShieldedPool`'s platform
 /// sighash, with the byte layout
 /// `identity_id (32) || denomination (u64 LE)
-///   || send_to_address_on_creation_failure (tag u8: 0=P2pkh, 1=P2sh || hash 20)
+///   || send_to_address_on_creation_failure (tag u8: 0=P2pkh, 1=P2sh || hash 20, or tag 2=P2pqkh
+///   || hash 32)
 ///   || num_keys (u16 LE)
 ///   || for each key in supplied order: key_id (u32 LE) || purpose (u8) || security_level (u8)
 ///   || key_type (u8) || key_data_len (u16 LE) || key_data || read_only (u8)
@@ -300,7 +301,7 @@ pub fn identity_create_from_shielded_extra_sighash_data_v0(
     let mut data = Vec::with_capacity(32 + 8 + 21 + 2 + public_keys.len() * 44);
     data.extend_from_slice(identity_id);
     data.extend_from_slice(&denomination.to_le_bytes());
-    // Bind the fallback address (type tag || 20-byte hash) so a relayer cannot redirect the
+    // Bind the fallback address (type tag || hash) so a relayer cannot redirect the
     // failure credit. Mirrors the way `unshield`/`withdrawal` bind their output address.
     match send_to_address_on_creation_failure {
         PlatformAddress::P2pkh(hash) => {
@@ -309,6 +310,14 @@ pub fn identity_create_from_shielded_extra_sighash_data_v0(
         }
         PlatformAddress::P2sh(hash) => {
             data.push(1u8);
+            data.extend_from_slice(hash);
+        }
+        // A P2PQKH address (protocol version 16) binds its type tag and its 32 byte hash, the
+        // bytes it is stored under. A transition naming one is not active before that version
+        // (`StateTransition::active_version_range`), so the bytes of every input an earlier
+        // version reaches are unchanged.
+        PlatformAddress::P2pqkh(hash) => {
+            data.push(2u8);
             data.extend_from_slice(hash);
         }
     }
@@ -880,7 +889,8 @@ pub fn token_pool_output_only_extra_sighash_data_v0(
 /// credit pool's outputs-only bundles bind anything at all.
 ///
 /// A `Shield` has no identity, so its owner is its funding: the SHA-256 of its input addresses,
-/// each in its 21-byte encoding ([`PlatformAddress::to_bytes`]), in the order the `inputs` map
+/// each in its storage encoding ([`PlatformAddress::to_bytes`]: a type byte and the hash, 21 bytes
+/// for a P2PKH or a P2SH address and 33 for a P2PQKH address), in the order the `inputs` map
 /// holds them. That order is part of the wire format. It is the map's key order, which is also
 /// the order the transition serializes its inputs in, so a client that assembles the same set in
 /// any other order still binds the same bytes.
@@ -915,8 +925,9 @@ pub fn shield_extra_sighash_data(
     }
 }
 
-/// The version 0 owner of a `Shield` bundle: SHA-256 over the 21-byte encoding of each input
-/// address, in the map's key order. Frozen: never mutate; see [`shield_extra_sighash_data`].
+/// The version 0 owner of a `Shield` bundle: SHA-256 over the storage encoding of each input
+/// address, in the map's key order. The type byte an encoding starts with says how long it is,
+/// so the concatenation reads one way only. Frozen: never mutate; see [`shield_extra_sighash_data`].
 fn shield_funding_digest_v0(
     inputs: &BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
 ) -> [u8; 32] {

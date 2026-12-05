@@ -16,12 +16,14 @@ use dashcore::PublicKey;
 use platform_value::BinaryData;
 use secp256k1::{PublicKey as RawPublicKey, SecretKey as RawSecretKey};
 
-use crate::address_funds::{AddressWitness, PlatformAddress};
+use crate::address_funds::{AddressPublicKey, AddressWitness, P2pqkhWitnessForm, PlatformAddress};
 use crate::identity::signer::Signer;
+use crate::identity::KeyType;
 use crate::serialization::{PlatformDeserializableUntrusted, PlatformSerializable, Signable};
 use crate::state_transition::address_funds_transfer_transition::methods::AddressFundsTransferTransitionMethodsV0;
 use crate::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
-use crate::state_transition::StateTransition;
+use crate::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
+use crate::state_transition::{StateTransition, StateTransitionWitnessSigned};
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 
@@ -49,11 +51,14 @@ struct P2shMultisigEntry {
     redeem_script: Vec<u8>,
 }
 
-/// A test signer that can sign for both P2PKH and P2SH addresses
+/// A test signer that can sign for P2PKH, P2SH and P2PQKH addresses
 #[derive(Debug, Default)]
 struct TestAddressSigner {
     p2pkh_keys: HashMap<[u8; 20], P2pkhKeyEntry>,
     p2sh_entries: HashMap<[u8; 20], P2shMultisigEntry>,
+    /// The private key of each P2PQKH address (an ML-DSA-65 key) and the form of the
+    /// witnesses the signer makes for it
+    p2pqkh_keys: HashMap<[u8; 32], ([u8; 32], P2pqkhWitnessForm)>,
 }
 
 impl TestAddressSigner {
@@ -102,6 +107,27 @@ impl TestAddressSigner {
             },
         );
         PlatformAddress::P2pkh(pubkey_hash)
+    }
+
+    /// Adds a P2PQKH address of the ML-DSA-65 key of the given seed, whose witnesses the
+    /// signer makes in `form`, returns the address
+    fn add_p2pqkh(&mut self, seed: [u8; 32], form: P2pqkhWitnessForm) -> PlatformAddress {
+        let public_key = AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &seed)
+            .expect("expected a public key");
+        self.p2pqkh_keys.insert(public_key.hash(), (seed, form));
+        public_key.address()
+    }
+
+    fn p2pqkh_entry(
+        &self,
+        hash: &[u8; 32],
+    ) -> Result<&([u8; 32], P2pqkhWitnessForm), ProtocolError> {
+        self.p2pqkh_keys.get(hash).ok_or_else(|| {
+            ProtocolError::Generic(format!(
+                "No P2PQKH key found for address hash {}",
+                hex::encode(hash)
+            ))
+        })
     }
 
     /// Adds a P2SH multisig address with the given seeds, returns the address
@@ -156,6 +182,11 @@ impl Signer<PlatformAddress> for TestAddressSigner {
                 }
                 Ok(BinaryData::new(all_sigs))
             }
+            PlatformAddress::P2pqkh(hash) => {
+                let (private_key, form) = self.p2pqkh_entry(hash)?;
+                AddressPublicKey::sign_witness(KeyType::ML_DSA_65, private_key, *form, data)
+                    .map(BinaryData::new)
+            }
         }
     }
 
@@ -199,6 +230,32 @@ impl Signer<PlatformAddress> for TestAddressSigner {
                     redeem_script: BinaryData::new(entry.redeem_script.clone()),
                 })
             }
+            PlatformAddress::P2pqkh(hash) => {
+                let (private_key, form) = self.p2pqkh_entry(hash)?;
+                match form {
+                    P2pqkhWitnessForm::CarriesPublicKey => AddressWitness::p2pqkh_from_private_key(
+                        KeyType::ML_DSA_65,
+                        private_key,
+                        data,
+                        false,
+                    ),
+                    P2pqkhWitnessForm::CarriesPublicKeyToStore => {
+                        AddressWitness::p2pqkh_from_private_key(
+                            KeyType::ML_DSA_65,
+                            private_key,
+                            data,
+                            true,
+                        )
+                    }
+                    P2pqkhWitnessForm::UsesStoredPublicKey => {
+                        AddressWitness::p2pqkh_stored_key_from_private_key(
+                            KeyType::ML_DSA_65,
+                            private_key,
+                            data,
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -206,6 +263,7 @@ impl Signer<PlatformAddress> for TestAddressSigner {
         match key {
             PlatformAddress::P2pkh(hash) => self.p2pkh_keys.contains_key(hash),
             PlatformAddress::P2sh(hash) => self.p2sh_entries.contains_key(hash),
+            PlatformAddress::P2pqkh(hash) => self.p2pqkh_keys.contains_key(hash),
         }
     }
 }
@@ -241,7 +299,7 @@ fn verify_transition_signatures(
         .enumerate()
     {
         let _operations = address
-            .verify_bytes_against_witness(witness, &signable_bytes, PlatformVersion::latest())
+            .verify_bytes_against_witness(witness, None, &signable_bytes, PlatformVersion::latest())
             .map_err(|e| {
                 ProtocolError::Generic(format!("Witness {} verification failed: {}", i, e))
             })?;
@@ -1194,4 +1252,321 @@ async fn test_different_nonces_produce_different_signable_bytes() {
         bytes1, bytes2,
         "Different nonces should produce different signable bytes"
     );
+}
+
+// ============================================================================
+// P2PQKH Tests
+// ============================================================================
+
+/// A transfer from the P2PQKH address of seed 7, whose witness the signer makes in `form`.
+async fn signed_p2pqkh_transfer(
+    form: P2pqkhWitnessForm,
+    platform_version: &PlatformVersion,
+) -> (
+    PlatformAddress,
+    AddressPublicKey,
+    AddressFundsTransferTransitionV0,
+) {
+    let mut signer = TestAddressSigner::new();
+    let input_address = signer.add_p2pqkh([7u8; 32], form);
+    let public_key = AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &[7u8; 32])
+        .expect("expected a public key");
+
+    let mut inputs = BTreeMap::new();
+    inputs.insert(input_address, (1u32, 1000u64));
+    let mut outputs = BTreeMap::new();
+    outputs.insert(PlatformAddress::P2pqkh([99u8; 32]), 900u64);
+
+    let state_transition = AddressFundsTransferTransitionV0::try_from_inputs_with_signer(
+        inputs,
+        outputs,
+        vec![],
+        &signer,
+        0,
+        platform_version,
+    )
+    .await
+    .expect("should create signed transition");
+    let StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(transition)) =
+        state_transition
+    else {
+        panic!("Expected AddressFundsTransfer transition");
+    };
+    (input_address, public_key, transition)
+}
+
+#[tokio::test]
+async fn should_verify_a_p2pqkh_witness_that_carries_the_public_key() {
+    for form in [
+        P2pqkhWitnessForm::CarriesPublicKey,
+        P2pqkhWitnessForm::CarriesPublicKeyToStore,
+    ] {
+        let (input_address, public_key, transition) =
+            signed_p2pqkh_transfer(form, get_platform_version()).await;
+        assert!(transition.input_witnesses[0].is_p2pqkh());
+        assert_eq!(transition.input_witnesses[0].p2pqkh_form(), Some(form));
+        verify_transition_signatures(&transition).expect("the witness should verify");
+
+        // Only the witness that asks has a key to store.
+        let to_store = transition.public_keys_to_store();
+        if form == P2pqkhWitnessForm::CarriesPublicKeyToStore {
+            assert_eq!(to_store, [(input_address, public_key)].into());
+        } else {
+            assert!(to_store.is_empty());
+        }
+    }
+}
+
+/// The witnesses of a transition are not part of what it signs, so anyone who relays one
+/// can rewrite them. The request to store the key is bound by the signature all the same:
+/// set on a witness that did not ask, or cleared on one that did, the witness does not
+/// verify. Otherwise a relayer could make a spender pay for storage they did not ask for.
+#[tokio::test]
+async fn should_not_verify_a_p2pqkh_witness_whose_store_request_was_changed() {
+    for form in [
+        P2pqkhWitnessForm::CarriesPublicKey,
+        P2pqkhWitnessForm::CarriesPublicKeyToStore,
+    ] {
+        let (_, _, mut transition) = signed_p2pqkh_transfer(form, get_platform_version()).await;
+        let AddressWitness::P2pqkh {
+            store_public_key, ..
+        } = &mut transition.input_witnesses[0]
+        else {
+            panic!("expected a P2pqkh witness");
+        };
+        *store_public_key = !*store_public_key;
+        let error = verify_transition_signatures(&transition).expect_err("should not verify");
+        assert!(
+            error.to_string().contains("signature verification failed"),
+            "{error}"
+        );
+    }
+}
+
+/// A witness that leaves the public key out verifies with the key stored for its address,
+/// and with nothing else: not without a stored key, and not when it is rewritten into a
+/// witness that carries the key, or the other way around.
+#[tokio::test]
+async fn should_verify_a_p2pqkh_witness_without_the_public_key_only_with_the_stored_key() {
+    let platform_version = get_platform_version();
+    let (input_address, public_key, transition) =
+        signed_p2pqkh_transfer(P2pqkhWitnessForm::UsesStoredPublicKey, platform_version).await;
+    let state_transition: StateTransition = transition.clone().into();
+    let signable_bytes = state_transition
+        .signable_bytes()
+        .expect("expected signable bytes");
+    let witness = &transition.input_witnesses[0];
+    assert!(witness.uses_stored_public_key());
+    assert!(transition.public_keys_to_store().is_empty());
+
+    // No stored key at hand.
+    let error = input_address
+        .verify_bytes_against_witness(witness, None, &signable_bytes, platform_version)
+        .expect_err("should not verify without the stored key");
+    assert!(error.to_string().contains("none is stored"), "{error}");
+
+    // The stored key.
+    let operations = input_address
+        .verify_bytes_against_witness(
+            witness,
+            Some(&public_key),
+            &signable_bytes,
+            platform_version,
+        )
+        .expect("should verify with the stored key");
+    assert_eq!(operations.p2pqkh_public_key_hash_blocks, 0);
+    assert_eq!(
+        operations.p2pqkh_signature_verifications,
+        [(KeyType::ML_DSA_65, 1)].into()
+    );
+
+    // Another address's stored key, handed in for this address.
+    let other_key = AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &[8u8; 32])
+        .expect("expected a public key");
+    let error = input_address
+        .verify_bytes_against_witness(witness, Some(&other_key), &signable_bytes, platform_version)
+        .expect_err("should not verify with another key");
+    assert!(error.to_string().contains("does not hash"), "{error}");
+
+    // The same signature behind the public key, as a witness that carries it.
+    let AddressWitness::P2pqkhStoredKey { signature, .. } = witness else {
+        panic!("expected a witness without the public key");
+    };
+    for store_public_key in [false, true] {
+        let carrying = AddressWitness::P2pqkh {
+            key_type: KeyType::ML_DSA_65,
+            public_key: public_key.data().clone(),
+            signature: signature.clone(),
+            store_public_key,
+        };
+        assert!(input_address
+            .verify_bytes_against_witness(&carrying, None, &signable_bytes, platform_version)
+            .is_err());
+    }
+
+    // And the signature of a witness that carries the key, with the key taken off.
+    let (_, _, carrying) =
+        signed_p2pqkh_transfer(P2pqkhWitnessForm::CarriesPublicKey, platform_version).await;
+    let AddressWitness::P2pqkh { signature, .. } = &carrying.input_witnesses[0] else {
+        panic!("expected a witness that carries the public key");
+    };
+    let stripped = AddressWitness::P2pqkhStoredKey {
+        key_type: KeyType::ML_DSA_65,
+        signature: signature.clone(),
+    };
+    assert!(input_address
+        .verify_bytes_against_witness(
+            &stripped,
+            Some(&public_key),
+            &signable_bytes,
+            platform_version,
+        )
+        .is_err());
+}
+
+#[tokio::test]
+async fn should_not_verify_a_p2pqkh_witness_of_another_key_or_another_key_type() {
+    let platform_version = get_platform_version();
+    let (input_address, public_key, transition) =
+        signed_p2pqkh_transfer(P2pqkhWitnessForm::CarriesPublicKey, platform_version).await;
+    let state_transition: StateTransition = transition.clone().into();
+    let signable_bytes = state_transition
+        .signable_bytes()
+        .expect("expected signable bytes");
+
+    // A valid witness of another key does not spend from this address.
+    let other = AddressWitness::p2pqkh_from_private_key(
+        KeyType::ML_DSA_65,
+        &[8u8; 32],
+        &signable_bytes,
+        false,
+    )
+    .expect("expected a witness");
+    let error = input_address
+        .verify_bytes_against_witness(&other, None, &signable_bytes, platform_version)
+        .expect_err("should not verify");
+    assert!(error.to_string().contains("does not hash"), "{error}");
+
+    // The key type is inside the hash: the same key under another type is not this address's.
+    let AddressWitness::P2pqkh { signature, .. } = &transition.input_witnesses[0] else {
+        panic!("expected a witness that carries the public key");
+    };
+    for key_type in [KeyType::ML_DSA_65_HASH256, KeyType::ECDSA_SECP256K1] {
+        let renamed = AddressWitness::P2pqkh {
+            key_type,
+            public_key: public_key.data().clone(),
+            signature: signature.clone(),
+            store_public_key: false,
+        };
+        let error = input_address
+            .verify_bytes_against_witness(&renamed, None, &signable_bytes, platform_version)
+            .expect_err("should not verify");
+        assert!(error.to_string().contains("does not take a key"), "{error}");
+    }
+
+    // A witness of an earlier address type does not spend from a P2PQKH address, and a
+    // P2PQKH witness does not spend from one of those.
+    let p2pkh_witness = AddressWitness::P2pkh {
+        signature: BinaryData::new(vec![0; 65]),
+    };
+    assert!(input_address
+        .verify_bytes_against_witness(&p2pkh_witness, None, &signable_bytes, platform_version)
+        .is_err());
+    for address in [
+        PlatformAddress::P2pkh([1u8; 20]),
+        PlatformAddress::P2sh([1u8; 20]),
+    ] {
+        assert!(address
+            .verify_bytes_against_witness(
+                &transition.input_witnesses[0],
+                None,
+                &signable_bytes,
+                platform_version
+            )
+            .is_err());
+    }
+}
+
+/// A transition that names a P2PQKH address or carries a witness of one is active from
+/// protocol version 16: before it a node refuses the bytes, as software that cannot decode
+/// them does.
+#[tokio::test]
+async fn should_activate_a_transition_naming_a_p2pqkh_address_at_protocol_version_16() {
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
+
+    // Spending from a P2PQKH address, and only paying to one from a P2PKH address.
+    let (_, _, spending) =
+        signed_p2pqkh_transfer(P2pqkhWitnessForm::CarriesPublicKey, version_16).await;
+    let mut signer = TestAddressSigner::new();
+    let p2pkh_input = signer.add_p2pkh([1u8; 32]);
+    let paying = AddressFundsTransferTransitionV0::try_from_inputs_with_signer(
+        [(p2pkh_input, (1u32, 1000u64))].into(),
+        [(PlatformAddress::P2pqkh([99u8; 32]), 900u64)].into(),
+        vec![],
+        &signer,
+        0,
+        version_16,
+    )
+    .await
+    .expect("should create signed transition");
+    let to_p2pkh = AddressFundsTransferTransitionV0::try_from_inputs_with_signer(
+        [(p2pkh_input, (1u32, 1000u64))].into(),
+        [(PlatformAddress::P2pkh([99u8; 20]), 900u64)].into(),
+        vec![],
+        &signer,
+        0,
+        version_16,
+    )
+    .await
+    .expect("should create signed transition");
+
+    for state_transition in [StateTransition::from(spending), paying] {
+        assert_eq!(state_transition.active_version_range(), 16..=16);
+        let bytes = state_transition
+            .serialize_to_bytes()
+            .expect("expected to serialize");
+        assert!(matches!(
+            StateTransition::deserialize_from_bytes_untrusted_in_version(&bytes, version_15),
+            Err(ProtocolError::StateTransitionError(_))
+        ));
+        assert_eq!(
+            StateTransition::deserialize_from_bytes_untrusted_in_version(&bytes, version_16)
+                .expect("expected to decode at protocol version 16"),
+            state_transition
+        );
+    }
+    // A transfer between the earlier address types is active where it was.
+    assert_eq!(to_p2pkh.active_version_range(), 11..=16);
+}
+
+/// The size of a transfer from P2PQKH addresses, against the limit a network sets: a witness
+/// that carries an ML-DSA-65 key takes 5,270 bytes and one that leaves it out 3,314.
+#[tokio::test]
+async fn should_fit_a_p2pqkh_transfer_in_the_state_transition_size_limit() {
+    let platform_version = get_platform_version();
+    let max_size = platform_version.system_limits.max_state_transition_size as usize;
+    let mut sizes = Vec::new();
+    for form in [
+        P2pqkhWitnessForm::CarriesPublicKey,
+        P2pqkhWitnessForm::UsesStoredPublicKey,
+    ] {
+        let (_, _, transition) = signed_p2pqkh_transfer(form, platform_version).await;
+        let witness_size =
+            bincode::encode_to_vec(&transition.input_witnesses[0], bincode::config::standard())
+                .expect("expected to encode the witness")
+                .len();
+        let transition_size = StateTransition::from(transition)
+            .serialize_to_bytes()
+            .expect("expected to serialize")
+            .len();
+        assert!(
+            transition_size <= max_size,
+            "{transition_size} > {max_size}"
+        );
+        sizes.push(witness_size);
+    }
+    // Discriminant, key type, the key behind its two byte length, the signature behind its
+    // three byte length, and the flag; then the same without the key and the flag.
+    assert_eq!(sizes, [1 + 1 + 3 + 1952 + 3 + 3309 + 1, 1 + 1 + 3 + 3309]);
 }

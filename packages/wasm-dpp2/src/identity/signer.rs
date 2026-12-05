@@ -69,8 +69,12 @@ impl IdentitySignerWasm {
             .map_err(|_| WasmDppError::invalid_argument("Private key must be 32 bytes"))?;
 
         // Derive public key hash from private key
-        let platform_address = PlatformAddress::from(private_key.inner());
-        let public_key_hash = *platform_address.hash();
+        let PlatformAddress::P2pkh(public_key_hash) = PlatformAddress::from(private_key.inner())
+        else {
+            return Err(WasmDppError::generic(
+                "an ECDSA private key derives a P2PKH address",
+            ));
+        };
 
         self.private_keys.insert(public_key_hash, private_key_bytes);
 
