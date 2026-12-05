@@ -558,8 +558,8 @@ impl DataContractInSerializationFormat {
     ///
     /// The check itself is [`Self::first_schema_depth_error_for_mempool`], which reads a
     /// contract of schemas directly and walks a contract in format version 3 from its
-    /// definitions ([`Self::first_definition_depth_error`]), as a block walks it. That walk calls
-    /// this only for its refusal of a definition that does not write back.
+    /// definitions ([`Self::first_definition_depth_error`]), as a block walks it, and writes
+    /// no schema. This is for a caller that wants the schemas themselves.
     ///
     /// A definition that does not write back, because its schema would nest deeper than a
     /// schema registers, is refused with the error a block refuses it with: a consensus error
@@ -645,7 +645,10 @@ impl DataContractInSerializationFormat {
     ///
     /// A definition that does not write back is refused first, with the error a block refuses it
     /// with, in the order [`Self::schemas_for_depth_check`] and
-    /// [`Self::definitions_schema_for_depth_check`] refuse it; what they write is not walked.
+    /// [`Self::definitions_schema_for_depth_check`] refuse it. No schema is written for that:
+    /// each definition is asked whether it would write
+    /// ([`DocumentTypeDefinition::ensure_writes_as_schema`],
+    /// [`SchemaDefinitions::ensure_write_as_schema_defs`]).
     ///
     /// Compiled with the `json-conversion` feature, which is also what builds a contract from
     /// typed definitions, so that every build that can build one can walk it first.
@@ -657,8 +660,27 @@ impl DataContractInSerializationFormat {
         let DataContractInSerializationFormat::V3(v3) = self else {
             return Ok(None);
         };
-        // For the refusal of a definition that does not write back
-        self.schemas_for_depth_check(platform_version)?;
+        // The refusal of a definition that does not write back, in the order a block refuses
+        // one: the document types by name, and the contract's definitions after the first of
+        // them. Nothing is written
+        let refusal = |error: ProtocolError| match error {
+            ProtocolError::DataContractError(error) => {
+                consensus_or_protocol_data_contract_error(error)
+            }
+            error => error,
+        };
+        for (position, definition) in v3.document_definitions.values().enumerate() {
+            definition
+                .ensure_writes_as_schema(platform_version)
+                .map_err(refusal)?;
+            if position == 0 {
+                if let Some(definitions) = &v3.definitions {
+                    definitions
+                        .ensure_write_as_schema_defs(platform_version)
+                        .map_err(refusal)?;
+                }
+            }
+        }
         let definitions = v3
             .definitions
             .as_ref()
@@ -677,8 +699,12 @@ impl DataContractInSerializationFormat {
             && !v3.tokens.is_empty()
             && definitions.is_some_and(|entries| !entries.is_empty())
         {
-            // For the refusal of definitions that do not write back
-            self.definitions_schema_for_depth_check(platform_version)?;
+            // The refusal of definitions that do not write back. Nothing is written
+            if let Some(definitions) = &v3.definitions {
+                definitions
+                    .ensure_write_as_schema_defs(platform_version)
+                    .map_err(refusal)?;
+            }
             let result = validate_definition_max_depth(None, definitions, platform_version)?;
             return Ok(result.errors.into_iter().next());
         }
