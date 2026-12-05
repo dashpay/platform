@@ -738,7 +738,9 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .unwrap()
         )
     );
-    // The root differs per protocol version: pinned at `PlatformVersion::latest()`.
+    // The root differs per protocol version: pinned at `PlatformVersion::latest()`. It moves
+    // with what genesis stores at that version, such as the token history contract v3 of
+    // protocol version 16.
     assert_eq!(
         hex::encode(
             pool.platform
@@ -748,7 +750,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "86e53af6774947874f67372b6b70e1d0af4ef56cd26a0ef276595662dd6e5de7"
+        "cf2f77f2bb3e3521795e025859fa200d7981ca507092c19eac2aca5b0e13c8f2"
     );
     assert_eq!(
         pool.platform
@@ -2248,43 +2250,44 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // document types is no longer stored. With that byte put back in the text they are the
         // hashes pinned before. The system contracts of a chain born at protocol version 16
         // are stored as typed definitions too, as a system contract is held from that version:
-        // that moved every root, and so every settled hash, and no validation hash.
+        // that moved every root, and so every settled hash, and no validation hash. Genesis at
+        // that version stores the token history contract v3 too, which moves them again.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
-                "e0e44fbeebfeb4fba630193ce32e42247b18683a1e2ed29fa0a33b8c213ee4cd",
+                "1b8ae5e1b25da8c959430fee8bf5ba625e6d00a037145b7ebc530a965fe9a444",
             ),
             "valid-payment" => (
                 "c45968b193c120f67d1e9ff916dec97d4399b2fe6d2d3633d03dc80c50418a3a",
-                "b80ef60a73e4fd4e4f774b888ce50eeffc3afbda426564258a098acc5129c05c",
+                "79218f26a3c4575ef5a9036ab3acafb57b800ece534e8ba25f6c45ce2fa83097",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "0509dedcd2756167d720b22912d7624faccc5176056a42a54e494d4e347e46a3",
+                "29c3a496670bc78fc97f124176a91d600f65fc4416330b05df0bca5eb96d9925",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "affa597012bae03b7bf49a2b75105b34d9add15b0d18307f2cdc225e81ad1c76",
+                "b5f9e907339f28db57a2df51411c08980346753013876557096810dafd94e952",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "1b9ddbf654ef9bce2bd3c051513bb2b083639354469000327c2e3fecfa176b9d",
+                "35b08cf702f4660ec490069a4b144999d2fe91852ea2819961283babcf3da41d",
             ),
             "open-mint-group" => (
                 "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
-                "2fe6948f56dab91347a068ede8e7026cc7fd6d876e4400a1070e41970db75791",
+                "f2e9714e70cedb8438c12b507bbfe70bb5fd48f810fc0fac6700d3655a8524ae",
             ),
             "closing-mint-group" => (
                 "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
-                "5b5f29cf9d23309c9d53f69c3cf58ed03597a829382601a4db88ec1821c95012",
+                "781329975b0c88d68e7199735983c4d476400d6a3bc86c8e4364cfdecffb0d6f",
             ),
             "open-burn-group" => (
                 "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
-                "2be61c6fae35d532d2b620e51afc45083878d2b35e8ebe8ef2b02302eae82c41",
+                "de39275cb7c1216f894f2c09cfa1956076081cdd38a7d79c29181be5cfa8e370",
             ),
             "closing-burn-group" => (
                 "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
-                "404fc09b5ac9658aba7f5d4b31d808e233ccd5ac2696799923d10fd46a91d973",
+                "bb33a92cd50c9d912e26440f1e258caa6a142f81fcdd1bcfe11fba31ea7ec236",
             ),
             _ => unreachable!("enumerated characterization case"),
         };

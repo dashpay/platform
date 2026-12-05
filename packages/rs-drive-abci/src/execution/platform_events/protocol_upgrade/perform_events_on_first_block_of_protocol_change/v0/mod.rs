@@ -1016,7 +1016,9 @@ where
 
     /// When transitioning to version 16 we add the token marketplace (v16 note 1): its escrow
     /// trees and the token market contract, and the emergency switches branch of the votes
-    /// tree (v16 note 2).
+    /// tree (v16 note 2), upgrade the token history contract to v3, which records the
+    /// marketplace's events, keeping its storage ownership (v16 note 11), and rewrite the stored
+    /// contracts as their typed definitions (v16 note 6).
     fn transition_to_version_16(
         &self,
         block_info: &BlockInfo,
@@ -1054,10 +1056,44 @@ where
             platform_version,
         )?;
 
+        // Token history contract v3: the `orderPlaced`, `orderFilled` and `orderCancelled` types
+        // that record the marketplace's events. As at the upgrade to 14, the stored contract's
+        // storage ownership is kept and its growth accounted at the current epoch; a contract
+        // stored without flags stays unflagged.
+        let token_history_contract =
+            load_system_data_contract(SystemDataContract::TokenHistory, platform_version)?;
+        let token_history_storage_flags = self
+            .drive
+            .fetch_contract(
+                SystemDataContract::TokenHistory.id().to_buffer(),
+                None,
+                None,
+                Some(transaction),
+                platform_version,
+            )
+            .value?
+            .and_then(|stored| {
+                stored.storage_flags.as_ref().map(|flags| {
+                    StorageFlags::new_single_epoch(
+                        block_info.epoch.index,
+                        flags.owner_id().copied(),
+                    )
+                })
+            });
+
+        self.drive.apply_contract(
+            &token_history_contract,
+            *block_info,
+            true,
+            token_history_storage_flags.map(Cow::Owned),
+            Some(transaction),
+            platform_version,
+        )?;
+
         // Contracts stored as typed definitions (v16 note 6): from this version a contract
         // registered or updated is stored as its definitions alone, and this rewrites every
         // contract already in state, each revision of a contract keeping its history
-        // included, to the same form. Last, so the contract applied above is rewritten too.
+        // included, to the same form. Last, so the contracts applied above are rewritten too.
         // A stored contract whose definitions would not give the contract its stored bytes
         // give is left as it is and read from its schemas as before, so nothing a stored
         // contract holds fails the block: an error here is one of reading or writing state.
@@ -4845,6 +4881,79 @@ mod tests {
                  genesis-v16 node and an in-place-upgraded one"
             );
         }
+    }
+
+    #[test]
+    fn should_upgrade_the_token_history_contract_to_v3_on_transition_to_version_16() {
+        use dpp::data_contract::accessors::v0::DataContractV0Getters;
+
+        let platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(15)
+            .build_with_mock_rpc()
+            .set_genesis_state();
+
+        let platform_version_15 = PlatformVersion::get(15).expect("expected platform version 15");
+        let platform_version = PlatformVersion::get(16).expect("expected platform version 16");
+        let token_history_id = SystemDataContract::TokenHistory.id();
+        let order_types = ["orderPlaced", "orderFilled", "orderCancelled"];
+
+        let transaction = platform.drive.grove.start_transaction();
+
+        let before = platform
+            .drive
+            .fetch_contract(
+                token_history_id.to_buffer(),
+                None,
+                None,
+                Some(&transaction),
+                platform_version_15,
+            )
+            .value
+            .expect("expected to fetch the token history contract")
+            .expect("the token history contract exists from genesis");
+        for name in order_types {
+            assert!(
+                before
+                    .contract
+                    .document_type_optional_for_name(name)
+                    .is_none(),
+                "the token history contract v2 has no {name} type"
+            );
+        }
+
+        platform
+            .transition_to_version_16(&BlockInfo::default(), &transaction, platform_version)
+            .expect("expected the transition to succeed");
+
+        let after = platform
+            .drive
+            .fetch_contract(
+                token_history_id.to_buffer(),
+                None,
+                None,
+                Some(&transaction),
+                platform_version,
+            )
+            .value
+            .expect("expected to fetch the token history contract")
+            .expect("the token history contract still exists");
+        assert_eq!(
+            after.contract.document_types().len(),
+            before.contract.document_types().len() + order_types.len()
+        );
+        for name in order_types {
+            assert!(
+                after
+                    .contract
+                    .document_type_optional_for_name(name)
+                    .is_some(),
+                "the token history contract v3 has the {name} type"
+            );
+        }
+        assert_eq!(
+            after.storage_flags, before.storage_flags,
+            "the upgrade keeps the stored contract's storage ownership"
+        );
     }
 
     #[test]
