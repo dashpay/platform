@@ -475,18 +475,26 @@ impl Core for CoreServiceImpl {
                 CoreStatus::Nonrecognised | CoreStatus::Unknown => MnStatus::Unknown as i32,
             };
 
-            // pro_tx_hash bytes
-            let pro_tx_hash_hex = mn_status.pro_tx_hash.to_string();
-            let pro_tx_hash_bytes = hex::decode(&pro_tx_hash_hex).unwrap_or_default();
+            // Core gives the ProTx hash only for a masternode in the list at the tip. One that
+            // is not (waiting for its ProTx, removed, ...) answers with no hash, no PoSe
+            // penalty to look up, and its state.
+            let (pro_tx_hash_bytes, pose_penalty) = match mn_status.pro_tx_hash {
+                Some(pro_tx_hash) => {
+                    let pro_tx_hash_hex = pro_tx_hash.to_string();
+                    let pro_tx_hash_bytes = hex::decode(&pro_tx_hash_hex).unwrap_or_default();
 
-            // Get PoSe penalty via masternode list filtered by protx hash
-            let pose_penalty = match self
-                .core_client
-                .get_masternode_pos_penalty(&pro_tx_hash_hex)
-                .await
-            {
-                Ok(Some(score)) => score,
-                _ => 0,
+                    // Get PoSe penalty via masternode list filtered by protx hash
+                    let pose_penalty = match self
+                        .core_client
+                        .get_masternode_pos_penalty(&pro_tx_hash_hex)
+                        .await
+                    {
+                        Ok(Some(score)) => score,
+                        _ => 0,
+                    };
+                    (pro_tx_hash_bytes, pose_penalty)
+                }
+                None => (Vec::new(), 0),
             };
 
             // Sync flags and progress computed from AssetID (JS parity)

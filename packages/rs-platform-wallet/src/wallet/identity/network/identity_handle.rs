@@ -28,8 +28,8 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV
 use dpp::identity::{IdentityPublicKey, KeyType};
 use dpp::prelude::Identifier;
 use key_wallet::bip32::{
-    ApplicationKeyPurpose, ChildNumber, DerivationPath, Error as Bip32Error, ExtendedPrivKey,
-    KeyDerivationType,
+    ApplicationKeyPurpose, ChildIndex, ChildNumber, DerivationPath, Error as Bip32Error,
+    ExtendedPrivKey, KeyDerivationType,
 };
 use key_wallet::dip9::{
     FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_ENCRYPTION,
@@ -108,15 +108,21 @@ pub fn identity_auth_derivation_path_for_type(
     let key_type_index: u32 = key_derivation_type.into();
 
     Ok(base_path.extend([
-        ChildNumber::from_hardened_idx(key_type_index).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!("Invalid key type index: {}", e))
-        })?,
-        ChildNumber::from_hardened_idx(identity_index).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!("Invalid identity index: {}", e))
-        })?,
-        ChildNumber::from_hardened_idx(key_index).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!("Invalid key index: {}", e))
-        })?,
+        ChildIndex::new(key_type_index)
+            .map(ChildNumber::Hardened)
+            .map_err(|e| {
+                PlatformWalletError::InvalidIdentityData(format!("Invalid key type index: {}", e))
+            })?,
+        ChildIndex::new(identity_index)
+            .map(ChildNumber::Hardened)
+            .map_err(|e| {
+                PlatformWalletError::InvalidIdentityData(format!("Invalid identity index: {}", e))
+            })?,
+        ChildIndex::new(key_index)
+            .map(ChildNumber::Hardened)
+            .map_err(|e| {
+                PlatformWalletError::InvalidIdentityData(format!("Invalid key index: {}", e))
+            })?,
     ]))
 }
 
@@ -239,14 +245,17 @@ impl ConnectKey {
                 contract_id,
                 purpose,
                 rotation,
-            } => DerivationPath::application_encryption_path(
-                network,
-                identity_id.to_buffer(),
-                contract_id,
-                purpose,
-                rotation,
-            )
-            .map_err(|e| invalid_rotation(rotation, e)),
+            } => ChildIndex::new(rotation)
+                .map(|rotation| {
+                    DerivationPath::application_encryption_path(
+                        network,
+                        identity_id.to_buffer(),
+                        contract_id,
+                        purpose,
+                        rotation,
+                    )
+                })
+                .map_err(|e| invalid_rotation(rotation, e)),
             ConnectKey::AppEncryptionLegacy {
                 identity_id,
                 contract_id,
@@ -277,7 +286,9 @@ fn app_encryption_purpose(purpose: u32) -> Result<ApplicationKeyPurpose, Platfor
 /// The hardened `rotation'` level; a rotation of `2^31` or more does not fit
 /// one and is refused rather than wrapped onto another key.
 fn hardened_rotation(rotation: u32) -> Result<ChildNumber, PlatformWalletError> {
-    ChildNumber::from_hardened_idx(rotation).map_err(|e| invalid_rotation(rotation, e))
+    ChildIndex::new(rotation)
+        .map(ChildNumber::Hardened)
+        .map_err(|e| invalid_rotation(rotation, e))
 }
 
 fn invalid_rotation(rotation: u32, e: Bip32Error) -> PlatformWalletError {
@@ -642,15 +653,27 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let key_type_index: u32 = key_derivation_type.into();
 
         Ok(base_path.extend([
-            ChildNumber::from_hardened_idx(key_type_index).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("Invalid key type index: {}", e))
-            })?,
-            ChildNumber::from_hardened_idx(identity_index).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("Invalid identity index: {}", e))
-            })?,
-            ChildNumber::from_hardened_idx(key_id).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("Invalid key ID: {}", e))
-            })?,
+            ChildIndex::new(key_type_index)
+                .map(ChildNumber::Hardened)
+                .map_err(|e| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "Invalid key type index: {}",
+                        e
+                    ))
+                })?,
+            ChildIndex::new(identity_index)
+                .map(ChildNumber::Hardened)
+                .map_err(|e| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "Invalid identity index: {}",
+                        e
+                    ))
+                })?,
+            ChildIndex::new(key_id)
+                .map(ChildNumber::Hardened)
+                .map_err(|e| {
+                    PlatformWalletError::InvalidIdentityData(format!("Invalid key ID: {}", e))
+                })?,
         ]))
     }
 
@@ -1061,7 +1084,7 @@ mod tests {
         assert_eq!(legacy.len(), 8);
         assert_eq!(rotated.len(), 9);
         assert_eq!(rotated[..8], legacy[..]);
-        assert_eq!(rotated[8], ChildNumber::Hardened { index: 7 });
+        assert_eq!(rotated[8], ChildNumber::Hardened(ChildIndex::new_const(7)));
     }
 
     /// A rotation is a 31-bit hardened index; anything wider is refused

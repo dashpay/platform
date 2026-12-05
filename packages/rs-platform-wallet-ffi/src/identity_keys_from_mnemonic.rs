@@ -3,7 +3,7 @@
 use std::ffi::CString;
 
 use dashcore::PrivateKey as DashPrivateKey;
-use key_wallet::bip32::{ChildNumber, DerivationPath, ExtendedPrivKey, ExtendedPubKey};
+use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath, ExtendedPrivKey, ExtendedPubKey};
 use key_wallet::dip9::{
     IDENTITY_AUTHENTICATION_PATH_MAINNET, IDENTITY_AUTHENTICATION_PATH_TESTNET,
 };
@@ -268,11 +268,14 @@ pub(crate) fn identity_auth_derivation_path(
     .into();
     let key_type_index: u32 = 0;
     Ok(base_path.extend([
-        ChildNumber::from_hardened_idx(key_type_index)
+        ChildIndex::new(key_type_index)
+            .map(ChildNumber::Hardened)
             .map_err(|e| format!("invalid key_type_index: {e}"))?,
-        ChildNumber::from_hardened_idx(identity_index)
+        ChildIndex::new(identity_index)
+            .map(ChildNumber::Hardened)
             .map_err(|e| format!("invalid identity_index {identity_index}: {e}"))?,
-        ChildNumber::from_hardened_idx(key_index)
+        ChildIndex::new(key_index)
+            .map(ChildNumber::Hardened)
             .map_err(|e| format!("invalid key_index {key_index}: {e}"))?,
     ]))
 }
