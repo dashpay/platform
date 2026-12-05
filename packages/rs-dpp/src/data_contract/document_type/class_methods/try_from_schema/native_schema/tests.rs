@@ -8026,6 +8026,33 @@ fn depth_walk_refusal(errors: &[ConsensusError]) -> &'static str {
     }
 }
 
+/// A protocol version whose generation of the walk walks no definition refuses the document
+/// types of a contract with the error it refuses one definition with.
+#[test]
+fn should_refuse_a_contract_as_one_definition_where_no_generation_walks_a_definition() {
+    let definition = DocumentTypeDefinition::try_from_schema(
+        &Value::from(json!({
+            "type": "object",
+            "properties": { "a": { "type": "integer", "position": 0 } },
+            "additionalProperties": false,
+        })),
+        PlatformVersion::latest(),
+    )
+    .expect("expected the schema to read as a definition");
+    let DocumentTypeDefinition::V0(definition) = &definition;
+    let before_definitions = PlatformVersion::get(14).expect("expected protocol version 14");
+    let of_one = validate_definition_max_depth(Some(definition), None, before_definitions)
+        .expect_err("expected no generation to walk a definition");
+    let of_a_contract =
+        first_definition_max_depth_error(std::iter::once(definition), None, before_definitions)
+            .expect_err("expected no generation to walk a definition");
+    assert!(matches!(
+        of_one,
+        ProtocolError::UnknownVersionMismatch { .. }
+    ));
+    assert_eq!(of_a_contract.to_string(), of_one.to_string());
+}
+
 /// The depth, `$ref` cycle and reference walk of a definition, read off its typed fields, gives
 /// what the walk of the schema it writes back to gives, with the base schema and the `$defs` the
 /// contract's definitions write back to: the same depth, size and first error. The shape it reads

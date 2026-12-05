@@ -105,9 +105,10 @@ pub(crate) fn first_definition_max_depth_error<'a>(
         .validate_max_depth
     {
         2 => {}
+        // Refused as the walk of one definition refuses it, which this stands in for
         version => {
             return Err(ProtocolError::UnknownVersionMismatch {
-                method: "first_definition_max_depth_error".to_string(),
+                method: "validate_definition_max_depth".to_string(),
                 known_versions: vec![2],
                 received: version,
             })

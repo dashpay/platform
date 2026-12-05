@@ -43,7 +43,7 @@ use super::definitions::{follow_written_pointer, is_nested, REF};
 use crate::data_contract::document_type::definition::v0::written::{Written, WrittenShape};
 use crate::data_contract::document_type::schema::{json_pointer_of, unescape};
 use crate::data_contract::serialized_version::property_names::DEFINITIONS;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The maps and lists of a written value, each known by the order the value is read in: one
 /// comes before everything it holds, and what it holds comes before whatever follows it.
@@ -58,6 +58,8 @@ struct Containers<'a> {
     last_within: Vec<usize>,
     /// Each map or list held, by its holder and its place among the holder's entries.
     held: Vec<(usize, usize, usize)>,
+    /// How many entries each has, those holding no other value counted.
+    entries: Vec<usize>,
     /// Each `$ref` holding a text, with the map it is an entry of.
     references: Vec<(usize, &'a str)>,
 }
@@ -81,6 +83,7 @@ impl<'a> Containers<'a> {
             height: Vec::new(),
             last_within: Vec::new(),
             held: Vec::new(),
+            entries: Vec::new(),
             references: Vec::new(),
         };
         let top = top.read();
@@ -111,6 +114,7 @@ impl<'a> Containers<'a> {
             }
             match value {
                 Written::Map(entries) => {
+                    containers.entries.push(entries.len());
                     for (place, (key, value)) in entries.into_iter().enumerate() {
                         let value = value.read();
                         if key == REF {
@@ -129,6 +133,7 @@ impl<'a> Containers<'a> {
                     }
                 }
                 Written::Array(elements) => {
+                    containers.entries.push(elements.len());
                     for (place, element) in elements.into_iter().enumerate() {
                         let element = element.read();
                         if is_nested(&element) {
@@ -140,7 +145,7 @@ impl<'a> Containers<'a> {
                         }
                     }
                 }
-                Written::Scalar(_) | Written::Of(_) => {}
+                Written::Scalar(_) | Written::Of(_) => containers.entries.push(0),
             }
         }
         containers.held.sort_unstable();
@@ -162,20 +167,36 @@ impl<'a> Containers<'a> {
         self.parent.len()
     }
 
+    /// The map or list held at `position` among the entries of `container`.
+    fn held_at(&self, container: usize, position: usize) -> Option<usize> {
+        let held = self
+            .held
+            .binary_search_by(|(holder, place, _)| (*holder, *place).cmp(&(container, position)))
+            .ok()?;
+        Some(self.held[held].2)
+    }
+
     /// The map or list at `place`, the place of each value on the way among the entries of the
     /// one holding it. `None` where the value there is neither.
     fn at(&self, place: &[usize]) -> Option<usize> {
-        let mut container = 0;
-        for position in place {
-            let held = self
-                .held
-                .binary_search_by(|(holder, place, _)| {
-                    (*holder, *place).cmp(&(container, *position))
-                })
-                .ok()?;
-            container = self.held[held].2;
+        place
+            .iter()
+            .try_fold(0, |container, position| self.held_at(container, *position))
+    }
+
+    /// What stands at `place`, told from the maps and lists read and not from the value
+    /// there, which may be as wide as the whole: a map or a list, or a value holding no other,
+    /// which is an entry of the map or list holding it that is neither. `None` where no value
+    /// stands there.
+    fn standing_at(&self, place: &[usize]) -> Option<Reached> {
+        let Some((last, way)) = place.split_last() else {
+            return Some(Reached::Container(0));
+        };
+        let holder = self.at(way)?;
+        match self.held_at(holder, *last) {
+            Some(container) => Some(Reached::Container(container)),
+            None => (*last < self.entries[holder]).then_some(Reached::Scalar),
         }
-        Some(container)
     }
 
     /// For each map or list, whether it is one of `reached` or stands within one.
@@ -230,7 +251,7 @@ fn written_one_way(pointer: &str) -> String {
 }
 
 /// What a pointer into the definitions reaches there.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reached {
     /// Nothing, or a value this can not place.
     Nothing,
@@ -333,7 +354,7 @@ impl<'a> SharedDefinitions<'a> {
     }
 
     /// What the pointer `rest` reaches from the definitions, a segment at a time as the walk
-    /// follows one.
+    /// follows one, each segment through the names of the map it stands in.
     fn follow(&self, rest: Option<&str>) -> Reached {
         let mut target = Written::Of(self.definitions);
         let mut place = Vec::new();
@@ -344,12 +365,11 @@ impl<'a> SharedDefinitions<'a> {
             place.push(position);
             target = value;
         }
-        if !is_nested(&target.read()) {
-            return Reached::Scalar;
-        }
+        // The value reached is not read: it may be as wide as the definitions, and every
+        // spelling of a pointer to it comes here once
         self.containers
-            .at(&place)
-            .map_or(Reached::Nothing, Reached::Container)
+            .standing_at(&place)
+            .unwrap_or(Reached::Nothing)
     }
 
     /// How many `$ref`s of the definitions that reach a map or a list of them stand within
@@ -377,11 +397,17 @@ impl<'a> SharedDefinitions<'a> {
         }
         let max_level = self.max_level;
         let own = Containers::read(Written::Map(own), 1, max_level)?;
+        // No `$ref` of its own, and none of the definitions leading to it: the definitions
+        // were judged when they were read, and its own maps and lists as they were just now
+        if own.references.is_empty() && self.leaving.is_empty() {
+            return Some(());
+        }
         let mut own_reached = vec![false; own.len()];
         // The maps of the document type holding a `$ref` that reaches a map or a list
         let mut own_reaching = Vec::new();
-        // The maps and lists of the definitions the document type's own `$ref`s reach
-        let mut definitions_reached = Vec::new();
+        // The maps and lists of the definitions the document type's own `$ref`s reach, in
+        // their order
+        let mut definitions_reached = BTreeSet::new();
         for &(holder, uri) in &own.references {
             match pointed(uri)? {
                 Pointed::Schema => return None,
@@ -389,13 +415,16 @@ impl<'a> SharedDefinitions<'a> {
                     Reached::Nothing => return None,
                     Reached::Scalar => continue,
                     Reached::Container(target) => {
+                        // A second `$ref` to one place ends it here, as it ends the walk:
+                        // however many more there are, each spelled its own way, none is
+                        // followed
                         if self.reached[target]
                             || self.reaching_within(target) != 0
                             || own.level[holder] + self.containers.height[target] > max_level
+                            || !definitions_reached.insert(target)
                         {
                             return None;
                         }
-                        definitions_reached.push(target);
                     }
                 },
                 Pointed::Elsewhere(pointer) => {
@@ -437,13 +466,6 @@ impl<'a> SharedDefinitions<'a> {
         if own_reaching
             .iter()
             .any(|holder| own_within_reached[*holder])
-        {
-            return None;
-        }
-        definitions_reached.sort_unstable();
-        if definitions_reached
-            .windows(2)
-            .any(|pair| pair[0] == pair[1])
         {
             return None;
         }
@@ -812,14 +834,15 @@ mod tests {
         );
 
         // One definition referred to by every document type is looked for once: the
-        // definitions and the definition on the way to its properties, and the properties
+        // definitions and the definition, on the way to its properties, which are not
+        // written to learn that they are a map
         assert_eq!(
             written_for(&definitions, &vec![referring(7); 300]),
-            for_one + 3
+            for_one + 2
         );
         // And each of the definitions referred to, once
         let each: Vec<_> = (0..40).map(referring).collect();
-        assert_eq!(written_for(&definitions, &each), for_one + 40 * 3);
+        assert_eq!(written_for(&definitions, &each), for_one + 40 * 2);
 
         // The walk itself enters them for each document type
         let before = written();
@@ -833,6 +856,106 @@ mod tests {
             );
         }
         assert_eq!(written() - before, 300 * for_one);
+    }
+
+    /// One place has as many pointers as its names have `~`: sixteen here, to one wide
+    /// definition. A document type holding them all is refused at the second, as the walk
+    /// refuses it, with none of the others followed. Sixteen document types holding one each
+    /// are accepted, and the definition they all reach is never written to learn what it is.
+    #[test]
+    fn should_follow_no_ref_past_the_second_to_one_place_however_each_is_spelled() {
+        let wide = Tree::Map(
+            (0..300)
+                .map(|entry| (format!("e{entry}"), Tree::Other))
+                .collect(),
+        );
+        let definitions = map(vec![("~~~~", wide)]);
+        let spellings: Vec<String> = (0..16)
+            .map(|spelling| {
+                let name: String = (0..4)
+                    .map(|tilde| {
+                        if spelling >> tilde & 1 == 1 {
+                            "~0"
+                        } else {
+                            "~"
+                        }
+                    })
+                    .collect();
+                format!("#/$defs/{name}")
+            })
+            .collect();
+        let holding = |spelling: &String| (spelling.clone(), map(vec![("$ref", text(spelling))]));
+        let mut shared =
+            SharedDefinitions::read(&definitions, 256).expect("expected the definitions to read");
+
+        // All sixteen in one document type: its sixteen maps are read, then the definitions
+        // are written once for each of the two `$ref`s followed
+        let all: Vec<_> = spellings.iter().map(holding).collect();
+        let schema = Schema {
+            own: &all,
+            definitions: &definitions,
+        };
+        let before = written();
+        assert!(!shared.accepts(&schema));
+        assert_eq!(written() - before, 16 + 2);
+        let walked = walk_written_v2(&schema, 256);
+        assert!(walked.errors[0].to_string().contains("contains cycles"));
+
+        // One in each of sixteen document types: each reads its one map and writes the
+        // definitions once on the way; the wide definition is not written
+        let mut shared =
+            SharedDefinitions::read(&definitions, 256).expect("expected the definitions to read");
+        let before = written();
+        for spelling in &spellings {
+            let own = vec![holding(spelling)];
+            assert!(shared.accepts(&Schema {
+                own: &own,
+                definitions: &definitions,
+            }));
+        }
+        assert_eq!(written() - before, 16 * 2);
+    }
+
+    /// A document type with no `$ref` of its own, of definitions none of whose `$ref`s leads
+    /// outside them, is accepted as soon as its own maps and lists are read; one whose own are
+    /// too deep is not.
+    #[test]
+    fn should_accept_a_document_type_with_no_ref_from_its_own_depth_alone() {
+        let definitions = map(vec![("d", map(vec![("type", text("object"))]))]);
+        let mut shared =
+            SharedDefinitions::read(&definitions, 4).expect("expected the definitions to read");
+        let nested =
+            |levels: usize| (0..levels).fold(text("leaf"), |inner, _| map(vec![("a", inner)]));
+        for (levels, accepted) in [(0, true), (3, true), (4, false)] {
+            let own = vec![("a".to_string(), nested(levels))];
+            let schema = Schema {
+                own: &own,
+                definitions: &definitions,
+            };
+            assert_eq!(walk_written_v2(&schema, 4).is_valid(), accepted, "{levels}");
+            assert_eq!(shared.accepts(&schema), accepted, "{levels}");
+        }
+    }
+
+    /// What stands at a place is told from the maps and lists read: a map or a list, a value
+    /// holding no other, or nothing where the map or list there has no such entry.
+    #[test]
+    fn should_tell_what_stands_at_a_place_without_reading_it() {
+        let value = map(vec![
+            ("a", text("scalar")),
+            ("b", Tree::List(vec![Tree::Other, map(vec![])])),
+        ]);
+        let containers =
+            Containers::read(Written::Of(&value), 1, 256).expect("expected the value to read");
+        assert_eq!(containers.standing_at(&[]), Some(Reached::Container(0)));
+        assert_eq!(containers.standing_at(&[0]), Some(Reached::Scalar));
+        assert_eq!(containers.standing_at(&[1]), Some(Reached::Container(1)));
+        assert_eq!(containers.standing_at(&[1, 0]), Some(Reached::Scalar));
+        assert_eq!(containers.standing_at(&[1, 1]), Some(Reached::Container(2)));
+        assert_eq!(containers.standing_at(&[2]), None);
+        assert_eq!(containers.standing_at(&[1, 2]), None);
+        assert_eq!(containers.standing_at(&[0, 0]), None);
+        assert_eq!(containers.standing_at(&[1, 1, 0]), None);
     }
 
     /// What the definitions refer to outside them is the document type's own: the same
