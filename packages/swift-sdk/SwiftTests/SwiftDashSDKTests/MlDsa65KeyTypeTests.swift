@@ -4,9 +4,11 @@ import XCTest
 @testable import SwiftDashSDK
 
 /// Identity key type 5, ML-DSA-65 (FIPS 204): a 1,952-byte public key whose
-/// private key is a 32-byte seed. The wallet can store and show such a key
-/// but cannot derive or sign with it, and a key type byte this SDK does not
-/// know must never be stored under a substitute type.
+/// private key is a 32-byte seed, and key type 9, ML-DSA-65 Hash256, which
+/// stores only the 32-byte SHA-256 of that public key and has the same seed.
+/// The wallet can store and show such keys but cannot derive or sign with
+/// them, and a key type byte this SDK does not know must never be stored
+/// under a substitute type.
 @MainActor
 final class MlDsa65KeyTypeTests: XCTestCase {
 
@@ -89,7 +91,7 @@ final class MlDsa65KeyTypeTests: XCTestCase {
     func testPersistSkipsAnUnknownKeyTypeInsteadOfStoringItAsEcdsa() throws {
         let container = try DashModelContainer.createInMemory()
         let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
-        let unknownKeyType: UInt8 = 8
+        let unknownKeyType: UInt8 = 200
         XCTAssertNil(KeyType(rawValue: unknownKeyType), "the test needs a byte the enum does not know")
 
         persist(handler, [
@@ -113,6 +115,7 @@ final class MlDsa65KeyTypeTests: XCTestCase {
     /// those columns follow Rust.
     private func seedLegacyMislabelledRow(
         in container: ModelContainer,
+        publicKeyData: Data? = nil,
         privateKeyKeychainIdentifier: String? = nil
     ) throws {
         let context = ModelContext(container)
@@ -121,7 +124,7 @@ final class MlDsa65KeyTypeTests: XCTestCase {
             purpose: .transfer,
             securityLevel: .critical,
             keyType: .ecdsaSecp256k1,
-            publicKeyData: mlDsaPublicKey,
+            publicKeyData: publicKeyData ?? mlDsaPublicKey,
             identityId: identityId.toBase58String()
         )
         row.privateKeyKeychainIdentifier = privateKeyKeychainIdentifier
@@ -184,7 +187,7 @@ final class MlDsa65KeyTypeTests: XCTestCase {
         let container = try DashModelContainer.createInMemory()
         try seedLegacyMislabelledRow(in: container)
         let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
-        let unknownKeyType: UInt8 = 8
+        let unknownKeyType: UInt8 = 200
         XCTAssertNil(KeyType(rawValue: unknownKeyType), "the test needs a byte the enum does not know")
 
         persist(handler, [snapshot(keyId: 2, keyType: unknownKeyType, publicKeyData: mlDsaPublicKey)])
@@ -199,8 +202,12 @@ final class MlDsa65KeyTypeTests: XCTestCase {
 
     // MARK: - Signer
 
-    /// A signer over a stored ML-DSA-65 row whose seed is in the Keychain.
-    private func signerWithStoredMlDsa65Seed() throws -> KeychainSigner {
+    /// A signer over a stored ML-DSA-65 row (or, with the arguments, an
+    /// ML-DSA-65 Hash256 row) whose seed is in the Keychain.
+    private func signerWithStoredMlDsa65Seed(
+        keyType: KeyType = .mlDsa65,
+        publicKeyData: Data? = nil
+    ) throws -> KeychainSigner {
         let container = try DashModelContainer.createInMemory()
         let seed = ModelContext(container)
         let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
@@ -211,8 +218,8 @@ final class MlDsa65KeyTypeTests: XCTestCase {
             keyId: 2,
             purpose: .authentication,
             securityLevel: .high,
-            keyType: .mlDsa65,
-            publicKeyData: mlDsaPublicKey,
+            keyType: keyType,
+            publicKeyData: publicKeyData ?? mlDsaPublicKey,
             identityId: identityId.toBase58String()
         )
         row.privateKeyKeychainIdentifier = identifier
@@ -269,5 +276,135 @@ final class MlDsa65KeyTypeTests: XCTestCase {
             return XCTFail("expected unsupportedKeyType, got \(result)")
         }
         XCTAssertEqual(keyType, KeyType.mlDsa65.rawValue, "the error names the key's real type")
+    }
+
+    // MARK: - ML-DSA-65 Hash256 (key type 9)
+
+    /// The identity stores the 32-byte SHA-256 of the ML-DSA-65 public key.
+    private let mlDsaHash256PublicKey = Data(repeating: 0x9A, count: 32)
+
+    func testRawValueNineIsMlDsa65Hash256() {
+        XCTAssertEqual(KeyType(rawValue: 9), .mlDsa65Hash256)
+        XCTAssertEqual(KeyType.mlDsa65Hash256.rawValue, 9)
+        XCTAssertEqual(KeyType.mlDsa65Hash256.ffiValue, 9)
+        XCTAssertEqual(KeyType(rawValue: KeyType.mlDsa65Hash256.rawValue), .mlDsa65Hash256)
+    }
+
+    func testMlDsa65Hash256Name() {
+        XCTAssertEqual(KeyType.mlDsa65Hash256.name, "ML-DSA-65 Hash256")
+    }
+
+    func testMlDsa65Hash256PrivateKeyIsTheThirtyTwoByteSeed() {
+        XCTAssertEqual(KeySizeValidator.expectedPrivateKeySize(for: .mlDsa65Hash256), 32)
+        XCTAssertTrue(KeySizeValidator.isValidSize(Data(repeating: 0x01, count: 32), for: .mlDsa65Hash256))
+    }
+
+    /// An identity holding an ML-DSA-65 Hash256 key stores it as one, with
+    /// its 32-byte hash, and it reads back through the `IdentityPublicKey`
+    /// projection as the same type.
+    func testPersistStoresAnMlDsa65Hash256KeyAsMlDsa65Hash256() throws {
+        let container = try DashModelContainer.createInMemory()
+        let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+
+        persist(handler, [snapshot(keyId: 2, keyType: 9, publicKeyData: mlDsaHash256PublicKey)])
+
+        let rows = try ModelContext(container).fetch(FetchDescriptor<PersistentPublicKey>())
+        XCTAssertEqual(rows.count, 1)
+        let row = try XCTUnwrap(rows.first)
+        XCTAssertEqual(row.keyTypeEnum, .mlDsa65Hash256)
+        XCTAssertEqual(row.publicKeyData, mlDsaHash256PublicKey)
+        XCTAssertEqual(row.toIdentityPublicKey()?.keyType, .mlDsa65Hash256)
+    }
+
+    /// An ML-DSA-65 Hash256 key an older build stored as ECDSA secp256k1 is
+    /// relabelled on the next sync, and the signer then refuses it even
+    /// though the older build left a private key reference on the row.
+    func testSignerRefusesAnMlDsa65Hash256KeyRelabelledFromALegacyEcdsaRow() throws {
+        let container = try DashModelContainer.createInMemory()
+        let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+        let identifier = "identity_privkey.legacy_mldsa_hash256"
+        XCTAssertNotNil(keychain.storeKeyData(Data(repeating: 0x42, count: 32), identifier: identifier))
+        addTeardownBlock { keychain.deleteKeyData(identifier: identifier) }
+        try seedLegacyMislabelledRow(
+            in: container,
+            publicKeyData: mlDsaHash256PublicKey,
+            privateKeyKeychainIdentifier: identifier
+        )
+        let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+
+        persist(handler, [
+            snapshot(keyId: 2, keyType: KeyType.mlDsa65Hash256.rawValue, publicKeyData: mlDsaHash256PublicKey),
+        ])
+
+        let rows = try ModelContext(container).fetch(FetchDescriptor<PersistentPublicKey>())
+        XCTAssertEqual(rows.count, 1, "the existing row is repaired, not duplicated")
+        XCTAssertEqual(try XCTUnwrap(rows.first).keyTypeEnum, .mlDsa65Hash256)
+
+        let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
+        let ecdsa = KeyType.ecdsaSecp256k1.rawValue
+        XCTAssertFalse(signer.canSign(publicKey: mlDsaHash256PublicKey, keyType: ecdsa))
+        let result = signer.signOnDemand(
+            publicKey: mlDsaHash256PublicKey,
+            keyType: ecdsa,
+            data: Data(repeating: 0x07, count: 32)
+        )
+        guard case .failure(.unsupportedKeyType(let keyType)) = result else {
+            return XCTFail("expected unsupportedKeyType, got \(result)")
+        }
+        XCTAssertEqual(keyType, KeyType.mlDsa65Hash256.rawValue)
+    }
+
+    /// Every signing path in `KeychainSigner` signs ECDSA secp256k1, so an
+    /// ML-DSA-65 Hash256 key is neither reported signable nor signed, even
+    /// when its seed is stored.
+    func testSignerRefusesAnMlDsa65Hash256KeyEvenWithAStoredSeed() throws {
+        let signer = try signerWithStoredMlDsa65Seed(
+            keyType: .mlDsa65Hash256,
+            publicKeyData: mlDsaHash256PublicKey
+        )
+
+        XCTAssertFalse(
+            signer.canSign(publicKey: mlDsaHash256PublicKey, keyType: KeyType.mlDsa65Hash256.rawValue),
+            "an ML-DSA-65 Hash256 key must not preflight as signable"
+        )
+
+        let result = signer.signOnDemand(
+            publicKey: mlDsaHash256PublicKey,
+            keyType: KeyType.mlDsa65Hash256.rawValue,
+            data: Data(repeating: 0x07, count: 32)
+        )
+        guard case .failure(.unsupportedKeyType(let keyType)) = result else {
+            return XCTFail("expected unsupportedKeyType, got \(result)")
+        }
+        XCTAssertEqual(keyType, KeyType.mlDsa65Hash256.rawValue)
+    }
+
+    /// The refusal follows the stored row's type, not the key type byte the
+    /// caller passes, and the error names the row's real type.
+    func testSignerRefusesAStoredMlDsa65Hash256KeyAskedForAsEcdsa() throws {
+        let signer = try signerWithStoredMlDsa65Seed(
+            keyType: .mlDsa65Hash256,
+            publicKeyData: mlDsaHash256PublicKey
+        )
+        let ecdsa = KeyType.ecdsaSecp256k1.rawValue
+
+        XCTAssertFalse(
+            signer.canSign(identityPublicKey: mlDsaHash256PublicKey),
+            "the legacy preflight must agree with the sign path"
+        )
+        XCTAssertFalse(
+            signer.canSign(publicKey: mlDsaHash256PublicKey, keyType: ecdsa),
+            "the stored row's type decides, not the byte passed"
+        )
+
+        let result = signer.signOnDemand(
+            publicKey: mlDsaHash256PublicKey,
+            keyType: ecdsa,
+            data: Data(repeating: 0x07, count: 32)
+        )
+        guard case .failure(.unsupportedKeyType(let keyType)) = result else {
+            return XCTFail("expected unsupportedKeyType, got \(result)")
+        }
+        XCTAssertEqual(keyType, KeyType.mlDsa65Hash256.rawValue, "the error names the key's real type")
     }
 }

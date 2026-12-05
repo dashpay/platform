@@ -185,8 +185,73 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      the typed readers read otherwise. Such a contract stays in the bytes it is stored in
 ///      and is read from its schemas as before, so nothing a stored contract holds fails the
 ///      block.
-///    - A rewritten contract keeps its element flags and never takes more bytes than it did.
-///      No fee is charged or refunded for the difference.
+///    - A rewritten contract keeps its element flags, and no fee is charged or refunded for
+///      the difference in bytes: for the bytes freed, about half of what the schemas took,
+///      as for the one byte more a contract that declares next to nothing takes.
+///    - Two document types are the same where they differ only in the kind of integer a
+///      constraint of a typed array's elements is written in (`minimum`, `maximum`, `enum`):
+///      a schema may hold the bound of unsigned elements as a signed integer, where a
+///      definition holds it unsigned, and nothing reads the kind.
+///
+/// 7. **SLH_DSA_SHA2_128S identity keys**: a second key type whose signatures stay secure
+///    against a quantum computer, the SLH-DSA-SHA2-128s scheme of FIPS 205, exists from this
+///    version (`SLH_DSA_SHA2_128S_KEY_INITIAL_PROTOCOL_VERSION`). It rests on SHA-256 alone and
+///    not on the lattice problems ML_DSA_65 does, at the price of a 7,856 byte signature that
+///    is slow to make, so it suits a master key and other keys that sign seldom. Like note 4 it
+///    names no table of its own: the key type is refused while a transition is decoded, so
+///    every method reads it only from this version on.
+///    - `KeyType::SLH_DSA_SHA2_128S` is 8. Its data is the 32 byte public key, and its
+///      signature is 7,856 bytes over the signable bytes themselves:
+///      the pure scheme with the empty context string, as for ML_DSA_65. Like an ML_DSA_65 key
+///      it belongs to one identity and is found by its hash.
+///    - A transition registering one (`IdentityCreate`, `IdentityUpdate`,
+///      `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool`) is not active before
+///      this version and is refused unpaid there (`StateTransitionNotActiveError`, 10603).
+///    - Key structure validation 1 refuses key data that is not 32 bytes
+///      (`InvalidIdentityPublicKeyDataError`, 10511), and a key of the type registered for
+///      ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540).
+///    - A proof of possession that does not verify is `BasicSLHDSAError` (20020), and a
+///      transition signature that does not verify is `InvalidStateTransitionSignatureError`
+///      (20002), as for the other key types.
+///    - No limit is added for the signature's size. `max_state_transition_size` (20,480 bytes)
+///      holds two signatures of the type and not three: a transition signed with such a key
+///      can add one more, and one signed with a smaller key can add two. A larger transition
+///      is refused unpaid while it is decoded (`StateTransitionMaxSizeExceededError`, 10602),
+///      as any oversized transition is.
+///    - Checking one signature costs `verify_signature_slh_dsa_sha2_128s`, 75,000 credits, a
+///      new entry of the signature fee table that no earlier version reads.
+///    - The key type has its own emergency switch, `KeyTypeSlhDsaSha2128s` (id 12, note 2), so
+///      the evonodes can pause or turn off the scheme alone.
+///
+/// 8. **ML_DSA_65_HASH256 identity keys**: the hashed form of an ML_DSA_65 key, for a key that
+///    seldom signs, exists from this version
+///    (`ML_DSA_65_HASH256_KEY_INITIAL_PROTOCOL_VERSION`). Like note 4 it names no table of its
+///    own: the key type is refused while a transition is decoded before this version.
+///    - `KeyType::ML_DSA_65_HASH256` is 9. Its data is 32 bytes, the SHA-256 of the encoded
+///      public key with no domain tag. Like the other hash key types it is not unique to an
+///      identity and is registered without a proof of possession; one that carries a
+///      signature is refused (`SignatureShouldNotBePresentError`, 20008). It is found by
+///      `RIPEMD160(SHA256(data))`, which is not the hash the ML_DSA_65 key of the same key
+///      pair is found by.
+///    - A transition signed with one carries the public key in front of the signature: a
+///      signature field of 5,261 bytes, 1,952 of key and 3,309 of signature. The key is
+///      hashed and compared with the stored hash, then the signature is verified with the
+///      scheme of ML_DSA_65 under the context string `ML_DSA_65_HASH256`, where an ML_DSA_65
+///      key signs under the empty one: an identity may hold one key pair in both forms, and a
+///      transition does not sign the id of its signing key, so the context is what keeps a
+///      signature from being handed in under the other form. Any other size, another key and
+///      a signature that does not verify are `InvalidStateTransitionSignatureError` (20002),
+///      unpaid.
+///    - A transition registering one is not active before this version, as in note 4. Key
+///      structure validation 1 refuses key data that is not 32 bytes
+///      (`InvalidIdentityPublicKeyDataError`, 10511) and a key of the type registered for
+///      ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540).
+///    - Checking one signature costs `verify_signature_ml_dsa_65_hash256`, 105,000 credits, a
+///      new entry of the signature fee table that no earlier version reads. Adding a key of
+///      the type checks no signature and is charged none
+///      (`KeyType::proof_of_possession_verify_cost`); the proof of possession of every other
+///      key type costs what it did.
+///    - The key type has its own emergency switch, `KeyTypeMlDsa65Hash256`, id 13 (note 2).
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)

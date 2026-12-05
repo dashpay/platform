@@ -8,6 +8,7 @@ use crate::identity::KeyType;
 use crate::util::hash::ripemd160_sha256;
 use crate::util::ml_dsa_65;
 use crate::util::ml_kem;
+use crate::util::slh_dsa_sha2_128s;
 use crate::ProtocolError;
 use anyhow::anyhow;
 use dashcore::crypto::ecdsa::EcdsaSecretKey;
@@ -96,6 +97,33 @@ pub(in crate::identity::identity_public_key) fn public_key_hash_for_key_data(
                     data.len(),
                     key_type.default_size(),
                     key_type
+                )))
+            } else {
+                Ok(ripemd160_sha256(data.as_slice()))
+            }
+        }
+        KeyType::SLH_DSA_SHA2_128S => {
+            if data.len() != slh_dsa_sha2_128s::PUBLIC_KEY_SIZE {
+                Err(ProtocolError::ParsingError(format!(
+                    "the key length is invalid: {} Allowed sizes: {} bytes for slh-dsa-sha2-128s key",
+                    data.len(),
+                    slh_dsa_sha2_128s::PUBLIC_KEY_SIZE
+                )))
+            } else {
+                Ok(ripemd160_sha256(data.as_slice()))
+            }
+        }
+        // The hash a key is found by is 20 bytes, so a 32 byte hash is hashed once more, by
+        // the rule of every key type whose data is not 20 bytes already. This is not the hash
+        // the ML_DSA_65 key of the same key pair is found by, which is taken of the public key
+        // itself, so the two forms of one key pair never meet in the unique and the non-unique
+        // key hash trees.
+        KeyType::ML_DSA_65_HASH256 => {
+            if data.len() != ml_dsa_65::PUBLIC_KEY_HASH_SIZE {
+                Err(ProtocolError::ParsingError(format!(
+                    "the key length is invalid: {} Allowed sizes: {} bytes for ml-dsa-65 key hash",
+                    data.len(),
+                    ml_dsa_65::PUBLIC_KEY_HASH_SIZE
                 )))
             } else {
                 Ok(ripemd160_sha256(data.as_slice()))
@@ -203,6 +231,14 @@ pub(in crate::identity::identity_public_key) fn validate_private_key_bytes_for_k
             "the private key of an {key_type} key is a {} byte seed, not 32 bytes: use validate_private_key_slice",
             ml_kem::SEED_SIZE
         ))),
+        KeyType::SLH_DSA_SHA2_128S => Ok(slh_dsa_sha2_128s::public_key_from_seed(
+            private_key_bytes,
+        )
+        .as_slice()
+            == data.as_slice()),
+        KeyType::ML_DSA_65_HASH256 => Ok(ml_dsa_65::public_key_hash_from_seed(private_key_bytes)
+            .as_slice()
+            == data.as_slice()),
     }
 }
 
@@ -429,6 +465,125 @@ mod tests {
     #[test]
     fn should_match_an_ml_dsa_65_key_only_with_the_seed_it_is_expanded_from() {
         let key = ml_dsa_65_key(ml_dsa_65::public_key_from_seed(&[7u8; 32]));
+        assert!(key
+            .validate_private_key_bytes(&[7u8; 32], Network::Testnet)
+            .expect("expected the seed to be checked"));
+        assert!(!key
+            .validate_private_key_bytes(&[8u8; 32], Network::Testnet)
+            .expect("expected the seed to be checked"));
+    }
+
+    /// `RIPEMD160(SHA256(public key))` of the SLH-DSA-SHA2-128s key pair of the seed `07…07`,
+    /// as OpenSSL 4.1.0 gives it (the raw public key of the pinned vector in
+    /// `util/slh_dsa_sha2_128s.rs` through `openssl dgst -sha256 -binary` and
+    /// `openssl dgst -ripemd160`).
+    const SLH_DSA_SHA2_128S_KEY_HASH_OF_SEED_7: &str = "255b72d0222c180751af22679f2e80afe2b6dd9c";
+
+    fn slh_dsa_sha2_128s_key(data: Vec<u8>) -> IdentityPublicKeyV0 {
+        IdentityPublicKeyV0 {
+            id: 0,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::MASTER,
+            contract_bounds: None,
+            key_type: KeyType::SLH_DSA_SHA2_128S,
+            data: data.into(),
+            read_only: false,
+            disabled_at: None,
+        }
+    }
+
+    /// An SLH_DSA_SHA2_128S key is found by the hash of its 32 byte public key. The digest is
+    /// pinned, not only recomputed, so a change of what is hashed cannot pass unnoticed.
+    #[test]
+    fn should_hash_the_whole_slh_dsa_sha2_128s_public_key() {
+        let data = slh_dsa_sha2_128s::public_key_from_seed(&[7u8; 32]);
+        assert_eq!(data.len(), slh_dsa_sha2_128s::PUBLIC_KEY_SIZE);
+        let hash = slh_dsa_sha2_128s_key(data.clone())
+            .public_key_hash()
+            .expect("expected the hash of a 32 byte key");
+        assert_eq!(hash, ripemd160_sha256(data.as_slice()));
+        assert_eq!(hex::encode(hash), SLH_DSA_SHA2_128S_KEY_HASH_OF_SEED_7);
+    }
+
+    #[test]
+    fn should_not_hash_slh_dsa_sha2_128s_key_data_that_is_not_32_bytes() {
+        for size in [1, 20, 31, 33, 48, 1952] {
+            match slh_dsa_sha2_128s_key(vec![7u8; size]).public_key_hash() {
+                Err(ProtocolError::ParsingError(message)) => assert!(
+                    message.contains("32 bytes for slh-dsa-sha2-128s key"),
+                    "{size} bytes: {message}"
+                ),
+                other => panic!("{size} bytes: expected a parsing error, got {other:?}"),
+            }
+        }
+    }
+
+    /// The private key of an SLH_DSA_SHA2_128S key is the seed its key pair is generated
+    /// from, so only that seed matches the key.
+    #[test]
+    fn should_match_an_slh_dsa_sha2_128s_key_only_with_the_seed_it_is_generated_from() {
+        let key = slh_dsa_sha2_128s_key(slh_dsa_sha2_128s::public_key_from_seed(&[7u8; 32]));
+        assert!(key
+            .validate_private_key_bytes(&[7u8; 32], Network::Testnet)
+            .expect("expected the seed to be checked"));
+        assert!(!key
+            .validate_private_key_bytes(&[8u8; 32], Network::Testnet)
+            .expect("expected the seed to be checked"));
+    }
+
+    /// `RIPEMD160(SHA256(SHA256(public key)))` of the same key pair, as OpenSSL 4.1.0 gives it
+    /// (the raw public key through `openssl dgst -sha256 -binary` twice and then
+    /// `openssl dgst -ripemd160`).
+    const ML_DSA_65_HASH256_KEY_HASH_OF_SEED_7: &str = "b16163fb73838cbea702b8c6518e315d5b08d79d";
+
+    fn ml_dsa_65_hash256_key(data: Vec<u8>) -> IdentityPublicKeyV0 {
+        IdentityPublicKeyV0 {
+            key_type: KeyType::ML_DSA_65_HASH256,
+            ..ml_dsa_65_key(data)
+        }
+    }
+
+    /// An ML_DSA_65_HASH256 key is found by the 20 byte hash of its 32 bytes of data, which is
+    /// not the hash the ML_DSA_65 key of the same key pair is found by: the full key is unique
+    /// to an identity and the hash key is not, and one lookup hash for both would let either
+    /// form keep the other out. The digest is pinned, not only recomputed.
+    #[test]
+    fn should_hash_the_data_of_an_ml_dsa_65_hash256_key_and_not_share_the_hash_of_the_full_key() {
+        let public_key = ml_dsa_65::public_key_from_seed(&[7u8; 32]);
+        let data = ml_dsa_65::public_key_hash(&public_key)
+            .expect("expected the hash of a 1,952 byte key")
+            .to_vec();
+        let hash = ml_dsa_65_hash256_key(data.clone())
+            .public_key_hash()
+            .expect("expected the hash of a 32 byte key hash");
+        assert_eq!(hash, ripemd160_sha256(data.as_slice()));
+        assert_eq!(hex::encode(hash), ML_DSA_65_HASH256_KEY_HASH_OF_SEED_7);
+        assert_ne!(
+            hash,
+            ml_dsa_65_key(public_key)
+                .public_key_hash()
+                .expect("expected the hash of the full key")
+        );
+    }
+
+    #[test]
+    fn should_not_hash_ml_dsa_65_hash256_key_data_that_is_not_32_bytes() {
+        for size in [1, 20, 31, 33, 1952] {
+            match ml_dsa_65_hash256_key(vec![7u8; size]).public_key_hash() {
+                Err(ProtocolError::ParsingError(message)) => assert!(
+                    message.contains("32 bytes for ml-dsa-65 key hash"),
+                    "{size} bytes: {message}"
+                ),
+                other => panic!("{size} bytes: expected a parsing error, got {other:?}"),
+            }
+        }
+    }
+
+    /// The private key of an ML_DSA_65_HASH256 key is the seed of the key pair whose public
+    /// key the data is the hash of, so only that seed matches the key.
+    #[test]
+    fn should_match_an_ml_dsa_65_hash256_key_only_with_the_seed_of_the_hashed_key() {
+        let key = ml_dsa_65_hash256_key(ml_dsa_65::public_key_hash_from_seed(&[7u8; 32]).to_vec());
         assert!(key
             .validate_private_key_bytes(&[7u8; 32], Network::Testnet)
             .expect("expected the seed to be checked"));

@@ -3,6 +3,7 @@ use crate::util::ecdsa::random_secret_key;
 use crate::util::hash::ripemd160_sha256;
 use crate::util::ml_dsa_65;
 use crate::util::ml_kem::{self, MlKemParameterSet};
+use crate::util::slh_dsa_sha2_128s;
 use anyhow::bail;
 use bincode::{Decode, DecodeUntrusted, Encode};
 #[cfg(feature = "cbor")]
@@ -21,6 +22,11 @@ use crate::bls::{self, BlsError};
 use crate::fee::Credits;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
+use platform_version::version::feature_initial_protocol_versions::{
+    ML_DSA_65_HASH256_KEY_INITIAL_PROTOCOL_VERSION, ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION,
+    ML_KEM_KEY_INITIAL_PROTOCOL_VERSION, SLH_DSA_SHA2_128S_KEY_INITIAL_PROTOCOL_VERSION,
+};
+use platform_version::version::{ProtocolVersion, INITIAL_PROTOCOL_VERSION};
 #[cfg(feature = "random-public-keys")]
 use rand::rngs::StdRng;
 #[cfg(feature = "random-public-keys")]
@@ -68,6 +74,16 @@ pub enum KeyType {
     /// [`KeyType::ML_KEM_768`], under the same rules. Exists from protocol version 16
     /// (`ML_KEM_KEY_INITIAL_PROTOCOL_VERSION`).
     ML_KEM_1024 = 7,
+    /// An SLH-DSA-SHA2-128s public key (FIPS 205), a signature scheme that rests on its hash
+    /// function alone, so it stays secure against a quantum computer and does not depend on
+    /// the lattice problems ML_DSA_65 does. Its signature is 7,856 bytes and slow to make, so
+    /// it suits a master key and other keys that sign seldom. Exists from protocol version 16
+    /// (`SLH_DSA_SHA2_128S_KEY_INITIAL_PROTOCOL_VERSION`).
+    SLH_DSA_SHA2_128S = 8,
+    /// The SHA-256 of an ML-DSA-65 public key: 32 bytes on the identity in place of the 1,952
+    /// of the key, which a transition signed with the key carries in front of its signature.
+    /// Exists from protocol version 16 (`ML_DSA_65_HASH256_KEY_INITIAL_PROTOCOL_VERSION`).
+    ML_DSA_65_HASH256 = 9,
 }
 
 lazy_static! {
@@ -85,7 +101,12 @@ lazy_static! {
         (
             KeyType::ML_KEM_1024,
             ml_kem::ML_KEM_1024_ENCAPSULATION_KEY_SIZE
-        )
+        ),
+        (
+            KeyType::SLH_DSA_SHA2_128S,
+            slh_dsa_sha2_128s::PUBLIC_KEY_SIZE
+        ),
+        (KeyType::ML_DSA_65_HASH256, ml_dsa_65::PUBLIC_KEY_HASH_SIZE)
     ]
     .iter()
     .copied()
@@ -105,7 +126,7 @@ impl KeyType {
     }
 
     /// All key types
-    pub fn all_key_types() -> [KeyType; 8] {
+    pub fn all_key_types() -> [KeyType; 10] {
         [
             Self::ECDSA_SECP256K1,
             Self::BLS12_381,
@@ -115,6 +136,8 @@ impl KeyType {
             Self::ML_DSA_65,
             Self::ML_KEM_768,
             Self::ML_KEM_1024,
+            Self::SLH_DSA_SHA2_128S,
+            Self::ML_DSA_65_HASH256,
         ]
     }
 
@@ -128,7 +151,29 @@ impl KeyType {
             | KeyType::ECDSA_HASH160
             | KeyType::BIP13_SCRIPT_HASH
             | KeyType::EDDSA_25519_HASH160
-            | KeyType::ML_DSA_65 => None,
+            | KeyType::ML_DSA_65
+            | KeyType::SLH_DSA_SHA2_128S
+            | KeyType::ML_DSA_65_HASH256 => None,
+        }
+    }
+
+    /// The protocol version the key type exists from: the first for the key types Platform
+    /// started with, and for a later one the version that introduced it. A transition that
+    /// registers a key of the type is not active before it, so no identity holds one earlier.
+    /// The one definition of when a key type is active, for everything that asks. The match
+    /// is exhaustive on purpose: a key type added later does not compile until it says when it
+    /// starts.
+    pub fn initial_protocol_version(&self) -> ProtocolVersion {
+        match self {
+            KeyType::ECDSA_SECP256K1
+            | KeyType::BLS12_381
+            | KeyType::ECDSA_HASH160
+            | KeyType::BIP13_SCRIPT_HASH
+            | KeyType::EDDSA_25519_HASH160 => INITIAL_PROTOCOL_VERSION,
+            KeyType::ML_DSA_65 => ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION,
+            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => ML_KEM_KEY_INITIAL_PROTOCOL_VERSION,
+            KeyType::SLH_DSA_SHA2_128S => SLH_DSA_SHA2_128S_KEY_INITIAL_PROTOCOL_VERSION,
+            KeyType::ML_DSA_65_HASH256 => ML_DSA_65_HASH256_KEY_INITIAL_PROTOCOL_VERSION,
         }
     }
 
@@ -146,6 +191,12 @@ impl KeyType {
             // else's public key first and keep its owner from ever registering it.
             KeyType::ML_KEM_768 => false,
             KeyType::ML_KEM_1024 => false,
+            // An SLH_DSA_SHA2_128S key signs, so the identity adding one proves that it holds
+            // the private key, and the key belongs to that identity alone.
+            KeyType::SLH_DSA_SHA2_128S => true,
+            // A hash key belongs to no single identity: it carries no proof of possession, so
+            // anyone can register the hash of a key they have seen.
+            KeyType::ML_DSA_65_HASH256 => false,
         }
     }
 
@@ -160,6 +211,8 @@ impl KeyType {
             KeyType::ML_DSA_65 => false,
             KeyType::ML_KEM_768 => false,
             KeyType::ML_KEM_1024 => false,
+            KeyType::SLH_DSA_SHA2_128S => false,
+            KeyType::ML_DSA_65_HASH256 => false,
         }
     }
 
@@ -212,9 +265,60 @@ impl KeyType {
                 // carries no signature. No key of these types exists before protocol version
                 // 16, so the versions before it never reach this arm.
                 KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => 0,
+                // No key of this type exists before protocol version 16, so the versions
+                // before it never reach this arm.
+                KeyType::SLH_DSA_SHA2_128S => {
+                    platform_version
+                        .fee_version
+                        .signature
+                        .verify_signature_slh_dsa_sha2_128s
+                }
+                // No key of this type exists before protocol version 16, so the versions
+                // before it never reach this arm.
+                KeyType::ML_DSA_65_HASH256 => {
+                    platform_version
+                        .fee_version
+                        .signature
+                        .verify_signature_ml_dsa_65_hash256
+                }
             }),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "KeyType::signature_verify_cost".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
+    }
+
+    /// The cost of checking what a key of this type carries as its proof of possession when it
+    /// is added to an identity. For every key type but one this is the cost of checking a
+    /// signature by the key, as it was before the two were told apart. An ML_DSA_65_HASH256
+    /// key is added without a signature, so there is nothing to hash and nothing to verify:
+    /// charging it `verify_signature_ml_dsa_65_hash256`, the price of a SHA-256 over 1,952
+    /// bytes and an ML-DSA-65 verification, would bill work that is never done. No key of that
+    /// type exists before protocol version 16, so the versions before it never reach that arm.
+    ///
+    /// The rule is a generation of its own (`dpp.costs.proof_of_possession_verify`), so a
+    /// later protocol version changes what a proof of possession costs through its tables.
+    pub fn proof_of_possession_verify_cost(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<Credits, ProtocolError> {
+        match platform_version.dpp.costs.proof_of_possession_verify {
+            0 => match self {
+                KeyType::ML_DSA_65_HASH256 => Ok(0),
+                KeyType::ECDSA_SECP256K1
+                | KeyType::BLS12_381
+                | KeyType::ECDSA_HASH160
+                | KeyType::BIP13_SCRIPT_HASH
+                | KeyType::EDDSA_25519_HASH160
+                | KeyType::ML_DSA_65
+                | KeyType::ML_KEM_768
+                | KeyType::ML_KEM_1024
+                | KeyType::SLH_DSA_SHA2_128S => self.signature_verify_cost(platform_version),
+            },
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "KeyType::proof_of_possession_verify_cost".to_string(),
                 known_versions: vec![0],
                 received: version,
             }),
@@ -237,7 +341,10 @@ impl KeyType {
                 let private_key = bls::SecretKey::random(rng);
                 private_key.public_key().to_bytes().to_vec()
             }
-            KeyType::ECDSA_HASH160 | KeyType::BIP13_SCRIPT_HASH | KeyType::EDDSA_25519_HASH160 => {
+            KeyType::ECDSA_HASH160
+            | KeyType::BIP13_SCRIPT_HASH
+            | KeyType::EDDSA_25519_HASH160
+            | KeyType::ML_DSA_65_HASH256 => {
                 (0..self.default_size()).map(|_| rng.gen::<u8>()).collect()
             }
             KeyType::ML_DSA_65 => {
@@ -254,6 +361,11 @@ impl KeyType {
                 let mut seed = [0u8; ml_kem::SEED_SIZE];
                 rng.fill(&mut seed);
                 ml_kem::encapsulation_key_from_seed(MlKemParameterSet::MlKem1024, &seed)
+            }
+            KeyType::SLH_DSA_SHA2_128S => {
+                let mut seed = [0u8; 32];
+                rng.fill(&mut seed);
+                slh_dsa_sha2_128s::public_key_from_seed(&seed)
             }
         }
     }
@@ -285,12 +397,14 @@ impl KeyType {
     pub const fn private_key_size(&self) -> usize {
         match self {
             KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => ml_kem::SEED_SIZE,
+            KeyType::SLH_DSA_SHA2_128S => slh_dsa_sha2_128s::SEED_SIZE,
             KeyType::ECDSA_SECP256K1
             | KeyType::BLS12_381
             | KeyType::ECDSA_HASH160
             | KeyType::BIP13_SCRIPT_HASH
             | KeyType::EDDSA_25519_HASH160
-            | KeyType::ML_DSA_65 => 32,
+            | KeyType::ML_DSA_65
+            | KeyType::ML_DSA_65_HASH256 => 32,
         }
     }
 
@@ -383,6 +497,14 @@ impl KeyType {
                     ml_kem::SEED_SIZE
                 )))
             }
+            // The private key is the seed the key pair is generated from.
+            KeyType::SLH_DSA_SHA2_128S => Ok(slh_dsa_sha2_128s::public_key_from_seed(
+                private_key_bytes,
+            )),
+            // The seed of an ML_DSA_65 key, and the hash of the public key it expands into.
+            KeyType::ML_DSA_65_HASH256 => {
+                Ok(ml_dsa_65::public_key_hash_from_seed(private_key_bytes).to_vec())
+            }
         }
     }
 
@@ -450,6 +572,16 @@ impl KeyType {
                     ml_kem::SEED_SIZE
                 )))
             }
+            KeyType::SLH_DSA_SHA2_128S => {
+                let mut seed = [0u8; 32];
+                rng.fill(&mut seed);
+                (slh_dsa_sha2_128s::public_key_from_seed(&seed), seed)
+            }
+            KeyType::ML_DSA_65_HASH256 => {
+                let mut seed = [0u8; 32];
+                rng.fill(&mut seed);
+                (ml_dsa_65::public_key_hash_from_seed(&seed).to_vec(), seed)
+            }
         })
     }
 
@@ -494,6 +626,8 @@ impl TryFrom<u8> for KeyType {
             5 => Ok(Self::ML_DSA_65),
             6 => Ok(Self::ML_KEM_768),
             7 => Ok(Self::ML_KEM_1024),
+            8 => Ok(Self::SLH_DSA_SHA2_128S),
+            9 => Ok(Self::ML_DSA_65_HASH256),
             value => bail!("unrecognized key type: {}", value),
         }
     }
@@ -552,12 +686,22 @@ mod tests {
         assert_eq!(KeyType::ML_KEM_1024.default_size(), 1568);
     }
 
+    #[test]
+    fn test_default_size_slh_dsa_sha2_128s() {
+        assert_eq!(KeyType::SLH_DSA_SHA2_128S.default_size(), 32);
+    }
+
+    #[test]
+    fn test_default_size_ml_dsa_65_hash256() {
+        assert_eq!(KeyType::ML_DSA_65_HASH256.default_size(), 32);
+    }
+
     // -- all_key_types() --
 
     #[test]
-    fn test_all_key_types_has_eight_elements() {
+    fn test_all_key_types_has_ten_elements() {
         let types = KeyType::all_key_types();
-        assert_eq!(types.len(), 8);
+        assert_eq!(types.len(), 10);
     }
 
     #[test]
@@ -574,6 +718,8 @@ mod tests {
                 KeyType::ML_DSA_65,
                 KeyType::ML_KEM_768,
                 KeyType::ML_KEM_1024,
+                KeyType::SLH_DSA_SHA2_128S,
+                KeyType::ML_DSA_65_HASH256,
             ]
         );
     }
@@ -618,6 +764,16 @@ mod tests {
         assert!(!KeyType::ML_KEM_1024.is_unique_key_type());
     }
 
+    #[test]
+    fn test_slh_dsa_sha2_128s_is_unique() {
+        assert!(KeyType::SLH_DSA_SHA2_128S.is_unique_key_type());
+    }
+
+    #[test]
+    fn test_ml_dsa_65_hash256_not_unique() {
+        assert!(!KeyType::ML_DSA_65_HASH256.is_unique_key_type());
+    }
+
     // -- is_core_address_key_type() --
 
     #[test]
@@ -654,6 +810,16 @@ mod tests {
     fn test_ml_kem_not_core_address() {
         assert!(!KeyType::ML_KEM_768.is_core_address_key_type());
         assert!(!KeyType::ML_KEM_1024.is_core_address_key_type());
+    }
+
+    #[test]
+    fn test_slh_dsa_sha2_128s_not_core_address() {
+        assert!(!KeyType::SLH_DSA_SHA2_128S.is_core_address_key_type());
+    }
+
+    #[test]
+    fn test_ml_dsa_65_hash256_not_core_address() {
+        assert!(!KeyType::ML_DSA_65_HASH256.is_core_address_key_type());
     }
 
     // -- TryFrom<u8> valid --
@@ -701,11 +867,21 @@ mod tests {
         assert_eq!(KeyType::try_from(7u8).unwrap(), KeyType::ML_KEM_1024);
     }
 
+    #[test]
+    fn test_try_from_u8_slh_dsa_sha2_128s() {
+        assert_eq!(KeyType::try_from(8u8).unwrap(), KeyType::SLH_DSA_SHA2_128S);
+    }
+
+    #[test]
+    fn test_try_from_u8_ml_dsa_65_hash256() {
+        assert_eq!(KeyType::try_from(9u8).unwrap(), KeyType::ML_DSA_65_HASH256);
+    }
+
     // -- TryFrom<u8> invalid --
 
     #[test]
-    fn test_try_from_u8_invalid_8() {
-        assert!(KeyType::try_from(8u8).is_err());
+    fn test_try_from_u8_invalid_10() {
+        assert!(KeyType::try_from(10u8).is_err());
     }
 
     #[test]
@@ -757,6 +933,22 @@ mod tests {
         assert_eq!(format!("{}", KeyType::ML_KEM_1024), "ML_KEM_1024");
     }
 
+    #[test]
+    fn test_display_slh_dsa_sha2_128s() {
+        assert_eq!(
+            format!("{}", KeyType::SLH_DSA_SHA2_128S),
+            "SLH_DSA_SHA2_128S"
+        );
+    }
+
+    #[test]
+    fn test_display_ml_dsa_65_hash256() {
+        assert_eq!(
+            format!("{}", KeyType::ML_DSA_65_HASH256),
+            "ML_DSA_65_HASH256"
+        );
+    }
+
     // -- Default --
 
     #[test]
@@ -768,7 +960,7 @@ mod tests {
 
     #[test]
     fn test_round_trip_all_valid() {
-        for val in 0u8..=7 {
+        for val in 0u8..=9 {
             let key_type = KeyType::try_from(val).unwrap();
             assert_eq!(key_type as u8, val);
         }
@@ -819,6 +1011,26 @@ mod tests {
                 "{key_type}"
             );
         }
+    }
+
+    #[test]
+    fn should_charge_an_slh_dsa_sha2_128s_signature_check_the_fee_of_its_own_table_entry() {
+        let platform_version = PlatformVersion::latest();
+        let cost = KeyType::SLH_DSA_SHA2_128S
+            .signature_verify_cost(platform_version)
+            .expect("expected a cost");
+        assert_eq!(
+            cost,
+            platform_version
+                .fee_version
+                .signature
+                .verify_signature_slh_dsa_sha2_128s
+        );
+        assert!(
+            cost > KeyType::ECDSA_SECP256K1
+                .signature_verify_cost(platform_version)
+                .expect("expected a cost")
+        );
     }
 
     // -- ML-KEM keys --
@@ -985,5 +1197,239 @@ mod tests {
             .expect("expected to derive the public key");
         assert_eq!(public_key.len(), KeyType::ML_DSA_65.default_size());
         assert_eq!(public_key, ml_dsa_65::public_key_from_seed(&private_key));
+    }
+
+    // -- initial_protocol_version() --
+
+    #[test]
+    fn should_start_the_post_quantum_key_types_at_protocol_version_16_and_the_others_at_1() {
+        for key_type in KeyType::all_key_types() {
+            let expected = match key_type {
+                KeyType::ML_DSA_65
+                | KeyType::ML_KEM_768
+                | KeyType::ML_KEM_1024
+                | KeyType::SLH_DSA_SHA2_128S
+                | KeyType::ML_DSA_65_HASH256 => 16,
+                _ => 1,
+            };
+            assert_eq!(key_type.initial_protocol_version(), expected, "{key_type}");
+        }
+    }
+
+    // -- SLH_DSA_SHA2_128S keys --
+
+    #[test]
+    fn should_derive_the_slh_dsa_sha2_128s_public_key_from_the_seed_that_is_its_private_key() {
+        let private_key = [3u8; 32];
+        let public_key = KeyType::SLH_DSA_SHA2_128S
+            .public_key_data_from_private_key_data(&private_key, Network::Testnet)
+            .expect("expected to derive the public key");
+        assert_eq!(public_key.len(), KeyType::SLH_DSA_SHA2_128S.default_size());
+        assert_eq!(
+            public_key,
+            slh_dsa_sha2_128s::public_key_from_seed(&private_key)
+        );
+    }
+
+    /// A key type is written as its number wherever it is stored or sent, so the number of
+    /// SLH_DSA_SHA2_128S is pinned in every encoding: bincode with both of its decoders (stored
+    /// identity keys and state transitions), JSON and the conversion from a byte. The derived
+    /// bincode encoding writes a variant's position in the enum, not the number beside it, so
+    /// this also holds the variant to the ninth place.
+    #[test]
+    fn should_encode_the_slh_dsa_sha2_128s_key_type_as_8() {
+        let key_type = KeyType::SLH_DSA_SHA2_128S;
+        assert_eq!(key_type as u8, 8);
+        assert_eq!(KeyType::try_from(8u8).unwrap(), key_type);
+
+        // The standard configuration, and the one platform serialization uses.
+        let standard = bincode::config::standard();
+        let platform = bincode::config::standard()
+            .with_big_endian()
+            .with_no_limit();
+        assert_eq!(
+            bincode::encode_to_vec(key_type, standard).expect("expected to encode"),
+            vec![8]
+        );
+        assert_eq!(
+            bincode::encode_to_vec(key_type, platform).expect("expected to encode"),
+            vec![8]
+        );
+        assert_eq!(
+            bincode::decode_from_slice::<KeyType, _>(&[8], standard).expect("expected to decode"),
+            (key_type, 1)
+        );
+        assert_eq!(
+            bincode::decode_from_slice::<KeyType, _>(&[8], platform).expect("expected to decode"),
+            (key_type, 1)
+        );
+        assert_eq!(
+            bincode::decode_from_slice_untrusted::<KeyType, _>(&[8], standard)
+                .expect("expected to decode"),
+            (key_type, 1)
+        );
+        assert_eq!(
+            bincode::decode_from_slice_untrusted::<KeyType, _>(&[8], platform)
+                .expect("expected to decode"),
+            (key_type, 1)
+        );
+
+        assert_eq!(
+            serde_json::to_string(&key_type).expect("expected to serialize"),
+            "8"
+        );
+        assert_eq!(
+            serde_json::from_str::<KeyType>("8").expect("expected to deserialize"),
+            key_type
+        );
+    }
+
+    // -- ML_DSA_65_HASH256 keys --
+
+    /// A key type is written as its number wherever it is stored or sent, so the number of
+    /// ML_DSA_65_HASH256 is pinned in every encoding: bincode with both of its decoders (stored
+    /// identity keys and state transitions), JSON and the conversion from a byte. The derived
+    /// bincode encoding writes a variant's position in the enum, not the number beside it, so
+    /// this also holds the variant to the tenth place.
+    #[test]
+    fn should_encode_the_ml_dsa_65_hash256_key_type_as_9() {
+        let key_type = KeyType::ML_DSA_65_HASH256;
+        assert_eq!(key_type as u8, 9);
+        assert_eq!(KeyType::try_from(9u8).unwrap(), key_type);
+
+        // The standard configuration, and the one platform serialization uses.
+        fn assert_encoded_as_9(config: impl bincode::config::Config) {
+            let key_type = KeyType::ML_DSA_65_HASH256;
+            assert_eq!(
+                bincode::encode_to_vec(key_type, config).expect("expected to encode"),
+                vec![9]
+            );
+            assert_eq!(
+                bincode::decode_from_slice::<KeyType, _>(&[9], config).expect("expected to decode"),
+                (key_type, 1)
+            );
+            assert_eq!(
+                bincode::decode_from_slice_untrusted::<KeyType, _>(&[9], config)
+                    .expect("expected to decode"),
+                (key_type, 1)
+            );
+        }
+        let platform = bincode::config::standard()
+            .with_big_endian()
+            .with_no_limit();
+        assert_encoded_as_9(bincode::config::standard());
+        assert_encoded_as_9(platform);
+
+        // The next number names no key type, to either decoder.
+        assert!(bincode::decode_from_slice::<KeyType, _>(&[10], platform).is_err());
+        assert!(bincode::decode_from_slice_untrusted::<KeyType, _>(&[10], platform).is_err());
+
+        assert_eq!(
+            serde_json::to_string(&key_type).expect("expected to serialize"),
+            "9"
+        );
+        assert_eq!(
+            serde_json::from_str::<KeyType>("9").expect("expected to deserialize"),
+            key_type
+        );
+        assert!(serde_json::from_str::<KeyType>("10").is_err());
+    }
+
+    /// Checking a hash key's signature hashes the 1,952 byte key the signature carries and then
+    /// does what checking an ML_DSA_65 signature does, so it is charged its own table entry and
+    /// not less than that check.
+    #[test]
+    fn should_charge_an_ml_dsa_65_hash256_signature_check_the_fee_of_its_own_table_entry() {
+        let platform_version = PlatformVersion::latest();
+        let cost = KeyType::ML_DSA_65_HASH256
+            .signature_verify_cost(platform_version)
+            .expect("expected a cost");
+        assert_eq!(
+            cost,
+            platform_version
+                .fee_version
+                .signature
+                .verify_signature_ml_dsa_65_hash256
+        );
+        assert!(
+            cost >= KeyType::ML_DSA_65
+                .signature_verify_cost(platform_version)
+                .expect("expected a cost")
+        );
+    }
+
+    /// Adding an ML_DSA_65_HASH256 key checks no signature, so its proof of possession costs
+    /// nothing, while a signature made with the key costs its table entry. Every other key
+    /// type is charged for its proof of possession what it was charged before: the cost of one
+    /// of its signature checks.
+    #[test]
+    fn should_charge_nothing_for_the_proof_of_possession_an_ml_dsa_65_hash256_key_does_not_carry() {
+        let platform_version = PlatformVersion::latest();
+        assert_eq!(
+            KeyType::ML_DSA_65_HASH256
+                .proof_of_possession_verify_cost(platform_version)
+                .expect("expected a cost"),
+            0
+        );
+        assert_eq!(
+            KeyType::ML_DSA_65_HASH256
+                .signature_verify_cost(platform_version)
+                .expect("expected a cost"),
+            105_000
+        );
+        // The same holds at protocol version 15, the last one released, which selects the same
+        // generation: every key type that can exist there is charged what it was.
+        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        for platform_version in [platform_version, version_15] {
+            for key_type in KeyType::all_key_types() {
+                if key_type == KeyType::ML_DSA_65_HASH256 {
+                    continue;
+                }
+                assert_eq!(
+                    key_type
+                        .proof_of_possession_verify_cost(platform_version)
+                        .expect("expected a cost"),
+                    key_type
+                        .signature_verify_cost(platform_version)
+                        .expect("expected a cost"),
+                    "{key_type} at protocol version {}",
+                    platform_version.protocol_version
+                );
+            }
+        }
+    }
+
+    /// What a proof of possession costs is chosen by the version tables, for every key type:
+    /// a generation this build does not know is an error, not a charge of nothing, for the
+    /// ML_DSA_65_HASH256 key type as for the others.
+    #[test]
+    fn should_refuse_to_price_a_proof_of_possession_under_an_unknown_cost_generation() {
+        let mut platform_version = PlatformVersion::latest().clone();
+        platform_version.dpp.costs.proof_of_possession_verify = 1;
+        for key_type in KeyType::all_key_types() {
+            assert!(
+                matches!(
+                    key_type.proof_of_possession_verify_cost(&platform_version),
+                    Err(ProtocolError::UnknownVersionMismatch { received: 1, .. })
+                ),
+                "{key_type}"
+            );
+        }
+    }
+
+    /// The private key of an ML_DSA_65_HASH256 key is the seed of an ML_DSA_65 key, and its
+    /// data is the SHA-256 of the public key that seed expands into.
+    #[test]
+    fn should_derive_the_ml_dsa_65_hash256_key_data_from_the_seed_that_is_its_private_key() {
+        let private_key = [3u8; 32];
+        let key_data = KeyType::ML_DSA_65_HASH256
+            .public_key_data_from_private_key_data(&private_key, Network::Testnet)
+            .expect("expected to derive the key data");
+        assert_eq!(key_data.len(), KeyType::ML_DSA_65_HASH256.default_size());
+        assert_eq!(
+            key_data,
+            ml_dsa_65::public_key_hash(&ml_dsa_65::public_key_from_seed(&private_key))
+                .expect("expected the hash of a 1,952 byte key")
+        );
     }
 }

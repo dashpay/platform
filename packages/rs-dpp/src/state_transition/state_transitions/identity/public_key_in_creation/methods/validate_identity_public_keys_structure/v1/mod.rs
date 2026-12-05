@@ -12,19 +12,21 @@ use crate::state_transition::public_key_in_creation::accessors::{
 use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use crate::util::ml_dsa_65;
 use crate::util::ml_kem;
+use crate::util::slh_dsa_sha2_128s;
 use crate::validation::SimpleConsensusValidationResult;
 use crate::{ProtocolError, PublicKeyValidationError};
 use platform_version::version::PlatformVersion;
 use std::collections::BTreeSet;
 
-/// The size of a hash key's data, which is the 160-bit hash itself.
+/// The size of the data of a hash key whose hash is 160 bits: the hash itself.
 const HASH_KEY_DATA_SIZE: usize = 20;
 
 impl IdentityPublicKeyInCreation {
     /// v1 runs the v0 checks, then decides which keys may carry a budget or an expiry, then
-    /// refuses an ML_DSA_65, ML_KEM_768 or ML_KEM_1024 key for a purpose it cannot serve, then
-    /// checks the size of each hash key's, each ML_DSA_65 key's and each ML-KEM key's data,
-    /// and that the data of an ML-KEM key is an encapsulation key.
+    /// refuses an ML_DSA_65, SLH_DSA_SHA2_128S, ML_DSA_65_HASH256, ML_KEM_768 or ML_KEM_1024
+    /// key for a purpose it cannot serve, then checks the size of each hash key's, each
+    /// ML_DSA_65 key's, each SLH_DSA_SHA2_128S key's and each ML-KEM key's data, and that the
+    /// data of an ML-KEM key is an encapsulation key.
     ///
     /// Limits exist to hand an application a key that can only do so much, so they are only
     /// allowed on AUTHENTICATION keys below the MASTER security level: the master key is what
@@ -54,9 +56,19 @@ impl IdentityPublicKeyInCreation {
     /// anyone holds the private key, and an ML-KEM key gives no proof of possession: it
     /// carries no signature. Both key types exist from protocol version 16, like ML_DSA_65.
     ///
+    /// An SLH_DSA_SHA2_128S key is held to the same two rules, for the same reasons: its data
+    /// must be the 32 bytes of an encoded public key, every string of that size being one, and
+    /// it signs, so it is refused for ENCRYPTION and DECRYPTION. It exists from protocol
+    /// version 16 as well and is as unreachable here before it.
+    ///
+    /// An ML_DSA_65_HASH256 key is the hash of an ML_DSA_65 key and is held to the same two
+    /// rules: its data must be the 32 bytes of a SHA-256, and it is refused for ENCRYPTION and
+    /// DECRYPTION. It also exists from protocol version 16 only.
+    ///
     /// Last, no two keys of types that are not unique may have the same hash. v0 refuses the
-    /// same key data twice; this refuses a hash key whose data is the hash of an ML-KEM key of
-    /// the same set, which is the same entry of the key hash index under other data.
+    /// same key data twice; this refuses a hash key whose data is the hash of an ML-KEM key or
+    /// of an ML_DSA_65_HASH256 key of the same set, which is the same entry of the key hash
+    /// index under other data.
     #[inline(always)]
     pub(super) fn validate_identity_public_keys_structure_v1(
         identity_public_keys_with_witness: &[IdentityPublicKeyInCreation],
@@ -110,8 +122,10 @@ impl IdentityPublicKeyInCreation {
                     Purpose::ENCRYPTION | Purpose::DECRYPTION
                 );
                 match identity_public_key.key_type() {
-                    // A key that signs cannot encrypt or decrypt.
-                    KeyType::ML_DSA_65 => for_encryption_or_decryption,
+                    // A key that signs cannot encrypt or decrypt, and neither can its hash.
+                    KeyType::ML_DSA_65
+                    | KeyType::SLH_DSA_SHA2_128S
+                    | KeyType::ML_DSA_65_HASH256 => for_encryption_or_decryption,
                     // A key to encrypt to cannot sign.
                     KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => !for_encryption_or_decryption,
                     KeyType::ECDSA_SECP256K1
@@ -154,6 +168,10 @@ impl IdentityPublicKeyInCreation {
                     KeyType::ML_DSA_65 => ml_dsa_65::PUBLIC_KEY_SIZE,
                     KeyType::ML_KEM_768 => ml_kem::ML_KEM_768_ENCAPSULATION_KEY_SIZE,
                     KeyType::ML_KEM_1024 => ml_kem::ML_KEM_1024_ENCAPSULATION_KEY_SIZE,
+                    // Unreachable before protocol version 16, in the same way.
+                    KeyType::SLH_DSA_SHA2_128S => slh_dsa_sha2_128s::PUBLIC_KEY_SIZE,
+                    // Unreachable before protocol version 16 in the same way.
+                    KeyType::ML_DSA_65_HASH256 => ml_dsa_65::PUBLIC_KEY_HASH_SIZE,
                     KeyType::ECDSA_SECP256K1 | KeyType::BLS12_381 => return None,
                 };
                 let problem = if data.len() != required_size {
@@ -188,9 +206,9 @@ impl IdentityPublicKeyInCreation {
         }
 
         // No two keys of types that are not unique may have the same hash: an identity is
-        // listed once under such a hash. The data of an ML-KEM key is not its hash, so a hash
-        // key whose data is the hash of an ML-KEM key of the same set differs from it in data
-        // and is the same key to the key hash index. In place: before protocol version 16 the
+        // listed once under such a hash. The data of an ML-KEM key or of an ML_DSA_65_HASH256
+        // key is not its hash, so a hash key whose data is the hash of such a key of the same
+        // set differs from it in data and is the same key to the key hash index. In place: before protocol version 16 the
         // only types that are not unique are the hash key types, whose hash is their data, so
         // two keys with one hash have the same data and v0 has refused them above. The sizes
         // were checked above, so taking the hash of these keys cannot fail.
@@ -546,8 +564,193 @@ mod tests {
         assert_eq!(reported_key_ids, vec![0, 2]);
     }
 
-    /// The rule is about the ML_DSA_65 key type alone: a key of a type that could be
-    /// registered for ENCRYPTION or DECRYPTION before still can.
+    /// Every string of 32 bytes is an encoded SLH-DSA-SHA2-128s public key and no other is, so
+    /// data of another size is refused here, before any proof of possession is looked at.
+    #[test]
+    fn should_reject_slh_dsa_sha2_128s_key_data_that_is_not_32_bytes() {
+        for data_len in [0, 16, 20, 31, 33, 48, 64, 1952] {
+            let result = validate(&[key_with_data(1, KeyType::SLH_DSA_SHA2_128S, data_len)]);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::InvalidIdentityPublicKeyDataError(e)
+                    )] if e.public_key_id() == 1
+                ),
+                "{data_len} bytes: {:?}",
+                result.errors
+            );
+        }
+        let result = validate(&[key_with_data(1, KeyType::SLH_DSA_SHA2_128S, 32)]);
+        assert!(result.is_valid(), "{:?}", result.errors);
+    }
+
+    fn slh_dsa_sha2_128s_key(
+        id: u32,
+        purpose: Purpose,
+        security_level: SecurityLevel,
+    ) -> IdentityPublicKeyInCreation {
+        IdentityPublicKeyInCreationV0 {
+            id,
+            key_type: KeyType::SLH_DSA_SHA2_128S,
+            purpose,
+            security_level,
+            contract_bounds: None,
+            read_only: false,
+            data: BinaryData::new(vec![id as u8 + 2; 32]),
+            signature: BinaryData::default(),
+        }
+        .into()
+    }
+
+    /// An SLH_DSA_SHA2_128S key signs and cannot encrypt or decrypt, so one registered for
+    /// either purpose would be a key nobody can use. Every such key of the set is reported,
+    /// together with the ML_DSA_65 keys the same rule refuses.
+    #[test]
+    fn should_reject_an_slh_dsa_sha2_128s_key_for_encryption_or_decryption() {
+        for purpose in [Purpose::ENCRYPTION, Purpose::DECRYPTION] {
+            let result = validate(&[slh_dsa_sha2_128s_key(1, purpose, SecurityLevel::MEDIUM)]);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(e)
+                    )] if e.public_key_id() == 1
+                        && e.key_type() == KeyType::SLH_DSA_SHA2_128S
+                        && e.purpose() == purpose
+                ),
+                "{purpose:?}: {:?}",
+                result.errors
+            );
+        }
+
+        let result = validate(&[
+            slh_dsa_sha2_128s_key(0, Purpose::ENCRYPTION, SecurityLevel::MEDIUM),
+            slh_dsa_sha2_128s_key(1, Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+            ml_dsa_65_key(2, Purpose::DECRYPTION, SecurityLevel::MEDIUM),
+            slh_dsa_sha2_128s_key(3, Purpose::DECRYPTION, SecurityLevel::MEDIUM),
+        ]);
+        let reported: Vec<_> = result
+            .errors
+            .iter()
+            .map(|error| match error {
+                ConsensusError::BasicError(
+                    BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(e),
+                ) => (e.public_key_id(), e.key_type()),
+                other => panic!("unexpected error {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            reported,
+            vec![
+                (0, KeyType::SLH_DSA_SHA2_128S),
+                (2, KeyType::ML_DSA_65),
+                (3, KeyType::SLH_DSA_SHA2_128S)
+            ]
+        );
+    }
+
+    /// An SLH_DSA_SHA2_128S key is good for every purpose a key signs for, at every security
+    /// level open to it, the master key first: it is the key the scheme is meant for.
+    #[test]
+    fn should_accept_an_slh_dsa_sha2_128s_key_at_every_signing_purpose_and_security_level() {
+        for (purpose, security_level) in [
+            (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+            (Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+            (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+            (Purpose::AUTHENTICATION, SecurityLevel::MEDIUM),
+            (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+        ] {
+            let result = validate(&[slh_dsa_sha2_128s_key(1, purpose, security_level)]);
+            assert!(
+                result.is_valid(),
+                "{purpose:?}/{security_level:?}: {:?}",
+                result.errors
+            );
+        }
+    }
+
+    /// The data of an ML_DSA_65_HASH256 key is a SHA-256, so it is 32 bytes: not the 20 of the
+    /// other hash key types, and not the 1,952 of the key it is the hash of.
+    #[test]
+    fn should_reject_ml_dsa_65_hash256_key_data_that_is_not_32_bytes() {
+        for data_len in [0, 20, 31, 33, 1952] {
+            let result = validate(&[key_with_data(1, KeyType::ML_DSA_65_HASH256, data_len)]);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::InvalidIdentityPublicKeyDataError(e)
+                    )] if e.public_key_id() == 1
+                ),
+                "{data_len} bytes: {:?}",
+                result.errors
+            );
+        }
+        let result = validate(&[key_with_data(1, KeyType::ML_DSA_65_HASH256, 32)]);
+        assert!(result.is_valid(), "{:?}", result.errors);
+    }
+
+    fn ml_dsa_65_hash256_key(
+        id: u32,
+        purpose: Purpose,
+        security_level: SecurityLevel,
+    ) -> IdentityPublicKeyInCreation {
+        IdentityPublicKeyInCreationV0 {
+            id,
+            key_type: KeyType::ML_DSA_65_HASH256,
+            purpose,
+            security_level,
+            contract_bounds: None,
+            read_only: false,
+            data: BinaryData::new(vec![id as u8 + 2; 32]),
+            signature: BinaryData::default(),
+        }
+        .into()
+    }
+
+    /// The hash of a signing key serves the purposes the key serves: it is refused for
+    /// ENCRYPTION and DECRYPTION exactly as the ML_DSA_65 key is.
+    #[test]
+    fn should_reject_an_ml_dsa_65_hash256_key_for_encryption_or_decryption() {
+        for purpose in [Purpose::ENCRYPTION, Purpose::DECRYPTION] {
+            let result = validate(&[ml_dsa_65_hash256_key(1, purpose, SecurityLevel::MEDIUM)]);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(e)
+                    )] if e.public_key_id() == 1
+                        && e.key_type() == KeyType::ML_DSA_65_HASH256
+                        && e.purpose() == purpose
+                ),
+                "{purpose:?}: {:?}",
+                result.errors
+            );
+        }
+    }
+
+    #[test]
+    fn should_accept_an_ml_dsa_65_hash256_key_at_every_signing_purpose_and_security_level() {
+        for (purpose, security_level) in [
+            (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+            (Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+            (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+            (Purpose::AUTHENTICATION, SecurityLevel::MEDIUM),
+            (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+        ] {
+            let result = validate(&[ml_dsa_65_hash256_key(1, purpose, security_level)]);
+            assert!(
+                result.is_valid(),
+                "{purpose:?}/{security_level:?}: {:?}",
+                result.errors
+            );
+        }
+    }
+
+    /// The rule is about the ML_DSA_65, SLH_DSA_SHA2_128S and ML_DSA_65_HASH256 key types
+    /// alone: a key of a type that could be registered for ENCRYPTION or DECRYPTION before
+    /// still can.
     #[test]
     fn should_leave_encryption_and_decryption_keys_of_other_types_alone() {
         for key_type in [KeyType::ECDSA_SECP256K1, KeyType::BLS12_381] {
@@ -860,6 +1063,74 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// An ML_DSA_65_HASH256 key is found by the hash of its 32 bytes of data, so it meets the
+    /// same rule: a 20 byte hash key carrying that hash is the same entry of the key hash
+    /// index, and the later of the two is refused. The ML_DSA_65 key of the same key pair is
+    /// found by another hash and is unique, so it stands beside its own hash in one set.
+    #[test]
+    fn should_reject_a_hash_key_whose_data_is_the_hash_of_an_ml_dsa_65_hash256_key_of_the_same_set()
+    {
+        let public_key = ml_dsa_65::public_key_from_seed(&[7; 32]);
+        let hash256_key: IdentityPublicKeyInCreation = IdentityPublicKeyInCreationV0 {
+            id: 1,
+            key_type: KeyType::ML_DSA_65_HASH256,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::HIGH,
+            contract_bounds: None,
+            read_only: false,
+            data: BinaryData::new(ml_dsa_65::public_key_hash_from_seed(&[7; 32]).to_vec()),
+            signature: BinaryData::default(),
+        }
+        .into();
+        let hash = hash256_key.hash().expect("expected the key's hash");
+        let other_key = |key_type: KeyType, data: Vec<u8>| -> IdentityPublicKeyInCreation {
+            IdentityPublicKeyInCreationV0 {
+                id: 2,
+                key_type,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                contract_bounds: None,
+                read_only: false,
+                data: BinaryData::new(data),
+                signature: BinaryData::default(),
+            }
+            .into()
+        };
+
+        for hash_key_type in HASH_KEY_TYPES {
+            for keys in [
+                [hash256_key.clone(), other_key(hash_key_type, hash.to_vec())],
+                [other_key(hash_key_type, hash.to_vec()), hash256_key.clone()],
+            ] {
+                let later_key_id = keys[1].id();
+                let result = validate(&keys);
+                assert!(
+                    matches!(
+                        result.errors.as_slice(),
+                        [ConsensusError::BasicError(
+                            BasicError::DuplicatedIdentityPublicKeyBasicError(e)
+                        )] if e.duplicated_public_keys_ids() == &vec![later_key_id]
+                    ),
+                    "{hash_key_type}: {:?}",
+                    result.errors
+                );
+            }
+
+            // A hash key with any other hash stands beside the ML_DSA_65_HASH256 key.
+            let mut another_hash = hash;
+            another_hash[0] ^= 0x01;
+            let result = validate(&[
+                hash256_key.clone(),
+                other_key(hash_key_type, another_hash.to_vec()),
+            ]);
+            assert!(result.is_valid(), "{hash_key_type}: {:?}", result.errors);
+        }
+
+        // The full key and its hash in one set: two entries of two tables.
+        let result = validate(&[hash256_key, other_key(KeyType::ML_DSA_65, public_key)]);
+        assert!(result.is_valid(), "{:?}", result.errors);
     }
 
     #[test]

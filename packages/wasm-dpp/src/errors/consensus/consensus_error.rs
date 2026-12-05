@@ -152,7 +152,7 @@ use dpp::consensus::basic::identity::{
     IdentityPublicKeyTypeNotAllowedForPurposeError, InvalidIdentityPublicKeyBudgetError,
 };
 use dpp::consensus::signature::{
-    BasicMLDSAError, PublicKeyBudgetExhaustedError, PublicKeyExpiredError,
+    BasicMLDSAError, BasicSLHDSAError, PublicKeyBudgetExhaustedError, PublicKeyExpiredError,
     PublicKeyWithLimitsCannotSignDataContractTransitionError,
     PublicKeyWithLimitsCannotUpdateKeyLimitsError,
 };
@@ -1574,6 +1574,7 @@ fn from_signature_error(signature_error: &SignatureError) -> JsValue {
                 .into()
         }
         SignatureError::BasicMLDSAError(e) => generic_consensus_error!(BasicMLDSAError, e).into(),
+        SignatureError::BasicSLHDSAError(e) => generic_consensus_error!(BasicSLHDSAError, e).into(),
     }
 }
 

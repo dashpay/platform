@@ -87,10 +87,16 @@ pub enum EmergencySwitch {
     /// refused. Keys already registered stay readable; encrypting to one is done by clients
     /// and is not gated.
     KeyTypeMlKem1024 = 11,
+    /// Identity keys of type `SLH_DSA_SHA2_128S`: a state transition signed with one, or adding
+    /// one, is refused.
+    KeyTypeSlhDsaSha2128s = 12,
+    /// Identity keys of type `ML_DSA_65_HASH256`: a state transition signed with one, or adding
+    /// one, is refused.
+    KeyTypeMlDsa65Hash256 = 13,
 }
 
 /// The switches of protocol version 16, in id order.
-const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 12] = [
+const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 14] = [
     EmergencySwitch::StopTransfersToCore,
     EmergencySwitch::PlatformAddressSpends,
     EmergencySwitch::KeyTypeEcdsaSecp256k1,
@@ -103,6 +109,8 @@ const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 12] = [
     EmergencySwitch::KeyTypeMlDsa65,
     EmergencySwitch::KeyTypeMlKem768,
     EmergencySwitch::KeyTypeMlKem1024,
+    EmergencySwitch::KeyTypeSlhDsaSha2128s,
+    EmergencySwitch::KeyTypeMlDsa65Hash256,
 ];
 
 impl EmergencySwitch {
@@ -159,6 +167,8 @@ impl EmergencySwitch {
             KeyType::ML_DSA_65 => EmergencySwitch::KeyTypeMlDsa65,
             KeyType::ML_KEM_768 => EmergencySwitch::KeyTypeMlKem768,
             KeyType::ML_KEM_1024 => EmergencySwitch::KeyTypeMlKem1024,
+            KeyType::SLH_DSA_SHA2_128S => EmergencySwitch::KeyTypeSlhDsaSha2128s,
+            KeyType::ML_DSA_65_HASH256 => EmergencySwitch::KeyTypeMlDsa65Hash256,
         }
     }
 }
@@ -178,6 +188,8 @@ impl fmt::Display for EmergencySwitch {
             EmergencySwitch::KeyTypeMlDsa65 => "KeyTypeMlDsa65",
             EmergencySwitch::KeyTypeMlKem768 => "KeyTypeMlKem768",
             EmergencySwitch::KeyTypeMlKem1024 => "KeyTypeMlKem1024",
+            EmergencySwitch::KeyTypeSlhDsaSha2128s => "KeyTypeSlhDsaSha2128s",
+            EmergencySwitch::KeyTypeMlDsa65Hash256 => "KeyTypeMlDsa65Hash256",
         };
         write!(f, "{}", name)
     }

@@ -84,8 +84,9 @@ impl IdentityPublicKeyInCreation {
             .find(|key| matches!(key, IdentityPublicKeyInCreation::V1(_)))
     }
 
-    /// The first of `keys` of `key_type`, if any. A transition carrying an ML_DSA_65 key is
-    /// active from protocol version 16: a binary from before cannot decode the key type.
+    /// The first of `keys` of `key_type`, if any. A transition carrying an ML_DSA_65, an
+    /// SLH_DSA_SHA2_128S or an ML_DSA_65_HASH256 key is active from protocol version 16: a binary
+    /// from before cannot decode the key type.
     pub fn first_of_key_type(keys: &[Self], key_type: KeyType) -> Option<&Self> {
         keys.iter().find(|key| key.key_type() == key_type)
     }

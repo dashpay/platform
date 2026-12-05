@@ -45,6 +45,13 @@ lazy_static! {
         // ML_KEM_768 and ML_KEM_1024 (protocol version 16) are left out on purpose: a key to
         // encrypt to signs nothing, so a transition that names one as its signing key is
         // refused below with `InvalidIdentityPublicKeyTypeError`.
+        // In place, for the same reason: an SLH_DSA_SHA2_128S key signs from protocol version
+        // 16 and no identity holds one before it, so the protocol versions before it never
+        // look this entry up.
+        keys.insert(KeyType::SLH_DSA_SHA2_128S);
+        // In place, for the same reason: an ML_DSA_65_HASH256 key signs from protocol version
+        // 16, as an ECDSA_HASH160 key does, and no identity holds one before it.
+        keys.insert(KeyType::ML_DSA_65_HASH256);
         keys
     };
 }
