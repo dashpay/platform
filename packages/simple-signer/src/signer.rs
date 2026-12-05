@@ -16,6 +16,7 @@ use dpp::state_transition::errors::InvalidIdentityPublicKeyTypeError;
 use dpp::util::ecdsa::random_secret_key;
 use dpp::util::hash::ripemd160_sha256;
 use dpp::util::ml_dsa_65;
+use dpp::util::slh_dsa_sha2_128s;
 use dpp::{ed25519_dalek, ProtocolError};
 use rand::RngCore;
 use std::collections::BTreeMap;
@@ -173,6 +174,9 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
             KeyType::ML_DSA_65 => ml_dsa_65::sign(data, private_key)
                 .map(Into::into)
                 .map_err(|e| ProtocolError::Generic(e.to_string())),
+            KeyType::SLH_DSA_SHA2_128S => slh_dsa_sha2_128s::sign(data, private_key)
+                .map(Into::into)
+                .map_err(|e| ProtocolError::Generic(e.to_string())),
             // the default behavior from
             // https://github.com/dashevo/platform/blob/6b02b26e5cd3a7c877c5fdfe40c4a4385a8dda15/packages/js-dpp/lib/stateTransition/AbstractStateTransition.js#L187
             // is to return the error for the BIP13_SCRIPT_HASH
@@ -229,6 +233,12 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
             }
             KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => {
                 // ML-KEM keys cannot sign, so they give no address witness
+                Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
+                    InvalidIdentityPublicKeyTypeError::new(key.key_type()),
+                ))
+            }
+            KeyType::SLH_DSA_SHA2_128S => {
+                // SLH-DSA-SHA2-128s keys are not supported for address witnesses
                 Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
                     InvalidIdentityPublicKeyTypeError::new(key.key_type()),
                 ))

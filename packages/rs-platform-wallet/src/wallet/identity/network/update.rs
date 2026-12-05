@@ -67,9 +67,10 @@ where
 /// Whether a key an update added or disabled is stored with the derivation breadcrumb of its
 /// wallet slot. An ML-KEM key is not: the wallet never derives one, so it can only have been
 /// supplied from outside, and a host that finds a slot stored with a key derives the ECDSA
-/// key of that slot and keeps it under this key's name.
+/// key of that slot and keeps it under this key's name. An SLH_DSA_SHA2_128S key is not
+/// either, for the same reason: `derive_identity_key_bytes` refuses the key type.
 fn takes_a_derivation_breadcrumb(key: &IdentityPublicKey) -> bool {
-    key.key_type().ml_kem_parameter_set().is_none()
+    key.key_type().ml_kem_parameter_set().is_none() && key.key_type() != KeyType::SLH_DSA_SHA2_128S
 }
 
 impl IdentityWallet {
@@ -721,6 +722,69 @@ mod update_identity_tests {
         assert_eq!(identity.public_keys().get(&3), Some(&key_3()));
         let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
         assert!(stored.derivation_indices.is_some());
+    }
+
+    /// The wallet derives no SLH_DSA_SHA2_128S key either, so one an update
+    /// added came from outside the wallet: it is stored without a derivation
+    /// breadcrumb, and again when a later update disables it. With a slot, a
+    /// host would derive that slot's ECDSA key, keep it under the
+    /// SLH_DSA_SHA2_128S key's name and report the key as one it can sign
+    /// with. An ECDSA key added in the same update keeps its slot.
+    #[tokio::test]
+    async fn should_store_an_slh_dsa_sha2_128s_key_without_a_derivation_breadcrumb() {
+        let identity_id = Identifier::default();
+        let key_of_type = |id: u32, key_type: KeyType| -> IdentityPublicKey {
+            IdentityPublicKeyV0 {
+                id,
+                purpose: Purpose::TRANSFER,
+                security_level: SecurityLevel::CRITICAL,
+                key_type,
+                data: vec![3; key_type.default_size()].into(),
+                ..Default::default()
+            }
+            .into()
+        };
+        let slh_dsa_key = key_of_type(3, KeyType::SLH_DSA_SHA2_128S);
+        let ecdsa_key = key_of_type(4, KeyType::ECDSA_SECP256K1);
+
+        // The cache is behind the update (4), and already at it (5).
+        for cached in [4, 5] {
+            let store = Arc::new(CapturingStore::default());
+            let wallet = wallet_at_revision_on(cached, store.clone()).await;
+            let wallet = wallet.identity();
+            wallet
+                .apply_landed_update(
+                    &identity_id,
+                    Some(0),
+                    5,
+                    vec![slh_dsa_key.clone(), ecdsa_key.clone()],
+                    vec![],
+                )
+                .await
+                .unwrap();
+            let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
+            assert_eq!(stored.public_key, slh_dsa_key);
+            assert_eq!(stored.derivation_indices, None, "cached at {cached}");
+            assert!(
+                store
+                    .stored_key(identity_id, 4)
+                    .expect("key 4 stored")
+                    .derivation_indices
+                    .is_some(),
+                "cached at {cached}"
+            );
+
+            // A later update disables the key: still no breadcrumb.
+            if cached == 4 {
+                wallet
+                    .apply_landed_update(&identity_id, Some(0), 6, vec![], vec![3])
+                    .await
+                    .unwrap();
+                let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
+                assert!(stored.public_key.disabled_at().is_some());
+                assert_eq!(stored.derivation_indices, None, "disabled");
+            }
+        }
     }
 
     /// The wallet derives no ML-KEM key, so one an update added came from

@@ -9,10 +9,15 @@ use crate::util::ecdsa;
     feature = "message-signing"
 ))]
 use crate::util::ml_dsa_65;
+#[cfg(any(
+    feature = "message-signature-verification",
+    feature = "message-signing"
+))]
+use crate::util::slh_dsa_sha2_128s;
 #[cfg(feature = "message-signature-verification")]
 use crate::{
     consensus::signature::{
-        BasicBLSError, BasicECDSAError, BasicMLDSAError, SignatureError,
+        BasicBLSError, BasicECDSAError, BasicMLDSAError, BasicSLHDSAError, SignatureError,
         SignatureShouldNotBePresentError,
     },
     validation::SimpleConsensusValidationResult,
@@ -151,6 +156,20 @@ impl PlatformMessageSignable for &[u8] {
                     SimpleConsensusValidationResult::default()
                 }
             }
+            KeyType::SLH_DSA_SHA2_128S => {
+                if let Err(e) = slh_dsa_sha2_128s::verify_data_signature(
+                    signable_data,
+                    signature,
+                    public_key_data,
+                ) {
+                    SimpleConsensusValidationResult::new_with_error(
+                        SignatureError::BasicSLHDSAError(BasicSLHDSAError::new(e.to_string()))
+                            .into(),
+                    )
+                } else {
+                    SimpleConsensusValidationResult::default()
+                }
+            }
         }
     }
     #[cfg(feature = "message-signing")]
@@ -184,6 +203,12 @@ impl PlatformMessageSignable for &[u8] {
                 ml_dsa_65::sign(self, ml_dsa_65::seed_from_private_key(private_key)?)
                     .map_err(|e| ProtocolError::Generic(e.to_string()))
             }
+
+            KeyType::SLH_DSA_SHA2_128S => slh_dsa_sha2_128s::sign(
+                self,
+                slh_dsa_sha2_128s::seed_from_private_key(private_key)?,
+            )
+            .map_err(|e| ProtocolError::Generic(e.to_string())),
         }
     }
 }
@@ -250,6 +275,74 @@ mod tests {
         let message: &[u8] = b"message";
         assert!(matches!(
             message.sign_by_private_key(&[5u8; 31], KeyType::ML_DSA_65, &NativeBlsModule),
+            Err(ProtocolError::PrivateKeySizeError { got: 31 })
+        ));
+    }
+
+    /// A proof of possession by an SLH_DSA_SHA2_128S key is its signature over the message
+    /// itself.
+    #[test]
+    fn should_verify_a_message_signed_by_an_slh_dsa_sha2_128s_key_and_refuse_any_other_signature() {
+        let private_key = [5u8; 32];
+        let public_key = slh_dsa_sha2_128s::public_key_from_seed(&private_key);
+        let message: &[u8] = b"the signable bytes of a transition";
+
+        let signature = message
+            .sign_by_private_key(&private_key, KeyType::SLH_DSA_SHA2_128S, &NativeBlsModule)
+            .expect("expected to sign");
+        assert_eq!(signature.len(), slh_dsa_sha2_128s::SIGNATURE_SIZE);
+        assert!(message
+            .verify_signature(KeyType::SLH_DSA_SHA2_128S, &public_key, &signature)
+            .is_valid());
+
+        let other_message: &[u8] = b"the signable bytes of another transition";
+        let mut altered = signature.clone();
+        altered[100] ^= 0x01;
+        let ml_dsa_65_signature = message
+            .sign_by_private_key(&private_key, KeyType::ML_DSA_65, &NativeBlsModule)
+            .expect("expected to sign");
+        for (message, public_key, signature, label) in [
+            (
+                other_message,
+                &public_key[..],
+                &signature[..],
+                "another message",
+            ),
+            (
+                message,
+                &public_key[..],
+                &altered[..],
+                "an altered signature",
+            ),
+            (message, &public_key[..], &[][..], "no signature"),
+            (
+                message,
+                &public_key[..],
+                &ml_dsa_65_signature[..],
+                "an ML_DSA_65 signature made with the same private key",
+            ),
+            (message, &public_key[..31], &signature[..], "a short key"),
+        ] {
+            let result =
+                message.verify_signature(KeyType::SLH_DSA_SHA2_128S, public_key, signature);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::SignatureError(
+                        SignatureError::BasicSLHDSAError(_)
+                    )]
+                ),
+                "{label}: {:?}",
+                result.errors
+            );
+        }
+    }
+
+    #[test]
+    fn should_refuse_to_sign_with_an_slh_dsa_sha2_128s_private_key_that_is_not_32_bytes() {
+        let message: &[u8] = b"message";
+        assert!(matches!(
+            message.sign_by_private_key(&[5u8; 31], KeyType::SLH_DSA_SHA2_128S, &NativeBlsModule),
             Err(ProtocolError::PrivateKeySizeError { got: 31 })
         ));
     }
