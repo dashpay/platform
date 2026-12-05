@@ -3,6 +3,7 @@ pub mod v2;
 pub mod v3;
 pub mod v4;
 pub mod v5;
+pub mod v6;
 
 /// One pause tier of an emergency switch: the share of the evonodes that fires it, as a
 /// fraction, and how long the gated feature is paused when it fires.
@@ -687,6 +688,11 @@ pub struct SystemLimits {
     /// `None` in the tables of protocol versions before 15, which never run the migration; every
     /// table from protocol version 15 on sets it.
     pub max_history_migration_batch_operations: Option<u32>,
+    /// Most keys a `P2pqsh` platform address may be the hash of: a witness that spends from
+    /// one lists every key of the set, and one listing more is refused. Read by
+    /// `AddressKeySet::validate` from protocol version 16; `None` in the earlier tables,
+    /// where no such address or witness decodes.
+    pub max_p2pqsh_keys: Option<u8>,
 }
 
 #[cfg(test)]

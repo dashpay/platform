@@ -234,8 +234,8 @@ pub fn identity_top_up_from_shielded_extra_sighash_data_v0(
 /// Builds the transparent `extra_data` bound into an `IdentityCreateFromShieldedPool`'s platform
 /// sighash, with the byte layout
 /// `identity_id (32) || denomination (u64 LE)
-///   || send_to_address_on_creation_failure (tag u8: 0=P2pkh, 1=P2sh || hash 20, or tag 2=P2pqkh
-///   || hash 32)
+///   || send_to_address_on_creation_failure (tag u8: 0=P2pkh, 1=P2sh || hash 20, or tag 2=P2pqkh,
+///   3=P2pqsh || hash 32)
 ///   || num_keys (u16 LE)
 ///   || for each key in supplied order: key_id (u32 LE) || purpose (u8) || security_level (u8)
 ///   || key_type (u8) || key_data_len (u16 LE) || key_data || read_only (u8)
@@ -318,6 +318,11 @@ pub fn identity_create_from_shielded_extra_sighash_data_v0(
         // version reaches are unchanged.
         PlatformAddress::P2pqkh(hash) => {
             data.push(2u8);
+            data.extend_from_slice(hash);
+        }
+        // A P2PQSH address (protocol version 16), in the same way.
+        PlatformAddress::P2pqsh(hash) => {
+            data.push(3u8);
             data.extend_from_slice(hash);
         }
     }

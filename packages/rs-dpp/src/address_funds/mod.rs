@@ -1,3 +1,4 @@
+mod address_key_set;
 mod address_public_key;
 pub mod fee_strategy;
 #[cfg(feature = "shielded-client")]
@@ -8,6 +9,7 @@ pub mod serde_helpers;
 mod witness;
 mod witness_verification_operations;
 
+pub use address_key_set::*;
 pub use address_public_key::*;
 pub use fee_strategy::*;
 #[cfg(feature = "shielded-client")]

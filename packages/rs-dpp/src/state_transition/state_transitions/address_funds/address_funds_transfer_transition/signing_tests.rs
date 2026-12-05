@@ -16,7 +16,10 @@ use dashcore::PublicKey;
 use platform_value::BinaryData;
 use secp256k1::{PublicKey as RawPublicKey, SecretKey as RawSecretKey};
 
-use crate::address_funds::{AddressPublicKey, AddressWitness, P2pqkhWitnessForm, PlatformAddress};
+use crate::address_funds::{
+    AddressKeySet, AddressPublicKey, AddressWitness, P2pqkhWitnessForm, P2pqshKeyWitness,
+    P2pqshSigningKey, PlatformAddress, P2PQSH_HASH_DOMAIN_TAG,
+};
 use crate::identity::signer::Signer;
 use crate::identity::KeyType;
 use crate::serialization::{PlatformDeserializableUntrusted, PlatformSerializable, Signable};
@@ -24,6 +27,7 @@ use crate::state_transition::address_funds_transfer_transition::methods::Address
 use crate::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
 use crate::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
 use crate::state_transition::{StateTransition, StateTransitionWitnessSigned};
+use crate::util::hash::hash_single;
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 
@@ -51,9 +55,35 @@ struct P2shMultisigEntry {
     redeem_script: Vec<u8>,
 }
 
-/// A test signer that can sign for P2PKH, P2SH and P2PQKH addresses
+/// A P2PQSH key set: its threshold, the key type and the seed of each key, and which of the
+/// keys sign the witnesses the signer makes for it
+#[derive(Debug, Clone)]
+struct P2pqshEntry {
+    threshold: u8,
+    keys: Vec<(KeyType, [u8; 32])>,
+    signers: Vec<usize>,
+}
+
+/// The address of the set of `threshold` and `keys`, hashed by hand and held to no rule, so
+/// that a test can spend from a set no address should be spent from.
+fn p2pqsh_address(threshold: u8, keys: &[(KeyType, [u8; 32])]) -> PlatformAddress {
+    let mut preimage = P2PQSH_HASH_DOMAIN_TAG.to_vec();
+    preimage.extend_from_slice(&[threshold, keys.len() as u8]);
+    for (key_type, seed) in keys {
+        let public_key = AddressKeySet::public_key_from_private_key(*key_type, seed)
+            .expect("expected a public key");
+        preimage.push(*key_type as u8);
+        preimage.extend_from_slice(
+            &AddressKeySet::key_hash(*key_type, &public_key).expect("expected a key hash"),
+        );
+    }
+    PlatformAddress::P2pqsh(hash_single(preimage))
+}
+
+/// A test signer that can sign for P2PKH, P2SH, P2PQKH and P2PQSH addresses
 #[derive(Debug, Default)]
 struct TestAddressSigner {
+    p2pqsh_entries: HashMap<[u8; 32], P2pqshEntry>,
     p2pkh_keys: HashMap<[u8; 20], P2pkhKeyEntry>,
     p2sh_entries: HashMap<[u8; 20], P2shMultisigEntry>,
     /// The private key of each P2PQKH address (an ML-DSA-65 key) and the form of the
@@ -116,6 +146,29 @@ impl TestAddressSigner {
             .expect("expected a public key");
         self.p2pqkh_keys.insert(public_key.hash(), (seed, form));
         public_key.address()
+    }
+
+    /// Adds the P2PQSH address of the set of `threshold` and `keys`, whose witnesses the
+    /// signer signs with the keys at `signers`, returns the address
+    fn add_p2pqsh(
+        &mut self,
+        threshold: u8,
+        keys: &[(KeyType, [u8; 32])],
+        signers: &[usize],
+    ) -> PlatformAddress {
+        let address = p2pqsh_address(threshold, keys);
+        let PlatformAddress::P2pqsh(hash) = address else {
+            unreachable!("p2pqsh_address gives a P2pqsh address");
+        };
+        self.p2pqsh_entries.insert(
+            hash,
+            P2pqshEntry {
+                threshold,
+                keys: keys.to_vec(),
+                signers: signers.to_vec(),
+            },
+        );
+        address
     }
 
     fn p2pqkh_entry(
@@ -187,6 +240,9 @@ impl Signer<PlatformAddress> for TestAddressSigner {
                 AddressPublicKey::sign_witness(KeyType::ML_DSA_65, private_key, *form, data)
                     .map(BinaryData::new)
             }
+            PlatformAddress::P2pqsh(_) => Err(ProtocolError::Generic(
+                "a P2PQSH key set signs through sign_create_witness".to_string(),
+            )),
         }
     }
 
@@ -256,6 +312,35 @@ impl Signer<PlatformAddress> for TestAddressSigner {
                     }
                 }
             }
+            PlatformAddress::P2pqsh(hash) => {
+                let entry = self.p2pqsh_entries.get(hash).ok_or_else(|| {
+                    ProtocolError::Generic(format!(
+                        "No P2PQSH key set found for address hash {}",
+                        hex::encode(hash)
+                    ))
+                })?;
+                let public_keys = entry
+                    .keys
+                    .iter()
+                    .map(|(key_type, seed)| {
+                        AddressKeySet::public_key_from_private_key(*key_type, seed)
+                    })
+                    .collect::<Result<Vec<_>, ProtocolError>>()?;
+                let keys: Vec<(KeyType, P2pqshSigningKey)> = entry
+                    .keys
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (key_type, seed))| {
+                        let key = if entry.signers.contains(&index) {
+                            P2pqshSigningKey::PrivateKey(seed)
+                        } else {
+                            P2pqshSigningKey::PublicKey(&public_keys[index])
+                        };
+                        (*key_type, key)
+                    })
+                    .collect();
+                AddressWitness::p2pqsh_from_keys(entry.threshold, &keys, data)
+            }
         }
     }
 
@@ -264,6 +349,7 @@ impl Signer<PlatformAddress> for TestAddressSigner {
             PlatformAddress::P2pkh(hash) => self.p2pkh_keys.contains_key(hash),
             PlatformAddress::P2sh(hash) => self.p2sh_entries.contains_key(hash),
             PlatformAddress::P2pqkh(hash) => self.p2pqkh_keys.contains_key(hash),
+            PlatformAddress::P2pqsh(hash) => self.p2pqsh_entries.contains_key(hash),
         }
     }
 }
@@ -1569,4 +1655,386 @@ async fn should_fit_a_p2pqkh_transfer_in_the_state_transition_size_limit() {
     // Discriminant, key type, the key behind its two byte length, the signature behind its
     // three byte length, and the flag; then the same without the key and the flag.
     assert_eq!(sizes, [1 + 1 + 3 + 1952 + 3 + 3309 + 1, 1 + 1 + 3 + 3309]);
+}
+
+// ============================================================================
+// P2PQSH Tests
+// ============================================================================
+
+const ML_DSA: KeyType = KeyType::ML_DSA_65;
+const SLH_DSA: KeyType = KeyType::SLH_DSA_SHA2_128S;
+const ECDSA: KeyType = KeyType::ECDSA_SECP256K1;
+
+/// A transfer from the P2PQSH address of the set of `threshold` and `keys`, signed by the
+/// keys at `signers`, with its signable bytes.
+async fn signed_p2pqsh_transfer(
+    threshold: u8,
+    keys: &[(KeyType, [u8; 32])],
+    signers: &[usize],
+) -> (PlatformAddress, AddressWitness, Vec<u8>) {
+    let mut signer = TestAddressSigner::new();
+    let input_address = signer.add_p2pqsh(threshold, keys, signers);
+    let state_transition = AddressFundsTransferTransitionV0::try_from_inputs_with_signer(
+        [(input_address, (1u32, 1000u64))].into(),
+        [(PlatformAddress::P2pqkh([99u8; 32]), 900u64)].into(),
+        vec![],
+        &signer,
+        0,
+        get_platform_version(),
+    )
+    .await
+    .expect("should create signed transition");
+    let signable_bytes = state_transition
+        .signable_bytes()
+        .expect("expected signable bytes");
+    let StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(transition)) =
+        state_transition
+    else {
+        panic!("Expected AddressFundsTransfer transition");
+    };
+    (
+        input_address,
+        transition.input_witnesses[0].clone(),
+        signable_bytes,
+    )
+}
+
+fn verify_p2pqsh(
+    address: &PlatformAddress,
+    witness: &AddressWitness,
+    signable_bytes: &[u8],
+) -> Result<crate::address_funds::AddressWitnessVerificationOperations, String> {
+    address
+        .verify_bytes_against_witness(witness, None, signable_bytes, get_platform_version())
+        .map_err(|e| e.to_string())
+}
+
+/// Two of three ML-DSA-65 keys: the two that sign give their keys, the third its hash.
+#[tokio::test]
+async fn should_verify_a_p2pqsh_witness_signed_by_threshold_keys_of_its_set() {
+    let keys = [(ML_DSA, [1; 32]), (ML_DSA, [2; 32]), (ML_DSA, [3; 32])];
+    for signers in [[0, 1], [0, 2], [1, 2]] {
+        let (address, witness, signable_bytes) = signed_p2pqsh_transfer(2, &keys, &signers).await;
+        assert!(address.is_p2pqsh());
+        assert!(witness.is_p2pqsh());
+        let AddressWitness::P2pqsh {
+            threshold,
+            keys: witness_keys,
+        } = &witness
+        else {
+            panic!("expected a P2pqsh witness");
+        };
+        assert_eq!(*threshold, 2);
+        assert_eq!(
+            witness_keys
+                .iter()
+                .map(P2pqshKeyWitness::signs)
+                .collect::<Vec<_>>(),
+            (0..3)
+                .map(|index| signers.contains(&index))
+                .collect::<Vec<_>>()
+        );
+
+        let operations = verify_p2pqsh(&address, &witness, &signable_bytes).expect("should verify");
+        assert_eq!(
+            operations.keyed_signature_verifications,
+            [(ML_DSA, 2)].into()
+        );
+        assert_eq!(operations.ecdsa_signature_verifications, 0);
+        assert_eq!(operations.message_hash_count, 0);
+        // Two keys of 24 + 1 + 1,952 bytes hashed, 32 blocks each, and the set of
+        // 20 + 2 + 3 * 33 bytes, 3 blocks.
+        assert_eq!(operations.public_key_hash_blocks, 2 * 32 + 3);
+        assert_eq!(witness.post_quantum_signing_key_types(), [ML_DSA, ML_DSA]);
+    }
+}
+
+/// One classical and one post-quantum key, both required: a spend rests on both.
+#[tokio::test]
+async fn should_verify_a_hybrid_p2pqsh_set_of_a_classical_and_a_post_quantum_key() {
+    let keys = [(ECDSA, [1; 32]), (ML_DSA, [2; 32])];
+    let (address, witness, signable_bytes) = signed_p2pqsh_transfer(2, &keys, &[0, 1]).await;
+    let operations = verify_p2pqsh(&address, &witness, &signable_bytes).expect("should verify");
+    assert_eq!(operations.ecdsa_signature_verifications, 1);
+    assert_eq!(operations.message_hash_count, 1);
+    assert_eq!(
+        operations.signable_bytes_len,
+        AddressKeySet::ecdsa_signed_size(signable_bytes.len())
+    );
+    assert_eq!(
+        operations.keyed_signature_verifications,
+        [(ML_DSA, 1)].into()
+    );
+    // The switch of the post-quantum key gates the spend, the classical key's does not.
+    assert_eq!(witness.post_quantum_signing_key_types(), [ML_DSA]);
+}
+
+/// A key with a backup of another scheme: either spends, and the spend is gated by the
+/// scheme that signed it alone.
+#[tokio::test]
+async fn should_spend_from_a_one_of_two_p2pqsh_set_with_either_key() {
+    let keys = [(ML_DSA, [1; 32]), (SLH_DSA, [2; 32])];
+    for (signer, key_type) in [(0, ML_DSA), (1, SLH_DSA)] {
+        let (address, witness, signable_bytes) = signed_p2pqsh_transfer(1, &keys, &[signer]).await;
+        verify_p2pqsh(&address, &witness, &signable_bytes).expect("should verify");
+        assert_eq!(witness.post_quantum_signing_key_types(), [key_type]);
+    }
+}
+
+#[tokio::test]
+async fn should_not_verify_a_p2pqsh_witness_signed_by_fewer_or_more_keys_than_its_threshold() {
+    let keys = [(ML_DSA, [1; 32]), (ML_DSA, [2; 32]), (ML_DSA, [3; 32])];
+    for signers in [&[0][..], &[0, 1, 2][..], &[][..]] {
+        let (address, witness, signable_bytes) = signed_p2pqsh_transfer(2, &keys, signers).await;
+        let error = verify_p2pqsh(&address, &witness, &signable_bytes).expect_err("should fail");
+        assert!(error.contains("exactly that many sign"), "{error}");
+    }
+}
+
+/// The address commits to the threshold, to each key and to their order: a witness that
+/// changes any of them is of another address.
+#[tokio::test]
+async fn should_not_verify_a_p2pqsh_witness_of_another_set_than_the_address() {
+    let keys = [(ML_DSA, [1; 32]), (ML_DSA, [2; 32]), (ML_DSA, [3; 32])];
+    let (address, witness, signable_bytes) = signed_p2pqsh_transfer(2, &keys, &[0, 1]).await;
+    let AddressWitness::P2pqsh {
+        threshold,
+        keys: witness_keys,
+    } = witness
+    else {
+        panic!("expected a P2pqsh witness");
+    };
+
+    // A lower threshold, with the signatures to meet it.
+    let (_, one_of_three, _) = signed_p2pqsh_transfer(1, &keys, &[0]).await;
+    let error = verify_p2pqsh(&address, &one_of_three, &signable_bytes).expect_err("should fail");
+    assert!(error.contains("does not hash to the address"), "{error}");
+
+    // The keys in another order.
+    let mut reordered = witness_keys.clone();
+    reordered.swap(0, 2);
+    let error = verify_p2pqsh(
+        &address,
+        &AddressWitness::P2pqsh {
+            threshold,
+            keys: reordered,
+        },
+        &signable_bytes,
+    )
+    .expect_err("should fail");
+    assert!(error.contains("does not hash to the address"), "{error}");
+
+    // The key that does not sign left out.
+    let error = verify_p2pqsh(
+        &address,
+        &AddressWitness::P2pqsh {
+            threshold,
+            keys: witness_keys[..2].to_vec(),
+        },
+        &signable_bytes,
+    )
+    .expect_err("should fail");
+    assert!(error.contains("does not hash to the address"), "{error}");
+
+    // Another key in the place of one that signs, with its own valid signature.
+    let (_, other, _) =
+        signed_p2pqsh_transfer(2, &[(ML_DSA, [9; 32]), keys[1], keys[2]], &[0, 1]).await;
+    let error = verify_p2pqsh(&address, &other, &signable_bytes).expect_err("should fail");
+    assert!(error.contains("does not hash to the address"), "{error}");
+}
+
+/// A set no address should be spent from does not verify, though the witness hashes to the
+/// address and every signature is valid: classical keys that could spend alone, and more
+/// keys than a set may hold.
+#[tokio::test]
+async fn should_not_verify_a_p2pqsh_witness_of_a_set_that_breaks_the_rules() {
+    // Either key would do, so the classical key alone spends.
+    let keys = [(ECDSA, [1; 32]), (ML_DSA, [2; 32])];
+    for signers in [[0], [1]] {
+        let (address, witness, signable_bytes) = signed_p2pqsh_transfer(1, &keys, &signers).await;
+        let error = verify_p2pqsh(&address, &witness, &signable_bytes).expect_err("should fail");
+        assert!(error.contains("fewer than the threshold"), "{error}");
+    }
+
+    // One key more than a set may hold, before anything is hashed.
+    let max = get_platform_version()
+        .system_limits
+        .max_p2pqsh_keys
+        .expect("expected a limit");
+    let too_many: Vec<(KeyType, [u8; 32])> = (0..=max).map(|seed| (SLH_DSA, [seed; 32])).collect();
+    let address = PlatformAddress::P2pqsh([7; 32]);
+    let witness = AddressWitness::P2pqsh {
+        threshold: 1,
+        keys: too_many
+            .iter()
+            .map(|(key_type, seed)| P2pqshKeyWitness::Hash {
+                key_type: *key_type,
+                key_hash: platform_value::Bytes32::new(*seed),
+            })
+            .collect(),
+    };
+    let error = verify_p2pqsh(&address, &witness, b"signable").expect_err("should fail");
+    assert!(
+        error.contains(&format!("it holds from 1 to {max}")),
+        "{error}"
+    );
+
+    // A key of a type a set may not hold.
+    let witness = AddressWitness::P2pqsh {
+        threshold: 1,
+        keys: vec![P2pqshKeyWitness::Hash {
+            key_type: KeyType::ML_DSA_65_HASH256,
+            key_hash: platform_value::Bytes32::new([1; 32]),
+        }],
+    };
+    let error = verify_p2pqsh(&address, &witness, b"signable").expect_err("should fail");
+    assert!(error.contains("does not take a key of type"), "{error}");
+
+    // No set at all before the address type exists.
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    let (address, witness, signable_bytes) =
+        signed_p2pqsh_transfer(1, &[(ML_DSA, [1; 32])], &[0]).await;
+    assert!(address
+        .verify_bytes_against_witness(&witness, None, &signable_bytes, version_15)
+        .is_err());
+}
+
+/// A signature made for a set is not a witness of the address of the same key, and a
+/// witness of that address is not a signature for a set, whichever the key type.
+#[tokio::test]
+async fn should_not_verify_a_p2pqsh_signature_made_for_another_kind_of_address() {
+    // The key of a P2PQKH address, as the one key of a set.
+    let (set_address, set_witness, signable_bytes) =
+        signed_p2pqsh_transfer(1, &[(ML_DSA, [7; 32])], &[0]).await;
+    let AddressWitness::P2pqsh { keys, .. } = &set_witness else {
+        panic!("expected a P2pqsh witness");
+    };
+    let P2pqshKeyWitness::Signature {
+        public_key,
+        signature,
+        ..
+    } = &keys[0]
+    else {
+        panic!("expected a key that signs");
+    };
+    let own_address = AddressPublicKey::from_private_key(ML_DSA, &[7; 32])
+        .expect("expected a public key")
+        .address();
+    for store_public_key in [false, true] {
+        let as_p2pqkh = AddressWitness::P2pqkh {
+            key_type: ML_DSA,
+            public_key: public_key.clone(),
+            signature: signature.clone(),
+            store_public_key,
+        };
+        assert!(own_address
+            .verify_bytes_against_witness(&as_p2pqkh, None, &signable_bytes, get_platform_version())
+            .is_err());
+    }
+
+    // And the signature of a P2PQKH witness in the place of the set's.
+    let own_witness =
+        AddressWitness::p2pqkh_from_private_key(ML_DSA, &[7; 32], &signable_bytes, false)
+            .expect("expected a witness");
+    let AddressWitness::P2pqkh {
+        signature: own_signature,
+        ..
+    } = own_witness
+    else {
+        panic!("expected a P2pqkh witness");
+    };
+    let with_own_signature = AddressWitness::P2pqsh {
+        threshold: 1,
+        keys: vec![P2pqshKeyWitness::Signature {
+            key_type: ML_DSA,
+            public_key: public_key.clone(),
+            signature: own_signature,
+        }],
+    };
+    let error =
+        verify_p2pqsh(&set_address, &with_own_signature, &signable_bytes).expect_err("should fail");
+    assert!(error.contains("signature verification failed"), "{error}");
+
+    // An ECDSA key of a set: the signature a P2PKH witness of the same key makes over the
+    // same bytes is not the set's.
+    let keys = [(ECDSA, [1; 32]), (ML_DSA, [2; 32])];
+    let (address, witness, signable_bytes) = signed_p2pqsh_transfer(2, &keys, &[0, 1]).await;
+    let AddressWitness::P2pqsh {
+        threshold,
+        keys: mut witness_keys,
+    } = witness
+    else {
+        panic!("expected a P2pqsh witness");
+    };
+    let P2pqshKeyWitness::Signature { signature, .. } = &mut witness_keys[0] else {
+        panic!("expected a key that signs");
+    };
+    *signature = dashcore::signer::sign(&signable_bytes, &[1; 32])
+        .expect("expected to sign")
+        .to_vec()
+        .into();
+    let error = verify_p2pqsh(
+        &address,
+        &AddressWitness::P2pqsh {
+            threshold,
+            keys: witness_keys,
+        },
+        &signable_bytes,
+    )
+    .expect_err("should fail");
+    assert!(error.contains("signature verification failed"), "{error}");
+
+    // A witness of another address type does not spend from a P2PQSH address.
+    let p2pkh_witness = AddressWitness::P2pkh {
+        signature: BinaryData::new(vec![0; 65]),
+    };
+    let error = verify_p2pqsh(&set_address, &p2pkh_witness, &signable_bytes).expect_err("fails");
+    assert!(
+        error.contains("P2PQSH address requires P2pqsh witness, got P2pkh"),
+        "{error}"
+    );
+    let error = verify_p2pqsh(&own_address, &set_witness, &signable_bytes).expect_err("fails");
+    assert!(
+        error.contains("P2PQKH address requires P2pqkh witness, got P2pqsh"),
+        "{error}"
+    );
+}
+
+/// A transition that names a P2PQSH address or carries a witness of one is active from
+/// protocol version 16.
+#[tokio::test]
+async fn should_activate_a_transition_naming_a_p2pqsh_address_at_protocol_version_16() {
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
+    let mut signer = TestAddressSigner::new();
+    let p2pkh_input = signer.add_p2pkh([1u8; 32]);
+    let set_input = signer.add_p2pqsh(1, &[(ML_DSA, [1; 32])], &[0]);
+    for (input, output) in [
+        (set_input, PlatformAddress::P2pkh([99u8; 20])),
+        (p2pkh_input, PlatformAddress::P2pqsh([99u8; 32])),
+    ] {
+        let state_transition = AddressFundsTransferTransitionV0::try_from_inputs_with_signer(
+            [(input, (1u32, 1000u64))].into(),
+            [(output, 900u64)].into(),
+            vec![],
+            &signer,
+            0,
+            version_16,
+        )
+        .await
+        .expect("should create signed transition");
+        assert_eq!(state_transition.active_version_range(), 16..=16);
+        let bytes = state_transition
+            .serialize_to_bytes()
+            .expect("expected to serialize");
+        assert!(matches!(
+            StateTransition::deserialize_from_bytes_untrusted_in_version(&bytes, version_15),
+            Err(ProtocolError::StateTransitionError(_))
+        ));
+        assert_eq!(
+            StateTransition::deserialize_from_bytes_untrusted_in_version(&bytes, version_16)
+                .expect("expected to decode at protocol version 16"),
+            state_transition
+        );
+    }
 }

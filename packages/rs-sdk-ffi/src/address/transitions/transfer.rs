@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::panic::{self, AssertUnwindSafe};
 
 use crate::sdk::SDKWrapper;
-use crate::signer::p2pqkh_signing_not_supported;
+use crate::signer::post_quantum_address_signing_not_supported;
 use crate::types::{
     DashSDKAddressInfoEntry, DashSDKAddressInfoMap, DashSDKAddressTransferInput,
     DashSDKAddressTransferOutput, SDKHandle,
@@ -34,8 +34,8 @@ impl AddressSigner {
         Self::default()
     }
 
-    /// Adds the private key of `address`. Refuses a `P2pqkh` address: this
-    /// signer holds ECDSA keys only.
+    /// Adds the private key of `address`. Refuses a `P2pqkh` or `P2pqsh`
+    /// address: this signer holds ECDSA keys only.
     pub fn add_key(
         &mut self,
         address: &PlatformAddress,
@@ -47,13 +47,15 @@ impl AddressSigner {
     }
 }
 
-/// The 20-byte hash the keys are stored under, or an error for a `P2pqkh`
-/// address.
+/// The 20-byte hash the keys are stored under, or an error for a `P2pqkh` or
+/// `P2pqsh` address.
 fn address_hash(address: &PlatformAddress) -> Result<&[u8; 20], ProtocolError> {
     match address {
         PlatformAddress::P2pkh(hash) => Ok(hash),
         PlatformAddress::P2sh(hash) => Ok(hash),
-        PlatformAddress::P2pqkh(_) => Err(p2pqkh_signing_not_supported()),
+        PlatformAddress::P2pqkh(_) | PlatformAddress::P2pqsh(_) => {
+            Err(post_quantum_address_signing_not_supported())
+        }
     }
 }
 
@@ -358,19 +360,22 @@ mod tests {
     }
 
     #[test]
-    fn should_refuse_the_key_of_a_p2pqkh_address() {
+    fn should_refuse_the_key_of_a_post_quantum_address() {
         let mut signer = AddressSigner::new();
-        let address = PlatformAddress::P2pqkh([0x22; 32]);
-
-        let error = signer
-            .add_key(&address, private_key())
-            .expect_err("a P2pqkh address must be refused");
-        assert!(error.to_string().contains("post-quantum"));
-        assert!(!signer.can_sign_with(&address));
+        for address in [
+            PlatformAddress::P2pqkh([0x22; 32]),
+            PlatformAddress::P2pqsh([0x23; 32]),
+        ] {
+            let error = signer
+                .add_key(&address, private_key())
+                .expect_err("a post-quantum address must be refused");
+            assert!(error.to_string().contains("post-quantum"));
+            assert!(!signer.can_sign_with(&address));
+        }
     }
 
     #[tokio::test]
-    async fn should_refuse_to_sign_for_a_p2pqkh_address_and_still_sign_p2pkh() {
+    async fn should_refuse_to_sign_for_a_post_quantum_address_and_still_sign_p2pkh() {
         let mut signer = AddressSigner::new();
         let p2pkh = PlatformAddress::P2pkh([0x33; 20]);
         signer
@@ -383,11 +388,15 @@ mod tests {
             .expect("P2pkh signs");
         assert!(matches!(witness, AddressWitness::P2pkh { .. }));
 
-        let p2pqkh = PlatformAddress::P2pqkh([0x33; 32]);
-        let error = signer
-            .sign_create_witness(&p2pqkh, b"data")
-            .await
-            .expect_err("a P2pqkh address must be refused");
-        assert!(error.to_string().contains("post-quantum"));
+        for address in [
+            PlatformAddress::P2pqkh([0x33; 32]),
+            PlatformAddress::P2pqsh([0x34; 32]),
+        ] {
+            let error = signer
+                .sign_create_witness(&address, b"data")
+                .await
+                .expect_err("a post-quantum address must be refused");
+            assert!(error.to_string().contains("post-quantum"));
+        }
     }
 }

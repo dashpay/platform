@@ -1,4 +1,4 @@
-use crate::address_funds::AddressPublicKey;
+use crate::address_funds::{AddressKeySet, AddressPublicKey};
 use crate::identity::KeyType;
 use std::collections::BTreeMap;
 
@@ -45,16 +45,38 @@ pub struct AddressWitnessVerificationOperations {
     pub public_key_hash_blocks: u16,
 }
 
-/// The number of blocks SHA-256 processes for a message of `len` bytes: the message, one
-/// byte of padding and the eight bytes of its length, in blocks of 64 bytes.
-fn sha256_blocks(len: usize) -> u16 {
-    u16::try_from((len + 9).div_ceil(64)).unwrap_or(u16::MAX)
-}
-
 impl AddressWitnessVerificationOperations {
     /// Create a new empty operations tracker
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The number of blocks SHA-256 processes for a message of `len` bytes: the message, one
+    /// byte of padding and the eight bytes of its length, in blocks of 64 bytes.
+    pub fn sha256_blocks(len: usize) -> u16 {
+        u16::try_from((len + 9).div_ceil(64)).unwrap_or(u16::MAX)
+    }
+
+    /// Counts one signature of a key of a `P2pqsh` set over `signable_bytes_len` signable
+    /// bytes. A post-quantum key is counted by its key type. An ECDSA key is counted as an
+    /// ECDSA verification, with the double SHA-256 of the signing context and the signable
+    /// bytes it signs: unlike the hash of a P2PKH or a P2SH witness, that hash is taken for
+    /// each such key.
+    pub fn count_key_set_signature(&mut self, key_type: KeyType, signable_bytes_len: usize) {
+        if AddressKeySet::is_post_quantum_key_type(key_type) {
+            let count = self
+                .keyed_signature_verifications
+                .entry(key_type)
+                .or_default();
+            *count = count.saturating_add(1);
+        } else {
+            self.ecdsa_signature_verifications =
+                self.ecdsa_signature_verifications.saturating_add(1);
+            self.message_hash_count = self.message_hash_count.saturating_add(1);
+            self.signable_bytes_len = self
+                .signable_bytes_len
+                .max(AddressKeySet::ecdsa_signed_size(signable_bytes_len));
+        }
     }
 
     /// Operations for a single P2PKH witness verification
@@ -95,7 +117,7 @@ impl AddressWitnessVerificationOperations {
     pub fn for_p2pqkh(public_key: &AddressPublicKey) -> Self {
         Self {
             keyed_signature_verifications: [(public_key.key_type(), 1)].into(),
-            public_key_hash_blocks: sha256_blocks(public_key.hashed_size()),
+            public_key_hash_blocks: Self::sha256_blocks(public_key.hashed_size()),
             ..Default::default()
         }
     }
