@@ -58,8 +58,6 @@ struct Containers<'a> {
     last_within: Vec<usize>,
     /// Each map or list held, by its holder and its place among the holder's entries.
     held: Vec<(usize, usize, usize)>,
-    /// How many entries each has, those holding no other value counted.
-    entries: Vec<usize>,
     /// Each `$ref` holding a text, with the map it is an entry of.
     references: Vec<(usize, &'a str)>,
 }
@@ -83,7 +81,6 @@ impl<'a> Containers<'a> {
             height: Vec::new(),
             last_within: Vec::new(),
             held: Vec::new(),
-            entries: Vec::new(),
             references: Vec::new(),
         };
         let top = top.read();
@@ -114,7 +111,6 @@ impl<'a> Containers<'a> {
             }
             match value {
                 Written::Map(entries) => {
-                    containers.entries.push(entries.len());
                     for (place, (key, value)) in entries.into_iter().enumerate() {
                         let value = value.read();
                         if key == REF {
@@ -133,7 +129,6 @@ impl<'a> Containers<'a> {
                     }
                 }
                 Written::Array(elements) => {
-                    containers.entries.push(elements.len());
                     for (place, element) in elements.into_iter().enumerate() {
                         let element = element.read();
                         if is_nested(&element) {
@@ -145,7 +140,7 @@ impl<'a> Containers<'a> {
                         }
                     }
                 }
-                Written::Scalar(_) | Written::Of(_) => containers.entries.push(0),
+                Written::Scalar(_) | Written::Of(_) => {}
             }
         }
         containers.held.sort_unstable();
@@ -184,19 +179,19 @@ impl<'a> Containers<'a> {
             .try_fold(0, |container, position| self.held_at(container, *position))
     }
 
-    /// What stands at `place`, told from the maps and lists read and not from the value
-    /// there, which may be as wide as the whole: a map or a list, or a value holding no other,
-    /// which is an entry of the map or list holding it that is neither. `None` where no value
-    /// stands there.
+    /// What stands at `place`, a place a pointer was followed to, told from the maps and
+    /// lists read and not from the value there, which may be as wide as the whole: a map or a
+    /// list, or, being neither, a value holding no other. `None` where a value on the way is
+    /// no map or list, which no pointer followed a segment at a time comes to.
     fn standing_at(&self, place: &[usize]) -> Option<Reached> {
         let Some((last, way)) = place.split_last() else {
             return Some(Reached::Container(0));
         };
         let holder = self.at(way)?;
-        match self.held_at(holder, *last) {
-            Some(container) => Some(Reached::Container(container)),
-            None => (*last < self.entries[holder]).then_some(Reached::Scalar),
-        }
+        Some(
+            self.held_at(holder, *last)
+                .map_or(Reached::Scalar, Reached::Container),
+        )
     }
 
     /// For each map or list, whether it is one of `reached` or stands within one.
@@ -937,8 +932,9 @@ mod tests {
         }
     }
 
-    /// What stands at a place is told from the maps and lists read: a map or a list, a value
-    /// holding no other, or nothing where the map or list there has no such entry.
+    /// What stands at a place a pointer was followed to is told from the maps and lists read:
+    /// a map or a list, or a value holding no other. A place past a value holding no other is
+    /// none.
     #[test]
     fn should_tell_what_stands_at_a_place_without_reading_it() {
         let value = map(vec![
@@ -952,10 +948,8 @@ mod tests {
         assert_eq!(containers.standing_at(&[1]), Some(Reached::Container(1)));
         assert_eq!(containers.standing_at(&[1, 0]), Some(Reached::Scalar));
         assert_eq!(containers.standing_at(&[1, 1]), Some(Reached::Container(2)));
-        assert_eq!(containers.standing_at(&[2]), None);
-        assert_eq!(containers.standing_at(&[1, 2]), None);
         assert_eq!(containers.standing_at(&[0, 0]), None);
-        assert_eq!(containers.standing_at(&[1, 1, 0]), None);
+        assert_eq!(containers.standing_at(&[1, 0, 0]), None);
     }
 
     /// What the definitions refer to outside them is the document type's own: the same
