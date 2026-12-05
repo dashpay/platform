@@ -3,6 +3,7 @@ mod v0;
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
+use crate::verify::contract::ProvedContractBytes;
 use crate::verify::RootHash;
 use dpp::data_contract::DataContract;
 use dpp::prelude::Identifier;
@@ -11,6 +12,11 @@ use dpp::version::PlatformVersion;
 /// One verified page of the contract enumeration: `(contract id, contract)` rows in ascending
 /// contract id order. The contract is `None` on an ids-only page.
 pub type DataContractsByRangePage = Vec<(Identifier, Option<DataContract>)>;
+
+/// One verified page of the contract enumeration whose contracts are not read:
+/// `(contract id, contract bytes)` rows in ascending contract id order. The bytes are `None`
+/// on an ids-only page.
+pub type DataContractsByRangeBytesPage = Vec<(Identifier, Option<ProvedContractBytes>)>;
 
 impl Drive {
     /// Verifies a proof of one page of the contract enumeration (`getDataContractsByRange`).
@@ -60,6 +66,47 @@ impl Drive {
             ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "verify_contracts_by_range".to_string(),
+                known_versions: vec![0],
+                received: version,
+            })),
+        }
+    }
+
+    /// Verifies a proof of one page of the contract enumeration, as
+    /// [`Self::verify_contracts_by_range`] does, and gives the bytes of each contract, not
+    /// read: a caller checks the root against a signed one before it builds a contract from
+    /// them.
+    ///
+    /// Build each row's contract with [`ProvedContractBytes::into_contract_proved_under`] and
+    /// the row's contract id: it holds the contract to the id of the subtree it was proved
+    /// under, which [`Self::verify_contracts_by_range`] checks and this does not, since it
+    /// reads no contract.
+    ///
+    /// The parameters are those of [`Self::verify_contracts_by_range`], and the same
+    /// generation of the method verifies.
+    pub fn verify_contracts_by_range_bytes(
+        proof: &[u8],
+        start_at: Option<([u8; 32], bool)>,
+        limit: u16,
+        ids_only: bool,
+        platform_version: &PlatformVersion,
+    ) -> Result<(RootHash, DataContractsByRangeBytesPage), Error> {
+        match platform_version
+            .drive
+            .methods
+            .verify
+            .contract
+            .verify_contracts_by_range
+        {
+            0 => Drive::verify_contracts_by_range_bytes_v0(
+                proof,
+                start_at,
+                limit,
+                ids_only,
+                platform_version,
+            ),
+            version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method: "verify_contracts_by_range_bytes".to_string(),
                 known_versions: vec![0],
                 received: version,
             })),
