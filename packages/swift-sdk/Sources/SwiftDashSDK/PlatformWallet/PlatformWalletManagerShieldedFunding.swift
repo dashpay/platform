@@ -410,7 +410,8 @@ extension PlatformWalletManager {
     /// action, without a `DRIVE_SHIELDED_SNAPSHOT` genesis ingest.
     ///
     /// Batches run serially and each waits for proven execution, so a
-    /// 250-note seed is ~42 batches and can take an hour or more. `progress`
+    /// 250-note seed from an empty pool is 16 batches from protocol version
+    /// 16 (about 42 before it) and can take a long time. `progress`
     /// is invoked before and after each batch with the live counters; it is
     /// called from a background worker thread, so hop to your own UI executor
     /// inside the handler if you touch UI state.

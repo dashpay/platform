@@ -3380,8 +3380,8 @@ unsafe fn platform_wallet_manager_shielded_resume_fund_from_asset_lock_inner(
 /// `MnemonicResolverHandle` — the raw key never crosses the FFI boundary.
 ///
 /// Batches run serially; each waits for proven execution before the next
-/// starts (so a 250-note seed is roughly 42 batches and can take an hour
-/// or more).
+/// starts (so a 250-note seed from an empty pool is 16 batches from
+/// protocol version 16, about 42 before it, and can take a long time).
 /// `progress_fn`, when non-null, is invoked before and after each batch
 /// with the live counters so the host can render a progress UI. It is
 /// called from a background worker thread — the host trampoline is
