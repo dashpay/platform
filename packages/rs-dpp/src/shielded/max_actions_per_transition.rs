@@ -6,8 +6,8 @@ use platform_version::version::PlatformVersion;
 /// transition fits `max_state_transition_size`. A spend carries one action per note, so this is
 /// also the most notes one spend can take.
 ///
-/// From protocol version 16 the action cap binds: 16 actions take about 45.9 KB of the 80 KiB
-/// limit. Through protocol version 15 the size limit binds: with the 20 KiB limit 6 actions fit
+/// From protocol version 16 the action cap binds: 16 actions take about 45.9 KB of the 65,535
+/// byte limit. Through protocol version 15 the size limit binds: with the 20 KiB limit 6 actions fit
 /// (about 19 KB) and 7 do not (about 21.7 KB). The size of a transition is its fixed part
 /// (`shielded_transition_fixed_wire_size`) plus `shielded_action_wire_size` per action, both
 /// measured and held in `platform_version.system_limits`; the fixed part differs by a few dozen
@@ -35,7 +35,7 @@ pub fn max_shielded_actions_per_transition(platform_version: &PlatformVersion) -
 /// the 20,480 B limit of protocol versions up to 15), so where the size limit binds a lock with
 /// many inputs fits fewer actions. The bound adds the proof's own serialized length to the fixed
 /// part, so it holds for any proof; it counts the ChainLock proof already inside
-/// `shielded_transition_fixed_wire_size` twice, a few dozen bytes. Under the 81,920 B limit of
+/// `shielded_transition_fixed_wire_size` twice, a few dozen bytes. Under the 65,535 B limit of
 /// protocol version 16 a lock of 100 inputs, the most an InstantSend proof may have, still
 /// carries the 16 actions of the cap.
 ///
@@ -72,7 +72,7 @@ mod tests {
     }
 
     /// The wire-size model of the latest protocol version: the measured per-action and fixed
-    /// sizes, under which the 16 actions of the cap fit the 80 KiB limit, so the cap is the
+    /// sizes, under which the 16 actions of the cap fit the 65,535 byte limit, so the cap is the
     /// bound.
     #[test]
     fn should_pin_the_shielded_wire_size_model_of_the_latest_version() {

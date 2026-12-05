@@ -45,7 +45,7 @@ use crate::PlatformWalletError;
 /// on `platform_version`. Through protocol version 15 that is bounded by the transition size
 /// limit (`system_limits.max_state_transition_size`, 20,480 bytes there) and not by the
 /// consensus action cap, because the Halo 2 proof grows with the action count; from protocol
-/// version 16 the limit is 81,920 bytes and the cap is the bound. See
+/// version 16 the limit is 65,535 bytes and the cap is the bound. See
 /// [`max_shielded_actions_per_transition`] for the measured sizes. Where the size binds, a lock
 /// whose InstantSend proof is large (many funding inputs) carries a smaller batch, sized once
 /// its proof is known (`shielded_fund_from_asset_lock`).

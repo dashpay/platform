@@ -379,7 +379,7 @@ describe('ConfigFileJsonRepository', () => {
 
       // No stored option changes, so only the migration entry makes dashmate write
       // the service configs again.
-      expect(rendered?.split('\n')).to.include('max-tx-bytes = 81920');
+      expect(rendered?.split('\n')).to.include('max-tx-bytes = 65535');
       expect(semver.gte(configFile.getConfigFormatVersion(), '5.2.0-dev.1')).to.equal(true);
     });
 

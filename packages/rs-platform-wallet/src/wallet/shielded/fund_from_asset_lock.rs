@@ -1618,7 +1618,7 @@ mod tests {
         // The fee is priced from the requested batch alone, whichever proof carries it.
         assert_eq!(shield_from_asset_lock_num_actions(full_batch), 6);
 
-        // From protocol version 16 a transition is up to 81,920 bytes: the InstantSend proof
+        // From protocol version 16 a transition is up to 65,535 bytes: the InstantSend proof
         // with the most inputs a lock may have carries the full batch of 16 actions.
         assert!(!instant_proof_cannot_carry_batch(
             15,

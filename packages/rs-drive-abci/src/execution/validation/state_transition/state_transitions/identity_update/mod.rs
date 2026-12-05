@@ -6255,7 +6255,7 @@ mod tests {
             );
         }
 
-        /// From protocol version 16 a state transition is up to 81,920 bytes and holds three
+        /// From protocol version 16 a state transition is up to 65,535 bytes and holds three
         /// signatures of the type: the same identity adds two keys of the type in one update,
         /// which carries 23,568 bytes of signatures. Protocol version 15 holds a transition to
         /// 20,480 bytes, so the same bytes are refused there for their size before anything in

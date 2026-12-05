@@ -208,7 +208,7 @@ pub struct SystemLimits {
     /// (protocol version 14) and never reached before.
     pub max_property_constraint_aggregates: u16,
     /// Max size of a serialized state transition in bytes: 20,480 through protocol version 15
-    /// and 81,920 from `SYSTEM_LIMITS_V6` (protocol version 16). Read by
+    /// and 65,535 from `SYSTEM_LIMITS_V6` (protocol version 16). Read by
     /// `decode_raw_state_transitions` 0 and 1, which refuse a larger one before decoding it,
     /// and by `validate_state_transition_size`, the same check for clients.
     ///

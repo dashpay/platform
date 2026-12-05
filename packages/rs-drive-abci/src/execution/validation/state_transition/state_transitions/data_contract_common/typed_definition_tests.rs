@@ -1808,9 +1808,10 @@ fn add_dense_document_types_over_the_stored_size_cap(
         .insert("denseLast".to_string(), dense_definition(100));
     let wire_size = encoded_size(carried);
     assert!(wire_size > max_serialized_size() as u64);
-    // Room left for the rest of the transition: its signature, nonce and key id
+    // Only a few hundred bytes are left for the rest of the transition (its signature, nonce
+    // and key id): `check_tx` refusing it for the cap rather than for its size shows it fits.
     assert!(
-        wire_size + 1_000 < max_state_transition_size(DEFINITIONS_VERSION),
+        wire_size < max_state_transition_size(DEFINITIONS_VERSION),
         "the transition carries {wire_size} bytes"
     );
 }
@@ -1972,9 +1973,9 @@ async fn should_register_a_create_whose_schemas_would_be_over_the_size_drive_sto
     assert_admitted(&create_dense_at_16().await);
 }
 
-/// From protocol version 16 a transition takes up to 81,920 bytes, more than the 65,000 Drive
-/// stores a contract in, where the 20,480 bytes of a transition before held a carried contract
-/// far under that cap. A create carrying definitions up to the cap, three times what a
+/// From protocol version 16 a transition takes up to 65,535 bytes, a little more than the 65,000
+/// Drive stores a contract in, where the 20,480 bytes of a transition before held a carried
+/// contract far under that cap. A create carrying definitions up to the cap, three times what a
 /// transition carried before, is admitted and stored, alike in `check_tx` and a block.
 #[tokio::test]
 async fn should_register_a_create_carrying_definitions_up_to_the_size_drive_stores_a_contract_at() {

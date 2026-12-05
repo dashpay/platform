@@ -1,5 +1,5 @@
 //! End-to-end coverage for the size a state transition may take
-//! (`max_state_transition_size`): 81,920 bytes from protocol version 16 and
+//! (`max_state_transition_size`): 65,535 bytes from protocol version 16 and
 //! 20,480 before. A document create is built to the byte, so each test holds a
 //! real transition at the limit, which check_tx admits and a block executes,
 //! and one a single byte longer, which both refuse for its size without a fee.
@@ -24,7 +24,7 @@ mod transition_size_tests {
     use simple_signer::signer::SimpleSigner;
 
     /// The most bytes a state transition takes from protocol version 16.
-    const LIMIT_FROM_VERSION_16: usize = 81_920;
+    const LIMIT_FROM_VERSION_16: usize = 65_535;
     /// The most bytes a state transition takes through protocol version 15.
     const LIMIT_THROUGH_VERSION_15: usize = 20_480;
 
@@ -271,23 +271,23 @@ mod transition_size_tests {
             .len()
     }
 
-    /// From protocol version 16 a state transition takes up to 81,920 bytes: a document create
-    /// of exactly that size is admitted and executed, and one of 81,921 bytes is refused.
+    /// From protocol version 16 a state transition takes up to 65,535 bytes: a document create
+    /// of exactly that size is admitted and executed, and one of 65,536 bytes is refused.
     #[tokio::test]
-    async fn should_accept_a_transition_of_81920_bytes_and_refuse_one_byte_more() {
+    async fn should_accept_a_transition_of_65535_bytes_and_refuse_one_byte_more() {
         let fixture = BlobFixture::new(PlatformVersion::latest());
 
         let at_the_limit = fixture.create_of_size(LIMIT_FROM_VERSION_16, 1).await;
-        assert_eq!(serialized_size(&at_the_limit), 81_920);
+        assert_eq!(serialized_size(&at_the_limit), 65_535);
         fixture.assert_accepted(&at_the_limit);
 
         let one_byte_more = fixture.create_of_size(LIMIT_FROM_VERSION_16 + 1, 2).await;
-        assert_eq!(serialized_size(&one_byte_more), 81_921);
+        assert_eq!(serialized_size(&one_byte_more), 65_536);
         fixture.assert_refused_for_its_size(&one_byte_more, LIMIT_FROM_VERSION_16);
     }
     /// Protocol version 15 keeps its limit of 20,480 bytes: a document create of exactly that
     /// size is admitted and executed there, one of 20,481 bytes is refused, and so is one of
-    /// the 81,920 bytes protocol version 16 admits.
+    /// the 65,535 bytes protocol version 16 admits.
     #[tokio::test]
     async fn should_refuse_a_transition_over_20480_bytes_at_protocol_version_15() {
         let fixture =

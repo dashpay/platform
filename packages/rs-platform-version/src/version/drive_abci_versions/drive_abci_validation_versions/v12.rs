@@ -21,8 +21,9 @@ use super::{
 ///   40206). Drive lists an identity once under such a key's hash and cannot write it twice.
 /// - `sha256_block_count`, 1 rather than 0: a hash is charged for the whole SHA-256 blocks of
 ///   its full length, where version 0 narrowed the length to 16 bits first. The count is the
-///   same for every length up to 65,535 bytes; a transition of this version reaches 81,920
-///   bytes, past which version 0 counted a fraction of the blocks, or none.
+///   same for every length up to 65,535 bytes. Past it version 0 counted a fraction of the
+///   blocks, or none: a transition is held within 16 bits, but a stored document a moderator's
+///   deletion or restore hashes is not.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         state_transitions: DriveAbciStateTransitionValidationVersions {

@@ -29,8 +29,9 @@ pub struct DriveAbciValidationVersions {
     /// How many SHA-256 blocks a hash of a number of bytes is charged for
     /// (`sha256_block_count` in drive-abci): 0 narrows the length to 16 bits before dividing
     /// it by the block size, which counts every length up to 65,535 bytes right and wraps
-    /// past it; 1, from protocol version 16, whose transitions reach 81,920 bytes, divides
-    /// first and holds the count at `u16::MAX`.
+    /// past it; 1, from protocol version 16, divides first and holds the count at `u16::MAX`.
+    /// The transition size keeps signable bytes within 16 bits at every version, but a stored
+    /// document a moderator's deletion or restore hashes is not held to it.
     pub sha256_block_count: FeatureVersion,
     pub penalties: PenaltyAmounts,
     pub event_constants: DriveAbciValidationConstants,

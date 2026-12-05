@@ -59,9 +59,9 @@ use serde::{Deserialize, Serialize};
 // identifiers claim what they encode. A stored action copies its containers
 // from the transition that proposed it and is smaller than that transition
 // (which also carries its signature and the token id), and a transition is at
-// most `max_state_transition_size` bytes (81,920 from protocol version 16,
-// 20,480 before), so no stored action claims more than 81,920 / 13 * 80, about
-// 504,000 bytes. 1,048,576 (1 MiB) leaves more than twice that. It was 262,144
+// most `max_state_transition_size` bytes (65,535 from protocol version 16,
+// 20,480 before), so no stored action claims more than 65,535 / 13 * 80, about
+// 403,300 bytes. 1,048,576 (1 MiB) leaves more than twice that. It was 262,144
 // while a transition was at most 20,480 bytes.
 //
 // The derive takes the budget as a literal, so it cannot live in
@@ -265,7 +265,7 @@ mod deserialize_limit_tests {
     /// signature and the token id, so no stored action encodes in more than
     /// `max_state_transition_size` bytes.
     /// For each container a group action can hold, the one packing the most
-    /// entries into that size decodes with every decoder. At 81,920 bytes the
+    /// entries into that size decodes with every decoder. At 65,535 bytes the
     /// three maps each claim more than the budget of 100,000 that was sized
     /// from bytes read, and more than the 262,144 that held while a transition
     /// was at most 20,480 bytes; a note claims the bytes it encodes.

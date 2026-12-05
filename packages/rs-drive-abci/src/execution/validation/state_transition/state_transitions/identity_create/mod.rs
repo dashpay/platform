@@ -4016,7 +4016,7 @@ mod tests {
             }
         }
 
-        /// From protocol version 16 a state transition is up to 81,920 bytes, so an identity
+        /// From protocol version 16 a state transition is up to 65,535 bytes, so an identity
         /// create registering three SLH_DSA_SHA2_128S keys, with their three proofs of
         /// possession of 7,856 bytes, fits one: check_tx admits it and a block creates the
         /// identity with the three keys. Protocol version 15 holds a transition to 20,480

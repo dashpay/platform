@@ -305,7 +305,7 @@ async fn seed_pool_batch_fits_max_state_transition_size() {
     // 8,294 B, 6 → 19,018 B, 7 → 21,699 B, over the limit). Pin the largest
     // seeding batch under `system_limits.max_state_transition_size` so a
     // proof- or action-encoding size change that breaks seeding fails here
-    // instead of on a devnet. From protocol version 16 the limit is 80 KiB
+    // instead of on a devnet. From protocol version 16 the limit is 65,535 bytes
     // and the batch is the cap's 16 actions, built and measured in
     // `seed_pool_batch_with_an_instant_proof_fits_max_state_transition_size`.
     use crate::serialization::PlatformSerializable;
@@ -395,7 +395,7 @@ fn make_instant_asset_lock_proof_with_signed_inputs(inputs: u32) -> AssetLockPro
 /// transition within `max_state_transition_size`, whatever the number of inputs. Each size
 /// measured here is of a built, serialized `ShieldFromAssetLock` of 6 actions (1 input:
 /// 19,420 B, 7: 20,528 B, 20: 22,920 B, 100: 37,640 B against the 20,480 B limit of protocol
-/// versions up to 15, which is where the size binds). Under the 81,920 B limit of protocol
+/// versions up to 15, which is where the size binds). Under the 65,535 B limit of protocol
 /// version 16 the lock with the most inputs an Instant proof may have still carries the 16
 /// actions of the cap.
 #[tokio::test]

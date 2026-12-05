@@ -281,31 +281,40 @@ mod tests {
         }
     }
 
-    /// At protocol version 15 sixteen entries of the largest size are valid entries, but 64 KiB
-    /// is far over the 20,480 bytes of a transition there, so the build is refused before
-    /// proving.
+    /// Sixteen entries of the largest size are valid entries, but their 65,536 bytes alone are
+    /// over the size of a transition, 20,480 at protocol version 15 and 65,535 from 16, so the
+    /// build is refused before proving.
     #[test]
-    fn should_refuse_a_transition_over_the_size_limit_before_proving_at_protocol_version_15() {
-        let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
-        let limits = &platform_version.system_limits;
-        let entries = largest_entries(platform_version);
-        assert!(validate_private_document_create_entries(&entries, platform_version).is_valid());
-        match build_with_on(entries, platform_version) {
-            Err(ProtocolError::ShieldedBuildError(message)) => assert!(
-                message.contains(&format!("maximum {}", limits.max_state_transition_size)),
-                "{message}"
-            ),
-            other => panic!("expected the size refusal, got {other:?}"),
+    fn should_refuse_a_transition_over_the_size_limit_before_proving() {
+        for protocol_version in [15, 16] {
+            let platform_version =
+                PlatformVersion::get(protocol_version).expect("expected the protocol version");
+            let limits = &platform_version.system_limits;
+            let entries = largest_entries(platform_version);
+            assert!(
+                validate_private_document_create_entries(&entries, platform_version).is_valid()
+            );
+            match build_with_on(entries, platform_version) {
+                Err(ProtocolError::ShieldedBuildError(message)) => assert!(
+                    message.contains(&format!("maximum {}", limits.max_state_transition_size)),
+                    "protocol version {protocol_version}: {message}"
+                ),
+                other => panic!(
+                    "protocol version {protocol_version}: expected the size refusal, got {other:?}"
+                ),
+            }
         }
     }
 
-    /// From protocol version 16 a transition is up to 81,920 bytes, and the same sixteen
-    /// entries fit it with their two actions, so the build goes on to prove.
+    /// From protocol version 16 thirteen entries of the largest size fit a transition with their
+    /// two actions, where two did at protocol version 15, so the build goes on to prove.
     #[test]
     #[should_panic(expected = "the build must refuse the entries before proving")]
-    fn should_reach_the_prover_with_sixteen_entries_of_the_largest_size() {
+    fn should_reach_the_prover_with_thirteen_entries_of_the_largest_size() {
         let platform_version = PlatformVersion::latest();
-        let _ = build_with(largest_entries(platform_version));
+        let mut entries = largest_entries(platform_version);
+        entries.truncate(13);
+        let _ = build_with(entries);
     }
 
     #[test]

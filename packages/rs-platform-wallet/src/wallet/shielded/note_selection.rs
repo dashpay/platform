@@ -126,7 +126,7 @@ fn token_purchase_wire_size(fee_actions: usize) -> Result<u64, ProtocolError> {
 /// which every node and DAPI enforce. Through protocol version 15 the size binds first: the
 /// token bundle's two-action proof and a four-action fee proof alone take 19,072 of the 20,480
 /// bytes, so a purchase pays from three notes at most. From protocol version 16 a transition
-/// is up to 81,920 bytes and the action cap binds: sixteen notes. A purchase needing more is
+/// is up to 65,535 bytes and the action cap binds: sixteen notes. A purchase needing more is
 /// refused before anything is reserved or proved.
 pub fn max_token_purchase_fee_notes(
     platform_version: &PlatformVersion,
@@ -1188,7 +1188,7 @@ mod tests {
 
     /// Through protocol version 15 a token purchase pays from three notes at most: with the
     /// token bundle's two-action proof, a fee bundle of three actions fits the 20,480-byte
-    /// transition limit and one of four does not. From protocol version 16 the limit is 81,920
+    /// transition limit and one of four does not. From protocol version 16 the limit is 65,535
     /// bytes, a fee bundle of the action cap fits it, and the cap is the bound.
     #[test]
     fn should_bound_a_token_purchase_to_the_notes_that_fit_the_size_limit() {
@@ -1976,7 +1976,7 @@ mod tests {
         }
     }
 
-    /// From protocol version 16 a transition is up to 81,920 bytes and the action cap bounds a
+    /// From protocol version 16 a transition is up to 65,535 bytes and the action cap bounds a
     /// spend: of 20 equal notes a sweep plans 16, and an amount that needs 17 is refused with a
     /// maximum of 16.
     #[test]

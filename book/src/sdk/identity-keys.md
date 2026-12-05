@@ -194,7 +194,7 @@ It follows the rules of `ML_DSA_65`: active from protocol version 16, registered
 `AUTHENTICATION` or `TRANSFER` and refused for `ENCRYPTION` and `DECRYPTION` (10540), with
 its own emergency switch, `KeyTypeSlhDsaSha2128s`.
 
-A state transition is at most 81,920 bytes from protocol version 16, the version the key type
+A state transition is at most 65,535 bytes from protocol version 16, the version the key type
 exists from. That holds more signatures of this type than a transition may add keys: an
 identity create registers up to six keys of the type, and an update signed with an
 `SLH_DSA_SHA2_128S` key adds up to six more, about 55,300 bytes with its own signature. A
@@ -230,7 +230,7 @@ with `SignatureShouldNotBePresentError`. Adding one therefore checks no signatur
 charged for one, while a signature made with the key is charged 105,000 credits. It is held
 to the purposes of the key it is the hash of, so it is refused for `ENCRYPTION` and
 `DECRYPTION` as well, and it has its own emergency switch, `KeyTypeMlDsa65Hash256`. A transition signed this way is 1,952 bytes larger than one
-signed with the full key, which counts against the 81,920 byte limit of a state transition.
+signed with the full key, which counts against the 65,535 byte limit of a state transition.
 An identity update signed either way still has room for the six `ML_DSA_65` keys one update
 may add.
 

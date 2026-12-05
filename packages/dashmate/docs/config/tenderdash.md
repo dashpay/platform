@@ -113,7 +113,7 @@ The mempool handles pending transactions before they are added to blocks:
 | `platform.drive.tenderdash.mempool.ttlNumBlocks` | Time-to-live in number of blocks | `0` | `10` |
 
 Tenderdash's cap on a single transaction (`max-tx-bytes`) is not an option. Dashmate renders
-it as `81920`, the largest state transition Platform admits (from protocol version 16; `20480`
+it as `65535`, the largest state transition Platform admits (from protocol version 16; `20480`
 before), and Drive holds each protocol version to its own size. A node that keeps a smaller
 value does not take larger transactions into its mempool and drops the peers that relay them.
 
