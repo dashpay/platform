@@ -1374,8 +1374,20 @@ final class ErrorHandlingTests: XCTestCase {
             ),
             KeychainSignerCompletionErrorCode.signingKeyUnavailable
         )
+        // A stored private key Rust refused to sign with (not the key's,
+        // wrong size) is unusable too, so key selection skips the key.
+        XCTAssertEqual(
+            keychainSignerCompletionErrorCode(
+                for: .storedPrivateKeyUnusable(keyType: 0, message: "not the key's private key")
+            ),
+            KeychainSignerCompletionErrorCode.signingKeyUnavailable
+        )
         XCTAssertEqual(
             keychainSignerCompletionErrorCode(for: .ffiSignFailed(message: "boom")),
+            KeychainSignerCompletionErrorCode.generic
+        )
+        XCTAssertEqual(
+            keychainSignerCompletionErrorCode(for: .unsupportedKeyType(keyType: 1)),
             KeychainSignerCompletionErrorCode.generic
         )
     }

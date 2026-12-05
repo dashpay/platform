@@ -145,12 +145,95 @@ final class KeychainSignerAdditionalSigningKeysTests: XCTestCase {
         }
     }
 
+    /// A stored private key that is not the requested key's gives no
+    /// signature: Rust refuses it, and the trampoline completes the request
+    /// as `SigningKeyUnavailable`, so key selection treats the key as one
+    /// this signer cannot use.
+    func testPersistedPrivateKeyThatIsNotTheKeysCompletesAsSigningKeyUnavailable() throws {
+        let container = try DashModelContainer.createInMemory()
+        let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+        let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
+
+        let keyOfTheRow = try Secp256k1Primitives.compressedPublicKey(privateKey: Data(repeating: 0x15, count: 32))
+        let persisted = try seedPersistedIdentityKey(
+            container: container,
+            keychain: keychain,
+            privateKey: Data(repeating: 0x16, count: 32),
+            publicKey: keyOfTheRow
+        )
+        defer {
+            _ = keychain.deleteIdentityPrivateKey(
+                walletId: persisted.walletId,
+                derivationPath: persisted.derivationPath
+            )
+        }
+
+        assertStoredPrivateKeyUnusable(
+            signer.signOnDemand(
+                publicKey: keyOfTheRow,
+                keyType: KeyType.ecdsaSecp256k1.rawValue,
+                data: Data("not-this-key".utf8)
+            ),
+            keyType: KeyType.ecdsaSecp256k1.rawValue
+        )
+    }
+
+    /// A scoped key registered under another key's bytes is refused the same
+    /// way, inside the scope.
+    func testScopedKeyThatIsNotTheRequestedKeysCompletesAsSigningKeyUnavailable() async throws {
+        let container = try DashModelContainer.createInMemory()
+        let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+        let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
+
+        let requested = try Secp256k1Primitives.compressedPublicKey(privateKey: Data(repeating: 0x17, count: 32))
+        await signer.withAdditionalSigningKeys([
+            (publicKey: requested, privateKey: Data(repeating: 0x18, count: 32)),
+        ]) {
+            assertStoredPrivateKeyUnusable(
+                signer.signOnDemand(
+                    publicKey: requested,
+                    keyType: KeyType.ecdsaSecp256k1.rawValue,
+                    data: Data("scoped".utf8)
+                ),
+                keyType: KeyType.ecdsaSecp256k1.rawValue
+            )
+        }
+    }
+
+    /// A scoped key asked for with the platform-address tag (0xFF, not an
+    /// identity key type) signs as it always has: the 65-byte ECDSA
+    /// signature of the stored scalar, which Rust's identity-key signer
+    /// would refuse to make for that tag.
+    func testScopedKeyAskedForWithThePlatformAddressTagSignsAsBefore() async throws {
+        let container = try DashModelContainer.createInMemory()
+        let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+        let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
+
+        let privateKey = Data(repeating: 0x19, count: 32)
+        let publicKey = try Secp256k1Primitives.compressedPublicKey(privateKey: privateKey)
+        let addressHash = try XCTUnwrap(Data(hexString: KeychainManager.computePublicKeyHashHex(publicKey)))
+        let message = Data("platform-address".utf8)
+        let expected = try RawKeySigner.sign(data: message, privateKey: privateKey, network: .testnet)
+
+        await signer.withAdditionalSigningKeys([
+            (publicKey: addressHash, privateKey: privateKey),
+        ]) {
+            XCTAssertTrue(signer.canSign(publicKey: addressHash, keyType: 0xFF))
+            let result = signer.signOnDemand(publicKey: addressHash, keyType: 0xFF, data: message)
+            guard case .success(let signature) = result else {
+                return XCTFail("expected signature, got \(result)")
+            }
+            XCTAssertEqual(signature, expected)
+        }
+    }
+
     private func seedPersistedIdentityKey(
         container: ModelContainer,
         keychain: KeychainManager,
-        privateKey: Data
+        privateKey: Data,
+        publicKey rowPublicKey: Data? = nil
     ) throws -> (publicKey: Data, privateKey: Data, walletId: Data, derivationPath: String) {
-        let publicKey = try Secp256k1Primitives.compressedPublicKey(privateKey: privateKey)
+        let publicKey = try rowPublicKey ?? Secp256k1Primitives.compressedPublicKey(privateKey: privateKey)
         let walletId = Data(repeating: 0xAB, count: 32)
         let derivationPath = "m/9'/1'/5'/0'/0'/0'/0'"
         let metadata = IdentityPrivateKeyMetadata(

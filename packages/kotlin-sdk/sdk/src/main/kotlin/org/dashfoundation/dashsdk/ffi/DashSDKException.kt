@@ -81,4 +81,13 @@ class DashSDKException(
         heldAssetLock?.takeIf { it.size == 36 }?.let(AssetLockBuiltOutPoint::fromRawBytes),
         retryable,
     )
+
+    companion object {
+        /**
+         * `DashSDKErrorCode::CryptoError` in `rs-sdk-ffi/src/error.rs`: a
+         * cryptographic operation failed, for example a stored private key
+         * that is not the key's (`dash_sdk_sign_with_identity_private_key`).
+         */
+        internal const val CODE_CRYPTO_ERROR = 6
+    }
 }
