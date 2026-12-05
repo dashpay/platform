@@ -10,11 +10,13 @@
 //! order, a `$ref` anywhere in them (a property's, or a key `$ref` in a literal or a map of
 //! names) followed as the schema walk follows it.
 
+use super::shared_definitions::SharedDefinitions;
 use super::v2::{
     cycle_error, invalid_ref_error, max_depth_exceeded, not_a_json_pointer, ref_refused,
     unresolved_json_pointer,
 };
 use super::MaxDepthValidationResult;
+use crate::consensus::ConsensusError;
 use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::v0::written::{Written, WrittenShape};
@@ -30,7 +32,20 @@ use platform_version::version::PlatformVersion;
 use std::collections::BTreeSet;
 
 /// The key a schema walk follows a reference under.
-const REF: &str = "$ref";
+pub(super) const REF: &str = "$ref";
+
+#[cfg(test)]
+thread_local! {
+    /// How many times the walk ran on this thread.
+    static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times the walk of a definition ran on this thread, for the tests that hold a
+/// contract to being answered without one walk for each of its document types.
+#[cfg(test)]
+pub(crate) fn definition_walks() -> usize {
+    WALKS.with(|walks| walks.get())
+}
 
 /// The walk of the schema `definition` writes back to with the base schema added, the contract's
 /// `definitions` as its `$defs`: what [`validate_max_depth`](super::validate_max_depth) answers on
@@ -53,7 +68,7 @@ pub(crate) fn validate_definition_max_depth(
     {
         2 => {
             let root = Enriched::new(definition, definitions, platform_version)?;
-            Ok(validate_written_max_depth_v2(&root, platform_version))
+            Ok(walk_written_v2(&root, max_allowed_depth(platform_version)))
         }
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "validate_definition_max_depth".to_string(),
@@ -61,6 +76,68 @@ pub(crate) fn validate_definition_max_depth(
             received: version,
         }),
     }
+}
+
+/// The first error [`validate_definition_max_depth`] gives the document types
+/// `document_definitions` of one contract, each walked in turn with the contract's
+/// `definitions`: `None` where it accepts them all.
+///
+/// The walk enters the definitions whole for each document type. Here they are read once
+/// ([`SharedDefinitions`]), and a document type they show the walk accepts is not walked. Any
+/// other is, and the walk gives the error, so the answer is the walk's. A contract no longer
+/// costs the number of its document types times the size of its definitions: its maps and
+/// lists are each read once. Following a `$ref` still costs what the maps on its way are wide,
+/// once for each distinct `$ref` into the definitions.
+pub(crate) fn first_definition_max_depth_error<'a>(
+    document_definitions: impl IntoIterator<Item = &'a DocumentTypeDefinitionV0>,
+    definitions: Option<&'a SortedMap<Property>>,
+    platform_version: &PlatformVersion,
+) -> Result<Option<ConsensusError>, ProtocolError> {
+    let mut document_definitions = document_definitions.into_iter().peekable();
+    if document_definitions.peek().is_none() {
+        return Ok(None);
+    }
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .validate_max_depth
+    {
+        2 => {}
+        // Refused as the walk of one definition refuses it, which this stands in for
+        version => {
+            return Err(ProtocolError::UnknownVersionMismatch {
+                method: "validate_definition_max_depth".to_string(),
+                known_versions: vec![2],
+                received: version,
+            })
+        }
+    }
+    let max_allowed_depth = max_allowed_depth(platform_version);
+    let mut shared =
+        definitions.and_then(|definitions| SharedDefinitions::read(definitions, max_allowed_depth));
+    for definition in document_definitions {
+        let root = Enriched::new(Some(definition), definitions, platform_version)?;
+        if shared.as_mut().is_some_and(|shared| shared.accepts(&root)) {
+            continue;
+        }
+        let walked = walk_written_v2(&root, max_allowed_depth);
+        if let Some(error) = walked.errors.into_iter().next() {
+            return Ok(Some(error));
+        }
+    }
+    Ok(None)
+}
+
+/// The depth the walk refuses a map or a list past.
+fn max_allowed_depth(platform_version: &PlatformVersion) -> usize {
+    platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .max_depth as usize
 }
 
 /// The schema a definition is walked in: its own, with what the base schema adds.
@@ -144,17 +221,14 @@ impl WrittenShape for Required<'_> {
 
 /// Generation 2 of the walk (`validate_max_depth_v2`) over `root`, value for value: the same
 /// values entered in the same order, so the same depth, size and first error. A value the walk
-/// follows a `$ref` to is known by where it stands in `root`, the place a pointer reaches.
-fn validate_written_max_depth_v2(
+/// follows a `$ref` to is known by where it stands in `root`, the place a pointer reaches. A
+/// map or a list deeper than `max_allowed_depth` is refused.
+pub(super) fn walk_written_v2(
     root: &dyn WrittenShape,
-    platform_version: &PlatformVersion,
+    max_allowed_depth: usize,
 ) -> ConsensusValidationResult<MaxDepthValidationResult> {
-    let max_allowed_depth = platform_version
-        .dpp
-        .contract_versions
-        .document_type_versions
-        .schema
-        .max_depth as usize;
+    #[cfg(test)]
+    WALKS.with(|walks| walks.set(walks.get() + 1));
     let mut values_depth_queue: Vec<(Written<'_>, usize)> = vec![(Written::Of(root), 0)];
     let mut max_reached_depth: usize = 0;
     let mut visited: BTreeSet<Vec<usize>> = BTreeSet::new();
@@ -230,7 +304,7 @@ fn validate_written_max_depth_v2(
 }
 
 /// Whether `value`, read, holds values: a map or a list.
-fn is_nested(value: &Written<'_>) -> bool {
+pub(super) fn is_nested(value: &Written<'_>) -> bool {
     matches!(value, Written::Map(_) | Written::Array(_))
 }
 
@@ -249,7 +323,7 @@ fn resolve_json_pointer<'a>(
 /// has no sign and no leading zero, and a segment naming a repeated map key reaches its last
 /// entry. Each segment asks the value it stands in for one child ([`Written::child`]), so a list
 /// or a map of names on the way is not written to be searched.
-fn follow_written_pointer<'a>(
+pub(super) fn follow_written_pointer<'a>(
     root: &'a dyn WrittenShape,
     pointer: &str,
 ) -> Option<(Written<'a>, Vec<usize>)> {
