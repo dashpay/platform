@@ -2149,7 +2149,11 @@ async fn should_activate_a_transition_naming_a_p2pqsh_address_at_protocol_versio
         )
         .await
         .expect("should create signed transition");
-        assert_eq!(state_transition.active_version_range(), 16..=16);
+        // From the version that has the address type to the latest version, whichever it is.
+        assert_eq!(
+            state_transition.active_version_range(),
+            POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
+        );
         let bytes = state_transition
             .serialize_to_bytes()
             .expect("expected to serialize");
