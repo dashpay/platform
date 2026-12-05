@@ -41,6 +41,14 @@ enum class KeyType(val ffiValue: Int) {
      * [ML_KEM_768].
      */
     ML_KEM_1024(7),
+
+    /**
+     * Post-quantum SLH-DSA-SHA2-128s signing key (FIPS 205, hash-based), from
+     * protocol version 16. Its data is the 32-byte public key and each of its
+     * signatures is 7,856 bytes. The wallet cannot derive or sign with this
+     * type yet.
+     */
+    SLH_DSA_SHA2_128S(8),
 }
 
 /**

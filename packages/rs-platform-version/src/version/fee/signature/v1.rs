@@ -10,4 +10,13 @@ pub const FEE_SIGNATURE_VERSION1: FeeSignatureVersion = FeeSignatureVersion {
     // ECDSA_SECP256K1 check (90 against 14 microseconds on the machine that measured both),
     // rounded up. Unread before protocol version 16, where no ML_DSA_65 key exists.
     verify_signature_ml_dsa_65: 100_000,
+    // Nearly all of a check is SHA-256, so its cost follows the processor: with SHA-256
+    // instructions it takes about 4.7 times the processor time of an ECDSA_SECP256K1 check (66
+    // against 14 microseconds on the machine that measured both), and with those instructions
+    // left unused about 18 times (255 microseconds, same machine). The fee is the first figure,
+    // rounded up: processors with the instructions are the common case (AMD since 2017, Intel
+    // servers since 2021, 64-bit ARM servers), and a validator on an older one does more work
+    // for the fee than it is paid for. Unread before protocol version 16, where no
+    // SLH_DSA_SHA2_128S key exists.
+    verify_signature_slh_dsa_sha2_128s: 75_000,
 };
