@@ -60,7 +60,7 @@ pub enum PlatformAddress {
     /// - bech32m encoding type byte: 0x80
     /// - storage key type byte: 0x01
     P2sh([u8; 20]),
-    /// Pay to post-quantum key hash (protocol version 16): the SHA-256 of a domain tag, a key
+    /// Pay to post-quantum key hash (protocol version 16): the tagged hash (BIP-340) of a key
     /// type and a public key of that type (`AddressPublicKey::hash`). The key type is inside
     /// the hash, so the one address type covers every signature scheme an address may use.
     /// - bech32m encoding type byte: 0x00

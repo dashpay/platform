@@ -197,7 +197,8 @@ mod tests {
             AddressPublicKey::new(KeyType::SLH_DSA_SHA2_128S, vec![1; 32]).expect("expected a key");
 
         let carried = AddressWitnessVerificationOperations::for_p2pqkh(&ml_dsa_65);
-        // 20 bytes of tag, 1 of key type and 1,952 of key, with 9 of padding: 31 blocks.
+        // 1 byte of key type and 1,952 of key, with 9 of padding: 31 blocks. The block of the
+        // tag is a constant and is not hashed again.
         assert_eq!(carried.public_key_hash_blocks, 31);
         assert_eq!(
             carried.keyed_signature_verifications,
@@ -205,7 +206,7 @@ mod tests {
         );
         assert_eq!(carried.ecdsa_signature_verifications, 0);
         assert_eq!(carried.message_hash_count, 0);
-        // 20 + 1 + 32 + 9 = 62 bytes: one block.
+        // 1 + 32 + 9 = 42 bytes: one block.
         assert_eq!(
             AddressWitnessVerificationOperations::for_p2pqkh(&slh_dsa).public_key_hash_blocks,
             1
