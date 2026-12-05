@@ -73,6 +73,24 @@ fn takes_a_derivation_breadcrumb(key: &IdentityPublicKey) -> bool {
     identity_key_derivation_type(key.key_type()).is_some()
 }
 
+/// The MASTER key an identity update of `identity` is signed with: DPP requires identity
+/// update transitions to be authorized by MASTER specifically. An enabled key of one of the
+/// wallet's signing types that `signer` can sign with, so an identity that replaced its ECDSA
+/// master key with a post-quantum one (disabling the old key) signs with the new one: a
+/// disabled key cannot sign a transition.
+fn update_signing_key<'a>(
+    identity: &'a Identity,
+    signer: &impl Signer<IdentityPublicKey>,
+) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
+    identity.available_signing_key(
+        signer,
+        Purpose::AUTHENTICATION,
+        &[SecurityLevel::MASTER],
+        &SIGNING_KEY_TYPES,
+        false,
+    )
+}
+
 impl IdentityWallet {
     /// Update an identity using an externally-supplied signer.
     ///
@@ -166,16 +184,7 @@ impl IdentityWallet {
         let transition_revision = update_revision(identity_id, identity.revision())?;
         identity.set_revision(transition_revision);
 
-        // Pick the MASTER signing key — DPP requires identity update
-        // transitions to be authorized by MASTER specifically.
-        let master_key_id = identity
-            .available_signing_key(
-                signer,
-                Purpose::AUTHENTICATION,
-                &[SecurityLevel::MASTER],
-                &SIGNING_KEY_TYPES,
-                true,
-            )?
+        let master_key_id = update_signing_key(&identity, signer)?
             .map(|key| key.id())
             .ok_or_else(|| {
                 PlatformWalletError::InvalidIdentityData(
@@ -901,6 +910,54 @@ mod update_identity_tests {
                 }
             }
         }
+    }
+
+    /// An identity that replaced its ECDSA master key with an ML_DSA_65 one, disabling the
+    /// old key, signs its next update with the new key, though the signer still holds the old
+    /// one; with the old key enabled and both signable, the first in key id order is taken.
+    #[test]
+    fn should_sign_an_update_with_the_enabled_post_quantum_master_key() {
+        use super::super::signing_key::tests::KeyFilter;
+        use dpp::identity::v0::IdentityV0;
+
+        let master = |id: u32, key_type: KeyType| -> IdentityPublicKey {
+            IdentityPublicKeyV0 {
+                id,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::MASTER,
+                key_type,
+                data: vec![id as u8; key_type.default_size()].into(),
+                ..Default::default()
+            }
+            .into()
+        };
+        let mut disabled_ecdsa = master(0, KeyType::ECDSA_SECP256K1);
+        disabled_ecdsa.set_disabled_at(1);
+        let identity_of = |keys: Vec<IdentityPublicKey>| -> Identity {
+            IdentityV0 {
+                id: Identifier::default(),
+                public_keys: keys.into_iter().map(|key| (key.id(), key)).collect(),
+                balance: 0,
+                revision: 1,
+            }
+            .into()
+        };
+        let any_key = KeyFilter(|_: &IdentityPublicKey| true);
+
+        let identity = identity_of(vec![disabled_ecdsa, master(5, KeyType::ML_DSA_65)]);
+        let chosen = update_signing_key(&identity, &any_key)
+            .unwrap()
+            .map(|key| key.id());
+        assert_eq!(chosen, Some(5));
+
+        let identity = identity_of(vec![
+            master(0, KeyType::ECDSA_SECP256K1),
+            master(5, KeyType::SLH_DSA_SHA2_128S),
+        ]);
+        let chosen = update_signing_key(&identity, &any_key)
+            .unwrap()
+            .map(|key| key.id());
+        assert_eq!(chosen, Some(0));
     }
 
     /// The wallet derives no ML_DSA_65 key and no script hash key, so one an
