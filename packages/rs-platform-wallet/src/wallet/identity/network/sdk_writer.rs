@@ -105,6 +105,9 @@ pub(crate) struct SendContactRequestParams<'a> {
     pub account_label: Option<String>,
     /// Optional unencrypted auto-accept proof.
     pub auto_accept_proof: Option<Vec<u8>>,
+    /// The sender's shielded payment address for this contact, 43 raw bytes, which the
+    /// SDK encrypts under the shared secret. `None` sends the request without one.
+    pub shielded_address: Option<[u8; 43]>,
     /// ECDH shared secret, already derived by the caller against the
     /// recipient's encryption key (client-side ECDH). The SDK encrypts
     /// the shared xpub with this directly; no private key crosses into
@@ -117,7 +120,7 @@ pub(crate) struct SendContactRequestParams<'a> {
     /// secret — the client-side equivalent of the old SdkSide key-id
     /// guard, so a recipient-key mismatch fails loudly instead of
     /// silently encrypting with the wrong secret.
-    pub expected_recipient_pubkey: dpp::secp256k1::PublicKey,
+    pub expected_recipient_pubkey: secp256k1::PublicKey,
     /// DashPay receiving-account xpub to share with the recipient, in the
     /// **69-byte DIP-15 compact form** (`parentFingerprint ‖ chainCode ‖
     /// pubKey`) — NOT `ExtendedPubKey::encode()`. The SDK validates len == 69
@@ -194,6 +197,7 @@ impl SdkWriter {
             account_reference,
             account_label,
             auto_accept_proof,
+            shielded_address,
             shared_secret,
             expected_recipient_pubkey,
             xpub_bytes,
@@ -209,6 +213,7 @@ impl SdkWriter {
             account_reference,
             account_label,
             auto_accept_proof,
+            shielded_address,
         };
 
         let send_input = SendContactRequestInput {
@@ -224,14 +229,13 @@ impl SdkWriter {
         // `F`/`Fut` (SdkSide) type params are unused here, so a never-called
         // `fn` placeholder satisfies their bounds.
         // Aliased so the annotation stays under the type-complexity lint.
-        type UnusedSdkSideEcdh = fn(
-            &IdentityPublicKey,
-            u32,
-        ) -> std::future::Ready<
-            Result<dpp::secp256k1::SecretKey, dash_sdk::Error>,
-        >;
+        type UnusedSdkSideEcdh =
+            fn(
+                &IdentityPublicKey,
+                u32,
+            ) -> std::future::Ready<Result<secp256k1::SecretKey, dash_sdk::Error>>;
         let ecdh_provider: EcdhProvider<UnusedSdkSideEcdh, _, _, _> = EcdhProvider::ClientSide {
-            get_shared_secret: move |peer: &dpp::secp256k1::PublicKey| {
+            get_shared_secret: move |peer: &secp256k1::PublicKey| {
                 let peer_matches = *peer == expected_recipient_pubkey;
                 async move {
                     if !peer_matches {

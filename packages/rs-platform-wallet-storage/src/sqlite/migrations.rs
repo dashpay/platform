@@ -11,7 +11,11 @@ use crate::sqlite::error::WalletStorageError;
 use refinery_core::error::WrapMigrationError;
 
 mod legacy_v008;
-mod v021;
+mod v022;
+mod v024;
+
+#[cfg(any(test, feature = "__test-helpers"))]
+pub use v024::encode_legacy_contact_request;
 
 // Generates a `migrations` module with `runner()`; path is relative to
 // the crate root.
@@ -52,7 +56,8 @@ fn run_with_runner(
         tx,
         registration_sql: hook_sql(8),
         pool_sql: hook_sql(11),
-        accounting_sql: hook_sql(21),
+        accounting_sql: hook_sql(22),
+        contact_requests_sql: hook_sql(24),
         policy,
     };
     // Grouped reports never claim that rolled-back migrations were applied.
@@ -69,6 +74,7 @@ struct MigrationTransaction<'conn> {
     registration_sql: String,
     pool_sql: String,
     accounting_sql: String,
+    contact_requests_sql: String,
     policy: LoadPolicy,
 }
 
@@ -87,7 +93,9 @@ impl refinery_core::traits::sync::Transaction for MigrationTransaction<'_> {
             } else if query == self.pool_sql {
                 legacy_v008::convert_pools(&self.tx)?;
             } else if query == self.accounting_sql {
-                v021::backfill_accounting(&self.tx, self.policy)?;
+                v022::backfill_accounting(&self.tx, self.policy)?;
+            } else if query == self.contact_requests_sql {
+                v024::convert_requests(&self.tx, self.policy)?;
             }
             count += 1;
         }
@@ -434,15 +442,25 @@ pub fn embedded_migrations_sql() -> Vec<String> {
         .collect()
 }
 
-/// Undo V021 and the migrations after it, so the next [`run`] replays them
-/// over the current rows.
+/// Undo V022 and the migrations after it, so the next [`run`] replays them
+/// over the current rows. That includes every request column of `contacts`
+/// (V024 and whatever later migration added one); the requests in them are
+/// lost, so only a database with no contact requests rewinds without loss.
 #[cfg(test)]
-pub(crate) fn rewind_v021(conn: &rusqlite::Connection) {
-    conn.execute_batch(
+pub(crate) fn rewind_v022(conn: &rusqlite::Connection) {
+    use crate::sqlite::schema::contacts::RequestSide;
+
+    let request_columns: String = [RequestSide::Outgoing, RequestSide::Incoming]
+        .iter()
+        .flat_map(|side| side.columns().iter())
+        .map(|column| format!("ALTER TABLE contacts DROP COLUMN {column}; "))
+        .collect();
+    conn.execute_batch(&format!(
         "DROP TABLE core_transaction_inputs; DROP TABLE core_transaction_record_originals; \
          DROP TABLE core_locked_outpoints; \
-         DELETE FROM refinery_schema_history WHERE version >= 21;",
-    )
+         {request_columns}\
+         DELETE FROM refinery_schema_history WHERE version >= 22;",
+    ))
     .unwrap();
 }
 

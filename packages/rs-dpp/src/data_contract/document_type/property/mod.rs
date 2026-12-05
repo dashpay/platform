@@ -18,9 +18,15 @@ use crate::data_contract::config::v1::DataContractConfigGettersV1;
 use crate::data_contract::config::v2::DataContractConfigGettersV2;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use crate::data_contract::document_type::definition::v0::property::{
+    Literal as DefinedLiteral, Property as DefinedProperty, ValueType as DefinedValueType,
+    ValueTypes as DefinedValueTypes,
+};
+use crate::data_contract::document_type::definition::v0::support::Number as DefinedNumber;
 use crate::data_contract::document_type::{property_names, DocumentTypeRef};
 use crate::data_contract::DataContract;
 use crate::document::property_names::{CREATOR_ID, ID, OWNER_ID};
+use crate::document::{Document, DocumentV0Getters};
 use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use crate::identity::identity_public_key::contract_bounds::ContractBounds;
 use crate::identity::{IdentityPublicKey, Purpose};
@@ -254,6 +260,161 @@ impl DocumentProperty {
     pub fn always_required(&self) -> bool {
         self.required && self.required_since.is_none()
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BudgetMode {
+    /// Explicit shared cap charged for every decoded property node and array element.
+    Fixed { remaining: usize },
+    /// Encoded-size-proportional cap on decoded array elements (non-array property nodes
+    /// are already bounded 1:1 by the schema tree, so absent optional subtrees cannot
+    /// lend extra allowance to zero-width typed arrays).
+    Proportional { array_elements_remaining: usize },
+}
+
+/// Remaining budget of decoded [`Value`]s across one or more serialized
+/// property reads (a document, a private document payload, a removal record's
+/// kept fields, or a whole page of them).
+///
+/// With [`Self::new`], each decoded property value — scalar, object map, array,
+/// or array element — consumes one unit from a single shared cap before it is
+/// decoded. With [`Self::for_encoded_bytes`] (and [`Self::for_encoded_payload`]
+/// / [`Self::for_encoded_kept_fields`]), array elements draw from a dedicated
+/// encoded-length allowance while non-array property nodes stay bounded 1:1 by
+/// the schema tree, so absent optional subtrees cannot expand zero-width array
+/// allowances and legitimate pages carrying large non-zero-width typed arrays
+/// always fit. Exhausting the budget stops decoding with
+/// [`DataContractError::DecodedValueBudgetExceeded`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DecodedValueBudget {
+    mode: BudgetMode,
+}
+
+impl DecodedValueBudget {
+    /// Creates a fixed shared budget admitting at most `limit` decoded values.
+    pub const fn new(limit: usize) -> Self {
+        Self {
+            mode: BudgetMode::Fixed { remaining: limit },
+        }
+    }
+
+    /// Creates a proportional budget admitting at most `encoded_len` decoded
+    /// array elements, with non-array property nodes bounded by the schema tree.
+    ///
+    /// Every non-zero-width typed-array element consumes at least one encoded
+    /// byte, so any valid payload without zero-width typed-array elements stays
+    /// within this budget while zero-width array expansion is strictly capped by
+    /// `encoded_len` in O(1) without walking the schema.
+    pub const fn for_encoded_bytes(encoded_len: usize) -> Self {
+        Self {
+            mode: BudgetMode::Proportional {
+                array_elements_remaining: encoded_len,
+            },
+        }
+    }
+
+    /// Creates a proportional budget sized to an encoded payload of `encoded_len`
+    /// bytes under `document_type` (see [`Self::for_encoded_bytes`]).
+    pub fn for_encoded_payload(encoded_len: usize, _document_type: DocumentTypeRef) -> Self {
+        Self::for_encoded_bytes(encoded_len)
+    }
+
+    /// Creates a proportional budget sized to an encoded `kept_fields` slice of
+    /// `encoded_len` bytes on a removal record of `document_type`
+    /// (see [`Self::for_encoded_bytes`]).
+    pub fn for_encoded_kept_fields(encoded_len: usize, _document_type: DocumentTypeRef) -> Self {
+        Self::for_encoded_bytes(encoded_len)
+    }
+
+    /// How many decoded values (for fixed budgets) or array elements (for
+    /// proportional budgets) remain.
+    pub const fn remaining(&self) -> usize {
+        match self.mode {
+            BudgetMode::Fixed { remaining } => remaining,
+            BudgetMode::Proportional {
+                array_elements_remaining,
+            } => array_elements_remaining,
+        }
+    }
+
+    /// How many array elements remain in the budget.
+    pub(crate) const fn remaining_array_elements(&self) -> usize {
+        self.remaining()
+    }
+
+    /// Consumes `count` units from the budget, failing with
+    /// [`DataContractError::DecodedValueBudgetExceeded`] when fewer remain.
+    pub fn consume(&mut self, count: usize) -> Result<(), DataContractError> {
+        let remaining = match &mut self.mode {
+            BudgetMode::Fixed { remaining } => remaining,
+            BudgetMode::Proportional {
+                array_elements_remaining,
+            } => array_elements_remaining,
+        };
+        if count > *remaining {
+            return Err(DataContractError::DecodedValueBudgetExceeded(format!(
+                "needed {count} more value(s), {remaining} remaining",
+            )));
+        }
+        *remaining -= count;
+        Ok(())
+    }
+
+    /// Charges a non-array property node (scalar, object map, or array header).
+    /// Consumes `count` under [`Self::new`]; no-op under [`Self::for_encoded_bytes`]
+    /// because non-array property nodes are already bounded 1:1 by the schema tree.
+    pub(crate) fn consume_property(&mut self, count: usize) -> Result<(), DataContractError> {
+        match &mut self.mode {
+            BudgetMode::Fixed { .. } => self.consume(count),
+            BudgetMode::Proportional { .. } => Ok(()),
+        }
+    }
+
+    /// Charges `count` decoded array elements against either fixed or proportional
+    /// budgets.
+    pub(crate) fn consume_array_element(&mut self, count: usize) -> Result<(), DataContractError> {
+        self.consume(count)
+    }
+
+    /// Charges every value node inside an already-decoded [`Value`] (arrays,
+    /// objects, and scalars) against this budget.
+    pub fn charge_value(&mut self, value: &Value) -> Result<(), DataContractError> {
+        self.consume(count_value_nodes(value))
+    }
+
+    /// Charges every decoded property value already retained by `document`
+    /// against this budget.
+    pub fn charge_document(&mut self, document: &Document) -> Result<(), DataContractError> {
+        for value in document.properties().values() {
+            self.charge_value(value)?;
+        }
+        Ok(())
+    }
+
+    /// Charges every decoded property value already retained by `documents`
+    /// against this budget.
+    pub fn charge_documents(&mut self, documents: &[Document]) -> Result<(), DataContractError> {
+        for document in documents {
+            self.charge_document(document)?;
+        }
+        Ok(())
+    }
+}
+
+/// Counts every value node in an already-decoded [`Value`] iteratively,
+/// matching the units consumed during property decoding.
+fn count_value_nodes(root: &Value) -> usize {
+    let mut count = 0usize;
+    let mut stack = vec![root];
+    while let Some(value) = stack.pop() {
+        count = count.saturating_add(1);
+        match value {
+            Value::Array(items) => stack.extend(items.iter()),
+            Value::Map(entries) => stack.extend(entries.iter().map(|(_, value)| value)),
+            _ => {}
+        }
+    }
+    count
 }
 
 /// The typed array property `name` names among a document type's
@@ -2668,12 +2829,41 @@ impl DocumentPropertyType {
         buf: &mut BufReader<&[u8]>,
         required: bool,
     ) -> Result<(Option<Value>, bool), DataContractError> {
+        self.read_optionally_from_with_budget(buf, required, None)
+    }
+
+    /// Reads an optional value from the buffer while enforcing an optional
+    /// [`DecodedValueBudget`]. When `budget` is `None`, behavior is identical
+    /// to [`Self::read_optionally_from`].
+    pub fn read_optionally_from_with_budget(
+        &self,
+        buf: &mut BufReader<&[u8]>,
+        required: bool,
+        budget: Option<&mut DecodedValueBudget>,
+    ) -> Result<(Option<Value>, bool), DataContractError> {
+        self.read_optionally_from_inner(buf, required, budget, false)
+    }
+
+    pub(super) fn read_optionally_from_inner(
+        &self,
+        buf: &mut BufReader<&[u8]>,
+        required: bool,
+        mut budget: Option<&mut DecodedValueBudget>,
+        is_array_element: bool,
+    ) -> Result<(Option<Value>, bool), DataContractError> {
         if !required {
             let marker = buf.read_u8().ok();
             match marker {
                 None => return Ok((None, true)), // we have no more data
                 Some(0) => return Ok((None, false)),
                 _ => {}
+            }
+        }
+        if let Some(budget) = budget.as_deref_mut() {
+            if is_array_element {
+                budget.consume_array_element(1)?;
+            } else {
+                budget.consume_property(1)?;
             }
         }
         match self {
@@ -2842,8 +3032,12 @@ impl DocumentPropertyType {
                 let values = inner_fields
                     .iter()
                     .filter_map(|(key, field)| {
+                        // A member required from a contract version (`requiredSince`) is stored
+                        // like an optional one at every version. Only protocol version 15 parses
+                        // such a member, so before it `always_required` is `required`.
+                        let required = field.always_required();
                         if finished_buffer {
-                            return if field.required {
+                            return if required {
                                 Some(Err(DataContractError::CorruptedSerialization(
                                     "required field after finished buffer in object".to_string(),
                                 )))
@@ -2852,9 +3046,11 @@ impl DocumentPropertyType {
                             };
                         }
 
-                        let read_value = field
-                            .property_type
-                            .read_optionally_from(&mut object_buf_reader, field.required);
+                        let read_value = field.property_type.read_optionally_from_with_budget(
+                            &mut object_buf_reader,
+                            required,
+                            budget.as_deref_mut(),
+                        );
 
                         match read_value {
                             Ok(read_value) => {
@@ -2874,7 +3070,7 @@ impl DocumentPropertyType {
                 }
             }
             DocumentPropertyType::TypedArray(typed_array) => {
-                Ok((Some(typed_array.read_from(buf)?), false))
+                Ok((Some(typed_array.read_from_with_budget(buf, budget)?), false))
             }
             DocumentPropertyType::Array(item_type) => {
                 // Mirrors the encoding: a varint element count, then the
@@ -2889,6 +3085,9 @@ impl DocumentPropertyType {
                 })?;
                 let mut items = Vec::new();
                 for _ in 0..count {
+                    if let Some(budget) = budget.as_deref_mut() {
+                        budget.consume_array_element(1)?;
+                    }
                     items.push(item_type.read_from(buf)?);
                 }
                 Ok((Some(Value::Array(items)), false))
@@ -3072,14 +3271,17 @@ impl DocumentPropertyType {
                     let mut value_map =
                         Value::map_into_btree_string_map(map).map_err(ProtocolError::ValueError)?;
                     let mut r_vec = vec![];
+                    // As the borrowed encoder does: a member required from a contract version
+                    // is written like an optional one. Only protocol version 15 parses such a
+                    // member, so before it `always_required` is `required`.
                     inner_fields.iter().try_for_each(|(key, field)| {
                         if let Some(value) = value_map.remove(key) {
                             let mut serialized_value = field
                                 .property_type
-                                .encode_value_with_size(value, field.required)?;
+                                .encode_value_with_size(value, field.always_required())?;
                             r_vec.append(&mut serialized_value);
                             Ok(())
-                        } else if field.required {
+                        } else if field.always_required() {
                             Err(ProtocolError::DataContractError(
                                 DataContractError::MissingRequiredKey(
                                     "a required field is not present".to_string(),
@@ -3170,10 +3372,13 @@ impl DocumentPropertyType {
             DocumentPropertyType::Object(inner_fields) => {
                 let mut inner = 0u32;
                 for field in inner_fields.values() {
-                    let field_size = field.property_type.max_encoded_value_size(field.required)?;
+                    // As the encoder writes it: a member required from a contract version takes
+                    // a presence byte (only protocol version 15 parses one)
+                    let required = field.always_required();
+                    let field_size = field.property_type.max_encoded_value_size(required)?;
                     inner = inner
                         .saturating_add(field_size)
-                        .saturating_add(u32::from(!field.required));
+                        .saturating_add(u32::from(!required));
                 }
                 Some(length_prefixed(inner))
             }
@@ -3300,16 +3505,21 @@ impl DocumentPropertyType {
                 let value_map = Value::map_ref_into_btree_string_map(value_map)?;
                 let mut r_vec = vec![];
                 inner_fields.iter().try_for_each(|(key, field)| {
+                    // A member required from a contract version (`requiredSince`) is stored like
+                    // an optional one at every version, so documents written before it was
+                    // required still decode. Only protocol version 15 parses such a member, so
+                    // before it `always_required` is `required`.
+                    let required = field.always_required();
                     if let Some(value) = value_map.get(key) {
-                        if !field.required {
+                        if !required {
                             r_vec.push(1);
                         }
                         let value = field
                             .property_type
-                            .encode_value_ref_with_size(value, field.required)?;
+                            .encode_value_ref_with_size(value, required)?;
                         r_vec.extend(value.as_slice());
                         Ok(())
-                    } else if field.required {
+                    } else if required {
                         Err(ProtocolError::DataContractError(
                             DataContractError::MissingRequiredKey(
                                 "a required field is not present".to_string(),
@@ -4801,6 +5011,27 @@ fn find_integer_type_for_subschema_value(
     let minimum = value.get_optional_integer::<i64>(property_names::MINIMUM)?;
     let maximum = value.get_optional_integer::<i64>(property_names::MAXIMUM)?;
 
+    integer_type_for_bounds(minimum, maximum, || {
+        Ok(value
+            .get_optional_inner_value_array::<Vec<_>>(property_names::ENUM)?
+            .map(|enum_values| {
+                enum_values
+                    .into_iter()
+                    .filter_map(|v| v.as_integer())
+                    .collect()
+            }))
+    })
+}
+
+/// The integer type wide enough for a property's bounds: its `minimum` and `maximum`, or,
+/// where it declares neither, the integers among its `enum`'s values, which `enum_integers`
+/// reads only then (`None` where the property has no `enum`). A 64-bit signed integer where
+/// nothing bounds it.
+fn integer_type_for_bounds(
+    minimum: Option<i64>,
+    maximum: Option<i64>,
+    enum_integers: impl FnOnce() -> Result<Option<Vec<i64>>, DataContractError>,
+) -> Result<DocumentPropertyType, DataContractError> {
     let property_type = match (minimum, maximum) {
         (Some(min), Some(max)) => find_integer_type_for_min_and_max_values(min, max),
         (Some(min), None) => {
@@ -4812,15 +5043,8 @@ fn find_integer_type_for_subschema_value(
         }
         (None, Some(max)) => find_unsigned_integer_type_for_max_value(max),
         (None, None) => {
-            // If enum is defined, we can try to figure out type based on minimal and maximal values
-            let enum_type = if let Some(enum_values) =
-                value.get_optional_inner_value_array::<Vec<_>>(property_names::ENUM)?
-            {
-                match enum_values
-                    .into_iter()
-                    .filter_map(|v| v.as_integer())
-                    .minmax()
-                {
+            let enum_type = if let Some(enum_values) = enum_integers()? {
+                match enum_values.into_iter().minmax() {
                     itertools::MinMaxResult::MinMax(min, max) => {
                         Some(find_integer_type_for_min_and_max_values(min, max))
                     }
@@ -4842,6 +5066,127 @@ fn find_integer_type_for_subschema_value(
     };
 
     Ok(property_type)
+}
+
+/// An integer keyword of a definition as the integer type `T`, refused as a schema's is: a
+/// value out of `T`'s range as an integer of the wrong size, and a number with a fraction as
+/// no integer.
+pub(crate) fn defined_integer<T>(number: &DefinedNumber) -> Result<T, DataContractError>
+where
+    T: TryFrom<u64> + TryFrom<i64>,
+{
+    match number {
+        DefinedNumber::Unsigned(integer) => {
+            T::try_from(*integer).map_err(|_| platform_value::Error::IntegerSizeError.into())
+        }
+        DefinedNumber::Signed(integer) => {
+            T::try_from(integer.get()).map_err(|_| platform_value::Error::IntegerSizeError.into())
+        }
+        DefinedNumber::Float(number) => Err(platform_value::Error::StructureError(format!(
+            "value is not an integer, found {}",
+            Value::Float(number.get())
+        ))
+        .into()),
+    }
+}
+
+/// A length or a count of a definition as the 16 bits a property's sizes are held in.
+pub(crate) fn defined_size(size: Option<u64>) -> Result<Option<u16>, DataContractError> {
+    size.map(|size| u16::try_from(size).map_err(|_| platform_value::Error::IntegerSizeError.into()))
+        .transpose()
+}
+
+impl DocumentPropertyType {
+    /// The type of a property a typed definition declares, where it is not a typed array:
+    /// what [`Self::try_from_value_map`] decides from the property's schema, from the same
+    /// keywords in the same order.
+    pub(crate) fn try_from_definition(
+        property: &DefinedProperty,
+        options: &DocumentPropertyTypeParsingOptions,
+    ) -> Result<Self, DataContractError> {
+        let value_type = match &property.value_type {
+            Some(DefinedValueTypes::One(value_type)) => *value_type,
+            // A schema's reader takes one type, by name, and refuses a list of them as a
+            // value that is no string
+            Some(DefinedValueTypes::AnyOf(_)) => {
+                return Err(platform_value::Error::StructureError(
+                    "type must be a string".to_string(),
+                )
+                .into())
+            }
+            None => {
+                return Err(platform_value::Error::StructureError(
+                    "unable to get str property type".to_string(),
+                )
+                .into())
+            }
+        };
+
+        let property_type = match value_type {
+            DefinedValueType::Integer => {
+                if options.sized_integer_types {
+                    let minimum = property
+                        .minimum
+                        .as_ref()
+                        .map(defined_integer::<i64>)
+                        .transpose()?;
+                    let maximum = property
+                        .maximum
+                        .as_ref()
+                        .map(defined_integer::<i64>)
+                        .transpose()?;
+                    integer_type_for_bounds(minimum, maximum, || {
+                        Ok(property.allowed_values.as_ref().map(|allowed| {
+                            allowed
+                                .iter()
+                                .filter_map(|literal| match literal {
+                                    DefinedLiteral::Unsigned(integer) => {
+                                        i64::try_from(*integer).ok()
+                                    }
+                                    DefinedLiteral::Signed(integer) => Some(integer.get()),
+                                    _ => None,
+                                })
+                                .collect()
+                        }))
+                    })?
+                } else {
+                    DocumentPropertyType::I64
+                }
+            }
+            DefinedValueType::String => DocumentPropertyType::String(StringPropertySizes {
+                min_length: defined_size(property.min_length)?,
+                max_length: defined_size(property.max_length)?,
+                max_bytes: None,
+            }),
+            DefinedValueType::Array => {
+                // A definition holds `byteArray` only as `true`
+                if property.byte_array.is_none() {
+                    return Err(DataContractError::InvalidContractStructure(
+                        "only byte arrays are supported now".to_string(),
+                    ));
+                }
+
+                match property.content_media_type.as_deref() {
+                    Some("application/x.dash.dpp.identifier") => DocumentPropertyType::Identifier,
+                    Some(_) | None => DocumentPropertyType::ByteArray(ByteArrayPropertySizes {
+                        min_size: defined_size(property.min_items)?,
+                        max_size: defined_size(property.max_items)?,
+                    }),
+                }
+            }
+            DefinedValueType::Object => Self::Object(Default::default()),
+            DefinedValueType::Boolean => DocumentPropertyType::Boolean,
+            DefinedValueType::Number => DocumentPropertyType::F64,
+            other => {
+                return Err(DataContractError::InvalidContractStructure(format!(
+                    "unsupported property type: {}",
+                    other.name()
+                )));
+            }
+        };
+
+        Ok(property_type)
+    }
 }
 
 fn find_unsigned_integer_type_for_max_value(max_value: i64) -> DocumentPropertyType {
@@ -7278,6 +7623,49 @@ mod tests {
             .read_optionally_from(&mut reader, true)
             .expect("maxItems elements decode");
         assert_eq!(value, Some(Value::Array(vec![Value::Bytes(vec![]); 8])));
+    }
+
+    #[test]
+    fn should_stop_decoding_a_typed_array_when_the_decoded_value_budget_is_exhausted() {
+        use std::io::BufReader;
+        let empties = typed_array(DocumentPropertyType::ByteArray(ByteArrayPropertySizes {
+            min_size: Some(0),
+            max_size: Some(0),
+        }));
+        let data: &[u8] = &[8];
+
+        // 1 value for the array + 8 values for its elements = 9 units total
+        let mut exact_budget = DecodedValueBudget::new(9);
+        let mut reader = BufReader::new(data);
+        let (value, _) = empties
+            .read_optionally_from_with_budget(&mut reader, true, Some(&mut exact_budget))
+            .expect("exact budget succeeds");
+        assert_eq!(value, Some(Value::Array(vec![Value::Bytes(vec![]); 8])));
+        assert_eq!(exact_budget.remaining(), 0);
+
+        // One unit short refuses before allocating the 8 zero-width elements
+        let mut short_budget = DecodedValueBudget::new(8);
+        let mut reader = BufReader::new(data);
+        let error = empties
+            .read_optionally_from_with_budget(&mut reader, true, Some(&mut short_budget))
+            .expect_err("budget short by one unit must refuse");
+        assert!(
+            matches!(error, DataContractError::DecodedValueBudgetExceeded(_)),
+            "{error}"
+        );
+
+        // Non-zero-width elements also charge the budget across elements
+        let bools = typed_array(DocumentPropertyType::Boolean);
+        let bool_data: &[u8] = &[4, 1, 0, 1, 0];
+        let mut bool_budget = DecodedValueBudget::new(4);
+        let mut reader = BufReader::new(bool_data);
+        let error = bools
+            .read_optionally_from_with_budget(&mut reader, true, Some(&mut bool_budget))
+            .expect_err("non-zero-width typed array exceeding budget must refuse");
+        assert!(
+            matches!(error, DataContractError::DecodedValueBudgetExceeded(_)),
+            "{error}"
+        );
     }
 
     #[test]

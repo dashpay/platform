@@ -1,12 +1,13 @@
 use platform_value::Value;
 use platform_version::version::PlatformVersion;
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use crate::consensus::basic::data_contract::data_contract_max_depth_exceed_error::DataContractMaxDepthExceedError;
 use crate::consensus::basic::data_contract::InvalidJsonSchemaRefError;
 use crate::consensus::basic::BasicError;
-use crate::data_contract::document_type::schema::MaxDepthValidationResult;
+use crate::data_contract::document_type::schema::{
+    follow_json_pointer, json_pointer_of, MaxDepthValidationResult,
+};
 use crate::data_contract::errors::DataContractError;
 use crate::validation::ConsensusValidationResult;
 
@@ -54,26 +55,14 @@ pub(super) fn validate_max_depth_v2(
                     // handling the internal references
                     if property_name == &ref_value {
                         if let Some(uri) = v.as_str() {
-                            let resolved =
-                                match resolve_json_pointer(platform_value, uri).map_err(|e| {
-                                    BasicError::InvalidJsonSchemaRefError(
-                                        InvalidJsonSchemaRefError::new(format!(
-                                            "invalid ref for max depth '{}': {}",
-                                            uri, e
-                                        )),
-                                    )
-                                }) {
-                                    Ok(resolved) => resolved,
-                                    Err(e) => {
-                                        return ConsensusValidationResult::new_with_data_and_errors(
-                                            MaxDepthValidationResult {
-                                                depth: max_reached_depth as u16, // Not possible this is bigger than u16 max
-                                                size,
-                                            },
-                                            vec![e.into()],
-                                        );
-                                    }
-                                };
+                            let resolved = match resolve_json_pointer(platform_value, uri)
+                                .map_err(|e| invalid_ref_error(uri, e))
+                            {
+                                Ok(resolved) => resolved,
+                                Err(e) => {
+                                    return ref_refused(max_reached_depth, size, e);
+                                }
+                            };
 
                             // A scalar target adds no depth, so it is not walked.
                             if !resolved.is_map() && !resolved.is_array() {
@@ -81,19 +70,7 @@ pub(super) fn validate_max_depth_v2(
                             }
 
                             if visited.contains(&(resolved as *const Value)) {
-                                return ConsensusValidationResult::new_with_data_and_errors(
-                                    MaxDepthValidationResult {
-                                        depth: max_reached_depth as u16, // Not possible this is bigger than u16 max
-                                        size,
-                                    },
-                                    vec![BasicError::InvalidJsonSchemaRefError(
-                                        InvalidJsonSchemaRefError::new(format!(
-                                            "the ref '{}' contains cycles",
-                                            uri
-                                        )),
-                                    )
-                                    .into()],
-                                );
+                                return ref_refused(max_reached_depth, size, cycle_error(uri));
                             }
 
                             visited.insert(resolved as *const Value);
@@ -139,7 +116,7 @@ pub(super) fn validate_max_depth_v2(
 /// and to return this consensus error rather than an internal one. Correcting the pointer can
 /// follow a reference into depth a scalar landing hid, and arrays are held to the maximum, so
 /// this path is newly reachable here and must report cleanly.
-fn max_depth_exceeded(
+pub(super) fn max_depth_exceeded(
     max_allowed_depth: usize,
     max_reached_depth: usize,
     size: u64,
@@ -159,68 +136,58 @@ fn max_depth_exceeded(
 }
 
 /// The schema `uri`, a `$ref`, points at, read as the document validator's `$ref` resolver
-/// reads it (RFC 6901), so the depth and cycle check sees the schema the validator walks.
-/// `uri` is a pointer into the document schema, `#` or `#/...`, without a percent escape,
-/// whitespace or control character, which the validator's resolver parses into a URL that
-/// would drop or re-encode those. In each segment `~1` is `/` and `~0` is `~`, an array
-/// index has no sign or leading zero, and a segment naming a repeated map key reaches its
-/// last entry, as the validator reads a map.
+/// reads it (RFC 6901, [`follow_json_pointer`]), so the depth and cycle check sees the schema
+/// the validator walks. `uri` is a pointer into the document schema, `#` or `#/...`, without a
+/// percent escape, whitespace or control character ([`json_pointer_of`]).
 fn resolve_json_pointer<'a>(root: &'a Value, uri: &str) -> Result<&'a Value, DataContractError> {
-    let pointer = uri
-        .strip_prefix('#')
-        .filter(|pointer| pointer.is_empty() || pointer.starts_with('/'))
-        .filter(|pointer| {
-            !pointer.contains(|c: char| c == '%' || c.is_whitespace() || c.is_control())
-        })
-        .ok_or_else(|| {
-            DataContractError::InvalidURI(format!(
-                "`{uri}` is not a JSON pointer into the document schema (`#` or `#/...`, \
-                 without `%`, whitespace or control characters)"
-            ))
-        })?;
-    let unresolved = || {
-        DataContractError::InvalidURI(format!(
-            "`{uri}` does not resolve within the document schema"
-        ))
-    };
-    let mut target = root;
-    let Some(pointer) = pointer.strip_prefix('/') else {
-        return Ok(target);
-    };
-    for segment in pointer.split('/') {
-        let segment = if segment.contains('~') {
-            Cow::Owned(segment.replace("~1", "/").replace("~0", "~"))
-        } else {
-            Cow::Borrowed(segment)
-        };
-        target = match target {
-            Value::Map(map) => last_value(map, &segment).ok_or_else(unresolved)?,
-            Value::Array(elements) => array_index(&segment)
-                .and_then(|index| elements.get(index))
-                .ok_or_else(unresolved)?,
-            _ => return Err(unresolved()),
-        };
-    }
-    Ok(target)
+    let pointer = json_pointer_of(uri).ok_or_else(|| not_a_json_pointer(uri))?;
+    follow_json_pointer(root, pointer).ok_or_else(|| unresolved_json_pointer(uri))
 }
 
-/// The value of the last entry of `map` whose key is the text `key`, as the document
-/// validator reads a map keeping a repeated key's last entry; `None` when it holds none.
-fn last_value<'a>(map: &'a [(Value, Value)], key: &str) -> Option<&'a Value> {
-    map.iter()
-        .rev()
-        .find(|(name, _)| name.as_text() == Some(key))
-        .map(|(_, value)| value)
+/// Why `uri`, a `$ref`, is no pointer the walk follows ([`json_pointer_of`]).
+pub(super) fn not_a_json_pointer(uri: &str) -> DataContractError {
+    DataContractError::InvalidURI(format!(
+        "`{uri}` is not a JSON pointer into the document schema (`#` or `#/...`, \
+         without `%`, whitespace or control characters)"
+    ))
 }
 
-/// An array index in a JSON pointer segment, as the document validator reads one: decimal
-/// digits with no sign and no leading zero.
-fn array_index(segment: &str) -> Option<usize> {
-    if segment.starts_with('+') || (segment.starts_with('0') && segment.len() != 1) {
-        None
-    } else {
-        segment.parse().ok()
-    }
+/// Why `uri`, a `$ref` that is a pointer, points at nothing.
+pub(super) fn unresolved_json_pointer(uri: &str) -> DataContractError {
+    DataContractError::InvalidURI(format!(
+        "`{uri}` does not resolve within the document schema"
+    ))
+}
+
+/// The error of the `$ref` `uri` the walk can not follow, for `error`.
+pub(super) fn invalid_ref_error(uri: &str, error: DataContractError) -> BasicError {
+    BasicError::InvalidJsonSchemaRefError(InvalidJsonSchemaRefError::new(format!(
+        "invalid ref for max depth '{}': {}",
+        uri, error
+    )))
+}
+
+/// The error of the `$ref` `uri` reaching a schema the walk followed a `$ref` to before.
+pub(super) fn cycle_error(uri: &str) -> BasicError {
+    BasicError::InvalidJsonSchemaRefError(InvalidJsonSchemaRefError::new(format!(
+        "the ref '{}' contains cycles",
+        uri
+    )))
+}
+
+/// The walk's refusal of a `$ref`, `error`, with the depth and size it measured so far.
+pub(super) fn ref_refused(
+    max_reached_depth: usize,
+    size: u64,
+    error: BasicError,
+) -> ConsensusValidationResult<MaxDepthValidationResult> {
+    ConsensusValidationResult::new_with_data_and_errors(
+        MaxDepthValidationResult {
+            depth: max_reached_depth as u16, // Not possible this is bigger than u16 max
+            size,
+        },
+        vec![error.into()],
+    )
 }
 
 #[cfg(test)]

@@ -11,7 +11,9 @@
 //      `AssetLockAddressTopUp` (4) or `AssetLockShieldedAddressTopUp` (5) —
 //      at a recoverable status (`isVisibleAsResumable`, i.e.
 //      `[1, 3] ∪ {5}`): the crash-recovery case where the user killed the
-//      app between asset-lock broadcast and ST submission.
+//      app between asset-lock broadcast and ST submission. A wallet
+//      drain's Built (0) checkpoint with no Max-transfer marker is also
+//      listed (`isOfferedForResume`).
 //
 // Both top-up funding types belong here because neither has any other
 // recovery home: the identity-side surfaces admit only funding types
@@ -45,6 +47,10 @@ struct PendingPlatformFundFromAssetLocksList: View {
     /// parent (`WalletDetailView`) so this section doesn't run
     /// another `@Query`.
     let assetLocks: [PersistentAssetLock]
+    /// Operation ids of stored Max-transfer markers. Their locks resume
+    /// from `UnfinishedWalletDrainsList` (by the outpoint the drain status
+    /// names), so they are not offered here as well.
+    let drainMarkedOperationIds: Set<UUID>
     /// Bound to the parent's "resume sheet" state. Setting non-nil
     /// presents `FundFromAssetLockPlatformAddressView` in resume mode.
     @Binding var resumingAssetLock: PersistentAssetLock?
@@ -135,8 +141,65 @@ struct PendingPlatformFundFromAssetLocksList: View {
         excludingControllerOutpoints excluded: Set<String>
     ) -> [PersistentAssetLock] {
         assetLocks
-            .filter { Self.isResumableTopUp($0) }
+            .filter {
+                Self.isOfferedForResume(
+                    fundingTypeRaw: $0.fundingTypeRaw,
+                    statusRaw: $0.statusRaw,
+                    operationId: $0.operationId,
+                    markedOperationIds: drainMarkedOperationIds
+                )
+            }
             .filter { !excluded.contains($0.outPointHex) }
+    }
+
+    /// The whole row decision for this list, over plain values.
+    ///
+    /// The drain half is asked of Rust (`WalletDrainRules.lockListingIfKnown`):
+    /// a lock whose operation id has a Max-transfer marker is hidden (it
+    /// resumes from `UnfinishedWalletDrainsList`), and a markerless drain
+    /// checkpoint is offered even at Built, because Rust resumes it by exact
+    /// outpoint by rebroadcasting its transaction. A funding type or status
+    /// Rust does not know is not offered. Everything else follows
+    /// `isResumableTopUp`, which keeps every other Built row out: that one
+    /// is owned by a build still in flight.
+    nonisolated static func isOfferedForResume(
+        fundingTypeRaw: Int,
+        statusRaw: Int,
+        operationId: Data?,
+        markedOperationIds: Set<UUID>
+    ) -> Bool {
+        let hasOperationId = operationId.flatMap {
+            WalletDrainOperationRecord.uuid(fromOperationIdBytes: $0)
+        } != nil
+        let listing = WalletDrainRules.lockListingIfKnown(
+            fundingTypeRaw: fundingTypeRaw,
+            statusRaw: statusRaw,
+            hasOperationId: hasOperationId,
+            hostHoldsStoredId: isClaimedByDrainMarker(
+                operationId: operationId,
+                markedOperationIds: markedOperationIds
+            )
+        )
+        switch listing {
+        case nil, .hidden?:
+            return false
+        case .offered?:
+            return true
+        case .unaffected?:
+            return isResumableTopUp(fundingTypeRaw: fundingTypeRaw, statusRaw: statusRaw)
+        }
+    }
+
+    /// Whether the app holds a Max-transfer marker for this lock's
+    /// operation id: the host fact `isOfferedForResume` passes to Rust.
+    nonisolated static func isClaimedByDrainMarker(
+        operationId: Data?,
+        markedOperationIds: Set<UUID>
+    ) -> Bool {
+        guard let operationId,
+              let uuid = WalletDrainOperationRecord.uuid(fromOperationIdBytes: operationId)
+        else { return false }
+        return markedOperationIds.contains(uuid)
     }
 
     /// Funding-type + status predicate for this surface, extracted as a
@@ -163,8 +226,12 @@ struct PendingPlatformFundFromAssetLocksList: View {
     /// resume surface, and dispatching one here would offer a resume flow
     /// that submits the wrong transition for it.
     nonisolated static func isResumableTopUp<R: AssetLockResumeRow>(_ lock: R) -> Bool {
-        guard lock.fundingTypeRaw == 4 || lock.fundingTypeRaw == 5 else { return false }
-        return lock.isVisibleAsResumable
+        isResumableTopUp(fundingTypeRaw: lock.fundingTypeRaw, statusRaw: lock.statusRaw)
+    }
+
+    nonisolated static func isResumableTopUp(fundingTypeRaw: Int, statusRaw: Int) -> Bool {
+        guard fundingTypeRaw == 4 || fundingTypeRaw == 5 else { return false }
+        return PersistentAssetLock.isVisibleAsResumable(statusRaw: statusRaw)
     }
 }
 
@@ -185,6 +252,7 @@ private extension AddressFundFromAssetLockController {
 struct PendingPlatformFundFromAssetLockRow: View {
     @ObservedObject var controller: AddressFundFromAssetLockController
     @EnvironmentObject var walletManager: PlatformWalletManager
+    @State private var confirmingRelease = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -221,8 +289,10 @@ struct PendingPlatformFundFromAssetLockRow: View {
             // this row renders inside a VStack card on the wallet
             // detail screen. Without an inline button the user had
             // no way to clear a failed funding short of an app
-            // restart.
-            if case .failed = controller.phase {
+            // restart. Only a failure that releases its slot
+            // (`PaymentFailure.holdsSlot`) offers it; the coordinator
+            // refuses any other.
+            if case .failed(let failure) = controller.phase, !failure.holdsSlot {
                 Button {
                     walletManager.addressFundFromAssetLockCoordinator.dismiss(
                         walletId: controller.walletId,
@@ -235,6 +305,32 @@ struct PendingPlatformFundFromAssetLockRow: View {
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Dismiss failed funding")
+            }
+            // A hold without a lock to resume
+            // (`PaymentFailure.releasableAfterReconciliation`) is released
+            // only once the user confirmed the original payment in the history.
+            if case .failed(let failure) = controller.phase, failure.releasableAfterReconciliation {
+                Button {
+                    confirmingRelease = true
+                } label: {
+                    Image(systemName: "checkmark.circle")
+                        .foregroundColor(.orange)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Payment checked in history — release")
+            }
+        }
+        .confirmationDialog(
+            "Release only after the transaction history shows this payment as completed or failed. A new payment for this slot may otherwise pay twice.",
+            isPresented: $confirmingRelease,
+            titleVisibility: .visible
+        ) {
+            Button("Release", role: .destructive) {
+                walletManager.addressFundFromAssetLockCoordinator.release(
+                    walletId: controller.walletId,
+                    platformAccountIndex: controller.platformAccountIndex,
+                    recipientHash: controller.recipientHash
+                )
             }
         }
     }
@@ -327,7 +423,8 @@ struct ResumablePlatformFundFromAssetLockRow: View {
         } else {
             // Nothing is driving a fund on this wallet, so every visible row
             // (statusRaw 1/2/3/5, per the list's `isVisibleAsResumable`
-            // filter) is a genuinely-resumable orphan with no driver: a
+            // filter, plus a markerless drain checkpoint at 0, which Rust
+            // rebroadcasts) is a genuinely-resumable orphan with no driver: a
             // proof-ready (`canFundIdentity`, statusRaw 2/3/5) lock submits
             // as soon as a recipient is picked; a Broadcast (statusRaw 1)
             // lock re-enters the finality wait via `resume_asset_lock`.

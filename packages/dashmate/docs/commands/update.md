@@ -1,6 +1,6 @@
 # update
 
-The `update` command updates the node's Docker images to their latest versions.
+The `update` command checks the gateway certificate where applicable and pulls the configured Docker images. Add `--apply` to bring a running node onto the installed version of Dashmate.
 
 ## Usage
 
@@ -12,8 +12,12 @@ dashmate update [OPTIONS]
 
 | Option | Description | Default |
 |--------|-------------|--------|
-| `-c, --config=<name>` | Configuration to update | *Uses default config if not specified* |
-| `--format=<format>` | Display output format (`plain`, `json`, `yaml`) | `plain` |
+| `--config=<name>` | Configuration to update | *Uses the default config* |
+| `--format=<format>` | Display output format (`plain`, `json`) | `plain` |
+| `--apply` | Restart the selected node in a DKG-safe window if it runs services from another Dashmate release | Off |
+| `-v, --verbose` | Use verbose output | Off |
+| `--non-interactive` | Report certificate issues without prompting | Off |
+| `--skip-certificate-check` | Run and report the certificate check with enforcement disabled | Off |
 
 ## Description
 
@@ -27,8 +31,13 @@ The command displays a table showing:
 
 Services that were updated are highlighted in yellow, services that were already up to date are shown in green, and any errors are displayed in red.
 
-This command only updates the Docker images; it does not automatically restart services to use the new images.
-After updating, you typically need to restart the node with the `restart` command to apply the updates.
+With no `--apply` flag, the node keeps running its current containers. Run `dashmate restart --safe` to pick up image changes when the Dashmate release is already applied.
+
+Use `--apply` after a manual apt or npm package upgrade, including 5.1 → 5.2. It pulls images and renders the selected configuration's service files before restarting a running node whose helper is missing or uses a different release. It leaves stopped nodes stopped and skips local networks and locally built helpers.
+
+A failed image pull or certificate files the gateway cannot load prevent the restart. Certificate expiry and trust failures are reported and make the command exit 1 even if the restart succeeds. Apply still requires the gateway to be able to load its files when certificate enforcement is skipped. If the config changes during the DKG wait, apply leaves the node running and asks you to run it again. A DKG wait has no upper bound. Use tmux or screen and avoid `timeout`. See [Updating Dashmate](../update.md) for the package upgrade, cron and local network procedures.
+
+With `--format=json`, ordinary updates print an array of image updates. With `--apply --format=json`, the command prints an object with `ok`, `dashmate`, `images` and `node`. The `images` array has the same format. The `node` object gives the config name, a message when applicable, and one of `restarted`, `up-to-date`, `not-running`, `skipped` or `failed`. The command exits 0 when all requested steps complete and 1 on failure.
 
 ## Examples
 
@@ -41,6 +50,9 @@ dashmate update --config=testnet
 
 # Update and display results in JSON format
 dashmate update --format=json
+
+# Apply the newly installed Dashmate version to testnet
+dashmate update --apply --config=testnet
 ```
 
 Example output:

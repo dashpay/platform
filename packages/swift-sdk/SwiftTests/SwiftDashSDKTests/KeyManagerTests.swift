@@ -196,11 +196,13 @@ final class KeyManagerTests: XCTestCase {
 
     // MARK: - KeyValidator Tests
 
-    func testValidatePrivateKeyInvalidSize() {
+    func testShouldLeaveTheSizeOfAPrivateKeyToRust() {
+        // Swift no longer checks the size; with no public keys the only
+        // outcome is the empty-list error, whatever the key's length.
         let shortKey = Data(repeating: 0x00, count: 16)
         let result = KeyValidator.validatePrivateKey(shortKey, against: [])
         XCTAssertFalse(result.isValid)
-        XCTAssertTrue(result.error?.contains("32 bytes") ?? false)
+        XCTAssertTrue(result.error?.contains("No public keys") ?? false)
     }
 
     func testValidatePrivateKeyNoPublicKeys() {
@@ -218,5 +220,36 @@ final class KeyManagerTests: XCTestCase {
     func testValidatePrivateKeyInputInvalidFormat() {
         let result = KeyValidator.validatePrivateKeyInput("not-a-key", against: [])
         XCTAssertFalse(result.isValid)
+        XCTAssertEqual(result.error, Self.inputFormatError)
     }
+
+    func testValidatePrivateKeyInputLongHexReachesValidation() {
+        // 128 hex characters (a 64-byte ML-KEM seed) are decoded, not refused
+        // as a format error; with no public keys the empty-list error follows.
+        let hex = String(repeating: "ab", count: 64)
+        let result = KeyValidator.validatePrivateKeyInput(hex, against: [])
+        XCTAssertFalse(result.isValid)
+        XCTAssertTrue(result.error?.contains("No public keys") ?? false)
+    }
+
+    func testValidatePrivateKeyInputOddLengthHexIsFormatError() {
+        let hex = String(repeating: "a", count: 127)
+        let result = KeyValidator.validatePrivateKeyInput(hex, against: [])
+        XCTAssertFalse(result.isValid)
+        XCTAssertEqual(result.error, Self.inputFormatError)
+        XCTAssertTrue(result.error?.contains("even-length hex") ?? false)
+        XCTAssertFalse(result.error?.contains("64") ?? true)
+    }
+
+    func testValidatePrivateKeyInputNonHexIsFormatError() {
+        let text = String(repeating: "zz", count: 64)
+        let result = KeyValidator.validatePrivateKeyInput(text, against: [])
+        XCTAssertFalse(result.isValid)
+        XCTAssertEqual(result.error, Self.inputFormatError)
+    }
+
+    /// What `validatePrivateKeyInput` says for text that is neither WIF nor
+    /// even-length hex.
+    private static let inputFormatError =
+        "Invalid private key format. Expected even-length hex or WIF format."
 }

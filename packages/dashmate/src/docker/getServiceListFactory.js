@@ -15,9 +15,12 @@ export default function getServiceListFactory(generateEnvs, getConfigProfiles) {
    *
    * @typedef {function} getServiceList
    * @param {Config} config
+   * @param {Object} [options]
+   * @param {boolean} [options.allProfiles=false] - Also list the services of
+   *  profiles the config does not enable
    * @return {Object[]}
    */
-  function getServiceList(config) {
+  function getServiceList(config, { allProfiles = false } = {}) {
     const envs = generateEnvs(config);
 
     const composeFiles = envs.COMPOSE_FILE.split(':').map((filenameOrPath) => {
@@ -54,23 +57,23 @@ export default function getServiceListFactory(generateEnvs, getConfigProfiles) {
         // so its image exists only locally and can't be pulled from a registry
         const isBuiltLocally = Boolean(serviceBuild);
 
-        // Use hardcoded version for dashmate helper
-        // Or parse image env variable name and extract version from the env
         const serviceImageEnv = serviceImage.match(/([A-Z_]+)/);
-
-        // eslint-disable-next-line no-nested-ternary
-        const image = serviceName === 'dashmate_helper'
-          ? DASHMATE_HELPER_DOCKER_IMAGE : serviceImageEnv?.length
-            ? envs[serviceImageEnv[0]] : serviceImage;
+        const composeImage = serviceImageEnv ? envs[serviceImageEnv[0]] : serviceImage;
 
         return ({
           name: serviceName,
           title,
-          image,
+          // Status reports the helper release even when Compose runs a local build.
+          image: serviceName === 'dashmate_helper' ? DASHMATE_HELPER_DOCKER_IMAGE : composeImage,
           isBuiltLocally,
+          localBuildImage: isBuiltLocally ? composeImage : undefined,
           profiles: serviceProfiles ?? [],
         });
       });
+
+    if (allProfiles) {
+      return services;
+    }
 
     return services.filter((service) => service.profiles.length === 0
       || service.profiles.some((serviceProfile) => profiles.includes(serviceProfile)));

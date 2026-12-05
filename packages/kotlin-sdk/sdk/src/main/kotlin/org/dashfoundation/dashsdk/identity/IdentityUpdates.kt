@@ -1,10 +1,12 @@
 package org.dashfoundation.dashsdk.identity
 
 import org.dashfoundation.dashsdk.wallet.op
+import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
+import org.dashfoundation.dashsdk.ffi.IdentityKeyLimitsNative
 import org.dashfoundation.dashsdk.ffi.TransactionsNative
 
 /**
@@ -18,6 +20,43 @@ enum class KeyType(val ffiValue: Int) {
     ECDSA_HASH160(2),
     BIP13_SCRIPT_HASH(3),
     EDDSA_25519_HASH160(4),
+
+    /**
+     * Post-quantum ML-DSA-65 signing key (FIPS 204), from protocol version 16.
+     * The wallet cannot derive or sign with this type yet.
+     */
+    ML_DSA_65(5),
+
+    /**
+     * Post-quantum ML-KEM-768 key to encrypt to (FIPS 203), from protocol
+     * version 16. Its data is the 1,184-byte encapsulation key. It signs
+     * nothing and is registered for ENCRYPTION or DECRYPTION only. The wallet
+     * does not derive this type.
+     */
+    ML_KEM_768(6),
+
+    /**
+     * Post-quantum ML-KEM-1024 key to encrypt to (FIPS 203), from protocol
+     * version 16. Its data is the 1,568-byte encapsulation key. Same rules as
+     * [ML_KEM_768].
+     */
+    ML_KEM_1024(7),
+
+    /**
+     * Post-quantum SLH-DSA-SHA2-128s signing key (FIPS 205, hash-based), from
+     * protocol version 16. Its data is the 32-byte public key and each of its
+     * signatures is 7,856 bytes. The wallet cannot derive or sign with this
+     * type yet.
+     */
+    SLH_DSA_SHA2_128S(8),
+
+    /**
+     * The hashed form of [ML_DSA_65], from protocol version 16. Its data is
+     * the 32-byte SHA-256 of the 1,952-byte ML-DSA-65 public key, and a
+     * signature carries the public key in front of the signature, 5,261 bytes.
+     * The wallet cannot derive or sign with this type yet.
+     */
+    ML_DSA_65_HASH256(9),
 }
 
 /**
@@ -183,6 +222,12 @@ data class IdentityPubkey(
  */
 class IdentityUpdates internal constructor(
     private val gate: org.dashfoundation.dashsdk.wallet.TeardownGate? = null,
+    /**
+     * The owning manager's signer handle, read inside [gate] by the key limits calls: the
+     * manager closes that signer only after the gate has drained, so a call holding the gate
+     * can never borrow a freed signer. Null for a facade without a manager.
+     */
+    private val managerSignerHandle: (() -> Long)? = null,
 ) {
 
     /**
@@ -284,4 +329,105 @@ class IdentityUpdates internal constructor(
             )
         }
     }
+
+    /**
+     * What raising key [keyId] of [identityId] would do, signing and sending nothing: port
+     * of Swift's `ManagedPlatformWallet.previewIdentityKeyLimitsUpdate(identityId:keyId:
+     * addBudget:expiresAt:signer:)`, bridging
+     * `platform_wallet_preview_identity_key_limits_update`.
+     *
+     * With neither [addBudget] (credits) nor [expiresAt] (block time in milliseconds), Rust
+     * answers whether the key can be raised at all and by which key; with a change it also
+     * returns the absolute limits the update would set. Every rule is Rust's: a missing,
+     * disabled or unlimited key, a change that is not a raise (a zero top-up, an expiry that
+     * is not later), a key the change would leave expired, and a manager signer holding no
+     * MASTER key and no CRITICAL authentication key without limits or contract bounds are
+     * refused with Rust's reason as a [org.dashfoundation.dashsdk.errors.DashSdkError].
+     * The answer comes from the identity as the wallet at [walletHandle] holds it; call
+     * [refreshIdentity] first to start from Platform.
+     *
+     * Signed by the owning manager's signer, borrowed inside the teardown gate (not a handle
+     * the caller passes, which another owner could close mid-call). [identityId] is copied
+     * once before the call, so the returned preview names exactly the identity Rust answered
+     * for even if the caller reuses its buffer.
+     */
+    suspend fun previewKeyLimitsUpdate(
+        walletHandle: Long,
+        identityId: ByteArray,
+        keyId: Int,
+        addBudget: ULong? = null,
+        expiresAt: ULong? = null,
+    ): IdentityKeyLimitsUpdatePreview {
+        val id = identityId.copyOf()
+        require(id.size == 32) { "identityId must be 32 bytes, got ${id.size}" }
+        return gate.op {
+            val slots = mapNativeErrors {
+                IdentityKeyLimitsNative.previewKeyLimitsUpdate(
+                    walletHandle,
+                    id,
+                    keyId,
+                    addBudget != null,
+                    (addBudget ?: 0uL).toLong(),
+                    expiresAt != null,
+                    (expiresAt ?: 0uL).toLong(),
+                    ownSignerHandle(),
+                )
+            }
+            IdentityKeyLimitsUpdatePreview.fromSlots(id, keyId, slots)
+        }
+    }
+
+    /**
+     * Raise the limits of the key [reviewed] names to exactly what it shows: port of Swift's
+     * `ManagedPlatformWallet.updateIdentityKeyLimits(asReviewed:signer:)`, bridging
+     * `platform_wallet_update_identity_key_limits_as_reviewed_with_signer`.
+     *
+     * Rust signs the reviewed total, expiry and signing key, or refuses before a nonce is
+     * taken when the wallet's copy moved since the review. A
+     * [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]
+     * means the update may have landed; do not send it again. Room learns of the raised
+     * limits through the persistence changeset.
+     *
+     * Signed by the owning manager's signer, borrowed inside the teardown gate. If the caller
+     * is cancelled after the native call completed, the call still returns normally instead
+     * of throwing (see `opReturningCompletedResult`), so a landed update is never reported as
+     * a cancellation that a caller might send again.
+     */
+    suspend fun updateKeyLimitsAsReviewed(
+        walletHandle: Long,
+        reviewed: IdentityKeyLimitsUpdatePreview,
+    ) {
+        val identityId = reviewed.identityId
+        val slots = reviewed.toSlots()
+        gate.opReturningCompletedResult {
+            mapNativeErrors {
+                IdentityKeyLimitsNative.updateKeyLimitsAsReviewed(
+                    walletHandle,
+                    identityId,
+                    reviewed.keyId,
+                    slots,
+                    ownSignerHandle(),
+                )
+            }
+        }
+    }
+
+    /**
+     * Fetch [identityId] from Platform with a proof and fold it into the wallet at
+     * [walletHandle]: port of Swift's `ManagedPlatformWallet.refreshIdentity(identityId:)`,
+     * bridging `platform_wallet_refresh_identity`. Keys added or raised on another client
+     * are taken in, and a node behind the wallet's copy cannot roll it back. Changed key rows
+     * reach Room through the persister. A failed store is thrown and leaves the wallet's
+     * copy as it was, so a retry still includes those keys: success means the wallet's copy
+     * is current and the rows were stored.
+     */
+    suspend fun refreshIdentity(walletHandle: Long, identityId: ByteArray) {
+        val id = identityId.copyOf()
+        require(id.size == 32) { "identityId must be 32 bytes, got ${id.size}" }
+        gate.op { mapNativeErrors { IdentityKeyLimitsNative.refreshIdentity(walletHandle, id) } }
+    }
+
+    /** The manager's signer handle; call only inside [gate]. */
+    private fun ownSignerHandle(): Long =
+        checkNotNull(managerSignerHandle) { "this IdentityUpdates has no manager signer" }()
 }

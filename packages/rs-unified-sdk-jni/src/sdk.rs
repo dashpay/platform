@@ -3,15 +3,17 @@
 //!
 //! Kotlin counterpart: `org.dashfoundation.dashsdk.ffi.SdkNative`.
 
+use crate::decision_proposals::{read_cstring, string_or_null};
 use crate::results::{unwrap_handle, unwrap_void};
-use crate::support::{guard, net_from_ord};
+use crate::support::{guard, net_from_ord, read_jcstring, throw_sdk_exception, JCStringError};
 use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use rs_sdk_ffi::{
-    dash_sdk_create_adaptive, dash_sdk_create_trusted, dash_sdk_destroy, dash_sdk_enable_logging,
-    dash_sdk_get_context_provider_source, dash_sdk_get_network, dash_sdk_init,
-    dash_sdk_set_context_provider_mode, dash_sdk_version, DashSDKConfig, DashSDKResult, SDKHandle,
+    dash_sdk_create_adaptive, dash_sdk_create_trusted, dash_sdk_destroy,
+    dash_sdk_devnet_quorum_base_url, dash_sdk_enable_logging, dash_sdk_get_context_provider_source,
+    dash_sdk_get_network, dash_sdk_init, dash_sdk_set_context_provider_mode, dash_sdk_version,
+    DashSDKConfig, DashSDKResult, SDKHandle,
 };
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -49,6 +51,23 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SdkNative_version(
         env.new_string(version)
             .map(|s| s.into_raw())
             .unwrap_or(ptr::null_mut())
+    })
+}
+
+/// The quorum service base URL of a named devnet
+/// (`dash_sdk_devnet_quorum_base_url`). Throws `DashSDKException` for a name
+/// the trusted context provider refuses.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SdkNative_devnetQuorumBaseUrl(
+    mut env: JNIEnv,
+    _class: JClass,
+    devnet_name: JString,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(name) = read_cstring(env, &devnet_name, "devnetName") else {
+            return ptr::null_mut();
+        };
+        unsafe { string_or_null(env, dash_sdk_devnet_quorum_base_url(name.as_ptr())) }
     })
 }
 
@@ -133,8 +152,12 @@ fn create(
     settings: SdkSettings,
 ) -> jlong {
     guard(env, 0, |env| {
-        let dapi = to_c_string(env, &settings.dapi_addresses);
-        let quorum = to_c_string(env, &settings.quorum_url);
+        let Ok(dapi) = to_c_string(env, &settings.dapi_addresses, "dapiAddresses") else {
+            return 0;
+        };
+        let Ok(quorum) = to_c_string(env, &settings.quorum_url, "quorumUrl") else {
+            return 0;
+        };
         let config = DashSDKConfig {
             network: net_from_ord(settings.network),
             dapi_addresses: dapi.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
@@ -223,7 +246,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SdkNative_enableFileL
     session_root: JString,
 ) -> jboolean {
     guard(&mut env, JNI_FALSE, |env| {
-        let Some(path) = to_c_string(env, &session_root) else {
+        let Ok(Some(path)) = to_c_string(env, &session_root, "sessionRoot") else {
             return JNI_FALSE;
         };
         let installed = unsafe {
@@ -253,14 +276,26 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SdkNative_hasShielded
     }
 }
 
-/// Convert a nullable `JString` to an owned `CString`, treating JNI failures
-/// as null. The returned pointer feeds borrowed-string FFI config fields.
-fn to_c_string(env: &mut JNIEnv, value: &JString) -> Option<CString> {
+/// Convert a nullable `JString` to an owned `CString`: `Ok(None)` for JVM
+/// null. An unreadable or malformed string, or one with an interior NUL,
+/// throws and returns `Err(())` rather than falling back to the default the
+/// null pointer selects. The pointer feeds borrowed-string FFI config fields.
+fn to_c_string(env: &mut JNIEnv, value: &JString, field: &str) -> Result<Option<CString>, ()> {
     if value.is_null() {
-        return None;
+        return Ok(None);
     }
-    let rust_string: String = env.get_string(value).ok()?.into();
-    CString::new(rust_string).ok()
+    match read_jcstring(env, value) {
+        Ok(c) => Ok(Some(c)),
+        Err(JCStringError::InteriorNul) => {
+            throw_sdk_exception(env, 1, &format!("{field} contained an interior NUL"));
+            Err(())
+        }
+        Err(e) => {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, 1, &format!("{field} {e}"));
+            Err(())
+        }
+    }
 }
 
 // Keep the raw C ABI of the dependent FFI crates reachable so their symbols
