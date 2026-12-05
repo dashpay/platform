@@ -218,7 +218,37 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - The key type has its own emergency switch, `KeyTypeSlhDsaSha2128s` (id 12, note 2), so
 ///      the evonodes can pause or turn off the scheme alone.
 ///
-/// 8. **Token listings**: three token transitions of a batch, `TokenPlaceAsk` (lists an amount
+/// 8. **ML_DSA_65_HASH256 identity keys**: the hashed form of an ML_DSA_65 key, for a key that
+///    seldom signs, exists from this version
+///    (`ML_DSA_65_HASH256_KEY_INITIAL_PROTOCOL_VERSION`). Like note 4 it names no table of its
+///    own: the key type is refused while a transition is decoded before this version.
+///    - `KeyType::ML_DSA_65_HASH256` is 9. Its data is 32 bytes, the SHA-256 of the encoded
+///      public key with no domain tag. Like the other hash key types it is not unique to an
+///      identity and is registered without a proof of possession; one that carries a
+///      signature is refused (`SignatureShouldNotBePresentError`, 20008). It is found by
+///      `RIPEMD160(SHA256(data))`, which is not the hash the ML_DSA_65 key of the same key
+///      pair is found by.
+///    - A transition signed with one carries the public key in front of the signature: a
+///      signature field of 5,261 bytes, 1,952 of key and 3,309 of signature. The key is
+///      hashed and compared with the stored hash, then the signature is verified with the
+///      scheme of ML_DSA_65 under the context string `ML_DSA_65_HASH256`, where an ML_DSA_65
+///      key signs under the empty one: an identity may hold one key pair in both forms, and a
+///      transition does not sign the id of its signing key, so the context is what keeps a
+///      signature from being handed in under the other form. Any other size, another key and
+///      a signature that does not verify are `InvalidStateTransitionSignatureError` (20002),
+///      unpaid.
+///    - A transition registering one is not active before this version, as in note 4. Key
+///      structure validation 1 refuses key data that is not 32 bytes
+///      (`InvalidIdentityPublicKeyDataError`, 10511) and a key of the type registered for
+///      ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540).
+///    - Checking one signature costs `verify_signature_ml_dsa_65_hash256`, 105,000 credits, a
+///      new entry of the signature fee table that no earlier version reads. Adding a key of
+///      the type checks no signature and is charged none
+///      (`KeyType::proof_of_possession_verify_cost`); the proof of possession of every other
+///      key type costs what it did.
+///    - The key type has its own emergency switch, `KeyTypeMlDsa65Hash256`, id 13 (note 2).
+///
+/// 9. **Token listings**: three token transitions of a batch, `TokenPlaceAsk` (lists an amount
 ///    of a tradeable token at a price in credits per whole token and moves it into escrow),
 ///    `TokenFillAsk` (buys part or all of a listing, paying the seller the change in the
 ///    listing's rounded-up running total) and `TokenCancelOrder` (returns what an order holds to
@@ -250,24 +280,24 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      `advanced_structure` 2, state validation 0 and the transformer 0) gain only their arms,
 ///      which nothing reaches below this version.
 ///
-/// 9. **Token offers**: `TokenPlaceBid` (offers credits per whole token for an amount of a
-///    tradeable token, moving what the offer is worth, rounded up, from the buyer's balance into
-///    the offer's escrow) and `TokenFillBid` (sells part or all of the amount still wanted, paid
-///    the change in the offer's running total rounded down out of the escrow); a
-///    `TokenCancelOrder` of the `bid` side returns the escrow. Refused below this version by the
-///    same `is_allowed` gate as the listings (note 8).
-///    - An offer's terms are checked as a listing's are, and like a listing it names no
-///      decimals: it records the token's decimals when it is placed (v15 note 15), its escrow is
-///      worked out at them (an offer worth more than an order holds bumps the nonce with
-///      `InvalidTokenOrderValueError` 10465), and every sale into it is priced at them.
-///    - The buyer signs `max_total_price`, the most the escrow may be: an offer whose escrow at
-///      the token's decimals when it executes is more bumps the nonce with
-///      `TokenOrderPriceLimitError` 40754, so a conventions update between signing and execution
-///      never takes more than the buyer signed for.
-///    - A sale reads the token's minimum fill as the token has it then.
-///    - Their validations and converters are 0 in every table.
+/// 10. **Token offers**: `TokenPlaceBid` (offers credits per whole token for an amount of a
+///     tradeable token, moving what the offer is worth, rounded up, from the buyer's balance into
+///     the offer's escrow) and `TokenFillBid` (sells part or all of the amount still wanted, paid
+///     the change in the offer's running total rounded down out of the escrow); a
+///     `TokenCancelOrder` of the `bid` side returns the escrow. Refused below this version by the
+///     same `is_allowed` gate as the listings (note 9).
+///     - An offer's terms are checked as a listing's are, and like a listing it names no
+///       decimals: it records the token's decimals when it is placed (v15 note 15), its escrow is
+///       worked out at them (an offer worth more than an order holds bumps the nonce with
+///       `InvalidTokenOrderValueError` 10465), and every sale into it is priced at them.
+///     - The buyer signs `max_total_price`, the most the escrow may be: an offer whose escrow at
+///       the token's decimals when it executes is more bumps the nonce with
+///       `TokenOrderPriceLimitError` 40754, so a conventions update between signing and execution
+///       never takes more than the buyer signed for.
+///     - A sale reads the token's minimum fill as the token has it then.
+///     - Their validations and converters are 0 in every table.
 ///
-/// 10. **Token marketplace history**: `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects the token
+/// 11. **Token marketplace history**: `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects the token
 ///     history contract v3, v2 plus the `orderPlaced`, `orderFilled` and `orderCancelled` document
 ///     types. A chain born at this version stores it at genesis, and `transition_to_version_16`
 ///     applies it keeping the stored contract's storage ownership, as `transition_to_version_14`
@@ -288,6 +318,6 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
         ..PLATFORM_V15.dpp
     },
-    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1); the token history contract v3 records the marketplace's events (note 10)
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1); the token history contract v3 records the marketplace's events (note 11)
     ..PLATFORM_V15
 };

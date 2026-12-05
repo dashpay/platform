@@ -170,6 +170,19 @@ impl PlatformMessageSignable for &[u8] {
                     SimpleConsensusValidationResult::default()
                 }
             }
+            // A hash key proves no possession, as the other hash key types: the signature
+            // would carry the public key the hash is there to keep off the identity.
+            KeyType::ML_DSA_65_HASH256 => {
+                if !signature.is_empty() {
+                    SimpleConsensusValidationResult::new_with_error(
+                        SignatureError::SignatureShouldNotBePresentError(
+                            SignatureShouldNotBePresentError::new("ml_dsa_65_hash256 keys should not have a signature as that would reveal the public key".to_string()),
+                        ).into()
+                    )
+                } else {
+                    SimpleConsensusValidationResult::default()
+                }
+            }
         }
     }
     #[cfg(feature = "message-signing")]
@@ -207,6 +220,13 @@ impl PlatformMessageSignable for &[u8] {
             KeyType::SLH_DSA_SHA2_128S => slh_dsa_sha2_128s::sign(
                 self,
                 slh_dsa_sha2_128s::seed_from_private_key(private_key)?,
+            )
+            .map_err(|e| ProtocolError::Generic(e.to_string())),
+
+            // The public key in front of the signature: the identity holds only its hash.
+            KeyType::ML_DSA_65_HASH256 => ml_dsa_65::sign_with_public_key(
+                self,
+                ml_dsa_65::seed_from_private_key(private_key)?,
             )
             .map_err(|e| ProtocolError::Generic(e.to_string())),
         }
@@ -270,11 +290,49 @@ mod tests {
         }
     }
 
+    /// A message signed for an ML_DSA_65_HASH256 key is the public key followed by the
+    /// signature. As a proof of possession of a key being added it is refused: a hash key
+    /// carries none, as the other hash key types.
+    #[test]
+    fn should_sign_a_message_for_an_ml_dsa_65_hash256_key_and_refuse_it_as_a_proof_of_possession() {
+        let private_key = [5u8; 32];
+        let key_data = ml_dsa_65::public_key_hash_from_seed(&private_key);
+        let message: &[u8] = b"the signable bytes of a transition";
+
+        let signature = message
+            .sign_by_private_key(&private_key, KeyType::ML_DSA_65_HASH256, &NativeBlsModule)
+            .expect("expected to sign");
+        assert_eq!(signature.len(), ml_dsa_65::SIGNATURE_WITH_PUBLIC_KEY_SIZE);
+        assert_eq!(
+            ml_dsa_65::verify_data_signature_with_public_key(message, &signature, &key_data),
+            Ok(())
+        );
+
+        assert!(message
+            .verify_signature(KeyType::ML_DSA_65_HASH256, &key_data, &[])
+            .is_valid());
+        let result = message.verify_signature(KeyType::ML_DSA_65_HASH256, &key_data, &signature);
+        assert!(
+            matches!(
+                result.errors.as_slice(),
+                [ConsensusError::SignatureError(
+                    SignatureError::SignatureShouldNotBePresentError(_)
+                )]
+            ),
+            "{:?}",
+            result.errors
+        );
+    }
+
     #[test]
     fn should_refuse_to_sign_with_an_ml_dsa_65_private_key_that_is_not_32_bytes() {
         let message: &[u8] = b"message";
         assert!(matches!(
             message.sign_by_private_key(&[5u8; 31], KeyType::ML_DSA_65, &NativeBlsModule),
+            Err(ProtocolError::PrivateKeySizeError { got: 31 })
+        ));
+        assert!(matches!(
+            message.sign_by_private_key(&[5u8; 31], KeyType::ML_DSA_65_HASH256, &NativeBlsModule),
             Err(ProtocolError::PrivateKeySizeError { got: 31 })
         ));
     }
