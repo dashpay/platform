@@ -12,12 +12,12 @@
 //! all rejected by Drive. See
 //! `state_transitions/document/batch_transition/methods/v0/mod.rs:133-138`.
 
-use super::super::signing_key::AvailableSigningKey;
+use super::super::{token_authentication_key, SIGNING_KEY_TYPES};
 use std::sync::Arc;
 
 use dpp::data_contract::DataContract;
 use dpp::identity::signer::Signer;
-use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+use dpp::identity::{IdentityPublicKey, SecurityLevel};
 use dpp::prelude::Identifier;
 
 use crate::broadcaster::TransactionBroadcaster;
@@ -30,14 +30,16 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// where the caller brings the `Signer` and we just need to pick
     /// which on-chain key id to sign with.
     ///
-    /// Key selection is a fixed canonical policy:
-    /// `Purpose::AUTHENTICATION` × `SecurityLevel::CRITICAL` × `ECDSA_SECP256K1`.
+    /// Key selection is a fixed canonical policy: `Purpose::AUTHENTICATION`
+    /// at `SecurityLevel::CRITICAL`, of a type in `SIGNING_KEY_TYPES`, without
+    /// contract bounds or bound to `token_contract_id`.
     /// Callers that pass a `signing_key_id` over FFI are advisory —
     /// this Rust path is authoritative and Drive validates the chosen
     /// key matches what the state transition needs.
     pub(crate) async fn token_resolve_signing_key(
         &self,
         identity_id: &Identifier,
+        token_contract_id: Identifier,
         signer: &impl Signer<IdentityPublicKey>,
     ) -> Result<IdentityPublicKey, PlatformWalletError> {
         let wm = self.wallet_manager.read().await;
@@ -52,17 +54,17 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
         drop(wm);
 
-        let signing_key = identity
-            .available_signing_key(
-                signer,
-                Purpose::AUTHENTICATION,
-                &[SecurityLevel::CRITICAL],
-                &[KeyType::ECDSA_SECP256K1],
-                false,
-            )?
+        // A key without contract bounds, or one bound to the token's contract.
+        let signing_key = token_authentication_key(
+            &identity,
+            signer,
+            token_contract_id,
+            &[SecurityLevel::CRITICAL],
+            &SIGNING_KEY_TYPES,
+        )?
             .ok_or_else(|| {
                 PlatformWalletError::InvalidIdentityData(format!(
-                    "No AUTHENTICATION ECDSA_SECP256K1 key at CRITICAL security level on identity {} — \
+                    "No signable AUTHENTICATION key at CRITICAL security level on identity {} — \
                      identities registered before this fix may need an IdentityUpdate to add a CRITICAL key, \
                      or re-registration",
                     identity_id
@@ -119,7 +121,7 @@ mod signing_tests {
         let signer = lock_checking_signer(wallet.identity());
         let error = wallet
             .identity()
-            .token_resolve_signing_key(&Identifier::default(), &signer)
+            .token_resolve_signing_key(&Identifier::default(), Identifier::default(), &signer)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("available to signer"), "{error}");

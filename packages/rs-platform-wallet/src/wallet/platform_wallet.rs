@@ -3002,7 +3002,7 @@ impl PlatformWallet {
         // those variants alone do not say so.
         let signing_key = self
             .identity()
-            .token_resolve_signing_key(identity_id, signer)
+            .token_resolve_signing_key(identity_id, *data_contract_id, signer)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
         token_shield_from_identity(
