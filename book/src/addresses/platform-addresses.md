@@ -74,16 +74,25 @@ A platform address is a reusable account: a balance and a nonce. After its first
 The address is 32 bytes:
 
 ```
-SHA-256("DASH_PLATFORM_P2PQKH" || key_type || public_key)
+tagged_hash("DASH_PLATFORM_P2PQKH", key_type || public_key)
+
+tagged_hash(tag, message) = SHA-256(SHA-256(tag) || SHA-256(tag) || message)
 ```
 
-- `"DASH_PLATFORM_P2PQKH"` is a domain tag, 20 ASCII bytes. It keeps the hash apart from every other hash of the same key: the data of an `ML_DSA_65_HASH256` identity key is the plain SHA-256 of an ML-DSA-65 public key, and an address is never equal to one.
+- It is a tagged hash as BIP-340 defines one, the construction the Dash and Bitcoin libraries already carry (`dashcore::hashes::sha256t`), so a wallet or a hardware signer computes an address with a function it has. The tag keeps the hash apart from every other hash of the same key: the data of an `ML_DSA_65_HASH256` identity key is the plain SHA-256 of an ML-DSA-65 public key, and an address is never equal to one. The two hashes of the tag fill one SHA-256 block, which is a constant, so the tag costs nothing to hash.
 - `key_type` is the number of the key type as one byte: 5 for `ML_DSA_65` (FIPS 204) or 8 for `SLH_DSA_SHA2_128S` (FIPS 205). No other key type is taken: a key encapsulation key signs nothing, a classical key is what the address type replaces, and a hash of a key is not a key.
 - `public_key` is the encoded public key, 1,952 bytes for ML-DSA-65 and 32 for SLH-DSA-SHA2-128s.
 
 Because the key type is inside the hash, the one address type covers both schemes and any scheme added later, and the same bytes under two key types are two addresses. A 32-byte hash gives 128 bits against a quantum preimage search and against collisions.
 
 `AddressPublicKey` in `packages/rs-dpp/src/address_funds/address_public_key.rs` is the one place that says which key types an address may use, computes the hash, and signs and verifies witnesses.
+
+Two addresses to check an implementation against:
+
+| Key | Address hash |
+|-----|--------------|
+| `SLH_DSA_SHA2_128S`, a public key of 32 bytes `0x09` | `9177e23c0f743bcd37c0890ff506d49e90387931801752ba4d694fdfcfa9c704` |
+| `ML_DSA_65`, the key of the seed of 32 bytes `0x07` | `242a6c460cd1e07c347582b1882defe9dbaed9ab0497e546dd9fd19799f16eb6` |
 
 ### Witnesses
 

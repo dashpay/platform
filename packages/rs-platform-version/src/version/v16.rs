@@ -260,9 +260,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    such an address, as an input or as anything it pays to, or that carries a witness of
 ///    one, is refused while it is decoded before this version
 ///    (`StateTransition::active_version_range`), as software that cannot decode it does.
-///    - `PlatformAddress::P2pqkh` holds 32 bytes: the SHA-256 of the domain tag
-///      `DASH_PLATFORM_P2PQKH`, the number of a key type as one byte, and a public key of
-///      that type. The key type is `ML_DSA_65` or `SLH_DSA_SHA2_128S`; no other is taken.
+///    - `PlatformAddress::P2pqkh` holds 32 bytes: the tagged hash (BIP-340), under the tag
+///      `DASH_PLATFORM_P2PQKH`, of the number of a key type as one byte followed by a public
+///      key of that type. The key type is `ML_DSA_65` or `SLH_DSA_SHA2_128S`; no other is taken.
 ///      The address is stored under type byte 2 and its hash, 33 bytes, and is written
 ///      `dash1q…` (bech32m type byte 0).
 ///    - `AddressWitness::P2pqkh` carries the key type, the public key, a signature and a flag

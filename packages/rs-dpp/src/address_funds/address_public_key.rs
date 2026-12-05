@@ -1,13 +1,16 @@
 //! The public key of a `P2pqkh` platform address, and the signatures that spend from one.
 //!
-//! A `P2pqkh` address is the SHA-256 of [`P2PQKH_HASH_DOMAIN_TAG`], the number of a key type
-//! and a public key of that type. The key type is inside the hash, so one address type covers
-//! every signature scheme an address may use, and the 32 byte hash gives 128 bits against a
-//! quantum preimage search and against collisions.
+//! A `P2pqkh` address is the tagged hash, as BIP-340 defines one, of the number of a key type
+//! and a public key of that type, under the tag [`P2PQKH_HASH_DOMAIN_TAG`]:
+//! `SHA-256(SHA-256(tag) || SHA-256(tag) || key type || public key)`. The key type is inside
+//! the hash, so one address type covers every signature scheme an address may use, and the 32
+//! byte hash gives 128 bits against a quantum preimage search and against collisions.
 //!
-//! The domain tag keeps the hash apart from every other hash of the same key: the data of an
+//! The tag keeps the hash apart from every other hash of the same key: the data of an
 //! `ML_DSA_65_HASH256` identity key is the plain SHA-256 of an ML-DSA-65 public key, and an
-//! address is never equal to one.
+//! address is never equal to one. A tagged hash is the construction the Dash and Bitcoin
+//! libraries already carry for this (`dashcore::hashes::sha256t`), so a wallet or a signer
+//! computes the address with a function it has.
 //!
 //! A witness signs the signable bytes of its transition as they are, with nothing hashed
 //! beforehand, under a context string (FIPS 204 and FIPS 205, `ctx`) that names the form of the
@@ -22,14 +25,23 @@ use crate::address_funds::PlatformAddress;
 use crate::identity::KeyType;
 use crate::util::{ml_dsa_65, slh_dsa_sha2_128s};
 use crate::ProtocolError;
+use dashcore::hashes::{sha256, sha256t, HashEngine};
 use platform_value::BinaryData;
-use sha2::{Digest, Sha256};
 
 /// The size of the hash of a `P2pqkh` address.
 pub const P2PQKH_HASH_SIZE: usize = 32;
 
-/// What the hash of a `P2pqkh` address starts with, before the key type and the public key.
+/// The tag of the tagged hash a `P2pqkh` address is.
 pub const P2PQKH_HASH_DOMAIN_TAG: &[u8] = b"DASH_PLATFORM_P2PQKH";
+
+/// The tagged hash engine of a `P2pqkh` address: SHA-256 started on the hash of
+/// [`P2PQKH_HASH_DOMAIN_TAG`], twice, a block computed when this is compiled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct P2pqkhHashTag;
+
+impl sha256t::Tag for P2pqkhHashTag {
+    const MIDSTATE: sha256::Midstate = sha256::Midstate::hash_tag(P2PQKH_HASH_DOMAIN_TAG);
+}
 
 /// The form of a witness that spends from a `P2pqkh` address: how it hands in the public key.
 /// Each form signs under a context string of its own, so a signature made for one form
@@ -168,19 +180,21 @@ impl AddressPublicKey {
         &self.data
     }
 
-    /// The number of bytes hashed into the address: the domain tag, the key type and the key.
+    /// The number of bytes a node hashes to check this key against its address: the key type
+    /// and the key. The block of the tag in front of them is a constant and is not hashed
+    /// again.
     pub fn hashed_size(&self) -> usize {
-        P2PQKH_HASH_DOMAIN_TAG.len() + 1 + self.data.len()
+        1 + self.data.len()
     }
 
-    /// The hash of the address of this key: the SHA-256 of [`P2PQKH_HASH_DOMAIN_TAG`], the
-    /// number of the key type as one byte, and the encoded public key.
+    /// The hash of the address of this key: the tagged hash, under
+    /// [`P2PQKH_HASH_DOMAIN_TAG`], of the number of the key type as one byte followed by the
+    /// encoded public key.
     pub fn hash(&self) -> [u8; P2PQKH_HASH_SIZE] {
-        let mut hasher = Sha256::new();
-        hasher.update(P2PQKH_HASH_DOMAIN_TAG);
-        hasher.update([self.key_type as u8]);
-        hasher.update(self.data.as_slice());
-        hasher.finalize().into()
+        let mut engine = sha256t::Hash::<P2pqkhHashTag>::engine();
+        engine.input(&[self.key_type as u8]);
+        engine.input(self.data.as_slice());
+        sha256t::Hash::from_engine(engine).to_byte_array()
     }
 
     /// The `P2pqkh` address of this key.
@@ -300,6 +314,10 @@ mod tests {
     use crate::util::hash::hash_single;
 
     const SEED: [u8; 32] = [7; 32];
+    const SLH_DSA_ADDRESS_HASH: &str =
+        "9177e23c0f743bcd37c0890ff506d49e90387931801752ba4d694fdfcfa9c704";
+    const ML_DSA_65_ADDRESS_HASH: &str =
+        "242a6c460cd1e07c347582b1882defe9dbaed9ab0497e546dd9fd19799f16eb6";
 
     const FORMS: [P2pqkhWitnessForm; 3] = [
         P2pqkhWitnessForm::CarriesPublicKey,
@@ -349,20 +367,38 @@ mod tests {
         );
     }
 
+    /// The bytes of a BIP-340 tagged hash of `message` under `tag`, written out:
+    /// `SHA-256(SHA-256(tag) || SHA-256(tag) || message)`.
+    fn tagged_hash(tag: &[u8], message: &[u8]) -> [u8; 32] {
+        let tag_hash = hash_single(tag);
+        let mut preimage = tag_hash.to_vec();
+        preimage.extend_from_slice(&tag_hash);
+        preimage.extend_from_slice(message);
+        hash_single(&preimage)
+    }
+
     #[test]
-    fn should_hash_the_domain_tag_the_key_type_and_the_key() {
+    fn should_hash_the_key_type_and_the_key_under_the_tag() {
         let public_key = AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &SEED)
             .expect("expected a public key");
-        let mut preimage = b"DASH_PLATFORM_P2PQKH".to_vec();
-        preimage.push(5);
-        preimage.extend_from_slice(public_key.data().as_slice());
-        assert_eq!(public_key.hashed_size(), preimage.len());
-        assert_eq!(public_key.hashed_size(), 20 + 1 + 1952);
-        assert_eq!(public_key.hash(), hash_single(&preimage));
+        let mut message = vec![5];
+        message.extend_from_slice(public_key.data().as_slice());
+        assert_eq!(public_key.hashed_size(), message.len());
+        assert_eq!(public_key.hashed_size(), 1 + 1952);
+        assert_eq!(
+            public_key.hash(),
+            tagged_hash(b"DASH_PLATFORM_P2PQKH", &message)
+        );
+        let preimage = message;
         assert_eq!(
             public_key.address(),
-            PlatformAddress::P2pqkh(hash_single(&preimage))
+            PlatformAddress::P2pqkh(tagged_hash(b"DASH_PLATFORM_P2PQKH", &preimage))
         );
+        // Not the plain hash of the same bytes, with the tag in front of them or without.
+        assert_ne!(public_key.hash(), hash_single(&preimage));
+        let mut prefixed = b"DASH_PLATFORM_P2PQKH".to_vec();
+        prefixed.extend_from_slice(&preimage);
+        assert_ne!(public_key.hash(), hash_single(&prefixed));
         // Not the data of an ML_DSA_65_HASH256 identity key of the same key pair.
         assert_ne!(
             public_key.hash(),
@@ -376,12 +412,30 @@ mod tests {
     fn should_give_the_same_key_bytes_another_address_under_another_key_type() {
         let slh_dsa = AddressPublicKey::new(KeyType::SLH_DSA_SHA2_128S, vec![9; 32])
             .expect("expected a public key");
-        let mut preimage = b"DASH_PLATFORM_P2PQKH".to_vec();
-        preimage.push(8);
-        preimage.extend_from_slice(&[9; 32]);
-        assert_eq!(slh_dsa.hash(), hash_single(&preimage));
-        preimage[20] = 5;
-        assert_ne!(slh_dsa.hash(), hash_single(&preimage));
+        let mut message = vec![8];
+        message.extend_from_slice(&[9; 32]);
+        assert_eq!(
+            slh_dsa.hash(),
+            tagged_hash(b"DASH_PLATFORM_P2PQKH", &message)
+        );
+        message[0] = 5;
+        assert_ne!(
+            slh_dsa.hash(),
+            tagged_hash(b"DASH_PLATFORM_P2PQKH", &message)
+        );
+    }
+
+    /// Pins the address of a key, so that the construction cannot change unnoticed and other
+    /// implementations have a vector to match: the SLH-DSA-SHA2-128s key of 32 bytes `0x09`,
+    /// and the ML-DSA-65 key of the seed of 32 bytes `0x07`.
+    #[test]
+    fn should_keep_the_address_of_a_key() {
+        let slh_dsa = AddressPublicKey::new(KeyType::SLH_DSA_SHA2_128S, vec![9; 32])
+            .expect("expected a public key");
+        assert_eq!(hex::encode(slh_dsa.hash()), SLH_DSA_ADDRESS_HASH);
+        let ml_dsa_65 = AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &SEED)
+            .expect("expected a public key");
+        assert_eq!(hex::encode(ml_dsa_65.hash()), ML_DSA_65_ADDRESS_HASH);
     }
 
     #[test]
