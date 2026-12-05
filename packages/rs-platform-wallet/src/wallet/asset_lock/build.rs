@@ -89,9 +89,14 @@ pub enum AssetLockBuildAmount {
     /// [`Self::Exact`] that refuses a build whose miner fee is above
     /// `max_fee_duffs`: the fee the caller showed and the user approved.
     /// Coin selection decides the inputs, so the fee is known only once the
-    /// lock is built; an over-ceiling build is abandoned before it is tracked
-    /// or broadcast, with its reservation released
-    /// ([`PlatformWalletError::AssetLockFeeAboveCeiling`]).
+    /// lock is built. The funded pipeline
+    /// ([`AssetLockManager::broadcast_funded_asset_lock_with_funding`] and the
+    /// flows on it) abandons an over-ceiling build before it is tracked or
+    /// broadcast, with its reservation released
+    /// ([`PlatformWalletError::AssetLockFeeAboveCeiling`]). Like the drain
+    /// floor, it is not checked by the build-only
+    /// [`AssetLockManager::build_asset_lock_transaction_with_funding`], which
+    /// hands the transaction back unsent for its caller to judge.
     ExactWithFeeCeiling {
         /// Amount to lock, in duffs.
         amount_duffs: u64,
@@ -198,6 +203,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// reservation is left held exactly as before. The internal funded pipeline
     /// ([`Self::broadcast_funded_asset_lock_with_funding`]) takes the fenced
     /// form instead and carries the pin through to its own broadcast.
+    ///
+    /// The checks that need the built transaction (the drain floor of
+    /// [`AssetLockBuildAmount::DrainAll`] and the fee ceiling of
+    /// [`AssetLockBuildAmount::ExactWithFeeCeiling`]) belong to that pipeline
+    /// and are not run here: the caller holds the unsent transaction and its
+    /// fee.
     #[allow(clippy::type_complexity)]
     pub async fn build_asset_lock_transaction_with_funding<S: ExtendedPubKeySigner>(
         &self,
