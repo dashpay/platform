@@ -1,3 +1,6 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import createRpcClient from '../../../../src/core/createRpcClient.js';
 import waitForDKGWindowPass, {
   CHECK_INTERVAL_MS,
   MAX_FAILED_POLLS,
@@ -1141,6 +1144,42 @@ describe('waitForDKGWindowPass', () => {
     await clock.tickAsync(NEXT_POLL_MS);
 
     expect(waiting.resolved).to.be.true();
+  });
+
+  it('should close a hanging Core HTTP request when the wait is cancelled', async () => {
+    clock.restore();
+    let closeRequest;
+    const requestClosed = new Promise((resolve) => { closeRequest = resolve; });
+    const server = createServer((request, response) => {
+      response.once('close', closeRequest);
+      request.resume();
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const controller = new AbortController();
+      const rpc = createRpcClient({ port: server.address().port });
+      const received = once(server, 'request');
+      const wait = waitForDKGWindowPass(rpc, { timeoutMs: 10000, signal: controller.signal });
+      const result = wait.catch((error) => error);
+      await received;
+      controller.abort(new Error('cancelled'));
+      expect(await result).to.be.instanceOf(Error);
+      await requestClosed;
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  }).timeout(2000);
+
+  it('should pass its deadline signal to an in-flight Core request', async function it() {
+    this.sinon.clock.restore();
+    const request = this.sinon.stub().callsFake((method, params, { signal }) => new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }));
+    const rpc = { callWithParams: request, getNetworkInfo: () => new Promise(() => {}) };
+    await expect(waitForDKGWindowPass(rpc, { timeoutMs: 20 })).to.be.rejectedWith('DKG wait budget expired');
+    expect(request.firstCall.args[2].signal.aborted).to.equal(true);
   });
 
   it('should bound an unattended DKG wait even when an RPC does not answer', async () => {

@@ -34,6 +34,72 @@ const RESERVED_CONFIG_PREFIXES = [
   'platform/gateway/lego/',
 ];
 
+function configuredLogPaths(configs, home) {
+  const paths = [];
+  const add = (entry, base = process.cwd()) => {
+    if (typeof entry === 'string' && entry.trim() !== '') {
+      paths.push(path.resolve(base, entry));
+    }
+  };
+  for (const cfg of configs) {
+    if (!cfg || typeof cfg !== 'object') {
+      continue;
+    }
+    add(cfg.core?.log?.filePath);
+    if (cfg.platform?.enable) {
+      const abciLogs = cfg.platform.drive?.abci?.logs;
+      if (abciLogs && typeof abciLogs === 'object') {
+        for (const logger of Object.values(abciLogs)) {
+          if (logger?.destination !== 'stdout' && logger?.destination !== 'stderr') {
+            add(logger?.destination);
+          }
+        }
+      }
+      const gatewayLogs = cfg.platform.gateway?.log?.accessLogs;
+      if (Array.isArray(gatewayLogs)) {
+        for (const log of gatewayLogs) {
+          if (log?.type === 'file') {
+            add(log?.path);
+          }
+        }
+      }
+      add(cfg.platform.drive?.tenderdash?.log?.path);
+      add(cfg.platform.dapi?.rsDapi?.logs?.accessLogPath, home);
+    }
+  }
+
+  return paths;
+}
+
+function assertTrustedLogPath(file) {
+  const parent = path.dirname(file);
+  const { root } = path.parse(parent);
+  let current = root;
+  let writableParent = false;
+  for (const component of ['', ...parent.slice(root.length).split(path.sep).filter(Boolean)]) {
+    current = path.join(current, component);
+    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!stat && !writableParent) {
+      return;
+    }
+    // A sticky directory only protects a child that already belongs to root.
+    // eslint-disable-next-line no-bitwise
+    if (!stat?.isDirectory() || stat.uid !== 0 || ((stat.mode & 0o022) && !(stat.mode & 0o1000))) {
+      throw new Error(`Dashmate log path has an untrusted directory at ${current}.`);
+    }
+    // eslint-disable-next-line no-bitwise
+    writableParent = Boolean(stat.mode & 0o022);
+  }
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if ((!stat && writableParent) || (stat && (!stat.isFile?.() || stat.uid !== 0 || stat.nlink > 1))) {
+    throw new Error(`Dashmate log path requires a trusted regular file at ${file}.`);
+  }
+}
+
+export function assertTrustedConfiguredLogs(home, options) {
+  configuredLogPaths([options], home).forEach(assertTrustedLogPath);
+}
+
 /**
  * Collect configured service log file paths inside the Dashmate home so root
  * apply can permit mode 0666 log outputs created by node startup without
@@ -91,31 +157,9 @@ function collectAllowedWritableLogPaths(home) {
     allowed.add(resolved);
   };
 
-  for (const cfg of Object.values(configs)) {
-    if (!cfg || typeof cfg !== 'object') {
-      continue;
-    }
-    addCandidate(cfg.core?.log?.filePath);
-    if (cfg.platform?.enable) {
-      const abciLogs = cfg.platform.drive?.abci?.logs;
-      if (abciLogs && typeof abciLogs === 'object') {
-        for (const logger of Object.values(abciLogs)) {
-          if (logger?.destination !== 'stdout' && logger?.destination !== 'stderr') {
-            addCandidate(logger?.destination);
-          }
-        }
-      }
-      const gatewayLogs = cfg.platform.gateway?.log?.accessLogs;
-      if (Array.isArray(gatewayLogs)) {
-        for (const log of gatewayLogs) {
-          if (log?.type === 'file') {
-            addCandidate(log?.path);
-          }
-        }
-      }
-      addCandidate(cfg.platform.drive?.tenderdash?.log?.path);
-      addCandidate(cfg.platform.dapi?.rsDapi?.logs?.accessLogPath);
-    }
+  for (const configuredPath of configuredLogPaths(Object.values(configs), home)) {
+    assertTrustedLogPath(configuredPath);
+    addCandidate(configuredPath);
   }
 
   return allowed;
@@ -150,12 +194,12 @@ function assertTrustedHomeContents(directory, allowedWritableLogPaths) {
  *
  * @return {{ home: string, exists: boolean }}
  */
-export default function rootApplyHome({ create = true } = {}) {
+export default function rootApplyHome({ create = true, override = process.env.DASHMATE_HOME_DIR } = {}) {
   if (process.platform !== 'linux') {
     throw new Error('Running dashmate update --apply as root is supported only on Linux. Run dashmate as the node user.');
   }
 
-  const home = path.resolve(process.env.DASHMATE_HOME_DIR ?? path.join(os.homedir(), '.dashmate'));
+  const home = path.resolve(override ?? path.join(os.homedir(), '.dashmate'));
   const { root } = path.parse(home);
   const ancestors = home.slice(root.length).split(path.sep).filter(Boolean);
   let current = root;

@@ -28,16 +28,17 @@ import {
 } from '../ssl/certificateReporting.js';
 import isEnvironmentFlagSet from '../util/isEnvironmentFlagSet.js';
 import isInteractiveSession from '../util/isInteractiveSession.js';
-import quoteShellArgument from '../util/quoteShellArgument.js';
+import renderConfigFlag from '../util/renderConfigFlag.js';
 import { INSTALL_METHODS } from '../update/detectInstallMethod.js';
 import restartUpdatedNode, { probeUpdatedNode } from '../update/restartUpdatedNode.js';
-import rootApplyHome from '../update/rootApplyHome.js';
+import rootApplyHome, { assertTrustedConfiguredLogs } from '../update/rootApplyHome.js';
 import { isUpdateWithinPolicy } from '../update/autoUpdatePolicy.js';
 import {
   getDkgWaitBudget, inspectRunningVersion, isEnrolled, listRunningContainers, MAX_DKG_WAIT_MS,
 } from '../update/autoUpdatePhases.js';
 import { watchPhaseAbort } from '../update/autoUpdateSupervisor.js';
-import { AUTO_UPDATE_STATE, recordRestart } from '../update/autoUpdateState.js';
+import { AUTO_UPDATE_DEADLINE_EXCEEDED, createDeadlineError, preStopBudget } from '../update/autoUpdateDeadline.js';
+import { AUTO_UPDATE_STATE, recordConfigOutcome, recordRestart } from '../update/autoUpdateState.js';
 import { CANDIDATE_STATE } from '../update/resolveUpdateCandidate.js';
 
 const APPLY_COMMAND = 'dashmate update --apply';
@@ -48,7 +49,7 @@ const AUTO_UPDATE_PULL_TIMEOUT_MS = 30 * 60000;
  * @return {string}
  */
 function formatApplyCommand(configName) {
-  return configName ? `${APPLY_COMMAND} --config ${quoteShellArgument(configName)}` : APPLY_COMMAND;
+  return configName ? `${APPLY_COMMAND} ${renderConfigFlag(configName)}` : APPLY_COMMAND;
 }
 
 /**
@@ -184,6 +185,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
 
   async finally(error) {
     this.stopWatchingAutoUpdate?.();
+    this.preStopBudget?.dispose();
     if (!this.isApplying) {
       return super.finally(error);
     }
@@ -198,7 +200,8 @@ export default class UpdateCommand extends ConfigBaseCommand {
       }
     }
 
-    const deferred = this.parsedFlags['auto-update'] && failure?.code === DKG_WAIT_TIMEOUT;
+    const deferred = this.parsedFlags['auto-update']
+      && [DKG_WAIT_TIMEOUT, AUTO_UPDATE_DEADLINE_EXCEEDED].includes(failure?.code);
     const node = {
       config: this.applyConfigName ?? this.parsedFlags.config ?? null,
       ...(failure
@@ -240,7 +243,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
   async applyUpdate(config, {
     docker, dockerCompose, assertPlatformCanStart, checkGatewayCertificate, onPreStopCertificate, flags,
   }) {
-    const signal = this.autoUpdateCancellation?.signal;
+    const signal = this.preStopBudget?.signal ?? this.autoUpdateCancellation?.signal;
     signal?.throwIfAborted();
     const repository = this.container.resolve('configFileRepository');
     // Save the authoritative config before rendering. On a lost lock, write
@@ -276,7 +279,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
     const deadline = flags['auto-update'] ? this.autoUpdateDeadline : undefined;
 
     try {
-      return await restartUpdatedNode(config, {
+      const result = await restartUpdatedNode(config, {
         docker,
         dockerCompose,
         assertPlatformCanStart,
@@ -312,20 +315,30 @@ export default class UpdateCommand extends ConfigBaseCommand {
             }
             return remaining;
           },
-          onBeforeStop: () => {
+          onBeforeStop: (boundary, expectedReplicas) => {
             if (!recordedRestart) {
               signal?.throwIfAborted();
-              if (Date.now() >= deadline) {
-                throw createDkgWaitTimeoutError();
+              if ((process.geteuid?.() ?? process.getuid?.()) === 0) {
+                assertTrustedConfiguredLogs(homeDir.getPath(), config.getOptions());
               }
-              recordRestart(homeDir.joinPath(AUTO_UPDATE_STATE), config.getName());
-              recordedRestart = true;
+              if (Date.now() >= deadline) {
+                throw createDeadlineError();
+              }
+              if (boundary?.stage === 'stop') {
+                recordRestart(homeDir.joinPath(AUTO_UPDATE_STATE), config.getName(), { expectedReplicas });
+                recordedRestart = true;
+                this.preStopBudget?.dispose();
+              }
             }
           },
         } : {}),
         restartNodeTask: this.container.resolve('restartNodeTask'),
         flags,
       });
+      if (recordedRestart && result.state === 'restarted' && !this.autoUpdateCancellation?.signal.aborted) {
+        recordConfigOutcome(homeDir.joinPath(AUTO_UPDATE_STATE), config.getName(), { outcome: 'restarted' });
+      }
+      return result;
     } finally {
       if (holdsRestartConfigLock) {
         repository.release();
@@ -592,9 +605,11 @@ export default class UpdateCommand extends ConfigBaseCommand {
     const { format, verbose: isVerbose } = flags;
     if (flags['auto-update']) {
       this.applyConfigName = config.getName();
+      this.preStopBudget = preStopBudget(this.autoUpdateDeadline, this.autoUpdateCancellation?.signal);
+      const { signal } = this.preStopBudget;
       const generateEnvs = this.container.resolve('generateEnvs');
-      const running = await listRunningContainers(docker, generateEnvs(config).COMPOSE_PROJECT_NAME);
-      const { core, version } = await inspectRunningVersion(running, docker);
+      const running = await listRunningContainers(docker, generateEnvs(config).COMPOSE_PROJECT_NAME, signal);
+      const { core, version } = await inspectRunningVersion(running, docker, signal);
       if (!isEnrolled(config) || !core || !version
         || !isUpdateWithinPolicy(version, DASHMATE_VERSION, config.get('dashmate.autoUpdate.mode'))) {
         this.appliedNode = { state: 'skipped', message: 'The config no longer needs an automatic update.' };
@@ -652,8 +667,8 @@ export default class UpdateCommand extends ConfigBaseCommand {
     // calls getServiceList synchronously, and docker.pull can throw
     // synchronously inside its executor, so this promise really can reject.
     const automaticPull = flags['auto-update'] ? {
-      timeoutMs: Math.max(1, Math.min(AUTO_UPDATE_PULL_TIMEOUT_MS, this.autoUpdateDeadline - Date.now())),
-      signal: this.autoUpdateCancellation?.signal,
+      timeoutMs: AUTO_UPDATE_PULL_TIMEOUT_MS,
+      signal: this.preStopBudget?.signal,
     } : null;
     const pulling = automaticPull ? updateNode(config, automaticPull) : updateNode(config);
     const settled = pulling.then(

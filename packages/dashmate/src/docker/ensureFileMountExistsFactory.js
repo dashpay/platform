@@ -13,19 +13,26 @@ export default function ensureFileMountExistsFactory() {
    * @return {void}
    */
   function ensureFileMountExists(filePath, mode = undefined) {
-    // Remove directory that could potentially be created by Docker mount
-    if (fs.existsSync(filePath) && fs.lstatSync(filePath).isDirectory()) {
-      fs.rmSync(filePath, { recursive: true });
+    const target = path.resolve(filePath);
+    const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+    if (stat && !stat.isFile()) {
+      throw new Error(`Docker mount requires a regular file at ${target}.`);
     }
-
-    if (!fs.existsSync(filePath)) {
-      fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      fs.writeFileSync(filePath, '');
-    }
-
-    // applies permission on each run
-    if (mode !== undefined) {
-      fs.chmodSync(filePath, mode);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const {
+      O_CREAT, O_RDWR, O_NOFOLLOW, O_NONBLOCK,
+    } = fs.constants;
+    // eslint-disable-next-line no-bitwise
+    const fd = fs.openSync(target, O_CREAT | O_RDWR | O_NOFOLLOW | O_NONBLOCK);
+    try {
+      if (!fs.fstatSync(fd).isFile()) {
+        throw new Error(`Docker mount requires a regular file at ${filePath}.`);
+      }
+      if (mode !== undefined) {
+        fs.fchmodSync(fd, mode);
+      }
+    } finally {
+      fs.closeSync(fd);
     }
   }
 

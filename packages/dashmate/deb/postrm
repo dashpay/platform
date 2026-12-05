@@ -8,7 +8,7 @@ disable_timers() {
   shift
   for enabled in "$directory"/timers.target.wants/dashmate-auto-update@*.timer; do
     [ -L "$enabled" ] || continue
-    systemctl disable --no-reload "$@" "${enabled##*/}" || true
+    systemctl disable --now --no-reload "$@" "${enabled##*/}" || true
   done
 }
 

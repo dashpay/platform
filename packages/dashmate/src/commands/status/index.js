@@ -5,11 +5,10 @@ import ConfigBaseCommand from '../../oclif/command/ConfigBaseCommand.js';
 import { MasternodeStateEnum } from '../../status/enums/masternodeState.js';
 import { ServiceStatusEnum } from '../../status/enums/serviceStatus.js';
 import { getAutoUpdateActivation } from '../../update/autoUpdateScheduler.js';
-import { INTERRUPTED_RESTART, RECOVERY_MESSAGE } from '../../update/autoUpdateState.js';
 import printObject from '../../printers/printObject.js';
 
 export function describeAutoUpdate({
-  mode, lastTickAt, outcome, newerOutsidePolicy, packageOutcome, packageState,
+  mode, lastTickAt, outcome, newerOutsidePolicy, packageOutcome, packageState, recoveryMessage,
 }) {
   const elapsed = Date.now() - Date.parse(lastTickAt);
   const check = Number.isFinite(elapsed)
@@ -19,7 +18,7 @@ export function describeAutoUpdate({
   const shared = packageOutcome && (packageOutcome !== outcome || packageState)
     ? ` · package ${packageOutcome.replaceAll('-', ' ')}${packageState ? ` (${packageState})` : ''}` : '';
   const outside = newerOutsidePolicy ? ` · ${newerOutsidePolicy} is outside this policy` : '';
-  const interrupted = outcome === INTERRUPTED_RESTART ? ` · ${RECOVERY_MESSAGE}` : '';
+  const interrupted = recoveryMessage ? ` · ${recoveryMessage}` : '';
   return `${mode} · ${check}${status}${shared}${outside}${interrupted}`;
 }
 

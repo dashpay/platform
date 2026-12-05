@@ -1,9 +1,13 @@
 import fs from 'node:fs';
+import { DASHMATE_VERSION } from '../constants.js';
+import renderConfigFlag from '../util/renderConfigFlag.js';
 import { normalizeNpmRegistry } from './npmRegistry.js';
 
 export const AUTO_UPDATE_STATE = '.auto-update.json';
 export const INTERRUPTED_RESTART = 'interrupted-restart';
-export const RECOVERY_MESSAGE = 'Run dashmate start to recover the interrupted restart.';
+export function getRecoveryMessage(name, stopped = false) {
+  return `Run dashmate ${stopped ? 'start' : 'restart'} ${renderConfigFlag(name)} to recover the interrupted restart.`;
+}
 const SOAK_MS = 6 * 3600000;
 const SEEN_RETENTION_MS = 7 * 24 * 3600000;
 
@@ -72,14 +76,20 @@ export function checkSoak(file, { source, packageVersion, details }, {
   return now - firstSeenAt >= SOAK_MS;
 }
 
-export function recordRestart(file, name) {
+export function recordConfigOutcome(file, name, result) {
   const state = readState(file);
   writeState(file, {
     ...state,
-    configs: {
-      ...state.configs,
-      [name]: { outcome: INTERRUPTED_RESTART, message: RECOVERY_MESSAGE },
-    },
+    configs: { ...state.configs, [name]: result },
+  });
+}
+
+export function recordRestart(file, name, { targetVersion = DASHMATE_VERSION, expectedReplicas } = {}) {
+  recordConfigOutcome(file, name, {
+    outcome: INTERRUPTED_RESTART,
+    targetVersion,
+    expectedReplicas,
+    startedAt: new Date().toISOString(),
   });
 }
 

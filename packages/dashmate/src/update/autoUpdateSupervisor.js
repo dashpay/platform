@@ -66,12 +66,38 @@ export function asUser({ name, home }, args, environment) {
   };
 }
 
-export function readPlanMode(stdout) {
-  const mode = stdout.replace(/\n$/, '');
-  if (!AUTO_UPDATE_MODES.includes(mode)) {
+export function readHomePlan(stdout) {
+  const plan = JSON.parse(stdout);
+  const isProjectList = (list) => Array.isArray(list)
+    && list.every((project) => typeof project === 'string' && /^dashmate_[A-Za-z0-9_.-]{1,90}$/.test(project));
+  if (!AUTO_UPDATE_MODES.includes(plan?.mode) || typeof plan.veto !== 'boolean'
+    || typeof plan.unknown !== 'boolean' || !isProjectList(plan.projects) || !isProjectList(plan.foreign)) {
     throw new Error('Invalid auto-update plan output.');
   }
-  return mode;
+  return plan;
+}
+
+export function enabledTimerUsers() {
+  const users = new Set();
+  for (const dir of ['/etc/systemd/system', '/run/systemd/system']) {
+    const timers = `${dir}/timers.target.wants`;
+    let entries;
+    try {
+      entries = fs.readdirSync(timers, { withFileTypes: true });
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        throw error;
+      }
+      continue;
+    }
+    for (const entry of entries) {
+      const match = /^dashmate-auto-update@(.+)\.timer$/.exec(entry.name);
+      if (entry.isSymbolicLink() && match && POSIX_USERNAME.test(match[1])) {
+        users.add(match[1]);
+      }
+    }
+  }
+  return users;
 }
 
 export async function runPlan({ file, args }, execute = execFile) {
@@ -83,7 +109,7 @@ export async function runPlan({ file, args }, execute = execFile) {
   } catch {
     throw new Error('Could not read the auto-update plan from the Dashmate account.');
   }
-  return readPlanMode(reply.stdout);
+  return readHomePlan(reply.stdout);
 }
 
 export function watchPhaseAbort(controller, { pipe = false, signals = true } = {}) {

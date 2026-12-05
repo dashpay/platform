@@ -194,6 +194,26 @@ parsedFlags: { format: 'json' },
     }
   });
 
+  it('should re-read a changed package policy under the config lock', async () => {
+    const homeDir = HomeDir.createTemp();
+    try {
+      const command = new AutoUpdateCommand();
+      Object.assign(command, { homeDir, environment: { DASHMATE_HOME_DIR: homeDir.getPath() } });
+      const file = homeDir.joinPath('config.json');
+      const writePolicy = (mode) => fs.writeFileSync(file, JSON.stringify({
+        configFormatVersion: '5.2.0-dev.1',
+        configs: { testnet: { network: 'testnet', dashmate: { autoUpdate: { mode } } } },
+      }));
+      writePolicy('major');
+      expect((await command.homePlan()).mode).to.equal('major');
+      writePolicy('patch');
+      expect((await command.homePlan({ locked: true })).mode).to.equal('patch');
+      expect(fs.existsSync(homeDir.joinPath('.config.json.lock'))).to.equal(false);
+    } finally {
+      homeDir.remove();
+    }
+  });
+
   it('should migrate pre-5.2 configs to off in the first prerelease format', async () => {
     const homeDir = HomeDir.createTemp();
     try {

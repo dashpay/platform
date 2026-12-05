@@ -197,7 +197,7 @@ class RewriteDebVersionsTests(unittest.TestCase):
         shutil.copytree(ROOT / 'packages/dashmate/scripts', dashmate / 'scripts')
         shutil.copy(ROOT / 'packages/dashmate/deb/dashmate.sources', dashmate / 'deb/dashmate.sources')
         shutil.copy(ROOT / 'packages/dashmate/deb/dashmate.pref', dashmate / 'deb/dashmate.pref')
-        for file in [*UNITS, 'postinst', 'postrm']:
+        for file in [*UNITS, 'postinst', 'prerm', 'postrm']:
             shutil.copy(ROOT / 'packages/dashmate/deb' / file, dashmate / 'deb' / file)
         self.use_keyring(self.keyring)
 
@@ -225,7 +225,7 @@ class RewriteDebVersionsTests(unittest.TestCase):
             target = workspace / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(contents)
-            if path in ('DEBIAN/postinst', 'DEBIAN/postrm'):
+            if path in ('DEBIAN/postinst', 'DEBIAN/prerm', 'DEBIAN/postrm'):
                 target.chmod(0o755)
         if link is not None:
             target, path = link
@@ -346,6 +346,11 @@ class RewriteDebVersionsTests(unittest.TestCase):
             self.assertIn('systemctl daemon-reload', postinst)
             for verb in ['start', 'stop', 'restart', 'enable']:
                 self.assertNotIn(f'systemctl {verb}', postinst)
+            prerm, mode = control_member(deb, 'prerm')
+            self.assertEqual(mode, 0o755)
+            self.assertIn('= remove', prerm)
+            self.assertIn('systemctl disable --now --no-reload', prerm)
+            self.assertNotIn('= upgrade', prerm)
             postrm, mode = control_member(deb, 'postrm')
             self.assertEqual(mode, 0o755)
             self.assertIn('purge', postrm)
@@ -529,7 +534,7 @@ class RewriteDebVersionsTests(unittest.TestCase):
                                                ('../../usr/lib/dashmate/keyrings', 'etc/apt/keyrings'),
                                                'has etc/apt/keyrings as a symlink'),
         }
-        for path in ['DEBIAN/postinst', 'DEBIAN/postrm', *(f'{SYSTEMD}/{unit}' for unit in UNITS)]:
+        for path in ['DEBIAN/postinst', 'DEBIAN/prerm', 'DEBIAN/postrm', *(f'{SYSTEMD}/{unit}' for unit in UNITS)]:
             cases[path] = ({path: 'oclif-generated file\n'}, None, f'already has {path}')
         for case, (extra, link, reason) in cases.items():
             with self.subTest(case):

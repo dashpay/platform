@@ -58,15 +58,17 @@ sudo systemctl enable --now dashmate-auto-update@ubuntu.timer
 
 For a custom home, set an absolute `DASHMATE_HOME_DIR` in a systemd drop-in for `dashmate-auto-update@ubuntu.service`. The service installs the package as root and runs node operations as the home owner. Keep that user's Docker access in place.
 
+The Debian package is shared across homes on the same Docker host. Dashmate checks the enabled timers' homes before replacing it and honors the strictest enrolled policy. When a running project's policy cannot be discovered, automatic package replacement is blocked. For a host where you manage those policies centrally, set `Environment=DASHMATE_AUTO_UPDATE_ALLOW_SHARED_PACKAGE=1` in the service drop-in to allow replacement with undiscovered homes. Known opt-outs and stricter policies still apply.
+
 ### Global npm installs
 
 For a user-writable global npm installation, add the exact cron line printed by setup or `config set` to the home owner's crontab with `crontab -e`. The line includes absolute paths to Node and Dashmate, the Dashmate home, and a host-specific schedule.
 
 ### What a tick does
 
-The timer or cron checks every six hours at a fixed offset spread across the fleet. A package version must be seen at least six hours before it can be installed automatically. The most restrictive enrolled config limits the package upgrade, and any running mainnet or testnet config set to `off` vetoes it. Local configs are ignored.
+The timer or cron checks every six hours at a fixed offset spread across the fleet. A package version must be seen at least six hours before it can be installed automatically. The most restrictive enrolled config limits the package upgrade, and any running mainnet or testnet config set to `off` vetoes it. Local configs are ignored. Automatic upgrades and restarts target final releases.
 
-Dashmate applies the installed version to running enrolled configs only when the step fits the config's policy. A DKG wait uses up to four hours and shares a five-hour window with the rest of the tick. When that window ends, Dashmate leaves Core running and resumes the remaining configs on the next tick. A restart already underway can finish after the pre-stop window. On Debian packages, systemd caps the entire tick at 5 hours 45 minutes. Check `dashmate status` for the last outcome and releases outside the policy. If status reports an interrupted restart, run `dashmate start` for the affected config.
+Dashmate applies the installed version to running enrolled configs only when the step fits the config's policy. A DKG wait uses up to four hours and shares a five-hour window with the rest of the tick. When that window ends, Dashmate leaves Core running and resumes the remaining configs on the next tick. A restart already underway can finish after the pre-stop window. On Debian packages, systemd caps the entire tick at 5 hours 45 minutes. Check `dashmate status` for the last outcome and releases outside the policy. If status reports an interrupted restart, follow the config-specific `dashmate start` or `dashmate restart` command it prints.
 
 Preview an npm tick with [`dashmate auto-update --dry-run --format json`](commands/auto-update.md). For a Debian package, run `sudo dashmate auto-update --user <user> --dry-run --format json` with the same user as the timer instance. Use `dashmate update --upgrade` for an urgent manual upgrade.
 

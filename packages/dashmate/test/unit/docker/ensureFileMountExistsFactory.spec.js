@@ -1,0 +1,42 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { assertTrustedConfiguredLogs } from '../../../src/update/rootApplyHome.js';
+import HomeDir from '../../../src/config/HomeDir.js';
+import ensureFileMountExistsFactory from '../../../src/docker/ensureFileMountExistsFactory.js';
+
+describe('ensureFileMountExistsFactory', () => {
+  const ensure = ensureFileMountExistsFactory();
+
+  it('should refuse a symlink and leave target permissions alone', () => {
+    const home = HomeDir.createTemp();
+    try {
+      const file = home.joinPath('target');
+      const link = home.joinPath('link');
+      fs.writeFileSync(file, '', { mode: 0o600 });
+      fs.symlinkSync(path.basename(file), link);
+      expect(() => ensure(link, 0o666)).to.throw();
+      expect(fs.statSync(file).mode & 0o777).to.equal(0o600); // eslint-disable-line no-bitwise
+    } finally {
+      home.remove();
+    }
+  });
+
+  it('should set permissions on the verified file descriptor', function it() {
+    const home = HomeDir.createTemp();
+    try {
+      const chmod = this.sinon.spy(fs, 'fchmodSync');
+      ensure(home.joinPath('target'), 0o666);
+      expect(chmod.calledOnce).to.equal(true);
+      expect(chmod.firstCall.args[1]).to.equal(0o666);
+    } finally {
+      home.remove();
+    }
+  });
+
+  it('should refuse an external log with an ancestor owned by a different user', function it() {
+    const stat = this.sinon.stub(fs, 'lstatSync').returns({ isDirectory: () => true, uid: 0, mode: 0o755 });
+    stat.withArgs('/external/other').returns({ isDirectory: () => true, uid: 1000, mode: 0o755 });
+    const config = { core: { log: { filePath: '/external/other/dash.log' } } };
+    expect(() => assertTrustedConfiguredLogs('/root/.dashmate', config)).to.throw('/external/other');
+  });
+});

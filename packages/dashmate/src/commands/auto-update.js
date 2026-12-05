@@ -9,22 +9,23 @@ import BaseCommand from '../oclif/command/BaseCommand.js';
 import HomeDir from '../config/HomeDir.js';
 import Config from '../config/Config.js';
 import { getComposeProjectName } from '../config/generateEnvsFactory.js';
-import { OUTPUT_FORMATS } from '../constants.js';
+import { DASHMATE_VERSION, OUTPUT_FORMATS } from '../constants.js';
 import detectInstallMethod, { INSTALL_METHODS } from '../update/detectInstallMethod.js';
 import {
-  applyUpdates, listRunningContainers, planUpdate, updatePackage,
+  applyUpdates, combineHomePlans, listRunningContainers, planUpdate, updatePackage,
 } from '../update/autoUpdatePhases.js';
 import { assertSupportedInstall, AUTO_UPDATE_REQUIREMENTS } from '../update/autoUpdateScheduler.js';
 import {
   AUTO_UPDATE_STATE, INTERRUPTED_RESTART, recordPackageFailure,
 } from '../update/autoUpdateState.js';
 import {
-  asUser, DEB_DASHMATE, DEB_STATE_DIR, lookupUser, prepareDebStateDirectory,
+  asUser, DEB_DASHMATE, DEB_STATE_DIR, enabledTimerUsers, lookupUser, prepareDebStateDirectory,
   runPlan, spawnPhase, startFailureRecorder, SUPERVISOR_ENV, watchPhaseAbort,
 } from '../update/autoUpdateSupervisor.js';
+import { isUpdateWithinPolicy } from '../update/autoUpdatePolicy.js';
 import { isUsableAbsolutePath } from '../update/npmRegistry.js';
 import readAutoUpdateConfigs from '../update/readAutoUpdateConfigs.js';
-import { probeUpdatedNode } from '../update/restartUpdatedNode.js';
+import { assertRunningReplicas } from '../update/restartUpdatedNode.js';
 import rootApplyHome from '../update/rootApplyHome.js';
 import upgradePackage, { ensureRootAccess, PACKAGE_STATE, refreshAptLists } from '../update/upgradePackage.js';
 import resolveUpdateCandidate from '../update/resolveUpdateCandidate.js';
@@ -43,7 +44,7 @@ export default class AutoUpdateCommand extends BaseCommand {
       options: Object.values(OUTPUT_FORMATS),
       default: OUTPUT_FORMATS.PLAIN,
     }),
-    phase: Flags.string({ hidden: true, options: ['plan', 'apply', 'record'], exclusive: ['user'] }),
+    phase: Flags.string({ hidden: true, options: ['plan', 'authorize', 'apply', 'record'], exclusive: ['user'] }),
   };
 
   cancellation = new AbortController();
@@ -107,7 +108,6 @@ export default class AutoUpdateCommand extends BaseCommand {
     if (configs.length === 0) {
       return { configs, listContainers: async () => [] };
     }
-
     const container = await this.createContainer(this.environment);
     container.register({
       homeDir: asValue(this.homeDir),
@@ -117,11 +117,18 @@ export default class AutoUpdateCommand extends BaseCommand {
     return {
       configs,
       docker,
-      listContainers: (config) => listRunningContainers(docker, getComposeProjectName(projectId, config.getName())),
-      verifyRecovered: async (snapshot) => {
-        const config = new Config(snapshot.getName(), snapshot.options);
-        const dockerCompose = container.resolve('dockerCompose');
-        return (await probeUpdatedNode(config, docker, dockerCompose, []))?.state === 'up-to-date';
+      listContainers: (config, signal) => (
+        listRunningContainers(docker, getComposeProjectName(projectId, config.getName()), signal)
+      ),
+      verifyRecovered: async (snapshot, running, signal, expectedReplicas) => {
+        const complete = expectedReplicas?.core > 0 && expectedReplicas?.dashmate_helper > 0
+          && Object.values(expectedReplicas).every((count) => Number.isSafeInteger(count) && count >= 0);
+        const config = new Config(snapshot.getName(), snapshot.options, true);
+        const replicas = complete ? expectedReplicas
+          : await container.resolve('dockerCompose').getServiceReplicas(config, { signal });
+        const services = running.map(({ Labels }) => ({ Service: Labels?.['com.docker.compose.service'] }));
+        assertRunningReplicas(services, replicas);
+        return true;
       },
     };
   }
@@ -133,6 +140,85 @@ export default class AutoUpdateCommand extends BaseCommand {
       process.stderr.write(`${plan.message}\n`);
     }
     return plan.packageMode;
+  }
+
+  async homePlan({ locked = false, hostWide = false, home = this.homeDir } = {}) {
+    if (!home) {
+      return { mode: 'off', veto: false, unknown: false, projects: [], foreign: [] };
+    }
+    const inspect = async () => {
+      const { configs, projectId } = readAutoUpdateConfigs(home);
+      const container = await this.createContainer(this.environment);
+      const docker = container.resolve('docker');
+      const project = (config) => getComposeProjectName(projectId, config.getName());
+      const signal = AbortSignal.any([this.cancellation.signal, AbortSignal.timeout(60000)]);
+      const plan = await planUpdate(
+        configs,
+        (config) => listRunningContainers(docker, project(config), signal),
+        { checkOptOutsWhenOff: hostWide },
+      );
+      const projects = configs.map(project);
+      const result = {
+        mode: plan.mode,
+        veto: plan.veto === true,
+        unknown: false,
+        projectPrefix: getComposeProjectName(projectId, ''),
+        projects,
+        foreign: [],
+      };
+      if (hostWide) {
+        try {
+          const running = await listRunningContainers(docker, undefined, signal);
+          result.foreign = [...new Set(running.map(({ Labels }) => Labels?.['com.docker.compose.project'])
+            .filter((name) => /^dashmate_[A-Za-z0-9_.-]{1,90}$/.test(name)
+              && !projects.includes(name)))];
+        } catch {
+          result.unknown = true;
+        }
+      }
+      return result;
+    };
+    if (!locked || !fs.existsSync(home.getPath())) {
+      return inspect();
+    }
+    const container = await this.createContainer(this.environment);
+    container.register({ homeDir: asValue(home) });
+    const repository = container.resolve('configFileRepository');
+    repository.acquire({ wait: false });
+    try {
+      const plan = await inspect();
+      if (!repository.isExclusive()) {
+        throw new Error('Lost the config lock while authorizing an automatic update.');
+      }
+      return plan;
+    } finally {
+      repository.release();
+    }
+  }
+
+  async sharedPlan(locked = false) {
+    const args = ['auto-update', '--phase', locked ? 'authorize' : 'plan'];
+    const options = { locked, hostWide: this.deb === true };
+    const owner = this.account ? await runPlan(this.invocation(args)) : await this.homePlan(options);
+    if (!this.deb || owner.mode === 'off' || owner.veto) {
+      return combineHomePlans([owner]);
+    }
+
+    const peers = await Promise.all([...enabledTimerUsers()]
+      .filter((name) => name !== (this.account?.name ?? 'root'))
+      .map(async (name) => {
+        try {
+          if (name === 'root') {
+            const { home, exists } = rootApplyHome({ create: false, override: path.join(os.userInfo().homedir, '.dashmate') });
+            return this.homePlan({ ...options, home: exists ? new HomeDir(home, true) : null });
+          }
+          const account = await lookupUser(name);
+          return await runPlan(asUser(account, args, {}));
+        } catch {
+          return { mode: 'off', veto: false, unknown: true, projects: [], foreign: [] };
+        }
+      }));
+    return combineHomePlans([owner, ...peers], this.environment.DASHMATE_AUTO_UPDATE_ALLOW_SHARED_PACKAGE === '1');
   }
 
   invocation(args, environment = this.environment) {
@@ -209,7 +295,7 @@ export default class AutoUpdateCommand extends BaseCommand {
     process.exitCode = ['failed', INTERRUPTED_RESTART, 'unknown'].includes(status.outcome) ? 1 : 0;
   }
 
-  async packagePhase(mode) {
+  async packagePhase(mode, deadline) {
     return updatePackage({
       updater: {
         ensureRootAccess, refreshAptLists, resolveUpdateCandidate, upgradePackage,
@@ -219,6 +305,16 @@ export default class AutoUpdateCommand extends BaseCommand {
       seenFile: this.deb ? path.join(DEB_STATE_DIR, 'auto-update-seen.json') : this.stateFile,
       dryRun: this.dryRun,
       assertLock: () => this.assertLock(),
+      deadline,
+      authorize: async (candidate) => {
+        const { mode: authorizedMode } = await this.sharedPlan(true);
+        return isUpdateWithinPolicy(
+          DASHMATE_VERSION,
+          candidate.installableVersion,
+          authorizedMode,
+          candidate.reason === 'package-rebuild-available',
+        );
+      },
     });
   }
 
@@ -244,9 +340,8 @@ export default class AutoUpdateCommand extends BaseCommand {
 
   async tick() {
     const deadline = Date.now() + STOP_BUDGET_MS;
-    const mode = this.account
-      ? await runPlan(this.invocation(['auto-update', '--phase', 'plan']))
-      : await this.plan();
+    const plan = this.deb ? await this.sharedPlan() : { mode: await this.plan() };
+    const { mode } = plan;
     this.assertLock();
     const finishRecord = this.account && mode !== 'off' && !this.dryRun
       ? await startFailureRecorder(this.invocation(['auto-update', '--phase', 'record']), { env: SUPERVISOR_ENV })
@@ -255,7 +350,8 @@ export default class AutoUpdateCommand extends BaseCommand {
     let failed = false;
     try {
       this.assertLock();
-      packageResult = mode === 'off' ? { outcome: 'off' } : await this.packagePhase(mode);
+      packageResult = mode === 'off' ? { outcome: 'off', message: plan.message }
+        : await this.packagePhase(mode, deadline);
       this.assertLock();
       failed = packageResult.outcome === 'failed'
         || (packageResult.outcome === 'unknown' && packageResult.packageState !== PACKAGE_STATE.UNCHANGED);
@@ -300,8 +396,8 @@ export default class AutoUpdateCommand extends BaseCommand {
 
   async run() {
     const { phase } = this.parsedFlags;
-    if (phase === 'plan') {
-      this.log(this.homeAbsent ? 'off' : await this.plan());
+    if (phase === 'plan' || phase === 'authorize') {
+      this.log(JSON.stringify(await this.homePlan({ locked: phase === 'authorize', hostWide: true })));
       return;
     }
     if (phase === 'record') {

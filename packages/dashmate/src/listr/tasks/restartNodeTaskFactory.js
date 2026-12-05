@@ -53,6 +53,7 @@ export default function restartNodeTaskFactory(
 
           return dockerCompose.pullMissingImages(config, {
             profiles,
+            ...(ctx.dkgSignal ? { signal: ctx.dkgSignal } : {}),
             onProgress: (message) => {
               // eslint-disable-next-line no-param-reassign
               task.output = message;

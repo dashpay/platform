@@ -1,7 +1,7 @@
 import { NETWORK_LOCAL } from '../../constants.js';
 import { parseVersion } from '../../util/remoteInput.js';
 import { PACKAGE_STATE } from '../../update/upgradePackage.js';
-import { AUTO_UPDATE_STATE, readState } from '../../update/autoUpdateState.js';
+import { AUTO_UPDATE_STATE, getRecoveryMessage, INTERRUPTED_RESTART, readState } from '../../update/autoUpdateState.js';
 
 export function getAutoUpdateStatus(config, homeDir) {
   const status = {
@@ -29,6 +29,8 @@ export function getAutoUpdateStatus(config, homeDir) {
       ? { packageState } : {}),
     lastTickAt: typeof state.lastTickAt === 'string' ? state.lastTickAt : null,
     outcome: configStatus?.outcome ?? null,
+    ...(configStatus?.outcome === INTERRUPTED_RESTART
+      ? { recoveryMessage: getRecoveryMessage(name, configStatus.stopped === true) } : {}),
     packageOutcome: state.package?.outcome ?? null,
     newerOutsidePolicy: parseVersion(state.newerOutsidePolicy),
   };
@@ -40,12 +42,14 @@ export function getAutoUpdateStatus(config, homeDir) {
  * @param getMasternodeScope {getMasternodeScope}
  * @param getPlatformScope {getPlatformScope}
  * @param homeDir {HomeDir}
+ * @param dockerCompose {DockerCompose}
  */
 export default function getOverviewScopeFactory(
   getCoreScope,
   getMasternodeScope,
   getPlatformScope,
   homeDir,
+  dockerCompose,
 ) {
   /**
    * Get overview status scope
@@ -101,12 +105,23 @@ export default function getOverviewScopeFactory(
       platform.tenderdash = tenderdash;
     }
 
+    const autoUpdate = getAutoUpdateStatus(config, homeDir);
+    if (autoUpdate.outcome === INTERRUPTED_RESTART && dockerCompose) {
+      try {
+        const running = await dockerCompose.getContainersList(config, { signal: AbortSignal.timeout(5000) });
+        const stopped = !running.some(({ State }) => State === 'running');
+        autoUpdate.recoveryMessage = getRecoveryMessage(config.getName(), stopped);
+      } catch {
+        // Keep the previous observation if the daemon cannot answer.
+      }
+    }
+
     return {
       network,
       core,
       platform,
       masternode,
-      autoUpdate: getAutoUpdateStatus(config, homeDir),
+      autoUpdate,
     };
   }
 

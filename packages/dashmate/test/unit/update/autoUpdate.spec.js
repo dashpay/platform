@@ -6,6 +6,7 @@ import * as scheduler from '../../../src/update/autoUpdateScheduler.js';
 import * as state from '../../../src/update/autoUpdateState.js';
 import * as supervisor from '../../../src/update/autoUpdateSupervisor.js';
 import * as phases from '../../../src/update/autoUpdatePhases.js';
+import { isUpdateWithinPolicy } from '../../../src/update/autoUpdatePolicy.js';
 import { DASHMATE_VERSION } from '../../../src/constants.js';
 import { INSTALL_METHODS } from '../../../src/update/detectInstallMethod.js';
 
@@ -107,10 +108,11 @@ describe('auto-update', () => {
         '/usr/bin/dashmate', 'auto-update', '--phase', 'plan',
       ],
     });
-    for (const stdout of ['patch\n\n', 'anything patch', 'patch minor', ' patch']) {
-      expect(() => supervisor.readPlanMode(stdout)).to.throw('plan');
+    for (const plan of ['patch', { mode: 'patch' }, { mode: 'bad', veto: false, unknown: false, projects: [], foreign: [] }]) {
+      expect(() => supervisor.readHomePlan(JSON.stringify(plan))).to.throw('plan');
     }
-    expect(supervisor.readPlanMode('patch\n')).to.equal('patch');
+    const plan = { mode: 'patch', veto: false, unknown: false, projects: ['dashmate_a_testnet'], foreign: [] };
+    expect(supervisor.readHomePlan(JSON.stringify(plan))).to.deep.equal(plan);
   });
 
   it('should start the package failure recorder before the package result is known', async () => {
@@ -167,6 +169,23 @@ describe('auto-update', () => {
     expect((await phases.planUpdate(configs, containers)).packageMode).to.equal('off');
   });
 
+  it('should report a running opt-out even when the peer home has no enrolled configs', async () => {
+    const configs = [config('mainnet', 'off')];
+    const plan = await phases.planUpdate(configs, async () => [{ State: 'running' }], { checkOptOutsWhenOff: true });
+    expect(plan.mode).to.equal('off');
+    expect(plan.veto).to.equal(true);
+  });
+
+  it('should intersect enrolled home policies and reject unknown or opted-out running homes', () => {
+    const owner = { mode: 'minor', veto: false, projects: ['dashmate_a_testnet'], foreign: ['dashmate_b_mainnet'] };
+    const peer = { mode: 'patch', veto: false, projects: ['dashmate_b_mainnet'], foreign: ['dashmate_a_testnet'] };
+    expect(phases.combineHomePlans([owner, peer]).mode).to.equal('patch');
+    expect(phases.combineHomePlans([owner, { ...peer, veto: true }]).mode).to.equal('off');
+    expect(phases.combineHomePlans([owner]).mode).to.equal('off');
+    expect(phases.combineHomePlans([owner], true).mode).to.equal('minor');
+    expect(phases.combineHomePlans([owner, { ...peer, veto: true }], true).mode).to.equal('off');
+  });
+
   it('should preview package selection without refreshing apt, writing soak state or upgrading', async () => {
     const seenFile = path.join(directory, 'seen.json');
     const updater = {
@@ -210,6 +229,58 @@ describe('auto-update', () => {
     }
   });
 
+  it('should reauthorize a soaked package before calling the installer', async () => {
+    const seenFile = path.join(directory, 'seen.json');
+    const candidate = {
+      state: 'update-available', source: 'apt', packageVersion: '5.2.1-1', installableVersion: '5.2.1',
+    };
+    const upgradePackage = sinon.stub().resolves();
+    const authorize = sinon.stub().resolves(false);
+    state.checkSoak(seenFile, candidate, { now: Date.now() - 6 * 3600000 });
+    const result = await phases.updatePackage({
+      updater: {
+        ensureRootAccess: sinon.stub().resolves({}),
+        refreshAptLists: sinon.stub().resolves({ state: 'refreshed' }),
+        resolveUpdateCandidate: sinon.stub().resolves(candidate),
+        upgradePackage,
+      },
+      installMethod: { method: INSTALL_METHODS.DEB },
+      mode: 'patch',
+      seenFile,
+      authorize,
+    });
+    expect(authorize.calledOnceWithExactly(candidate)).to.equal(true);
+    expect(upgradePackage.called).to.equal(false);
+    expect(result.outcome).to.equal('outside-policy');
+  });
+
+  it('should limit unattended npm installation to the remaining tick budget', async () => {
+    const seenFile = path.join(directory, 'seen.json');
+    const candidate = {
+      state: 'update-available',
+      source: 'npm-registry',
+      packageVersion: '5.2.1',
+      installableVersion: '5.2.1',
+      details: { registryUrl: 'https://registry.npmjs.org/' },
+    };
+    const upgradePackage = sinon.stub().resolves();
+    state.checkSoak(seenFile, candidate, { now: Date.now() - 6 * 3600000 });
+    const result = await phases.updatePackage({
+      updater: { resolveUpdateCandidate: sinon.stub().resolves(candidate), upgradePackage },
+      installMethod: { method: INSTALL_METHODS.NPM },
+      mode: 'patch',
+      seenFile,
+      deadline: Date.now() + 1000,
+      authorize: async () => true,
+    });
+    expect(result.outcome).to.equal('upgraded');
+    expect(upgradePackage.firstCall.firstArg.installTimeoutMs).to.be.within(1, 1000);
+  });
+
+  it('should require final releases even when applying from a prerelease', () => {
+    expect(isUpdateWithinPolicy('5.2.0-rc.1', '5.2.0-rc.2', 'major')).to.equal(false);
+  });
+
   it('should apply pending software despite an offline package lookup, but skip off and stopped configs', async () => {
     const stateFile = path.join(directory, state.AUTO_UPDATE_STATE);
     const node = (name, mode) => ({ ...config('testnet', mode), getName: () => name });
@@ -242,7 +313,7 @@ describe('auto-update', () => {
       stateFile, listContainers: async () => [], runApply, packageResult: { outcome: 'off' }, dryRun: false,
     });
     expect(tick.outcome).to.equal('interrupted-restart');
-    expect(state.readState(stateFile).configs.node.message).to.include('dashmate start');
+    expect(state.readState(stateFile).configs.node.message).to.include('dashmate start --config');
     expect(runApply.called).to.equal(false);
   });
 
@@ -350,7 +421,47 @@ packageResult: { outcome: 'up-to-date' },
 dryRun: false,
     });
     expect(tick.configs.node.outcome).to.equal('interrupted-restart');
+    expect(tick.configs.node.message).to.include('dashmate restart --config');
     expect(verifyRecovered.calledOnce).to.equal(true);
+  });
+
+  it('should defer stalled Docker discovery at the tick deadline', async () => {
+    const stateFile = path.join(directory, 'state.json');
+    const configs = [{ ...config('testnet', 'patch'), getName: () => 'node' }];
+    const runApply = sinon.stub();
+    const tick = await phases.applyUpdates(configs, {
+      stateFile,
+listContainers: () => new Promise(() => {}),
+runApply,
+      deadline: Date.now() + 10,
+      packageResult: { outcome: 'up-to-date' },
+      dryRun: false,
+    });
+    expect(tick.outcome).to.equal('deferred');
+    expect(tick.nextConfig).to.equal('node');
+    expect(runApply.called).to.equal(false);
+  }).timeout(200);
+
+  it('should clear a recovered older target and allow the next update', async () => {
+    const stateFile = path.join(directory, 'state.json');
+    state.recordRestart(stateFile, 'node', { targetVersion: '0.0.1', expectedReplicas: { core: 1, gateway: 1 } });
+    const configs = [{ ...config('testnet', 'major'), getName: () => 'node' }];
+    const runApply = sinon.stub().resolves({ outcome: 'restarted' });
+    const tick = await phases.applyUpdates(configs, {
+      stateFile,
+      listContainers: async () => ['core', 'dashmate_helper'].map((service) => ({
+        Labels: { 'com.docker.compose.service': service }, Image: 'dashpay/dashmate-helper:0.0.1',
+      })),
+      verifyRecovered: async (snapshot, containers, signal, expectedReplicas) => {
+        expect(expectedReplicas).to.deep.equal({ core: 1, gateway: 1 });
+        return true;
+      },
+      runApply,
+      packageResult: { outcome: 'up-to-date' },
+      dryRun: false,
+    });
+    expect(runApply.calledOnce).to.equal(true);
+    expect(tick.configs.node.outcome).to.equal('restarted');
   });
 
   it('should roll an unreadable running helper into the tick outcome', async () => {

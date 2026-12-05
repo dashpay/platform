@@ -12,7 +12,7 @@ import {
   readCappedBody,
   sanitizeForLog,
 } from '../util/remoteInput.js';
-import { AUTO_UPDATE_MODES, isUpdateWithinPolicy } from './autoUpdatePolicy.js';
+import { AUTO_UPDATE_MODES, isFinalRelease, isUpdateWithinPolicy } from './autoUpdatePolicy.js';
 import detectInstallMethod, { INSTALL_METHODS } from './detectInstallMethod.js';
 import { debVersionToApplicationVersion, DEB_VERSION_REGEX } from './debVersion.js';
 import {
@@ -590,7 +590,7 @@ async function resolveAptPolicy(base, stdout, aptDetails, { runCommand, policy }
   let selected;
   for (const row of versions) {
     const version = debVersionToApplicationVersion(row.packageVersion);
-    if (!version || semver.lt(version, base.currentVersion) || row.priority <= 0
+    if (!isFinalRelease(version) || semver.lt(version, base.currentVersion) || row.priority <= 0
       || row.priority < installed.priority || row.packageVersion === installed.packageVersion
       || !cleanSources(row)) {
       continue;
@@ -989,16 +989,10 @@ async function resolveNpmPolicy(base, {
   }
 
   const current = semver.parse(base.currentVersion);
-  const available = versions.filter((version) => semver.gt(version, current)).sort(semver.rcompare);
-  const selected = available.find((version) => {
-    const candidate = semver.parse(version);
-    const prereleaseAllowed = candidate.prerelease.length === 0
-      || (current.prerelease.length > 0 && candidate.major === current.major
-        && candidate.minor === current.minor && candidate.patch === current.patch);
-    return prereleaseAllowed && isUpdateWithinPolicy(current, candidate, policy);
-  });
-  details.newerOutsidePolicy = available.find((version) => semver.prerelease(version) === null
-    && !isUpdateWithinPolicy(current, version, policy)) ?? null;
+  const available = versions.filter((version) => isFinalRelease(version) && semver.gt(version, current))
+    .sort(semver.rcompare);
+  const selected = available.find((version) => isUpdateWithinPolicy(current, version, policy));
+  details.newerOutsidePolicy = available.find((version) => !isUpdateWithinPolicy(current, version, policy)) ?? null;
 
   return describeCandidate(base, parseVersion(selected) ?? base.currentVersion, selected ? 1 : 0, {
     ...properties, packageVersion: selected ?? null,

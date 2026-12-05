@@ -54,7 +54,13 @@ export default function updateNodeFactory(getServiceList, docker) {
               request?.abort();
               stream?.destroy();
             };
-            abort = () => cancel('Docker image pull cancelled');
+            abort = () => {
+              settled = true;
+              clearTimeout(timer);
+              reject(signal.reason);
+              request?.abort();
+              stream?.destroy();
+            };
             if (signal?.aborted) {
               abort();
               return;

@@ -1446,12 +1446,12 @@ describe('automatic update policy edge cases', () => {
     });
   }
 
-  it('should consider npm prereleases only on the running prerelease line', async () => {
+  it('should refuse automatic npm prereleases even on the installed prerelease line', async () => {
     const runCommand = sinon.stub().resolves('["5.2.0-rc.2","5.2.1-rc.1","6.0.0-rc.1"]');
     const candidate = await resolveUpdateCandidate({
       ...npmOptions, policy: 'major', currentVersion: '5.2.0-rc.1', runCommand,
     });
-    expect(candidate.installableVersion).to.equal('5.2.0-rc.2');
+    expect(candidate.installableVersion).to.equal(null);
   });
 
   it('should report an available final npm release outside policy without offering a prerelease', async () => {
@@ -1461,6 +1461,19 @@ describe('automatic update policy edge cases', () => {
     });
     expect(candidate.state).to.equal('up-to-date');
     expect(candidate.details.newerOutsidePolicy).to.equal('6.0.0');
+  });
+
+  it('should ignore APT prereleases from the testing suite', async () => {
+    const runCommand = sinon.stub().rejects(new Error('Unexpected command'));
+    const row = '5.2.1~rc.1-1';
+    runCommand.withArgs(APT_CACHE_PATH).resolves(policyOutput(row, '5.2.0-1'));
+    runCommand.withArgs(DPKG_QUERY_PATH).resolves('ii ');
+    runCommand.withArgs(DPKG_PATH, ['--compare-versions', row, 'gt', '5.2.0-1']).resolves('');
+    const candidate = await resolveUpdateCandidate({
+      ...aptOptions, policy: 'patch', currentVersion: '5.2.0', runCommand,
+    });
+    expect(candidate.state).to.equal('up-to-date');
+    expect(candidate.details.newerOutsidePolicy).to.equal(null);
   });
 
   it('should offer an apt rebuild and settle equal pin priorities with dpkg ordering', async () => {

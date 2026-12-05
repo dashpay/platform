@@ -213,7 +213,7 @@ rewrite_deb_versions() {
 
     # oclif writes no conffiles, and nothing at these paths. Writing over them would silently
     # drop what oclif put there.
-    for OCLIF_PATH in DEBIAN/conffiles DEBIAN/postinst DEBIAN/postrm \
+    for OCLIF_PATH in DEBIAN/conffiles DEBIAN/postinst DEBIAN/prerm DEBIAN/postrm \
       "$APT_SOURCES_TARGET" "$APT_KEYRING_TARGET" "$APT_PREFERENCES_TARGET" \
       "$SYSTEMD_TARGET/dashmate-auto-update@.timer" "$SYSTEMD_TARGET/dashmate-auto-update@.service"
     do
@@ -251,7 +251,7 @@ rewrite_deb_versions() {
 
     install -m 0644 "$DEB_FILES/dashmate-auto-update@.timer" "$DEB_FILES/dashmate-auto-update@.service" \
       "$WORKSPACE_PATH/$SYSTEMD_TARGET/"
-    install -m 0755 "$DEB_FILES/postinst" "$DEB_FILES/postrm" "$WORKSPACE_PATH/DEBIAN/"
+    install -m 0755 "$DEB_FILES/postinst" "$DEB_FILES/prerm" "$DEB_FILES/postrm" "$WORKSPACE_PATH/DEBIAN/"
 
     # oclif builds the payload as root, so restore that after extracting and rebuilding
     # it as the current user.

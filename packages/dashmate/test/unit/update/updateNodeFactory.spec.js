@@ -1,5 +1,6 @@
 import { PassThrough } from 'node:stream';
 import sinon from 'sinon';
+import { createDeadlineError } from '../../../src/update/autoUpdateDeadline.js';
 import updateNodeFactory from '../../../src/update/updateNodeFactory.js';
 
 describe('updateNodeFactory', () => {
@@ -15,4 +16,19 @@ describe('updateNodeFactory', () => {
     expect(docker.pull.firstCall.args[1].abortSignal.aborted).to.equal(true);
     expect(result).to.include({ updated: 'error', error: 'Docker image pull timed out' });
   }).timeout(200);
+
+  it('should preserve budget expiry instead of returning a failed image row', async () => {
+    const stream = new PassThrough();
+    const controller = new AbortController();
+    const docker = {
+      pull: sinon.stub().callsArgWith(2, null, stream),
+      modem: { followProgress: sinon.stub() },
+    };
+    const updateNode = updateNodeFactory(() => [{ name: 'core', image: 'dashpay/dashd:24' }], docker);
+    const result = updateNode({}, { signal: controller.signal });
+    const error = createDeadlineError();
+    controller.abort(error);
+    await expect(result).to.be.rejectedWith(error);
+    expect(stream.destroyed).to.equal(true);
+  });
 });

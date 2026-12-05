@@ -95,7 +95,8 @@ export default function stopNodeTaskFactory(
             ? selectPlatformProfiles(config, { includeAll: true })
             : [];
 
-          if (!await dockerCompose.isNodeRunning(config, { profiles })) {
+          const options = { profiles, ...(ctx.dkgSignal ? { signal: ctx.dkgSignal } : {}) };
+          if (!await dockerCompose.isNodeRunning(config, options)) {
             throw new Error('Node is not running');
           }
         },
@@ -184,10 +185,11 @@ export default function stopNodeTaskFactory(
             ? selectPlatformProfiles(config, { includeAll: true })
             : [];
 
-          beforeStop?.();
+          beforeStop?.({ stage: 'pre-cleanup' });
           await dockerCompose.stop(config, {
             profiles,
             ...(beforeStop ? { beforeStop } : {}),
+            ...(ctx.dkgSignal ? { signal: ctx.dkgSignal } : {}),
           });
 
           if (config.get('network') === NETWORK_LOCAL && config.get('core.miner.enable')) {

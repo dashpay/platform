@@ -20,6 +20,18 @@ export const MAX_UNREADABLE_POLLS = 3;
 // or briefly unreachable without ending a long wait.
 export const MAX_FAILED_POLLS = 6;
 
+function abortableRpcClient(rpcClient, signal) {
+  if (!signal || !rpcClient.callWithParams) {
+    return rpcClient;
+  }
+  return {
+    getNetworkInfo: () => rpcClient.callWithParams('getnetworkinfo', [], { signal }),
+    getBlockchainInfo: () => rpcClient.callWithParams('getblockchaininfo', [], { signal }),
+    getBlockHash: (height) => rpcClient.callWithParams('getblockhash', [height], { signal }),
+    quorum: (...params) => rpcClient.callWithParams('quorum', params, { signal }),
+  };
+}
+
 async function pollDKGWindow(rpcClient, progressCallback, signal) {
   const knownDkgs = new Map();
   let nonMemberDkgs = new Set();
@@ -189,7 +201,7 @@ export default async function waitForDKGWindowPass(rpcClient, {
 } = {}) {
   signal?.throwIfAborted();
   if (timeoutMs === undefined) {
-    await pollDKGWindow(rpcClient, progressCallback, signal);
+    await pollDKGWindow(abortableRpcClient(rpcClient, signal), progressCallback, signal);
     return;
   }
 
@@ -201,7 +213,8 @@ export default async function waitForDKGWindowPass(rpcClient, {
     throw timeout;
   });
   try {
-    await Promise.race([pollDKGWindow(rpcClient, progressCallback, pollingSignal), elapsed]);
+    const rpc = abortableRpcClient(rpcClient, pollingSignal);
+    await Promise.race([pollDKGWindow(rpc, progressCallback, pollingSignal), elapsed]);
     if (performance.now() >= deadline) {
       throw timeout;
     }
