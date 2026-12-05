@@ -761,16 +761,10 @@ fn should_rewrite_every_corpus_contract_stored_before_protocol_version_16_as_def
             assert_eq!(from_schemas, from_compiled, "{origin}");
         }
     }
-    // One contract is kept as stored, in one of its two stored forms. It declares tokens
-    // alone and its `$defs` are empty: as definitions it takes one byte more than its schemas
-    // do, and the rewrite never grows a stored contract. Stored compiled it takes more bytes
-    // than that, and is rewritten.
-    assert_eq!(
-        kept,
-        [
-            "Mainnet contract 41jfTtvL4jV5WW7CxLv2Ftn7zjkESL1mxmokQSKwG7bw from schemas: \
-             Kept(TakesMoreBytes { size: 355, stored_size: 354 })"
-        ]
-    );
-    assert_eq!(rewritten, 2 * (55 + 694) - 1);
+    // Every contract of the corpus is rewritten from both of its stored forms. One, mainnet
+    // contract 41jfTtvL4jV5WW7CxLv2Ftn7zjkESL1mxmokQSKwG7bw, declares tokens alone and its
+    // `$defs` are empty: as definitions it takes one byte more than its schemas do, which
+    // the rewrite does not hold against it.
+    assert_eq!(kept, Vec::<String>::new());
+    assert_eq!(rewritten, 2 * (55 + 694));
 }
