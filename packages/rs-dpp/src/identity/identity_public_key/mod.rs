@@ -58,7 +58,14 @@ pub type TimestampMillis = u64;
     PartialOrd,
     DecodeUntrusted,
 )]
-#[platform_serialize(limit = 2000, unversioned)] //This is not platform versioned automatically
+// The limit bounds what decoding a stored key may allocate; encoding is not limited. The
+// largest key encodes to the largest key data, 1,952 bytes for an ML_DSA_65 key, and about 150
+// bytes more for a version 1 key with every limit set, bound to a document type of the longest
+// name. 2,000 bytes held every key type until ML_DSA_65 (protocol version 16): a contract-bound
+// ML_DSA_65 key was written and could not be read back. A key over 2,000 bytes cannot exist
+// before protocol version 16, so raising the limit decodes every stored key as before. This is
+// not platform versioned automatically.
+#[platform_serialize(limit = 4096, unversioned)]
 #[cfg_attr(feature = "value-conversion", derive(ValueConvertible))]
 #[serde(tag = "$formatVersion")]
 pub enum IdentityPublicKey {
@@ -247,6 +254,46 @@ mod tests {
     use platform_value::{BinaryData, Identifier};
     use platform_version::version::LATEST_PLATFORM_VERSION;
     use rand::SeedableRng;
+
+    /// Every key type's largest key decodes: a version 1 key of the type's size, with every
+    /// limit set, bound to a document type whose name is the longest a contract allows. Under
+    /// the old limit of 2,000 bytes an ML_DSA_65 key bound this way was encoded and then refused
+    /// when read back.
+    #[test]
+    fn should_decode_the_largest_key_of_every_key_type() {
+        use crate::identity::identity_public_key::v1::IdentityPublicKeyV1;
+        // Drive reads a stored key with the trusted decoder; proofs and clients use the
+        // untrusted one. Both hold to the limit.
+        use crate::serialization::PlatformDeserializableTrusted;
+
+        for key_type in KeyType::all_key_types() {
+            let key: IdentityPublicKey = IdentityPublicKeyV1 {
+                id: u32::MAX,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                contract_bounds: Some(ContractBounds::SingleContractDocumentType {
+                    id: Identifier::from([0xff; 32]),
+                    document_type_name: "n".repeat(64),
+                }),
+                key_type,
+                read_only: true,
+                data: BinaryData::new(vec![0xff; key_type.default_size()]),
+                disabled_at: Some(u64::MAX),
+                total_budget: Some(u64::MAX),
+                expires_at: Some(u64::MAX),
+            }
+            .into();
+            let bytes = key.serialize_to_bytes().expect("expected to serialize");
+            for decoded in [
+                IdentityPublicKey::deserialize_from_bytes_trusted(&bytes),
+                IdentityPublicKey::deserialize_from_bytes_untrusted(&bytes),
+            ] {
+                let decoded = decoded
+                    .unwrap_or_else(|error| panic!("{key_type}, {} bytes: {error}", bytes.len()));
+                assert_eq!(decoded, key, "{key_type}");
+            }
+        }
+    }
 
     #[test]
     fn test_identity_key_serialization_deserialization() {

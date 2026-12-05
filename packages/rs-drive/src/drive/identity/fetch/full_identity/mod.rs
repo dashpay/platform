@@ -7,6 +7,87 @@ mod tests {
 
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
 
+    mod large_keys {
+        use super::*;
+        use dpp::block::block_info::BlockInfo;
+        use dpp::data_contract::accessors::v0::DataContractV0Getters;
+        use dpp::identity::accessors::IdentityGettersV0;
+        use dpp::identity::contract_bounds::ContractBounds;
+        use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use dpp::identity::{
+            Identity, IdentityPublicKey, IdentityV0, KeyType, Purpose, SecurityLevel,
+        };
+        use dpp::platform_value::Identifier;
+        use dpp::tests::fixtures::get_dashpay_contract_fixture;
+        use dpp::util::ml_dsa_65;
+        use dpp::version::PlatformVersion;
+        use std::collections::BTreeMap;
+
+        /// An ML_DSA_65 key bound to a contract encodes to more than 2,000 bytes, the limit
+        /// stored keys were decoded under before protocol version 16. It is written, and read
+        /// back with the identity that holds it.
+        #[test]
+        fn should_read_back_a_contract_bound_ml_dsa_65_key() {
+            let drive = setup_drive_with_initial_state_structure(None);
+            let platform_version = PlatformVersion::latest();
+            let contract = get_dashpay_contract_fixture(None, 1, platform_version.protocol_version)
+                .data_contract_owned();
+            drive
+                .apply_contract(
+                    &contract,
+                    BlockInfo::default(),
+                    true,
+                    None,
+                    None,
+                    platform_version,
+                )
+                .expect("expected to apply the contract");
+
+            let (master_key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key(
+                0,
+                Some(14),
+                platform_version,
+            )
+            .expect("expected a key");
+            let bound_key: IdentityPublicKey = IdentityPublicKeyV0 {
+                id: 1,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                contract_bounds: Some(ContractBounds::SingleContract { id: contract.id() }),
+                key_type: KeyType::ML_DSA_65,
+                read_only: false,
+                data: ml_dsa_65::public_key_from_seed(&[7; 32]).into(),
+                disabled_at: None,
+            }
+            .into();
+            let identity: Identity = IdentityV0 {
+                id: Identifier::from([9; 32]),
+                public_keys: BTreeMap::from([(0, master_key), (1, bound_key.clone())]),
+                balance: 1_000_000,
+                revision: 0,
+            }
+            .into();
+
+            drive
+                .add_new_identity(
+                    identity.clone(),
+                    false,
+                    &BlockInfo::default(),
+                    true,
+                    None,
+                    platform_version,
+                )
+                .expect("expected to add the identity");
+
+            let fetched = drive
+                .fetch_full_identity(identity.id().to_buffer(), None, platform_version)
+                .expect("expected to read the identity's keys")
+                .expect("expected the identity");
+            assert_eq!(fetched.public_keys().get(&1), Some(&bound_key));
+            assert_eq!(fetched, identity);
+        }
+    }
+
     mod fetch_full_identities {
         use super::*;
         use dpp::block::block_info::BlockInfo;
