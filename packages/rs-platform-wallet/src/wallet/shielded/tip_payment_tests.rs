@@ -2338,3 +2338,230 @@ async fn should_keep_the_record_when_a_holding_plan_fails_after_the_claim() {
         );
     }
 }
+
+/// A refusal of the tip is the same with a plan: for each refusal the tip
+/// gives after its recipient is resolved, the same call with a plan of
+/// another amount (one that does not fit, so only a check before the plan
+/// can refuse it otherwise) gives the same refusal with the same class,
+/// leaves the same recipient on file and holds no note. An unresolved
+/// earlier payment is reported before the plan is looked at.
+#[tokio::test]
+async fn should_refuse_as_the_tip_without_a_plan_does() {
+    let (wallet, seed, id, coordinator) = tip_race_fixture("tip_plan_parity").await;
+    wallet
+        .prepare_shielded_identity_address(&seed[..], &id, &coordinator)
+        .await
+        .expect("prove and bind the identity's account");
+    let identity_account = shielded_identity_account_index(2).unwrap();
+    let shielded = SubwalletId::new(wallet.wallet_id(), 0);
+    let identity = SubwalletId::new(wallet.wallet_id(), identity_account);
+    save_tip_note(&coordinator, shielded, 5, BIG_NOTE).await;
+    save_tip_note(&coordinator, identity, 6, BIG_NOTE).await;
+    let misfit = wallet
+        .shielded_plan_spend(
+            &coordinator,
+            0,
+            ShieldedSpendKind::Transfer,
+            ShieldedSpendAmount::Exact(7_777),
+        )
+        .await
+        .expect("plan")
+        .digest;
+    let holding_identity_plan = wallet
+        .shielded_plan_spend(
+            &coordinator,
+            identity_account,
+            ShieldedSpendKind::Transfer,
+            ShieldedSpendAmount::Exact(1_000),
+        )
+        .await
+        .expect("plan")
+        .digest;
+    let paid = recipient(2, keys_of(3, 0).default_address.to_raw_address_bytes());
+    let pending = recipient(1, keys_of(2, 0).default_address.to_raw_address_bytes());
+    let own = recipient(
+        0x66,
+        wallet
+            .shielded_default_address(identity_account)
+            .await
+            .expect("bound"),
+    );
+    let payer_keys = wallet
+        .shielded_keys
+        .read()
+        .await
+        .as_ref()
+        .and_then(|keys| keys.get(&0).cloned())
+        .expect("account 0 is bound");
+    coordinator
+        .store()
+        .write()
+        .await
+        .arm_redrive(
+            shielded,
+            transfer_paying(
+                &payer_keys,
+                PaymentAddress::from_raw_address_bytes(&pending.address).unwrap(),
+            ),
+        )
+        .expect("arm an unresolved payment");
+    let gone = ShieldedTipSource::Identity(Identifier::from([0x01; 32]));
+
+    // (case, source, account, recipient, amount, plan)
+    let cases = [
+        ("zero", ShieldedTipSource::Account(0), 0, &paid, 0, misfit),
+        (
+            "unbound",
+            ShieldedTipSource::Account(5),
+            5,
+            &paid,
+            1_000,
+            misfit,
+        ),
+        (
+            "own",
+            ShieldedTipSource::Identity(id),
+            identity_account,
+            &own,
+            1_000,
+            misfit,
+        ),
+        (
+            "pending",
+            ShieldedTipSource::Account(0),
+            0,
+            &pending,
+            1_000,
+            misfit,
+        ),
+        (
+            "gone",
+            gone,
+            identity_account,
+            &paid,
+            1_000,
+            holding_identity_plan,
+        ),
+    ];
+    for (case, source, account, to, amount, plan) in cases {
+        let payer = SubwalletId::new(wallet.wallet_id(), account);
+        let mut outcomes = Vec::new();
+        for (entry, plan) in [("without", None), ("with", Some(&plan))] {
+            let label = format!("{case}-{entry}");
+            let before = account_state(&coordinator, payer).await;
+            let error = send_resolved_with(
+                &wallet,
+                &coordinator,
+                &seed[..],
+                source,
+                account,
+                &label,
+                to,
+                amount,
+                plan,
+            )
+            .await
+            .expect_err("refused");
+            assert_eq!(
+                account_state(&coordinator, payer).await,
+                before,
+                "{case} {entry}: nothing held, no record saved"
+            );
+            outcomes.push((
+                std::mem::discriminant(error.dispatched_source()),
+                error.payment_delivery(),
+                on_file(&coordinator, &wallet, &label).await,
+                format!("{error:?}"),
+            ));
+        }
+        let (without, with) = (&outcomes[0], &outcomes[1]);
+        assert_eq!(
+            (without.0, without.1, &without.2),
+            (with.0, with.1, &with.2),
+            "{case}: without a plan {}, with one {}",
+            without.3,
+            with.3
+        );
+        assert_eq!(without.1, PaymentDelivery::NotSent, "{case}: {}", without.3);
+    }
+}
+
+/// The refusals before the name is looked up, and a lookup that fails, are
+/// the same through both public entries: an admission of another wallet, a
+/// reviewed recipient of another identity than the contact, and the
+/// unanswered lookup of the test's SDK, each not sent.
+#[tokio::test]
+async fn should_refuse_before_the_lookup_through_both_entries() {
+    let (wallet, seed, id, coordinator) = tip_race_fixture("tip_plan_entries").await;
+    let (other, _, _, _) = tip_race_fixture("tip_plan_entries_other_wallet").await;
+    let (contact, moved_to) = (Identifier::from([1; 32]), Identifier::from([2; 32]));
+    let reviewed = recipient(2, [4; 43]);
+    let prover = CachedOrchardProver::new();
+    let plan = [0xEE; 32];
+    // (case, admission from the other wallet, expected identity)
+    let cases = [
+        ("other wallet's admission", true, None),
+        ("name of another identity", false, Some(&contact)),
+        ("lookup not answered", false, Some(&moved_to)),
+    ];
+    for (case, foreign, expected) in cases {
+        let admit = || {
+            if foreign {
+                other
+                    .admit_shielded_tip()
+                    .expect("admit on the other wallet")
+            } else {
+                wallet.admit_shielded_tip().expect("admit")
+            }
+        };
+        let without = wallet
+            .send_shielded_tip(
+                admit(),
+                &coordinator,
+                &seed[..],
+                ShieldedTipSource::Identity(id),
+                "alice",
+                &reviewed,
+                expected,
+                1_000,
+                [0; 36],
+                &prover,
+            )
+            .await
+            .expect_err("refused");
+        let with = wallet
+            .send_shielded_tip_with_plan(
+                admit(),
+                &coordinator,
+                &seed[..],
+                ShieldedTipSource::Identity(id),
+                "alice",
+                &reviewed,
+                expected,
+                1_000,
+                [0; 36],
+                &prover,
+                &plan,
+            )
+            .await
+            .expect_err("refused");
+        assert_eq!(
+            std::mem::discriminant(without.dispatched_source()),
+            std::mem::discriminant(with.dispatched_source()),
+            "{case}: {without:?} / {with:?}"
+        );
+        assert_eq!(
+            without.payment_delivery(),
+            with.payment_delivery(),
+            "{case}"
+        );
+        assert_eq!(with.payment_delivery(), PaymentDelivery::NotSent, "{case}");
+        assert!(
+            !matches!(
+                with.dispatched_source(),
+                PlatformWalletError::ShieldedPlanChanged { .. }
+            ),
+            "{case}: the plan is never looked at before the lookup"
+        );
+    }
+}
