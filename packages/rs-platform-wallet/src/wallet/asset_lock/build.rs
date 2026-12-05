@@ -93,10 +93,10 @@ pub enum AssetLockBuildAmount {
     /// ([`AssetLockManager::broadcast_funded_asset_lock_with_funding`] and the
     /// flows on it) abandons an over-ceiling build before it is tracked or
     /// broadcast, with its reservation released
-    /// ([`PlatformWalletError::AssetLockFeeAboveCeiling`]). Like the drain
-    /// floor, it is not checked by the build-only
-    /// [`AssetLockManager::build_asset_lock_transaction_with_funding`], which
-    /// hands the transaction back unsent for its caller to judge.
+    /// ([`PlatformWalletError::AssetLockFeeAboveCeiling`]). The build-only
+    /// [`AssetLockManager::build_asset_lock_transaction_with_funding`] refuses
+    /// this variant before building: it hands the transaction back unsent,
+    /// with no fee to hold to the ceiling.
     ExactWithFeeCeiling {
         /// Amount to lock, in duffs.
         amount_duffs: u64,
@@ -204,11 +204,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// ([`Self::broadcast_funded_asset_lock_with_funding`]) takes the fenced
     /// form instead and carries the pin through to its own broadcast.
     ///
-    /// The checks that need the built transaction (the drain floor of
-    /// [`AssetLockBuildAmount::DrainAll`] and the fee ceiling of
-    /// [`AssetLockBuildAmount::ExactWithFeeCeiling`]) belong to that pipeline
-    /// and are not run here: the caller holds the unsent transaction and its
-    /// fee.
+    /// The drain floor of [`AssetLockBuildAmount::DrainAll`] is judged on the
+    /// built transaction by that pipeline and is not run here. A fee ceiling
+    /// is not either, so [`AssetLockBuildAmount::ExactWithFeeCeiling`] is
+    /// refused with [`PlatformWalletError::InvalidParameter`] before anything
+    /// is selected or reserved: this form returns no fee to judge it by.
     #[allow(clippy::type_complexity)]
     pub async fn build_asset_lock_transaction_with_funding<S: ExtendedPubKeySigner>(
         &self,
@@ -227,6 +227,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         ),
         PlatformWalletError,
     > {
+        if let AssetLockBuildAmount::ExactWithFeeCeiling { .. } = amount {
+            return Err(PlatformWalletError::InvalidParameter(
+                "a fee ceiling is enforced only by the funded asset-lock pipeline".to_string(),
+            ));
+        }
         let (transaction, path, token, accounts, pin, _funding_pools, _fee) = self
             .build_asset_lock_transaction_fenced(
                 amount,
@@ -2921,6 +2926,40 @@ mod tests {
             .await
             .expect("the refused build released its inputs, and its fee is now approved");
         assert_eq!(broadcaster.calls(), 1);
+    }
+
+    /// The build-only form returns no fee, so it refuses a fee ceiling before
+    /// selecting anything: the same amount without one then builds.
+    #[tokio::test]
+    async fn should_refuse_a_fee_ceiling_in_the_build_only_form() {
+        let broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let (manager, signer, _persistence) =
+            funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
+        let build = |amount| {
+            manager.build_asset_lock_transaction_with_funding(
+                amount,
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                AssetLockFundingType::IdentityRegistration,
+                0,
+                &signer,
+            )
+        };
+
+        let refused = build(super::AssetLockBuildAmount::ExactWithFeeCeiling {
+            amount_duffs: 1_000_000,
+            max_fee_duffs: u64::MAX - 1,
+        })
+        .await;
+        assert!(
+            matches!(refused, Err(PlatformWalletError::InvalidParameter(_))),
+            "expected the build-only form to refuse a fee ceiling, got {refused:?}"
+        );
+
+        build(super::AssetLockBuildAmount::Exact(1_000_000))
+            .await
+            .expect("the same amount without a ceiling builds");
+        assert_eq!(broadcaster.calls(), 0);
     }
 
     /// The built-lock observer sees the new outpoint exactly once, once the
