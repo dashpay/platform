@@ -111,21 +111,29 @@ pub fn verify_contract_history_bytes(
     ))
 }
 
-/// One page of the contract enumeration as `(contract id, contract bytes)` rows, the bytes
-/// not read and absent on an ids-only page, with the root the proof computes to:
-/// [`verify_contract_bytes`] for a page of contracts.
+/// One row of a page of the contract enumeration, as [`verify_contracts_by_range_bytes`]
+/// gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvedContractRow {
+    /// The contract id the row was proved under.
+    pub contract_id: [u8; 32],
+    /// The bytes the contract is stored in, not read. `None` on an ids-only page.
+    pub contract_bytes: Option<Vec<u8>>,
+}
+
+/// One page of the contract enumeration, the bytes of each contract not read and absent on an
+/// ids-only page, with the root the proof computes to: [`verify_contract_bytes`] for a page
+/// of contracts.
 ///
-/// Build each row's contract with [`data_contract_from_proved_bytes`] and the row's contract
-/// id, which holds the contract to the id it was proved under.
-// TODO: Use type alias or struct
-#[allow(clippy::type_complexity)]
+/// Build each row's contract with [`data_contract_from_proved_range_row`], which holds the
+/// contract to the id its row was proved under.
 pub fn verify_contracts_by_range_bytes(
     proof: &[u8],
     start_at: Option<([u8; 32], bool)>,
     limit: u16,
     ids_only: bool,
     platform_version: &PlatformVersion,
-) -> Result<([u8; 32], Vec<([u8; 32], Option<Vec<u8>>)>), drive::error::Error> {
+) -> Result<([u8; 32], Vec<ProvedContractRow>), drive::error::Error> {
     let (root_hash, page) = Drive::verify_contracts_by_range_bytes(
         supported_grovedb_proof(proof)?,
         start_at,
@@ -136,36 +144,42 @@ pub fn verify_contracts_by_range_bytes(
     Ok((
         root_hash,
         page.into_iter()
-            .map(|(contract_id, bytes)| {
-                (
-                    contract_id.to_buffer(),
-                    bytes.map(ProvedContractBytes::into_bytes),
-                )
+            .map(|(contract_id, bytes)| ProvedContractRow {
+                contract_id: contract_id.to_buffer(),
+                contract_bytes: bytes.map(ProvedContractBytes::into_bytes),
             })
             .collect(),
     ))
 }
 
-/// The contract a verifier's bytes hold ([`verify_contract_bytes`] and the others named
-/// `_bytes`), built as a proof's contract is always built: within the bounds of a contract a
-/// node stores. For after the root those bytes were given under has been checked against a
-/// signed one.
+/// The contract the bytes of [`verify_contract_bytes`], or of one revision of
+/// [`verify_contract_history_bytes`], hold, built as a proof's contract is always built:
+/// within the bounds of a contract a node stores. For after the root those bytes were given
+/// under has been checked against a signed one.
 ///
-/// `proved_under` is the contract id the bytes were proved under, where the verifier gave
-/// one beside them (a row of [`verify_contracts_by_range_bytes`]): a contract carrying
-/// another id is refused.
+/// `platform_version` is the one the bytes were verified with: it decides the formats a
+/// contract may be stored in and the size it is held to. The bytes of a row of
+/// [`verify_contracts_by_range_bytes`] are built with
+/// [`data_contract_from_proved_range_row`].
 pub fn data_contract_from_proved_bytes(
     contract_bytes: &[u8],
-    proved_under: Option<[u8; 32]>,
     platform_version: &PlatformVersion,
 ) -> Result<DataContract, drive::error::Error> {
-    let proved = ProvedContractBytes::from_bytes_a_verifier_gave(contract_bytes.to_vec());
-    match proved_under {
-        Some(contract_id) => {
-            proved.into_contract_proved_under(Identifier::from(contract_id), platform_version)
-        }
-        None => proved.into_contract(platform_version),
-    }
+    ProvedContractBytes::from_bytes_a_verifier_gave(contract_bytes.to_vec())
+        .into_contract(platform_version)
+}
+
+/// The contract the bytes of a row of [`verify_contracts_by_range_bytes`] hold, built as
+/// [`data_contract_from_proved_bytes`] builds one and held to `contract_id`, the id the row
+/// was proved under: a contract carrying another id is refused, as the verifier that builds
+/// the page refuses it.
+pub fn data_contract_from_proved_range_row(
+    contract_id: [u8; 32],
+    contract_bytes: &[u8],
+    platform_version: &PlatformVersion,
+) -> Result<DataContract, drive::error::Error> {
+    ProvedContractBytes::from_bytes_a_verifier_gave(contract_bytes.to_vec())
+        .into_contract_proved_under(Identifier::from(contract_id), platform_version)
 }
 
 /// The root the proof of a contract create or update computes to, with no contract built,
@@ -206,10 +220,10 @@ pub fn verify_documents_with_query(
 #[cfg(test)]
 mod tests {
     use super::{
-        data_contract_from_proved_bytes, verify_contract, verify_contract_bytes,
-        verify_contract_history_bytes, verify_contracts_by_range_bytes,
+        data_contract_from_proved_bytes, data_contract_from_proved_range_row, verify_contract,
+        verify_contract_bytes, verify_contract_history_bytes, verify_contracts_by_range_bytes,
         verify_documents_with_query, verify_full_identity_by_identity_id,
-        verify_state_transition_proof_root_before_contract_build,
+        verify_state_transition_proof_root_before_contract_build, ProvedContractRow,
     };
     use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
     use dpp::data_contract::DataContract;
@@ -223,6 +237,7 @@ mod tests {
     use dpp::state_transition::StateTransition;
     use dpp::system_data_contracts::load_system_data_contract;
     use dpp::version::PlatformVersion;
+    use drive::drive::Drive;
     use drive::error::proof::ProofError;
     use drive::error::Error;
     use drive::query::DriveDocumentQuery;
@@ -330,22 +345,14 @@ mod tests {
 
         // Here a caller checks the root against a signed one, and builds after
         assert_eq!(
-            data_contract_from_proved_bytes(&contract_bytes, None, platform_version)
+            data_contract_from_proved_bytes(&contract_bytes, platform_version)
                 .expect("expected the bytes to build the contract"),
             built
         );
-        assert_eq!(
-            data_contract_from_proved_bytes(&contract_bytes, Some(contract_id), platform_version)
-                .expect("expected the bytes to build the contract proved under its id"),
-            built
-        );
-        // Bytes proved under another id are another contract's
-        let error =
-            data_contract_from_proved_bytes(&contract_bytes, Some([0xab; 32]), platform_version)
-                .expect_err("expected the contract to be held to the id it was proved under");
-        assert!(matches!(error, Error::Proof(_)), "{error:?}");
         // And bytes that are no contract build none
-        data_contract_from_proved_bytes(&[0xff; 40], None, platform_version)
+        data_contract_from_proved_bytes(&[0xff; 40], platform_version)
+            .expect_err("expected bytes that are no contract to build none");
+        data_contract_from_proved_range_row(contract_id, &[0xff; 40], platform_version)
             .expect_err("expected bytes that are no contract to build none");
     }
 
@@ -359,6 +366,127 @@ mod tests {
                 .expect("expected the proof to verify");
         assert_eq!(root_hash, bytes_of::<32>(PROVED_ROOT));
         assert_eq!(contract_bytes, None);
+    }
+
+    /// The root of the state the three proofs below are of. It holds the initial structure
+    /// and three copies of the wallet utils contract: `fd…fd`, which keeps its history and
+    /// has two revisions, stored at dates 1000 and 2000, and `fe…fe` and `ff…ff`.
+    const HISTORY_AND_PAGE_ROOT: &str =
+        "65dabced1909a11ef3bdeac38f42efb2ad0b71d99d3dd9025950296930574f75";
+
+    /// The proof of the history of `fd…fd`, from date 0, 10 revisions at most
+    /// (`Drive::prove_contract_history`).
+    const HISTORY_PROOF: &str = "01008d016f30978482fae9ce3d8f3f3fe9cc32ca658fd973ca2d6e5b2fdfaac985bff7650401400024020120fefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefe009b337a68935fd9d719dd0e4c678bb378f0cde0c10c3b75964ce7f6cbc5398cd710014739fd1f424077d28394df85e773aa55bc02434c574fef20b37b517a2972aece11010140008d0420fdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfd00050201010100646d6fcd688b359e475ef7f15b81a738eb5a80cea1f3cd669c39fb4c5a4f71400269d92d3d9ceb342cfabbb33e52ac3e00812ae0890083a75681c03b50edc6dfaf10017789d10c4ab78baac2958423a4d95bfefaef83916daa5883add1d3c46e7174e3110120fdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfd0075040100000c02010880000000000003e800ed03224a7d96964b0d50862670f93efdb6b257e6ab8fd2ad3411399364aa18ee025e1cd0a05f12cc8a34cb817e3d5df58f91b2c3effbabc438c0f4b5dee844e0b810018d689406f10166694bb9f00bafc3bf705d118dac40f81df125244fa0d2969ab51101010000fb03f90a0880000000000007d001de00fb01d903fdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfd020000010001010000000002000000000000000000000000000000000000000000000000000000000000000000010a74784d657461646174610003086b6579496e646578fc000420030001000000375468652064657269766174696f6e20696e646578207573656420746f206372656174652074686520656e6372797074696f6e206b65792e12656e6372797074696f6e4b6579496e646578fc00042003000101000068546865207365636f6e6461727920696e646578207573656420746f206465726976652074686520656e6372797074696f6e206b65792074686174206973207573656420746f20656e637279707420616e64206465637279707420656e63727970746564446174612e11656e637279707465644d65746164617461fc0004007300040220fb100024656e63727970746564206d65746164617461207573696e67204145532d4342432d3235360f04086b6579496e64657812656e6372797074696f6e4b6579496e64657811656e637279707465644d657461646174610a24757064617465644174010775706461746564010208246f776e65724964000a247570646174656441740001000100000000000000000000000a0880000000000003e801de00fb01d903fdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfd020000010001010000000001000000000000000000000000000000000000000000000000000000000000000000010a74784d657461646174610003086b6579496e646578fc000420030001000000375468652064657269766174696f6e20696e646578207573656420746f206372656174652074686520656e6372797074696f6e206b65792e12656e6372797074696f6e4b6579496e646578fc00042003000101000068546865207365636f6e6461727920696e646578207573656420746f206465726976652074686520656e6372797074696f6e206b65792074686174206973207573656420746f20656e637279707420616e64206465637279707420656e63727970746564446174612e11656e637279707465644d65746164617461fc0004007300040220fb100024656e63727970746564206d65746164617461207573696e67204145532d4342432d3235360f04086b6579496e64657812656e6372797074696f6e4b6579496e64657811656e637279707465644d657461646174610a24757064617465644174010775706461746564010208246f776e65724964000a24757064617465644174000100010000000000000000000000120c0100b8e3556267ce20f23a61d739655687702613bc89ed5428c9fd6ba66178352f681300";
+
+    /// The proof of the page of two contracts from `fe…fe`, with their contracts
+    /// (`Drive::prove_contracts_by_range`).
+    const PAGE_PROOF: &str = "01008d016f30978482fae9ce3d8f3f3fe9cc32ca658fd973ca2d6e5b2fdfaac985bff7650401400024020120fefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefe009b337a68935fd9d719dd0e4c678bb378f0cde0c10c3b75964ce7f6cbc5398cd710014739fd1f424077d28394df85e773aa55bc02434c574fef20b37b517a2972aece1101014000b501bc10d9f84303340616a87bc24183cd0cbae205127394073e8cdbd5d1890ee09b0420fefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefe00050201010100d46399baaf6f04c3c332847dca4d2c5ff98280f4fd6f6c976d4c56620634695e100420ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff000502010101007897651c66ab4d904e82a9f7195056733b721481ceb795695fa1b0a3ed5f65ab110220fefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefe00fb022703010001de00fb01d903fefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefe020000000001010000000001000000000000000000000000000000000000000000000000000000000000000000010a74784d657461646174610003086b6579496e646578fc000420030001000000375468652064657269766174696f6e20696e646578207573656420746f206372656174652074686520656e6372797074696f6e206b65792e12656e6372797074696f6e4b6579496e646578fc00042003000101000068546865207365636f6e6461727920696e646578207573656420746f206465726976652074686520656e6372797074696f6e206b65792074686174206973207573656420746f20656e637279707420616e64206465637279707420656e63727970746564446174612e11656e637279707465644d65746164617461fc0004007300040220fb100024656e63727970746564206d65746164617461207573696e67204145532d4342432d3235360f04086b6579496e64657812656e6372797074696f6e4b6579496e64657811656e637279707465644d657461646174610a24757064617465644174010775706461746564010208246f776e65724964000a24757064617465644174000100010000000000000000000000025e1cd0a05f12cc8a34cb817e3d5df58f91b2c3effbabc438c0f4b5dee844e0b81001120fd9b394a79fafaaebf0b425908760f99a73c6acf9b7d7b5c29fe5d95b9a23110020ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00fb022703010001de00fb01d903ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff020000000001010000000001000000000000000000000000000000000000000000000000000000000000000000010a74784d657461646174610003086b6579496e646578fc000420030001000000375468652064657269766174696f6e20696e646578207573656420746f206372656174652074686520656e6372797074696f6e206b65792e12656e6372797074696f6e4b6579496e646578fc00042003000101000068546865207365636f6e6461727920696e646578207573656420746f206465726976652074686520656e6372797074696f6e206b65792074686174206973207573656420746f20656e637279707420616e64206465637279707420656e63727970746564446174612e11656e637279707465644d65746164617461fc0004007300040220fb100024656e63727970746564206d65746164617461207573696e67204145532d4342432d3235360f04086b6579496e64657812656e6372797074696f6e4b6579496e64657811656e637279707465644d657461646174610a24757064617465644174010775706461746564010208246f776e65724964000a24757064617465644174000100010000000000000000000000025e1cd0a05f12cc8a34cb817e3d5df58f91b2c3effbabc438c0f4b5dee844e0b81001120fd9b394a79fafaaebf0b425908760f99a73c6acf9b7d7b5c29fe5d95b9a231100";
+
+    /// The proof of the same page with ids alone.
+    const IDS_ONLY_PAGE_PROOF: &str = "01008d016f30978482fae9ce3d8f3f3fe9cc32ca658fd973ca2d6e5b2fdfaac985bff7650401400024020120fefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefe009b337a68935fd9d719dd0e4c678bb378f0cde0c10c3b75964ce7f6cbc5398cd710014739fd1f424077d28394df85e773aa55bc02434c574fef20b37b517a2972aece1101014000f701bc10d9f84303340616a87bc24183cd0cbae205127394073e8cdbd5d1890ee09b1c20fefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefe00050201010100d46399baaf6f04c3c332847dca4d2c5ff98280f4fd6f6c976d4c56620634695e00078e43e44d891b29b09a80ce140c450f4c633de6176cf07d4e02120a50d739e8101c20ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff000502010101007897651c66ab4d904e82a9f7195056733b721481ceb795695fa1b0a3ed5f65ab00646ab1779ed9c519b039c5f70ca0bb4bfc4b573c91ffb7ddc4385fd52a6ba8e81100";
+
+    /// The verifier of a history that builds nothing gives the root the building verifier
+    /// gives, and each revision's bytes under the date the building verifier gives the
+    /// revision under: built once the root is known, they are that revision.
+    #[test]
+    fn should_give_the_bytes_of_each_proved_revision_under_its_date() {
+        let platform_version = PlatformVersion::get(PROVED_AT).expect("expected the version");
+        let proof = hex::decode(HISTORY_PROOF).expect("expected hexadecimal");
+        let contract_id = [0xfd; 32];
+
+        let (root_hash, built) = Drive::verify_contract_history(
+            &proof,
+            contract_id,
+            0,
+            Some(10),
+            None,
+            platform_version,
+        )
+        .expect("expected the proof to verify");
+        let built = built.expect("expected the history");
+        assert_eq!(root_hash, bytes_of::<32>(HISTORY_AND_PAGE_ROOT));
+        assert_eq!(built.keys().copied().collect::<Vec<_>>(), [1000, 2000]);
+        assert_ne!(built[&1000], built[&2000]);
+
+        let (bytes_root_hash, revisions) =
+            verify_contract_history_bytes(&proof, contract_id, 0, Some(10), None, platform_version)
+                .expect("expected the proof to verify");
+        assert_eq!(bytes_root_hash, root_hash);
+        let revisions = revisions.expect("expected the bytes of the history");
+        assert_eq!(
+            revisions.keys().collect::<Vec<_>>(),
+            built.keys().collect::<Vec<_>>()
+        );
+        for (date, bytes) in &revisions {
+            assert_eq!(
+                &data_contract_from_proved_bytes(bytes, platform_version)
+                    .expect("expected the bytes to build the revision"),
+                &built[date],
+                "the revision stored at {date}"
+            );
+        }
+    }
+
+    /// The verifier of a page that builds nothing gives the root the building verifier gives
+    /// and its rows, each contract id with the bytes of the contract proved under it. A row
+    /// built under its own id is the contract the building verifier gives for it, and built
+    /// under another row's id it is refused. An ids-only page has the same ids and no bytes.
+    #[test]
+    fn should_give_each_row_of_a_proved_page_its_id_and_the_bytes_proved_under_it() {
+        let platform_version = PlatformVersion::get(PROVED_AT).expect("expected the version");
+        let proof = hex::decode(PAGE_PROOF).expect("expected hexadecimal");
+        let start_at = Some(([0xfe; 32], true));
+
+        let (root_hash, built) =
+            Drive::verify_contracts_by_range(&proof, start_at, 2, false, platform_version)
+                .expect("expected the proof to verify");
+        assert_eq!(root_hash, bytes_of::<32>(HISTORY_AND_PAGE_ROOT));
+        assert_eq!(
+            built
+                .iter()
+                .map(|(contract_id, _)| contract_id.to_buffer())
+                .collect::<Vec<_>>(),
+            [[0xfe; 32], [0xff; 32]]
+        );
+
+        let (bytes_root_hash, rows) =
+            verify_contracts_by_range_bytes(&proof, start_at, 2, false, platform_version)
+                .expect("expected the proof to verify");
+        assert_eq!(bytes_root_hash, root_hash);
+        assert_eq!(rows.len(), built.len());
+        for (row, (contract_id, contract)) in rows.iter().zip(&built) {
+            assert_eq!(row.contract_id, contract_id.to_buffer());
+            let bytes = row
+                .contract_bytes
+                .as_ref()
+                .expect("expected the bytes of the contract");
+            assert_eq!(
+                &data_contract_from_proved_range_row(row.contract_id, bytes, platform_version)
+                    .expect("expected the row to build its contract"),
+                contract.as_ref().expect("expected the contract")
+            );
+        }
+        // The bytes of one row are not the contract of another
+        let error = data_contract_from_proved_range_row(
+            rows[1].contract_id,
+            rows[0].contract_bytes.as_ref().expect("expected the bytes"),
+            platform_version,
+        )
+        .expect_err("expected the contract to be held to the id its row was proved under");
+        assert!(matches!(error, Error::Proof(_)), "{error:?}");
+
+        let ids_only = hex::decode(IDS_ONLY_PAGE_PROOF).expect("expected hexadecimal");
+        let (ids_root_hash, ids) =
+            verify_contracts_by_range_bytes(&ids_only, start_at, 2, true, platform_version)
+                .expect("expected the proof to verify");
+        assert_eq!(ids_root_hash, root_hash);
+        assert_eq!(
+            ids,
+            [[0xfe; 32], [0xff; 32]].map(|contract_id| ProvedContractRow {
+                contract_id,
+                contract_bytes: None,
+            })
+        );
     }
 
     /// The verifiers that build nothing hold a proof to the envelope the others hold it to.

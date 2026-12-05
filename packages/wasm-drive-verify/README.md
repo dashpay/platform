@@ -107,19 +107,28 @@ const { root_hash, contract_bytes } = verifyContractBytes(
 
 const contract = contract_bytes === undefined
   ? null
-  : dataContractFromProvedBytes(contract_bytes, undefined, platformVersion);
+  : dataContractFromProvedBytes(contract_bytes, platformVersion);
 ```
 
-`verifyContractHistoryBytes` gives each revision's bytes under its date, and
-`verifyContractsByRangeBytes` gives `[contractId, contractBytes]` rows. Pass a row's contract
-id as the second argument of `dataContractFromProvedBytes`, which then refuses a contract
-that carries another id than the one it was proved under.
+Build with the platform version the bytes were verified with. It decides the formats a
+contract may be stored in and the size it is held to, so another version can refuse bytes
+the first one verified, or read them under other limits.
+
+`verifyContractHistoryBytes` gives each revision's bytes under its date; build a revision
+with `dataContractFromProvedBytes` too. `verifyContractsByRangeBytes` gives
+`[contractId, contractBytes]` rows; build a row with
+`dataContractFromProvedRangeRow(contractId, contractBytes, platformVersion)`, which takes the
+row's contract id and refuses a contract that carries another id than the one it was proved
+under, as `verifyContractsByRange` does.
 
 The proof of a contract create or update carries the contract too. Before
 `verifyStateTransitionWasExecutedWithProof`, call
 `verifyStateTransitionProofRootBeforeContractBuild(stateTransition, proofBytes, platformVersion)`:
 it gives the root hash with nothing built, or `undefined` for a transition of another kind.
 Check that root hash, then verify the proof.
+
+These functions are also exported, each initializing the module on its first call, from
+`wasm-drive-verify/contract` and `wasm-drive-verify/transitions` (`npm run build:modules`).
 
 ### Dynamic Imports
 

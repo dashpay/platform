@@ -4,13 +4,15 @@
 //! a proof carries before they return, so before their caller can check the root hash against
 //! a signed one. The functions here give the root hash and each contract's bytes, not read.
 //! A caller checks the root hash, then builds the contracts it wants with
-//! `dataContractFromProvedBytes`: nothing is built from a proof the network did not sign.
+//! `dataContractFromProvedBytes`, or `dataContractFromProvedRangeRow` for a row of a page:
+//! nothing is built from a proof the network did not sign.
 //!
 //! These functions marshal. What verifies and what builds is Drive's and DPP's, through
 //! [`crate::native`].
 
 use crate::native;
 use crate::utils::getters::VecU8ToUint8Array;
+use dpp::data_contract::DataContract;
 use dpp::version::PlatformVersion;
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use serde_wasm_bindgen::to_value;
@@ -165,8 +167,9 @@ impl VerifyContractsByRangeBytesResult {
 
     /// The page rows in ascending contract id order, as an array of
     /// `[contractId: Uint8Array, contractBytes: Uint8Array | null]` pairs, the bytes not read
-    /// and `null` on an ids-only page. Hand a row's bytes to `dataContractFromProvedBytes`
-    /// with its contract id, which holds the contract to the id it was proved under.
+    /// and `null` on an ids-only page. Hand a row's contract id and bytes to
+    /// `dataContractFromProvedRangeRow`, which holds the contract to the id it was proved
+    /// under.
     #[wasm_bindgen(getter)]
     pub fn contracts_bytes(&self) -> JsValue {
         self.contracts_bytes.clone()
@@ -211,7 +214,11 @@ pub fn verify_contracts_by_range_bytes(
     .map_err(verification_failed)?;
 
     let rows = Array::new();
-    for (contract_id, contract_bytes) in page {
+    for native::ProvedContractRow {
+        contract_id,
+        contract_bytes,
+    } in page
+    {
         let row = Array::new();
         row.push(&contract_id.to_uint8array().into());
         row.push(&match contract_bytes {
@@ -226,30 +233,46 @@ pub fn verify_contracts_by_range_bytes(
     })
 }
 
-/// Builds the contract from bytes a verifier here gave (`contract_bytes` of
-/// `verifyContractBytes`, a revision of `verifyContractHistoryBytes`, a row of
-/// `verifyContractsByRangeBytes`), as `verifyContract` gives a contract. Call it once the
-/// root hash those bytes were given under is checked against a signed one.
-///
-/// `proved_under` is the 32-byte contract id the bytes were proved under, where the verifier
-/// gave one beside them (a row of `verifyContractsByRangeBytes`): a contract carrying another
-/// id is refused.
+fn contract_to_js(contract: Result<DataContract, drive::error::Error>) -> Result<JsValue, JsValue> {
+    let contract =
+        contract.map_err(|e| JsValue::from_str(&format!("Failed to build contract: {:?}", e)))?;
+    to_value(&contract)
+        .map_err(|e| JsValue::from_str(&format!("Failed to serialize contract: {:?}", e)))
+}
+
+/// Builds the contract from `contract_bytes` of `verifyContractBytes`, or from one revision of
+/// `verifyContractHistoryBytes`, as `verifyContract` gives a contract. Call it once the root
+/// hash those bytes were given under is checked against a signed one, with the platform
+/// version the bytes were verified with. A row of `verifyContractsByRangeBytes` is built with
+/// `dataContractFromProvedRangeRow`.
 #[wasm_bindgen(js_name = "dataContractFromProvedBytes")]
 pub fn data_contract_from_proved_bytes(
     contract_bytes: &Uint8Array,
-    proved_under: Option<Uint8Array>,
     platform_version_number: u32,
 ) -> Result<JsValue, JsValue> {
-    let proved_under = proved_under
-        .map(|contract_id| contract_id_of(&contract_id))
-        .transpose()?;
     let platform_version = platform_version_of(platform_version_number)?;
-    let contract = native::data_contract_from_proved_bytes(
+    contract_to_js(native::data_contract_from_proved_bytes(
         &contract_bytes.to_vec(),
-        proved_under,
         platform_version,
-    )
-    .map_err(|e| JsValue::from_str(&format!("Failed to build contract: {:?}", e)))?;
-    to_value(&contract)
-        .map_err(|e| JsValue::from_str(&format!("Failed to serialize contract: {:?}", e)))
+    ))
+}
+
+/// Builds the contract from one row of `verifyContractsByRangeBytes`, as
+/// `verifyContractsByRange` gives a contract: `contract_id` is the row's 32-byte contract id,
+/// and a contract carrying another id is refused. Call it once the root hash the page was
+/// given under is checked against a signed one, with the platform version the page was
+/// verified with.
+#[wasm_bindgen(js_name = "dataContractFromProvedRangeRow")]
+pub fn data_contract_from_proved_range_row(
+    contract_id: &Uint8Array,
+    contract_bytes: &Uint8Array,
+    platform_version_number: u32,
+) -> Result<JsValue, JsValue> {
+    let contract_id = contract_id_of(contract_id)?;
+    let platform_version = platform_version_of(platform_version_number)?;
+    contract_to_js(native::data_contract_from_proved_range_row(
+        contract_id,
+        &contract_bytes.to_vec(),
+        platform_version,
+    ))
 }

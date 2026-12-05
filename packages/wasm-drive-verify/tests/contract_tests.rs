@@ -4,8 +4,8 @@ use js_sys::Uint8Array;
 use wasm_bindgen_test::*;
 use wasm_drive_verify::contract_verification::verify_contract::verify_contract;
 use wasm_drive_verify::contract_verification::verify_contract_bytes::{
-    data_contract_from_proved_bytes, verify_contract_bytes, verify_contract_history_bytes,
-    verify_contracts_by_range_bytes,
+    data_contract_from_proved_bytes, data_contract_from_proved_range_row, verify_contract_bytes,
+    verify_contract_history_bytes, verify_contracts_by_range_bytes,
 };
 use wasm_drive_verify::contract_verification::verify_contract_history::verify_contract_history;
 
@@ -123,11 +123,15 @@ fn test_verify_contracts_by_range_bytes_refuses_two_cursors() {
 #[wasm_bindgen_test]
 fn test_data_contract_from_proved_bytes_refuses_bytes_that_are_no_contract() {
     let bytes = Uint8Array::from(&[0xFFu8; 40][..]);
-    let result = data_contract_from_proved_bytes(&bytes, None, test_platform_version());
+    let result = data_contract_from_proved_bytes(&bytes, test_platform_version());
+    assert_error_contains(&result.map(|_| ()), "Failed to build contract");
+
+    let contract_id = Uint8Array::from(&mock_identifier()[..]);
+    let result = data_contract_from_proved_range_row(&contract_id, &bytes, test_platform_version());
     assert_error_contains(&result.map(|_| ()), "Failed to build contract");
 
     let short_id = Uint8Array::from(&[0u8; 31][..]);
-    let result = data_contract_from_proved_bytes(&bytes, Some(short_id), test_platform_version());
+    let result = data_contract_from_proved_range_row(&short_id, &bytes, test_platform_version());
     assert_error_contains(
         &result.map(|_| ()),
         "Invalid contract_id length. Expected 32 bytes",
