@@ -300,6 +300,7 @@ extension PlatformWalletManager {
         try admitNativeOp("sendShieldedTip")
         defer { finishNativeOp() }
         let handle = self.handle
+        let calls = nativeShieldedTipCalls
         try await Task.detached(priority: .userInitiated) {
             // Guaranteed keepalive of the resolver across the FFI call, whose
             // vtable callback fires during it: same rationale as
@@ -314,13 +315,13 @@ extension PlatformWalletManager {
                                         let send: (UnsafePointer<CChar>?) throws -> Void = { memoPtr in
                                             try withPlanDigest(plan) { digestPtr in
                                                 let result = if let digestPtr {
-                                                    platform_wallet_manager_send_shielded_tip_with_plan(
+                                                    calls.sendTipWithPlan(
                                                         handle, widPtr, resolverHandle, sourcePtr,
                                                         sourceAccount, usernamePtr, expectedIdPtr,
                                                         expectedAddressPtr, contactPtr, amount, memoPtr,
                                                         digestPtr)
                                                 } else {
-                                                    platform_wallet_manager_send_shielded_tip(
+                                                    calls.sendTip(
                                                         handle, widPtr, resolverHandle, sourcePtr,
                                                         sourceAccount, usernamePtr, expectedIdPtr,
                                                         expectedAddressPtr, contactPtr, amount, memoPtr)
