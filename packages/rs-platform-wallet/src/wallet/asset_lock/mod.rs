@@ -35,9 +35,9 @@ pub use orchestration::AssetLockFunding;
 /// Dash Core's relay policy refuses the same bound
 /// (`MAX_STANDARD_ASSET_LOCK_INPUTS`, `assetlocktx-too-many-inputs`), and
 /// peers drop such a lock silently, so every broadcasting build refuses it
-/// before anything reaches the wire. The build-only
-/// `build_asset_lock_transaction*` does not check it: refusing it at
-/// construction belongs in key-wallet's builder (dashpay/rust-dashcore#1190).
+/// before anything reaches the wire. key-wallet's builder refuses it too
+/// (`TooManyInputs`, dashpay/rust-dashcore#1541), so the build-only
+/// `build_asset_lock_transaction*` cannot make such a lock either.
 /// Tighter than key-wallet's standard-transaction input limit.
 ///
 /// The shielded pooled drain counts candidates against it before a
@@ -67,7 +67,8 @@ pub(crate) fn max_asset_lock_inputs(version: &dpp::version::PlatformVersion) -> 
 /// Core still refuses to relay a larger lock whichever proof would follow. A funded build asks before the lock is tracked or sent
 /// (`build.rs`), and a resume of a tracked `Built` / `Broadcast` row asks
 /// before any re-send (`sync/recovery.rs`): a row built by a version before
-/// the pre-broadcast check, or by the build-only API, is otherwise re-sent on
+/// the pre-broadcast check, or by the build-only API before key-wallet capped
+/// it, is otherwise re-sent on
 /// every resume, dropped silently by every peer, and never settles.
 /// `resumed` is which of the two asks: `true` for the resume.
 pub(crate) fn input_cap_violation(

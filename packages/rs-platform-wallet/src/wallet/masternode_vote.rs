@@ -30,7 +30,7 @@ use dashcore::hashes::hash160;
 use dashcore::{Network, ProTxHash};
 use dpp::voting::votes::Vote;
 use key_wallet::account::AccountType;
-use key_wallet::bip32::{ChildNumber, DerivationPath};
+use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
 use key_wallet::signer::{Signer as CoreSigner, SignerMethod};
 
 use crate::error::PlatformWalletError;
@@ -94,7 +94,7 @@ impl PlatformWallet {
 
         // Voting keys are non-hardened children: a hint that is not one
         // names no key, so it is skipped like any other stale hint.
-        let hint = index_hint.filter(|hint| ChildNumber::from_normal_idx(*hint).is_ok());
+        let hint = index_hint.filter(|hint| ChildIndex::new(*hint).is_ok());
         // At least the provider-key floor every lookup scans: a restored wallet's
         // voting pool may not have reached the registered key's index yet.
         let scan = self
@@ -239,12 +239,12 @@ fn provider_voting_key_path(
     network: Network,
     index: u32,
 ) -> Result<DerivationPath, PlatformWalletError> {
-    let base = AccountType::ProviderVotingKeys
-        .derivation_path(network)
-        .map_err(|e| PlatformWalletError::KeyDerivation(format!("voting key base path: {e}")))?;
-    let child = ChildNumber::from_normal_idx(index).map_err(|e| {
-        PlatformWalletError::KeyDerivation(format!("voting key index {index}: {e}"))
-    })?;
+    let base = AccountType::ProviderVotingKeys.derivation_path(network);
+    let child = ChildIndex::new(index)
+        .map(ChildNumber::Normal)
+        .map_err(|e| {
+            PlatformWalletError::KeyDerivation(format!("voting key index {index}: {e}"))
+        })?;
     Ok(base.child(child))
 }
 

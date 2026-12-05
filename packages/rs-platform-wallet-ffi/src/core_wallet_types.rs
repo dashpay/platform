@@ -865,9 +865,9 @@ fn account_index_of(at: &key_wallet::account::AccountType) -> u32 {
         AccountType::Standard { index, .. }
         | AccountType::CoinJoin { index }
         | AccountType::DashpayReceivingFunds { index, .. }
-        | AccountType::DashpayExternalAccount { index, .. } => *index,
-        AccountType::IdentityTopUp { registration_index } => *registration_index,
-        AccountType::PlatformPayment { account, .. } => *account,
+        | AccountType::DashpayExternalAccount { index, .. } => index.get(),
+        AccountType::IdentityTopUp { registration_index } => registration_index.get(),
+        AccountType::PlatformPayment { account, .. } => account.get(),
         _ => 0,
     }
 }
@@ -1115,7 +1115,7 @@ pub fn account_type_to_tags(at: &key_wallet::account::AccountType) -> AccountCha
             index,
             standard_account_type,
         } => {
-            tags.index = *index;
+            tags.index = index.get();
             tags.type_tag = AccountTypeTagFFI::Standard;
             tags.standard_tag = match standard_account_type {
                 StandardAccountType::BIP44Account => StandardAccountTypeTagFFI::Bip44,
@@ -1124,14 +1124,14 @@ pub fn account_type_to_tags(at: &key_wallet::account::AccountType) -> AccountCha
         }
         AccountType::CoinJoin { index } => {
             tags.type_tag = AccountTypeTagFFI::CoinJoin;
-            tags.index = *index;
+            tags.index = index.get();
         }
         AccountType::IdentityRegistration => {
             tags.type_tag = AccountTypeTagFFI::IdentityRegistration;
         }
         AccountType::IdentityTopUp { registration_index } => {
             tags.type_tag = AccountTypeTagFFI::IdentityTopUp;
-            tags.registration_index = *registration_index;
+            tags.registration_index = registration_index.get();
         }
         AccountType::IdentityTopUpNotBoundToIdentity => {
             tags.type_tag = AccountTypeTagFFI::IdentityTopUpNotBoundToIdentity;
@@ -1163,7 +1163,7 @@ pub fn account_type_to_tags(at: &key_wallet::account::AccountType) -> AccountCha
             friend_identity_id,
         } => {
             tags.type_tag = AccountTypeTagFFI::DashpayReceivingFunds;
-            tags.index = *index;
+            tags.index = index.get();
             tags.user_identity_id = *user_identity_id;
             tags.friend_identity_id = *friend_identity_id;
         }
@@ -1173,14 +1173,14 @@ pub fn account_type_to_tags(at: &key_wallet::account::AccountType) -> AccountCha
             friend_identity_id,
         } => {
             tags.type_tag = AccountTypeTagFFI::DashpayExternalAccount;
-            tags.index = *index;
+            tags.index = index.get();
             tags.user_identity_id = *user_identity_id;
             tags.friend_identity_id = *friend_identity_id;
         }
         AccountType::PlatformPayment { account, key_class } => {
             tags.type_tag = AccountTypeTagFFI::PlatformPayment;
-            tags.index = *account;
-            tags.key_class = *key_class;
+            tags.index = account.get();
+            tags.key_class = key_class.get();
         }
     }
     tags
@@ -1822,6 +1822,7 @@ pub unsafe fn free_wallet_changeset_ffi(cs: &WalletChangeSetFFI) {
 mod tests {
     use super::*;
     use key_wallet::account::{AccountType, StandardAccountType};
+    use key_wallet::bip32::ChildIndex;
     use platform_wallet::changeset::{CoreChangeSet, HighestUsedIndexes};
 
     /// A batch can carry a highest-used advance for an account with no
@@ -1833,7 +1834,7 @@ mod tests {
     #[test]
     fn watermark_only_account_survives_from_changeset() {
         let account = AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         };
         let mut cs = CoreChangeSet::default();
@@ -1949,9 +1950,11 @@ mod tests {
         use key_wallet::transaction_checking::transaction_router::TransactionType;
         use key_wallet::transaction_checking::TransactionContext;
 
-        let coinjoin = AccountType::CoinJoin { index: 0 };
+        let coinjoin = AccountType::CoinJoin {
+            index: ChildIndex::ZERO,
+        };
         let bip44 = AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         };
         let SendWithChange {
@@ -2071,7 +2074,7 @@ mod tests {
         use key_wallet::transaction_checking::TransactionContext;
 
         let bip44 = AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         };
         let SendWithChange {
@@ -2133,7 +2136,7 @@ mod tests {
         use key_wallet::transaction_checking::TransactionContext;
 
         let bip44 = AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         };
         let provider = AccountType::ProviderOwnerKeys;

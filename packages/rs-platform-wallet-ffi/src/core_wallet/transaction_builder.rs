@@ -9,6 +9,7 @@ use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
 use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 use dashcore::{Address as DashAddress, OutPoint, TxOut, Txid};
 use key_wallet::account::ManagedAccountCollection;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::ManagedCoreFundsAccount;
 use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
 use key_wallet::wallet::managed_wallet_info::fee::FeeRate;
@@ -531,8 +532,10 @@ fn managed_account(
     source: AccountTypePreference,
     account_index: u32,
 ) -> Option<&ManagedCoreFundsAccount> {
-    source
-        .account_type(account_index)
+    // An index of 2^31 or above names no account.
+    ChildIndex::new(account_index)
+        .ok()
+        .and_then(|index| source.account_type(index))
         .and_then(|at| accounts.funds_account(&at))
 }
 
