@@ -29,7 +29,11 @@ use crate::state_transition::address_funds_transfer_transition::AddressFundsTran
 use crate::state_transition::{StateTransition, StateTransitionWitnessSigned};
 use crate::util::hash::hash_single;
 use crate::ProtocolError;
-use platform_version::version::PlatformVersion;
+use platform_version::version::feature_initial_protocol_versions::{
+    ADDRESS_FUNDS_INITIAL_PROTOCOL_VERSION,
+    POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION,
+};
+use platform_version::version::{PlatformVersion, LATEST_VERSION};
 
 // ============================================================================
 // Test Infrastructure
@@ -1629,7 +1633,11 @@ async fn should_activate_a_transition_naming_a_p2pqkh_address_at_protocol_versio
     .expect("should create signed transition");
 
     for state_transition in [StateTransition::from(spending), paying] {
-        assert_eq!(state_transition.active_version_range(), 16..=16);
+        // From the version that has the address type to the latest version, whichever it is.
+        assert_eq!(
+            state_transition.active_version_range(),
+            POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
+        );
         let bytes = state_transition
             .serialize_to_bytes()
             .expect("expected to serialize");
@@ -1644,7 +1652,10 @@ async fn should_activate_a_transition_naming_a_p2pqkh_address_at_protocol_versio
         );
     }
     // A transfer between the earlier address types is active where it was.
-    assert_eq!(to_p2pkh.active_version_range(), 11..=16);
+    assert_eq!(
+        to_p2pkh.active_version_range(),
+        ADDRESS_FUNDS_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
+    );
 }
 
 /// The size of a transfer from P2PQKH addresses, against the limit a network sets: a witness
