@@ -192,8 +192,8 @@ extension PlatformWalletManager {
                                     widPtr,
                                     fundingAccountIndex,
                                     amountDuffs,
-                                    // 0 sets no fee ceiling.
-                                    maxFeeDuffs ?? 0,
+                                    // UInt64.max sets no fee ceiling.
+                                    maxFeeDuffs ?? .max,
                                     recipientPtr,
                                     surplusPtr,
                                     surplusLen,

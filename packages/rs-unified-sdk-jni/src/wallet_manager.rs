@@ -2329,7 +2329,7 @@ fn fund_from_asset_lock(
             addr_handle,
             amount_duffs as u64,
             // No fee ceiling: Kotlin hosts do not pass one.
-            0,
+            u64::MAX,
             account_index as u32,
             platform_account_index as u32,
             entries.as_ptr(),

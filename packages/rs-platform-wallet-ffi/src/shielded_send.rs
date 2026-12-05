@@ -76,6 +76,7 @@ use crate::error::*;
 use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::identity_registration_with_signer::{decode_identity_pubkeys, IdentityPubkeyFFI};
+use crate::platform_addresses::fee_ceiling;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime, runtime};
 use crate::shielded_sync::map_shielded_error;
 use crate::shielded_types::{
@@ -2867,7 +2868,7 @@ unsafe fn shielded_shield_to_recipient_inner(
 /// the orchestration rejects anything but a single recipient.
 ///
 /// `max_fee_duffs` is the highest Core miner fee the asset lock may pay: the
-/// fee the user approved. `0` sets no ceiling. A selection that would pay more
+/// fee the user approved. `u64::MAX` sets no ceiling. A selection that would pay more
 /// is refused before anything is tracked or broadcast, with
 /// `ErrorAssetLockFeeAboveCeiling` carrying the fee it would pay.
 ///
@@ -3006,7 +3007,7 @@ unsafe fn platform_wallet_manager_shielded_fund_from_asset_lock_inner(
                 AssetLockFunding::FromWalletBalance {
                     amount_duffs,
                     account_index,
-                    max_fee_duffs: (max_fee_duffs != 0).then_some(max_fee_duffs),
+                    max_fee_duffs: fee_ceiling(max_fee_duffs),
                 },
                 vec![(recipient, None)],
                 &asset_lock_signer,
