@@ -433,6 +433,19 @@ impl ElectedModerators {
             .any(|abilities| abilities.contains(&ability))
     }
 
+    /// Whether a value of a document of the document type may take
+    /// `SystemLimits::max_elected_moderated_field_value_size` bytes rather than
+    /// `max_field_value_size` (`validate_document` 3, protocol version 16): the team deletes
+    /// the type's documents (`DeleteDocuments`), and somebody moderates the type whenever it
+    /// can be used, the interim moderators until a team is seated. An interim of
+    /// `NoModeration` leaves the type used and unmoderated until then, so it does not
+    /// qualify; one of `NotYetUsable` blocks the type until a team is seated, so it does.
+    /// The declaration is fixed at the contract's creation, and so is the answer.
+    pub fn moderates_large_document_values(&self, document_type_name: &str) -> bool {
+        !matches!(self.interim, InterimModerators::NoModeration)
+            && self.allows(document_type_name, ModerationAbility::DeleteDocuments)
+    }
+
     /// Whether the interim refuses every document transition of the document type: the
     /// interim names nobody and the type is moderated. This is the declaration's side only:
     /// the block ends once a charter is seated on the contract, which only state says, so the
