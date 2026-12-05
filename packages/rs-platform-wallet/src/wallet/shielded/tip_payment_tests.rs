@@ -33,6 +33,7 @@ use rand::{RngCore, SeedableRng};
 use super::activity::compute_activity_id;
 use super::activity_recorder::visible_output_cmxs;
 use super::keys::{AccountViewingKeys, OrchardKeySet};
+use super::note_selection::{ShieldedSpendAmount, ShieldedSpendKind};
 use super::operations::shielded_actions;
 use super::prover::CachedOrchardProver;
 use super::store::{PendingRedrive, ShieldedNote, ShieldedStore, SubwalletId};
@@ -925,6 +926,7 @@ async fn should_refuse_a_zero_tip_before_confirming_its_recipient() {
             0,
             [0; 36],
             &CachedOrchardProver::new(),
+            None,
         )
         .await;
     assert!(
@@ -944,6 +946,7 @@ async fn should_refuse_a_zero_tip_before_confirming_its_recipient() {
             1_000,
             [0; 36],
             &CachedOrchardProver::new(),
+            None,
         )
         .await;
     assert!(
@@ -1076,6 +1079,7 @@ async fn should_refuse_a_tip_to_the_account_it_is_paid_from() {
             1,
             [0; 36],
             &prover,
+            None,
         )
         .await;
     assert!(
@@ -1106,6 +1110,7 @@ async fn should_refuse_a_tip_to_the_account_it_is_paid_from() {
             1,
             [0; 36],
             &prover,
+            None,
         )
         .await;
     assert!(
@@ -1228,6 +1233,7 @@ async fn should_release_the_claimed_notes_when_the_tips_source_no_longer_stands(
             1_000,
             [0; 36],
             &prover,
+            None,
         )
         .await;
     assert!(
@@ -1262,6 +1268,7 @@ async fn should_release_the_claimed_notes_when_the_tips_source_no_longer_stands(
                 1_000,
                 [0; 36],
                 &prover,
+                None,
             )
             .await;
         // Refused once the notes were claimed, before anything was built:
@@ -1587,6 +1594,7 @@ async fn should_refuse_a_tip_while_an_earlier_payment_to_its_recipient_is_unreso
             1,
             [0; 36],
             &prover,
+            None,
         )
         .await;
     assert!(
@@ -1616,6 +1624,7 @@ async fn should_refuse_a_tip_while_an_earlier_payment_to_its_recipient_is_unreso
             1,
             [0; 36],
             &prover,
+            None,
         )
         .await;
     assert!(
@@ -1646,6 +1655,7 @@ async fn should_refuse_a_tip_while_an_earlier_payment_to_its_recipient_is_unreso
             1,
             [0; 36],
             &prover,
+            None,
         )
         .await;
     assert!(
@@ -1749,4 +1759,353 @@ async fn should_report_an_identitys_shielded_balance_only_once_it_is_known() {
             credits: 0
         }
     );
+}
+
+/// Save a note of `value` credits, spent by `nullifier`, to `id`.
+async fn save_tip_note(
+    coordinator: &Arc<super::NetworkShieldedCoordinator>,
+    id: SubwalletId,
+    nullifier: u8,
+    value: u64,
+) {
+    coordinator
+        .store()
+        .write()
+        .await
+        .save_note(
+            id,
+            &ShieldedNote {
+                value,
+                ..input_note([nullifier; 32])
+            },
+        )
+        .expect("save a note");
+}
+
+/// What a refused spend must leave as it found it: the account's spendable
+/// notes (none held for the attempt), their sum and its saved spend records.
+async fn account_state(
+    coordinator: &Arc<super::NetworkShieldedCoordinator>,
+    id: SubwalletId,
+) -> (Vec<[u8; 32]>, u64, usize) {
+    let store = coordinator.store().read().await;
+    let unspent = store.get_unspent_notes(id).expect("unspent");
+    let mut nullifiers: Vec<[u8; 32]> = unspent.iter().map(|note| note.nullifier).collect();
+    nullifiers.sort_unstable();
+    (
+        nullifiers,
+        unspent.iter().map(|note| note.value).sum(),
+        store.pending_redrives(id).expect("records").len(),
+    )
+}
+
+/// The plan-bound tip of `amount` from `source`'s `account` to `paid`,
+/// through the part of the tip that follows the recipient's resolution.
+#[allow(clippy::too_many_arguments)]
+async fn send_resolved_with(
+    wallet: &crate::wallet::platform_wallet::PlatformWallet,
+    coordinator: &Arc<super::NetworkShieldedCoordinator>,
+    seed: &[u8],
+    source: ShieldedTipSource,
+    account: u32,
+    label: &str,
+    paid: &ShieldedTipRecipient,
+    amount: u64,
+    plan: Option<&[u8; 32]>,
+) -> Result<(), PlatformWalletError> {
+    wallet
+        .send_resolved_shielded_tip(
+            coordinator,
+            seed,
+            source,
+            account,
+            label,
+            paid,
+            amount,
+            [0; 36],
+            &CachedOrchardProver::new(),
+            plan,
+        )
+        .await
+}
+
+const BIG_NOTE: u64 = 1_000_000_000_000;
+
+/// A plan-bound tip spends the confirmed plan or nothing. A plan that still
+/// holds passes the compare-and-claim with exactly its notes and fee (here
+/// the mock SDK then fails the anchor fetch, after the plan check), also
+/// when a note arrived since that the account would not select. A plan whose
+/// notes moved, or that the account's notes no longer cover, is refused as a
+/// changed plan with nothing held, no record saved and the balance as before;
+/// with a plan a shortfall is never reported as one.
+#[tokio::test]
+async fn should_spend_exactly_a_plan_that_holds_and_refuse_one_that_does_not() {
+    let (wallet, seed, id, coordinator) = tip_race_fixture("tip_plan_holds").await;
+    let identity_account = shielded_identity_account_index(2).unwrap();
+    // Binds the identity's own account beside the fixture's account 0.
+    wallet
+        .prepare_shielded_identity_address(&seed[..], &id, &coordinator)
+        .await
+        .expect("prove and bind the identity's account");
+    let paid = recipient(2, keys_of(3, 0).default_address.to_raw_address_bytes());
+    for (source, account) in [
+        (ShieldedTipSource::Account(0), 0),
+        (ShieldedTipSource::Identity(id), identity_account),
+    ] {
+        let payer = SubwalletId::new(wallet.wallet_id(), account);
+        save_tip_note(&coordinator, payer, 5, BIG_NOTE).await;
+        save_tip_note(&coordinator, payer, 6, BIG_NOTE / 2).await;
+        let plan = wallet
+            .shielded_plan_spend(
+                &coordinator,
+                account,
+                ShieldedSpendKind::Transfer,
+                ShieldedSpendAmount::Exact(1_000),
+            )
+            .await
+            .expect("plan");
+        assert_eq!(plan.nullifiers, vec![[5; 32]], "the largest note covers it");
+        assert!(plan.fee > 0, "the plan names the fee the tip charges");
+        // Smaller than the planned note: the account would still select it.
+        save_tip_note(&coordinator, payer, 7, 2_000).await;
+        let before = account_state(&coordinator, payer).await;
+
+        let held = send_resolved_with(
+            &wallet,
+            &coordinator,
+            &seed[..],
+            source,
+            account,
+            "b0b",
+            &paid,
+            1_000,
+            Some(&plan.digest),
+        )
+        .await;
+        assert!(
+            matches!(
+                held.as_ref()
+                    .map_err(PlatformWalletError::dispatched_source),
+                Err(PlatformWalletError::Sdk(_))
+            ),
+            "a plan that holds goes past the claim to the anchor fetch ({source:?}): {held:?}"
+        );
+        assert_eq!(account_state(&coordinator, payer).await, before);
+
+        // A larger note arrived: the account would now select it instead.
+        save_tip_note(&coordinator, payer, 8, 3 * BIG_NOTE).await;
+        let moved_before = account_state(&coordinator, payer).await;
+        let moved = send_resolved_with(
+            &wallet,
+            &coordinator,
+            &seed[..],
+            source,
+            account,
+            "b0b",
+            &paid,
+            1_000,
+            Some(&plan.digest),
+        )
+        .await;
+        assert_plan_refused(&moved);
+        assert_eq!(account_state(&coordinator, payer).await, moved_before);
+
+        // The planned note was spent since, and what is left does not
+        // cover the amount: a changed plan, not a shortfall.
+        {
+            let mut store = coordinator.store().write().await;
+            for nullifier in [5u8, 6, 7, 8] {
+                store.mark_spent(payer, &[nullifier; 32]).expect("spent");
+            }
+        }
+        let gone_before = account_state(&coordinator, payer).await;
+        let spent = send_resolved_with(
+            &wallet,
+            &coordinator,
+            &seed[..],
+            source,
+            account,
+            "b0b",
+            &paid,
+            1_000,
+            Some(&plan.digest),
+        )
+        .await;
+        assert_plan_refused(&spent);
+        assert_eq!(account_state(&coordinator, payer).await, gone_before);
+        // Without a plan the same call is a shortfall, as before.
+        let unplanned = send_resolved_with(
+            &wallet,
+            &coordinator,
+            &seed[..],
+            source,
+            account,
+            "b0b",
+            &paid,
+            1_000,
+            None,
+        )
+        .await;
+        assert!(
+            matches!(
+                unplanned
+                    .as_ref()
+                    .map_err(PlatformWalletError::dispatched_source),
+                Err(PlatformWalletError::ShieldedNoUnspentNotes
+                    | PlatformWalletError::ShieldedInsufficientBalance { .. })
+            ),
+            "{unplanned:?}"
+        );
+    }
+}
+
+/// `result` is the plan refusal: «the plan no longer holds», nothing sent.
+fn assert_plan_refused(result: &Result<(), PlatformWalletError>) {
+    let error = result.as_ref().expect_err("refused");
+    assert!(
+        matches!(
+            error.dispatched_source(),
+            PlatformWalletError::ShieldedPlanChanged { .. }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::NotSent,
+        "{error:?}"
+    );
+}
+
+/// A plan fits only the send it was made for: a plan of the other shielded
+/// account, of another amount or of another kind of spend is refused as a
+/// changed plan, with nothing held.
+#[tokio::test]
+async fn should_refuse_a_plan_of_another_account_amount_or_kind() {
+    let (wallet, seed, id, coordinator) = tip_race_fixture("tip_plan_misfit").await;
+    let identity_account = shielded_identity_account_index(2).unwrap();
+    // Binds the identity's own account beside the fixture's account 0.
+    wallet
+        .prepare_shielded_identity_address(&seed[..], &id, &coordinator)
+        .await
+        .expect("prove and bind the identity's account");
+    let paid = recipient(2, keys_of(3, 0).default_address.to_raw_address_bytes());
+    let shielded = SubwalletId::new(wallet.wallet_id(), 0);
+    let identity = SubwalletId::new(wallet.wallet_id(), identity_account);
+    save_tip_note(&coordinator, shielded, 5, BIG_NOTE).await;
+    save_tip_note(&coordinator, identity, 6, BIG_NOTE).await;
+    let plan = |account, kind, amount| {
+        let (wallet, coordinator) = (&wallet, &coordinator);
+        async move {
+            wallet
+                .shielded_plan_spend(
+                    coordinator,
+                    account,
+                    kind,
+                    ShieldedSpendAmount::Exact(amount),
+                )
+                .await
+                .expect("plan")
+        }
+    };
+    let cases = [
+        (
+            "Shielded's plan, paid from Identity Shielded",
+            plan(0, ShieldedSpendKind::Transfer, 1_000).await,
+            ShieldedTipSource::Identity(id),
+            identity_account,
+        ),
+        (
+            "Identity Shielded's plan, paid from Shielded",
+            plan(identity_account, ShieldedSpendKind::Transfer, 1_000).await,
+            ShieldedTipSource::Account(0),
+            0,
+        ),
+        (
+            "a plan of another amount",
+            plan(0, ShieldedSpendKind::Transfer, 2_000).await,
+            ShieldedTipSource::Account(0),
+            0,
+        ),
+        (
+            "an unshield plan",
+            plan(0, ShieldedSpendKind::Unshield, 1_000).await,
+            ShieldedTipSource::Account(0),
+            0,
+        ),
+    ];
+    for (case, plan, source, account) in cases {
+        let payer = SubwalletId::new(wallet.wallet_id(), account);
+        let before = account_state(&coordinator, payer).await;
+        let result = send_resolved_with(
+            &wallet,
+            &coordinator,
+            &seed[..],
+            source,
+            account,
+            "b0b",
+            &paid,
+            1_000,
+            Some(&plan.digest),
+        )
+        .await;
+        assert!(
+            matches!(
+                result
+                    .as_ref()
+                    .map_err(PlatformWalletError::dispatched_source),
+                Err(PlatformWalletError::ShieldedPlanChanged { .. })
+            ),
+            "{case}: {result:?}"
+        );
+        assert_eq!(account_state(&coordinator, payer).await, before, "{case}");
+    }
+}
+
+/// Max is fixed when the plan is made: a sweep plan is a transfer of the
+/// exact amount it names, with exactly the notes it swept. The tip is given
+/// that amount and passes the claim; a note that arrives later and is not
+/// selected stays on the account.
+#[tokio::test]
+async fn should_send_a_max_plan_for_the_exact_amount_it_names() {
+    let (wallet, seed, _id, coordinator) = tip_race_fixture("tip_plan_max").await;
+    let paid = recipient(2, keys_of(3, 0).default_address.to_raw_address_bytes());
+    let payer = SubwalletId::new(wallet.wallet_id(), 0);
+    save_tip_note(&coordinator, payer, 5, BIG_NOTE).await;
+    save_tip_note(&coordinator, payer, 6, BIG_NOTE).await;
+    let max = wallet
+        .shielded_plan_spend(
+            &coordinator,
+            0,
+            ShieldedSpendKind::Transfer,
+            ShieldedSpendAmount::Sweep,
+        )
+        .await
+        .expect("a sweep plan");
+    assert_eq!(max.nullifiers.len(), 2);
+    assert_eq!(max.amount, 2 * BIG_NOTE - max.fee, "an exact amount");
+    save_tip_note(&coordinator, payer, 7, 2_000).await;
+    let before = account_state(&coordinator, payer).await;
+
+    let result = send_resolved_with(
+        &wallet,
+        &coordinator,
+        &seed[..],
+        ShieldedTipSource::Account(0),
+        0,
+        "b0b",
+        &paid,
+        max.amount,
+        Some(&max.digest),
+    )
+    .await;
+    assert!(
+        matches!(
+            result
+                .as_ref()
+                .map_err(PlatformWalletError::dispatched_source),
+            Err(PlatformWalletError::Sdk(_))
+        ),
+        "a Max plan that holds goes past the claim to the anchor fetch: {result:?}"
+    );
+    assert_eq!(account_state(&coordinator, payer).await, before);
 }

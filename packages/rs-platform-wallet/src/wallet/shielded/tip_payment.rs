@@ -600,6 +600,87 @@ impl PlatformWallet {
         memo: [u8; 36],
         prover: P,
     ) -> Result<(), PlatformWalletError> {
+        self.send_shielded_tip_body(
+            admission,
+            coordinator,
+            seed,
+            source,
+            username,
+            expected_recipient,
+            expected_identity,
+            amount,
+            memo,
+            prover,
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::send_shielded_tip`] against `expected_plan`, the digest of a
+    /// transfer plan of the paying account
+    /// ([`Self::shielded_plan_spend`]) that the user confirmed: the tip
+    /// spends exactly that plan's notes for its fee, or is refused with
+    /// [`PlatformWalletError::ShieldedPlanChanged`] with nothing reserved,
+    /// built or sent. The plan no longer holds when the notes the account
+    /// would select now differ from the plan's (a note spent, held by another
+    /// spend or arrived since, notes that no longer cover the amount and its
+    /// fee), when the fee or the network's protocol version changed, or when
+    /// it was made for another account, amount or kind of spend. The amount
+    /// is `amount`, never read from the plan.
+    ///
+    /// Every check of the tip runs as for [`Self::send_shielded_tip`], in the
+    /// same order and with the same refusals; the plan is checked last, when
+    /// the notes are claimed. A plan refusal leaves the recipient on file
+    /// for the name as it was before the call.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_shielded_tip_with_plan<P: OrchardProver>(
+        &self,
+        admission: ShieldedTipAdmission,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        seed: &[u8],
+        source: ShieldedTipSource,
+        username: &str,
+        expected_recipient: &ShieldedTipRecipient,
+        expected_identity: Option<&Identifier>,
+        amount: u64,
+        memo: [u8; 36],
+        prover: P,
+        expected_plan: &[u8; 32],
+    ) -> Result<(), PlatformWalletError> {
+        self.send_shielded_tip_body(
+            admission,
+            coordinator,
+            seed,
+            source,
+            username,
+            expected_recipient,
+            expected_identity,
+            amount,
+            memo,
+            prover,
+            Some(expected_plan),
+        )
+        .await
+    }
+
+    /// The tip behind [`Self::send_shielded_tip`] and
+    /// [`Self::send_shielded_tip_with_plan`], with `expected_plan` when the
+    /// tip is bound to a plan.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_shielded_tip_body<P: OrchardProver>(
+        &self,
+        admission: ShieldedTipAdmission,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        seed: &[u8],
+        source: ShieldedTipSource,
+        username: &str,
+        expected_recipient: &ShieldedTipRecipient,
+        expected_identity: Option<&Identifier>,
+        amount: u64,
+        memo: [u8; 36],
+        prover: P,
+        expected_plan: Option<&[u8; 32]>,
+    ) -> Result<(), PlatformWalletError> {
         // Everything up to the transfer below only checks and looks up:
         // nothing is built or sent, so every refusal here (a changed
         // recipient, a name or profile lookup that failed) is proven before
@@ -661,6 +742,7 @@ impl PlatformWallet {
             amount,
             memo,
             prover,
+            expected_plan,
         )
         .await
     }
@@ -669,7 +751,7 @@ impl PlatformWallet {
     /// of the recipient, under the locks it holds: refuse the tip while an
     /// earlier payment to `recipient` is unresolved, record `recipient` as
     /// the one confirmed for `label`, and send the transfer from `account`,
-    /// the account `source` selected.
+    /// the account `source` selected, against `expected_plan` when given.
     ///
     /// `source` is checked again once the transfer has claimed its notes,
     /// before anything is built or sent. Claiming them waits for the store,
@@ -690,6 +772,7 @@ impl PlatformWallet {
         amount: u64,
         memo: [u8; 36],
         prover: P,
+        expected_plan: Option<&[u8; 32]>,
     ) -> Result<(), PlatformWalletError> {
         // Everything up to the transfer only checks and records what the
         // user confirmed: nothing is built or sent, so each refusal here is
@@ -746,7 +829,7 @@ impl PlatformWallet {
             amount,
             memo,
             prover,
-            None,
+            expected_plan,
             || self.ensure_tip_source_selects(seed, source, account),
         )
         .await
