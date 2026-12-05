@@ -159,6 +159,7 @@
     "platform_wallet_manager_shielded_token_unshield": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_token_spend_preview": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_token_shield_from_identity": "packages/rs-platform-wallet-ffi/src/shielded_token_deposit.rs",
+    "platform_wallet_manager_shielded_token_purchase_to_pool_from_identity": "packages/rs-platform-wallet-ffi/src/shielded_token_deposit.rs",
     "dashpay_profile_payment_address_from_string": "packages/rs-platform-wallet-ffi/src/dashpay_profile_payment_address.rs",
     "dashpay_profile_payment_address_to_string": "packages/rs-platform-wallet-ffi/src/dashpay_profile_payment_address.rs",
     "platform_wallet_create_or_update_dashpay_profile_with_addresses_with_signer": "packages/rs-platform-wallet-ffi/src/dashpay_profile.rs",
@@ -5138,6 +5139,110 @@
           "kind": "unit",
           "file": "packages/rs-platform-wallet-ffi/src/shielded_token_deposit.rs",
           "id": "should_refuse_null_pointers_and_write_no_balance",
+          "command": "cargo test -p platform-wallet-ffi --features shielded --lib shielded_token_deposit",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "shielded.token_purchase_to_pool_from_identity",
+      "title": "Buy a token with an identity's credits straight into the token's shielded pool",
+      "area": "example_app",
+      "shared_apis": [
+        "platform_wallet_manager_shielded_token_purchase_to_pool_from_identity"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "PlatformWalletManager.shieldedTokenPurchaseToPoolFromIdentity wraps the FFI entry point and passes the token count and the agreed total price to Rust as given. The platform-wallet operation (wallet/shielded/token_pool_identity.rs) shares every step with the token shield from an identity (shielded.token_shield_from_identity): the network's protocol version, the token's shielded pool and the wallet's watch of it, the record of an earlier deposit, the identity's AUTHENTICATION key at CRITICAL level and the request for a shielded sync. It differs in two places: before proving it requires the identity to hold the agreed price on top of the batch fee floor, and the result proof it reads is the token pool's total balance, which shows the pool and not that this purchase executed. The price itself is resolved and checked by Platform alone; a price above the agreed one is refused by Platform and, like every refusal after the broadcast, reaches the host as ShieldedSpendUnconfirmed. The deposit record (table shielded_token_pool_deposits) is the one the token shield uses, with no new kind. No Shielded Activity row is written. SwiftExampleApp offers it as the Credits to pool choice of Direct Purchase (TokenPurchaseActionView, TEST_PLAN SH-30), only when Rust reports the token has a pool; the form submits the same total the other two choices submit. Partial because it has not been run on a device, simulator or network: no token with both a shielded pool and a direct purchase price was available. That the deposit record outlives a store Clear and goes with the wallet is covered by a Rust unit test, with no host restart test."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "No JNI bridge, Kotlin wrapper or KotlinExampleApp control yet for platform_wallet_manager_shielded_token_purchase_to_pool_from_identity. Port PlatformWalletManager.shieldedTokenPurchaseToPoolFromIdentity from packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/PlatformWalletManagerShieldedSync.swift and the Credits to pool choice of the SwiftExampleApp TokenPurchaseActionView, reusing its tokenPurchase.* accessibility identifiers as testTags. The export takes the identity signer handle the other identity-signed token transitions use and no mnemonic resolver, and returns nothing on success; the deposit record lives in the shielded store's own SQLite file, so there is no Room change."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "SH-30",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ShieldedTokenPurchaseToPoolGuardTests.swift",
+          "id": "testDataContractIdNot32BytesThrowsInvalidParameter",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/ShieldedTokenPurchaseToPoolGuardTests",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_hold_a_purchase_to_its_agreed_price_on_top_of_the_floor",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_record_a_purchase_by_its_note_commitment_while_its_outcome_is_unknown",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_take_only_the_pool_of_the_bought_token_as_a_purchase_proof",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_refuse_a_deposit_before_token_pools_are_active",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_refuse_a_token_without_a_pool_without_watching_it",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_tests.rs",
+          "id": "should_keep_deposits_through_a_clear_and_drop_them_with_the_wallet",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/manager/shielded_token_purchase.rs",
+          "id": "should_request_a_sync_for_a_shield_a_scan_can_settle",
+          "command": "cargo test -p platform-wallet --features shielded --lib shielded_token_purchase",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/shielded_token_deposit.rs",
+          "id": "should_refuse_null_pointers_of_a_purchase_to_pool",
           "command": "cargo test -p platform-wallet-ffi --features shielded --lib shielded_token_deposit",
           "covers_restart": false
         }
