@@ -723,6 +723,21 @@ mod tests {
                 .collect(),
         );
         assert_eq!(pick_token_key(&neither), None);
+        // An unbound key comes before the group-bound key 3 as well, whatever their ids.
+        let mut unbound = key_of_type(9, KeyType::ECDSA_SECP256K1);
+        {
+            use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+            unbound.set_security_level(SecurityLevel::CRITICAL);
+        }
+        let with_unbound = identity_of_keys(
+            without_contract_key
+                .public_keys()
+                .values()
+                .cloned()
+                .chain([unbound])
+                .collect(),
+        );
+        assert_eq!(pick_token_key(&with_unbound), Some(9));
     }
 
     /// A DPNS registration signs the preorder and the domain with one key: a lower-id
