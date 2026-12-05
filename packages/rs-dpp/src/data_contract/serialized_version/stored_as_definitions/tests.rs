@@ -1,7 +1,13 @@
 use super::{ContractKeptAsStored, StoredContractAsDefinitions};
+use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
 use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
 use crate::data_contract::config::DataContractConfig;
+use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use crate::data_contract::document_type::array::ArrayItemConstraints;
+use crate::data_contract::document_type::property_constraints::DocumentSystemValues;
+use crate::data_contract::document_type::DocumentPropertyType;
+use crate::data_contract::methods::validate_document::DataContractDocumentValidationMethodsV0;
 use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::data_contract::DataContract;
@@ -430,26 +436,200 @@ fn should_rewrite_a_contract_a_validated_read_refuses_in_both_forms() {
         .expect("expected a node to read the rewritten contract");
 }
 
-/// The rewrite never grows a stored contract: the element it is stored in keeps its storage
-/// flags, which account for the bytes it was stored in. Definitions take more bytes only
-/// where there is next to nothing to declare. A contract with no document type whose `$defs`
-/// are empty, as one mainnet contract of tokens alone is, takes one byte more as definitions
-/// and is kept as stored. Without the empty `$defs` it holds no schema at all and is
-/// rewritten to the same number of bytes.
+/// Definitions take more bytes than the schemas they stand for only where there is next to
+/// nothing to declare. A contract with no document type whose `$defs` are empty, as one
+/// mainnet contract of tokens alone is, takes one byte more as definitions, and is rewritten
+/// all the same: the rewrite charges and refunds nothing, for the bytes it frees as for a
+/// byte it adds. Without the empty `$defs` it holds no schema at all and is rewritten to the
+/// same number of bytes.
 #[test]
-fn should_keep_a_contract_whose_definitions_take_more_bytes_than_it_is_stored_in() {
+fn should_rewrite_a_contract_whose_definitions_take_a_byte_more_than_it_is_stored_in() {
+    let latest = PlatformVersion::latest();
     let with_empty_defs = tokens_alone_stored_with(Some(BTreeMap::new()));
-    assert_eq!(
-        kept(&with_empty_defs),
-        ContractKeptAsStored::TakesMoreBytes {
-            size: with_empty_defs.len() as u64 + 1,
-            stored_size: with_empty_defs.len() as u64,
-        }
-    );
+    let StoredContractAsDefinitions::Rewritten(rewritten) = outcome_of(&with_empty_defs) else {
+        panic!(
+            "expected the contract to be rewritten: {:?}",
+            outcome_of(&with_empty_defs)
+        );
+    };
+    assert_eq!(rewritten.len(), with_empty_defs.len() + 1);
+    let loaded = DataContract::versioned_deserialize_trusted(&with_empty_defs, false, latest)
+        .expect("expected a node to read the stored contract");
+    let read_back = DataContract::versioned_deserialize_trusted(&rewritten, false, latest)
+        .expect("expected a node to read the rewritten contract");
+    assert!(read_back.is_held_as_definitions());
+    assert!(read_back.declares_the_same_as(&loaded, latest));
 
     let without_defs = tokens_alone_stored_with(None);
     let StoredContractAsDefinitions::Rewritten(rewritten) = outcome_of(&without_defs) else {
         panic!("expected a contract that declares nothing to be rewritten");
     };
     assert_eq!(rewritten.len(), without_defs.len());
+}
+
+/// A contract stored with its schemas whose one document type holds typed arrays of
+/// integers, the constraints of their elements written as signed integers, as two testnet
+/// contracts write them: `amounts` and `inner.amounts` between `minimum` and a `maximum`,
+/// and `choices` of an `enum`.
+fn stored_with_typed_arrays_of(minimum: i64) -> Vec<u8> {
+    let amounts = |position: i64| {
+        platform_value!({
+            "type": "array",
+            "position": Value::I64(position),
+            "minItems": Value::I64(1),
+            "maxItems": Value::I64(4),
+            "items": {
+                "type": "integer",
+                "minimum": Value::I64(minimum),
+                "maximum": Value::I64(2_100_000_000_000_000),
+            },
+        })
+    };
+    stored_with_schemas(
+        [(
+            "note".to_string(),
+            platform_value!({
+                "type": "object",
+                "properties": {
+                    "amounts": amounts(0),
+                    "choices": {
+                        "type": "array",
+                        "position": Value::I64(1),
+                        "maxItems": Value::I64(4),
+                        "items": {
+                            "type": "integer",
+                            "enum": [Value::I64(1), Value::I64(5), Value::I64(10)],
+                        },
+                    },
+                    "inner": {
+                        "type": "object",
+                        "position": Value::I64(2),
+                        "properties": { "amounts": amounts(0) },
+                        "additionalProperties": false,
+                    },
+                },
+                "additionalProperties": false,
+            }),
+        )]
+        .into_iter()
+        .collect(),
+        None,
+    )
+}
+
+/// The constraints of the elements of the typed array `name` of the contract's one document
+/// type.
+fn element_constraints(contract: &DataContract, name: &str) -> ArrayItemConstraints {
+    let document_type = contract
+        .document_type_for_name("note")
+        .expect("expected the document type");
+    let property = document_type
+        .flattened_properties()
+        .get(name)
+        .unwrap_or_else(|| panic!("expected the property {name}"));
+    match &property.property_type {
+        DocumentPropertyType::TypedArray(typed_array) => typed_array.item_constraints.clone(),
+        other => panic!("expected {name} to be a typed array, found {other:?}"),
+    }
+}
+
+/// A schema may hold a constraint of a typed array's elements, a `minimum`, a `maximum` or a
+/// member of an `enum`, as a signed integer where the elements are unsigned. A typed
+/// definition holds a number of zero or more as unsigned, so the document type built from the
+/// definition holds the same numbers in another kind of integer than the one built from the
+/// schema. Nothing reads the kind: the contract is rewritten, the two are the same contract,
+/// and every document is judged alike by both.
+#[test]
+fn should_rewrite_a_contract_whose_typed_array_constraints_are_written_as_signed_integers() {
+    let latest = PlatformVersion::latest();
+    let stored = stored_with_typed_arrays_of(1);
+    let StoredContractAsDefinitions::Rewritten(rewritten) = outcome_of(&stored) else {
+        panic!(
+            "expected the contract to be rewritten: {:?}",
+            outcome_of(&stored)
+        );
+    };
+    let loaded = DataContract::versioned_deserialize_trusted(&stored, false, latest)
+        .expect("expected a node to read the stored contract");
+    let read_back = DataContract::versioned_deserialize_trusted(&rewritten, false, latest)
+        .expect("expected a node to read the rewritten contract");
+    assert!(!loaded.is_held_as_definitions());
+    assert!(read_back.is_held_as_definitions());
+
+    // The case: the same numbers, signed from the schema and unsigned from the definition
+    for name in ["amounts", "inner.amounts"] {
+        let from_schema = element_constraints(&loaded, name);
+        let from_definition = element_constraints(&read_back, name);
+        assert_eq!(from_schema.minimum, Some(Value::I64(1)), "{name}");
+        assert_eq!(from_definition.minimum, Some(Value::U64(1)), "{name}");
+        assert_eq!(
+            from_schema.maximum,
+            Some(Value::I64(2_100_000_000_000_000)),
+            "{name}"
+        );
+        assert_eq!(
+            from_definition.maximum,
+            Some(Value::U64(2_100_000_000_000_000)),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        element_constraints(&loaded, "choices").allowed_values,
+        Some(vec![Value::I64(1), Value::I64(5), Value::I64(10)])
+    );
+    assert_eq!(
+        element_constraints(&read_back, "choices").allowed_values,
+        Some(vec![Value::U64(1), Value::U64(5), Value::U64(10)])
+    );
+
+    // The two are one contract, whichever is asked
+    assert!(read_back.declares_the_same_as(&loaded, latest));
+    assert!(loaded.declares_the_same_as(&read_back, latest));
+
+    // And a document is admitted by both or refused by both
+    let judged = |contract: &DataContract, properties: Value| {
+        contract
+            .validate_document_properties(
+                "note",
+                properties,
+                &DocumentSystemValues::default(),
+                latest,
+            )
+            .expect("expected the document to be judged")
+            .is_valid()
+    };
+    for (properties, admitted) in [
+        (platform_value!({ "amounts": [1u64] }), true),
+        (
+            platform_value!({ "amounts": [1u64, 2_100_000_000_000_000u64] }),
+            true,
+        ),
+        (platform_value!({ "amounts": [0u64] }), false),
+        (
+            platform_value!({ "amounts": [2_100_000_000_000_001u64] }),
+            false,
+        ),
+        (platform_value!({ "choices": [5u64, 10u64] }), true),
+        (platform_value!({ "choices": [7u64] }), false),
+        (platform_value!({ "inner": { "amounts": [1u64] } }), true),
+        (platform_value!({ "inner": { "amounts": [0u64] } }), false),
+    ] {
+        assert_eq!(
+            judged(&loaded, properties.clone()),
+            admitted,
+            "from the schemas: {properties}"
+        );
+        assert_eq!(
+            judged(&read_back, properties.clone()),
+            admitted,
+            "from the definitions: {properties}"
+        );
+    }
+
+    // Another number is another contract
+    let with_another_minimum =
+        DataContract::versioned_deserialize_trusted(&stored_with_typed_arrays_of(2), false, latest)
+            .expect("expected a node to read the stored contract");
+    assert!(!read_back.declares_the_same_as(&with_another_minimum, latest));
+    assert!(!with_another_minimum.declares_the_same_as(&read_back, latest));
 }
