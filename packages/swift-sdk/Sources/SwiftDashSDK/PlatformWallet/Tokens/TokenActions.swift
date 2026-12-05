@@ -952,7 +952,7 @@ extension ManagedPlatformWallet {
             guard let jsonPtr else {
                 throw PlatformWalletError.walletOperation(
                     "token_update_config_and_refresh returned no JSON",
-                    payment: .maybeSent
+                    payment: .handbackFailure
                 )
             }
             let json = String(cString: jsonPtr)
@@ -1025,34 +1025,48 @@ extension ManagedPlatformWallet {
         var outJSON: UnsafeMutablePointer<CChar>? = nil
         try body(&outJSON).check()
 
+        // Every caller (transfer, burn, mint) is a paid write Rust reported
+        // as done: an output that is missing or does not decode carries
+        // Rust's handback class, never passes for a (partial) result. `{}`
+        // is a genuine empty result.
         guard let cStr = outJSON else {
-            // Success with a null payload shouldn't happen (the FFI
-            // always writes at least `{}` on success), but treat it as
-            // "no balances" rather than trapping.
-            return [:]
+            throw PlatformWalletError.deserialization(
+                "token balances missing after a successful call",
+                payment: .handbackFailure
+            )
         }
         defer { platform_wallet_string_free(cStr) }
 
-        let jsonString = String(cString: cStr)
+        return try decodeTokenBalances(String(cString: cStr))
+    }
+
+    /// The balances a paid token write returned, keyed by 32-byte token
+    /// identifier. Anything that does not decode, a row included, throws
+    /// with Rust's handback class: the write already happened. `{}` is a
+    /// genuine empty result.
+    static func decodeTokenBalances(_ jsonString: String) throws -> [Data: UInt64] {
         guard let data = jsonString.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            // Every caller (transfer, burn, mint) is a paid write Rust
-            // reported as done: the balances it returns may not decode, but
-            // the transition already went out.
             throw PlatformWalletError.deserialization(
                 "failed to parse token balances JSON: \(jsonString)",
-                payment: .maybeSent
+                payment: .handbackFailure
             )
         }
 
         var balances: [Data: UInt64] = [:]
         for (base58Id, value) in object {
-            guard let idData = Data.identifier(fromBase58: base58Id) else { continue }
-            // Balances are decimal strings (u64-safe); ignore anything
-            // that doesn't parse rather than coercing it to 0.
-            if let str = value as? String, let amount = UInt64(str) {
-                balances[idData] = amount
+            // Balances are decimal strings (u64-safe), keyed by a 32-byte
+            // identifier: base58 decodes any width, so the size is checked.
+            guard let idData = Data.identifier(fromBase58: base58Id),
+                  idData.count == 32,
+                  let str = value as? String,
+                  let amount = UInt64(str) else {
+                throw PlatformWalletError.deserialization(
+                    "unreadable token balance row \(base58Id) in: \(jsonString)",
+                    payment: .handbackFailure
+                )
             }
+            balances[idData] = amount
         }
         return balances
     }
