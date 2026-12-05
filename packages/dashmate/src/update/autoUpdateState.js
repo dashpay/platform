@@ -5,8 +5,15 @@ import { normalizeNpmRegistry } from './npmRegistry.js';
 
 export const AUTO_UPDATE_STATE = '.auto-update.json';
 export const INTERRUPTED_RESTART = 'interrupted-restart';
-export function getRecoveryMessage(name, stopped = false) {
-  return `Run dashmate ${stopped ? 'start' : 'restart'} ${renderConfigFlag(name)} to recover the interrupted restart.`;
+export function getRecoveryMessage(name, { stopped, coreRunning, masternode } = {}) {
+  const flag = renderConfigFlag(name);
+  let command = `dashmate restart${masternode ? ' --safe' : ''} ${flag}`;
+  if (stopped === true) {
+    command = `dashmate start ${flag}`;
+  } else if (coreRunning === false) {
+    command = `dashmate stop ${flag} && dashmate start ${flag}`;
+  }
+  return `Run ${command} to recover the interrupted restart.`;
 }
 const SOAK_MS = 6 * 3600000;
 const SEEN_RETENTION_MS = 7 * 24 * 3600000;

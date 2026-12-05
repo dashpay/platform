@@ -10,7 +10,7 @@ import {
   checkSoak, getRecoveryMessage, INTERRUPTED_RESTART, readState, recordConfigOutcome, writeState,
 } from './autoUpdateState.js';
 import { INSTALL_METHODS } from './detectInstallMethod.js';
-import { PACKAGE_STATE } from './upgradePackage.js';
+import { PACKAGE_LAUNCH_REFUSED, PACKAGE_STATE } from './upgradePackage.js';
 import { CANDIDATE_STATE } from './resolveUpdateCandidate.js';
 
 export const MAX_DKG_WAIT_MS = 4 * 3600000;
@@ -29,7 +29,8 @@ function getEffectiveMode(configs) {
   return AUTO_UPDATE_MODES.find((option) => enrolled.includes(option)) ?? 'off';
 }
 
-export async function planUpdate(configs, listContainers, { checkOptOutsWhenOff = false } = {}) {
+export async function planUpdate(configs, listContainers, { checkOptOutsWhenOff = false, signal } = {}) {
+  signal?.throwIfAborted();
   const mode = getEffectiveMode(configs);
   if (mode === 'off' && !checkOptOutsWhenOff) {
     return { mode, packageMode: mode };
@@ -44,6 +45,7 @@ export async function planUpdate(configs, listContainers, { checkOptOutsWhenOff 
       return { mode, packageMode: 'off', veto: true, message: 'A running mainnet or testnet config has auto-update off.' };
     }
   } catch {
+    signal?.throwIfAborted();
     return { mode, packageMode: 'off', veto: true, message: 'Could not check opted-out nodes in Docker.' };
   }
 
@@ -130,13 +132,6 @@ export async function updatePackage({
       return { outcome: 'update-available', message: candidate.message, newerOutsidePolicy };
     }
 
-    if (authorize && !await authorize(candidate)) {
-      return {
-        outcome: 'outside-policy',
-        message: 'The saved automatic update policy no longer authorizes this package.',
-        newerOutsidePolicy,
-      };
-    }
     assertLock();
     const remaining = deadline === undefined ? 30 * 60000 : deadline - Date.now();
     if (remaining <= 0) {
@@ -145,6 +140,7 @@ export async function updatePackage({
     replacing = true;
     await updater.upgradePackage({
       installTimeoutMs: Math.min(30 * 60000, remaining),
+      ...(authorize ? { authorizeBeforeLaunch: () => authorize(candidate) } : {}),
       installMethod: installMethod.method,
       version: candidate.installableVersion,
       expectedDebVersion: deb ? candidate.packageVersion : null,
@@ -155,8 +151,14 @@ export async function updatePackage({
     });
     return { outcome: 'upgraded', newerOutsidePolicy };
   } catch (error) {
+    let outcome = replacing ? 'failed' : 'unknown';
+    if (error.code === PACKAGE_LAUNCH_REFUSED) {
+      outcome = 'outside-policy';
+    } else if (error.code === AUTO_UPDATE_DEADLINE_EXCEEDED) {
+      outcome = 'deferred';
+    }
     return {
-      outcome: replacing ? 'failed' : 'unknown',
+      outcome,
       packageState: replacing ? (error.packageState ?? PACKAGE_STATE.UNCERTAIN) : PACKAGE_STATE.UNCHANGED,
       message: error.message,
       newerOutsidePolicy: candidate?.details?.newerOutsidePolicy ?? null,
@@ -193,6 +195,17 @@ export async function applyUpdates(configs, {
     signal?.throwIfAborted();
     const name = config.getName();
     const marker = isRecovering(name) ? previousConfigs[name] : null;
+    const recovery = (saved, running) => {
+      const observation = running ? {
+        stopped: running.length === 0,
+        coreRunning: running.some(({ Labels }) => Labels?.['com.docker.compose.service'] === 'core'),
+      } : {};
+      const result = { ...saved, ...observation };
+      return {
+        ...result,
+        message: getRecoveryMessage(name, { ...result, masternode: config.get('core.masternode.enable') === true }),
+      };
+    };
 
     let apply;
     let containers;
@@ -206,8 +219,7 @@ export async function applyUpdates(configs, {
           verifyRecovered(config, containers, budget.signal, marker.expectedReplicas)
         ));
       if (marker && !recovered) {
-        const stopped = containers.length === 0;
-        apply = { ...marker, stopped, message: getRecoveryMessage(name, stopped) };
+        apply = recovery(marker, containers);
       } else {
         if (recovered && !dryRun) {
           budget.signal?.throwIfAborted();
@@ -241,7 +253,7 @@ export async function applyUpdates(configs, {
         break;
       }
       apply = marker
-        ? { ...marker, message: getRecoveryMessage(name, containers?.length === 0) }
+        ? recovery(marker, containers)
         : { outcome: 'failed', message: error.message };
     } finally {
       budget.dispose();
@@ -252,7 +264,7 @@ export async function applyUpdates(configs, {
     if (!dryRun && apply.outcome === 'failed' && !apply.restarted) {
       const { configs: journal } = readState(stateFile);
       if (journal && Object.hasOwn(journal, name) && journal[name].outcome === INTERRUPTED_RESTART) {
-        apply = { ...journal[name], message: getRecoveryMessage(name) };
+        apply = recovery(journal[name]);
       }
     }
     status.configs[name] = apply;

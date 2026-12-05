@@ -25,6 +25,15 @@ export default function createRpcClient(config = {}) {
 
   const rpcClient = new RpcClient(config);
 
+  rpcClient.withSignal = (signal) => {
+    const bounded = new RpcClient({ ...config, timeout: rpcClient.timeout });
+    bounded.httpOptions = {
+      ...rpcClient.httpOptions,
+      signal: rpcClient.httpOptions?.signal ? AbortSignal.any([rpcClient.httpOptions.signal, signal]) : signal,
+    };
+    return bounded;
+  };
+
   /**
    * Call a Core RPC method with its params sent exactly as given
    *

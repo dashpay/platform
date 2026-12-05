@@ -1,13 +1,21 @@
 import fs from 'node:fs';
 import HomeDir from '../../../../src/config/HomeDir.js';
 import { describeAutoUpdate } from '../../../../src/commands/status/index.js';
-import { AUTO_UPDATE_STATE, writeState } from '../../../../src/update/autoUpdateState.js';
+import { AUTO_UPDATE_STATE, getRecoveryMessage, writeState } from '../../../../src/update/autoUpdateState.js';
 import getOverviewScopeFactory, { getAutoUpdateStatus } from '../../../../src/status/scopes/overview.js';
 import { DockerStatusEnum } from '../../../../src/status/enums/dockerStatus.js';
 import { ServiceStatusEnum } from '../../../../src/status/enums/serviceStatus.js';
 import { MasternodeStateEnum } from '../../../../src/status/enums/masternodeState.js';
 
 describe('getOverviewScopeFactory', () => {
+  it('should recommend recovery commands that match the state of Core and its sidecars', () => {
+    expect(getRecoveryMessage('testnet', { stopped: true })).to.include('dashmate start --config testnet');
+    expect(getRecoveryMessage('testnet', { coreRunning: true, masternode: true }))
+      .to.include('dashmate restart --safe --config testnet');
+    expect(getRecoveryMessage('testnet', { coreRunning: false }))
+      .to.include('dashmate stop --config testnet && dashmate start --config testnet');
+  });
+
   describe('#getOverviewScope', () => {
     let mockGetCoreScope;
     let mockGetPlatformScope;

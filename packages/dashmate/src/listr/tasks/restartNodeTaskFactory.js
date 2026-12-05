@@ -33,6 +33,7 @@ export default function restartNodeTaskFactory(
    * @return {Listr}
    */
   function restartNodeTask(config, { skipPullMissingImages = false, beforeStop } = {}) {
+    let startTask;
     return new Listr([
       {
         enabled: () => isServiceBuildRequired(config),
@@ -65,11 +66,15 @@ export default function restartNodeTaskFactory(
       // and with it what stopping prints while it waits or why it failed.
       {
         title: 'Stop node',
-        task: () => (beforeStop ? stopNodeTask(config, { beforeStop }) : stopNodeTask(config)),
+        task: () => {
+          // Constructing the start task prepares its mounts. Keep failures before stop.
+          startTask = startNodeTask(config);
+          return beforeStop ? stopNodeTask(config, { beforeStop }) : stopNodeTask(config);
+        },
       },
       {
         title: 'Start node',
-        task: () => startNodeTask(config),
+        task: () => startTask,
       },
     ]);
   }

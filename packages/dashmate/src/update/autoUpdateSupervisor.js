@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import childProcess from 'node:child_process';
 import { promisify } from 'node:util';
+import { createDeadlineError } from './autoUpdateDeadline.js';
 import { AUTO_UPDATE_MODES } from './autoUpdatePolicy.js';
 import { POSIX_USERNAME } from './autoUpdateScheduler.js';
+import withAbort from '../util/withAbort.js';
 import { isUsableAbsolutePath } from './npmRegistry.js';
 
 export const DEB_STATE_DIR = '/var/lib/dashmate-auto-update';
@@ -68,6 +70,9 @@ export function asUser({ name, home }, args, environment) {
 
 export function readHomePlan(stdout) {
   const plan = JSON.parse(stdout);
+  if (plan?.deferred === true) {
+    throw createDeadlineError();
+  }
   const isProjectList = (list) => Array.isArray(list)
     && list.every((project) => typeof project === 'string' && /^dashmate_[A-Za-z0-9_.-]{1,90}$/.test(project));
   if (!AUTO_UPDATE_MODES.includes(plan?.mode) || typeof plan.veto !== 'boolean'
@@ -100,13 +105,17 @@ export function enabledTimerUsers() {
   return users;
 }
 
-export async function runPlan({ file, args }, execute = execFile) {
+export async function runPlan({ file, args }, { execute = execFile, signal } = {}) {
   let reply;
   try {
     reply = await execute(file, args, {
-      cwd: '/', env: SUPERVISOR_ENV, timeout: 60000, maxBuffer: 4096,
+      cwd: '/', env: SUPERVISOR_ENV, timeout: 60000, maxBuffer: 65536, signal,
     });
-  } catch {
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error.killed) {
+      throw createDeadlineError();
+    }
     throw new Error('Could not read the auto-update plan from the Dashmate account.');
   }
   return readHomePlan(reply.stdout);
@@ -143,9 +152,8 @@ export function watchPhaseAbort(controller, { pipe = false, signals = true } = {
   };
 }
 
-// Start the writer using the current package. A failed replacement may leave
-// no executable for starting it afterwards.
-export async function startFailureRecorder({ file, args }, { env } = {}) {
+async function startControlPhase({ file, args }, { env, signal, readReply }) {
+  signal?.throwIfAborted();
   const child = childProcess.spawn(file, args, {
     cwd: '/', env, stdio: ['pipe', 'pipe', 'inherit'],
   });
@@ -155,26 +163,35 @@ export async function startFailureRecorder({ file, args }, { env } = {}) {
   });
   child.stdin.on('error', () => {});
   child.stdout.setEncoding('utf8');
+  const stop = () => child.stdin.end();
+  signal?.addEventListener('abort', stop, { once: true });
+  const finishedWithCleanup = finished.finally(() => signal?.removeEventListener('abort', stop));
   let timer;
+  let reply;
   try {
-    await Promise.race([
+    reply = await withAbort(signal, () => Promise.race([
       new Promise((resolve, reject) => {
         let output = '';
         const onData = (chunk) => {
           output += chunk;
-          if (output === 'ready\n') {
+          if (output.length > 65536) {
             child.stdout.removeListener('data', onData);
-            resolve();
-          } else if (!'ready\n'.startsWith(output)) {
+            reject(new Error('The automatic update helper response is too large.'));
+          } else if (output.endsWith('\n')) {
             child.stdout.removeListener('data', onData);
-            reject(new Error('Invalid package failure recorder response.'));
+            try {
+              resolve(readReply(output.trimEnd()));
+            } catch (error) {
+              reject(error);
+            }
           }
         };
         child.stdout.on('data', onData);
-        timer = setTimeout(() => reject(new Error('The package failure recorder did not start.')), 15000);
+        timer = setTimeout(() => reject(createDeadlineError()), 60000);
       }),
-      finished.then(() => { throw new Error('The package failure recorder exited before it was ready.'); }),
-    ]);
+      finishedWithCleanup.then(() => { throw new Error('The automatic update helper exited before it was ready.'); }),
+    ]));
+    signal?.throwIfAborted();
   } catch (error) {
     child.stdin.destroy();
     child.kill();
@@ -182,11 +199,11 @@ export async function startFailureRecorder({ file, args }, { env } = {}) {
   } finally {
     clearTimeout(timer);
   }
-  return async (failure) => {
-    child.stdin.end(failure ? JSON.stringify(failure) : undefined);
+  const finish = async (payload) => {
+    child.stdin.end(payload);
     try {
       const code = await Promise.race([
-        finished,
+        finishedWithCleanup,
         new Promise((resolve) => {
           timer = setTimeout(() => {
             child.kill();
@@ -195,12 +212,39 @@ export async function startFailureRecorder({ file, args }, { env } = {}) {
         }),
       ]);
       if (code !== 0) {
-        throw new Error('Could not finish writing automatic update package status.');
+        throw new Error('The automatic update helper did not finish cleanly.');
       }
     } finally {
       clearTimeout(timer);
     }
   };
+  const assertHeld = () => {
+    signal?.throwIfAborted();
+    if (child.exitCode !== null || child.signalCode !== null || child.stdin.destroyed) {
+      throw new Error('Lost a delegated automatic update config lease.');
+    }
+  };
+  return { reply, finish, assertHeld };
+}
+
+// A failed replacement may leave no executable for starting the status writer afterwards.
+export async function startFailureRecorder(invocation, { env } = {}) {
+  const { finish } = await startControlPhase(invocation, {
+    env,
+    readReply: (line) => {
+      if (line !== 'ready') {
+        throw new Error('Invalid package failure recorder response.');
+      }
+    },
+  });
+  return (failure) => finish(failure ? JSON.stringify(failure) : undefined);
+}
+
+export async function startLeaseHolder(invocation, signal) {
+  const { reply: plan, finish, assertHeld } = await startControlPhase(invocation, {
+    env: SUPERVISOR_ENV, signal, readReply: readHomePlan,
+  });
+  return { plan, release: () => finish(), assertHeld };
 }
 
 export function spawnPhase({ file, args }, { env, capture = false, signal }) {

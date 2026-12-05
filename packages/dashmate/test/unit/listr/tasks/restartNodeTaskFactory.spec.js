@@ -1,6 +1,10 @@
+import fs from 'node:fs';
 import { Listr } from 'listr2';
 import restartNodeTaskFactory from '../../../../src/listr/tasks/restartNodeTaskFactory.js';
 import reindexNodeTaskFactory from '../../../../src/listr/tasks/reindexNodeTaskFactory.js';
+import HomeDir from '../../../../src/config/HomeDir.js';
+import ensureFileMountExistsFactory from '../../../../src/docker/ensureFileMountExistsFactory.js';
+import startNodeTaskFactory from '../../../../src/listr/tasks/startNodeTaskFactory.js';
 import getConfigMock from '../../../../src/test/mock/getConfigMock.js';
 
 describe('restartNodeTask', () => {
@@ -49,9 +53,52 @@ describe('restartNodeTask', () => {
     expect(startNodeTask).to.have.not.been.called();
   });
 
+  it('should reject invalid mounts without stopping the node', async () => {
+    startNodeTask.throws(new Error('Docker mount requires a regular file'));
+    await expect(restartNodeTask(config).run({})).to.be.rejectedWith('requires a regular file');
+    expect(stopNodeTask.called).to.equal(false);
+  });
+
+  it('should reject a root log symlink before stopping Core', async function it() {
+    this.sinon.stub(process, 'geteuid').returns(0);
+    const home = HomeDir.createTemp();
+    try {
+      const target = home.joinPath('target');
+      const link = home.joinPath('log');
+      fs.writeFileSync(target, '');
+      fs.symlinkSync(target, link);
+      config.get.withArgs('core.log.filePath').returns(link);
+      const start = startNodeTaskFactory(
+        dockerCompose,
+        null,
+        null,
+        null,
+        buildServicesTask,
+        null,
+        ensureFileMountExistsFactory(),
+        home,
+        getConfigProfiles,
+      );
+      restartNodeTask = restartNodeTaskFactory(
+        start,
+        stopNodeTask,
+        buildServicesTask,
+        dockerCompose,
+        getConfigProfiles,
+      );
+      const error = await restartNodeTask(config).run({}).catch((e) => e);
+      expect(error.code).to.equal('ELOOP');
+      expect(stopNodeTask.called).to.equal(false);
+    } finally {
+      home.remove();
+    }
+  });
+
   it('should keep the existing build and stop order when reindex uses restart', async function it() {
     config.get.withArgs('dashmate.helper.docker.build.enabled').returns(true);
     const writeConfig = this.sinon.stub();
+    const start = this.sinon.stub();
+    startNodeTask.returns(new Listr([{ task: start }]));
     const stopError = new Error('stop refused');
     stopNodeTask.throws(stopError);
     dockerCompose.isNodeRunning = this.sinon.stub().resolves(true);
@@ -72,7 +119,8 @@ describe('restartNodeTask', () => {
     expect(writeConfig).to.have.been.calledBefore(buildServicesTask);
     expect(buildServicesTask).to.have.been.calledBefore(stopNodeTask);
     expect(dockerCompose.pullMissingImages).not.to.have.been.called();
-    expect(startNodeTask).not.to.have.been.called();
+    expect(startNodeTask).to.have.been.calledBefore(stopNodeTask);
+    expect(start).not.to.have.been.called();
   });
 
   it('should make sure all images are present before stopping the node', async () => {

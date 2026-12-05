@@ -7,7 +7,8 @@ import ensureFileMountExistsFactory from '../../../src/docker/ensureFileMountExi
 describe('ensureFileMountExistsFactory', () => {
   const ensure = ensureFileMountExistsFactory();
 
-  it('should refuse a symlink and leave target permissions alone', () => {
+  it('should refuse a symlink and leave target permissions alone as root', function it() {
+    this.sinon.stub(process, 'geteuid').returns(0);
     const home = HomeDir.createTemp();
     try {
       const file = home.joinPath('target');
@@ -16,6 +17,24 @@ describe('ensureFileMountExistsFactory', () => {
       fs.symlinkSync(path.basename(file), link);
       expect(() => ensure(link, 0o666)).to.throw();
       expect(fs.statSync(file).mode & 0o777).to.equal(0o600); // eslint-disable-line no-bitwise
+    } finally {
+      home.remove();
+    }
+  });
+
+  it('should repair an existing read-only log through a symlink for a non-root owner', function it() {
+    this.sinon.stub(process, 'geteuid').returns(1000);
+    const home = HomeDir.createTemp();
+    try {
+      const file = home.joinPath('target');
+      const link = home.joinPath('link');
+      fs.writeFileSync(file, '', { mode: 0o444 });
+      fs.symlinkSync(path.basename(file), link);
+      const open = this.sinon.spy(fs, 'openSync');
+      ensure(link, 0o666);
+      // eslint-disable-next-line no-bitwise
+      expect(open.firstCall.args[1] & fs.constants.O_ACCMODE).to.equal(fs.constants.O_RDONLY);
+      expect(fs.statSync(file).mode & 0o777).to.equal(0o666); // eslint-disable-line no-bitwise
     } finally {
       home.remove();
     }

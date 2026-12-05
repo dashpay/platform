@@ -37,7 +37,11 @@ export default function readAutoUpdateConfigs(homeDir) {
       }
       return {
         getName: () => name,
-        get: (key) => ({ network, 'dashmate.autoUpdate.mode': mode }[key]),
+        get: (key) => ({
+          network,
+          'core.masternode.enable': options?.core?.masternode?.enable,
+          'dashmate.autoUpdate.mode': mode,
+        }[key]),
         options,
       };
     }),

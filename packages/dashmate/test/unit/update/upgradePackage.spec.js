@@ -233,6 +233,36 @@ describe('upgradePackage', () => {
       expect(result.elevation).to.equal(ROOT_ACCESS.SUDO);
     });
 
+    it('should authorize with the saved policy after dpkg prep and release the lease at launch', async () => {
+      stubHealthyDebHost();
+      let held = false;
+      const order = [];
+      const authorizeBeforeLaunch = async () => {
+        expect(runCommand.getCalls().map(({ args }) => args[0])).to.deep.equal([DPKG, DPKG_QUERY]);
+        held = true;
+        return () => {
+          held = false;
+          order.push('release');
+        };
+      };
+      runCommand.withArgs(APT_GET).callsFake(async () => {
+        expect(held).to.equal(true);
+        order.push('install');
+        await new Promise((resolve) => { setImmediate(resolve); });
+        expect(held).to.equal(false);
+        order.push('exit');
+        return commandResult();
+      });
+      await upgrade({
+        euid: 0,
+        rootAccess: {
+          elevation: ROOT_ACCESS.ALREADY_ROOT, euid: 0, authenticated: true, warnings: [],
+        },
+        authorizeBeforeLaunch,
+      });
+      expect(order).to.deep.equal(['install', 'release', 'exit']);
+    });
+
     it('should invoke apt with exactly the argv this design calls for and nothing else', async () => {
       stubHealthyDebHost();
 
@@ -486,6 +516,21 @@ describe('upgradePackage', () => {
       expect(npm.args).to.deep.equal([
         'install', '-g', '--prefix', NPM_PREFIX, '--registry', REGISTRY_URL, `dashmate@${VERSION}`,
       ]);
+    });
+
+    it('should release the lease when npm cannot be launched', async () => {
+      let held = false;
+      const authorizeBeforeLaunch = async () => {
+        expect(pathExists.calledWith(NPM_PATH)).to.equal(true);
+        held = true;
+        return () => { held = false; };
+      };
+      runCommand.withArgs(NPM_PATH).callsFake(() => {
+        expect(held).to.equal(true);
+        throw new Error('npm cannot start');
+      });
+      await expect(upgradeNpm({ authorizeBeforeLaunch })).to.be.rejectedWith('npm cannot start');
+      expect(held).to.equal(false);
     });
 
     it('should verify the upgrade by running the installed binary when the manifest cannot be read', async () => {

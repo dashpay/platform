@@ -197,11 +197,12 @@ export default class DockerCompose {
    * @param {string} serviceName filter by service name
    * @return {Promise<boolean>}
    */
-  async isServiceRunning(config, serviceName) {
-    await this.throwErrorIfNotInstalled();
+  async isServiceRunning(config, serviceName, { signal } = {}) {
+    await this.throwErrorIfNotInstalled(signal);
 
     const [container] = await this.getContainersList(config, {
       filterServiceNames: serviceName,
+      ...(signal ? { signal } : {}),
     });
 
     return container?.State === 'running';

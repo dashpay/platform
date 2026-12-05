@@ -21,15 +21,7 @@ export const MAX_UNREADABLE_POLLS = 3;
 export const MAX_FAILED_POLLS = 6;
 
 function abortableRpcClient(rpcClient, signal) {
-  if (!signal || !rpcClient.callWithParams) {
-    return rpcClient;
-  }
-  return {
-    getNetworkInfo: () => rpcClient.callWithParams('getnetworkinfo', [], { signal }),
-    getBlockchainInfo: () => rpcClient.callWithParams('getblockchaininfo', [], { signal }),
-    getBlockHash: (height) => rpcClient.callWithParams('getblockhash', [height], { signal }),
-    quorum: (...params) => rpcClient.callWithParams('quorum', params, { signal }),
-  };
+  return signal && rpcClient.withSignal ? rpcClient.withSignal(signal) : rpcClient;
 }
 
 async function pollDKGWindow(rpcClient, progressCallback, signal) {

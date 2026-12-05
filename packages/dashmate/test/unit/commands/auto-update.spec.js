@@ -194,6 +194,24 @@ parsedFlags: { format: 'json' },
     }
   });
 
+  it('should defer the entire tick when Docker stalls while checking opted-out nodes', async function it() {
+    const clock = this.sinon.useFakeTimers();
+    const command = new AutoUpdateCommand();
+    const listContainers = this.sinon.stub().returns(new Promise(() => {}));
+    const config = (mode) => ({ get: (key) => (key === 'network' ? 'testnet' : mode) });
+    this.sinon.stub(command, 'readConfigs').resolves({
+      configs: [config('patch'), config('off')], listContainers,
+    });
+    const update = this.sinon.stub(command, 'packagePhase').resolves();
+    const apply = this.sinon.stub(command, 'apply').resolves();
+    const report = this.sinon.stub(command, 'report');
+    const tick = command.tick();
+    await clock.tickAsync(60000);
+    expect(report.firstCall?.firstArg.outcome).to.equal('deferred');
+    expect(update.called || apply.called).to.equal(false);
+    await tick;
+  });
+
   it('should re-read a changed package policy under the config lock', async () => {
     const homeDir = HomeDir.createTemp();
     try {
@@ -206,9 +224,24 @@ parsedFlags: { format: 'json' },
       }));
       writePolicy('major');
       expect((await command.homePlan()).mode).to.equal('major');
-      writePolicy('patch');
-      expect((await command.homePlan({ locked: true })).mode).to.equal('patch');
-      expect(fs.existsSync(homeDir.joinPath('.config.json.lock'))).to.equal(false);
+      const deadline = Date.now() + 60000;
+      const candidate = { installableVersion: '1000.0.0' };
+      const release = await command.authorizePackage(candidate, deadline);
+      const lock = homeDir.joinPath('.config.json.lock');
+      expect(fs.existsSync(lock)).to.equal(true);
+      const container = await createDIContainer(command.environment);
+      const writer = container.resolve('configFileRepository');
+      expect(() => writer.acquire({ wait: false })).to.throw();
+      await release();
+      expect(fs.existsSync(lock)).to.equal(false);
+      writer.acquire({ wait: false });
+      try {
+        writePolicy('off');
+      } finally {
+        writer.release();
+      }
+      expect(await command.authorizePackage(candidate, deadline)).to.equal(null);
+      expect(fs.existsSync(lock)).to.equal(false);
     } finally {
       homeDir.remove();
     }

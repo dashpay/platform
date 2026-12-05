@@ -30,7 +30,11 @@ export function getAutoUpdateStatus(config, homeDir) {
     lastTickAt: typeof state.lastTickAt === 'string' ? state.lastTickAt : null,
     outcome: configStatus?.outcome ?? null,
     ...(configStatus?.outcome === INTERRUPTED_RESTART
-      ? { recoveryMessage: getRecoveryMessage(name, configStatus.stopped === true) } : {}),
+      ? { recoveryMessage: getRecoveryMessage(name, {
+        stopped: configStatus.stopped === true,
+        coreRunning: configStatus.coreRunning,
+        masternode: config.get('core.masternode.enable') === true,
+      }) } : {}),
     packageOutcome: state.package?.outcome ?? null,
     newerOutsidePolicy: parseVersion(state.newerOutsidePolicy),
   };
@@ -108,9 +112,14 @@ export default function getOverviewScopeFactory(
     const autoUpdate = getAutoUpdateStatus(config, homeDir);
     if (autoUpdate.outcome === INTERRUPTED_RESTART && dockerCompose) {
       try {
-        const running = await dockerCompose.getContainersList(config, { signal: AbortSignal.timeout(5000) });
-        const stopped = !running.some(({ State }) => State === 'running');
-        autoUpdate.recoveryMessage = getRecoveryMessage(config.getName(), stopped);
+        const containers = await dockerCompose.getContainersList(config, { signal: AbortSignal.timeout(5000) });
+        const running = containers.filter(({ State, Labels }) => State === 'running'
+          && Labels?.['com.docker.compose.oneoff']?.toLowerCase() !== 'true');
+        autoUpdate.recoveryMessage = getRecoveryMessage(config.getName(), {
+          stopped: running.length === 0,
+          coreRunning: running.some(({ Service }) => Service === 'core'),
+          masternode: masternodeEnabled,
+        });
       } catch {
         // Keep the previous observation if the daemon cannot answer.
       }

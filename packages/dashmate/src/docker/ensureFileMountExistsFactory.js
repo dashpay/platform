@@ -14,16 +14,30 @@ export default function ensureFileMountExistsFactory() {
    */
   function ensureFileMountExists(filePath, mode = undefined) {
     const target = path.resolve(filePath);
-    const stat = fs.lstatSync(target, { throwIfNoEntry: false });
-    if (stat && !stat.isFile()) {
-      throw new Error(`Docker mount requires a regular file at ${target}.`);
-    }
-    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const root = (process.geteuid?.() ?? process.getuid?.()) === 0;
     const {
-      O_CREAT, O_RDWR, O_NOFOLLOW, O_NONBLOCK,
+      O_CREAT, O_EXCL, O_WRONLY, O_RDONLY, O_NOFOLLOW, O_NONBLOCK,
     } = fs.constants;
-    // eslint-disable-next-line no-bitwise
-    const fd = fs.openSync(target, O_CREAT | O_RDWR | O_NOFOLLOW | O_NONBLOCK);
+    /* eslint-disable no-bitwise */
+    const openExisting = () => fs.openSync(target, O_RDONLY | O_NONBLOCK | (root ? O_NOFOLLOW : 0));
+    let fd;
+    try {
+      fd = openExisting();
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        throw error;
+      }
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      try {
+        fd = fs.openSync(target, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW);
+      } catch (createError) {
+        if (createError.code !== 'EEXIST') {
+          throw createError;
+        }
+        fd = openExisting();
+      }
+    }
+    /* eslint-enable no-bitwise */
     try {
       if (!fs.fstatSync(fd).isFile()) {
         throw new Error(`Docker mount requires a regular file at ${filePath}.`);

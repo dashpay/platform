@@ -85,7 +85,7 @@ export default function stopNodeTaskFactory(
    *
    * @return {Listr}
    */
-  function stopNodeTask(config, { beforeStop } = {}) {
+  function stopNodeTask(config, { beforeStop, allowSidecarOnly = false } = {}) {
     return new Listr([
       {
         title: 'Check node is running',
@@ -106,6 +106,9 @@ export default function stopNodeTaskFactory(
         enabled: (ctx) => config.get('core.masternode.enable') && !ctx.isForce && !ctx.isSafe
           && !ctx.platformOnly && !isLocalNetworkHalted(config, ctx),
         task: async (ctx) => {
+          if (allowSidecarOnly && !await dockerCompose.isNodeRunning(config, { serviceNames: ['core'] })) {
+            return;
+          }
           const rpcClient = createRpcClient({
             port: config.get('core.rpc.port'),
             user: 'dashmate',

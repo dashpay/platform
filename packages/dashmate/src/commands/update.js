@@ -142,6 +142,15 @@ export default class UpdateCommand extends ConfigBaseCommand {
         this.stopWatchingAutoUpdate = watchPhaseAbort(this.autoUpdateCancellation, { pipe: true, signals: false });
       }
 
+      if (flags['auto-update']) {
+        this.preStopBudget = preStopBudget(this.autoUpdateDeadline, this.autoUpdateCancellation?.signal);
+      }
+      const initOptions = {
+        loadDotenv: false,
+        environment: this.handoffEnvironment,
+        ...(this.preStopBudget ? { signal: this.preStopBudget.signal } : {}),
+      };
+
       const expectedVersion = process.env.DASHMATE_EXPECTED_VERSION;
       if (flags.apply && expectedVersion && expectedVersion !== DASHMATE_VERSION) {
         throw new Error(
@@ -152,12 +161,12 @@ export default class UpdateCommand extends ConfigBaseCommand {
       if ((flags.apply || flags.upgrade || isInteractiveSession({ flags }))
         && (process.geteuid?.() ?? process.getuid?.()) === 0) {
         this.handoffEnvironment.DASHMATE_HOME_DIR = rootApplyHome().home;
-        await super.init({ loadDotenv: false, environment: this.handoffEnvironment });
+        await super.init(initOptions);
         return;
       }
 
       if (flags['auto-update']) {
-        await super.init({ loadDotenv: false, environment: this.handoffEnvironment });
+        await super.init(initOptions);
         return;
       }
     }
@@ -279,6 +288,9 @@ export default class UpdateCommand extends ConfigBaseCommand {
     const deadline = flags['auto-update'] ? this.autoUpdateDeadline : undefined;
 
     try {
+      if (flags['auto-update'] && (process.geteuid?.() ?? process.getuid?.()) === 0) {
+        assertTrustedConfiguredLogs(homeDir.getPath(), config.getOptions());
+      }
       const result = await restartUpdatedNode(config, {
         docker,
         dockerCompose,
@@ -605,7 +617,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
     const { format, verbose: isVerbose } = flags;
     if (flags['auto-update']) {
       this.applyConfigName = config.getName();
-      this.preStopBudget = preStopBudget(this.autoUpdateDeadline, this.autoUpdateCancellation?.signal);
+      this.preStopBudget ??= preStopBudget(this.autoUpdateDeadline, this.autoUpdateCancellation?.signal);
       const { signal } = this.preStopBudget;
       const generateEnvs = this.container.resolve('generateEnvs');
       const running = await listRunningContainers(docker, generateEnvs(config).COMPOSE_PROJECT_NAME, signal);
@@ -654,6 +666,9 @@ export default class UpdateCommand extends ConfigBaseCommand {
       renewalRecordRepository,
       pull: this.pullResult ?? null,
       obtainAttemptFailed,
+      ...(flags['auto-update'] ? {
+        signal: AbortSignal.any([AbortSignal.timeout(5000), this.preStopBudget.signal]),
+      } : {}),
     });
 
     // A prompt that leaks past the interactivity guard neither throws nor

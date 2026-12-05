@@ -133,6 +133,32 @@ describe('auto-update', () => {
     expect(JSON.parse(fs.readFileSync(output, 'utf8'))).to.deep.equal(failure);
   });
 
+  it('should keep a delegated config lease until the supervisor closes its control pipe', async () => {
+    const output = path.join(directory, 'released');
+    const plan = {
+      mode: 'patch', veto: false, unknown: false, foreign: [], projects: [],
+    };
+    const lease = await supervisor.startLeaseHolder({
+      file: process.execPath,
+      args: ['--input-type=module', '--eval', `
+        import fs from 'node:fs';
+        console.log(JSON.stringify(${JSON.stringify(plan)}));
+        process.stdin.resume();
+        await new Promise((resolve) => process.stdin.once('end', resolve));
+        fs.writeFileSync(process.argv[1], 'released');
+      `, output],
+    });
+    try {
+      expect(lease.plan).to.deep.equal(plan);
+      expect(() => lease.assertHeld()).not.to.throw();
+      expect(fs.existsSync(output)).to.equal(false);
+    } finally {
+      await lease.release();
+    }
+    expect(fs.existsSync(output)).to.equal(true);
+    expect(() => lease.assertHeld()).to.throw('Lost a delegated automatic update config lease');
+  });
+
   it('should let a child finish after forwarding cancellation across its control pipe', async () => {
     const controller = new AbortController();
     const supervisorModule = new URL('../../../src/update/autoUpdateSupervisor.js', import.meta.url).href;
@@ -234,8 +260,13 @@ describe('auto-update', () => {
     const candidate = {
       state: 'update-available', source: 'apt', packageVersion: '5.2.1-1', installableVersion: '5.2.1',
     };
-    const upgradePackage = sinon.stub().resolves();
-    const authorize = sinon.stub().resolves(false);
+    const upgradePackage = sinon.stub().callsFake(async ({ authorizeBeforeLaunch }) => {
+      expect(await authorizeBeforeLaunch()).to.equal(null);
+      throw Object.assign(new Error('Policy refused launch'), {
+        code: 'PACKAGE_LAUNCH_REFUSED', packageState: 'unchanged',
+      });
+    });
+    const authorize = sinon.stub().resolves(null);
     state.checkSoak(seenFile, candidate, { now: Date.now() - 6 * 3600000 });
     const result = await phases.updatePackage({
       updater: {
@@ -250,7 +281,7 @@ describe('auto-update', () => {
       authorize,
     });
     expect(authorize.calledOnceWithExactly(candidate)).to.equal(true);
-    expect(upgradePackage.called).to.equal(false);
+    expect(upgradePackage.calledOnce).to.equal(true);
     expect(result.outcome).to.equal('outside-policy');
   });
 
@@ -271,7 +302,7 @@ describe('auto-update', () => {
       mode: 'patch',
       seenFile,
       deadline: Date.now() + 1000,
-      authorize: async () => true,
+      authorize: async () => () => {},
     });
     expect(result.outcome).to.equal('upgraded');
     expect(upgradePackage.firstCall.firstArg.installTimeoutMs).to.be.within(1, 1000);
