@@ -1,3 +1,4 @@
+use crate::address_funds::witness_verification_operations::sha256_blocks;
 use crate::address_funds::AddressKeySet;
 use crate::address_funds::AddressKeySetKey;
 use crate::address_funds::AddressPublicKey;
@@ -909,9 +910,7 @@ impl PlatformAddress {
                             ..
                         } => {
                             public_key_hash_blocks = public_key_hash_blocks.saturating_add(
-                                AddressWitnessVerificationOperations::sha256_blocks(
-                                    AddressKeySet::key_hashed_size(public_key.len()),
-                                ),
+                                sha256_blocks(AddressKeySet::key_hashed_size(public_key.len())),
                             );
                             AddressKeySet::key_hash(*key_type, public_key.as_slice())?
                         }
@@ -939,9 +938,8 @@ impl PlatformAddress {
                 }
 
                 let mut operations = AddressWitnessVerificationOperations {
-                    public_key_hash_blocks: public_key_hash_blocks.saturating_add(
-                        AddressWitnessVerificationOperations::sha256_blocks(key_set.hashed_size()),
-                    ),
+                    public_key_hash_blocks: public_key_hash_blocks
+                        .saturating_add(sha256_blocks(key_set.hashed_size())),
                     ..Default::default()
                 };
                 for key in keys {
