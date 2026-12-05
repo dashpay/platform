@@ -174,8 +174,10 @@ impl Drive {
                 Self::proof_carries_owner_balance(query_platform_version)?,
                 platform_version,
             ),
+            // The generation read is that of the verification this is the first step of,
+            // so an unknown one is reported under its name, as the verification reports it
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
-                method: "verify_state_transition_proof_root_before_contract_build".to_string(),
+                method: "verify_state_transition_was_executed_with_proof".to_string(),
                 known_versions: vec![0, 1],
                 received: version,
             })),

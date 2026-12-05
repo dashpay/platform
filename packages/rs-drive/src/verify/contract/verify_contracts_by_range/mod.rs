@@ -105,8 +105,10 @@ impl Drive {
                 ids_only,
                 platform_version,
             ),
+            // The generation read is that of `verify_contracts_by_range`, so an unknown one is
+            // reported under its name
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
-                method: "verify_contracts_by_range_bytes".to_string(),
+                method: "verify_contracts_by_range".to_string(),
                 known_versions: vec![0],
                 received: version,
             })),

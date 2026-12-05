@@ -94,8 +94,10 @@ impl Drive {
                 offset,
                 platform_version,
             ),
+            // The generation read is that of `verify_contract_history`, so an unknown one is
+            // reported under its name
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
-                method: "verify_contract_history_bytes".to_string(),
+                method: "verify_contract_history".to_string(),
                 known_versions: vec![0],
                 received: version,
             })),
