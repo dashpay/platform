@@ -986,6 +986,97 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_c
     })
 }
 
+/// `core_wallet_pooled_spendable_balance` — the gross balance a build funded
+/// by `account_type` (0 BIP44, 1 BIP32, 2 CoinJoin, 3 AllSpendable) could
+/// select from. `core_handle` is the core-wallet handle
+/// (`platformWalletGetCore`), not the platform-wallet handle. Rejects an
+/// unknown account type and a negative index at the boundary; a `u64` above
+/// `jlong::MAX` is clamped.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_coreWalletPooledSpendableBalance(
+    mut env: JNIEnv,
+    _class: JClass,
+    core_handle: jlong,
+    account_type: jni::sys::jint,
+    account_index: jni::sys::jint,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let Some(account_type) = core_account_type(account_type) else {
+            throw_sdk_exception(
+                env,
+                1,
+                "accountType must be 0=BIP44, 1=BIP32, 2=CoinJoin or 3=AllSpendable",
+            );
+            return 0;
+        };
+        let Ok(account_index) = u32::try_from(account_index) else {
+            throw_sdk_exception(env, 1, "accountIndex must be non-negative");
+            return 0;
+        };
+        let mut balance: u64 = 0;
+        let result = unsafe {
+            platform_wallet_ffi::core_wallet_pooled_spendable_balance(
+                core_handle as Handle,
+                account_type,
+                account_index,
+                &mut balance,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return 0;
+        }
+        jlong::try_from(balance).unwrap_or(jlong::MAX)
+    })
+}
+
+/// `core_wallet_pooled_max_sendable` — the largest amount a build funded by
+/// `account_type` could pay out, net of the fee spending it costs, at
+/// `fee_rate_sat_per_kb` duffs/kB (0 = the default rate). Same handle and
+/// boundary checks as [coreWalletPooledSpendableBalance], plus a negative
+/// rate (which would otherwise bit-cast to a huge `u64`).
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_coreWalletPooledMaxSendable(
+    mut env: JNIEnv,
+    _class: JClass,
+    core_handle: jlong,
+    account_type: jni::sys::jint,
+    account_index: jni::sys::jint,
+    fee_rate_sat_per_kb: jlong,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let Some(account_type) = core_account_type(account_type) else {
+            throw_sdk_exception(
+                env,
+                1,
+                "accountType must be 0=BIP44, 1=BIP32, 2=CoinJoin or 3=AllSpendable",
+            );
+            return 0;
+        };
+        let Ok(account_index) = u32::try_from(account_index) else {
+            throw_sdk_exception(env, 1, "accountIndex must be non-negative");
+            return 0;
+        };
+        let Ok(fee_rate_sat_per_kb) = u64::try_from(fee_rate_sat_per_kb) else {
+            throw_sdk_exception(env, 1, "feeRateSatPerKb must not be negative");
+            return 0;
+        };
+        let mut max_sendable: u64 = 0;
+        let result = unsafe {
+            platform_wallet_ffi::core_wallet_pooled_max_sendable(
+                core_handle as Handle,
+                account_type,
+                account_index,
+                fee_rate_sat_per_kb,
+                &mut max_sendable,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return 0;
+        }
+        jlong::try_from(max_sendable).unwrap_or(jlong::MAX)
+    })
+}
+
 /// `core_wallet_tx_builder_set_fee_rate` — set the fee rate in duffs/kB.
 /// Rejects a non-positive value at the boundary (a negative jlong would
 /// otherwise bit-cast to a huge u64).

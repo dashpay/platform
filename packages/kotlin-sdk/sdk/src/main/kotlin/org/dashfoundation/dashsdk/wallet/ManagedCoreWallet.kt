@@ -109,6 +109,68 @@ class ManagedCoreWallet internal constructor(handle: Long) : AutoCloseable {
         WalletManagerNative.coreWalletBroadcastSignedPayment(handle, token)
 
     /**
+     * The balance a build funded by [accountType] could actually select
+     * from: the same accounts the builder funds from, counting only UTXOs
+     * coin selection accepts. Port of Swift's
+     * `ManagedCoreWallet.pooledSpendableBalance(accountType:accountIndex:)`
+     * (`packages/swift-sdk/.../CoreWallet/ManagedCoreWallet.swift`).
+     *
+     * This is the gross figure, for display. Entering it as an amount fails,
+     * because a build needs `amount + fee`: a Max control must use
+     * [pooledMaxSendable]. Reservations held by in-flight builds are not
+     * subtracted.
+     */
+    fun pooledSpendableBalance(
+        accountType: CoreTransactionBuilder.AccountType =
+            CoreTransactionBuilder.AccountType.ALL_SPENDABLE,
+        accountIndex: Int = 0,
+    ): Long {
+        require(accountIndex >= 0) { "accountIndex must be non-negative, got $accountIndex" }
+        return mapNativeErrors {
+            WalletManagerNative.coreWalletPooledSpendableBalance(
+                handle,
+                accountType.ffiValue,
+                accountIndex,
+            )
+        }
+    }
+
+    /**
+     * The largest amount a build funded by [accountType] could pay out, net
+     * of the fee spending it costs: the figure a Max / "send all" control
+     * must use. Port of Swift's
+     * `ManagedCoreWallet.pooledMaxSendable(accountType:accountIndex:feeRateSatPerKb:)`.
+     *
+     * Rust prices the fee off the inputs spending everything would take, so
+     * the host needs no fee reserve of its own. It caps the pool at the
+     * builder's input limit and returns 0 when the net amount would be dust.
+     *
+     * [feeRateSatPerKb] defaults to 0, meaning the rate a new builder starts
+     * at ([CoreTransactionBuilder.defaultFeeRateSatPerKb]), which is what the
+     * SDK's own sends pay. Pass another rate only for a build that pays that
+     * rate, or the answer will not match what the build charges.
+     */
+    fun pooledMaxSendable(
+        accountType: CoreTransactionBuilder.AccountType =
+            CoreTransactionBuilder.AccountType.ALL_SPENDABLE,
+        accountIndex: Int = 0,
+        feeRateSatPerKb: Long = 0,
+    ): Long {
+        require(accountIndex >= 0) { "accountIndex must be non-negative, got $accountIndex" }
+        require(feeRateSatPerKb >= 0) {
+            "feeRateSatPerKb must not be negative, got $feeRateSatPerKb"
+        }
+        return mapNativeErrors {
+            WalletManagerNative.coreWalletPooledMaxSendable(
+                handle,
+                accountType.ffiValue,
+                accountIndex,
+                feeRateSatPerKb,
+            )
+        }
+    }
+
+    /**
      * The engine's next unused BIP-44 EXTERNAL (receive) address for
      * [accountIndex], base58-encoded — Android port of Swift's
      * `ManagedCoreWallet.nextReceiveAddress(accountIndex:)`
