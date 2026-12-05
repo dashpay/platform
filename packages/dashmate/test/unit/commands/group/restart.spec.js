@@ -95,16 +95,48 @@ describe('Group restart command', () => {
     expect(buildServicesTask).to.have.been.calledBefore(stopNodeTask);
   });
 
-  it('should build from the last eligible member when it enables an extra rs-dapi build', async () => {
-    const [first, last] = configGroup;
-    buildDriveFromSources(first);
-    buildDriveFromSources(last);
-    last.get.withArgs('platform.dapi.rsDapi.docker.build.enabled').returns(true);
+  // Nothing makes the members of a group build the same services: each node's
+  // own configuration decides which of its images come from local sources
+  it('should build the local images of every node that builds any before stopping the first one', async () => {
+    const [drive, rsDapi] = configGroup;
+
+    buildDriveFromSources(drive);
+    rsDapi.get.withArgs('platform.enable').returns(true);
+    rsDapi.get.withArgs('platform.dapi.rsDapi.docker.build.enabled').returns(true);
 
     await run();
 
-    expect(buildServicesTask).to.have.been.calledOnceWith(last);
-    expect(buildServicesTask).to.have.been.calledBefore(stopNodeTask);
+    expect(buildServicesTask).to.have.been.calledTwice();
+    expect(buildServicesTask).to.have.been.calledWith(drive);
+    expect(buildServicesTask).to.have.been.calledWith(rsDapi);
+    expect(buildServicesTask.secondCall.calledBefore(stopNodeTask.firstCall)).to.be.true();
+  });
+
+  // A development group copies one config to every node, and the images it builds
+  // are tagged by the config, so each node would only rebuild the same images
+  it('should build images that several nodes share only once', async () => {
+    configGroup.forEach(buildDriveFromSources);
+
+    await run();
+
+    expect(buildServicesTask).to.have.been.calledOnce();
+  });
+
+  // The nodes share one local image per service, so only one of two different
+  // builds could exist, and some node would run an image it was not configured for
+  it('should not stop any node when two nodes build the same image differently', async () => {
+    configGroup.forEach(buildDriveFromSources);
+    configGroup[0].get.withArgs('platform.drive.abci.docker.build').returns({ enabled: true, target: 'drive-abci' });
+    configGroup[1].get.withArgs('platform.drive.abci.docker.build').returns({ enabled: true, target: 'drive-abci-debug' });
+
+    const error = await run().then(() => null, (e) => e);
+
+    expect(error, 'restart must fail instead of stopping the group').to.not.equal(null);
+    // Reported like every other restart failure
+    expect(error.getError().message).to.include('build the drive image differently');
+
+    expect(buildServicesTask).to.have.not.been.called();
+    expect(stopNodeTask).to.have.not.been.called();
   });
 
   describe('with different local builds on two members', () => {
@@ -154,21 +186,26 @@ describe('Group restart command', () => {
       dockerCompose = new DockerCompose(docker, null, null, null, (c) => services.get(c), pull);
       this.sinon.stub(dockerCompose, 'throwErrorIfNotInstalled').resolves();
 
+      buildServicesTask.withArgs(first).callsFake(async () => {
+        await new Promise((resolve) => { setImmediate(resolve); });
+        images.add(helper);
+      });
       buildServicesTask.withArgs(last).callsFake(async () => {
         await new Promise((resolve) => { setImmediate(resolve); });
         images.add(drive);
       });
     });
 
-    it('should inspect the selected build output and every member before stopping', async () => {
-      images.add(helper);
+    it('should build every selected member and inspect all images before stopping', async () => {
       stopNodeTask.callsFake(() => {
         expect(completedInspections).to.include.members([drive, helper, core]);
       });
 
       await run();
 
-      expect(buildServicesTask).to.have.been.calledOnceWith(last);
+      expect(buildServicesTask).to.have.been.calledTwice();
+      expect(buildServicesTask).to.have.been.calledWith(first);
+      expect(buildServicesTask).to.have.been.calledWith(last);
       expect(pull).to.have.been.calledOnceWith(core);
       expect(stopNodeTask.firstCall.firstArg).to.equal(last);
       expect(stopNodeTask.secondCall.firstArg).to.equal(first);
@@ -176,8 +213,9 @@ describe('Group restart command', () => {
 
     [helper, drive].forEach((missing) => {
       it(`should abort before any pull or stop if ${missing} is missing after the build`, async () => {
-        if (missing === drive) {
-          images.add(helper);
+        if (missing === helper) {
+          buildServicesTask.withArgs(first).resolves();
+        } else {
           buildServicesTask.withArgs(last).resolves();
         }
 
@@ -185,7 +223,7 @@ describe('Group restart command', () => {
 
         expect(error, 'restart must fail').to.not.equal(null);
         expect(error.getError().message).to.include(missing);
-        expect(buildServicesTask).to.have.been.calledOnceWith(last);
+        expect(buildServicesTask).to.have.been.calledTwice();
         expect(pull).to.not.have.been.called();
         expect(stopNodeTask).to.not.have.been.called();
         expect(startGroupNodesTask).to.not.have.been.called();
