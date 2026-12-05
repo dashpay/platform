@@ -1,7 +1,7 @@
 use super::v11::DRIVE_ABCI_VALIDATION_VERSIONS_V11;
 use super::{
     DriveAbciStateTransitionValidationVersion, DriveAbciStateTransitionValidationVersions,
-    DriveAbciValidationVersions,
+    DriveAbciValidationConstants, DriveAbciValidationVersions,
 };
 
 /// Drive ABCI validation versions 12, introduced in protocol version 16 with the emergency
@@ -19,6 +19,16 @@ use super::{
 ///   (a hash key, an ML_KEM_768 or an ML_KEM_1024 key) whose data the identity already holds
 ///   under another key id is refused with a fee (`DuplicatedIdentityPublicKeyStateError`,
 ///   40206). Drive lists an identity once under such a key's hash and cannot write it twice.
+/// - `validate_address_witnesses`, 1 rather than 0: a witness of a `P2pqkh` address that leaves
+///   the public key out is verified with the key stored for the address, which is read before
+///   the witnesses are verified. One for an address with no stored key, or naming another key
+///   type than the stored key's, is refused without a fee, as a witness that does not verify
+///   is. The signature schemes of `P2pqkh` witnesses are charged at their own verification
+///   fees, the hashing of a carried public key by its SHA-256 blocks, and each stored key
+///   read at `fetch_address_public_key_processing_cost`.
+/// - `shielded_unshield_address_storage_bytes`, 246 rather than 222: the flat allowance of an
+///   `Unshield` for the balance it writes covers a new `P2pqkh` address, whose key is 33
+///   bytes where the earlier address types have 21.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         state_transitions: DriveAbciStateTransitionValidationVersions {
@@ -37,5 +47,10 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
             ..DRIVE_ABCI_VALIDATION_VERSIONS_V11.state_transitions
         },
         validate_emergency_switches: Some(0),
+        validate_address_witnesses: 1,
+        event_constants: DriveAbciValidationConstants {
+            shielded_unshield_address_storage_bytes: 246,
+            ..DRIVE_ABCI_VALIDATION_VERSIONS_V11.event_constants
+        },
         ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
     };

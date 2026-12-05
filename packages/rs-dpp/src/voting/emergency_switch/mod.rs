@@ -43,9 +43,11 @@ pub enum EmergencySwitch {
     /// addresses and from the shielded pool are refused, and the withdrawals already queued
     /// are not pooled, signed or re-signed. A transaction Core already holds is not recalled.
     StopTransfersToCore = 0,
-    /// Spends from platform addresses, which are authorized by ECDSA signatures that are not
-    /// identity keys: every state transition that names an address as an input is refused.
-    /// Receiving to an address stays allowed.
+    /// Spends from the platform addresses that are authorized by ECDSA signatures that are
+    /// not identity keys, `P2pkh` and `P2sh`: every state transition that names such an
+    /// address as an input is refused. Receiving to an address stays allowed. A spend from a
+    /// `P2pqkh` address is not gated by this switch but by the switch of the key type that
+    /// signs it, so the ECDSA addresses can be stopped while their credits move on.
     PlatformAddressSpends = 1,
     /// Identity keys of type `ECDSA_SECP256K1`: a state transition signed with one, or adding
     /// one, is refused.
@@ -76,7 +78,8 @@ pub enum EmergencySwitch {
     /// allows one again. Credits already on Platform are not touched, and what Core pays
     /// Platform in a block is consensus and is not gated.
     AssetLockFunding = 8,
-    /// Identity keys of type `ML_DSA_65`: a state transition signed with one, or adding one, is
+    /// Keys of type `ML_DSA_65`: a state transition signed with an identity key of the type,
+    /// adding one, or spending from a `P2pqkh` platform address with a key of the type, is
     /// refused.
     KeyTypeMlDsa65 = 9,
     /// Identity keys of type `ML_KEM_768`, which sign no state transition: adding one is
@@ -87,8 +90,9 @@ pub enum EmergencySwitch {
     /// refused. Keys already registered stay readable; encrypting to one is done by clients
     /// and is not gated.
     KeyTypeMlKem1024 = 11,
-    /// Identity keys of type `SLH_DSA_SHA2_128S`: a state transition signed with one, or adding
-    /// one, is refused.
+    /// Keys of type `SLH_DSA_SHA2_128S`: a state transition signed with an identity key of the
+    /// type, adding one, or spending from a `P2pqkh` platform address with a key of the type,
+    /// is refused.
     KeyTypeSlhDsaSha2128s = 12,
     /// Identity keys of type `ML_DSA_65_HASH256`: a state transition signed with one, or adding
     /// one, is refused.

@@ -7595,8 +7595,8 @@ mod tests {
 
             // Assert exact values - UPDATE THESE if fees legitimately change
             assert_eq!(
-                processing_fee, 458920,
-                "Processing fee changed! Was 458920, now {}",
+                processing_fee, 459680,
+                "Processing fee changed! Was 459680, now {}",
                 processing_fee
             );
             assert_eq!(
@@ -7605,8 +7605,8 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 6533920,
-                "Total fee changed! Was 6533920, now {}",
+                total_fee, 6534680,
+                "Total fee changed! Was 6534680, now {}",
                 total_fee
             );
         }
@@ -7681,8 +7681,8 @@ mod tests {
 
             // Assert exact values
             assert_eq!(
-                processing_fee, 458920,
-                "Processing fee changed! Was 458920, now {}",
+                processing_fee, 459680,
+                "Processing fee changed! Was 459680, now {}",
                 processing_fee
             );
             assert_eq!(
@@ -7691,8 +7691,8 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 6533920,
-                "Total fee changed! Was 6533920, now {}",
+                total_fee, 6534680,
+                "Total fee changed! Was 6534680, now {}",
                 total_fee
             );
         }
@@ -7769,8 +7769,8 @@ mod tests {
 
             // Assert exact values - 2 inputs should cost more processing than 1 input
             assert_eq!(
-                processing_fee, 589280,
-                "Processing fee changed! Was 589280, now {}",
+                processing_fee, 590040,
+                "Processing fee changed! Was 590040, now {}",
                 processing_fee
             );
             assert_eq!(
@@ -7779,8 +7779,8 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 6664280,
-                "Total fee changed! Was 6664280, now {}",
+                total_fee, 6665040,
+                "Total fee changed! Was 6665040, now {}",
                 total_fee
             );
         }
@@ -7856,8 +7856,8 @@ mod tests {
 
             // Assert exact values - 2 outputs should cost more storage than 1 output
             assert_eq!(
-                processing_fee, 561300,
-                "Processing fee changed! Was 561300, now {}",
+                processing_fee, 562060,
+                "Processing fee changed! Was 562060, now {}",
                 processing_fee
             );
             assert_eq!(
@@ -7866,8 +7866,8 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 12711300,
-                "Total fee changed! Was 12711300, now {}",
+                total_fee, 12712060,
+                "Total fee changed! Was 12712060, now {}",
                 total_fee
             );
         }
@@ -7951,8 +7951,8 @@ mod tests {
 
             // Assert exact values - P2SH with 2 signatures
             assert_eq!(
-                processing_fee, 478920,
-                "Processing fee changed! Was 478920, now {}",
+                processing_fee, 479680,
+                "Processing fee changed! Was 479680, now {}",
                 processing_fee
             );
             assert_eq!(
@@ -7961,8 +7961,8 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 6553920,
-                "Total fee changed! Was 6553920, now {}",
+                total_fee, 6554680,
+                "Total fee changed! Was 6554680, now {}",
                 total_fee
             );
         }
@@ -8046,8 +8046,8 @@ mod tests {
 
             // Assert exact values - 3-of-5 multisig
             assert_eq!(
-                processing_fee, 493920,
-                "Processing fee changed! Was 493920, now {}",
+                processing_fee, 494680,
+                "Processing fee changed! Was 494680, now {}",
                 processing_fee
             );
             assert_eq!(
@@ -8056,8 +8056,8 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 6568920,
-                "Total fee changed! Was 6568920, now {}",
+                total_fee, 6569680,
+                "Total fee changed! Was 6569680, now {}",
                 total_fee
             );
         }
@@ -8141,8 +8141,8 @@ mod tests {
 
             // Assert exact values
             assert_eq!(
-                processing_fee, 917840,
-                "Processing fee changed! Was 917840, now {}",
+                processing_fee, 919360,
+                "Processing fee changed! Was 919360, now {}",
                 processing_fee
             );
             assert_eq!(
@@ -8151,8 +8151,8 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 6992840,
-                "Total fee changed! Was 6992840, now {}",
+                total_fee, 6994360,
+                "Total fee changed! Was 6994360, now {}",
                 total_fee
             );
         }
@@ -8239,8 +8239,8 @@ mod tests {
 
             // Assert exact values
             assert_eq!(
-                processing_fee, 2959680,
-                "Processing fee changed! Was 2959680, now {}",
+                processing_fee, 2960440,
+                "Processing fee changed! Was 2960440, now {}",
                 processing_fee
             );
             assert_eq!(
@@ -8249,8 +8249,8 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 9034680,
-                "Total fee changed! Was 9034680, now {}",
+                total_fee, 9035440,
+                "Total fee changed! Was 9035440, now {}",
                 total_fee
             );
         }
@@ -8387,17 +8387,88 @@ mod tests {
 
             // Assert exact values for new address
             assert_eq!(
-                total_fee_new, 6533920,
-                "Total fee to new address changed! Was 6533920, now {}",
+                total_fee_new, 6534680,
+                "Total fee to new address changed! Was 6534680, now {}",
                 total_fee_new
             );
 
             // Assert exact values for existing address (much cheaper - only updates balance)
             assert_eq!(
-                total_fee_existing, 447400,
-                "Total fee to existing address changed! Was 447400, now {}",
+                total_fee_existing, 448160,
+                "Total fee to existing address changed! Was 448160, now {}",
                 total_fee_existing
             );
+        }
+
+        /// Protocol version 16 adds the tree of the stored public keys beside the tree of the
+        /// balances, so the node of the balances tree holds a link to it and is 38 bytes
+        /// longer: loading it costs 760 credits more (38 bytes at 20 credits a byte), once
+        /// for a transition that changes an address balance. Protocol version 15, which is
+        /// shipped, has no such tree and charges what it did: 458,920 credits of processing
+        /// for the transfer that costs 459,680 at 16
+        /// (`test_fee_simple_p2pkh_1_input_1_output_deduct_from_input`).
+        #[tokio::test]
+        async fn should_charge_a_transfer_at_protocol_version_15_what_it_did_before_the_stored_keys_tree(
+        ) {
+            let platform_version = PlatformVersion::get(15).expect("expected version 15");
+            let platform_config = PlatformConfig {
+                testing_configs: PlatformTestConfig {
+                    disable_instant_lock_signature_verification: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+
+            let mut platform = TestPlatformBuilder::new()
+                .with_config(platform_config)
+                .with_initial_protocol_version(15)
+                .build_with_mock_rpc()
+                .set_genesis_state();
+
+            let mut signer = TestAddressSigner::new();
+            let input_address = signer.add_p2pkh([1u8; 32]);
+            let output_address = create_platform_address(99);
+
+            let transfer_amount = dash_to_credits!(0.5);
+            setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(1.0));
+
+            let mut inputs = BTreeMap::new();
+            inputs.insert(input_address, (1 as AddressNonce, transfer_amount));
+            let mut outputs = BTreeMap::new();
+            outputs.insert(output_address, transfer_amount);
+
+            let transition = AddressFundsTransferTransitionV0::try_from_inputs_with_signer(
+                inputs,
+                outputs,
+                vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+                &signer,
+                0,
+                platform_version,
+            )
+            .await
+            .expect("should create transition");
+
+            let transition_bytes = transition.serialize_to_bytes().unwrap();
+            let platform_state = platform.state.load();
+            let transaction = platform.drive.grove.start_transaction();
+            let processing_result = platform
+                .platform
+                .process_raw_state_transitions(
+                    &[transition_bytes],
+                    &platform_state,
+                    &BlockInfo::default(),
+                    &transaction,
+                    platform_version,
+                    false,
+                    None,
+                )
+                .expect("expected to process");
+
+            let (processing_fee, storage_fee, total_fee) =
+                extract_fees(&processing_result.execution_results()[0]);
+            assert_eq!(processing_fee, 458920);
+            assert_eq!(storage_fee, 6075000);
+            assert_eq!(total_fee, 6533920);
         }
 
         #[tokio::test]

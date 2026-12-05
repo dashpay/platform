@@ -391,6 +391,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V2: DriveAbciValidationVersions =
             shielded_storage_bytes_per_action: 344,
             shielded_identity_action_write_storage_bytes: 0,
             shielded_identity_balance_write_storage_bytes: 20,
+            shielded_unshield_address_storage_bytes: 222,
             shielded_implicit_fee_cap: 20_000_000_000,
             shielded_identity_create_denominations: &[],
         },
