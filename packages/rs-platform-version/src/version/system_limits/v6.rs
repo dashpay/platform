@@ -9,11 +9,17 @@ use crate::version::system_limits::SystemLimits;
 ///   so any length a transition bounds still fits the 16-bit counts and sizes the code keeps.
 ///   A post-quantum signature is large: an ML_DSA_65 signature with its public key is 5,261
 ///   bytes and an SLH_DSA_SHA2_128S signature with its key is 7,888, so 20,480 bytes held three
-///   of the first and two of the second. Nothing else is raised. What the old size alone held back is now
-///   held by its own limit where it has one: a shielded transition by
+///   of the first and two of the second. Nothing else is raised. What the old size alone held
+///   back is now held by its own limit where it has one: a shielded transition by
 ///   `max_shielded_transition_actions` (16, where 6 fit), the keys an identity transition adds
 ///   by `max_public_keys_in_creation` (6), a contract by `max_serialized_size` (65,000 bytes).
+/// * Values on elected moderation: one value of a document takes at most 64,000 bytes
+///   (`max_elected_moderated_field_value_size`, `None` before) in place of the 5,120 of
+///   `max_field_value_size`, on a document type an elected moderation team moderates with the
+///   ability to delete its documents, on a contract whose interim moderators moderate it until
+///   a team is seated. Every other document type keeps 5,120.
 pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_state_transition_size: 65_535, // changed: the largest length a 16-bit number holds, where every earlier version takes 20,480
+    max_elected_moderated_field_value_size: Some(64_000), // changed: a value of a document an elected team may delete takes up to 64,000 bytes
     ..SYSTEM_LIMITS_V5
 };

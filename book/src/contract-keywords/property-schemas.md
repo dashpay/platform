@@ -29,7 +29,7 @@ When a contract is registered or updated:
 
 When a document is created or replaced:
 
-1. Every string and byte array value is at most 5120 bytes, whatever the schema allows (`DocumentFieldMaxSizeExceededError`, 10417). From protocol version 14 a value nested more than 256 levels deep is refused as well (`ValueError`, 10103).
+1. Every string and byte array value is at most 5120 bytes, whatever the schema allows (`DocumentFieldMaxSizeExceededError`, 10417). From protocol version 16 a type an elected moderation team can clear takes 64,000 bytes instead (see [Contract Moderation](../data-model/contract-moderation.md#larger-values-on-elected-moderation)). From protocol version 14 a value nested more than 256 levels deep is refused as well (`ValueError`, 10103).
 2. The document's properties are validated against the schema. Each failure is reported as a `JsonSchemaError` (10101) naming the keyword and the property.
 3. Platform's own checks, which JSON Schema cannot express, come next: [`maxBytes`](max-bytes.md) and [`propertyConstraints`](property-constraints.md) among them.
 

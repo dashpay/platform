@@ -54,6 +54,11 @@ use crate::version::dpp_versions::dpp_contract_versions::{
 ///   its order; an update of a contract still stored as schemas is judged by generation 2.
 /// - `methods.validate_gained_requirements`, `Some(1)` rather than `Some(0)`: a contract held
 ///   as definitions has the `required` lists of what it gains read from them.
+/// - `methods.validate_document`, 3 rather than 2: a value of a document takes at most
+///   `max_elected_moderated_field_value_size` bytes (64,000) on a document type an elected
+///   moderation team moderates with the ability to delete its documents, on a contract whose
+///   interim moderators moderate it until a team is seated, and `max_field_value_size` (5,120)
+///   on any other, as before. The rest of the checks are generation 2's.
 ///
 /// v7 remains unchanged for `PROTOCOL_VERSION_15`.
 pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
@@ -64,6 +69,7 @@ pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
         validate_update: 3,
         validate_gained_requirements: Some(1),
         validate_compiled_size: 1,
+        validate_document: 3,
         ..CONTRACT_VERSIONS_V7.methods
     },
     document_type_versions: DocumentTypeVersions {
