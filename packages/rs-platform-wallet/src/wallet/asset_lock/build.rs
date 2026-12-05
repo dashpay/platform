@@ -86,6 +86,24 @@ pub enum AssetLockBuildAmount {
     /// Lock exactly this many duffs; funding UTXOs are coin-selected and
     /// change returns to the funding account.
     Exact(u64),
+    /// [`Self::Exact`] that refuses a build whose miner fee is above
+    /// `max_fee_duffs`: the fee the caller showed and the user approved.
+    /// Coin selection decides the inputs, so the fee is known only once the
+    /// lock is built. The funded pipeline
+    /// ([`AssetLockManager::broadcast_funded_asset_lock_with_funding`] and the
+    /// flows on it) abandons an over-ceiling build before it is tracked or
+    /// broadcast, with its reservation released
+    /// ([`PlatformWalletError::AssetLockFeeAboveCeiling`]). The build-only
+    /// [`AssetLockManager::build_asset_lock_transaction_with_funding`], whose
+    /// result carries no fee, rejects this variant with
+    /// [`PlatformWalletError::InvalidParameter`] before it selects or reserves
+    /// anything; no transaction is built.
+    ExactWithFeeCeiling {
+        /// Amount to lock, in duffs.
+        amount_duffs: u64,
+        /// Highest Core miner fee the build may pay, in duffs.
+        max_fee_duffs: u64,
+    },
     /// Drain the funding account: every final UTXO is consumed and the
     /// lock value is `Σ inputs − fee`, computed by the key-wallet builder
     /// (see `build_asset_lock_with_signer`'s drain mode). Required for
@@ -186,6 +204,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// reservation is left held exactly as before. The internal funded pipeline
     /// ([`Self::broadcast_funded_asset_lock_with_funding`]) takes the fenced
     /// form instead and carries the pin through to its own broadcast.
+    ///
+    /// The drain floor of [`AssetLockBuildAmount::DrainAll`] is judged on the
+    /// built transaction by that pipeline and is not run here. A fee ceiling
+    /// is not either, so [`AssetLockBuildAmount::ExactWithFeeCeiling`] is
+    /// refused with [`PlatformWalletError::InvalidParameter`] before anything
+    /// is selected or reserved: this form returns no fee to judge it by.
     #[allow(clippy::type_complexity)]
     pub async fn build_asset_lock_transaction_with_funding<S: ExtendedPubKeySigner>(
         &self,
@@ -204,7 +228,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         ),
         PlatformWalletError,
     > {
-        let (transaction, path, token, accounts, pin, _funding_pools) = self
+        if let AssetLockBuildAmount::ExactWithFeeCeiling { .. } = amount {
+            return Err(PlatformWalletError::InvalidParameter(
+                "a fee ceiling is enforced only by the funded asset-lock pipeline".to_string(),
+            ));
+        }
+        let (transaction, path, token, accounts, pin, _funding_pools, _fee) = self
             .build_asset_lock_transaction_fenced(
                 amount,
                 funding_sources,
@@ -259,11 +288,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             Vec<AccountType>,
             InBroadcastPin,
             Vec<AccountAddressPoolEntry>,
+            u64,
         ),
         PlatformWalletError,
     > {
         let (amount_duffs, drain) = match amount {
-            AssetLockBuildAmount::Exact(v) => (v, false),
+            AssetLockBuildAmount::Exact(v)
+            | AssetLockBuildAmount::ExactWithFeeCeiling {
+                amount_duffs: v, ..
+            } => (v, false),
             // The credit-output value is a placeholder — the key-wallet
             // drain build rewrites it to Σ inputs − fee. The minimum is
             // enforced by `broadcast_funded_asset_lock_with_funding`
@@ -340,7 +373,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 // computed the positive floor and threads it through
                 // `DrainAll`; use it so the pair describes the real gap.
                 let required = match amount {
-                    AssetLockBuildAmount::Exact(value) => value,
+                    AssetLockBuildAmount::Exact(value)
+                    | AssetLockBuildAmount::ExactWithFeeCeiling {
+                        amount_duffs: value,
+                        ..
+                    } => value,
                     AssetLockBuildAmount::DrainAll { minimum_lock_duffs } => {
                         minimum_lock_duffs.unwrap_or(0)
                     }
@@ -443,6 +480,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             result.funding_accounts,
             in_broadcast_pin,
             funding_pools,
+            result.fee,
         ))
     }
 
@@ -877,7 +915,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         signer: &S,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
         self.create_funded_asset_lock_proof_observed(
-            amount_duffs,
+            AssetLockBuildAmount::Exact(amount_duffs),
             account_index,
             funding_type,
             identity_index,
@@ -890,11 +928,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 
     /// [`Self::create_funded_asset_lock_proof`] that reports the built lock's
-    /// outpoint to `on_built` (see [`AssetLockBuiltObserver`]).
+    /// outpoint to `on_built` (see [`AssetLockBuiltObserver`]) and takes the
+    /// amount as an exact [`AssetLockBuildAmount`] form, with or without a
+    /// fee ceiling.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn create_funded_asset_lock_proof_observed<S: ExtendedPubKeySigner>(
         &self,
-        amount_duffs: u64,
+        amount: AssetLockBuildAmount,
         account_index: u32,
         funding_type: AssetLockFundingType,
         identity_index: u32,
@@ -904,7 +944,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         on_dispatch: impl FnOnce(OutPoint) + Send,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
         self.create_funded_asset_lock_proof_pooled(
-            AssetLockBuildAmount::Exact(amount_duffs),
+            amount,
             &ASSET_LOCK_FUNDING_SOURCES,
             account_index,
             funding_type,
@@ -1224,8 +1264,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         //    exit from here on settles it: released on the aborts that never
         //    reach the broadcaster and leave no row a restart could resume,
         //    and on a definitive rejection; left pending otherwise.
-        let (tx, path, reservation_token, funding_accounts, in_broadcast_pin, funding_pools) = self
-            .build_asset_lock_transaction_fenced(
+        let (tx, path, reservation_token, funding_accounts, in_broadcast_pin, funding_pools, fee) =
+            self.build_asset_lock_transaction_fenced(
                 amount,
                 funding_sources,
                 source_index,
@@ -1267,6 +1307,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // input, and a fixed amount held only in many small coins selects as
         // many. An oversized lock is abandoned here rather than stranded on
         // the wire; the caller can consolidate the coins and build again.
+        //
+        // A fixed amount with a fee ceiling is abandoned the same way when the
+        // selection pays more than the ceiling: the user approved a fee, and
+        // this build would charge a higher one.
         let abandon =
             input_cap_violation(&tx, self.sdk.version(), false).or_else(|| match amount {
                 AssetLockBuildAmount::DrainAll {
@@ -1278,7 +1322,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         required: minimum,
                     })
                 }
-                _ => None,
+                AssetLockBuildAmount::ExactWithFeeCeiling { max_fee_duffs, .. }
+                    if fee > max_fee_duffs =>
+                {
+                    Some(PlatformWalletError::AssetLockFeeAboveCeiling {
+                        fee_duffs: fee,
+                        max_fee_duffs,
+                    })
+                }
+                AssetLockBuildAmount::Exact(_)
+                | AssetLockBuildAmount::ExactWithFeeCeiling { .. }
+                | AssetLockBuildAmount::DrainAll { .. } => None,
             });
         if let Some(error) = abandon {
             {
@@ -2515,6 +2569,7 @@ mod tests {
                 AssetLockFunding::FromWalletBalance {
                     amount_duffs: 1_000_000,
                     account_index: 0,
+                    max_fee_duffs: None,
                 }
             };
             let built = Mutex::new(Vec::new());
@@ -2825,6 +2880,89 @@ mod tests {
         );
     }
 
+    /// A fixed-amount lock whose selection pays more than the fee ceiling is
+    /// abandoned BEFORE tracking or broadcast with the typed fee refusal, which
+    /// carries the fee the build would pay, and its inputs come back: the same
+    /// lock with that fee as its ceiling then builds and broadcasts.
+    #[tokio::test]
+    async fn should_refuse_a_lock_whose_fee_is_above_the_ceiling() {
+        let broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let (manager, signer, persistence) =
+            funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
+        let fund = |max_fee_duffs| {
+            manager.broadcast_funded_asset_lock_with_funding(
+                super::AssetLockBuildAmount::ExactWithFeeCeiling {
+                    amount_duffs: 1_000_000,
+                    max_fee_duffs,
+                },
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                AssetLockFundingType::IdentityRegistration,
+                0,
+                &signer,
+                None,
+            )
+        };
+
+        let err = fund(1)
+            .await
+            .expect_err("a fee above the ceiling is refused");
+        let fee_duffs = match err {
+            PlatformWalletError::AssetLockFeeAboveCeiling {
+                fee_duffs,
+                max_fee_duffs: 1,
+            } => fee_duffs,
+            ref other => panic!("expected the fee refusal, got {other:?}"),
+        };
+        assert!(
+            fee_duffs > 1,
+            "the refusal names the fee the build would pay"
+        );
+        assert_eq!(err.payment_delivery(), crate::PaymentDelivery::NotSent);
+        assert_eq!(broadcaster.calls(), 0, "nothing reached the wire");
+        assert!(manager.list_tracked_locks().await.is_empty());
+        assert!(persistence.removed_outpoints().is_empty());
+
+        fund(fee_duffs)
+            .await
+            .expect("the refused build released its inputs, and its fee is now approved");
+        assert_eq!(broadcaster.calls(), 1);
+    }
+
+    /// The build-only form returns no fee, so it refuses a fee ceiling before
+    /// selecting anything: the same amount without one then builds.
+    #[tokio::test]
+    async fn should_refuse_a_fee_ceiling_in_the_build_only_form() {
+        let broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let (manager, signer, _persistence) =
+            funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
+        let build = |amount| {
+            manager.build_asset_lock_transaction_with_funding(
+                amount,
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                AssetLockFundingType::IdentityRegistration,
+                0,
+                &signer,
+            )
+        };
+
+        let refused = build(super::AssetLockBuildAmount::ExactWithFeeCeiling {
+            amount_duffs: 1_000_000,
+            max_fee_duffs: u64::MAX - 1,
+        })
+        .await;
+        assert!(
+            matches!(refused, Err(PlatformWalletError::InvalidParameter(_))),
+            "expected the build-only form to refuse a fee ceiling, got {refused:?}"
+        );
+
+        build(super::AssetLockBuildAmount::Exact(1_000_000))
+            .await
+            .expect("the same amount without a ceiling builds");
+        assert_eq!(broadcaster.calls(), 0);
+    }
+
     /// The built-lock observer sees the new outpoint exactly once, once the
     /// lock is tracked but before its row is stored or anything has reached
     /// the broadcaster, and the outpoint it sees is the one the build returns.
@@ -2952,6 +3090,7 @@ mod tests {
                 AssetLockFunding::FromWalletBalance {
                     amount_duffs: 1_000_000,
                     account_index: 0,
+                    max_fee_duffs: None,
                 },
                 AssetLockFundingType::AssetLockAddressTopUp,
                 0,
