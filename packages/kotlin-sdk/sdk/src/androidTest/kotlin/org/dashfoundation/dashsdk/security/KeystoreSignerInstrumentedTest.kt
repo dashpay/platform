@@ -69,16 +69,19 @@ class KeystoreSignerInstrumentedTest {
     }
 
     /**
-     * The stored-key path signs ECDSA whatever it is handed, so an entry
-     * stored under a key of another type (here the 32-byte public key of an
-     * SLH_DSA_SHA2_128S key, type 8) is neither reported signable nor
-     * signed: it would come back as a 65-byte ECDSA signature Platform
-     * refuses. The entry itself is stored and decryptable, so the refusal is
-     * about the key type alone, and it is Rust's
-     * ([SignerNative.storedKeySignerSupportsKeyType]).
+     * Rust decides which key types a stored private key signs
+     * ([SignerNative.identityPrivateKeySignsKeyType]). An entry stored under
+     * a key of a type it does not sign (BLS, BIP13 script hash, EdDSA,
+     * ML-KEM) is neither reported signable nor signed, before it is
+     * decrypted. Under a post-quantum signing type (ML-DSA-65,
+     * SLH-DSA-SHA2-128s, ML-DSA-65 Hash256) the entry is reported signable,
+     * but the stored bytes are not the private key of this 32-byte key, so
+     * Rust refuses to sign and the request completes as key unavailable
+     * rather than with a signature of any scheme. The entry itself is stored
+     * and decryptable throughout.
      */
     @Test
-    fun refusesAStoredKeyOfATypeTheEcdsaHelperDoesNotSignFor() = runBlocking {
+    fun signsAStoredKeyOnlyForATypeRustSignsAndOnlyWhenItIsTheKeys() = runBlocking {
         val publicKey = ByteArray(32) { index -> (index + 1).toByte() }
         val publicKeyHex = publicKey.joinToString("") { "%02x".format(it) }
         storage.storePrivateKey(publicKeyHex, ByteArray(32) { 7 })
@@ -90,9 +93,9 @@ class KeystoreSignerInstrumentedTest {
             biometricGate = null,
             platformAddressDao = database.platformAddressDao(),
         ).use { signer ->
-            // BLS12_381, ML_DSA_65, ML_KEM_768, ML_KEM_1024, SLH_DSA_SHA2_128S,
-            // ML_DSA_65_HASH256.
-            for (keyType in listOf(1, 5, 6, 7, 8, 9)) {
+            // BLS12_381, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160, ML_KEM_768,
+            // ML_KEM_1024.
+            for (keyType in listOf(1, 3, 4, 6, 7)) {
                 assertFalse("key type $keyType", signer.canSignWith(publicKey, keyType))
                 val refused = signer.signWithStoredKeyForTesting(publicKey, keyType, payload)
                 assertNull("key type $keyType", refused.signature)
@@ -102,6 +105,18 @@ class KeystoreSignerInstrumentedTest {
                     refused.code,
                 )
                 assertNotNull("key type $keyType", refused.message)
+            }
+
+            // ML_DSA_65, SLH_DSA_SHA2_128S, ML_DSA_65_HASH256.
+            for (keyType in listOf(5, 8, 9)) {
+                assertTrue("key type $keyType", signer.canSignWith(publicKey, keyType))
+                val refused = signer.signWithStoredKeyForTesting(publicKey, keyType, payload)
+                assertNull("key type $keyType", refused.signature)
+                assertEquals(
+                    "key type $keyType",
+                    SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE,
+                    refused.code,
+                )
             }
 
             // Not for want of an entry: the stored key is there and decrypts.

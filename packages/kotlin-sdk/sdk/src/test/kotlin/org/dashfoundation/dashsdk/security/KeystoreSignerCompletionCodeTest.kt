@@ -2,6 +2,7 @@ package org.dashfoundation.dashsdk.security
 
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.UserNotAuthenticatedException
+import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.SignerNative
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -49,5 +50,40 @@ class KeystoreSignerCompletionCodeTest {
             SignerNative.SIGNER_ERROR_CODE_GENERIC,
             KeystoreSigner.completionErrorCodeFor(UserNotAuthenticatedException()),
         )
+    }
+
+    /**
+     * Rust's `CryptoError` from the stored-key sign (the stored private key
+     * is not the key's, has the wrong size, or signing failed) means the
+     * signer cannot use the key: the typed key-unavailable code, so key
+     * selection moves on instead of reporting an opaque failure.
+     */
+    @Test
+    fun shouldClassifyAStoredKeyRustRefusesToSignWithAsKeyUnavailable() {
+        assertEquals(
+            SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE,
+            KeystoreSigner.storedKeySignErrorCodeFor(
+                DashSDKException(
+                    DashSDKException.CODE_CRYPTO_ERROR,
+                    "Failed to sign for the ML_DSA_65 key: invalid signature public key",
+                ),
+            ),
+        )
+    }
+
+    /**
+     * Every other FFI code from the stored-key sign stays generic:
+     * `InvalidParameter` (1, a key type Rust does not sign that way) and
+     * `InternalError` (99) are not a missing key.
+     */
+    @Test
+    fun shouldKeepOtherStoredKeySignFailuresGeneric() {
+        for (code in listOf(1, 99)) {
+            assertEquals(
+                "code $code",
+                SignerNative.SIGNER_ERROR_CODE_GENERIC,
+                KeystoreSigner.storedKeySignErrorCodeFor(DashSDKException(code, "refused")),
+            )
+        }
     }
 }
