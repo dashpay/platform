@@ -695,6 +695,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     "SLH_DSA_SHA2_128S keys are not derived from the wallet".to_string(),
                 ));
             }
+            KeyType::ML_DSA_65_HASH256 => {
+                return Err(PlatformWalletError::InvalidIdentityData(
+                    "ML_DSA_65_HASH256 keys are not derived from the wallet".to_string(),
+                ));
+            }
         };
 
         let path = Self::identity_auth_derivation_path(
