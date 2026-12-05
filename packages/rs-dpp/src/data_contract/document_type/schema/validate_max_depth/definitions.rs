@@ -84,8 +84,10 @@ pub(crate) fn validate_definition_max_depth(
 ///
 /// The walk enters the definitions whole for each document type. Here they are read once
 /// ([`SharedDefinitions`]), and a document type they show the walk accepts is not walked. Any
-/// other is, and the walk gives the error, so the answer is the walk's and a contract costs its
-/// own size, not the number of its document types times the size of its definitions.
+/// other is, and the walk gives the error, so the answer is the walk's. A contract no longer
+/// costs the number of its document types times the size of its definitions: its maps and
+/// lists are each read once. Following a `$ref` still costs what the maps on its way are wide,
+/// once for each distinct `$ref` into the definitions.
 pub(crate) fn first_definition_max_depth_error<'a>(
     document_definitions: impl IntoIterator<Item = &'a DocumentTypeDefinitionV0>,
     definitions: Option<&'a SortedMap<Property>>,

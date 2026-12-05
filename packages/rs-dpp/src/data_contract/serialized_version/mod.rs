@@ -681,9 +681,9 @@ impl DataContractInSerializationFormat {
     ///
     /// The walk of one document type enters the contract's definitions whole. Here they are read
     /// once for all the document types, and a document type they show the walk accepts is not
-    /// walked (`first_definition_max_depth_error`), so a contract costs its own size, not the
-    /// number of its document types times the size of its definitions. The walk still gives
-    /// every refusal.
+    /// walked (`first_definition_max_depth_error`), so a contract does not cost the number of
+    /// its document types times the size of its definitions. Following a `$ref` still costs
+    /// what the maps on its way are wide. The walk still gives every refusal.
     ///
     /// A definition that does not write back is refused first, with the error a block refuses it
     /// with, in the order [`Self::schemas_for_depth_check`] and
