@@ -12,7 +12,9 @@ use dpp::data_contract::document_type::{
     ContestedPatterns, ContractSchemaDefinitions, DocumentType,
 };
 use dpp::data_contract::schema::DataContractSchemaMethodsV0;
-use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+use dpp::data_contract::serialized_version::{
+    DataContractInSerializationFormat, StoredContractAsDefinitions,
+};
 use dpp::data_contract::DataContract;
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::platform_value::Value;
@@ -708,4 +710,67 @@ fn should_build_every_corpus_document_type_from_its_definition_as_from_its_schem
         registered > 0 && refused > 0,
         "{registered} register, {refused} are refused"
     );
+}
+
+/// The first block of protocol version 16 rewrites every corpus contract to its typed
+/// definitions, from each form a node stores it in before that version: its schemas alone, as
+/// it was stored through protocol version 14, and its schemas with its compiled document
+/// types, as protocol version 15 stores it. Both give the same bytes, a node reads them back
+/// as a contract held as definitions, and rewriting them again changes nothing. The one
+/// contract that is not rewritten from one of its forms is named.
+#[test]
+fn should_rewrite_every_corpus_contract_stored_before_protocol_version_16_as_definitions() {
+    let platform_version = PlatformVersion::latest();
+    let compiled_version = PlatformVersion::get(15).expect("expected protocol version 15");
+    let mut kept = Vec::new();
+    let mut rewritten = 0;
+    for contract in contracts() {
+        let origin = format!("{:?} contract {}", contract.network, contract.id);
+        let stored_compiled = load(&contract, compiled_version)
+            .serialize_to_storage_bytes(compiled_version)
+            .unwrap_or_else(|error| panic!("{origin} is not stored at 15: {error}"));
+        assert_eq!(stored_compiled.first(), Some(&2), "{origin}");
+
+        let mut bytes_written = Vec::new();
+        for (form, stored) in [("schemas", &contract.bytes), ("compiled", &stored_compiled)] {
+            match DataContract::stored_bytes_as_definitions(stored, platform_version)
+                .expect("expected protocol version 16 to store definitions")
+            {
+                StoredContractAsDefinitions::Rewritten(bytes) => {
+                    assert_eq!(bytes.first(), Some(&3), "{origin} from {form}");
+                    let read_back = DataContract::versioned_deserialize_trusted(
+                        &bytes,
+                        false,
+                        platform_version,
+                    )
+                    .unwrap_or_else(|error| panic!("{origin} from {form}: {error}"));
+                    assert!(read_back.is_held_as_definitions(), "{origin} from {form}");
+                    assert_eq!(
+                        DataContract::stored_bytes_as_definitions(&bytes, platform_version)
+                            .expect("expected protocol version 16 to store definitions"),
+                        StoredContractAsDefinitions::AlreadyDefinitions,
+                        "{origin} from {form}"
+                    );
+                    bytes_written.push(bytes);
+                    rewritten += 1;
+                }
+                outcome => kept.push(format!("{origin} from {form}: {outcome:?}")),
+            }
+        }
+        if let [from_schemas, from_compiled] = bytes_written.as_slice() {
+            assert_eq!(from_schemas, from_compiled, "{origin}");
+        }
+    }
+    // One contract is kept as stored, in one of its two stored forms. It declares tokens
+    // alone and its `$defs` are empty: as definitions it takes one byte more than its schemas
+    // do, and the rewrite never grows a stored contract. Stored compiled it takes more bytes
+    // than that, and is rewritten.
+    assert_eq!(
+        kept,
+        [
+            "Mainnet contract 41jfTtvL4jV5WW7CxLv2Ftn7zjkESL1mxmokQSKwG7bw from schemas: \
+             Kept(TakesMoreBytes { size: 355, stored_size: 354 })"
+        ]
+    );
+    assert_eq!(rewritten, 2 * (55 + 694) - 1);
 }
