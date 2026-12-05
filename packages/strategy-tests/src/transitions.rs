@@ -44,6 +44,7 @@ use dpp::identity::core_script::CoreScript;
 use dpp::identity::identity_public_key::accessors::v0::{
     IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
 };
+use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
 use dpp::identity::KeyType::ECDSA_SECP256K1;
 use dpp::identity::Purpose::{AUTHENTICATION, TRANSFER};
@@ -75,7 +76,7 @@ use dpp::state_transition::identity_credit_transfer_to_addresses_transition::met
 use dpp::state_transition::identity_credit_transfer_to_addresses_transition::IdentityCreditTransferToAddressesTransition;
 use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
 use dpp::state_transition::identity_credit_withdrawal_transition::MIN_CORE_FEE_PER_BYTE;
-use rand::Rng;
+use rand::{Rng, SeedableRng};
 use std::collections::{BTreeMap, HashSet};
 use std::str::FromStr;
 
@@ -394,6 +395,99 @@ pub fn create_identity_top_up_transition(
     }
 }
 
+/// The key types a test identity may sign a state transition with: every type that signs, the
+/// post-quantum ones included. Strategies pick a signing key by purpose and security level, and
+/// from protocol version 16 the keys of a new identity are post-quantum.
+pub fn signing_key_types() -> HashSet<KeyType> {
+    HashSet::from([
+        KeyType::ECDSA_SECP256K1,
+        KeyType::BLS12_381,
+        KeyType::ECDSA_HASH160,
+        KeyType::ML_DSA_65,
+        KeyType::SLH_DSA_SHA2_128S,
+        KeyType::ML_DSA_65_HASH256,
+        KeyType::ECDSA_P384,
+    ])
+}
+
+/// Whether a transition may add `key` at a protocol version that refuses new classical keys
+/// (from 16): a post-quantum key, a temporary ECDSA_SECP256K1 or ECDSA_P384 key, an ECDSA_P384
+/// key at MEDIUM, or an ECDSA_SECP256K1 ENCRYPTION or DECRYPTION key.
+fn may_be_added_from_protocol_version_16(key: &IdentityPublicKey) -> bool {
+    let has_expiry = key.expires_at().is_some();
+    match key.key_type() {
+        KeyType::ML_DSA_65
+        | KeyType::ML_KEM_768
+        | KeyType::ML_KEM_1024
+        | KeyType::SLH_DSA_SHA2_128S
+        | KeyType::ML_DSA_65_HASH256 => true,
+        KeyType::ECDSA_SECP256K1 => {
+            has_expiry || matches!(key.purpose(), Purpose::ENCRYPTION | Purpose::DECRYPTION)
+        }
+        KeyType::ECDSA_P384 => has_expiry || key.security_level() == SecurityLevel::MEDIUM,
+        KeyType::BLS12_381
+        | KeyType::ECDSA_HASH160
+        | KeyType::BIP13_SCRIPT_HASH
+        | KeyType::EDDSA_25519_HASH160 => false,
+    }
+}
+
+/// Replaces each of `keys` that a transition may no longer add at `platform_version` with one it
+/// may, of the same id, purpose, security level and bounds: an ML_DSA_65_HASH256 key, the hash
+/// of an ML-DSA-65 key. It is 32 bytes and carries no proof of possession, so an identity create
+/// stays about the size it was with ECDSA keys, and as many fit in a block as before; a
+/// transition signed with one carries the 1,952 byte public key in front of its signature.
+/// Before protocol version 16 the keys are given back as they are.
+pub fn make_keys_addable(
+    keys: Vec<(IdentityPublicKey, [u8; 32])>,
+    rng: &mut StdRng,
+    platform_version: &PlatformVersion,
+) -> Vec<(IdentityPublicKey, [u8; 32])> {
+    if !IdentityPublicKey::new_classical_keys_are_refused(platform_version) {
+        return keys;
+    }
+    keys.into_iter()
+        .map(|(key, private_key)| {
+            if may_be_added_from_protocol_version_16(&key) {
+                return (key, private_key);
+            }
+            IdentityPublicKey::random_key_with_known_attributes(
+                key.id(),
+                rng,
+                key.purpose(),
+                key.security_level(),
+                KeyType::ML_DSA_65_HASH256,
+                key.contract_bounds().cloned(),
+                platform_version,
+            )
+            .expect("expected a post-quantum key")
+        })
+        .collect()
+}
+
+/// [`make_keys_addable`] for the keys of `identity`: each replaced key takes its place in the
+/// identity, and `signer` gets its private key.
+pub fn make_identity_keys_addable(
+    identity: &mut Identity,
+    signer: &mut SimpleSigner,
+    rng: &mut StdRng,
+    platform_version: &PlatformVersion,
+) {
+    if !IdentityPublicKey::new_classical_keys_are_refused(platform_version) {
+        return;
+    }
+    let keys: Vec<(IdentityPublicKey, [u8; 32])> = identity
+        .public_keys()
+        .values()
+        .filter(|key| !may_be_added_from_protocol_version_16(key))
+        .map(|key| (key.clone(), [0u8; 32]))
+        .collect();
+    for (key, private_key) in make_keys_addable(keys, rng, platform_version) {
+        identity.add_public_key(key.clone());
+        signer.add_identity_public_key(key, private_key);
+    }
+}
+
 /// Creates a state transition for updating an identity by adding a specified number of new public authentication keys.
 ///
 /// This function performs the following key steps:
@@ -456,6 +550,7 @@ pub async fn create_identity_update_transition_add_keys(
         platform_version,
     )
     .expect("expected to get random keys");
+    let keys = make_keys_addable(keys, rng, platform_version);
 
     let add_public_keys: Vec<IdentityPublicKey> = keys.iter().map(|(key, _)| key.clone()).collect();
     signer.private_keys_in_creation.extend(keys);
@@ -730,13 +825,7 @@ pub async fn create_identity_withdrawal_transition_sent_to_identity_transfer_key
         .get_first_public_key_matching(
             Purpose::AUTHENTICATION,
             HashSet::from([SecurityLevel::MASTER]),
-            HashSet::from([
-                KeyType::ECDSA_SECP256K1,
-                KeyType::BLS12_381,
-                KeyType::ECDSA_HASH160,
-                KeyType::BIP13_SCRIPT_HASH,
-                KeyType::EDDSA_25519_HASH160,
-            ]),
+            signing_key_types(),
             false,
         )
         .expect("expected to get a signing key");
@@ -818,13 +907,7 @@ pub async fn create_identity_withdrawal_transition_with_output_address(
         .get_first_public_key_matching(
             Purpose::TRANSFER,
             HashSet::from([SecurityLevel::CRITICAL]),
-            HashSet::from([
-                KeyType::ECDSA_SECP256K1,
-                KeyType::BLS12_381,
-                KeyType::ECDSA_HASH160,
-                KeyType::BIP13_SCRIPT_HASH,
-                KeyType::EDDSA_25519_HASH160,
-            ]),
+            signing_key_types(),
             false,
         )
         .expect("expected to get a signing key");
@@ -897,7 +980,7 @@ pub async fn create_identity_credit_transfer_transition(
         .get_first_public_key_matching(
             Purpose::TRANSFER,
             HashSet::from([SecurityLevel::CRITICAL]),
-            HashSet::from([KeyType::ECDSA_SECP256K1, KeyType::BLS12_381]),
+            signing_key_types(),
             false,
         )
         .expect("expected to get a signing key");
@@ -1127,6 +1210,8 @@ pub async fn create_identities_state_transitions(
                 public_key.set_id(new_id);
             });
 
+        make_identity_keys_addable(&mut identity, signer, rng, platform_version);
+
         if let Some(proof_and_pk) = asset_lock_proofs.pop() {
             let (asset_lock_proof, private_key) = proof_and_pk;
             let pk = private_key.to_bytes();
@@ -1200,7 +1285,7 @@ pub async fn create_identities_state_transitions(
 pub async fn create_state_transitions_for_identities<'a, I>(
     identities: I,
     amount_range: &AmountRange,
-    signer: &SimpleSigner,
+    signer: &mut SimpleSigner,
     rng: &mut StdRng,
     platform_version: &PlatformVersion,
 ) -> Vec<(Identity, StateTransition)>
@@ -1209,6 +1294,7 @@ where
 {
     let mut results = Vec::new();
     for identity in identities.into_iter() {
+        make_identity_keys_addable(identity, signer, rng, platform_version);
         let (_, pk) = ECDSA_SECP256K1
             .random_public_and_private_key_data(rng, platform_version)
             .unwrap();
@@ -1269,6 +1355,10 @@ pub async fn create_state_transitions_for_identities_and_proofs(
 ) -> Vec<(Identity, StateTransition)> {
     let mut results = Vec::with_capacity(identities_with_proofs.len());
     for (mut identity, private_key, asset_lock_proof) in identities_with_proofs.into_iter() {
+        // The keys replaced from protocol version 16 are drawn from the asset lock's key, so
+        // the same identity gets the same keys every run.
+        let mut rng = StdRng::from_seed(private_key);
+        make_identity_keys_addable(&mut identity, signer, &mut rng, platform_version);
         let identity_create_transition =
             IdentityCreateTransition::try_from_identity_with_signer_and_private_key(
                 &identity.clone(),

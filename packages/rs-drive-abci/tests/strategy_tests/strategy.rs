@@ -780,7 +780,7 @@ impl NetworkStrategy {
                                 .get_first_public_key_matching(
                                     Purpose::AUTHENTICATION,
                                     HashSet::from([SecurityLevel::HIGH, SecurityLevel::CRITICAL]),
-                                    HashSet::from([KeyType::ECDSA_SECP256K1, KeyType::BLS12_381]),
+                                    strategy_tests::transitions::signing_key_types(),
                                     false,
                                 )
                                 .expect("expected to get a signing key");
@@ -906,7 +906,7 @@ impl NetworkStrategy {
                                 .get_first_public_key_matching(
                                     Purpose::AUTHENTICATION,
                                     HashSet::from([SecurityLevel::HIGH, SecurityLevel::CRITICAL]),
-                                    HashSet::from([KeyType::ECDSA_SECP256K1, KeyType::BLS12_381]),
+                                    strategy_tests::transitions::signing_key_types(),
                                     false,
                                 )
                                 .expect("expected to get a signing key");
@@ -1659,7 +1659,7 @@ impl NetworkStrategy {
                                 .get_first_public_key_matching(
                                     Purpose::AUTHENTICATION,
                                     HashSet::from([SecurityLevel::CRITICAL]),
-                                    HashSet::from([KeyType::ECDSA_SECP256K1]),
+                                    strategy_tests::transitions::signing_key_types(),
                                     false,
                                 )
                                 .expect("Expected to get identity public key in ContractCreate");
@@ -2460,6 +2460,13 @@ impl NetworkStrategy {
 
         // Add all keys to the signer
         signer.add_identity_public_keys(keys);
+        // From protocol version 16 a new identity's keys must be of a type a transition may add.
+        strategy_tests::transitions::make_identity_keys_addable(
+            &mut identity,
+            signer,
+            rng,
+            platform_version,
+        );
 
         // Determine fee strategy
         let fee_strategy = fee_strategy

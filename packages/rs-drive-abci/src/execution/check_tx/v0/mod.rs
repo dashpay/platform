@@ -348,7 +348,7 @@ mod tests {
     use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
 
     use dpp::identity::KeyType::ECDSA_SECP256K1;
-    use dpp::identity::{Identity, IdentityV0, Purpose, SecurityLevel};
+    use dpp::identity::{Identity, IdentityV0, KeyType, Purpose, SecurityLevel};
     use dpp::prelude::{Identifier, IdentityPublicKey};
     use dpp::serialization::{PlatformSerializable, Signable};
 
@@ -2883,17 +2883,22 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(3), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(3),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(19),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(19),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -3090,17 +3095,22 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(3), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(3),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(19),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(19),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -3240,17 +3250,22 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(3), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(3),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(19),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(19),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -3526,17 +3541,22 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(3), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(3),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(19),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(19),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -3651,17 +3671,22 @@ mod tests {
         let mut signer = SimpleSigner::default();
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(4), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(4),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(50),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(50),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -3756,17 +3781,22 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(3), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(3),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(19),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(19),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -3795,7 +3825,7 @@ mod tests {
         // signs the keys, so that failure is charged to the asset lock, which is then partially
         // used
         let (critical_key_in_place_of_master, critical_private_key_in_place_of_master) =
-            IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
                 0,
                 Some(23),
                 platform_version,
@@ -3951,17 +3981,22 @@ mod tests {
         let mut signer = SimpleSigner::default();
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(4), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(4),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(50),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(50),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -4044,33 +4079,24 @@ mod tests {
             .build_with_mock_rpc()
             .set_genesis_state();
 
-        let mut rng = SecpStdRng::seed_from_u64(433);
-
         let platform_state = platform.state.load();
 
         let (identity, signer, key) = setup_identity(&mut platform, 958, dash_to_credits!(0.1));
 
-        let new_key_pair = random_secret_key(&mut rng);
-
-        let mut new_key = IdentityPublicKeyInCreationV0 {
+        // A key a transition may add from protocol version 16, where a lasting ECDSA key may
+        // not be: the hash of an ML-DSA-65 key, which carries no proof of possession. What is
+        // checked here is the key that signs the update.
+        let new_key_hash = [0x5a; 32];
+        let new_key = IdentityPublicKeyInCreationV0 {
             id: 2,
             purpose: Purpose::AUTHENTICATION,
             security_level: SecurityLevel::HIGH,
-            key_type: ECDSA_SECP256K1,
+            key_type: KeyType::ML_DSA_65_HASH256,
             read_only: false,
-            data: new_key_pair.public_key().to_compressed().to_vec().into(),
+            data: new_key_hash.to_vec().into(),
             signature: Default::default(),
             contract_bounds: None,
         };
-
-        let signable_bytes = new_key
-            .signable_bytes()
-            .expect("expected to get signable bytes");
-        let secret = &new_key_pair;
-        let signature =
-            signer::sign(&signable_bytes, secret.to_bytes().as_ref()).expect("expected to sign");
-
-        new_key.signature = signature.to_vec().into();
 
         let update_transition: IdentityUpdateTransition = IdentityUpdateTransitionV0 {
             identity_id: identity.id(),
@@ -4702,17 +4728,22 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(3), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(3),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(19),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(19),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
