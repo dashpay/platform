@@ -165,14 +165,14 @@ impl IdentityWallet {
                 .ok_or(PlatformWalletError::IdentityNotFound(*owner_identity_id))?;
             drop(wm);
             // Contract create requires a CRITICAL AUTHENTICATION key
-            // with no contract bounds and no limits; Platform refuses any
-            // other on this state-transition shape.
+            // with no contract bounds; a key with limits is taken only
+            // when no unlimited key qualifies (protocol version 15 refuses
+            // one here, unpaid; 14 accepts it).
             unbound_authentication_key(
                 &identity,
                 signer,
                 &[SecurityLevel::CRITICAL],
                 &SIGNING_KEY_TYPES,
-                false,
             )?
             .ok_or_else(|| {
                 PlatformWalletError::InvalidIdentityData(
@@ -401,13 +401,12 @@ impl IdentityWallet {
                 .ok_or(PlatformWalletError::IdentityNotFound(*owner_identity_id))?;
             drop(wm);
             // Contract update requires the same key as create: CRITICAL
-            // AUTHENTICATION, no contract bounds, no limits.
+            // AUTHENTICATION, no contract bounds, unlimited keys first.
             unbound_authentication_key(
                 &identity,
                 signer,
                 &[SecurityLevel::CRITICAL],
                 &SIGNING_KEY_TYPES,
-                false,
             )?
             .ok_or_else(|| {
                 PlatformWalletError::InvalidIdentityData(

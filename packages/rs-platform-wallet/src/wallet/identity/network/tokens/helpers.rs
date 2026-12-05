@@ -12,7 +12,7 @@
 //! all rejected by Drive. See
 //! `state_transitions/document/batch_transition/methods/v0/mod.rs:133-138`.
 
-use super::super::{unbound_authentication_key, SIGNING_KEY_TYPES};
+use super::super::{token_authentication_key, SIGNING_KEY_TYPES};
 use std::sync::Arc;
 
 use dpp::data_contract::DataContract;
@@ -30,14 +30,16 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// where the caller brings the `Signer` and we just need to pick
     /// which on-chain key id to sign with.
     ///
-    /// Key selection is a fixed canonical policy:
-    /// `Purpose::AUTHENTICATION` × `SecurityLevel::CRITICAL` × `ECDSA_SECP256K1`.
+    /// Key selection is a fixed canonical policy: `Purpose::AUTHENTICATION`
+    /// at `SecurityLevel::CRITICAL`, of a type in `SIGNING_KEY_TYPES`, without
+    /// contract bounds or bound to `token_contract_id`.
     /// Callers that pass a `signing_key_id` over FFI are advisory —
     /// this Rust path is authoritative and Drive validates the chosen
     /// key matches what the state transition needs.
     pub(crate) async fn token_resolve_signing_key(
         &self,
         identity_id: &Identifier,
+        token_contract_id: Identifier,
         signer: &impl Signer<IdentityPublicKey>,
     ) -> Result<IdentityPublicKey, PlatformWalletError> {
         let wm = self.wallet_manager.read().await;
@@ -52,14 +54,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
         drop(wm);
 
-        // A token transition is a batch, but the wallet does not check a key's bounds against
-        // a token, so only a key without contract bounds is taken.
-        let signing_key = unbound_authentication_key(
+        // A key without contract bounds, or one bound to the token's contract.
+        let signing_key = token_authentication_key(
             &identity,
             signer,
+            token_contract_id,
             &[SecurityLevel::CRITICAL],
             &SIGNING_KEY_TYPES,
-            true,
         )?
             .ok_or_else(|| {
                 PlatformWalletError::InvalidIdentityData(format!(
@@ -120,7 +121,7 @@ mod signing_tests {
         let signer = lock_checking_signer(wallet.identity());
         let error = wallet
             .identity()
-            .token_resolve_signing_key(&Identifier::default(), &signer)
+            .token_resolve_signing_key(&Identifier::default(), Identifier::default(), &signer)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("available to signer"), "{error}");

@@ -85,7 +85,6 @@ fn update_signing_key<'a>(
         signer,
         &[SecurityLevel::MASTER],
         &SIGNING_KEY_TYPES,
-        false,
     )
 }
 

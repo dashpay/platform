@@ -15,10 +15,12 @@ use crate::util::now_ms;
 /// The key types the wallet signs an identity's state transition with when it picks the key
 /// itself: both ECDSA forms and the post-quantum signature types Platform checks, so an
 /// identity whose keys are post-quantum (every identity created from protocol version 16) can
-/// sign. Every selector here takes them in this order, smallest signature and cheapest check
-/// first: ECDSA_SECP256K1, ECDSA_HASH160 (65 bytes), ML_DSA_65 (3,309), ML_DSA_65_HASH256 (5,261,
-/// the public key with it), SLH_DSA_SHA2_128S (7,856, and slow to make). So an identity that
-/// holds an eligible ECDSA key keeps signing with it. No key of a post-quantum type exists
+/// sign. Every selector here takes them in this order inside each limits tier, smallest
+/// signature first: ECDSA_SECP256K1, ECDSA_HASH160 (65 bytes), ML_DSA_65 (3,309),
+/// ML_DSA_65_HASH256 (5,261, the public key with it), SLH_DSA_SHA2_128S (7,856, and slow to
+/// make). This is not the order of the fee for checking the signature, which is higher for
+/// ML_DSA_65 than for SLH_DSA_SHA2_128S. An identity that holds an eligible ECDSA key keeps
+/// signing with it. No key of a post-quantum type exists
 /// before protocol version 16. Listing a type does not make a signer sign it: a key the host's
 /// signer cannot sign with is passed over through `can_sign_with`.
 pub(crate) const SIGNING_KEY_TYPES: [KeyType; 5] = [
@@ -73,7 +75,7 @@ pub(crate) fn usable_authentication_key_for_types<'a>(
     security_levels: &[SecurityLevel],
     key_types: &[KeyType],
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
-    first_signable_key(identity, signer, key_types, true, |key| {
+    first_signable_key(identity, signer, key_types, |key| {
         key.purpose() == Purpose::AUTHENTICATION
             && security_levels.contains(&key.security_level())
             && document_type_names
@@ -84,51 +86,67 @@ pub(crate) fn usable_authentication_key_for_types<'a>(
 
 /// The first AUTHENTICATION key of `identity` at one of `security_levels` and of one of
 /// `key_types` that carries no contract bounds and that `signer` can sign with, for a
-/// transition no bound key may sign: a data contract create or update (any bound key is
-/// refused there), or a token transition, whose bounds the wallet does not check. With
-/// `allow_limits` false a key with a budget or an expiry is never taken (Platform refuses one
-/// on a data contract transition); otherwise it is taken after every unlimited key, as in
-/// [`usable_authentication_key`]. Keys are taken by type in the order of `key_types`, then by
-/// key id; a disabled or expired key never.
+/// transition no bound key may sign: a data contract create or update, or an identity update.
+/// Taken in the order of [`usable_authentication_key`]: a key with a budget or an expiry only
+/// after every key without one. From protocol version 15 Platform refuses a key with limits on
+/// a data contract transition, unpaid; protocol version 14 accepts one, so it is not passed
+/// over here.
 pub(crate) fn unbound_authentication_key<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
     security_levels: &[SecurityLevel],
     key_types: &[KeyType],
-    allow_limits: bool,
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
-    first_signable_key(identity, signer, key_types, allow_limits, |key| {
+    first_signable_key(identity, signer, key_types, |key| {
         key.purpose() == Purpose::AUTHENTICATION
             && security_levels.contains(&key.security_level())
             && key.contract_bounds().is_none()
     })
 }
 
+/// The first AUTHENTICATION key of `identity` at one of `security_levels` and of one of
+/// `key_types` that may sign a token transition of `token_contract_id` and that `signer` can
+/// sign with: a key without contract bounds, or one bound to that whole contract. A key bound
+/// to a document type never covers a token operation, and a contract group bound is answered
+/// by group membership, state the wallet does not hold; both are passed over, as is a key bound
+/// to another contract. Taken in the order of [`usable_authentication_key`].
+pub(crate) fn token_authentication_key<'a>(
+    identity: &'a Identity,
+    signer: &impl Signer<IdentityPublicKey>,
+    token_contract_id: Identifier,
+    security_levels: &[SecurityLevel],
+    key_types: &[KeyType],
+) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
+    first_signable_key(identity, signer, key_types, |key| {
+        key.purpose() == Purpose::AUTHENTICATION
+            && security_levels.contains(&key.security_level())
+            && match key.contract_bounds() {
+                None => true,
+                Some(ContractBounds::SingleContract { id }) => *id == token_contract_id,
+                Some(ContractBounds::SingleContractDocumentType { .. })
+                | Some(ContractBounds::ContractGroup { .. }) => false,
+            }
+    })
+}
+
 /// The first key of `identity` that `eligible` admits and `signer` can sign with, in the
-/// wallet's order: every key without limits before any key with limits (and those only when
-/// `allow_limits`), inside each tier by type in the order of `key_types`, then by key id. A
-/// key of a type outside `key_types`, a disabled key and one whose expiry has passed the wall
-/// clock are never taken.
+/// wallet's order: every key without limits before any key with limits, inside each tier by
+/// type in the order of `key_types`, then by key id. A key of a type outside `key_types`, a
+/// disabled key and one whose expiry has passed the wall clock are never taken.
 fn first_signable_key<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
     key_types: &[KeyType],
-    allow_limits: bool,
     eligible: impl Fn(&IdentityPublicKey) -> bool,
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
     let now = now_ms();
     let keys = identity.public_keys();
-    let tiers: &[bool] = if allow_limits {
-        &[false, true]
-    } else {
-        &[false]
-    };
     let eligible = &eligible;
-    let candidates = tiers.iter().flat_map(|limited| {
+    let candidates = [false, true].into_iter().flat_map(|limited| {
         key_types.iter().flat_map(move |key_type| {
             keys.values().filter(move |key| {
                 key.key_type() == *key_type
-                    && key.has_limits() == *limited
+                    && key.has_limits() == limited
                     && !key.is_disabled()
                     && !key.is_expired_at(now)
                     && eligible(key)
@@ -558,25 +576,30 @@ mod tests {
             &KeyFilter(|_| true),
             &LEVELS,
             &SIGNING_KEY_TYPES,
-            false,
         )
         .unwrap()
         .map(|key| key.id());
         assert_eq!(unbound, Some(3));
     }
 
-    /// A data contract transition takes no bound key and no key with limits, and a token
-    /// transition no bound key: a lower-id key of either kind does not shadow a later key
-    /// Platform accepts, and a disabled or expired key is never taken.
+    /// A data contract or identity update takes no bound key, and a key with limits only after
+    /// every key without one: a lower-id bound key or limited key does not shadow a later
+    /// unbound unlimited key, a disabled or expired key is never taken, and an unexpired
+    /// limited key is taken when no unlimited key qualifies (protocol version 14 accepts one).
     #[test]
-    fn should_take_only_an_unbound_key_and_without_limits_when_asked() {
+    fn should_take_an_unbound_key_and_a_limited_one_only_after_every_unlimited_key() {
         let far_future = now_ms() + 1_000_000;
         let mut disabled = key_of_type(5, KeyType::ML_DSA_65);
         {
             use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
             disabled.set_disabled_at(5);
         }
-        let identity = identity(vec![
+        let pick_unbound = |identity: &Identity| {
+            unbound_authentication_key(identity, &KeyFilter(|_| true), &LEVELS, &SIGNING_KEY_TYPES)
+                .unwrap()
+                .map(|key| key.id())
+        };
+        let with_unlimited = identity(vec![
             bound_key(
                 1,
                 SecurityLevel::HIGH,
@@ -589,43 +612,63 @@ mod tests {
             key_of_type(4, KeyType::SLH_DSA_SHA2_128S),
             disabled,
         ]);
-        let pick_unbound = |allow_limits: bool| {
-            unbound_authentication_key(
-                &identity,
-                &KeyFilter(|_| true),
-                &LEVELS,
-                &SIGNING_KEY_TYPES,
-                allow_limits,
-            )
-            .unwrap()
-            .map(|key| key.id())
-        };
-        // Without limits: the bound ECDSA key 1, the limited key 2 and the expired key 3
-        // are passed over for the unbound unlimited key 4.
-        assert_eq!(pick_unbound(false), Some(4));
-        // With limits allowed, an unlimited key still comes first.
-        assert_eq!(pick_unbound(true), Some(4));
+        assert_eq!(pick_unbound(&with_unlimited), Some(4));
         let only_limited = identity_of_keys(vec![
             key_of_type(2, KeyType::ML_DSA_65).with_limits(None, Some(far_future)),
             key_of_type(3, KeyType::ML_DSA_65).with_limits(None, Some(1)),
         ]);
-        let pick_only_limited = |allow_limits: bool| {
-            unbound_authentication_key(
-                &only_limited,
-                &KeyFilter(|_| true),
-                &LEVELS,
-                &SIGNING_KEY_TYPES,
-                allow_limits,
-            )
-            .unwrap()
-            .map(|key| key.id())
-        };
-        assert_eq!(pick_only_limited(false), None);
         assert_eq!(
-            pick_only_limited(true),
+            pick_unbound(&only_limited),
             Some(2),
             "the expired key 3 is skipped"
         );
+    }
+
+    /// A token transition takes a key bound to the token's own contract, as Platform
+    /// authorizes, and passes over a key bound to another contract, a key bound to a document
+    /// type (never a token operation) and a group-bound key.
+    #[test]
+    fn should_take_a_key_bound_to_the_tokens_own_contract() {
+        let bound = |id: KeyID, bounds: ContractBounds| {
+            bound_key(id, SecurityLevel::CRITICAL, Some(bounds))
+        };
+        let identity = identity(vec![
+            bound(
+                1,
+                ContractBounds::SingleContract {
+                    id: Identifier::from(OTHER_CONTRACT),
+                },
+            ),
+            bound(
+                2,
+                ContractBounds::SingleContractDocumentType {
+                    id: Identifier::from(CONTRACT),
+                    document_type_name: DOCUMENT_TYPE.to_string(),
+                },
+            ),
+            bound(
+                3,
+                ContractBounds::ContractGroup {
+                    id: Identifier::from([0x77; 32]),
+                },
+            ),
+            bound(
+                4,
+                ContractBounds::SingleContract {
+                    id: Identifier::from(CONTRACT),
+                },
+            ),
+        ]);
+        let chosen = token_authentication_key(
+            &identity,
+            &KeyFilter(|_| true),
+            Identifier::from(CONTRACT),
+            &[SecurityLevel::CRITICAL],
+            &SIGNING_KEY_TYPES,
+        )
+        .unwrap()
+        .map(|key| key.id());
+        assert_eq!(chosen, Some(4));
     }
 
     /// A DPNS registration signs the preorder and the domain with one key: a lower-id
