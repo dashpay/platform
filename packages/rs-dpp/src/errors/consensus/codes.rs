@@ -328,6 +328,7 @@ impl ErrorWithCode for SignatureError {
             Self::PublicKeyWithLimitsCannotUpdateKeyLimitsError(_) => 20017,
             Self::PublicKeyWithLimitsCannotSignDataContractTransitionError(_) => 20018,
             Self::BasicMLDSAError(_) => 20019,
+            Self::BasicSLHDSAError(_) => 20020,
         }
     }
 }

@@ -690,6 +690,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     "ML-KEM keys are not derived from the wallet and cannot sign".to_string(),
                 ));
             }
+            KeyType::SLH_DSA_SHA2_128S => {
+                return Err(PlatformWalletError::InvalidIdentityData(
+                    "SLH_DSA_SHA2_128S keys are not derived from the wallet".to_string(),
+                ));
+            }
         };
 
         let path = Self::identity_auth_derivation_path(

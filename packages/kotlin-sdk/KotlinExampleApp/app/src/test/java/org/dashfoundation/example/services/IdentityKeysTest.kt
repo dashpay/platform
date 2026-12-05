@@ -49,13 +49,17 @@ class IdentityKeysTest {
         assertEquals("ML_DSA_65", IdentityKeys.keyTypeName("5"))
         assertEquals("ML_KEM_768", IdentityKeys.keyTypeName("6"))
         assertEquals("ML_KEM_1024", IdentityKeys.keyTypeName("7"))
+        assertEquals("SLH_DSA_SHA2_128S", IdentityKeys.keyTypeName("8"))
         assertEquals("ML-DSA-65", IdentityKeys.keyTypeLabel("5"))
         assertEquals("ML-KEM-768", IdentityKeys.keyTypeLabel("6"))
         assertEquals("ML-KEM-1024", IdentityKeys.keyTypeLabel("ml_kem_1024"))
         assertEquals(6, KeyType.ML_KEM_768.ffiValue)
         assertEquals(7, KeyType.ML_KEM_1024.ffiValue)
+        assertEquals("SLH-DSA-SHA2-128s", IdentityKeys.keyTypeLabel("8"))
+        assertEquals("SLH-DSA-SHA2-128s", IdentityKeys.keyTypeLabel("slh_dsa_sha2_128s"))
+        assertEquals(8, KeyType.SLH_DSA_SHA2_128S.ffiValue)
         // The next number names no key type yet.
-        assertEquals("Type 8", IdentityKeys.keyTypeLabel("8"))
+        assertEquals("Type 9", IdentityKeys.keyTypeLabel("9"))
     }
 
     @Test
