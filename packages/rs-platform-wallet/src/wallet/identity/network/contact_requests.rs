@@ -1,7 +1,7 @@
 //! DashPay contact request lifecycle: send, sync, accept, reject.
 
-use super::signing_key::AvailableSigningKey;
 use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::document::DocumentV0Getters;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -1224,25 +1224,26 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .await?;
 
         // 5. Build the signing key reference for document signing.
-        let identity_public_key = sender_identity
-            // Contact-request send writes a document state transition,
-            // which DPP requires to be signed by a HIGH-or-stricter
-            // authentication key. MASTER is rejected on document writes.
-            .available_signing_key(
-                signer,
-                Purpose::AUTHENTICATION,
-                &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
-                &SIGNING_KEY_TYPES,
-                false,
-            )?
-            .cloned()
-            .ok_or_else(|| {
-                PlatformWalletError::InvalidIdentityData(
-                    "Sender identity has no HIGH or CRITICAL authentication key \
+        // Contact-request send writes a document state transition, which
+        // DPP requires to be signed by a HIGH-or-stricter authentication key
+        // whose contract bounds allow a DashPay `contactRequest`. MASTER is
+        // rejected on document writes.
+        let identity_public_key = usable_authentication_key(
+            &sender_identity,
+            signer,
+            dashpay_contract()?.id(),
+            "contactRequest",
+            &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
+            &SIGNING_KEY_TYPES,
+        )?
+        .cloned()
+        .ok_or_else(|| {
+            PlatformWalletError::InvalidIdentityData(
+                "Sender identity has no HIGH or CRITICAL authentication key \
                      (required for document state transitions)"
-                        .to_string(),
-                )
-            })?;
+                    .to_string(),
+            )
+        })?;
 
         // 6. Client-side ECDH via the signer: the shared secret is derived in
         //    the signer (scalar at `sender_enc_path`) against the recipient's

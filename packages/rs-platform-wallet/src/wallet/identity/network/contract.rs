@@ -26,7 +26,6 @@
 //!     the rs-sdk-ffi path — classic stack-guard fingerprint, not
 //!     memory unsafety.
 
-use super::signing_key::AvailableSigningKey;
 use async_trait::async_trait;
 
 use dpp::address_funds::AddressWitness;
@@ -35,7 +34,7 @@ use dpp::data_contract::config::v2::DataContractConfigGettersV2;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::INITIAL_DATA_CONTRACT_VERSION;
 use dpp::identity::signer::Signer;
-use dpp::identity::{IdentityPublicKey, PartialIdentity, Purpose, SecurityLevel};
+use dpp::identity::{IdentityPublicKey, PartialIdentity, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
@@ -165,25 +164,24 @@ impl IdentityWallet {
                 .map(|m| m.identity.clone())
                 .ok_or(PlatformWalletError::IdentityNotFound(*owner_identity_id))?;
             drop(wm);
-            // Contract create requires a CRITICAL AUTHENTICATION key;
-            // DPP rejects HIGH / MEDIUM keys on this state-transition
-            // shape.
-            identity
-                .available_signing_key(
-                    signer,
-                    Purpose::AUTHENTICATION,
-                    &[SecurityLevel::CRITICAL],
-                    &SIGNING_KEY_TYPES,
-                    false,
-                )?
-                .ok_or_else(|| {
-                    PlatformWalletError::InvalidIdentityData(
-                        "No CRITICAL authentication key found on owner identity \
+            // Contract create requires a CRITICAL AUTHENTICATION key
+            // with no contract bounds and no limits; Platform refuses any
+            // other on this state-transition shape.
+            unbound_authentication_key(
+                &identity,
+                signer,
+                &[SecurityLevel::CRITICAL],
+                &SIGNING_KEY_TYPES,
+                false,
+            )?
+            .ok_or_else(|| {
+                PlatformWalletError::InvalidIdentityData(
+                    "No CRITICAL authentication key found on owner identity \
                          (required to sign a contract-create state transition)"
-                            .to_string(),
-                    )
-                })?
-                .clone()
+                        .to_string(),
+                )
+            })?
+            .clone()
         };
 
         // Protocol-required config version. Since protocol v12 the
@@ -402,25 +400,23 @@ impl IdentityWallet {
                 .map(|m| m.identity.clone())
                 .ok_or(PlatformWalletError::IdentityNotFound(*owner_identity_id))?;
             drop(wm);
-            // Contract update requires the same CRITICAL
-            // AUTHENTICATION key as create; DPP rejects HIGH / MEDIUM
-            // keys on this state-transition shape.
-            identity
-                .available_signing_key(
-                    signer,
-                    Purpose::AUTHENTICATION,
-                    &[SecurityLevel::CRITICAL],
-                    &SIGNING_KEY_TYPES,
-                    false,
-                )?
-                .ok_or_else(|| {
-                    PlatformWalletError::InvalidIdentityData(
-                        "No CRITICAL authentication key found on owner identity \
+            // Contract update requires the same key as create: CRITICAL
+            // AUTHENTICATION, no contract bounds, no limits.
+            unbound_authentication_key(
+                &identity,
+                signer,
+                &[SecurityLevel::CRITICAL],
+                &SIGNING_KEY_TYPES,
+                false,
+            )?
+            .ok_or_else(|| {
+                PlatformWalletError::InvalidIdentityData(
+                    "No CRITICAL authentication key found on owner identity \
                          (required to sign a contract-update state transition)"
-                            .to_string(),
-                    )
-                })?
-                .clone()
+                        .to_string(),
+                )
+            })?
+            .clone()
         };
 
         // 2 + 3. Fetch the live contract and build the contract the

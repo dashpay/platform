@@ -6,6 +6,7 @@ use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult};
 use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dash_sdk::dpp::identity::signer::Signer;
 use dash_sdk::dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+use dash_sdk::dpp::ProtocolError;
 use simple_signer::SingleKeySigner;
 use zeroize::Zeroizing;
 
@@ -139,9 +140,11 @@ pub unsafe extern "C" fn dash_sdk_identity_private_key_signs_key_type(key_type: 
 /// of another key gives an error, not a signature Platform would refuse.
 ///
 /// On success the result carries a [`DashSDKSignature`], to be freed with
-/// [`dash_sdk_signature_free`]. Errors:
+/// [`dash_sdk_signature_free`], as the one [`dash_sdk_signer_sign`] gives: `dash_sdk_result_free`
+/// does not free it. Errors:
 /// - `InvalidParameter`: a null pointer, a byte that is no key type, or a key type
-///   [`dash_sdk_identity_private_key_signs_key_type`] refuses.
+///   [`dash_sdk_identity_private_key_signs_key_type`] refuses (dpp's
+///   `InvalidIdentityPublicKeyTypeError`).
 /// - `CryptoError`: a private key that is not the key's, of the wrong size, or a failed
 ///   signature.
 ///
@@ -149,8 +152,8 @@ pub unsafe extern "C" fn dash_sdk_identity_private_key_signs_key_type(key_type: 
 ///
 /// # Safety
 /// - `public_key_data` must point to `public_key_data_len` readable bytes.
-/// - `private_key` must point to `private_key_len` readable bytes. They are copied into a
-///   buffer that is zeroed before this returns; the caller zeroes its own copy.
+/// - `private_key` must point to `private_key_len` readable bytes. They are read in place and
+///   not copied; the caller zeroes them.
 /// - `data` must point to `data_len` readable bytes, or be null with `data_len == 0`.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -176,15 +179,8 @@ pub unsafe extern "C" fn dash_sdk_sign_with_identity_private_key(
             format!("{key_type} is no identity key type"),
         ));
     };
-    if !key_type.signs_with_private_key() {
-        return DashSDKResult::error(DashSDKError::new(
-            DashSDKErrorCode::InvalidParameter,
-            format!("A {key_type} key is not signed with a stored private key"),
-        ));
-    }
-
-    let private_key =
-        Zeroizing::new(std::slice::from_raw_parts(private_key, private_key_len).to_vec());
+    // Borrowed: the caller owns the private key and zeroes it.
+    let private_key = std::slice::from_raw_parts(private_key, private_key_len);
     let data: &[u8] = if data_len == 0 {
         &[]
     } else {
@@ -204,15 +200,19 @@ pub unsafe extern "C" fn dash_sdk_sign_with_identity_private_key(
         contract_bounds: None,
     });
 
-    match identity_public_key.sign_with_private_key(&private_key, data, network.into()) {
+    match identity_public_key.sign_with_private_key(private_key, data, network.into()) {
         Ok(signature) => {
-            let (signature, signature_len) = leak_binary_to_ptr(signature.to_vec());
+            let (signature, signature_len) = leak_binary_to_ptr(signature.0);
             let boxed = Box::new(DashSDKSignature {
                 signature,
                 signature_len,
             });
             DashSDKResult::success(Box::into_raw(boxed) as *mut std::os::raw::c_void)
         }
+        // dpp refuses a key type no private key signs for before it reads the private key.
+        Err(e @ ProtocolError::InvalidIdentityPublicKeyTypeError(_)) => DashSDKResult::error(
+            DashSDKError::new(DashSDKErrorCode::InvalidParameter, e.to_string()),
+        ),
         Err(e) => DashSDKResult::error(DashSDKError::new(
             DashSDKErrorCode::CryptoError,
             format!("Failed to sign for the {key_type} key: {e}"),
