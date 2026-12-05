@@ -1288,8 +1288,50 @@ describe('Update command', () => {
       expect(stderr).to.contain('uncertain');
       expect(stderr).to.contain('npm output');
       expect(stderr).to.contain('sudo npm install -g dashmate');
-      expect(stderr).to.contain('dashmate update --apply');
+      expect(stderr).to.contain(`dashmate update --apply --config ${config.getName()}`);
       expect(exit).to.have.been.calledOnceWithExactly(1);
+      expect(updateNode).not.to.have.been.called();
+      expect(spawn).not.to.have.been.called();
+    });
+
+    it('should refuse a handoff child whose version differs from DASHMATE_EXPECTED_VERSION', async () => {
+      process.env.DASHMATE_EXPECTED_VERSION = next;
+      command.argv = ['--apply'];
+      sandbox.stub(command, 'parse').resolves({ flags: { apply: true, format: 'plain' } });
+      const baseInit = sandbox.stub(BaseCommand.prototype, 'init').resolves();
+
+      try {
+        await expect(command.init()).to.be.rejectedWith(
+          `Expected dashmate ${next} after package upgrade, but ${DASHMATE_VERSION} started instead.`,
+        );
+        expect(baseInit).not.to.have.been.called();
+      } finally {
+        delete process.env.DASHMATE_EXPECTED_VERSION;
+      }
+    });
+
+    it('should pass DASHMATE_EXPECTED_VERSION to the handoff child', async () => {
+      await run({ upgrade: true });
+
+      const { env } = spawn.firstCall.args[2];
+      expect(env.DASHMATE_EXPECTED_VERSION).to.equal(next);
+    });
+
+    it('should not restart the node when apt refresh fails after accepting an interactive upgrade offer', async () => {
+      selectDeb();
+      updater.resolveUpdateCandidate.resolves(candidate());
+      updater.refreshAptLists.resolves({
+        state: 'unknown',
+        message: 'Could not refresh apt package lists',
+        output: 'Repository unreachable',
+        instructions: ['sudo apt-get update'],
+      });
+
+      await run({ format: 'plain' }, () => input.end('y\n'));
+
+      expect(stderr).to.contain('apt-update (package unchanged)');
+      expect(process.exitCode).to.equal(1);
+      expect(repository.write).not.to.have.been.called();
       expect(updateNode).not.to.have.been.called();
       expect(spawn).not.to.have.been.called();
     });
@@ -1427,6 +1469,7 @@ describe('Update command', () => {
           ...process.env,
           DASHMATE_HOME_DIR: homeDir.getPath(),
           DASHMATE_UPDATED_FROM: DASHMATE_VERSION,
+          DASHMATE_EXPECTED_VERSION: next,
           DASHMATE_PACKAGE_UPGRADED: '1',
         },
       });
