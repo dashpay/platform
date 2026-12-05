@@ -221,7 +221,10 @@ mod tests {
     #[test]
     fn should_empty_the_contract_cache_on_the_first_block_of_protocol_version_14() {
         let previous_version = PlatformVersion::get(13).expect("protocol 13");
-        let platform_version = PlatformVersion::latest();
+        // The version whose first block empties the cache. A later one may empty it for a
+        // reason of its own, as protocol version 16 does once it has rewritten the contracts
+        // in state, whichever events it runs
+        let platform_version = PlatformVersion::get(14).expect("protocol 14");
         let platform = TestPlatformBuilder::new()
             .with_initial_protocol_version(13)
             .build_with_mock_rpc()
