@@ -1,23 +1,42 @@
 //! Token set-price — configures the direct-purchase pricing schedule
 //! for `(contract, token_position)`. Group-gateable.
 //!
-//! The simple-form FFI takes a single `price_per_token`: a non-zero
-//! value is lifted into `TokenPricingSchedule::SinglePrice(price)`,
-//! while `0` clears the schedule (`None` — disables direct purchase).
-//! The richer `TokenPricingSchedule::SetPrices` variant (tiered /
-//! volume-discount pricing) is intentionally not surfaced through this
-//! entry point yet.
+//! Two external-signer entry points share one path:
+//!
+//! - [`IdentityWallet::token_set_price_schedule_with_external_signer`]
+//!   takes the schedule as rs-dpp defines it, so a tiered `SetPrices`
+//!   schedule (volume pricing) goes through unchanged. `None` clears the
+//!   schedule, which disables direct purchase.
+//! - [`IdentityWallet::token_set_price_with_external_signer`] is the
+//!   flat-price form: `0` clears the schedule, any other value becomes
+//!   `TokenPricingSchedule::SinglePrice(price)`.
+//!
+//! Neither checks the schedule. rs-dpp's structure validation owns those
+//! rules (it refuses an empty `SetPrices` map), and Platform's refusal
+//! comes back as the SDK error with its consensus code.
 
 use std::sync::Arc;
 
+use dash_sdk::platform::tokens::builders::set_price::TokenChangeDirectPurchasePriceTransitionBuilder;
+use dash_sdk::platform::tokens::transitions::SetPriceResult;
 use dpp::data_contract::{DataContract, TokenContractPosition};
+use dpp::fee::Credits;
+use dpp::group::GroupStateTransitionInfoStatus;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
+use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
+use dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::IdentityWallet;
+
+/// The schedule the flat-price form stands for: `0` clears the schedule,
+/// any other value is one price for every amount.
+fn flat_price_schedule(price_per_token: Credits) -> Option<TokenPricingSchedule> {
+    (price_per_token != 0).then_some(TokenPricingSchedule::SinglePrice(price_per_token))
+}
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// Set price with a caller-supplied signer + key. Accepts the full
@@ -28,17 +47,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         data_contract: Arc<DataContract>,
         token_position: TokenContractPosition,
         identity_id: Identifier,
-        token_pricing_schedule: Option<dpp::tokens::token_pricing_schedule::TokenPricingSchedule>,
+        token_pricing_schedule: Option<TokenPricingSchedule>,
         signing_key: &IdentityPublicKey,
         signer: &S,
         public_note: Option<String>,
-        group_info: Option<dpp::group::GroupStateTransitionInfoStatus>,
-        options: Option<
-            dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions,
-        >,
-    ) -> Result<dash_sdk::platform::tokens::transitions::SetPriceResult, dash_sdk::Error> {
-        use dash_sdk::platform::tokens::builders::set_price::TokenChangeDirectPurchasePriceTransitionBuilder;
-
+        group_info: Option<GroupStateTransitionInfoStatus>,
+        options: Option<StateTransitionCreationOptions>,
+    ) -> Result<SetPriceResult, dash_sdk::Error> {
         let mut builder = TokenChangeDirectPurchasePriceTransitionBuilder::new(
             data_contract,
             token_position,
@@ -66,30 +81,23 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .await
     }
 
-    /// Set price with an external signer. Contract fetched internally.
-    /// `price_per_token == 0` clears the schedule (disables direct
-    /// purchase); any other value lifts to `SinglePrice`.
+    /// Set, replace or clear the pricing schedule with an external
+    /// signer. Contract fetched internally. `None` clears the schedule
+    /// (disables direct purchase); `Some` is sent as given, whether it is
+    /// a `SinglePrice` or a tiered `SetPrices` schedule.
     #[allow(clippy::too_many_arguments)]
-    pub async fn token_set_price_with_external_signer<S: Signer<IdentityPublicKey>>(
+    pub async fn token_set_price_schedule_with_external_signer<S: Signer<IdentityPublicKey>>(
         &self,
         identity_id: Identifier,
         token_contract_id: Identifier,
         token_position: TokenContractPosition,
-        price_per_token: u64,
+        pricing_schedule: Option<TokenPricingSchedule>,
         public_note: Option<String>,
-        group_info: Option<dpp::group::GroupStateTransitionInfoStatus>,
+        group_info: Option<GroupStateTransitionInfoStatus>,
         signer: &S,
-    ) -> Result<dash_sdk::platform::tokens::transitions::SetPriceResult, PlatformWalletError> {
-        use dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
-
+    ) -> Result<SetPriceResult, PlatformWalletError> {
         let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
         let signing_key = self.token_resolve_signing_key(&identity_id, signer).await?;
-
-        let pricing_schedule = if price_per_token == 0 {
-            None
-        } else {
-            Some(TokenPricingSchedule::SinglePrice(price_per_token))
-        };
 
         self.token_set_price_with_signer(
             data_contract,
@@ -106,5 +114,51 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         // Keeps the SDK error, so a consensus rejection reaches the FFI
         // boundary with its code instead of as rendered text.
         .map_err(|e| PlatformWalletError::token_operation_failed("set price", e))
+    }
+
+    /// Set a flat price with an external signer. Contract fetched
+    /// internally. `price_per_token == 0` clears the schedule (disables
+    /// direct purchase); any other value lifts to `SinglePrice`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn token_set_price_with_external_signer<S: Signer<IdentityPublicKey>>(
+        &self,
+        identity_id: Identifier,
+        token_contract_id: Identifier,
+        token_position: TokenContractPosition,
+        price_per_token: u64,
+        public_note: Option<String>,
+        group_info: Option<GroupStateTransitionInfoStatus>,
+        signer: &S,
+    ) -> Result<SetPriceResult, PlatformWalletError> {
+        self.token_set_price_schedule_with_external_signer(
+            identity_id,
+            token_contract_id,
+            token_position,
+            flat_price_schedule(price_per_token),
+            public_note,
+            group_info,
+            signer,
+        )
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_clear_the_schedule_for_a_zero_flat_price() {
+        assert_eq!(flat_price_schedule(0), None);
+    }
+
+    #[test]
+    fn should_lift_a_non_zero_flat_price_to_a_single_price() {
+        for price in [1, 4_200, u64::MAX] {
+            assert_eq!(
+                flat_price_schedule(price),
+                Some(TokenPricingSchedule::SinglePrice(price))
+            );
+        }
     }
 }
