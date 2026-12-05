@@ -48,21 +48,21 @@ pub struct AddressWitnessVerificationOperations {
     pub public_key_hash_blocks: u16,
 }
 
+/// The number of blocks SHA-256 processes for a message of `len` bytes: the message, one
+/// byte of padding and the eight bytes of its length, in blocks of 64 bytes.
+pub(crate) fn sha256_blocks(len: usize) -> u16 {
+    u16::try_from((len + 9).div_ceil(64)).unwrap_or(u16::MAX)
+}
+
 impl AddressWitnessVerificationOperations {
     /// Create a new empty operations tracker
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// The number of blocks SHA-256 processes for a message of `len` bytes: the message, one
-    /// byte of padding and the eight bytes of its length, in blocks of 64 bytes.
-    pub fn sha256_blocks(len: usize) -> u16 {
-        u16::try_from((len + 9).div_ceil(64)).unwrap_or(u16::MAX)
-    }
-
     /// Counts one signature of a key of a `P2pqsh` set, by its key type. The keys of a set
     /// sign the signable bytes as they are, so no hash of the message is counted.
-    pub fn count_key_set_signature(&mut self, key_type: KeyType) {
+    pub(crate) fn count_key_set_signature(&mut self, key_type: KeyType) {
         let count = self
             .keyed_signature_verifications
             .entry(key_type)
@@ -108,7 +108,7 @@ impl AddressWitnessVerificationOperations {
     pub fn for_p2pqkh(public_key: &AddressPublicKey) -> Self {
         Self {
             keyed_signature_verifications: [(public_key.key_type(), 1)].into(),
-            public_key_hash_blocks: Self::sha256_blocks(public_key.hashed_size()),
+            public_key_hash_blocks: public_key.hash_blocks(),
             ..Default::default()
         }
     }

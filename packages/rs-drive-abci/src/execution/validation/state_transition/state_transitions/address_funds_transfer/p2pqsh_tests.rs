@@ -19,7 +19,7 @@ use dpp::dashcore::hashes::{sha256t, Hash, HashEngine};
 use dpp::fee::fee_result::FeeResult;
 use dpp::fee::Credits;
 use dpp::identity::KeyType;
-use dpp::platform_value::Bytes32;
+use dpp::platform_value::{BinaryData, Bytes32};
 use dpp::prelude::AddressNonce;
 use dpp::serialization::{PlatformSerializable, Signable};
 use dpp::state_transition::address_funds_transfer_transition::methods::AddressFundsTransferTransitionMethodsV0;
@@ -61,12 +61,67 @@ async fn transfer(
     .expect("should create signed transition")
 }
 
-fn first_witness_mut(transition: &mut StateTransition) -> &mut AddressWitness {
+/// A transfer of [`AMOUNT`] from `input` to `output`, the fee taken from the input, with the
+/// witness `witness` makes of its signable bytes.
+fn transfer_with_witness(
+    input: PlatformAddress,
+    output: PlatformAddress,
+    witness: impl FnOnce(&[u8]) -> AddressWitness,
+) -> StateTransition {
+    let mut transition = AddressFundsTransferTransitionV0 {
+        inputs: [(input, (1, AMOUNT))].into(),
+        outputs: [(output, AMOUNT)].into(),
+        fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+        user_fee_increase: 0,
+        input_witnesses: vec![],
+    };
+    let signable_bytes = StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(
+        transition.clone(),
+    ))
+    .signable_bytes()
+    .expect("expected signable bytes");
+    transition.input_witnesses = vec![witness(&signable_bytes)];
+    StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(transition))
+}
+
+/// The hash of the address of the set of `threshold` and `keys`, each a key type and a key
+/// hash, hashed by hand: `AddressKeySet::new` does not build a set that breaks its rules.
+fn set_hash_by_hand(threshold: u8, keys: &[(KeyType, [u8; 32])]) -> [u8; 32] {
+    let mut engine = sha256t::Hash::<P2pqshHashTag>::engine();
+    engine.input(&[threshold, keys.len() as u8]);
+    for (key_type, key_hash) in keys {
+        engine.input(&[*key_type as u8]);
+        engine.input(key_hash);
+    }
+    sha256t::Hash::<P2pqshHashTag>::from_engine(engine).to_byte_array()
+}
+
+/// The witness of `address`, an input of `transition`.
+fn witness_mut<'a>(
+    transition: &'a mut StateTransition,
+    address: &PlatformAddress,
+) -> &'a mut AddressWitness {
     let StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(v0)) = transition
     else {
         panic!("expected an address funds transfer");
     };
-    &mut v0.input_witnesses[0]
+    let index = v0
+        .inputs
+        .keys()
+        .position(|input| input == address)
+        .expect("expected the address to be an input");
+    &mut v0.input_witnesses[index]
+}
+
+/// The signature of the first key of a `P2pqsh` witness, which signs.
+fn first_key_signature_mut(witness: &mut AddressWitness) -> &mut BinaryData {
+    let AddressWitness::P2pqsh { keys, .. } = witness else {
+        panic!("expected a P2pqsh witness");
+    };
+    let P2pqshKeyWitness::Signature { signature, .. } = &mut keys[0] else {
+        panic!("expected the first key to sign");
+    };
+    signature
 }
 
 /// Runs `transition` in a block of its own and commits it.
@@ -167,50 +222,40 @@ async fn should_refuse_a_p2pqsh_witness_of_a_set_holding_an_ecdsa_secp256k1_key(
     let ml_dsa_key_hash =
         AddressKeySet::key_hash(ML_DSA, &ml_dsa_public_key).expect("expected a key hash");
     let ecdsa_key_hash = [1; 32];
-    // The address of the set, hashed by hand: `AddressKeySet::new` does not build the set.
-    let mut engine = sha256t::Hash::<P2pqshHashTag>::engine();
-    engine.input(&[1, 2, KeyType::ECDSA_SECP256K1 as u8]);
-    engine.input(&ecdsa_key_hash);
-    engine.input(&[ML_DSA as u8]);
-    engine.input(&ml_dsa_key_hash);
-    let input = PlatformAddress::P2pqsh(
-        sha256t::Hash::<P2pqshHashTag>::from_engine(engine).to_byte_array(),
+    let address_hash = set_hash_by_hand(
+        1,
+        &[
+            (KeyType::ECDSA_SECP256K1, ecdsa_key_hash),
+            (ML_DSA, ml_dsa_key_hash),
+        ],
     );
+    let input = PlatformAddress::P2pqsh(address_hash);
     let output = PlatformAddress::P2pqkh([9; 32]);
     setup_address_with_balance(&mut platform, input, 0, STARTING_BALANCE);
 
-    let mut transition = AddressFundsTransferTransitionV0 {
-        inputs: [(input, (1, AMOUNT))].into(),
-        outputs: [(output, AMOUNT)].into(),
-        fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
-        user_fee_increase: 0,
-        input_witnesses: vec![],
-    };
-    let signable_bytes = StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(
-        transition.clone(),
-    ))
-    .signable_bytes()
-    .expect("expected signable bytes");
-    transition.input_witnesses = vec![AddressWitness::P2pqsh {
-        threshold: 1,
-        keys: vec![
-            P2pqshKeyWitness::Hash {
-                key_type: KeyType::ECDSA_SECP256K1,
-                key_hash: Bytes32::new(ecdsa_key_hash),
-            },
-            P2pqshKeyWitness::Signature {
-                key_type: ML_DSA,
-                public_key: ml_dsa_public_key.into(),
-                signature: AddressKeySet::sign(ML_DSA, &ml_dsa_seed, &signable_bytes)
+    let transition =
+        transfer_with_witness(input, output, |signable_bytes| AddressWitness::P2pqsh {
+            threshold: 1,
+            keys: vec![
+                P2pqshKeyWitness::Hash {
+                    key_type: KeyType::ECDSA_SECP256K1,
+                    key_hash: Bytes32::new(ecdsa_key_hash),
+                },
+                P2pqshKeyWitness::Signature {
+                    key_type: ML_DSA,
+                    public_key: ml_dsa_public_key.into(),
+                    signature: AddressKeySet::sign(
+                        ML_DSA,
+                        &ml_dsa_seed,
+                        &address_hash,
+                        signable_bytes,
+                    )
                     .expect("expected to sign")
                     .into(),
-            },
-        ],
-    }];
-    let message = refused_as_an_invalid_witness(
-        &platform,
-        StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(transition)),
-    );
+                },
+            ],
+        });
+    let message = refused_as_an_invalid_witness(&platform, transition);
     assert!(message.contains("does not take a key of type"), "{message}");
 
     // Nothing was charged and nothing moved.
@@ -219,6 +264,82 @@ async fn should_refuse_a_p2pqsh_witness_of_a_set_holding_an_ecdsa_secp256k1_key(
         Some((0, STARTING_BALANCE))
     );
     assert_eq!(balance_and_nonce(&platform, &output), None);
+}
+
+/// A set holding one key twice is refused, though it hashes to the address it spends from
+/// and both of its signatures are valid: one key would meet a threshold of two.
+#[tokio::test]
+async fn should_refuse_a_p2pqsh_witness_of_a_set_holding_a_key_twice() {
+    let mut platform = setup_platform();
+    let seed = [2; 32];
+    let public_key =
+        AddressKeySet::public_key_from_private_key(ML_DSA, &seed).expect("expected a public key");
+    let key_hash = AddressKeySet::key_hash(ML_DSA, &public_key).expect("expected a key hash");
+    let address_hash = set_hash_by_hand(2, &[(ML_DSA, key_hash), (ML_DSA, key_hash)]);
+    let input = PlatformAddress::P2pqsh(address_hash);
+    let output = PlatformAddress::P2pqkh([9; 32]);
+    setup_address_with_balance(&mut platform, input, 0, STARTING_BALANCE);
+
+    let transition = transfer_with_witness(input, output, |signable_bytes| {
+        let signing = P2pqshKeyWitness::Signature {
+            key_type: ML_DSA,
+            public_key: public_key.clone().into(),
+            signature: AddressKeySet::sign(ML_DSA, &seed, &address_hash, signable_bytes)
+                .expect("expected to sign")
+                .into(),
+        };
+        AddressWitness::P2pqsh {
+            threshold: 2,
+            keys: vec![signing.clone(), signing],
+        }
+    });
+    let message = refused_as_an_invalid_witness(&platform, transition);
+    assert!(message.contains("more than once"), "{message}");
+
+    // Nothing was charged and nothing moved.
+    assert_eq!(
+        balance_and_nonce(&platform, &input),
+        Some((0, STARTING_BALANCE))
+    );
+    assert_eq!(balance_and_nonce(&platform, &output), None);
+}
+
+/// Two sets that hold the same key, both inputs of one transfer: the signature the key made
+/// for one set, handed in for the other, is refused, so one signature does not count for
+/// both. With each set's own signature the transfer from both is applied.
+#[tokio::test]
+async fn should_refuse_a_signature_made_for_another_p2pqsh_set_holding_the_key() {
+    let mut platform = setup_platform();
+    let mut signer = TestAddressSigner::new();
+    let shared = (ML_DSA, [1; 32]);
+    let first = signer.add_p2pqsh(1, &[shared, (ML_DSA, [2; 32])]);
+    let second = signer.add_p2pqsh(1, &[shared, (ML_DSA, [3; 32])]);
+    let output = PlatformAddress::P2pqkh([9; 32]);
+    setup_address_with_balance(&mut platform, first, 0, STARTING_BALANCE);
+    setup_address_with_balance(&mut platform, second, 0, STARTING_BALANCE);
+
+    let signed = transfer(&signer, &[(first, 1), (second, 1)], output).await;
+    let mut forged = signed.clone();
+    let for_the_first = first_key_signature_mut(witness_mut(&mut forged, &first)).clone();
+    let for_the_second = first_key_signature_mut(witness_mut(&mut forged, &second));
+    assert_ne!(*for_the_second, for_the_first);
+    *for_the_second = for_the_first;
+    let message = refused_as_an_invalid_witness(&platform, forged);
+    assert!(
+        message.contains("signature verification failed"),
+        "{message}"
+    );
+    // Nothing was charged and nothing moved.
+    for input in [first, second] {
+        assert_eq!(
+            balance_and_nonce(&platform, &input),
+            Some((0, STARTING_BALANCE))
+        );
+    }
+    assert_eq!(balance_and_nonce(&platform, &output), None);
+
+    apply(&platform, signed);
+    assert_eq!(balance_and_nonce(&platform, &output), Some((0, 2 * AMOUNT)));
 }
 
 /// A key with a backup of another scheme: either spends.
@@ -270,7 +391,7 @@ async fn should_refuse_a_p2pqsh_witness_that_does_not_spend_from_its_address() {
         panic!("expected an address funds transfer");
     };
     let mut transition = transfer(&signer, &[(input, 1)], output).await;
-    *first_witness_mut(&mut transition) = from_other.input_witnesses[0].clone();
+    *witness_mut(&mut transition, &input) = from_other.input_witnesses[0].clone();
     let message = refused_as_an_invalid_witness(&platform, transition);
     assert!(
         message.contains("does not hash to the address"),
@@ -279,7 +400,7 @@ async fn should_refuse_a_p2pqsh_witness_that_does_not_spend_from_its_address() {
 
     // The witness with a lower threshold written into it.
     let mut transition = transfer(&signer, &[(input, 1)], output).await;
-    let AddressWitness::P2pqsh { threshold, .. } = first_witness_mut(&mut transition) else {
+    let AddressWitness::P2pqsh { threshold, .. } = witness_mut(&mut transition, &input) else {
         panic!("expected a P2pqsh witness");
     };
     *threshold = 1;
@@ -291,7 +412,7 @@ async fn should_refuse_a_p2pqsh_witness_that_does_not_spend_from_its_address() {
 
     // A signature of one key in the place of another's.
     let mut transition = transfer(&signer, &[(input, 1)], output).await;
-    let AddressWitness::P2pqsh { keys, .. } = first_witness_mut(&mut transition) else {
+    let AddressWitness::P2pqsh { keys, .. } = witness_mut(&mut transition, &input) else {
         panic!("expected a P2pqsh witness");
     };
     let P2pqshKeyWitness::Signature {
