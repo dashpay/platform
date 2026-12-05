@@ -181,24 +181,27 @@ async function pollDKGWindow(rpcClient, progressCallback, signal) {
  * @param {Object} [options]
  * @param {function(Object)} [options.progressCallback]
  * @param {number} [options.timeoutMs] Maximum time to wait before leaving the node running
+ * @param {AbortSignal} [options.signal] Cancel while the node is running
  * @return {Promise<void>}
  */
 export default async function waitForDKGWindowPass(rpcClient, {
-  progressCallback = () => {}, timeoutMs,
+  progressCallback = () => {}, timeoutMs, signal,
 } = {}) {
+  signal?.throwIfAborted();
   if (timeoutMs === undefined) {
-    await pollDKGWindow(rpcClient, progressCallback);
+    await pollDKGWindow(rpcClient, progressCallback, signal);
     return;
   }
 
   const controller = new AbortController();
+  const pollingSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   const deadline = performance.now() + timeoutMs;
   const timeout = createDkgWaitTimeoutError();
-  const elapsed = delay(timeoutMs, undefined, { signal: controller.signal }).then(() => {
+  const elapsed = delay(timeoutMs, undefined, { signal: pollingSignal }).then(() => {
     throw timeout;
   });
   try {
-    await Promise.race([pollDKGWindow(rpcClient, progressCallback, controller.signal), elapsed]);
+    await Promise.race([pollDKGWindow(rpcClient, progressCallback, pollingSignal), elapsed]);
     if (performance.now() >= deadline) {
       throw timeout;
     }

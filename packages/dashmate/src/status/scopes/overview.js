@@ -1,5 +1,6 @@
 import { NETWORK_LOCAL } from '../../constants.js';
 import { parseVersion } from '../../util/remoteInput.js';
+import { PACKAGE_STATE } from '../../update/upgradePackage.js';
 import { AUTO_UPDATE_STATE, readState } from '../../update/autoUpdateState.js';
 
 export function getAutoUpdateStatus(config, homeDir) {
@@ -21,8 +22,11 @@ export function getAutoUpdateStatus(config, homeDir) {
   }
   const name = config.getName?.();
   const configStatus = Object.hasOwn(state.configs ?? {}, name) ? state.configs[name] : null;
+  const packageState = state.package?.packageState;
   return {
     ...status,
+    ...(state.package?.outcome === 'failed' && Object.values(PACKAGE_STATE).includes(packageState)
+      ? { packageState } : {}),
     lastTickAt: typeof state.lastTickAt === 'string' ? state.lastTickAt : null,
     outcome: configStatus?.outcome ?? null,
     packageOutcome: state.package?.outcome ?? null,

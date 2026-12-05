@@ -9,15 +9,15 @@ import { INTERRUPTED_RESTART, RECOVERY_MESSAGE } from '../../update/autoUpdateSt
 import printObject from '../../printers/printObject.js';
 
 export function describeAutoUpdate({
-  mode, lastTickAt, outcome, newerOutsidePolicy, packageOutcome,
+  mode, lastTickAt, outcome, newerOutsidePolicy, packageOutcome, packageState,
 }) {
   const elapsed = Date.now() - Date.parse(lastTickAt);
   const check = Number.isFinite(elapsed)
     ? `last check ${Math.max(0, Math.floor(elapsed / 3600000))}h ago`
     : 'never checked';
   const status = outcome ? ` (${outcome.replaceAll('-', ' ')})` : '';
-  const shared = packageOutcome && packageOutcome !== outcome
-    ? ` · package ${packageOutcome.replaceAll('-', ' ')}` : '';
+  const shared = packageOutcome && (packageOutcome !== outcome || packageState)
+    ? ` · package ${packageOutcome.replaceAll('-', ' ')}${packageState ? ` (${packageState})` : ''}` : '';
   const outside = newerOutsidePolicy ? ` · ${newerOutsidePolicy} is outside this policy` : '';
   const interrupted = outcome === INTERRUPTED_RESTART ? ` · ${RECOVERY_MESSAGE}` : '';
   return `${mode} · ${check}${status}${shared}${outside}${interrupted}`;

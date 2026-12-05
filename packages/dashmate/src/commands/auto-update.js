@@ -15,10 +15,12 @@ import {
   applyUpdates, listRunningContainers, planUpdate, updatePackage,
 } from '../update/autoUpdatePhases.js';
 import { assertSupportedInstall, AUTO_UPDATE_REQUIREMENTS } from '../update/autoUpdateScheduler.js';
-import { AUTO_UPDATE_STATE, INTERRUPTED_RESTART } from '../update/autoUpdateState.js';
+import {
+  AUTO_UPDATE_STATE, INTERRUPTED_RESTART, recordPackageFailure,
+} from '../update/autoUpdateState.js';
 import {
   asUser, DEB_DASHMATE, DEB_STATE_DIR, lookupUser, prepareDebStateDirectory,
-  runPlan, spawnPhase, SUPERVISOR_ENV,
+  runPlan, spawnPhase, startFailureRecorder, SUPERVISOR_ENV, watchPhaseAbort,
 } from '../update/autoUpdateSupervisor.js';
 import { isUsableAbsolutePath } from '../update/npmRegistry.js';
 import readAutoUpdateConfigs from '../update/readAutoUpdateConfigs.js';
@@ -27,7 +29,7 @@ import rootApplyHome from '../update/rootApplyHome.js';
 import upgradePackage, { ensureRootAccess, PACKAGE_STATE, refreshAptLists } from '../update/upgradePackage.js';
 import resolveUpdateCandidate from '../update/resolveUpdateCandidate.js';
 
-// Keep half an hour for stop and start after the last safe stop boundary.
+// Keep three quarters of an hour for stop and start after the last safe stop boundary.
 const STOP_BUDGET_MS = 5 * 3600000;
 
 export default class AutoUpdateCommand extends BaseCommand {
@@ -41,8 +43,10 @@ export default class AutoUpdateCommand extends BaseCommand {
       options: Object.values(OUTPUT_FORMATS),
       default: OUTPUT_FORMATS.PLAIN,
     }),
-    phase: Flags.string({ hidden: true, options: ['plan', 'apply'], exclusive: ['user'] }),
+    phase: Flags.string({ hidden: true, options: ['plan', 'apply', 'record'], exclusive: ['user'] }),
   };
+
+  cancellation = new AbortController();
 
   async detectInstall() {
     return detectInstallMethod();
@@ -144,8 +148,12 @@ export default class AutoUpdateCommand extends BaseCommand {
     const invocation = this.invocation([
       'update', '--apply', `--config=${name}`, '--non-interactive', '--format', 'json', '--auto-update',
     ]);
-    const env = { ...this.environment, DASHMATE_AUTO_UPDATE_DEADLINE: String(deadline) };
-    const { code, stdout } = await spawnPhase(invocation, { env, capture: true });
+    const env = {
+      ...this.environment,
+      DASHMATE_AUTO_UPDATE_DEADLINE: String(deadline),
+      DASHMATE_AUTO_UPDATE_CONTROL_PIPE: '1',
+    };
+    const { code, stdout } = await spawnPhase(invocation, { env, capture: true, signal: this.cancellation.signal });
     let report;
     try {
       report = JSON.parse(stdout);
@@ -160,9 +168,10 @@ export default class AutoUpdateCommand extends BaseCommand {
     };
   }
 
-  async apply() {
-    const packageResult = JSON.parse(this.environment.DASHMATE_AUTO_UPDATE_PACKAGE ?? '{"outcome":"off"}');
-    const deadline = Number(this.environment.DASHMATE_AUTO_UPDATE_DEADLINE ?? (Date.now() + STOP_BUDGET_MS));
+  async apply({
+    packageResult = JSON.parse(this.environment.DASHMATE_AUTO_UPDATE_PACKAGE ?? '{"outcome":"off"}'),
+    deadline = Number(this.environment.DASHMATE_AUTO_UPDATE_DEADLINE ?? (Date.now() + STOP_BUDGET_MS)),
+  } = {}) {
     if (!Number.isSafeInteger(deadline) || deadline <= 0) {
       throw new Error('Invalid automatic update deadline.');
     }
@@ -178,6 +187,7 @@ export default class AutoUpdateCommand extends BaseCommand {
       stateFile: this.stateFile,
       dryRun: this.dryRun || !fs.existsSync(this.homeDir.getPath()),
       deadline,
+      signal: this.cancellation.signal,
     });
     this.report(status);
   }
@@ -213,8 +223,22 @@ export default class AutoUpdateCommand extends BaseCommand {
   }
 
   assertLock() {
-    if (this.lockLost) {
-      throw new Error('Lost the automatic update lock.');
+    this.cancellation.signal.throwIfAborted();
+  }
+
+  async recordFailure() {
+    this.log('ready');
+    process.stdin.setEncoding('utf8');
+    let input = '';
+    for await (const chunk of process.stdin) {
+      input += chunk;
+      if (input.length > 65536) {
+        throw new Error('Automatic update package status is too large.');
+      }
+    }
+    if (input && !this.dryRun && !this.homeAbsent && fs.existsSync(this.homeDir.getPath())) {
+      const { mode, packageResult } = JSON.parse(input);
+      recordPackageFailure(this.stateFile, mode, packageResult);
     }
   }
 
@@ -224,15 +248,39 @@ export default class AutoUpdateCommand extends BaseCommand {
       ? await runPlan(this.invocation(['auto-update', '--phase', 'plan']))
       : await this.plan();
     this.assertLock();
-    const packageResult = mode === 'off' ? { outcome: 'off' } : await this.packagePhase(mode);
+    const finishRecord = this.account && mode !== 'off' && !this.dryRun
+      ? await startFailureRecorder(this.invocation(['auto-update', '--phase', 'record']), { env: SUPERVISOR_ENV })
+      : null;
+    let packageResult;
+    let failed = false;
+    try {
+      this.assertLock();
+      packageResult = mode === 'off' ? { outcome: 'off' } : await this.packagePhase(mode);
+      this.assertLock();
+      failed = packageResult.outcome === 'failed'
+        || (packageResult.outcome === 'unknown' && packageResult.packageState !== PACKAGE_STATE.UNCHANGED);
+      if (failed) {
+        this.report({
+          mode, outcome: 'failed', package: packageResult, configs: {},
+        });
+      }
+    } finally {
+      if (finishRecord) {
+        await finishRecord(failed ? { mode, packageResult } : null);
+      }
+    }
     this.assertLock();
-    if (packageResult.outcome === 'failed'
-      || (packageResult.outcome === 'unknown' && packageResult.packageState !== PACKAGE_STATE.UNCHANGED)) {
-      this.report({
-        mode, outcome: 'failed', package: packageResult, configs: {},
-      });
+    if (failed) {
+      if (!this.account && !this.dryRun) {
+        recordPackageFailure(this.stateFile, mode, packageResult);
+      }
       return;
     }
+    if (!this.deb && packageResult.outcome !== 'upgraded') {
+      await this.apply({ packageResult, deadline });
+      return;
+    }
+
     const environment = {
       ...this.environment,
       DASHMATE_AUTO_UPDATE_PACKAGE: JSON.stringify(packageResult),
@@ -242,7 +290,10 @@ export default class AutoUpdateCommand extends BaseCommand {
       'auto-update', '--phase', 'apply', '--format', this.parsedFlags.format,
       ...(this.dryRun ? ['--dry-run'] : []),
     ], environment);
-    const { code } = await spawnPhase(invocation, { env: this.account ? SUPERVISOR_ENV : environment });
+    const { code } = await spawnPhase(invocation, {
+      env: this.account ? SUPERVISOR_ENV : environment,
+      signal: this.cancellation.signal,
+    });
     this.assertLock();
     process.exitCode = code;
   }
@@ -253,18 +304,27 @@ export default class AutoUpdateCommand extends BaseCommand {
       this.log(this.homeAbsent ? 'off' : await this.plan());
       return;
     }
+    if (phase === 'record') {
+      await this.recordFailure();
+      return;
+    }
     if (this.homeAbsent || (!this.deb && !fs.existsSync(this.homeDir.getPath()))) {
       this.report({
         mode: 'off', outcome: 'off', package: { outcome: 'off' }, configs: {},
       });
       return;
     }
-    if (phase === 'apply') {
-      await this.apply();
-      return;
-    }
-    if (this.dryRun) {
-      await this.tick();
+    if (phase === 'apply' || this.dryRun) {
+      const cleanup = watchPhaseAbort(this.cancellation, { pipe: phase === 'apply' });
+      try {
+        if (phase === 'apply') {
+          await this.apply();
+        } else {
+          await this.tick();
+        }
+      } finally {
+        cleanup();
+      }
       return;
     }
 
@@ -280,7 +340,10 @@ export default class AutoUpdateCommand extends BaseCommand {
         realpath: false,
         retries: 0,
         stale: 60000,
-        onCompromised: () => { this.lockLost = true; },
+        onCompromised: () => {
+          this.lockLost = true;
+          this.cancellation.abort(new Error('Lost the automatic update lock.'));
+        },
       });
     } catch (error) {
       if (error.code === 'ELOCKED') {
@@ -288,9 +351,11 @@ export default class AutoUpdateCommand extends BaseCommand {
       }
       throw error;
     }
+    const cleanup = watchPhaseAbort(this.cancellation);
     try {
       await this.tick();
     } finally {
+      cleanup();
       if (!this.lockLost) {
         await release();
       }

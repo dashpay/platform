@@ -86,14 +86,108 @@ export async function runPlan({ file, args }, execute = execFile) {
   return readPlanMode(reply.stdout);
 }
 
-export function spawnPhase({ file, args }, { env, capture = false }) {
+export function watchPhaseAbort(controller, { pipe = false, signals = true } = {}) {
+  let pendingSignal;
+  const stop = () => {
+    clearInterval(pendingSignal);
+    controller.abort(new Error('Automatic update cancelled.'));
+  };
+  const events = signals ? ['SIGINT', 'SIGTERM', 'SIGHUP'] : [];
+  // Signalling runuser directly can kill its child before a restart completes.
+  // The control pipe lets the actual phase receive SIGTERM instead.
+  const onEnd = signals ? () => {
+    if (!controller.signal.aborted) {
+      // Signal handlers alone do not keep Node alive after stdin closes.
+      pendingSignal = setInterval(() => {}, 1000);
+      process.kill(process.pid, 'SIGTERM');
+    }
+  } : stop;
+  events.forEach((event) => process.on(event, stop));
+  if (pipe) {
+    process.stdin.once('end', onEnd);
+    process.stdin.resume();
+  }
+  return () => {
+    clearInterval(pendingSignal);
+    events.forEach((event) => process.removeListener(event, stop));
+    if (pipe) {
+      process.stdin.removeListener('end', onEnd);
+      process.stdin.pause();
+    }
+  };
+}
+
+// Start the writer using the current package. A failed replacement may leave
+// no executable for starting it afterwards.
+export async function startFailureRecorder({ file, args }, { env } = {}) {
+  const child = childProcess.spawn(file, args, {
+    cwd: '/', env, stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const finished = new Promise((resolve) => {
+    child.once('error', () => resolve(1));
+    child.once('close', (code) => resolve(code ?? 1));
+  });
+  child.stdin.on('error', () => {});
+  child.stdout.setEncoding('utf8');
+  let timer;
+  try {
+    await Promise.race([
+      new Promise((resolve, reject) => {
+        let output = '';
+        const onData = (chunk) => {
+          output += chunk;
+          if (output === 'ready\n') {
+            child.stdout.removeListener('data', onData);
+            resolve();
+          } else if (!'ready\n'.startsWith(output)) {
+            child.stdout.removeListener('data', onData);
+            reject(new Error('Invalid package failure recorder response.'));
+          }
+        };
+        child.stdout.on('data', onData);
+        timer = setTimeout(() => reject(new Error('The package failure recorder did not start.')), 15000);
+      }),
+      finished.then(() => { throw new Error('The package failure recorder exited before it was ready.'); }),
+    ]);
+  } catch (error) {
+    child.stdin.destroy();
+    child.kill();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+  return async (failure) => {
+    child.stdin.end(failure ? JSON.stringify(failure) : undefined);
+    try {
+      const code = await Promise.race([
+        finished,
+        new Promise((resolve) => {
+          timer = setTimeout(() => {
+            child.kill();
+            resolve(1);
+          }, 15000);
+        }),
+      ]);
+      if (code !== 0) {
+        throw new Error('Could not finish writing automatic update package status.');
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+
+export function spawnPhase({ file, args }, { env, capture = false, signal }) {
+  signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = childProcess.spawn(file, args, {
-      cwd: '/', env, stdio: ['ignore', capture ? 'pipe' : 'inherit', 'inherit'],
+      cwd: '/', env, stdio: [signal ? 'pipe' : 'ignore', capture ? 'pipe' : 'inherit', 'inherit'],
     });
-    const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
-    const handlers = signals.map((signal) => () => child.kill(signal));
-    signals.forEach((signal, index) => process.on(signal, handlers[index]));
+    const stop = () => child.stdin.end();
+    if (signal) {
+      child.stdin.on('error', () => {});
+      signal.addEventListener('abort', stop, { once: true });
+    }
 
     let stdout = '';
     if (capture) {
@@ -101,7 +195,11 @@ export function spawnPhase({ file, args }, { env, capture = false }) {
       child.stdout.on('data', (chunk) => {
         stdout += chunk;
         if (stdout.length > 1024 * 1024) {
-          child.kill();
+          if (signal) {
+            stop();
+          } else {
+            child.kill();
+          }
           child.stdout.destroy();
         }
       });
@@ -109,7 +207,7 @@ export function spawnPhase({ file, args }, { env, capture = false }) {
 
     child.once('error', reject);
     child.once('close', (code) => {
-      signals.forEach((signal, index) => process.removeListener(signal, handlers[index]));
+      signal?.removeEventListener('abort', stop);
       resolve({ code: code ?? 1, stdout });
     });
   });

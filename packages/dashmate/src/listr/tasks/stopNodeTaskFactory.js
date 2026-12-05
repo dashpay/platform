@@ -152,6 +152,7 @@ export default function stopNodeTaskFactory(
           try {
             await waitForDKGWindowPass(rpcClient, {
               timeoutMs: ctx.dkgTimeoutMs?.(),
+              signal: ctx.dkgSignal,
               // Without a terminal, every output change is printed as a new line,
               // so the output changes only when there is something new to say.
               progressCallback: (status) => {

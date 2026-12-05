@@ -113,6 +113,44 @@ describe('auto-update', () => {
     expect(supervisor.readPlanMode('patch\n')).to.equal('patch');
   });
 
+  it('should start the package failure recorder before the package result is known', async () => {
+    const output = path.join(directory, 'report.json');
+    const record = await supervisor.startFailureRecorder({
+      file: process.execPath,
+      args: ['--input-type=module', '--eval', `
+        import fs from 'node:fs';
+        process.stdout.write('ready\\n');
+        let input = '';
+        for await (const chunk of process.stdin) input += chunk;
+        fs.writeFileSync(process.argv[1], input);
+      `, output],
+    });
+    expect(fs.existsSync(output)).to.equal(false);
+    const failure = { mode: 'patch', packageResult: { outcome: 'failed', packageState: 'unapproved' } };
+    await record(failure);
+    expect(JSON.parse(fs.readFileSync(output, 'utf8'))).to.deep.equal(failure);
+  });
+
+  it('should let a child finish after forwarding cancellation across its control pipe', async () => {
+    const controller = new AbortController();
+    const supervisorModule = new URL('../../../src/update/autoUpdateSupervisor.js', import.meta.url).href;
+    const child = supervisor.spawnPhase({
+      file: process.execPath,
+      args: ['--input-type=module', '--eval', `
+        import { watchPhaseAbort } from ${JSON.stringify(supervisorModule)};
+        import { setTimeout as delay } from 'node:timers/promises';
+        const controller = new AbortController();
+        const cleanup = watchPhaseAbort(controller, { pipe: true });
+        await new Promise((resolve) => controller.signal.addEventListener('abort', resolve, { once: true }));
+        await delay(10);
+        cleanup();
+        process.stdout.write('restart finished');
+      `],
+    }, { signal: controller.signal, capture: true });
+    controller.abort();
+    expect(await child).to.deep.equal({ code: 0, stdout: 'restart finished' });
+  });
+
   const config = (network, mode) => ({
     get: (key) => ({ network, 'dashmate.autoUpdate.mode': mode }[key]),
   });
@@ -244,6 +282,57 @@ now: () => now,
     await phases.applyUpdates(configs, { ...options, deadline: 200 });
     expect(runApply.calledOnceWithExactly('b', 200)).to.equal(true);
     expect(state.readState(stateFile).nextConfig).to.equal('c');
+  });
+
+  it('should rotate the first restart attempt when every config defers', async () => {
+    for (const names of [['a', 'b'], ['a', 'b', 'c']]) {
+      const stateFile = path.join(directory, `state-${names.length}.json`);
+      const configs = names.map((name) => ({ ...config('testnet', 'major'), getName: () => name }));
+      const firstAttempts = [];
+      const options = {
+        stateFile,
+        listContainers: async () => ['core', 'dashmate_helper'].map((service) => ({
+          Labels: { 'com.docker.compose.service': service }, Image: 'dashpay/dashmate-helper:0.0.1',
+        })),
+        packageResult: { outcome: 'up-to-date' },
+        dryRun: false,
+      };
+      for (let tick = 0; tick < 3; tick += 1) {
+        const runApply = sinon.stub().resolves({ outcome: 'deferred' });
+        await phases.applyUpdates(configs, { ...options, runApply });
+        firstAttempts.push(runApply.firstCall.firstArg);
+        expect(state.readState(stateFile).nextConfig).to.equal(names[(tick + 1) % names.length]);
+      }
+      expect(firstAttempts).to.deep.equal(names.length === 2 ? ['a', 'b', 'a'] : ['a', 'b', 'c']);
+    }
+  });
+
+  it('should let a restart finish after lock loss without starting another or replacing the next tick’s status', async () => {
+    const stateFile = path.join(directory, 'state.json');
+    const configs = ['a', 'b'].map((name) => ({ ...config('testnet', 'major'), getName: () => name }));
+    const cancellation = new AbortController();
+    let finishedRestart = false;
+    const nextTickState = { outcome: 'up-to-date', mode: 'patch' };
+    const runApply = sinon.stub().callsFake(async () => {
+      cancellation.abort(new Error('Lost the automatic update lock.'));
+      state.writeState(stateFile, nextTickState);
+      await Promise.resolve();
+      finishedRestart = true;
+      return { outcome: 'restarted' };
+    });
+    await expect(phases.applyUpdates(configs, {
+      stateFile,
+      listContainers: async () => ['core', 'dashmate_helper'].map((service) => ({
+        Labels: { 'com.docker.compose.service': service }, Image: 'dashpay/dashmate-helper:0.0.1',
+      })),
+      runApply,
+      signal: cancellation.signal,
+      packageResult: { outcome: 'up-to-date' },
+      dryRun: false,
+    })).to.be.rejectedWith('Lost the automatic update lock');
+    expect(runApply.calledOnce).to.equal(true);
+    expect(finishedRestart).to.equal(true);
+    expect(state.readState(stateFile)).to.deep.equal(nextTickState);
   });
 
   it('should retain interrupted restart until all expected replicas are running', async () => {

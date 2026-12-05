@@ -178,7 +178,7 @@ export async function probeUpdatedNode(config, docker, dockerCompose, serviceLis
  */
 export default async function restartUpdatedNode(config, {
   docker, dockerCompose, getServiceList, homeDir, assertPlatformCanStart, assertGatewayCanStart,
-  checkConfigBeforeStop, restartNodeTask, flags, dkgTimeoutMs, onBeforeStop,
+  checkConfigBeforeStop, restartNodeTask, flags, dkgTimeoutMs, dkgSignal, onBeforeStop,
 }) {
   if (config.get('network') === NETWORK_LOCAL) {
     return {
@@ -276,7 +276,7 @@ export default async function restartUpdatedNode(config, {
     await tasks.run({
       isVerbose,
       isSafe: true,
-      ...(dkgTimeoutMs === undefined ? {} : { dkgTimeoutMs }),
+      ...(dkgTimeoutMs === undefined ? {} : { dkgTimeoutMs, dkgSignal }),
       isForce: undefined,
       platformOnly: false,
     });

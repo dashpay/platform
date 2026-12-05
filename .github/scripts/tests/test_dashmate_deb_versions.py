@@ -335,7 +335,7 @@ class RewriteDebVersionsTests(unittest.TestCase):
                 self.assertIn(directive, timer.splitlines())
             for directive in ['Type=oneshot', 'WorkingDirectory=/',
                               'ExecStart=/usr/bin/dashmate auto-update --user %i',
-                              'TimeoutStartSec=infinity']:
+                              'TimeoutStartSec=5h45m']:
                 self.assertIn(directive, service.splitlines())
             self.assertNotIn('StateDirectory=', service)
             postinst, mode = control_member(deb, 'postinst')

@@ -5,6 +5,9 @@ import BaseCommand from '../../../src/oclif/command/BaseCommand.js';
 import AutoUpdateCommand from '../../../src/commands/auto-update.js';
 import HomeDir from '../../../src/config/HomeDir.js';
 import createDIContainer from '../../../src/createDIContainer.js';
+import { describeAutoUpdate } from '../../../src/commands/status/index.js';
+import { getAutoUpdateStatus } from '../../../src/status/scopes/overview.js';
+import { writeState } from '../../../src/update/autoUpdateState.js';
 import { INSTALL_METHODS } from '../../../src/update/detectInstallMethod.js';
 
 describe('auto-update command', () => {
@@ -88,9 +91,18 @@ parsedFlags: { format: 'json' },
     }
   });
 
-  it('should halt the tick before launching an unverified replacement', async function it() {
+  it('should persist an unapproved replacement without launching apply', async function it() {
+    const homeDir = HomeDir.createTemp();
+    const stateFile = homeDir.joinPath('.auto-update.json');
     const command = new AutoUpdateCommand();
-    Object.assign(command, { deb: true, environment: {}, parsedFlags: { format: 'json' } });
+    Object.assign(command, {
+      deb: false, homeDir, stateFile, environment: {}, parsedFlags: { format: 'json' },
+    });
+    writeState(stateFile, {
+      outcome: 'up-to-date',
+      package: { outcome: 'up-to-date' },
+      configs: { testnet: { outcome: 'up-to-date' } },
+    });
     this.sinon.stub(command, 'plan').resolves('patch');
     this.sinon.stub(command, 'packagePhase').resolves({
       outcome: 'failed', packageState: 'unapproved', message: 'Replacement was not approved',
@@ -102,9 +114,14 @@ parsedFlags: { format: 'json' },
       await command.tick();
       expect(invoke.called).to.equal(false);
       expect(JSON.parse(log.firstCall.firstArg).package.packageState).to.equal('unapproved');
+      const config = { get: () => 'patch', getName: () => 'testnet' };
+      const status = getAutoUpdateStatus(config, homeDir);
+      expect(status).to.include({ outcome: 'up-to-date', packageOutcome: 'failed', packageState: 'unapproved' });
+      expect(describeAutoUpdate(status)).to.include('package failed (unapproved)');
       expect(process.exitCode).to.equal(1);
     } finally {
       process.exitCode = exit;
+      homeDir.remove();
     }
   });
 

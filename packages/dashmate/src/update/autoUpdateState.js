@@ -82,3 +82,15 @@ export function recordRestart(file, name) {
     },
   });
 }
+
+export function recordPackageFailure(file, mode, packageResult) {
+  writeState(file, {
+    ...readState(file),
+    lastTickAt: new Date().toISOString(),
+    mode,
+    outcome: 'failed',
+    installedVersion: null,
+    newerOutsidePolicy: packageResult.newerOutsidePolicy ?? null,
+    package: { ...packageResult, outcome: 'failed' },
+  });
+}

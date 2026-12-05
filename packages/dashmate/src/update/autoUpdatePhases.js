@@ -131,8 +131,9 @@ export async function updatePackage({
 
 export async function applyUpdates(configs, {
   listContainers, docker, runApply, verifyRecovered = async () => false,
-  stateFile, packageResult, dryRun, deadline, now = Date.now,
+  stateFile, packageResult, dryRun, deadline, now = Date.now, signal,
 }) {
+  signal?.throwIfAborted();
   const status = {
     lastTickAt: new Date().toISOString(),
     mode: getEffectiveMode(configs),
@@ -152,8 +153,9 @@ export async function applyUpdates(configs, {
   const eligible = configs.filter((config) => isRecovering(config.getName()) || isEnrolled(config));
   const start = Math.max(0, eligible.findIndex((config) => config.getName() === previous.nextConfig));
   const ordered = [...eligible.slice(start), ...eligible.slice(0, start)];
-  status.nextConfig = null;
+  const deferred = [];
   for (const [index, config] of ordered.entries()) {
+    signal?.throwIfAborted();
     const name = config.getName();
     const recovery = isRecovering(name);
 
@@ -171,9 +173,10 @@ export async function applyUpdates(configs, {
         apply = { outcome: 'unknown', message: 'Could not read the running Dashmate helper version.' };
       } else if (isEnrolled(config)
         && isUpdateWithinPolicy(version, DASHMATE_VERSION, config.get('dashmate.autoUpdate.mode'))) {
+        signal?.throwIfAborted();
         if (!dryRun && deadline !== undefined && now() >= deadline) {
           status.configs[name] = { outcome: 'deferred', message: 'The tick ran out of time to start another restart.' };
-          status.nextConfig = name;
+          deferred.push(name);
           for (const pending of ordered.slice(index + 1)) {
             const pendingName = pending.getName();
             if (Object.hasOwn(previousConfigs, pendingName)) {
@@ -184,7 +187,7 @@ export async function applyUpdates(configs, {
         }
         apply = dryRun ? { outcome: 'apply-available' } : await runApply(name, deadline);
         if (apply.outcome === 'deferred') {
-          status.nextConfig = ordered[(index + 1) % ordered.length].getName();
+          deferred.push(name);
         }
       } else {
         apply = { outcome: semver.eq(version, DASHMATE_VERSION) ? 'up-to-date' : 'outside-policy' };
@@ -194,6 +197,8 @@ export async function applyUpdates(configs, {
         ? { outcome: INTERRUPTED_RESTART, message: RECOVERY_MESSAGE }
         : { outcome: 'failed', message: error.message };
     }
+
+    signal?.throwIfAborted();
 
     // A child records this before sending the stop request, so a killed tick
     // leaves the recovery instruction on disk even if the parent never returns.
@@ -206,6 +211,8 @@ export async function applyUpdates(configs, {
     status.configs[name] = apply;
   }
 
+  const first = ordered[0]?.getName();
+  status.nextConfig = deferred.find((name) => name !== first) ?? deferred[0] ?? null;
   const outcomes = Object.values(status.configs).map(({ outcome }) => outcome);
   if (outcomes.includes('failed') || status.outcome === 'failed') {
     status.outcome = 'failed';
@@ -219,6 +226,7 @@ export async function applyUpdates(configs, {
     status.outcome = 'applied';
   }
 
+  signal?.throwIfAborted();
   if (!dryRun) {
     writeState(stateFile, { ...readState(stateFile), ...status });
   }
