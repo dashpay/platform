@@ -220,7 +220,7 @@ class FfiSmokeTest {
         assertTrue(SignerNative.storedKeySignerSupportsKeyType(0))
         assertTrue(SignerNative.storedKeySignerSupportsKeyType(2))
         // Every other key type, a number that names none, and values outside a byte.
-        for (keyType in listOf(1, 3, 4, 5, 6, 7, 8, 200, 0xFF, 256, -1)) {
+        for (keyType in listOf(1, 3, 4, 5, 6, 7, 8, 9, 200, 0xFF, 256, -1)) {
             assertFalse("key type $keyType", SignerNative.storedKeySignerSupportsKeyType(keyType))
         }
     }

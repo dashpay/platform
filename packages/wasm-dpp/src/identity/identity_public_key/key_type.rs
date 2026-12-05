@@ -13,6 +13,7 @@ pub enum KeyTypeWasm {
     ML_KEM_768 = 6,
     ML_KEM_1024 = 7,
     SLH_DSA_SHA2_128S = 8,
+    ML_DSA_65_HASH256 = 9,
 }
 
 impl From<KeyType> for KeyTypeWasm {
@@ -27,6 +28,7 @@ impl From<KeyType> for KeyTypeWasm {
             KeyType::ML_KEM_768 => Self::ML_KEM_768,
             KeyType::ML_KEM_1024 => Self::ML_KEM_1024,
             KeyType::SLH_DSA_SHA2_128S => Self::SLH_DSA_SHA2_128S,
+            KeyType::ML_DSA_65_HASH256 => Self::ML_DSA_65_HASH256,
         }
     }
 }

@@ -49,6 +49,14 @@ enum class KeyType(val ffiValue: Int) {
      * type yet.
      */
     SLH_DSA_SHA2_128S(8),
+
+    /**
+     * The hashed form of [ML_DSA_65], from protocol version 16. Its data is
+     * the 32-byte SHA-256 of the 1,952-byte ML-DSA-65 public key, and a
+     * signature carries the public key in front of the signature, 5,261 bytes.
+     * The wallet cannot derive or sign with this type yet.
+     */
+    ML_DSA_65_HASH256(9),
 }
 
 /**

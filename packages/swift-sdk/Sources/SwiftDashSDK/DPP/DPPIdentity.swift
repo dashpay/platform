@@ -24,6 +24,12 @@ public enum KeyType: UInt8, CaseIterable, Codable, Sendable {
     /// The full 32-byte public key is stored; the private key is a 32-byte
     /// seed. The wallet cannot derive or sign with this type yet.
     case slhDsaSha2128s = 8
+    /// The hashed form of `mlDsa65`: only the 32-byte SHA-256 of the
+    /// 1,952-byte ML-DSA-65 public key is stored, so a signature carries the
+    /// public key ahead of the signature itself. The private key is the same
+    /// 32-byte seed as `mlDsa65`. The wallet cannot derive or sign with this
+    /// type yet.
+    case mlDsa65Hash256 = 9
 
     public var name: String {
         switch self {
@@ -36,6 +42,7 @@ public enum KeyType: UInt8, CaseIterable, Codable, Sendable {
         case .mlKem768: return "ML-KEM-768"
         case .mlKem1024: return "ML-KEM-1024"
         case .slhDsaSha2128s: return "SLH-DSA-SHA2-128s"
+        case .mlDsa65Hash256: return "ML-DSA-65 Hash256"
         }
     }
 

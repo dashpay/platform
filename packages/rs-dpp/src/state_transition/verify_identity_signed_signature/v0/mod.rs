@@ -94,6 +94,12 @@ impl StateTransition {
                 .verify_slh_dsa_sha2_128s_signature_by_public_key(public_key_bytes)
                 .map(|()| true),
 
+            // As above, no identity holds a key of this type before protocol version 16. The
+            // key's data is the hash of the public key the signature carries.
+            KeyType::ML_DSA_65_HASH256 => self
+                .verify_ml_dsa_65_signature_by_public_key_hash(public_key_bytes)
+                .map(|()| true),
+
             // per https://github.com/dashevo/platform/pull/353, signing and verification is not supported
             KeyType::BIP13_SCRIPT_HASH | KeyType::EDDSA_25519_HASH160 => Ok(true),
         }
