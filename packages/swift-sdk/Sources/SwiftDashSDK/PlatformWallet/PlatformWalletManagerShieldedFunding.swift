@@ -132,6 +132,10 @@ extension PlatformWalletManager {
     ///     lock's outpoint (`AssetLockBuiltOutPoint`), before
     ///     the lock's row is persisted or the lock is broadcast. See
     ///     `AssetLockBuiltHandler`.
+    ///   - maxFeeDuffs: Highest Core miner fee the asset lock may pay, the
+    ///     fee the user approved; `nil` for none. A lock that would pay more
+    ///     is refused before anything is sent, with
+    ///     `PlatformWalletError.assetLockFeeAboveCeiling` carrying its fee.
     ///
     /// Deliberately not admitted as a native operation: it can wait for a
     /// ChainLock with no deadline and `shutdown()` cannot cancel a native
@@ -143,7 +147,8 @@ extension PlatformWalletManager {
         amountDuffs: UInt64,
         recipients: [ShieldedFundFromAssetLockRecipient],
         surplusOutput: Data? = nil,
-        onAssetLockBuilt: AssetLockBuiltHandler? = nil
+        onAssetLockBuilt: AssetLockBuiltHandler? = nil,
+        maxFeeDuffs: UInt64? = nil
     ) async throws {
         try shieldedFundFromAssetLockPreflight(
             walletId: walletId,
@@ -187,6 +192,8 @@ extension PlatformWalletManager {
                                     widPtr,
                                     fundingAccountIndex,
                                     amountDuffs,
+                                    // 0 sets no fee ceiling.
+                                    maxFeeDuffs ?? 0,
                                     recipientPtr,
                                     surplusPtr,
                                     surplusLen,

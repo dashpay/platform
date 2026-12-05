@@ -42,6 +42,11 @@ use crate::{unwrap_option_or_return, unwrap_result_or_return};
 /// `platform_account_index` selects which platform-payment account the
 /// recipient addresses belong to.
 ///
+/// `max_fee_duffs` is the highest Core miner fee the asset lock may pay: the
+/// fee the user approved. `0` sets no ceiling. A selection that would pay more
+/// is refused before anything is tracked or broadcast, with
+/// `ErrorAssetLockFeeAboveCeiling` carrying the fee it would pay.
+///
 /// ## `fee_strategy` / `fee_strategy_count` are IGNORED
 ///
 /// Retained for ABI compatibility only; pass `NULL` / `0`. The fee
@@ -75,6 +80,7 @@ use crate::{unwrap_option_or_return, unwrap_result_or_return};
 pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer(
     handle: Handle,
     amount_duffs: u64,
+    max_fee_duffs: u64,
     account_index: u32,
     platform_account_index: u32,
     addresses: *const FundingAddressEntryFFI,
@@ -137,6 +143,7 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer(
                         AssetLockFunding::FromWalletBalance {
                             amount_duffs,
                             account_index,
+                            max_fee_duffs: (max_fee_duffs != 0).then_some(max_fee_duffs),
                         },
                         platform_account_index,
                         address_map,
@@ -399,6 +406,7 @@ pub(super) unsafe fn decode_funding_addresses(
 pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_signer(
     handle: Handle,
     amount_duffs: u64,
+    max_fee_duffs: u64,
     account_index: u32,
     platform_account_index: u32,
     addresses: *const FundingAddressEntryFFI,
@@ -454,6 +462,7 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_s
                         AssetLockFunding::FromWalletBalance {
                             amount_duffs,
                             account_index,
+                            max_fee_duffs: (max_fee_duffs != 0).then_some(max_fee_duffs),
                         },
                         platform_account_index,
                         address_map,
@@ -737,7 +746,7 @@ mod tests {
         let mut changeset = PlatformAddressChangeSetFFI::empty();
         let fresh = [
             platform_address_wallet_fund_from_asset_lock_signer
-                as unsafe extern "C" fn(_, _, _, _, _, _, _, _, _, _, _, _, _) -> _,
+                as unsafe extern "C" fn(_, _, _, _, _, _, _, _, _, _, _, _, _, _) -> _,
             platform_address_wallet_fund_from_asset_lock_external_signer,
         ];
         let resumed = [
@@ -753,6 +762,7 @@ mod tests {
                     export(
                         handle,
                         100_000,
+                        0,
                         0,
                         0,
                         entries.as_ptr(),

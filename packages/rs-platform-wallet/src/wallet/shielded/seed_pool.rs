@@ -268,6 +268,7 @@ impl PlatformWallet {
                 AssetLockFunding::FromWalletBalance {
                     amount_duffs,
                     account_index: funding_account_index,
+                    max_fee_duffs: None,
                 },
                 |funding| {
                     self.shielded_fund_from_asset_lock(
@@ -527,6 +528,7 @@ mod tests {
         let first_funding = || AssetLockFunding::FromWalletBalance {
             amount_duffs: 1,
             account_index: 0,
+            max_fee_duffs: None,
         };
 
         let mut calls = Vec::new();
@@ -569,6 +571,7 @@ mod tests {
             AssetLockFunding::FromWalletBalance {
                 amount_duffs: 1,
                 account_index: 0,
+                max_fee_duffs: None,
             },
             |funding| {
                 calls.push(funding);

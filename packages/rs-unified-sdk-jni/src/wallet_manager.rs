@@ -2097,6 +2097,7 @@ where
 type FundFromAssetLockFfi = unsafe extern "C" fn(
     Handle,
     u64,
+    u64,
     u32,
     u32,
     *const platform_wallet_ffi::FundingAddressEntryFFI,
@@ -2327,6 +2328,8 @@ fn fund_from_asset_lock(
         ffi(
             addr_handle,
             amount_duffs as u64,
+            // No fee ceiling: Kotlin hosts do not pass one.
+            0,
             account_index as u32,
             platform_account_index as u32,
             entries.as_ptr(),
