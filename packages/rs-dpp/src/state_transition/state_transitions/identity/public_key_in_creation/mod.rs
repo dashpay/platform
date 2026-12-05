@@ -85,8 +85,8 @@ impl IdentityPublicKeyInCreation {
     }
 
     /// The first of `keys` of `key_type`, if any. A transition carrying an ML_DSA_65, an
-    /// SLH_DSA_SHA2_128S or an ML_DSA_65_HASH256 key is active from protocol version 16: a binary
-    /// from before cannot decode the key type.
+    /// SLH_DSA_SHA2_128S, an ML_DSA_65_HASH256 or an ECDSA_P384 key is active from protocol
+    /// version 16: a binary from before cannot decode the key type.
     pub fn first_of_key_type(keys: &[Self], key_type: KeyType) -> Option<&Self> {
         keys.iter().find(|key| key.key_type() == key_type)
     }

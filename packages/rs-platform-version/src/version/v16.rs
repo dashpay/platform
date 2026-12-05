@@ -252,6 +252,31 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      (`KeyType::proof_of_possession_verify_cost`); the proof of possession of every other
 ///      key type costs what it did.
 ///    - The key type has its own emergency switch, `KeyTypeMlDsa65Hash256`, id 13 (note 2).
+///
+/// 9. **ECDSA_P384 identity keys**: ECDSA on the NIST P-384 curve with SHA-384 (FIPS 186-5)
+///    exists from this version (`ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION`). It is a classical
+///    key, which a quantum computer breaks, on a larger curve than ECDSA_SECP256K1: a 49 byte
+///    key and a 96 byte signature, for uses where a post-quantum signature is too large. Like
+///    note 4 it names no table of its own: the key type is refused while a transition is
+///    decoded before this version.
+///    - `KeyType::ECDSA_P384` is 10. Its data is the compressed point; key structure
+///      validation 1 refuses data of another size, another encoding of the point and 49 bytes
+///      that are no point of the curve (`InvalidIdentityPublicKeyDataError`, 10511). It
+///      belongs to one identity, is found by `RIPEMD160(SHA256(data))` and is added with a
+///      proof of possession.
+///    - A signature is `r || s` over the SHA-384 of the signable bytes, with `s` in the lower
+///      half of its range so that one signature has one encoding. A proof of possession that
+///      does not verify is `BasicECDSAP384Error` (20021); a transition signature that does not
+///      is `InvalidStateTransitionSignatureError` (20002), unpaid.
+///    - By itself it is allowed for AUTHENTICATION only, and there at the MEDIUM security
+///      level or with an expiry (a temporary key, which the limit rule allows below MASTER
+///      only). Key structure validation 1 refuses one for another purpose
+///      (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540) and one above MEDIUM
+///      without an expiry, a MASTER key included (`ClassicalIdentityPublicKeyNotAllowedError`,
+///      10541, a new error appended to `BasicError`).
+///    - Checking one signature costs `verify_signature_ecdsa_p384`, 400,000 credits, a new
+///      entry of the signature fee table that no earlier version reads.
+///    - The key type has its own emergency switch, `KeyTypeEcdsaP384`, id 14 (note 2).
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)

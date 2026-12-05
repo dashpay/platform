@@ -69,11 +69,12 @@ where
 /// supplied from outside, and a host that finds a slot stored with a key derives the ECDSA
 /// key of that slot and keeps it under this key's name. An SLH_DSA_SHA2_128S key is not
 /// either, for the same reason: `derive_identity_key_bytes` refuses the key type. Nor is an
-/// ML_DSA_65_HASH256 key, which it refuses as well.
+/// ML_DSA_65_HASH256 or an ECDSA_P384 key, which it refuses as well.
 fn takes_a_derivation_breadcrumb(key: &IdentityPublicKey) -> bool {
     key.key_type().ml_kem_parameter_set().is_none()
         && key.key_type() != KeyType::SLH_DSA_SHA2_128S
         && key.key_type() != KeyType::ML_DSA_65_HASH256
+        && key.key_type() != KeyType::ECDSA_P384
 }
 
 impl IdentityWallet {
@@ -788,6 +789,30 @@ mod update_identity_tests {
                 assert_eq!(stored.derivation_indices, None, "disabled");
             }
         }
+    }
+
+    /// The wallet derives no ECDSA_P384 key, so one an update added came from outside the
+    /// wallet and is stored without a derivation breadcrumb, while an ECDSA_SECP256K1 key keeps
+    /// its slot.
+    #[test]
+    fn should_give_an_ecdsa_p384_key_no_derivation_breadcrumb() {
+        let key_of_type = |key_type: KeyType| -> IdentityPublicKey {
+            IdentityPublicKeyV0 {
+                id: 3,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::MEDIUM,
+                key_type,
+                data: vec![3; key_type.default_size()].into(),
+                ..Default::default()
+            }
+            .into()
+        };
+        assert!(!takes_a_derivation_breadcrumb(&key_of_type(
+            KeyType::ECDSA_P384
+        )));
+        assert!(takes_a_derivation_breadcrumb(&key_of_type(
+            KeyType::ECDSA_SECP256K1
+        )));
     }
 
     /// The wallet derives no ML_DSA_65_HASH256 key either, so one an update

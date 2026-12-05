@@ -241,6 +241,7 @@ impl ErrorWithCode for BasicError {
             Self::IdentityPublicKeyLimitsNotAllowedInShieldedIdentityCreationError(_) => 10538,
             Self::IdentityKeyLimitsUpdateEmptyError(_) => 10539,
             Self::IdentityPublicKeyTypeNotAllowedForPurposeError(_) => 10540,
+            Self::ClassicalIdentityPublicKeyNotAllowedError(_) => 10541,
 
             // State Transition Errors: 10600-10699
             Self::InvalidStateTransitionTypeError { .. } => 10600,
@@ -326,6 +327,7 @@ impl ErrorWithCode for SignatureError {
             Self::PublicKeyWithLimitsCannotSignDataContractTransitionError(_) => 20018,
             Self::BasicMLDSAError(_) => 20019,
             Self::BasicSLHDSAError(_) => 20020,
+            Self::BasicECDSAP384Error(_) => 20021,
         }
     }
 }
