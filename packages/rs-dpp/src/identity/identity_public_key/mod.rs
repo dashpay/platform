@@ -255,10 +255,11 @@ mod tests {
     use platform_version::version::LATEST_PLATFORM_VERSION;
     use rand::SeedableRng;
 
-    /// Every key type's largest key decodes: a version 1 key of the type's size, with every
-    /// limit set, bound to a document type whose name is the longest a contract allows. Under
-    /// the old limit of 2,000 bytes an ML_DSA_65 key bound this way was encoded and then refused
-    /// when read back.
+    /// Every key type's largest key decodes: a version 1 key with the most data the type takes
+    /// (its default size, and 65 bytes for an uncompressed ECDSA_SECP256K1 key, which a proof
+    /// of possession accepts too), with every limit set, bound to a document type whose name is
+    /// the longest a contract allows. Under the old limit of 2,000 bytes an ML_DSA_65 key bound
+    /// this way was encoded and then refused when read back.
     #[test]
     fn should_decode_the_largest_key_of_every_key_type() {
         use crate::identity::identity_public_key::v1::IdentityPublicKeyV1;
@@ -266,6 +267,10 @@ mod tests {
         // untrusted one. Both hold to the limit.
         use crate::serialization::PlatformDeserializableTrusted;
 
+        let largest_data_size = |key_type: KeyType| match key_type {
+            KeyType::ECDSA_SECP256K1 => 65,
+            _ => key_type.default_size(),
+        };
         for key_type in KeyType::all_key_types() {
             let key: IdentityPublicKey = IdentityPublicKeyV1 {
                 id: u32::MAX,
@@ -277,7 +282,7 @@ mod tests {
                 }),
                 key_type,
                 read_only: true,
-                data: BinaryData::new(vec![0xff; key_type.default_size()]),
+                data: BinaryData::new(vec![0xff; largest_data_size(key_type)]),
                 disabled_at: Some(u64::MAX),
                 total_budget: Some(u64::MAX),
                 expires_at: Some(u64::MAX),

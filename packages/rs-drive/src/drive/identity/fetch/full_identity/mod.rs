@@ -23,9 +23,10 @@ mod tests {
         use dpp::version::PlatformVersion;
         use std::collections::BTreeMap;
 
-        /// An ML_DSA_65 key bound to a contract encodes to more than 2,000 bytes, the limit
-        /// stored keys were decoded under before protocol version 16. It is written, and read
-        /// back with the identity that holds it.
+        /// This contract-bound ML_DSA_65 key encodes to 1,996 bytes but exhausted the old
+        /// 2,000-byte decode budget, which counts each varint field at its native width rather
+        /// than its encoded length. It is written, and Drive must read it back unchanged with
+        /// the identity that holds it.
         #[test]
         fn should_read_back_a_contract_bound_ml_dsa_65_key() {
             let drive = setup_drive_with_initial_state_structure(None);
