@@ -274,12 +274,13 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      2 fit, its 16 only when they are smaller.
 ///      A document, a token price schedule and the other containers a transition carries
 ///      whole have no count of their own and grow with the transition.
-///    - The fee of a transition does not depend on its size: what is stored is paid per byte
-///      stored, and each signature and each shielded action is paid per check. A hash is
-///      charged for the SHA-256 blocks of its full length (`sha256_block_count` 1,
+///    - There is no per-byte fee for a transition itself: what is stored is paid per byte
+///      stored, and each signature and each shielded action is paid per check. Where a
+///      transition's processing hashes something (the signable bytes of an asset lock funded
+///      transition, a stored document a moderator's deletion or restore hashes), it is charged
+///      for the SHA-256 blocks of the full length (`sha256_block_count` 1,
 ///      `DRIVE_ABCI_VALIDATION_VERSIONS_V12`), where earlier versions narrowed the length to 16
-///      bits first: a stored document a moderator's deletion or restore hashes is not held to
-///      the transition size.
+///      bits first; the stored document is not held to the transition size.
 ///    - Tenderdash holds a transaction to `max-tx-bytes` of its own configuration, which is
 ///      not versioned. A node needs it at 65,535 before this version activates; it admits
 ///      nothing new until then, since check tx refuses a transition over 20,480 bytes at
