@@ -25,6 +25,9 @@ use std::collections::BTreeMap;
 use std::fmt::{Debug, Formatter};
 
 /// This simple signer is only to be used in tests
+///
+/// Persisted strategies (`strategy-tests`) carry it in a format of their own that older
+/// binaries read in full or refuse: a field added here needs a new version of that format.
 #[derive(Default, Clone, PartialEq, Encode, Decode)]
 pub struct SimpleSigner {
     /// Private keys is a map from the public key to the Private key bytes

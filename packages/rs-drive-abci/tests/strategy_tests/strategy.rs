@@ -40,6 +40,7 @@ use strategy_tests::operations::{
 };
 use strategy_tests::platform_addresses::{
     add_random_creditable_address_key, max_p2pqkh_inputs_per_transition, may_be_credited,
+    sign_identity_create_from_addresses_within_size_limit,
 };
 use strategy_tests::KeyMaps;
 
@@ -99,8 +100,6 @@ use dpp::state_transition::batch_transition::{
 };
 use dpp::state_transition::data_contract_create_transition::methods::v0::DataContractCreateTransitionMethodsV0;
 use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
-use dpp::state_transition::identity_create_from_addresses_transition::methods::IdentityCreateFromAddressesTransitionMethodsV0;
-use dpp::state_transition::identity_create_from_addresses_transition::v0::IdentityCreateFromAddressesTransitionV0;
 use dpp::state_transition::identity_topup_from_addresses_transition::methods::IdentityTopUpFromAddressesTransitionMethodsV0;
 use dpp::state_transition::identity_topup_from_addresses_transition::v0::IdentityTopUpFromAddressesTransitionV0;
 use dpp::state_transition::masternode_vote_transition::methods::MasternodeVoteTransitionMethodsV0;
@@ -1309,7 +1308,7 @@ impl NetworkStrategy {
                                 )
                                 .await
                             else {
-                                // no funds left
+                                // no funds left, or no input fits beside the identity's keys
                                 break;
                             };
                             operations.push(state_transition);
@@ -2475,31 +2474,36 @@ impl NetworkStrategy {
             .clone()
             .unwrap_or(vec![AddressFundsFeeStrategyStep::DeductFromInput(0)]);
 
-        // Create output if maybe_output_amount is provided
+        // Create output if maybe_output_amount is provided. Its address is registered once the
+        // transition is signed.
         let output = maybe_output_amount.as_ref().map(|output_range| {
             let output_amount = rng.gen_range(output_range.clone());
             let output_address = add_random_creditable_address_key(signer, rng, platform_version);
-            // Register the output address with balance
-            current_addresses_with_balance.register_new_address_keep_only_highest(
-                output_address.clone(),
-                output_amount,
-                self.max_addresses_to_choose_from_in_cache,
-            );
             (output_address, output_amount)
         });
 
-        let transition = IdentityCreateFromAddressesTransitionV0::try_from_inputs_with_signer(
+        // The inputs that do not fit beside the identity's keys are given back. When not even
+        // one fits, no identity is created, rather than one whose transition is refused for its
+        // size.
+        let (transition, _inputs) = sign_identity_create_from_addresses_within_size_limit(
             &identity,
             inputs,
             output,
             fee_strategy,
-            signer, // identity public key signer
-            signer, // address signer
-            0,      // user_fee_increase
+            signer,
+            current_addresses_with_balance,
             platform_version,
         )
-        .await
-        .expect("expected to create identity from addresses transition");
+        .await?;
+
+        // Register the output address with balance
+        if let Some((output_address, output_amount)) = output {
+            current_addresses_with_balance.register_new_address_keep_only_highest(
+                output_address,
+                output_amount,
+                self.max_addresses_to_choose_from_in_cache,
+            );
+        }
 
         tracing::debug!(
             ?transition,

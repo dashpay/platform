@@ -385,7 +385,9 @@ impl AddressesWithBalance {
     /// (`platform_addresses::max_p2pqkh_inputs_per_transition`). The first
     /// address taken already reaches the minimum, so a cap of at least 1 only
     /// drops optional extra inputs, and binds only once a `P2pqkh` address is
-    /// taken. A cap of 0 takes nothing.
+    /// taken. A cap of 0 takes nothing. An input taken and then left out of
+    /// the transition goes back with
+    /// [`give_back_taken_input`](Self::give_back_taken_input).
     ///
     /// Returns `Some(map)` where map contains `address -> (new_nonce, taken_amount)`,
     /// or `None` if total available funds < `range.start()`.
@@ -493,6 +495,17 @@ impl AddressesWithBalance {
         }
 
         Some(result)
+    }
+
+    /// Undoes taking `address` as an input this block: forgets its staged nonce and balance,
+    /// so it can be spent from again at its committed nonce and balance.
+    ///
+    /// [`take_random_amount_with_range`](Self::take_random_amount_with_range) and
+    /// [`take_random_amounts_with_range`](Self::take_random_amounts_with_range) take only an
+    /// address that is not staged, so this restores its state from before the take, as long as
+    /// nothing else has staged the address since.
+    pub fn give_back_taken_input(&mut self, address: &PlatformAddress) {
+        self.addresses_in_block_with_new_balance.remove(address);
     }
 
     /// Registers a new address with an initial balance in the staged map.
