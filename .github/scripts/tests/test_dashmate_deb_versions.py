@@ -335,8 +335,9 @@ class RewriteDebVersionsTests(unittest.TestCase):
                 self.assertIn(directive, timer.splitlines())
             for directive in ['Type=oneshot', 'WorkingDirectory=/',
                               'ExecStart=/usr/bin/dashmate auto-update --user %i',
-                              'TimeoutStartSec=5h30m', 'StateDirectory=dashmate']:
+                              'TimeoutStartSec=infinity']:
                 self.assertIn(directive, service.splitlines())
+            self.assertNotIn('StateDirectory=', service)
             postinst, mode = control_member(deb, 'postinst')
             self.assertEqual(mode, 0o755)
             self.assertIn('systemctl daemon-reload', postinst)
@@ -346,6 +347,7 @@ class RewriteDebVersionsTests(unittest.TestCase):
             self.assertEqual(mode, 0o755)
             self.assertIn('purge', postrm)
             self.assertIn('systemctl disable', postrm)
+            self.assertIn('/var/lib/dashmate-auto-update', postrm)
 
     def test_should_ship_the_stable_source_its_keyring_and_the_pin_in_every_deb(self):
         self.build_oclif_deb('5.1.0.0f38a693a4-1', 'amd64')
@@ -524,6 +526,8 @@ class RewriteDebVersionsTests(unittest.TestCase):
                                                ('../../usr/lib/dashmate/keyrings', 'etc/apt/keyrings'),
                                                'has etc/apt/keyrings as a symlink'),
         }
+        for path in ['DEBIAN/postinst', 'DEBIAN/postrm', *(f'{SYSTEMD}/{unit}' for unit in UNITS)]:
+            cases[path] = ({path: 'oclif-generated file\n'}, None, f'already has {path}')
         for case, (extra, link, reason) in cases.items():
             with self.subTest(case):
                 for leftover in self.dist.iterdir():

@@ -95,14 +95,28 @@ Sets a configuration option in the default config
     // eslint-disable-next-line no-console
     console.log(`${optionPath} set to ${optionValue}`);
 
-    if (optionPath === 'dashmate.autoUpdate.mode' && value !== 'off') {
+    if (!['dashmate.autoUpdate', 'dashmate.autoUpdate.mode'].includes(optionPath)) {
+      return;
+    }
+    const mode = optionPath === 'dashmate.autoUpdate.mode' ? value : value?.mode;
+    if (mode && mode !== 'off') {
       if (network === NETWORK_LOCAL) {
         process.stderr.write('Automatic updates ignore local network configs.\n');
       } else {
         try {
-          process.stderr.write(`${await this.autoUpdateActivation(homeDir)}\n`);
+          const activation = await this.autoUpdateActivation(homeDir);
+          const label = /^\d+ /.test(activation)
+            ? 'Activate automatic updates by adding this line with crontab -e.'
+            : 'Activate automatic updates with this command.';
+          process.stderr.write(`${label}\n${activation}\n`);
         } catch (error) {
           process.stderr.write(`${error.message}\n`);
+        }
+        if (mode === 'minor' || mode === 'major') {
+          process.stderr.write('This policy allows unattended protocol upgrades and may upgrade Dash Core.\n');
+        }
+        if (mode === 'major') {
+          process.stderr.write('Major releases may include breaking changes.\n');
         }
       }
     }

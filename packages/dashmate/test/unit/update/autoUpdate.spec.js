@@ -21,14 +21,49 @@ describe('auto-update', () => {
     const first = { source: 'apt', packageVersion: '5.2.1-1' };
     const now = 1000;
     const sixHours = 6 * 3600000;
-    expect(state.checkSoak(file, first, { now, nested: true })).to.equal(false);
-    expect(state.checkSoak(file, first, { now: now + sixHours - 1, nested: true })).to.equal(false);
-    expect(state.checkSoak(file, first, { now: now + sixHours, nested: true })).to.equal(true);
+    expect(state.checkSoak(file, first, { now })).to.equal(false);
+    expect(state.checkSoak(file, first, { now: now + sixHours - 1 })).to.equal(false);
+    expect(state.checkSoak(file, first, { now: now + sixHours })).to.equal(true);
     const next = { ...first, packageVersion: '5.2.1-2' };
-    expect(state.checkSoak(file, next, { now: now + sixHours, dryRun: true, nested: true })).to.equal(false);
-    expect(state.readState(file).seen).to.deep.equal({ ...first, firstSeenAt: now });
-    expect(state.checkSoak(file, next, { now: now + sixHours, nested: true })).to.equal(false);
-    expect(state.readState(file).seen).to.deep.equal({ ...next, firstSeenAt: now + sixHours });
+    expect(state.checkSoak(file, next, { now: now + sixHours, dryRun: true })).to.equal(false);
+    expect(state.checkSoak(file, first, { now: now + sixHours, dryRun: true })).to.equal(true);
+    expect(state.checkSoak(file, next, { now: now + sixHours })).to.equal(false);
+    expect(state.checkSoak(file, next, { now: now + sixHours, dryRun: true })).to.equal(false);
+  });
+
+  it('should soak alternating patch and minor candidates independently on a shared deb host', () => {
+    const file = path.join(directory, 'seen.json');
+    const patch = { source: 'apt', packageVersion: '5.2.1-1' };
+    const minor = { source: 'apt', packageVersion: '5.3.0-1' };
+    const sixHours = 6 * 3600000;
+    expect(state.checkSoak(file, patch, { now: 1000 })).to.equal(false);
+    expect(state.checkSoak(file, minor, { now: 2000 })).to.equal(false);
+    expect(state.checkSoak(file, patch, { now: 1000 + sixHours })).to.equal(true);
+    expect(state.checkSoak(file, minor, { now: 2000 + sixHours })).to.equal(true);
+  });
+
+  it('should restart npm soak when switching registry mirrors for the same version', () => {
+    const file = path.join(directory, 'state.json');
+    const candidate = (registryUrl) => ({
+      source: 'npm-registry', packageVersion: '5.2.1', details: { registryUrl },
+    });
+    state.checkSoak(file, candidate('https://registry.npmjs.org/'), { now: 1000 });
+    expect(state.checkSoak(file, candidate('https://mirror.example/'), {
+      now: 1000 + 6 * 3600000,
+    })).to.equal(false);
+  });
+
+  it('should refuse a preexisting symlink or user-owned supervisor state directory', function it() {
+    const stateDir = '/var/lib/dashmate-auto-update';
+    const mkdir = this.sinon.stub(fs, 'mkdirSync').throws(Object.assign(new Error('exists'), { code: 'EEXIST' }));
+    const stat = this.sinon.stub(fs, 'lstatSync');
+    stat.withArgs(stateDir).returns({ isDirectory: () => false, uid: 0, mode: 0o700 });
+    expect(() => supervisor.prepareDebStateDirectory()).to.throw('root-owned directory');
+    stat.withArgs(stateDir).returns({ isDirectory: () => true, uid: 1000, mode: 0o700 });
+    expect(() => supervisor.prepareDebStateDirectory()).to.throw('root-owned directory');
+    stat.withArgs(stateDir).returns({ isDirectory: () => true, uid: 0, mode: 0o700 });
+    expect(() => supervisor.prepareDebStateDirectory()).not.to.throw();
+    expect(mkdir.calledWithExactly(stateDir, { mode: 0o700 })).to.equal(true);
   });
 
   it('should generate a stable six-hourly cron offset specific to each host', () => {
@@ -45,12 +80,16 @@ describe('auto-update', () => {
   });
 
   it('should reject option-like names, UID 0 aliases and unknown accounts before user dispatch', async () => {
-    const execute = sinon.stub().resolves('alias:x:0:0::/root:/bin/sh\n');
+    const execute = sinon.stub().resolves({ stdout: 'alias:x:0:0::/root:/bin/sh\n' });
     await expect(supervisor.lookupUser('-root', execute)).to.be.rejectedWith('username');
     expect(execute.called).to.equal(false);
-    await expect(supervisor.lookupUser('alias', execute)).to.be.rejectedWith('account');
+    await expect(supervisor.lookupUser('alias', execute)).to.be.rejectedWith('Invalid non-root Dashmate account');
     execute.rejects(new Error('not found'));
-    await expect(supervisor.lookupUser('absent', execute)).to.be.rejectedWith('account');
+    await expect(supervisor.lookupUser('absent', execute)).to.be.rejectedWith('Could not resolve');
+    execute.resolves({ stdout: 'malformed:x:1000:1000::relative:/bin/bash\n' });
+    await expect(supervisor.lookupUser('malformed', execute)).to.be.rejectedWith('Invalid non-root Dashmate account');
+    execute.resolves({ stdout: 'ubuntu:x:1000:1000::/home/ubuntu:/bin/bash\n' });
+    expect(await supervisor.lookupUser('ubuntu', execute)).to.deep.equal({ name: 'ubuntu', home: '/home/ubuntu' });
   });
 
   it('should retain NSS group initialization and pass only an explicit clean environment', () => {
@@ -111,6 +150,28 @@ describe('auto-update', () => {
     expect((await phases.updatePackage(options)).outcome).to.equal('unknown');
   });
 
+  it('should preserve the installer state and report replacement failure', async () => {
+    const seenFile = path.join(directory, 'seen.json');
+    for (const packageState of ['unapproved', 'unverified', 'uncertain', 'unchanged']) {
+      const candidate = {
+        state: 'update-available', source: 'apt', packageVersion: '5.2.1-1', installableVersion: '5.2.1',
+      };
+      state.checkSoak(seenFile, candidate, { now: Date.now() - 6 * 3600000 });
+      const result = await phases.updatePackage({
+        updater: {
+          ensureRootAccess: sinon.stub().resolves({}),
+          refreshAptLists: sinon.stub().resolves({ state: 'refreshed' }),
+          resolveUpdateCandidate: sinon.stub().resolves(candidate),
+          upgradePackage: sinon.stub().rejects(Object.assign(new Error('Installer failed'), { packageState })),
+        },
+        installMethod: { method: INSTALL_METHODS.DEB },
+        mode: 'patch',
+        seenFile,
+      });
+      expect(result).to.include({ outcome: 'failed', packageState, message: 'Installer failed' });
+    }
+  });
+
   it('should apply pending software despite an offline package lookup, but skip off and stopped configs', async () => {
     const stateFile = path.join(directory, state.AUTO_UPDATE_STATE);
     const node = (name, mode) => ({ ...config('testnet', mode), getName: () => name });
@@ -129,7 +190,7 @@ describe('auto-update', () => {
       stateFile, listContainers, runApply, packageResult, dryRun: false,
     });
 
-    expect(runApply.calledOnceWithExactly('pending')).to.equal(true);
+    expect(runApply.calledOnceWithExactly('pending', undefined)).to.equal(true);
     expect(tick.configs.stopped.outcome).to.equal('not-running');
     expect(Object.hasOwn(tick.configs, 'opted-out')).to.equal(false);
     expect(state.readState(stateFile)).to.include({ installedVersion: DASHMATE_VERSION, outcome: 'unknown' });
@@ -145,5 +206,71 @@ describe('auto-update', () => {
     expect(tick.outcome).to.equal('interrupted-restart');
     expect(state.readState(stateFile).configs.node.message).to.include('dashmate start');
     expect(runApply.called).to.equal(false);
+  });
+
+  it('should cap individual DKG waits at four hours and share time remaining with later configs', () => {
+    const hour = 3600000;
+    const deadline = 5 * hour;
+    expect(phases.getDkgWaitBudget(deadline, 0)).to.equal(4 * hour);
+    expect(phases.getDkgWaitBudget(deadline, 4 * hour)).to.equal(hour);
+    expect(phases.getDkgWaitBudget(deadline, 6 * hour)).to.equal(0);
+  });
+
+  it('should defer once the shared budget is used and resume at the next config', async () => {
+    const stateFile = path.join(directory, state.AUTO_UPDATE_STATE);
+    const configs = ['a', 'b', 'c'].map((name) => ({ ...config('testnet', 'major'), getName: () => name }));
+    const listContainers = async () => ['core', 'dashmate_helper'].map((service) => ({
+      Labels: { 'com.docker.compose.service': service }, Image: 'dashpay/dashmate-helper:0.0.1',
+    }));
+    let now = 0;
+    const runApply = sinon.stub().callsFake(async () => {
+      now += 100;
+      return { outcome: 'deferred' };
+    });
+    const options = {
+      listContainers,
+runApply,
+stateFile,
+packageResult: { outcome: 'up-to-date' },
+dryRun: false,
+      deadline: 100,
+now: () => now,
+    };
+    const first = await phases.applyUpdates(configs, options);
+    expect(first.outcome).to.equal('deferred');
+    expect(runApply.calledOnceWithExactly('a', 100)).to.equal(true);
+    expect(state.readState(stateFile).nextConfig).to.equal('b');
+    runApply.resetHistory();
+    await phases.applyUpdates(configs, { ...options, deadline: 200 });
+    expect(runApply.calledOnceWithExactly('b', 200)).to.equal(true);
+    expect(state.readState(stateFile).nextConfig).to.equal('c');
+  });
+
+  it('should retain interrupted restart until all expected replicas are running', async () => {
+    const stateFile = path.join(directory, state.AUTO_UPDATE_STATE);
+    state.recordRestart(stateFile, 'node');
+    const configs = [{ ...config('testnet', 'patch'), getName: () => 'node' }];
+    const verifyRecovered = sinon.stub().resolves(false);
+    const tick = await phases.applyUpdates(configs, {
+      stateFile,
+      listContainers: async () => ['core', 'dashmate_helper'].map((service) => ({
+        Labels: { 'com.docker.compose.service': service }, Image: `dashpay/dashmate-helper:${DASHMATE_VERSION}`,
+      })),
+      verifyRecovered,
+packageResult: { outcome: 'up-to-date' },
+dryRun: false,
+    });
+    expect(tick.configs.node.outcome).to.equal('interrupted-restart');
+    expect(verifyRecovered.calledOnce).to.equal(true);
+  });
+
+  it('should roll an unreadable running helper into the tick outcome', async () => {
+    const tick = await phases.applyUpdates([{ ...config('testnet', 'patch'), getName: () => 'node' }], {
+      stateFile: path.join(directory, state.AUTO_UPDATE_STATE),
+      listContainers: async () => [{ Labels: { 'com.docker.compose.service': 'core' } }],
+      packageResult: { outcome: 'up-to-date' },
+      dryRun: false,
+    });
+    expect(tick.outcome).to.equal('unknown');
   });
 });

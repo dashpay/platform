@@ -15,6 +15,13 @@ disable_timers() {
 if [ "$1" = purge ]; then
   disable_timers /etc/systemd/system
   disable_timers /run/systemd/system --runtime
+  state=/var/lib/dashmate-auto-update
+  if [ -d "$state" ] && [ ! -L "$state" ] \
+      && [ "$(stat -c '%u:%a' "$state" 2>/dev/null)" = '0:700' ] \
+      && [ ! -e "$state/auto-update.lock" ]; then
+    rm -f -- "$state/auto-update-seen.json" "$state/auto-update-seen.json.tmp"
+    rmdir -- "$state" 2>/dev/null || true
+  fi
 fi
 
 if [ -d /run/systemd/system ]; then

@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import HomeDir from '../../../../src/config/HomeDir.js';
 import { describeAutoUpdate } from '../../../../src/commands/status/index.js';
 import { AUTO_UPDATE_STATE, writeState } from '../../../../src/update/autoUpdateState.js';
@@ -73,7 +74,7 @@ describe('getOverviewScopeFactory', () => {
       const scope = await getOverviewScope(config);
 
       expect(scope.autoUpdate).to.deep.equal({
-        mode: 'off', lastTickAt: null, outcome: null, newerOutsidePolicy: null,
+        mode: 'off', lastTickAt: null, outcome: null, newerOutsidePolicy: null, packageOutcome: null,
       });
       expect(scope.core.version).to.be.equal(mockCoreScope.version);
       expect(scope.core.dockerStatus).to.be.equal(mockCoreScope.dockerStatus);
@@ -114,13 +115,58 @@ describe('auto-update status', () => {
     const home = HomeDir.createTemp();
     try {
       const lastTickAt = new Date(Date.now() - 3 * 3600000 - 1000).toISOString();
-      writeState(home.joinPath(AUTO_UPDATE_STATE), { lastTickAt, outcome: 'up-to-date', newerOutsidePolicy: '6.0.0' });
-      const config = { get: (key) => ({ network: 'mainnet', 'dashmate.autoUpdate.mode': 'patch' }[key]) };
+      writeState(home.joinPath(AUTO_UPDATE_STATE), {
+        lastTickAt,
+outcome: 'up-to-date',
+newerOutsidePolicy: '6.0.0',
+package: { outcome: 'up-to-date' },
+        configs: { node: { outcome: 'up-to-date' } },
+      });
+      const config = {
+        getName: () => 'node', get: (key) => ({ network: 'mainnet', 'dashmate.autoUpdate.mode': 'patch' }[key]),
+      };
       const status = getAutoUpdateStatus(config, home);
       expect(status).to.deep.equal({
-        mode: 'patch', lastTickAt, outcome: 'up-to-date', newerOutsidePolicy: '6.0.0',
+        mode: 'patch', lastTickAt, outcome: 'up-to-date', newerOutsidePolicy: '6.0.0', packageOutcome: 'up-to-date',
       });
       expect(describeAutoUpdate(status)).to.equal('patch · last check 3h ago (up to date) · 6.0.0 is outside this policy');
+    } finally {
+      home.remove();
+    }
+  });
+
+  it('should report the selected config result and hide other configs on local networks', () => {
+    const home = HomeDir.createTemp();
+    try {
+      writeState(home.joinPath(AUTO_UPDATE_STATE), {
+        lastTickAt: '2026-01-01T05:00:00.000Z',
+        outcome: 'interrupted-restart',
+        newerOutsidePolicy: '6.0.0',
+        package: { outcome: 'unknown' },
+        configs: {
+          broken: { outcome: 'interrupted-restart' },
+          healthy: { outcome: 'up-to-date' },
+        },
+      });
+      const config = (name, network) => ({
+        getName: () => name, get: (key) => ({ network, 'dashmate.autoUpdate.mode': 'patch' }[key]),
+      });
+      const healthy = getAutoUpdateStatus(config('healthy', 'testnet'), home);
+      expect(healthy).to.include({ outcome: 'up-to-date', packageOutcome: 'unknown' });
+      expect(describeAutoUpdate(healthy)).not.to.include('dashmate start');
+      const local = getAutoUpdateStatus(config('local', 'local'), home);
+      expect(local).to.include({ mode: 'off', lastTickAt: null, outcome: null, newerOutsidePolicy: null });
+    } finally {
+      home.remove();
+    }
+  });
+
+  it('should show an unreadable status for malformed outcome data', () => {
+    const home = HomeDir.createTemp();
+    try {
+      fs.writeFileSync(home.joinPath(AUTO_UPDATE_STATE), '{"outcome":7}');
+      const config = { get: () => 'patch', getName: () => 'node' };
+      expect(describeAutoUpdate(getAutoUpdateStatus(config, home))).to.include('unreadable');
     } finally {
       home.remove();
     }

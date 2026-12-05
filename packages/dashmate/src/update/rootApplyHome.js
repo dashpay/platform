@@ -148,7 +148,7 @@ function assertTrustedHomeContents(directory, allowedWritableLogPaths) {
 /**
  * Resolve the Dashmate home for root without following symlinks.
  *
- * @return {string}
+ * @return {{ home: string, exists: boolean }}
  */
 export default function rootApplyHome({ create = true } = {}) {
   if (process.platform !== 'linux') {
@@ -163,13 +163,14 @@ export default function rootApplyHome({ create = true } = {}) {
   for (const component of ['', ...ancestors]) {
     current = path.join(current, component);
     const directory = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!directory && !create) {
+      return { home, exists: false };
+    }
     if (!directory && current === home) {
       // A sticky parent can accept new entries from other users. Create the
       // leaf ourselves so it cannot be substituted before initialization.
-      if (create) {
-        fs.mkdirSync(home, { mode: 0o700 });
-      }
-      return home;
+      fs.mkdirSync(home, { mode: 0o700 });
+      return { home, exists: true };
     }
     if (!directory?.isDirectory()) {
       throw new Error(`Dashmate home requires a real directory at ${current}.`);
@@ -189,5 +190,5 @@ export default function rootApplyHome({ create = true } = {}) {
   // files and legacy data as well as the top-level config and lock directories.
   assertTrustedHomeContents(home, collectAllowedWritableLogPaths(home));
 
-  return home;
+  return { home, exists: true };
 }

@@ -1,14 +1,34 @@
 import fs from 'node:fs';
+import { normalizeNpmRegistry } from './npmRegistry.js';
 
 export const AUTO_UPDATE_STATE = '.auto-update.json';
 export const INTERRUPTED_RESTART = 'interrupted-restart';
 export const RECOVERY_MESSAGE = 'Run dashmate start to recover the interrupted restart.';
 const SOAK_MS = 6 * 3600000;
+const SEEN_RETENTION_MS = 7 * 24 * 3600000;
+
+const OUTCOMES = new Set([
+  'off', 'up-to-date', 'update-available', 'upgraded', 'package-skipped', 'soaking',
+  'unknown', 'failed', 'deferred', 'applied', INTERRUPTED_RESTART, 'not-running',
+  'outside-policy', 'apply-available', 'restarted', 'skipped',
+]);
+
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isOutcomeRecord(value) {
+  return isRecord(value) && OUTCOMES.has(value.outcome);
+}
 
 export function readState(file) {
   try {
     const state = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (state === null || typeof state !== 'object' || Array.isArray(state)) {
+    if (!isRecord(state)
+      || (state.outcome !== undefined && !OUTCOMES.has(state.outcome))
+      || (state.package !== undefined && !isOutcomeRecord(state.package))
+      || (state.configs !== undefined && (!isRecord(state.configs)
+        || !Object.values(state.configs).every(isOutcomeRecord)))) {
       throw new Error(`Invalid automatic update state in ${file}`);
     }
     return state;
@@ -28,22 +48,28 @@ export function writeState(file, state) {
   fs.renameSync(temp, file);
 }
 
-export function checkSoak(file, { source, packageVersion }, {
-  now = Date.now(), dryRun = false, nested = false,
+export function checkSoak(file, { source, packageVersion, details }, {
+  now = Date.now(), dryRun = false,
 } = {}) {
+  const registry = source === 'npm-registry' ? normalizeNpmRegistry(details?.registryUrl) : null;
+  if (source === 'npm-registry' && registry === null) {
+    throw new Error('Could not identify the npm registry for package soak.');
+  }
+
   const state = readState(file);
-  const last = nested ? state.seen : state;
-  if (last?.source === source && last.packageVersion === packageVersion
-    && Number.isSafeInteger(last.firstSeenAt) && last.firstSeenAt <= now) {
-    return now - last.firstSeenAt >= SOAK_MS;
-  }
-
+  const key = JSON.stringify([source, registry, packageVersion]);
+  const seen = Object.fromEntries(Object.entries(state.seen ?? {})
+    .filter(([, entry]) => Number.isSafeInteger(entry?.firstSeenAt)
+      && Number.isSafeInteger(entry.lastSeenAt)
+      && entry.firstSeenAt <= entry.lastSeenAt && entry.lastSeenAt <= now
+      && now - entry.lastSeenAt < SEEN_RETENTION_MS));
+  const firstSeenAt = seen[key]?.firstSeenAt ?? now;
   if (!dryRun) {
-    const seen = { source, packageVersion, firstSeenAt: now };
-    writeState(file, nested ? { ...state, seen } : seen);
+    seen[key] = { firstSeenAt, lastSeenAt: now };
+    writeState(file, { ...state, seen });
   }
 
-  return false;
+  return now - firstSeenAt >= SOAK_MS;
 }
 
 export function recordRestart(file, name) {

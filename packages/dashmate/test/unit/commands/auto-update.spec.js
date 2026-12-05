@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import dotenv from 'dotenv';
+import lockfile from 'proper-lockfile';
 import BaseCommand from '../../../src/oclif/command/BaseCommand.js';
 import AutoUpdateCommand from '../../../src/commands/auto-update.js';
 import HomeDir from '../../../src/config/HomeDir.js';
@@ -32,6 +33,148 @@ describe('auto-update command', () => {
     const init = this.sinon.stub(BaseCommand.prototype, 'init');
     await expect(command.init()).to.be.rejectedWith('belongs to uid 1000');
     expect(init.called).to.equal(false);
+  });
+
+  it('should report an absent root home without using the path again', async function it() {
+    const command = new AutoUpdateCommand();
+    this.sinon.stub(process, 'platform').value('linux');
+    this.sinon.stub(process, 'geteuid').returns(0);
+    this.sinon.stub(process, 'env').value({ ...process.env, DASHMATE_HOME_DIR: '/tmp/missing-home' });
+    this.sinon.stub(command, 'parse').resolves({ flags: { user: 'root', 'dry-run': true, format: 'plain' } });
+    this.sinon.stub(command, 'detectInstall').resolves({ method: INSTALL_METHODS.DEB });
+    const directory = { uid: 0, mode: 0o755, isDirectory: () => true };
+    const stat = this.sinon.stub(fs, 'lstatSync').returns(directory);
+    stat.withArgs('/tmp').returns({ ...directory, mode: 0o1777 });
+    stat.withArgs('/tmp/missing-home').returns(undefined);
+    const plan = this.sinon.stub(command, 'plan').rejects(new Error('Must not use the path once absent'));
+    const log = this.sinon.stub(command, 'log');
+    await command.init();
+    await command.run();
+    expect(plan.called).to.equal(false);
+    expect(log.calledOnceWithExactly('auto-update is off')).to.equal(true);
+  });
+
+  it('should leave legacy TLS and config bytes untouched during plan and dry-run apply', async function it() {
+    const homeDir = HomeDir.createTemp();
+    try {
+      const config = JSON.stringify({
+        configFormatVersion: '0.25.6',
+defaultConfigName: 'testnet',
+defaultGroupName: null,
+        configs: { testnet: { network: 'testnet', dashmate: { autoUpdate: { mode: 'patch' } } } },
+      });
+      const configPath = homeDir.joinPath('config.json');
+      const keyPath = homeDir.joinPath('ssl', 'testnet', 'private.key');
+      fs.mkdirSync(homeDir.joinPath('ssl', 'testnet'), { recursive: true });
+      fs.writeFileSync(keyPath, 'original key');
+      fs.writeFileSync(configPath, config);
+      const command = new AutoUpdateCommand();
+      Object.assign(command, {
+        dryRun: true,
+homeDir,
+environment: { DASHMATE_HOME_DIR: homeDir.getPath() },
+        stateFile: homeDir.joinPath('.auto-update.json'),
+parsedFlags: { format: 'json' },
+      });
+      const log = this.sinon.stub(command, 'log');
+      expect(await command.plan()).to.equal('off');
+      await command.apply();
+      expect(JSON.parse(log.firstCall.firstArg).outcome).to.equal('off');
+      expect(fs.readFileSync(configPath, 'utf8')).to.equal(config);
+      expect(fs.readFileSync(keyPath, 'utf8')).to.equal('original key');
+      expect(fs.existsSync(command.stateFile)).to.equal(false);
+    } finally {
+      homeDir.remove();
+    }
+  });
+
+  it('should halt the tick before launching an unverified replacement', async function it() {
+    const command = new AutoUpdateCommand();
+    Object.assign(command, { deb: true, environment: {}, parsedFlags: { format: 'json' } });
+    this.sinon.stub(command, 'plan').resolves('patch');
+    this.sinon.stub(command, 'packagePhase').resolves({
+      outcome: 'failed', packageState: 'unapproved', message: 'Replacement was not approved',
+    });
+    const invoke = this.sinon.stub(command, 'invocation').throws(new Error('Must not launch replacement'));
+    const log = this.sinon.stub(command, 'log');
+    const exit = process.exitCode;
+    try {
+      await command.tick();
+      expect(invoke.called).to.equal(false);
+      expect(JSON.parse(log.firstCall.firstArg).package.packageState).to.equal('unapproved');
+      expect(process.exitCode).to.equal(1);
+    } finally {
+      process.exitCode = exit;
+    }
+  });
+
+  it('should refuse an unprivileged deb tick before any home access', async function it() {
+    const command = new AutoUpdateCommand();
+    this.sinon.stub(process, 'platform').value('linux');
+    this.sinon.stub(process, 'geteuid').returns(1000);
+    this.sinon.stub(command, 'parse').resolves({ flags: {} });
+    this.sinon.stub(command, 'detectInstall').resolves({ method: INSTALL_METHODS.DEB });
+    await expect(command.init()).to.be.rejectedWith('Activate the systemd timer');
+    expect(command.homeDir).to.equal(undefined);
+  });
+
+  for (const [outcome, code] of [['off', 0], ['deferred', 0], ['failed', 1], ['unknown', 1]]) {
+    for (const format of ['plain', 'json']) {
+      it(`should exit ${code} for a ${format} ${outcome} result`, function it() {
+        const command = new AutoUpdateCommand();
+        command.parsedFlags = { format };
+        const status = {
+          outcome, mode: outcome === 'off' ? 'off' : 'patch', package: { outcome }, configs: {},
+        };
+        const log = this.sinon.stub(command, 'log');
+        const previousExit = process.exitCode;
+        try {
+          command.report(status);
+          expect(process.exitCode).to.equal(code);
+          if (format === 'json') {
+            expect(JSON.parse(log.firstCall.firstArg)).to.deep.equal(status);
+          } else {
+            expect(log.firstCall.firstArg).to.equal(outcome === 'off' ? 'auto-update is off' : `Auto-update patch · ${outcome}`);
+          }
+        } finally {
+          process.exitCode = previousExit;
+        }
+      });
+    }
+  }
+
+  it('should report a friendly error if another automatic update owns the lock', async function it() {
+    const homeDir = HomeDir.createTemp();
+    try {
+      const command = new AutoUpdateCommand();
+      Object.assign(command, { homeDir, parsedFlags: {} });
+      this.sinon.stub(lockfile, 'lock').rejects(Object.assign(new Error('locked'), { code: 'ELOCKED' }));
+      const tick = this.sinon.stub(command, 'tick').resolves();
+      await expect(command.run()).to.be.rejectedWith('Another Dashmate automatic update is running');
+      expect(tick.called).to.equal(false);
+    } finally {
+      homeDir.remove();
+    }
+  });
+
+  it('should abandon work after losing the lock without releasing another tick’s lock', async function it() {
+    const homeDir = HomeDir.createTemp();
+    try {
+      const command = new AutoUpdateCommand();
+      Object.assign(command, { homeDir, parsedFlags: {} });
+      const release = this.sinon.stub().resolves();
+      const lock = this.sinon.stub(lockfile, 'lock').resolves(release);
+      this.sinon.stub(command, 'plan').callsFake(async () => {
+        lock.firstCall.args[1].onCompromised();
+        return 'patch';
+      });
+      const update = this.sinon.stub(command, 'packagePhase').resolves();
+      await expect(command.run()).to.be.rejectedWith('Lost the automatic update lock');
+      expect(update.called).to.equal(false);
+      expect(release.called).to.equal(false);
+    } finally {
+      homeDir.remove();
+    }
   });
 
   it('should migrate pre-5.2 configs to off in the first prerelease format', async () => {

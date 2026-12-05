@@ -184,6 +184,24 @@ describe('Setup command', () => {
       expect(error.message).to.include('--auto-update is unavailable for the local preset');
     });
 
+    it('should surface unsupported auto-update before running full setup tasks', async function it() {
+      this.sinon.stub(process, 'platform').value('darwin');
+      const tasks = this.sinon.spy(Listr.prototype, 'run');
+      const error = await setup({ preset: 'mainnet' }, { 'auto-update': 'patch' });
+      expect(error).to.be.instanceOf(Error).and.not.be.instanceOf(MuteOneLineError);
+      expect(error.message).to.include('Automatic updates require a Linux');
+      expect(tasks.called).to.equal(false);
+    });
+
+    it('should surface the local flag rejection after an interactive preset selection', async function it() {
+      this.sinon.stub(Listr.prototype, 'run').callsFake(async function runTasks(ctx) {
+        await this.tasks[0].task(ctx, { prompt: async () => 'local' });
+      });
+      const error = await setup({}, { 'auto-update': 'off' });
+      expect(error).to.be.instanceOf(Error).and.not.be.instanceOf(MuteOneLineError);
+      expect(error.message).to.include('--auto-update is unavailable for the local preset');
+    });
+
     it('should reject auto-update enrollment with --platform', async () => {
       const error = await setupPlatform({ 'auto-update': 'patch' });
       expect(error.message).to.include('--auto-update cannot be used with --platform');

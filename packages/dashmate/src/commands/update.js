@@ -14,7 +14,7 @@ import semver from 'semver';
 import {
   DASHMATE_VERSION, NETWORK_LOCAL, NETWORK_MAINNET, NETWORK_TESTNET, OUTPUT_FORMATS,
 } from '../constants.js';
-import { DKG_WAIT_TIMEOUT } from '../core/quorum/waitForDKGWindowPass.js';
+import { createDkgWaitTimeoutError, DKG_WAIT_TIMEOUT } from '../core/quorum/waitForDKGWindowPass.js';
 import ConfigBaseCommand from '../oclif/command/ConfigBaseCommand.js';
 import MuteOneLineError from '../oclif/errors/MuteOneLineError.js';
 import printArrayOfObjects from '../printers/printArrayOfObjects.js';
@@ -32,7 +32,9 @@ import { INSTALL_METHODS } from '../update/detectInstallMethod.js';
 import restartUpdatedNode, { probeUpdatedNode } from '../update/restartUpdatedNode.js';
 import rootApplyHome from '../update/rootApplyHome.js';
 import { isUpdateWithinPolicy } from '../update/autoUpdatePolicy.js';
-import { inspectRunningVersion, isEnrolled, listRunningContainers } from '../update/autoUpdatePhases.js';
+import {
+  getDkgWaitBudget, inspectRunningVersion, isEnrolled, listRunningContainers, MAX_DKG_WAIT_MS,
+} from '../update/autoUpdatePhases.js';
 import { AUTO_UPDATE_STATE, recordRestart } from '../update/autoUpdateState.js';
 import { CANDIDATE_STATE } from '../update/resolveUpdateCandidate.js';
 
@@ -126,7 +128,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
 
       if ((flags.apply || flags.upgrade || isInteractiveSession({ flags }))
         && (process.geteuid?.() ?? process.getuid?.()) === 0) {
-        this.handoffEnvironment.DASHMATE_HOME_DIR = rootApplyHome();
+        this.handoffEnvironment.DASHMATE_HOME_DIR = rootApplyHome().home;
         await super.init({ loadDotenv: false, environment: this.handoffEnvironment });
         return;
       }
@@ -238,6 +240,10 @@ export default class UpdateCommand extends ConfigBaseCommand {
     let holdsRestartConfigLock = false;
     const homeDir = this.container.resolve('homeDir');
     let recordedRestart = false;
+    const deadline = Number(process.env.DASHMATE_AUTO_UPDATE_DEADLINE ?? (Date.now() + MAX_DKG_WAIT_MS));
+    if (flags['auto-update'] && (!Number.isSafeInteger(deadline) || deadline <= 0)) {
+      throw new Error('Invalid automatic update deadline.');
+    }
 
     try {
       return await restartUpdatedNode(config, {
@@ -267,9 +273,18 @@ export default class UpdateCommand extends ConfigBaseCommand {
         getServiceList: this.container.resolve('getServiceList'),
         homeDir,
         ...(flags['auto-update'] ? {
-          dkgTimeoutMs: 4 * 3600000,
+          dkgTimeoutMs: () => {
+            const remaining = getDkgWaitBudget(deadline);
+            if (remaining <= 0) {
+              throw createDkgWaitTimeoutError();
+            }
+            return remaining;
+          },
           onBeforeStop: () => {
             if (!recordedRestart) {
+              if (Date.now() >= deadline) {
+                throw createDkgWaitTimeoutError();
+              }
               recordRestart(homeDir.joinPath(AUTO_UPDATE_STATE), config.getName());
               recordedRestart = true;
             }
@@ -543,7 +558,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
     if (flags['auto-update']) {
       this.applyConfigName = config.getName();
       const generateEnvs = this.container.resolve('generateEnvs');
-      const running = await listRunningContainers(config, docker, generateEnvs);
+      const running = await listRunningContainers(docker, generateEnvs(config).COMPOSE_PROJECT_NAME);
       const { core, version } = await inspectRunningVersion(running, docker);
       if (!isEnrolled(config) || !core || !version
         || !isUpdateWithinPolicy(version, DASHMATE_VERSION, config.get('dashmate.autoUpdate.mode'))) {

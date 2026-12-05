@@ -65,7 +65,10 @@ export default function setupRegularPresetTaskFactory(
             ],
             initial: 'off',
           }, ctx);
+          // eslint-disable-next-line no-param-reassign
+          task.output = mode;
         },
+        options: { persistentOutput: true },
       },
       {
         title: 'Node type',

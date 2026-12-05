@@ -77,7 +77,42 @@ describe('Config set command', () => {
     await run('dashmate.autoUpdate.mode', 'patch');
     expect(persisted('dashmate.autoUpdate.mode')).to.equal('patch');
     expect(stdout.calledOnceWithExactly('dashmate.autoUpdate.mode set to patch')).to.equal(true);
-    expect(stderr.calledOnceWithExactly('sudo systemctl enable --now dashmate-auto-update@owner.timer\n')).to.equal(true);
+    expect(stderr.firstCall.firstArg).to.include('Activate automatic updates');
+    expect(stderr.firstCall.firstArg).to.include('sudo systemctl enable --now dashmate-auto-update@owner.timer');
+  });
+
+  it('should print cron activation and the upgrade warning for an object assignment', async function it() {
+    this.sinon.stub(command, 'autoUpdateActivation').resolves('1 0,6,12,18 * * * dashmate auto-update');
+    const stderr = this.sinon.stub(process.stderr, 'write');
+    await run('dashmate.autoUpdate', '{"mode":"minor"}');
+    expect(persisted('dashmate.autoUpdate.mode')).to.equal('minor');
+    const output = stderr.getCalls().map(({ args }) => args[0]).join('');
+    expect(output).to.include('crontab -e').and.include('protocol upgrades');
+  });
+
+  it('should keep off and invalid enum values silent on stderr', async function it() {
+    const stderr = this.sinon.stub(process.stderr, 'write');
+    await run('dashmate.autoUpdate.mode', 'off');
+    await expect(run('dashmate.autoUpdate.mode', 'unsupported')).to.be.rejected;
+    expect(stderr.called).to.equal(false);
+    expect(persisted('dashmate.autoUpdate.mode')).to.equal('off');
+  });
+
+  it('should warn about unsupported scheduling without losing the saved policy', async function it() {
+    this.sinon.stub(process, 'platform').value('darwin');
+    const stderr = this.sinon.stub(process.stderr, 'write');
+    await run('dashmate.autoUpdate.mode', 'patch');
+    expect(persisted('dashmate.autoUpdate.mode')).to.equal('patch');
+    expect(stderr.firstCall.firstArg).to.include('Automatic updates require a Linux');
+  });
+
+  it('should warn that local configs are ignored without probing the install', async function it() {
+    await run('network', 'local');
+    const activation = this.sinon.spy(command, 'autoUpdateActivation');
+    const stderr = this.sinon.stub(process.stderr, 'write');
+    await run('dashmate.autoUpdate.mode', 'patch');
+    expect(stderr.firstCall.firstArg).to.include('ignore local network configs');
+    expect(activation.called).to.equal(false);
   });
 
   describe('#platform', () => {

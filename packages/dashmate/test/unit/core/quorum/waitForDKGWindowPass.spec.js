@@ -1142,9 +1142,11 @@ describe('waitForDKGWindowPass', () => {
 
     expect(waiting.resolved).to.be.true();
   });
-});
 
-it('should bound an unattended DKG wait even when an RPC does not answer', async () => {
-  const stalled = { getNetworkInfo: () => new Promise(() => {}) };
-  await expect(waitForDKGWindowPass(stalled, { timeoutMs: 5 })).to.be.rejectedWith('four-hour DKG wait expired');
-}).timeout(200);
+  it('should bound an unattended DKG wait even when an RPC does not answer', async () => {
+    const stalled = { getNetworkInfo: () => new Promise(() => {}) };
+    const result = waitForDKGWindowPass(stalled, { timeoutMs: 5 });
+    const failure = await result.catch((error) => error);
+    expect(failure).to.be.instanceOf(Error).and.have.property('code', 'DKG_WAIT_TIMEOUT');
+  });
+});

@@ -8,7 +8,14 @@ import {
   checkSoak, INTERRUPTED_RESTART, readState, RECOVERY_MESSAGE, writeState,
 } from './autoUpdateState.js';
 import { INSTALL_METHODS } from './detectInstallMethod.js';
+import { PACKAGE_STATE } from './upgradePackage.js';
 import { CANDIDATE_STATE } from './resolveUpdateCandidate.js';
+
+export const MAX_DKG_WAIT_MS = 4 * 3600000;
+
+export function getDkgWaitBudget(deadline, now = Date.now()) {
+  return Math.max(0, Math.min(MAX_DKG_WAIT_MS, deadline - now));
+}
 
 export function isEnrolled(config) {
   return config.get('network') !== NETWORK_LOCAL
@@ -41,8 +48,7 @@ export async function planUpdate(configs, listContainers) {
   return { mode, packageMode: mode };
 }
 
-export function listRunningContainers(config, docker, generateEnvs) {
-  const { COMPOSE_PROJECT_NAME: project } = generateEnvs(config);
+export function listRunningContainers(docker, project) {
   return docker.listContainers({
     filters: { label: [`com.docker.compose.project=${project}`], status: ['running'] },
   }).then((containers) => containers.filter(({ Labels }) => (
@@ -71,26 +77,30 @@ export async function inspectRunningVersion(containers, docker) {
 }
 
 export async function updatePackage({
-  updater, installMethod, mode, seenFile, dryRun = false,
+  updater, installMethod, mode, seenFile, dryRun = false, assertLock = () => {},
 }) {
   const deb = installMethod.method === INSTALL_METHODS.DEB;
   let candidate;
+  let replacing = false;
   try {
     const rootAccess = deb && !dryRun ? await updater.ensureRootAccess() : null;
     if (deb && !dryRun) {
       const refresh = await updater.refreshAptLists({ rootAccess });
       if (refresh.state !== 'refreshed') {
-        return { outcome: 'unknown', message: refresh.message };
+        return { outcome: 'unknown', packageState: PACKAGE_STATE.UNCHANGED, message: refresh.message };
       }
     }
 
     candidate = await updater.resolveUpdateCandidate({ installMethod, policy: mode });
     const newerOutsidePolicy = candidate.details?.newerOutsidePolicy ?? null;
     if (candidate.state !== CANDIDATE_STATE.UPDATE_AVAILABLE) {
-      return { outcome: candidate.state, message: candidate.message, newerOutsidePolicy };
+      return {
+        outcome: candidate.state, packageState: PACKAGE_STATE.UNCHANGED, message: candidate.message, newerOutsidePolicy,
+      };
     }
 
-    if (!checkSoak(seenFile, candidate, { dryRun, nested: !deb })) {
+    assertLock();
+    if (!checkSoak(seenFile, candidate, { dryRun })) {
       return { outcome: 'soaking', message: `Soaking Dashmate ${candidate.installableVersion} for six hours.`, newerOutsidePolicy };
     }
 
@@ -98,6 +108,7 @@ export async function updatePackage({
       return { outcome: 'update-available', message: candidate.message, newerOutsidePolicy };
     }
 
+    replacing = true;
     await updater.upgradePackage({
       installMethod: installMethod.method,
       version: candidate.installableVersion,
@@ -110,7 +121,8 @@ export async function updatePackage({
     return { outcome: 'upgraded', newerOutsidePolicy };
   } catch (error) {
     return {
-      outcome: 'unknown',
+      outcome: replacing ? 'failed' : 'unknown',
+      packageState: replacing ? (error.packageState ?? PACKAGE_STATE.UNCERTAIN) : PACKAGE_STATE.UNCHANGED,
       message: error.message,
       newerOutsidePolicy: candidate?.details?.newerOutsidePolicy ?? null,
     };
@@ -118,7 +130,8 @@ export async function updatePackage({
 }
 
 export async function applyUpdates(configs, {
-  listContainers, docker, runApply, stateFile, packageResult, dryRun,
+  listContainers, docker, runApply, verifyRecovered = async () => false,
+  stateFile, packageResult, dryRun, deadline, now = Date.now,
 }) {
   const status = {
     lastTickAt: new Date().toISOString(),
@@ -133,20 +146,24 @@ export async function applyUpdates(configs, {
     status.outcome = 'package-skipped';
   }
   const previous = readState(stateFile);
-  for (const config of configs) {
+  const previousConfigs = previous.configs ?? {};
+  const isRecovering = (name) => Object.hasOwn(previousConfigs, name)
+    && previousConfigs[name].outcome === INTERRUPTED_RESTART;
+  const eligible = configs.filter((config) => isRecovering(config.getName()) || isEnrolled(config));
+  const start = Math.max(0, eligible.findIndex((config) => config.getName() === previous.nextConfig));
+  const ordered = [...eligible.slice(start), ...eligible.slice(0, start)];
+  status.nextConfig = null;
+  for (const [index, config] of ordered.entries()) {
     const name = config.getName();
-    const recovery = Object.hasOwn(previous.configs ?? {}, name)
-      && previous.configs[name].outcome === INTERRUPTED_RESTART;
-    if (!recovery && !isEnrolled(config)) {
-      continue;
-    }
+    const recovery = isRecovering(name);
 
     let apply;
     try {
       // Each iteration observes the running containers immediately before launching apply.
       const containers = await listContainers(config);
       const { core, version } = await inspectRunningVersion(containers, docker);
-      if (recovery && !(core && version && semver.eq(version, DASHMATE_VERSION))) {
+      if (recovery && !(core && version && semver.eq(version, DASHMATE_VERSION)
+        && await verifyRecovered(config))) {
         apply = { outcome: INTERRUPTED_RESTART, message: RECOVERY_MESSAGE };
       } else if (!core) {
         apply = { outcome: 'not-running' };
@@ -154,7 +171,21 @@ export async function applyUpdates(configs, {
         apply = { outcome: 'unknown', message: 'Could not read the running Dashmate helper version.' };
       } else if (isEnrolled(config)
         && isUpdateWithinPolicy(version, DASHMATE_VERSION, config.get('dashmate.autoUpdate.mode'))) {
-        apply = dryRun ? { outcome: 'apply-available' } : await runApply(name);
+        if (!dryRun && deadline !== undefined && now() >= deadline) {
+          status.configs[name] = { outcome: 'deferred', message: 'The tick ran out of time to start another restart.' };
+          status.nextConfig = name;
+          for (const pending of ordered.slice(index + 1)) {
+            const pendingName = pending.getName();
+            if (Object.hasOwn(previousConfigs, pendingName)) {
+              status.configs[pendingName] = previousConfigs[pendingName];
+            }
+          }
+          break;
+        }
+        apply = dryRun ? { outcome: 'apply-available' } : await runApply(name, deadline);
+        if (apply.outcome === 'deferred') {
+          status.nextConfig = ordered[(index + 1) % ordered.length].getName();
+        }
       } else {
         apply = { outcome: semver.eq(version, DASHMATE_VERSION) ? 'up-to-date' : 'outside-policy' };
       }
@@ -176,13 +207,15 @@ export async function applyUpdates(configs, {
   }
 
   const outcomes = Object.values(status.configs).map(({ outcome }) => outcome);
-  if (outcomes.includes(INTERRUPTED_RESTART)) {
-    status.outcome = INTERRUPTED_RESTART;
-  } else if (outcomes.includes('failed')) {
+  if (outcomes.includes('failed') || status.outcome === 'failed') {
     status.outcome = 'failed';
-  } else if (status.outcome !== 'unknown' && outcomes.includes('deferred')) {
+  } else if (outcomes.includes(INTERRUPTED_RESTART)) {
+    status.outcome = INTERRUPTED_RESTART;
+  } else if (status.outcome === 'unknown' || outcomes.includes('unknown')) {
+    status.outcome = 'unknown';
+  } else if (outcomes.includes('deferred')) {
     status.outcome = 'deferred';
-  } else if (status.outcome !== 'unknown' && outcomes.includes('restarted')) {
+  } else if (outcomes.includes('restarted')) {
     status.outcome = 'applied';
   }
 

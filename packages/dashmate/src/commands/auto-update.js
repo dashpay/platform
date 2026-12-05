@@ -7,7 +7,8 @@ import lockfile from 'proper-lockfile';
 
 import BaseCommand from '../oclif/command/BaseCommand.js';
 import HomeDir from '../config/HomeDir.js';
-import ConfigFileNotFoundError from '../config/errors/ConfigFileNotFoundError.js';
+import Config from '../config/Config.js';
+import { getComposeProjectName } from '../config/generateEnvsFactory.js';
 import { OUTPUT_FORMATS } from '../constants.js';
 import detectInstallMethod, { INSTALL_METHODS } from '../update/detectInstallMethod.js';
 import {
@@ -16,30 +17,18 @@ import {
 import { assertSupportedInstall, AUTO_UPDATE_REQUIREMENTS } from '../update/autoUpdateScheduler.js';
 import { AUTO_UPDATE_STATE, INTERRUPTED_RESTART } from '../update/autoUpdateState.js';
 import {
-  asUser, DEB_DASHMATE, lookupUser, runPlan, spawnPhase, SUPERVISOR_ENV,
+  asUser, DEB_DASHMATE, DEB_STATE_DIR, lookupUser, prepareDebStateDirectory,
+  runPlan, spawnPhase, SUPERVISOR_ENV,
 } from '../update/autoUpdateSupervisor.js';
 import { isUsableAbsolutePath } from '../update/npmRegistry.js';
+import readAutoUpdateConfigs from '../update/readAutoUpdateConfigs.js';
+import { probeUpdatedNode } from '../update/restartUpdatedNode.js';
 import rootApplyHome from '../update/rootApplyHome.js';
-import upgradePackage, { ensureRootAccess, refreshAptLists } from '../update/upgradePackage.js';
+import upgradePackage, { ensureRootAccess, PACKAGE_STATE, refreshAptLists } from '../update/upgradePackage.js';
 import resolveUpdateCandidate from '../update/resolveUpdateCandidate.js';
 
-const DEB_STATE_DIR = '/var/lib/dashmate';
-
-function prepareDebStateDirectory() {
-  try {
-    fs.mkdirSync(DEB_STATE_DIR, { mode: 0o700 });
-  } catch (error) {
-    if (error.code !== 'EEXIST') {
-      throw error;
-    }
-  }
-
-  const stats = fs.lstatSync(DEB_STATE_DIR);
-  // eslint-disable-next-line no-bitwise
-  if (!stats.isDirectory() || stats.uid !== 0 || (stats.mode & 0o022)) {
-    throw new Error(`Automatic updates need a root-owned directory at ${DEB_STATE_DIR}.`);
-  }
-}
+// Keep half an hour for stop and start after the last safe stop boundary.
+const STOP_BUDGET_MS = 5 * 3600000;
 
 export default class AutoUpdateCommand extends BaseCommand {
   static description = 'Check for and apply enrolled automatic updates';
@@ -97,34 +86,39 @@ export default class AutoUpdateCommand extends BaseCommand {
     // The regular initializer loads dotenv and can migrate the home. The
     // supervisor must never initialize a delegated home, and the owner only
     // reads config until the new binary runs update --apply.
-    const home = this.root ? rootApplyHome({ create: false })
-      : override ?? path.join(os.homedir(), '.dashmate');
+    const resolved = this.root ? rootApplyHome({ create: false })
+      : { home: override ?? path.join(os.homedir(), '.dashmate'), exists: true };
+    if (!resolved.exists) {
+      this.homeAbsent = true;
+      return;
+    }
+    const { home } = resolved;
     this.environment.DASHMATE_HOME_DIR = home;
     this.homeDir = new HomeDir(home, true);
     this.stateFile = this.homeDir.joinPath(AUTO_UPDATE_STATE);
   }
 
   async readConfigs() {
-    const container = await this.createContainer(this.environment);
-    container.register({ homeDir: asValue(this.homeDir) });
-
-    let configFile;
-    try {
-      configFile = container.resolve('configFileRepository').read();
-    } catch (error) {
-      if (error instanceof ConfigFileNotFoundError) {
-        return { configs: [], listContainers: async () => [] };
-      }
-      throw error;
+    const { configs, projectId } = readAutoUpdateConfigs(this.homeDir);
+    if (configs.length === 0) {
+      return { configs, listContainers: async () => [] };
     }
 
-    container.register({ configFile: asValue(configFile) });
+    const container = await this.createContainer(this.environment);
+    container.register({
+      homeDir: asValue(this.homeDir),
+      configFile: asValue({ getProjectId: () => projectId }),
+    });
     const docker = container.resolve('docker');
-    const generateEnvs = container.resolve('generateEnvs');
     return {
-      configs: configFile.getAllConfigs(),
+      configs,
       docker,
-      listContainers: (config) => listRunningContainers(config, docker, generateEnvs),
+      listContainers: (config) => listRunningContainers(docker, getComposeProjectName(projectId, config.getName())),
+      verifyRecovered: async (snapshot) => {
+        const config = new Config(snapshot.getName(), snapshot.options);
+        const dockerCompose = container.resolve('dockerCompose');
+        return (await probeUpdatedNode(config, docker, dockerCompose, []))?.state === 'up-to-date';
+      },
     };
   }
 
@@ -146,11 +140,12 @@ export default class AutoUpdateCommand extends BaseCommand {
       : { file: process.execPath, args: [this.install.binPath, ...args] };
   }
 
-  async runApply(name) {
+  async runApply(name, deadline) {
     const invocation = this.invocation([
       'update', '--apply', `--config=${name}`, '--non-interactive', '--format', 'json', '--auto-update',
     ]);
-    const { code, stdout } = await spawnPhase(invocation, { env: this.environment, capture: true });
+    const env = { ...this.environment, DASHMATE_AUTO_UPDATE_DEADLINE: String(deadline) };
+    const { code, stdout } = await spawnPhase(invocation, { env, capture: true });
     let report;
     try {
       report = JSON.parse(stdout);
@@ -167,72 +162,104 @@ export default class AutoUpdateCommand extends BaseCommand {
 
   async apply() {
     const packageResult = JSON.parse(this.environment.DASHMATE_AUTO_UPDATE_PACKAGE ?? '{"outcome":"off"}');
-    const { configs, listContainers, docker } = await this.readConfigs();
+    const deadline = Number(this.environment.DASHMATE_AUTO_UPDATE_DEADLINE ?? (Date.now() + STOP_BUDGET_MS));
+    if (!Number.isSafeInteger(deadline) || deadline <= 0) {
+      throw new Error('Invalid automatic update deadline.');
+    }
+    const {
+      configs, listContainers, docker, verifyRecovered,
+    } = await this.readConfigs();
     const status = await applyUpdates(configs, {
       packageResult,
       listContainers,
       docker,
-      runApply: (name) => this.runApply(name),
+      verifyRecovered: this.dryRun ? undefined : verifyRecovered,
+      runApply: (name, stopDeadline) => this.runApply(name, stopDeadline),
       stateFile: this.stateFile,
       dryRun: this.dryRun || !fs.existsSync(this.homeDir.getPath()),
+      deadline,
     });
+    this.report(status);
+  }
 
+  report(status) {
     if (this.parsedFlags.format === OUTPUT_FORMATS.JSON) {
       this.log(JSON.stringify(status));
     } else {
       this.log(status.mode === 'off' && status.outcome === 'off'
         ? 'auto-update is off'
         : `Auto-update ${status.mode} · ${status.outcome}`);
-      if (packageResult.message) {
-        this.log(packageResult.message);
+      if (status.package.message) {
+        this.log(status.package.message);
       }
       for (const [name, { outcome, message }] of Object.entries(status.configs)) {
         this.log(`${name} · ${outcome}${message ? ` · ${message}` : ''}`);
       }
     }
-    if (packageResult.outcome === 'unknown' || ['failed', INTERRUPTED_RESTART].includes(status.outcome)
-      || Object.values(status.configs).some(({ outcome }) => outcome === 'unknown')) {
-      process.exitCode = 1;
-    }
+    process.exitCode = ['failed', INTERRUPTED_RESTART, 'unknown'].includes(status.outcome) ? 1 : 0;
   }
 
-  async tick() {
-    const mode = this.account
-      ? await runPlan(this.invocation(['auto-update', '--phase', 'plan']))
-      : await this.plan();
-    const seenFile = this.deb ? path.join(DEB_STATE_DIR, 'auto-update-seen.json') : this.stateFile;
-    const packageResult = mode === 'off' ? { outcome: 'off' } : await updatePackage({
+  async packagePhase(mode) {
+    return updatePackage({
       updater: {
         ensureRootAccess, refreshAptLists, resolveUpdateCandidate, upgradePackage,
       },
       installMethod: this.install,
       mode,
-      seenFile,
+      seenFile: this.deb ? path.join(DEB_STATE_DIR, 'auto-update-seen.json') : this.stateFile,
       dryRun: this.dryRun,
+      assertLock: () => this.assertLock(),
     });
+  }
+
+  assertLock() {
+    if (this.lockLost) {
+      throw new Error('Lost the automatic update lock.');
+    }
+  }
+
+  async tick() {
+    const deadline = Date.now() + STOP_BUDGET_MS;
+    const mode = this.account
+      ? await runPlan(this.invocation(['auto-update', '--phase', 'plan']))
+      : await this.plan();
+    this.assertLock();
+    const packageResult = mode === 'off' ? { outcome: 'off' } : await this.packagePhase(mode);
+    this.assertLock();
+    if (packageResult.outcome === 'failed'
+      || (packageResult.outcome === 'unknown' && packageResult.packageState !== PACKAGE_STATE.UNCHANGED)) {
+      this.report({
+        mode, outcome: 'failed', package: packageResult, configs: {},
+      });
+      return;
+    }
     const environment = {
       ...this.environment,
       DASHMATE_AUTO_UPDATE_PACKAGE: JSON.stringify(packageResult),
+      DASHMATE_AUTO_UPDATE_DEADLINE: String(deadline),
     };
     const invocation = this.invocation([
       'auto-update', '--phase', 'apply', '--format', this.parsedFlags.format,
       ...(this.dryRun ? ['--dry-run'] : []),
     ], environment);
     const { code } = await spawnPhase(invocation, { env: this.account ? SUPERVISOR_ENV : environment });
+    this.assertLock();
     process.exitCode = code;
   }
 
   async run() {
     const { phase } = this.parsedFlags;
     if (phase === 'plan') {
-      this.log(await this.plan());
+      this.log(this.homeAbsent ? 'off' : await this.plan());
+      return;
+    }
+    if (this.homeAbsent || (!this.deb && !fs.existsSync(this.homeDir.getPath()))) {
+      this.report({
+        mode: 'off', outcome: 'off', package: { outcome: 'off' }, configs: {},
+      });
       return;
     }
     if (phase === 'apply') {
-      await this.apply();
-      return;
-    }
-    if (!this.deb && !fs.existsSync(this.homeDir.getPath())) {
       await this.apply();
       return;
     }
@@ -246,13 +273,27 @@ export default class AutoUpdateCommand extends BaseCommand {
     }
     const lockPath = this.deb ? path.join(DEB_STATE_DIR, 'auto-update.lock')
       : this.homeDir.joinPath('.auto-update.lock');
-    const release = await lockfile.lock(lockPath, {
-      lockfilePath: lockPath, realpath: false, retries: 0, stale: 60000,
-    });
+    let release;
+    try {
+      release = await lockfile.lock(lockPath, {
+        lockfilePath: lockPath,
+        realpath: false,
+        retries: 0,
+        stale: 60000,
+        onCompromised: () => { this.lockLost = true; },
+      });
+    } catch (error) {
+      if (error.code === 'ELOCKED') {
+        throw new Error('Another Dashmate automatic update is running.');
+      }
+      throw error;
+    }
     try {
       await this.tick();
     } finally {
-      await release();
+      if (!this.lockLost) {
+        await release();
+      }
     }
   }
 }

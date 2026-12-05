@@ -66,9 +66,9 @@ For a user-writable global npm installation, add the exact cron line printed by 
 
 The timer or cron checks every six hours at a fixed offset spread across the fleet. A package version must be seen at least six hours before it can be installed automatically. The most restrictive enrolled config limits the package upgrade, and any running mainnet or testnet config set to `off` vetoes it. Local configs are ignored.
 
-Dashmate applies the installed version to running enrolled configs only when the step fits the config's policy. A DKG wait that reaches four hours defers the restart to a later tick and leaves Core running. Check `dashmate status` for the last outcome and releases outside the policy. If status reports an interrupted restart, run `dashmate start` for the affected config.
+Dashmate applies the installed version to running enrolled configs only when the step fits the config's policy. A DKG wait uses up to four hours and shares a five-hour window with the rest of the tick. When that window ends, Dashmate leaves Core running and resumes the remaining configs on the next tick. A restart that has already stopped services can finish. Check `dashmate status` for the last outcome and releases outside the policy. If status reports an interrupted restart, run `dashmate start` for the affected config.
 
-Use [`dashmate auto-update --dry-run --format json`](commands/auto-update.md) to preview a tick, or `dashmate update --upgrade` for an urgent manual upgrade.
+Preview an npm tick with [`dashmate auto-update --dry-run --format json`](commands/auto-update.md). For a Debian package, run `sudo dashmate auto-update --user <user> --dry-run --format json` with the same user as the timer instance. Use `dashmate update --upgrade` for an urgent manual upgrade.
 
 ## Update with the node stopped
 

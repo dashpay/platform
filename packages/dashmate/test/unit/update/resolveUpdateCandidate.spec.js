@@ -1392,6 +1392,27 @@ describe('unattended update candidates', () => {
       expect(candidate.installableVersion).to.equal(hold === 'ii ' ? '5.2.1' : null);
     });
   }
+
+  for (const [policy, expected] of [['minor', '5.3.0'], ['major', '6.0.0']]) {
+    it(`should resolve the apt candidate selected by ${policy} policy`, async () => {
+      const table = aptPolicy.replace(
+        '     1:5.1.9-1 700',
+        '     5.3.0-1 500\n        500 https://apt.services.dash.org/dashmate stable/main amd64 Packages\n     1:5.1.9-1 700',
+      );
+      const runCommand = sinon.stub().rejects(new Error('Unexpected command'));
+      runCommand.withArgs(APT_CACHE_PATH).resolves(table);
+      runCommand.withArgs(DPKG_QUERY_PATH).resolves('ii ');
+      for (const version of ['5.2.1-1', '5.3.0-1', '6.0.0-1']) {
+        runCommand.withArgs(DPKG_PATH, ['--compare-versions', version, 'gt', '5.2.0-1']).resolves('');
+      }
+      runCommand.withArgs(DPKG_PATH, ['--compare-versions', '5.2.1-1', 'gt', '5.3.0-1']).rejects(execError(1));
+      const candidate = await resolveUpdateCandidate({
+        currentVersion, policy, platform: 'linux', installMethod: detection(INSTALL_METHODS.DEB), runCommand,
+      });
+      expect(candidate.installableVersion).to.equal(expected);
+      expect(candidate.details.newerOutsidePolicy).to.equal(policy === 'minor' ? '6.0.0' : null);
+    });
+  }
 });
 
 describe('automatic update policy edge cases', () => {

@@ -4,7 +4,12 @@ import checkMasternodeSafeToStop, { readCoreVersion } from './checkMasternodeSaf
 import { getBlockersAt, isDkgKeyCurrent } from './getDkgStopBlockers.js';
 
 export const DKG_WAIT_TIMEOUT = 'DKG_WAIT_TIMEOUT';
-const DKG_TIMEOUT_MESSAGE = 'The four-hour DKG wait expired. The node was left running for the next auto-update tick.';
+export function createDkgWaitTimeoutError() {
+  return Object.assign(
+    new Error('The DKG wait budget expired. The node was left running for the next auto-update tick.'),
+    { code: DKG_WAIT_TIMEOUT },
+  );
+}
 export const CHECK_INTERVAL_MS = 10000;
 
 // Unreadable DKG data does not clear while dashmate and Core stay as they
@@ -188,7 +193,7 @@ export default async function waitForDKGWindowPass(rpcClient, {
 
   const controller = new AbortController();
   const deadline = performance.now() + timeoutMs;
-  const timeout = Object.assign(new Error(DKG_TIMEOUT_MESSAGE), { code: DKG_WAIT_TIMEOUT });
+  const timeout = createDkgWaitTimeoutError();
   const elapsed = delay(timeoutMs, undefined, { signal: controller.signal }).then(() => {
     throw timeout;
   });

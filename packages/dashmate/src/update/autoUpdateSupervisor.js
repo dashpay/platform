@@ -1,12 +1,30 @@
+import fs from 'node:fs';
 import childProcess from 'node:child_process';
 import { promisify } from 'node:util';
 import { AUTO_UPDATE_MODES } from './autoUpdatePolicy.js';
 import { POSIX_USERNAME } from './autoUpdateScheduler.js';
 import { isUsableAbsolutePath } from './npmRegistry.js';
 
+export const DEB_STATE_DIR = '/var/lib/dashmate-auto-update';
 export const DEB_DASHMATE = '/usr/bin/dashmate';
 export const SUPERVISOR_ENV = { PATH: '/usr/sbin:/usr/bin:/sbin:/bin', LC_ALL: 'C' };
 const execFile = promisify(childProcess.execFile);
+
+export function prepareDebStateDirectory() {
+  try {
+    fs.mkdirSync(DEB_STATE_DIR, { mode: 0o700 });
+  } catch (error) {
+    if (error.code !== 'EEXIST') {
+      throw error;
+    }
+  }
+
+  const stats = fs.lstatSync(DEB_STATE_DIR);
+  // eslint-disable-next-line no-bitwise
+  if (!stats.isDirectory() || stats.uid !== 0 || (stats.mode & 0o777) !== 0o700) {
+    throw new Error(`Automatic updates need a private root-owned directory at ${DEB_STATE_DIR}.`);
+  }
+}
 
 export async function lookupUser(name, execute = execFile) {
   if (!POSIX_USERNAME.test(name)) {
@@ -41,6 +59,8 @@ export function asUser({ name, home }, args, environment) {
       ...(homeOverride === undefined ? [] : [`DASHMATE_HOME_DIR=${homeOverride}`]),
       ...(environment.DASHMATE_AUTO_UPDATE_PACKAGE === undefined ? []
         : [`DASHMATE_AUTO_UPDATE_PACKAGE=${environment.DASHMATE_AUTO_UPDATE_PACKAGE}`]),
+      ...(environment.DASHMATE_AUTO_UPDATE_DEADLINE === undefined ? []
+        : [`DASHMATE_AUTO_UPDATE_DEADLINE=${environment.DASHMATE_AUTO_UPDATE_DEADLINE}`]),
       DEB_DASHMATE, ...args,
     ],
   };

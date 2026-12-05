@@ -7,5 +7,5 @@ Wants=network-online.target
 Type=oneshot
 WorkingDirectory=/
 ExecStart=/usr/bin/dashmate auto-update --user %i
-TimeoutStartSec=5h30m
-StateDirectory=dashmate
+# The tick bounds the pre-stop wait. Let a restart already in progress finish.
+TimeoutStartSec=infinity

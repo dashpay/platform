@@ -205,6 +205,9 @@ export default class SetupCommand extends BaseCommand {
     if (nodeCount !== null && (nodeCount < 3)) {
       throw new Error('node-count flag should be not less than 3');
     }
+    const activation = autoUpdateMode !== undefined && autoUpdateMode !== 'off'
+      ? await getAutoUpdateActivation(homeDir) : undefined;
+    let invalidPresetFlag;
 
     const tasks = new Listr(
       [
@@ -225,6 +228,11 @@ export default class SetupCommand extends BaseCommand {
                   initial: PRESET_MAINNET,
                 },
               ]);
+            }
+
+            if (ctx.preset === PRESET_LOCAL && autoUpdateMode !== undefined) {
+              invalidPresetFlag = new Error('--auto-update is unavailable for the local preset.');
+              throw invalidPresetFlag;
             }
 
             let isAlreadyConfigured;
@@ -259,23 +267,18 @@ export default class SetupCommand extends BaseCommand {
         {
           task: async (ctx) => {
             if (ctx.preset === PRESET_LOCAL) {
-              if (autoUpdateMode !== undefined) {
-                throw new Error('--auto-update is unavailable for the local preset.');
-              }
               return setupLocalPresetTask();
             }
 
-            let activation;
-            if (autoUpdateMode !== 'off') {
+            let scheduler = activation;
+            if (autoUpdateMode === undefined) {
               try {
-                activation = await getAutoUpdateActivation(homeDir);
-              } catch (error) {
-                if (autoUpdateMode !== undefined) {
-                  throw error;
-                }
+                scheduler = await getAutoUpdateActivation(homeDir);
+              } catch {
+                // The prompt is available only for installations we can schedule.
               }
             }
-            return setupRegularPresetTask({ autoUpdateMode, activation });
+            return setupRegularPresetTask({ autoUpdateMode, activation: scheduler });
           },
         },
       ],
@@ -321,6 +324,9 @@ I will assist you with setting up a Dash node on mainnet or testnet. I can also 
         interactive: true,
       });
     } catch (e) {
+      if (e === invalidPresetFlag) {
+        throw e;
+      }
       throw new MuteOneLineError(e);
     }
   }
