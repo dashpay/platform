@@ -395,7 +395,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Swift mapping: one that starts folding into `errorUnknown` fails.
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
-        var known: Set<Int> = [29, 31, 91, 92, 98, 99]
+        var known: Set<Int> = [29, 31, 91, 92, 93, 98, 99]
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
