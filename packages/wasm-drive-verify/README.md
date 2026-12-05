@@ -127,9 +127,6 @@ The proof of a contract create or update carries the contract too. Before
 it gives the root hash with nothing built, or `undefined` for a transition of another kind.
 Check that root hash, then verify the proof.
 
-These functions are also exported, each initializing the module on its first call, from
-`wasm-drive-verify/contract` and `wasm-drive-verify/transitions` (`npm run build:modules`).
-
 ### Dynamic Imports
 
 Load modules on-demand for code splitting:
