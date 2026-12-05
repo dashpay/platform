@@ -2023,6 +2023,8 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
 
         return configFile;
       },
+      // Re-render bootstrap peers even for configurations with current stock seeds.
+      '5.1.1': (configFile) => configFile,
       '5.2.0-dev.1': (configFile) => {
         Object.entries(configFile.configs).forEach(([name, options]) => {
           configFile.configs[name] = { ...options, dashmate: { ...options.dashmate, autoUpdate: { mode: 'off' } } };

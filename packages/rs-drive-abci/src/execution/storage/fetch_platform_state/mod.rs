@@ -3,8 +3,9 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::platform_types::platform::Platform;
-use crate::platform_types::platform_state::PlatformState;
+use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use dpp::version::PlatformVersion;
+use dpp::voting::emergency_switch::EmergencySwitch;
 use drive::drive::Drive;
 use drive::query::TransactionArg;
 
@@ -18,7 +19,7 @@ impl<C> Platform<C> {
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<Option<PlatformState>, Error> {
-        match platform_version
+        let maybe_state = match platform_version
             .drive_abci
             .methods
             .platform_state_storage
@@ -31,7 +32,32 @@ impl<C> Platform<C> {
                 known_versions: vec![0, 1],
                 received: version,
             })),
+        }?;
+        maybe_state
+            .map(|mut state| {
+                Self::load_emergency_switch_statuses(drive, &mut state, transaction)?;
+                Ok(state)
+            })
+            .transpose()
+    }
+
+    /// Reads where each emergency switch stands from Drive into a state that was just
+    /// loaded: the statuses are not part of the saved record, whatever its structure. Nothing
+    /// is read at a protocol version of the state at which no switch exists.
+    fn load_emergency_switch_statuses(
+        drive: &Drive,
+        state: &mut PlatformState,
+        transaction: TransactionArg,
+    ) -> Result<(), Error> {
+        let state_platform_version = state.current_platform_version()?;
+        if EmergencySwitch::existing(state_platform_version)?.is_empty() {
+            return Ok(());
         }
+        let statuses = drive
+            .fetch_emergency_switch_statuses(transaction, state_platform_version)
+            .map_err(Error::Drive)?;
+        state.set_emergency_switch_statuses(statuses);
+        Ok(())
     }
 }
 

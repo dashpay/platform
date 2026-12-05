@@ -18,6 +18,11 @@ use crate::data_contract::config::v1::DataContractConfigGettersV1;
 use crate::data_contract::config::v2::DataContractConfigGettersV2;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use crate::data_contract::document_type::definition::v0::property::{
+    Literal as DefinedLiteral, Property as DefinedProperty, ValueType as DefinedValueType,
+    ValueTypes as DefinedValueTypes,
+};
+use crate::data_contract::document_type::definition::v0::support::Number as DefinedNumber;
 use crate::data_contract::document_type::{property_names, DocumentTypeRef};
 use crate::data_contract::DataContract;
 use crate::document::property_names::{CREATOR_ID, ID, OWNER_ID};
@@ -5006,6 +5011,27 @@ fn find_integer_type_for_subschema_value(
     let minimum = value.get_optional_integer::<i64>(property_names::MINIMUM)?;
     let maximum = value.get_optional_integer::<i64>(property_names::MAXIMUM)?;
 
+    integer_type_for_bounds(minimum, maximum, || {
+        Ok(value
+            .get_optional_inner_value_array::<Vec<_>>(property_names::ENUM)?
+            .map(|enum_values| {
+                enum_values
+                    .into_iter()
+                    .filter_map(|v| v.as_integer())
+                    .collect()
+            }))
+    })
+}
+
+/// The integer type wide enough for a property's bounds: its `minimum` and `maximum`, or,
+/// where it declares neither, the integers among its `enum`'s values, which `enum_integers`
+/// reads only then (`None` where the property has no `enum`). A 64-bit signed integer where
+/// nothing bounds it.
+fn integer_type_for_bounds(
+    minimum: Option<i64>,
+    maximum: Option<i64>,
+    enum_integers: impl FnOnce() -> Result<Option<Vec<i64>>, DataContractError>,
+) -> Result<DocumentPropertyType, DataContractError> {
     let property_type = match (minimum, maximum) {
         (Some(min), Some(max)) => find_integer_type_for_min_and_max_values(min, max),
         (Some(min), None) => {
@@ -5017,15 +5043,8 @@ fn find_integer_type_for_subschema_value(
         }
         (None, Some(max)) => find_unsigned_integer_type_for_max_value(max),
         (None, None) => {
-            // If enum is defined, we can try to figure out type based on minimal and maximal values
-            let enum_type = if let Some(enum_values) =
-                value.get_optional_inner_value_array::<Vec<_>>(property_names::ENUM)?
-            {
-                match enum_values
-                    .into_iter()
-                    .filter_map(|v| v.as_integer())
-                    .minmax()
-                {
+            let enum_type = if let Some(enum_values) = enum_integers()? {
+                match enum_values.into_iter().minmax() {
                     itertools::MinMaxResult::MinMax(min, max) => {
                         Some(find_integer_type_for_min_and_max_values(min, max))
                     }
@@ -5047,6 +5066,127 @@ fn find_integer_type_for_subschema_value(
     };
 
     Ok(property_type)
+}
+
+/// An integer keyword of a definition as the integer type `T`, refused as a schema's is: a
+/// value out of `T`'s range as an integer of the wrong size, and a number with a fraction as
+/// no integer.
+pub(crate) fn defined_integer<T>(number: &DefinedNumber) -> Result<T, DataContractError>
+where
+    T: TryFrom<u64> + TryFrom<i64>,
+{
+    match number {
+        DefinedNumber::Unsigned(integer) => {
+            T::try_from(*integer).map_err(|_| platform_value::Error::IntegerSizeError.into())
+        }
+        DefinedNumber::Signed(integer) => {
+            T::try_from(integer.get()).map_err(|_| platform_value::Error::IntegerSizeError.into())
+        }
+        DefinedNumber::Float(number) => Err(platform_value::Error::StructureError(format!(
+            "value is not an integer, found {}",
+            Value::Float(number.get())
+        ))
+        .into()),
+    }
+}
+
+/// A length or a count of a definition as the 16 bits a property's sizes are held in.
+pub(crate) fn defined_size(size: Option<u64>) -> Result<Option<u16>, DataContractError> {
+    size.map(|size| u16::try_from(size).map_err(|_| platform_value::Error::IntegerSizeError.into()))
+        .transpose()
+}
+
+impl DocumentPropertyType {
+    /// The type of a property a typed definition declares, where it is not a typed array:
+    /// what [`Self::try_from_value_map`] decides from the property's schema, from the same
+    /// keywords in the same order.
+    pub(crate) fn try_from_definition(
+        property: &DefinedProperty,
+        options: &DocumentPropertyTypeParsingOptions,
+    ) -> Result<Self, DataContractError> {
+        let value_type = match &property.value_type {
+            Some(DefinedValueTypes::One(value_type)) => *value_type,
+            // A schema's reader takes one type, by name, and refuses a list of them as a
+            // value that is no string
+            Some(DefinedValueTypes::AnyOf(_)) => {
+                return Err(platform_value::Error::StructureError(
+                    "type must be a string".to_string(),
+                )
+                .into())
+            }
+            None => {
+                return Err(platform_value::Error::StructureError(
+                    "unable to get str property type".to_string(),
+                )
+                .into())
+            }
+        };
+
+        let property_type = match value_type {
+            DefinedValueType::Integer => {
+                if options.sized_integer_types {
+                    let minimum = property
+                        .minimum
+                        .as_ref()
+                        .map(defined_integer::<i64>)
+                        .transpose()?;
+                    let maximum = property
+                        .maximum
+                        .as_ref()
+                        .map(defined_integer::<i64>)
+                        .transpose()?;
+                    integer_type_for_bounds(minimum, maximum, || {
+                        Ok(property.allowed_values.as_ref().map(|allowed| {
+                            allowed
+                                .iter()
+                                .filter_map(|literal| match literal {
+                                    DefinedLiteral::Unsigned(integer) => {
+                                        i64::try_from(*integer).ok()
+                                    }
+                                    DefinedLiteral::Signed(integer) => Some(integer.get()),
+                                    _ => None,
+                                })
+                                .collect()
+                        }))
+                    })?
+                } else {
+                    DocumentPropertyType::I64
+                }
+            }
+            DefinedValueType::String => DocumentPropertyType::String(StringPropertySizes {
+                min_length: defined_size(property.min_length)?,
+                max_length: defined_size(property.max_length)?,
+                max_bytes: None,
+            }),
+            DefinedValueType::Array => {
+                // A definition holds `byteArray` only as `true`
+                if property.byte_array.is_none() {
+                    return Err(DataContractError::InvalidContractStructure(
+                        "only byte arrays are supported now".to_string(),
+                    ));
+                }
+
+                match property.content_media_type.as_deref() {
+                    Some("application/x.dash.dpp.identifier") => DocumentPropertyType::Identifier,
+                    Some(_) | None => DocumentPropertyType::ByteArray(ByteArrayPropertySizes {
+                        min_size: defined_size(property.min_items)?,
+                        max_size: defined_size(property.max_items)?,
+                    }),
+                }
+            }
+            DefinedValueType::Object => Self::Object(Default::default()),
+            DefinedValueType::Boolean => DocumentPropertyType::Boolean,
+            DefinedValueType::Number => DocumentPropertyType::F64,
+            other => {
+                return Err(DataContractError::InvalidContractStructure(format!(
+                    "unsupported property type: {}",
+                    other.name()
+                )));
+            }
+        };
+
+        Ok(property_type)
+    }
 }
 
 fn find_unsigned_integer_type_for_max_value(max_value: i64) -> DocumentPropertyType {

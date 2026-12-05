@@ -6,6 +6,13 @@ import { signStateTransition } from '../../signStateTransition';
 /**
  * Publish contract onto the platform
  *
+ * Without a `driveProtocolVersion` option the transition is built for the protocol version the
+ * network reports, and is refused before signing when that version's contract format cannot
+ * hold the whole contract (a network before protocol version 9 holds no tokens, groups,
+ * keywords, description or `sizedIntegerTypes`). A contract from `contracts.create` takes
+ * `sizedIntegerTypes` from the client's latest version, so to publish to such a network set a
+ * trusted `driveProtocolVersion` when creating the client, before creating the contract.
+ *
  * @param {Platform} this - bound instance class
  * @param dataContract - contract
  * @param identity - identity
@@ -17,9 +24,8 @@ export default async function publish(
   identity: Identity,
 ): Promise<DataContractCreateTransition> {
   this.logger.debug(`[Contracts#publish] publish data contract ${dataContract.getId()}`);
-  await this.initialize();
-
-  const { dpp } = this;
+  // Built for the protocol version the network runs, whose contract format it takes
+  const dpp = await this.getContractWriteDpp();
 
   const dataContractCreateTransition = dpp.dataContract
     .createDataContractCreateTransition(dataContract);

@@ -1,6 +1,7 @@
 use super::*;
 
 mod readonly_contract;
+mod stored_with_schemas;
 
 mod token_config_update_tests {
     use super::*;

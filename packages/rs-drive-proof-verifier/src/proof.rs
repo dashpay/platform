@@ -41,6 +41,7 @@ pub mod document_split_sum;
 /// Single-value aggregate sum recovered from a sum-tree proof.
 /// Lights up alongside grovedb PR 670; see the file's docs.
 pub mod document_sum;
+pub mod emergency_switches;
 pub mod groups;
 pub mod identity_keys_remaining_budgets;
 pub mod identity_token_balance;
@@ -1361,8 +1362,8 @@ impl FromProof<platform::GetDataContractRequest> for DataContract {
             }
         }?;
 
-        // Extract content from proof and verify Drive/GroveDB proofs
-        let (root_hash, maybe_contract) = Drive::verify_contract(
+        // Verify the Drive/GroveDB proof, which gives the contract's bytes, not read
+        let (root_hash, maybe_contract_bytes) = Drive::verify_contract_bytes(
             supported_grovedb_proof_bytes(proof)?,
             None,
             false,
@@ -1373,6 +1374,12 @@ impl FromProof<platform::GetDataContractRequest> for DataContract {
         .map_drive_error(proof, mtd)?;
 
         verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+
+        // The root is the signed one: the contract is built from bytes a node stored
+        let maybe_contract = maybe_contract_bytes
+            .map(|bytes| bytes.into_contract(platform_version))
+            .transpose()
+            .map_drive_error(proof, mtd)?;
 
         Ok((maybe_contract, mtd.clone(), proof.clone()))
     }
@@ -1408,8 +1415,8 @@ impl FromProof<platform::GetDataContractRequest> for (DataContract, Vec<u8>) {
             }
         }?;
 
-        // Extract content from proof and verify Drive/GroveDB proofs
-        let (root_hash, maybe_contract) = Drive::verify_contract_return_serialization(
+        // Verify the Drive/GroveDB proof, which gives the contract's bytes, not read
+        let (root_hash, maybe_contract_bytes) = Drive::verify_contract_return_serialization_bytes(
             supported_grovedb_proof_bytes(proof)?,
             None,
             false,
@@ -1420,6 +1427,12 @@ impl FromProof<platform::GetDataContractRequest> for (DataContract, Vec<u8>) {
         .map_drive_error(proof, mtd)?;
 
         verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+
+        // The root is the signed one: the contract is built from bytes a node stored
+        let maybe_contract = maybe_contract_bytes
+            .map(|bytes| bytes.into_contract_with_bytes(platform_version))
+            .transpose()
+            .map_drive_error(proof, mtd)?;
 
         Ok((maybe_contract, mtd.clone(), proof.clone()))
     }
@@ -1460,24 +1473,28 @@ impl FromProof<platform::GetDataContractsRequest> for DataContracts {
             })
             .collect::<Result<Vec<[u8; 32]>, Error>>()?;
 
-        // Extract content from proof and verify Drive/GroveDB proofs
-        let (root_hash, contracts) = Drive::verify_contracts(
+        // Verify the Drive/GroveDB proof, which gives each contract's bytes, not read
+        let (root_hash, contracts_bytes) = Drive::verify_contracts_bytes(
             supported_grovedb_proof_bytes(proof)?,
-            false,
             ids.as_slice(),
             platform_version,
         )
         .map_drive_error(proof, mtd)?;
 
         verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
-        let contracts = contracts
+
+        // The root is the signed one: each contract is built from bytes a node stored
+        let contracts = contracts_bytes
             .into_iter()
-            .map(|(k, v)| {
-                Identifier::from_bytes(&k).map(|id| (id, v)).map_err(|e| {
-                    Error::ResultEncodingError {
-                        error: e.to_string(),
-                    }
-                })
+            .map(|(k, maybe_bytes)| {
+                let id = Identifier::from_bytes(&k).map_err(|e| Error::ResultEncodingError {
+                    error: e.to_string(),
+                })?;
+                let maybe_contract = maybe_bytes
+                    .map(|bytes| bytes.into_contract(platform_version))
+                    .transpose()
+                    .map_drive_error(proof, mtd)?;
+                Ok((id, maybe_contract))
             })
             .collect::<Result<DataContracts, Error>>()?;
 
@@ -1525,8 +1542,8 @@ impl FromProof<platform::GetDataContractHistoryRequest> for DataContractHistory 
             }
         };
 
-        // Extract content from proof and verify Drive/GroveDB proofs
-        let (root_hash, maybe_history) = Drive::verify_contract_history(
+        // Verify the Drive/GroveDB proof, which gives each revision's bytes, not read
+        let (root_hash, maybe_history_bytes) = Drive::verify_contract_history_bytes(
             supported_grovedb_proof_bytes(proof)?,
             id.into_buffer(),
             start_at_ms,
@@ -1538,11 +1555,18 @@ impl FromProof<platform::GetDataContractHistoryRequest> for DataContractHistory 
 
         verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
 
-        Ok((
-            maybe_history.map(IndexMap::from_iter),
-            mtd.clone(),
-            proof.clone(),
-        ))
+        // The root is the signed one: each revision is built from bytes a node stored
+        let maybe_history = maybe_history_bytes
+            .map(|revisions| {
+                revisions
+                    .into_iter()
+                    .map(|(date, bytes)| Ok((date, bytes.into_contract(platform_version)?)))
+                    .collect::<Result<DataContractHistory, drive::error::Error>>()
+            })
+            .transpose()
+            .map_drive_error(proof, mtd)?;
+
+        Ok((maybe_history, mtd.clone(), proof.clone()))
     }
 }
 
@@ -1871,6 +1895,24 @@ fn verify_state_transition_proof_outcome<'r>(
 
     let query_platform_version = proof_query_platform_version(mtd)?;
 
+    // The proof of a contract create or update carries the contract, which the verification
+    // below builds. Its root is read first, with nothing built, and checked against the
+    // signature, so that the contract is built from a proof the network signed
+    let signed_root_hash = match Drive::verify_state_transition_proof_root_before_contract_build(
+        state_transition,
+        supported_grovedb_proof_bytes(proof)?,
+        query_platform_version,
+        platform_version,
+    )
+    .map_drive_error(proof, mtd)?
+    {
+        Some(root_hash) => {
+            verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+            Some(root_hash)
+        }
+        None => None,
+    };
+
     // Transition families whose proof cannot be bound to execution
     // (balance top-ups, credit transfers/withdrawals, address funds
     // movements, shields, no-history token operations) yield a verified
@@ -1892,7 +1934,10 @@ fn verify_state_transition_proof_outcome<'r>(
             .map_proved_budget_error(proof, mtd, provider)
         })?;
 
-    verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+    // A root checked above is not checked again; any other is checked here
+    if signed_root_hash != Some(root_hash) {
+        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+    }
 
     Ok((outcome, mtd, proof))
 }

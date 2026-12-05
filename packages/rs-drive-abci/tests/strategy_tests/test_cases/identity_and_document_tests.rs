@@ -1104,7 +1104,10 @@ mod tests {
     #[tokio::test]
     async fn run_chain_insert_one_new_identity_per_block_many_document_insertions_and_deletions_with_epoch_change(
     ) {
-        let platform_version = PlatformVersion::latest();
+        // The chain starts at protocol version 1, so the contract is built as that version
+        // builds it: a contract built at a later one declares what a create transition of
+        // version 1 cannot carry, and building that transition refuses to drop it
+        let platform_version = PlatformVersion::first();
         let created_contract = json_document_to_created_contract(
             "tests/supporting_files/contract/dashpay/dashpay-contract-all-mutable.json",
             1,
@@ -1224,7 +1227,10 @@ mod tests {
     #[tokio::test]
     async fn run_chain_insert_one_new_identity_per_block_many_document_insertions_and_deletions_with_nonce_gaps_with_epoch_change(
     ) {
-        let platform_version = PlatformVersion::latest();
+        // The chain starts at protocol version 1, so the contract is built as that version
+        // builds it: a contract built at a later one declares what a create transition of
+        // version 1 cannot carry, and building that transition refuses to drop it
+        let platform_version = PlatformVersion::first();
         let created_contract = json_document_to_created_contract(
             "tests/supporting_files/contract/dashpay/dashpay-contract-all-mutable.json",
             1,

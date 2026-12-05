@@ -6,10 +6,10 @@ use crate::data_contract::document_type::property::generated_from::SystemFunctio
 
 /// The regex size limit the meta-schema check read a `pattern` under, and the JSON Schema
 /// validator compiled the schema's patterns under at registration.
-const PATTERN_SIZE_LIMIT: usize = 5 * (1 << 20);
+pub(in super::super) const PATTERN_SIZE_LIMIT: usize = 5 * (1 << 20);
 
 /// The content media type of an identifier.
-pub(super) const IDENTIFIER_MEDIA_TYPE: &str = "application/x.dash.dpp.identifier";
+pub(in super::super) const IDENTIFIER_MEDIA_TYPE: &str = "application/x.dash.dpp.identifier";
 
 /// The keys of a property schema.
 const PROPERTY_SCHEMA_KEYS: [&str; 37] = [
@@ -53,7 +53,7 @@ const PROPERTY_SCHEMA_KEYS: [&str; 37] = [
 ];
 
 /// The keys of the element schema of a typed array.
-const ARRAY_ITEM_KEYS: [&str; 20] = [
+pub(in super::super) const ARRAY_ITEM_KEYS: [&str; 20] = [
     "$comment",
     "description",
     "type",
