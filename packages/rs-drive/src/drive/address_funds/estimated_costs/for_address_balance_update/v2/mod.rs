@@ -21,8 +21,8 @@ impl Drive {
     /// - the leaves at `CLEAR_ADDRESS_POOL` are described with a
     ///   [`MAX_PLATFORM_ADDRESS_KEY_SIZE`] byte key, where v1 describes the 21 byte key of the
     ///   two address types it was written for;
-    /// - the `AddressBalances` layer is described as it is from this version, with the tree
-    ///   of the stored public keys beside the two trees v1 describes
+    /// - the `AddressBalances` layer is described as it is from this version: the tree of
+    ///   the balances and the tree of the stored public keys, two levels
     ///   ([`Drive::add_estimation_costs_for_address_balances_layers_v2`]).
     ///
     /// The root layer is described as in v1.
@@ -81,24 +81,26 @@ impl Drive {
             },
         );
 
-        // AddressBalances level estimation: the two trees v1 describes, and the tree of the
-        // stored public keys beside them, which keeps no sum.
+        // AddressBalances level estimation, as the layer is from protocol version 16: the
+        // tree of the balances, a provable count sum tree, and the tree of the stored public
+        // keys, which keeps no sum. Two elements are two levels of the Merk: a write under
+        // either passes through both. v1 describes the one tree it had, as one level.
         estimated_costs_only_with_layer_info.insert(
             KeyInfoPath::from_known_owned_path(Self::addresses_path()),
             EstimatedLayerInformation {
                 tree_type: TreeType::SumTree,
-                estimated_layer_count: EstimatedLevel(1, false),
+                estimated_layer_count: EstimatedLevel(2, false),
                 estimated_layer_sizes: AllSubtrees(
                     1,
                     SomeSumTrees {
-                        sum_trees_weight: 1,
+                        sum_trees_weight: 0,
                         big_sum_trees_weight: 0,
                         count_trees_weight: 0,
-                        count_sum_trees_weight: 1,
+                        count_sum_trees_weight: 0,
                         non_sum_trees_weight: 1,
                         provable_sum_trees_weight: 0,
                         provable_count_trees_weight: 0,
-                        provable_count_sum_trees_weight: 0,
+                        provable_count_sum_trees_weight: 1,
                         provable_count_provable_sum_trees_weight: 0,
                         provable_count_provable_big_sum_trees_weight: 0,
                         count_big_sum_trees_weight: 0,
