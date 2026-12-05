@@ -218,7 +218,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - The key type has its own emergency switch, `KeyTypeSlhDsaSha2128s` (id 12, note 2), so
 ///      the evonodes can pause or turn off the scheme alone.
 ///
-/// 7. **ML_DSA_65_HASH256 identity keys**: the hashed form of an ML_DSA_65 key, for a key that
+/// 8. **ML_DSA_65_HASH256 identity keys**: the hashed form of an ML_DSA_65 key, for a key that
 ///    seldom signs, exists from this version
 ///    (`ML_DSA_65_HASH256_KEY_INITIAL_PROTOCOL_VERSION`). Like note 4 it names no table of its
 ///    own: the key type is refused while a transition is decoded before this version.
