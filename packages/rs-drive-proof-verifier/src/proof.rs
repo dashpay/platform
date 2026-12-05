@@ -1416,7 +1416,7 @@ impl FromProof<platform::GetDataContractRequest> for (DataContract, Vec<u8>) {
         }?;
 
         // Verify the Drive/GroveDB proof, which gives the contract's bytes, not read
-        let (root_hash, maybe_contract_bytes) = Drive::verify_contract_bytes(
+        let (root_hash, maybe_contract_bytes) = Drive::verify_contract_return_serialization_bytes(
             supported_grovedb_proof_bytes(proof)?,
             None,
             false,

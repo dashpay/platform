@@ -79,7 +79,7 @@ impl Drive {
     /// resolves it, on whether the proof carries the contract rather than on whether its
     /// bytes read as one.
     #[inline(always)]
-    pub(super) fn verify_contract_bytes_v0(
+    pub(in crate::verify::contract) fn verify_contract_bytes_v0(
         proof: &[u8],
         contract_known_keeps_history: Option<bool>,
         is_proof_subset: bool,

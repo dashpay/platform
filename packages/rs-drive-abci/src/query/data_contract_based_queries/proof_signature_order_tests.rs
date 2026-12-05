@@ -20,15 +20,18 @@ use crate::test::helpers::setup::TempPlatform;
 use dapi_grpc::platform::v0::get_data_contract_history_request::GetDataContractHistoryRequestV0;
 use dapi_grpc::platform::v0::get_data_contract_request::GetDataContractRequestV0;
 use dapi_grpc::platform::v0::get_data_contracts_by_range_request::GetDataContractsByRangeRequestV0;
+use dapi_grpc::platform::v0::get_data_contracts_latest_versions_request::GetDataContractsLatestVersionsRequestV0;
 use dapi_grpc::platform::v0::get_data_contracts_request::GetDataContractsRequestV0;
 use dapi_grpc::platform::v0::{
     get_data_contract_history_request, get_data_contract_history_response,
     get_data_contract_request, get_data_contract_response, get_data_contracts_by_range_request,
+    get_data_contracts_latest_versions_request, get_data_contracts_latest_versions_response,
     get_data_contracts_request, get_data_contracts_response,
     wait_for_state_transition_result_response, BroadcastStateTransitionRequest,
     GetDataContractHistoryRequest, GetDataContractHistoryResponse, GetDataContractRequest,
-    GetDataContractResponse, GetDataContractsByRangeRequest, GetDataContractsRequest,
-    GetDataContractsResponse, Proof, ResponseMetadata, WaitForStateTransitionResultResponse,
+    GetDataContractResponse, GetDataContractsByRangeRequest, GetDataContractsLatestVersionsRequest,
+    GetDataContractsLatestVersionsResponse, GetDataContractsRequest, GetDataContractsResponse,
+    Proof, ResponseMetadata, WaitForStateTransitionResultResponse,
 };
 use dpp::block::block_info::BlockInfo;
 use dpp::bls::SecretKey;
@@ -55,6 +58,9 @@ use drive::grovedb::Element;
 use drive::util::common::encode::encode_u64;
 use drive::util::grove_operations::DirectQueryType;
 use drive_proof_verifier::types::data_contracts_by_range::DataContractsByRange;
+use drive_proof_verifier::types::data_contracts_latest_versions::{
+    DataContractLatestVersion, DataContractsLatestVersions,
+};
 use drive_proof_verifier::types::{DataContractHistory, DataContracts};
 use drive_proof_verifier::{ContextProvider, ContextProviderError, Error, FromProof};
 use std::sync::Arc;
@@ -348,6 +354,54 @@ impl ProvedState {
         })
     }
 
+    /// The contract with its latest version, as the proof of several contracts carries it
+    fn contracts_latest_versions(&self, provider: &dyn ContextProvider) -> Result<(), Error> {
+        let id = self.contract.id().to_buffer();
+        let proof = self
+            .platform
+            .drive
+            .prove_contracts(&[id], None, self.version)
+            .expect("expected to prove the contracts");
+        let request = GetDataContractsLatestVersionsRequest {
+            version: Some(get_data_contracts_latest_versions_request::Version::V0(
+                GetDataContractsLatestVersionsRequestV0 {
+                    ids: vec![id.to_vec()],
+                    include_contracts: true,
+                    prove: true,
+                },
+            )),
+        };
+        let response = GetDataContractsLatestVersionsResponse {
+            version: Some(get_data_contracts_latest_versions_response::Version::V0(
+                get_data_contracts_latest_versions_response::GetDataContractsLatestVersionsResponseV0 {
+                    result: Some(
+                        get_data_contracts_latest_versions_response::get_data_contracts_latest_versions_response_v0::Result::Proof(
+                            self.signed(proof),
+                        ),
+                    ),
+                    metadata: Some(self.metadata()),
+                },
+            )),
+        };
+        <DataContractsLatestVersions as FromProof<GetDataContractsLatestVersionsRequest>>::maybe_from_proof(
+            request,
+            response,
+            Network::Testnet,
+            self.version,
+            provider,
+        )
+        .map(|versions| {
+            let versions = versions.expect("expected the latest versions");
+            assert_eq!(
+                versions.0.get(&self.contract.id()),
+                Some(&Some(DataContractLatestVersion {
+                    version: self.contract.version(),
+                    data_contract: Some(self.contract.clone()),
+                }))
+            );
+        })
+    }
+
     /// The revisions of the contract keeping its history
     fn contract_history(&self, provider: &dyn ContextProvider) -> Result<(), Error> {
         let id = self.contract_with_history.id();
@@ -495,7 +549,7 @@ impl ProvedState {
     ) -> [(
         &'static str,
         Box<dyn Fn(&dyn ContextProvider) -> Result<(), Error> + '_>,
-    ); 6] {
+    ); 7] {
         [
             ("contract", Box::new(|provider| self.contract(provider))),
             (
@@ -503,6 +557,10 @@ impl ProvedState {
                 Box::new(|provider| self.contract_with_bytes(provider)),
             ),
             ("contracts", Box::new(|provider| self.contracts(provider))),
+            (
+                "contracts latest versions",
+                Box::new(|provider| self.contracts_latest_versions(provider)),
+            ),
             (
                 "contract history",
                 Box::new(|provider| self.contract_history(provider)),
