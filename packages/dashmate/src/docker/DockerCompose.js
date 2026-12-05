@@ -285,7 +285,7 @@ export default class DockerCompose {
   }
 
   /**
-   * Stop all docker compose containers
+   * Stop all or selected docker compose containers
    *
    * @param {Config} config
    * @param {Object} [options]
@@ -293,13 +293,20 @@ export default class DockerCompose {
    * @return {Promise<void>}
    */
   async stop(config, options = {}) {
-    const { beforeStop, signal, ...composeOptions } = options;
+    const {
+      beforeStop, signal, serviceNames, ...composeOptions
+    } = options;
+    if (serviceNames?.length === 0) {
+      return;
+    }
     await this.throwErrorIfNotInstalled(signal);
 
     beforeStop?.({ stage: 'pre-cleanup' });
 
     try {
-      await this.#removeDisabledTor(config, { ...composeOptions, signal });
+      if (!serviceNames) {
+        await this.#removeDisabledTor(config, { ...composeOptions, signal });
+      }
     } catch (e) {
       signal?.throwIfAborted();
       throw new DockerComposeError(e);
@@ -308,7 +315,12 @@ export default class DockerCompose {
     beforeStop?.({ stage: 'stop' });
 
     try {
-      await dockerCompose.stop(this.#createOptions(config, composeOptions));
+      const commandOptions = this.#createOptions(config, composeOptions);
+      if (serviceNames) {
+        await dockerCompose.stopMany(commandOptions, ...serviceNames);
+      } else {
+        await dockerCompose.stop(commandOptions);
+      }
     } catch (e) {
       throw new DockerComposeError(e);
     }

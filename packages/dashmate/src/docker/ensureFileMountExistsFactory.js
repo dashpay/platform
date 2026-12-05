@@ -12,14 +12,14 @@ export default function ensureFileMountExistsFactory() {
    * @param {string|number} [mode] - https://nodejs.org/api/fs.html#fschmodpath-mode-callback
    * @return {void}
    */
-  function ensureFileMountExists(filePath, mode = undefined) {
+  function ensureFileMountExists(filePath, mode = undefined, { noFollow = false } = {}) {
     const target = path.resolve(filePath);
-    const root = (process.geteuid?.() ?? process.getuid?.()) === 0;
+    const uid = process.geteuid?.() ?? process.getuid?.();
     const {
       O_CREAT, O_EXCL, O_WRONLY, O_RDONLY, O_NOFOLLOW, O_NONBLOCK,
     } = fs.constants;
     /* eslint-disable no-bitwise */
-    const openExisting = () => fs.openSync(target, O_RDONLY | O_NONBLOCK | (root ? O_NOFOLLOW : 0));
+    const openExisting = () => fs.openSync(target, O_RDONLY | O_NONBLOCK | ((noFollow || uid === 0) ? O_NOFOLLOW : 0));
     let fd;
     try {
       fd = openExisting();
@@ -39,7 +39,8 @@ export default function ensureFileMountExistsFactory() {
     }
     /* eslint-enable no-bitwise */
     try {
-      if (!fs.fstatSync(fd).isFile()) {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || (noFollow && ((stat.uid !== 0 && stat.uid !== uid) || stat.nlink !== 1))) {
         throw new Error(`Docker mount requires a regular file at ${filePath}.`);
       }
       if (mode !== undefined) {

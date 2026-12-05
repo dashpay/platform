@@ -228,16 +228,16 @@ async function startControlPhase({ file, args }, { env, signal, readReply }) {
 }
 
 // A failed replacement may leave no executable for starting the status writer afterwards.
-export async function startFailureRecorder(invocation, { env } = {}) {
+export async function startStatusRecorder(invocation, { env } = {}) {
   const { finish } = await startControlPhase(invocation, {
     env,
     readReply: (line) => {
       if (line !== 'ready') {
-        throw new Error('Invalid package failure recorder response.');
+        throw new Error('Invalid automatic update status recorder response.');
       }
     },
   });
-  return (failure) => finish(failure ? JSON.stringify(failure) : undefined);
+  return (status) => finish(status ? JSON.stringify(status) : undefined);
 }
 
 export async function startLeaseHolder(invocation, signal) {

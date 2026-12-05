@@ -1677,7 +1677,7 @@ describe('Update command', () => {
         uid: 0, mode: 0o600, isDirectory: () => false, isFile: () => true,
       });
       lstat.withArgs(accessLog).returns({
-        uid: 0, mode: 0o666, isDirectory: () => false, isFile: () => true,
+        uid: 0, mode: 0o666, nlink: 1, isDirectory: () => false, isFile: () => true,
       });
       const readdir = this.sinon.stub(fs, 'readdirSync').returns([]);
       readdir.withArgs(dashmateHome).returns(['config.json', 'logs']);
@@ -1717,7 +1717,7 @@ describe('Update command', () => {
         uid: 0, mode: 0o600, isDirectory: () => false, isFile: () => true,
       });
       lstat.withArgs(accessLog).returns({
-        uid: 0, mode: 0o666, isDirectory: () => false, isFile: () => true,
+        uid: 0, mode: 0o666, nlink: 1, isDirectory: () => false, isFile: () => true,
       });
       const readdir = this.sinon.stub(fs, 'readdirSync').returns([]);
       readdir.withArgs(dashmateHome).returns(['config.json', 'testnet']);
@@ -1758,7 +1758,7 @@ describe('Update command', () => {
         uid: 0, mode: 0o600, isDirectory: () => false, isFile: () => true,
       });
       lstat.withArgs(accessLog).returns({
-        uid: 0, mode: 0o666, isDirectory: () => false, isFile: () => true,
+        uid: 0, mode: 0o666, nlink: 1, isDirectory: () => false, isFile: () => true,
       });
       const readdir = this.sinon.stub(fs, 'readdirSync').returns([]);
       readdir.withArgs(dashmateHome).returns(['config.json', 'testnet']);
@@ -1863,7 +1863,7 @@ describe('Update command', () => {
         uid: 0, mode: 0o600, isDirectory: () => false, isFile: () => true,
       });
       lstat.withArgs(accessLog).returns({
-        uid: 0, mode: 0o666, isDirectory: () => false, isFile: () => true,
+        uid: 0, mode: 0o666, nlink: 1, isDirectory: () => false, isFile: () => true,
       });
       lstat.withArgs(extraFile).returns({
         uid: 0, mode: 0o666, isDirectory: () => false, isFile: () => true,

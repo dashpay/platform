@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { Listr } from 'listr2';
 import restartNodeTaskFactory from '../../../../src/listr/tasks/restartNodeTaskFactory.js';
 import reindexNodeTaskFactory from '../../../../src/listr/tasks/reindexNodeTaskFactory.js';
@@ -59,6 +60,24 @@ describe('restartNodeTask', () => {
     expect(stopNodeTask.called).to.equal(false);
   });
 
+  function withLogMount(home, file) {
+    config.get.withArgs('platform.enable').returns(false);
+    config.get.withArgs('core.log.filePath').returns(file);
+    config.getOptions.returns({ core: { log: { filePath: file } } });
+    const start = startNodeTaskFactory(
+      dockerCompose,
+      null,
+      null,
+      null,
+      buildServicesTask,
+      null,
+      ensureFileMountExistsFactory(),
+      home,
+      getConfigProfiles,
+    );
+    return restartNodeTaskFactory(start, stopNodeTask, buildServicesTask, dockerCompose, getConfigProfiles);
+  }
+
   it('should reject a root log symlink before stopping Core', async function it() {
     this.sinon.stub(process, 'geteuid').returns(0);
     const home = HomeDir.createTemp();
@@ -67,31 +86,55 @@ describe('restartNodeTask', () => {
       const link = home.joinPath('log');
       fs.writeFileSync(target, '');
       fs.symlinkSync(target, link);
-      config.get.withArgs('core.log.filePath').returns(link);
-      const start = startNodeTaskFactory(
-        dockerCompose,
-        null,
-        null,
-        null,
-        buildServicesTask,
-        null,
-        ensureFileMountExistsFactory(),
-        home,
-        getConfigProfiles,
-      );
-      restartNodeTask = restartNodeTaskFactory(
-        start,
-        stopNodeTask,
-        buildServicesTask,
-        dockerCompose,
-        getConfigProfiles,
-      );
-      const error = await restartNodeTask(config).run({}).catch((e) => e);
+      const restart = withLogMount(home, link);
+      const error = await restart(config).run({}).catch((e) => e);
       expect(error.code).to.equal('ELOOP');
       expect(stopNodeTask.called).to.equal(false);
     } finally {
       home.remove();
     }
+  });
+
+  it('should allow a manual non-root restart with a symlinked regular log', async function it() {
+    this.sinon.stub(process, 'geteuid').returns(process.getuid() || 1000);
+    const home = HomeDir.createTemp();
+    try {
+      const target = home.joinPath('target');
+      const link = home.joinPath('log');
+      fs.writeFileSync(target, '', { mode: 0o600 });
+      fs.symlinkSync(target, link);
+      const restart = withLogMount(home, link);
+      stopNodeTask.throws(new Error('Reached stop'));
+      await expect(restart(config).run({})).to.be.rejectedWith('Reached stop');
+      expect(fs.statSync(target).mode & 0o777).to.equal(0o666); // eslint-disable-line no-bitwise
+    } finally {
+      home.remove();
+    }
+  });
+
+  [true, false].forEach((symlink) => {
+    it(`should reject ${symlink ? 'a log symlink' : 'a log under a writable ancestor'} before an unattended non-root stop`, async function it() {
+      this.sinon.stub(process, 'geteuid').returns(process.getuid() || 1000);
+      const home = HomeDir.createTemp();
+      try {
+        const directory = fs.realpathSync(home.getPath());
+        const target = path.join(directory, 'target');
+        const link = path.join(directory, 'log');
+        fs.writeFileSync(target, '', { mode: 0o600 });
+        if (symlink) {
+          fs.symlinkSync(target, link);
+        } else {
+          fs.chmodSync(directory, 0o777);
+        }
+        const restart = withLogMount(home, symlink ? link : target);
+        await expect(restart(config, { noFollow: true }).run({}))
+          .to.be.rejectedWith(symlink ? 'requires a trusted regular file' : 'has an untrusted directory');
+        expect(stopNodeTask.called).to.equal(false);
+        expect(fs.statSync(target).mode & 0o777).to.equal(0o600); // eslint-disable-line no-bitwise
+      } finally {
+        home.remove();
+      }
+    });
   });
 
   it('should keep the existing build and stop order when reindex uses restart', async function it() {

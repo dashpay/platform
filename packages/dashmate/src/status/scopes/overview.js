@@ -23,13 +23,15 @@ export function getAutoUpdateStatus(config, homeDir) {
   const name = config.getName?.();
   const configStatus = Object.hasOwn(state.configs ?? {}, name) ? state.configs[name] : null;
   const packageState = state.package?.packageState;
+  const interrupted = configStatus?.outcome === INTERRUPTED_RESTART;
+  const deferred = !interrupted && state.deferredBeforeConfigChecks === true && state.outcome === 'deferred';
   return {
     ...status,
     ...(state.package?.outcome === 'failed' && Object.values(PACKAGE_STATE).includes(packageState)
       ? { packageState } : {}),
     lastTickAt: typeof state.lastTickAt === 'string' ? state.lastTickAt : null,
-    outcome: configStatus?.outcome ?? null,
-    ...(configStatus?.outcome === INTERRUPTED_RESTART
+    outcome: deferred ? 'deferred' : (configStatus?.outcome ?? null),
+    ...(interrupted
       ? { recoveryMessage: getRecoveryMessage(name, {
         stopped: configStatus.stopped === true,
         coreRunning: configStatus.coreRunning,

@@ -131,6 +131,18 @@ describe('DockerCompose Tor lifecycle', () => {
     });
   });
 
+  it('should stop only the selected sidecars and leave project-wide cleanup alone', async () => {
+    const stop = sandbox.stub(compose, 'stopMany').resolves();
+    await dockerCompose.stop(config, { serviceNames: ['gateway', 'dashmate_helper'] });
+    expect(stop.calledOnce).to.equal(true);
+    expect(stop.firstCall.args.slice(1)).to.deep.equal(['gateway', 'dashmate_helper']);
+    expect(compose.stop.called || sidecar.stop.called).to.equal(false);
+
+    stop.resetHistory();
+    await dockerCompose.stop(config, { serviceNames: [] });
+    expect(stop.called || compose.stop.called).to.equal(false);
+  });
+
   it('should only expose the core stop boundary after successful Tor cleanup', async () => {
     const journal = sinon.stub();
     const beforeStop = ({ stage } = {}) => {

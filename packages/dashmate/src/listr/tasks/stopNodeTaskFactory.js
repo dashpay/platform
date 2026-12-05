@@ -86,6 +86,7 @@ export default function stopNodeTaskFactory(
    * @return {Listr}
    */
   function stopNodeTask(config, { beforeStop, allowSidecarOnly = false } = {}) {
+    let sidecarServices;
     return new Listr([
       {
         title: 'Check node is running',
@@ -106,8 +107,16 @@ export default function stopNodeTaskFactory(
         enabled: (ctx) => config.get('core.masternode.enable') && !ctx.isForce && !ctx.isSafe
           && !ctx.platformOnly && !isLocalNetworkHalted(config, ctx),
         task: async (ctx) => {
-          if (allowSidecarOnly && !await dockerCompose.isNodeRunning(config, { serviceNames: ['core'] })) {
-            return;
+          if (allowSidecarOnly) {
+            const containers = await dockerCompose.getContainersList(config);
+            const running = containers.filter(({ State }) => State === 'running').map(({ Service }) => Service);
+            if (!running.includes('core')) {
+              // Core can come up after the snapshot. Only target the services selected here.
+              sidecarServices = [...new Set(running.filter((name) => (
+                typeof name === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name)
+              )))];
+              return;
+            }
           }
           const rpcClient = createRpcClient({
             port: config.get('core.rpc.port'),
@@ -184,6 +193,9 @@ export default function stopNodeTaskFactory(
       {
         title: `Stopping ${config.getName()} node`,
         task: async (ctx) => {
+          if (sidecarServices?.length === 0) {
+            return;
+          }
           const profiles = ctx.platformOnly
             ? selectPlatformProfiles(config, { includeAll: true })
             : [];
@@ -191,6 +203,7 @@ export default function stopNodeTaskFactory(
           beforeStop?.({ stage: 'pre-cleanup' });
           await dockerCompose.stop(config, {
             profiles,
+            ...(sidecarServices ? { serviceNames: sidecarServices } : {}),
             ...(beforeStop ? { beforeStop } : {}),
             ...(ctx.dkgSignal ? { signal: ctx.dkgSignal } : {}),
           });

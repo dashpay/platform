@@ -256,6 +256,7 @@ export default async function restartUpdatedNode(config, {
       [{
         title: `Restarting ${config.getName()} node`,
         task: () => restartNodeTask(config, {
+          ...(flags['auto-update'] ? { noFollow: true } : {}),
           beforeStop: (boundary) => {
             if (compromised) {
               throw new Error(lockLost);

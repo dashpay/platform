@@ -117,7 +117,7 @@ describe('auto-update', () => {
 
   it('should start the package failure recorder before the package result is known', async () => {
     const output = path.join(directory, 'report.json');
-    const record = await supervisor.startFailureRecorder({
+    const record = await supervisor.startStatusRecorder({
       file: process.execPath,
       args: ['--input-type=module', '--eval', `
         import fs from 'node:fs';

@@ -27,6 +27,8 @@ export default function createRpcClient(config = {}) {
 
   rpcClient.withSignal = (signal) => {
     const bounded = new RpcClient({ ...config, timeout: rpcClient.timeout });
+    // The RPC error already reaches the caller. Keep the dependency's raw response off stdout.
+    bounded.log = { ...bounded.log, err() {} };
     bounded.httpOptions = {
       ...rpcClient.httpOptions,
       signal: rpcClient.httpOptions?.signal ? AbortSignal.any([rpcClient.httpOptions.signal, signal]) : signal,

@@ -71,33 +71,36 @@ function configuredLogPaths(configs, home) {
   return paths;
 }
 
-function assertTrustedLogPath(file) {
+function assertTrustedLogPath(file, uid) {
   const parent = path.dirname(file);
   const { root } = path.parse(parent);
   let current = root;
-  let writableParent = false;
+  let stickyAncestor = false;
   for (const component of ['', ...parent.slice(root.length).split(path.sep).filter(Boolean)]) {
     current = path.join(current, component);
     const stat = fs.lstatSync(current, { throwIfNoEntry: false });
-    if (!stat && !writableParent) {
+    if (!stat && !stickyAncestor) {
       return;
     }
-    // A sticky directory only protects a child that already belongs to root.
-    // eslint-disable-next-line no-bitwise
-    if (!stat?.isDirectory() || stat.uid !== 0 || ((stat.mode & 0o022) && !(stat.mode & 0o1000))) {
+    // A sticky directory protects existing entries owned by root or the operator.
+    /* eslint-disable no-bitwise */
+    if (!stat?.isDirectory() || (stat.uid !== 0 && stat.uid !== uid)
+      || ((stat.mode & 0o022) && !(stat.mode & 0o1000))) {
       throw new Error(`Dashmate log path has an untrusted directory at ${current}.`);
     }
-    // eslint-disable-next-line no-bitwise
-    writableParent = Boolean(stat.mode & 0o022);
+    stickyAncestor ||= Boolean(stat.mode & 0o022);
+    /* eslint-enable no-bitwise */
   }
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  if ((!stat && writableParent) || (stat && (!stat.isFile?.() || stat.uid !== 0 || stat.nlink > 1))) {
+  if ((!stat && stickyAncestor)
+    || (stat && (!stat.isFile() || (stat.uid !== 0 && stat.uid !== uid) || stat.nlink !== 1))) {
     throw new Error(`Dashmate log path requires a trusted regular file at ${file}.`);
   }
 }
 
 export function assertTrustedConfiguredLogs(home, options) {
-  configuredLogPaths([options], home).forEach(assertTrustedLogPath);
+  const uid = process.geteuid?.() ?? process.getuid?.();
+  configuredLogPaths([options], home).forEach((file) => assertTrustedLogPath(file, uid));
 }
 
 /**

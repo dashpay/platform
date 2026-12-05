@@ -7,7 +7,9 @@ import HomeDir from '../../../src/config/HomeDir.js';
 import createDIContainer from '../../../src/createDIContainer.js';
 import { describeAutoUpdate } from '../../../src/commands/status/index.js';
 import { getAutoUpdateStatus } from '../../../src/status/scopes/overview.js';
-import { writeState } from '../../../src/update/autoUpdateState.js';
+import { readState, writeState } from '../../../src/update/autoUpdateState.js';
+import { createDeadlineError } from '../../../src/update/autoUpdateDeadline.js';
+import { combineHomePlans } from '../../../src/update/autoUpdatePhases.js';
 import { INSTALL_METHODS } from '../../../src/update/detectInstallMethod.js';
 
 describe('auto-update command', () => {
@@ -197,6 +199,7 @@ parsedFlags: { format: 'json' },
   it('should defer the entire tick when Docker stalls while checking opted-out nodes', async function it() {
     const clock = this.sinon.useFakeTimers();
     const command = new AutoUpdateCommand();
+    command.dryRun = true;
     const listContainers = this.sinon.stub().returns(new Promise(() => {}));
     const config = (mode) => ({ get: (key) => (key === 'network' ? 'testnet' : mode) });
     this.sinon.stub(command, 'readConfigs').resolves({
@@ -204,12 +207,71 @@ parsedFlags: { format: 'json' },
     });
     const update = this.sinon.stub(command, 'packagePhase').resolves();
     const apply = this.sinon.stub(command, 'apply').resolves();
+    const recorder = this.sinon.stub(command, 'invocation');
     const report = this.sinon.stub(command, 'report');
     const tick = command.tick();
     await clock.tickAsync(60000);
     expect(report.firstCall?.firstArg.outcome).to.equal('deferred');
-    expect(update.called || apply.called).to.equal(false);
+    expect(update.called || apply.called || recorder.called).to.equal(false);
     await tick;
+  });
+
+  it('should allow a retired timer to remain enabled while checking for uncovered projects', async function it() {
+    const home = HomeDir.createTemp();
+    try {
+      const command = new AutoUpdateCommand();
+      command.homeDir = new HomeDir(home.joinPath('retired'), true);
+      const listContainers = this.sinon.stub().resolves([]);
+      const container = { resolve: this.sinon.stub().withArgs('docker').returns({ listContainers }) };
+      this.sinon.stub(command, 'createContainer').resolves(container);
+      const owner = { mode: 'patch', veto: false, unknown: false, projects: ['dashmate_live'], foreign: [] };
+      const retired = await command.holdHomePlan({ hostWide: true });
+      expect(combineHomePlans([owner, retired.plan]).mode).to.equal('patch');
+      await retired.release();
+
+      listContainers.resolves([{ Labels: { 'com.docker.compose.project': 'dashmate_retired' } }]);
+      const stale = await command.holdHomePlan({ hostWide: true });
+      expect(combineHomePlans([owner, stale.plan]).mode).to.equal('off');
+      await stale.release();
+    } finally {
+      home.remove();
+    }
+  });
+
+  it('should make a deferred tick visible in status without losing the restart journal', async function it() {
+    const homeDir = HomeDir.createTemp();
+    const command = new AutoUpdateCommand();
+    const stateFile = homeDir.joinPath('.auto-update.json');
+    try {
+      Object.assign(command, { homeDir, stateFile });
+      const state = {
+        lastTickAt: '2025-01-01T00:00:00.000Z',
+        mode: 'patch',
+        seen: { seenKey: { firstSeenAt: 10, lastSeenAt: 20 } },
+        nextConfig: 'other',
+        configs: { node: { outcome: 'up-to-date' }, other: { outcome: 'interrupted-restart' } },
+      };
+      writeState(stateFile, state);
+      this.sinon.stub(command, 'plan').rejects(createDeadlineError());
+      this.sinon.stub(command, 'report');
+      await command.tick();
+      const saved = readState(stateFile);
+      expect(saved.outcome).to.equal('deferred');
+      expect(saved.lastTickAt).not.to.equal(state.lastTickAt);
+      expect(saved.configs).to.deep.equal(state.configs);
+      expect(saved.seen).to.deep.equal(state.seen);
+      expect(saved.nextConfig).to.equal(state.nextConfig);
+      const config = (name) => ({ get: () => 'patch', getName: () => name });
+      expect(getAutoUpdateStatus(config('node'), homeDir).outcome).to.equal('deferred');
+      expect(getAutoUpdateStatus(config('other'), homeDir).outcome).to.equal('interrupted-restart');
+
+      this.sinon.stub(command, 'readConfigs').rejects(createDeadlineError());
+      await command.apply({ deadline: Date.now() + 60000, packageResult: { outcome: 'upgraded' } });
+      const applyStatus = getAutoUpdateStatus(config('node'), homeDir);
+      expect(applyStatus).to.include({ outcome: 'deferred', packageOutcome: 'upgraded' });
+    } finally {
+      homeDir.remove();
+    }
   });
 
   it('should re-read a changed package policy under the config lock', async () => {
@@ -242,6 +304,15 @@ parsedFlags: { format: 'json' },
       }
       expect(await command.authorizePackage(candidate, deadline)).to.equal(null);
       expect(fs.existsSync(lock)).to.equal(false);
+
+      writer.acquire({ wait: false });
+      try {
+        fs.unlinkSync(file);
+        await expect(command.holdHomePlan({})).to.be.rejected();
+        expect(fs.existsSync(lock)).to.equal(true);
+      } finally {
+        writer.release();
+      }
     } finally {
       homeDir.remove();
     }

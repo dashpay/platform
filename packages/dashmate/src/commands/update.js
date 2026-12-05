@@ -288,9 +288,6 @@ export default class UpdateCommand extends ConfigBaseCommand {
     const deadline = flags['auto-update'] ? this.autoUpdateDeadline : undefined;
 
     try {
-      if (flags['auto-update'] && (process.geteuid?.() ?? process.getuid?.()) === 0) {
-        assertTrustedConfiguredLogs(homeDir.getPath(), config.getOptions());
-      }
       const result = await restartUpdatedNode(config, {
         docker,
         dockerCompose,
@@ -330,9 +327,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
           onBeforeStop: (boundary, expectedReplicas) => {
             if (!recordedRestart) {
               signal?.throwIfAborted();
-              if ((process.geteuid?.() ?? process.getuid?.()) === 0) {
-                assertTrustedConfiguredLogs(homeDir.getPath(), config.getOptions());
-              }
+              assertTrustedConfiguredLogs(homeDir.getPath(), config.getOptions());
               if (Date.now() >= deadline) {
                 throw createDeadlineError();
               }

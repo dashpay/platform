@@ -32,7 +32,7 @@ export default function restartNodeTaskFactory(
    *
    * @return {Listr}
    */
-  function restartNodeTask(config, { skipPullMissingImages = false, beforeStop } = {}) {
+  function restartNodeTask(config, { skipPullMissingImages = false, beforeStop, noFollow = false } = {}) {
     let startTask;
     return new Listr([
       {
@@ -68,7 +68,7 @@ export default function restartNodeTaskFactory(
         title: 'Stop node',
         task: () => {
           // Constructing the start task prepares its mounts. Keep failures before stop.
-          startTask = startNodeTask(config);
+          startTask = startNodeTask(config, ...(noFollow ? [{ noFollow }] : []));
           return beforeStop ? stopNodeTask(config, { beforeStop }) : stopNodeTask(config);
         },
       },

@@ -16,11 +16,11 @@ import {
 } from '../update/autoUpdatePhases.js';
 import { assertSupportedInstall, AUTO_UPDATE_REQUIREMENTS } from '../update/autoUpdateScheduler.js';
 import {
-  AUTO_UPDATE_STATE, INTERRUPTED_RESTART, recordPackageFailure,
+  AUTO_UPDATE_STATE, INTERRUPTED_RESTART, recordDeferredTick, recordPackageFailure,
 } from '../update/autoUpdateState.js';
 import {
   asUser, DEB_DASHMATE, DEB_STATE_DIR, enabledTimerUsers, lookupUser, prepareDebStateDirectory,
-  runPlan, spawnPhase, startFailureRecorder, startLeaseHolder, SUPERVISOR_ENV, watchPhaseAbort,
+  runPlan, spawnPhase, startStatusRecorder, startLeaseHolder, SUPERVISOR_ENV, watchPhaseAbort,
 } from '../update/autoUpdateSupervisor.js';
 import { isUpdateWithinPolicy } from '../update/autoUpdatePolicy.js';
 import { isUsableAbsolutePath } from '../update/npmRegistry.js';
@@ -145,10 +145,7 @@ export default class AutoUpdateCommand extends BaseCommand {
   }
 
   async homePlan({ home = this.homeDir, hostWide = false, signal, container } = {}) {
-    if (!home) {
-      return { mode: 'off', veto: false, unknown: false, projects: [], foreign: [] };
-    }
-    const { configs, projectId } = readAutoUpdateConfigs(home);
+    const { configs, projectId } = home ? readAutoUpdateConfigs(home) : { configs: [] };
     const services = container ?? await this.createContainer(this.environment, { signal });
     const docker = services.resolve('docker');
     const project = (config) => getComposeProjectName(projectId, config.getName());
@@ -180,12 +177,16 @@ export default class AutoUpdateCommand extends BaseCommand {
   }
 
   async holdHomePlan({ home = this.homeDir, hostWide, signal }) {
+    signal?.throwIfAborted();
+    if (!home || !fs.statSync(home.getPath(), { throwIfNoEntry: false })) {
+      // An absent config covers no projects. Docker still has to account for any running ones.
+      const plan = await this.homePlan({ home: null, hostWide, signal });
+      return { plan, release() {}, assertHeld: () => signal?.throwIfAborted() };
+    }
     const container = await this.createContainer(this.environment, { signal });
     signal?.throwIfAborted();
-    if (!home || !fs.existsSync(home.getPath())) {
-      throw new Error('Cannot lease the config of an absent Dashmate home.');
-    }
     container.register({ homeDir: asValue(home) });
+    // An existing home can have a config writer even before config.json exists.
     const repository = container.resolve('configFileRepository');
     repository.acquire({ wait: false });
     const release = () => repository.release();
@@ -328,9 +329,7 @@ export default class AutoUpdateCommand extends BaseCommand {
       if (error.code !== AUTO_UPDATE_DEADLINE_EXCEEDED) {
         throw error;
       }
-      this.report({
-        mode: 'off', outcome: 'deferred', package: packageResult, configs: {},
-      });
+      await this.deferTick(packageResult);
       return;
     } finally {
       budget.dispose();
@@ -388,7 +387,23 @@ export default class AutoUpdateCommand extends BaseCommand {
     this.cancellation.signal.throwIfAborted();
   }
 
-  async recordFailure() {
+  async deferTick(packageResult) {
+    this.assertLock();
+    if (!this.dryRun) {
+      if (this.account) {
+        const record = await startStatusRecorder(this.invocation(['auto-update', '--phase', 'record']), { env: SUPERVISOR_ENV });
+        await record(this.cancellation.signal.aborted ? null : { outcome: 'deferred', packageResult });
+      } else if (!this.homeAbsent && fs.existsSync(this.homeDir.getPath())) {
+        recordDeferredTick(this.stateFile, packageResult);
+      }
+    }
+    this.assertLock();
+    this.report({
+      mode: 'off', outcome: 'deferred', package: packageResult, configs: {},
+    });
+  }
+
+  async recordTickStatus() {
     this.log('ready');
     process.stdin.setEncoding('utf8');
     let input = '';
@@ -399,8 +414,12 @@ export default class AutoUpdateCommand extends BaseCommand {
       }
     }
     if (input && !this.dryRun && !this.homeAbsent && fs.existsSync(this.homeDir.getPath())) {
-      const { mode, packageResult } = JSON.parse(input);
-      recordPackageFailure(this.stateFile, mode, packageResult);
+      const { mode, outcome, packageResult } = JSON.parse(input);
+      if (outcome === 'deferred') {
+        recordDeferredTick(this.stateFile, packageResult);
+      } else {
+        recordPackageFailure(this.stateFile, mode, packageResult);
+      }
     }
   }
 
@@ -417,11 +436,9 @@ export default class AutoUpdateCommand extends BaseCommand {
       if (error.code !== AUTO_UPDATE_DEADLINE_EXCEEDED) {
         throw error;
       }
-      this.report({
-        mode: 'off',
+      await this.deferTick({
         outcome: 'deferred',
-        package: { outcome: 'deferred', message: 'Could not check running nodes before the automatic update planning deadline.' },
-        configs: {},
+        message: 'Could not check running nodes before the automatic update planning deadline.',
       });
       return;
     } finally {
@@ -430,7 +447,7 @@ export default class AutoUpdateCommand extends BaseCommand {
     const { mode } = plan;
     this.assertLock();
     const finishRecord = this.account && mode !== 'off' && !this.dryRun
-      ? await startFailureRecorder(this.invocation(['auto-update', '--phase', 'record']), { env: SUPERVISOR_ENV })
+      ? await startStatusRecorder(this.invocation(['auto-update', '--phase', 'record']), { env: SUPERVISOR_ENV })
       : null;
     let packageResult;
     let failed = false;
@@ -512,7 +529,7 @@ export default class AutoUpdateCommand extends BaseCommand {
       return;
     }
     if (phase === 'record') {
-      await this.recordFailure();
+      await this.recordTickStatus();
       return;
     }
     if (this.homeAbsent || (!this.deb && !fs.existsSync(this.homeDir.getPath()))) {

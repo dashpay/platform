@@ -40,6 +40,21 @@ describe('ensureFileMountExistsFactory', () => {
     }
   });
 
+  it('should refuse to chmod a symlink target on an unattended non-root restart', function it() {
+    this.sinon.stub(process, 'geteuid').returns(1000);
+    const home = HomeDir.createTemp();
+    try {
+      const file = home.joinPath('target');
+      const link = home.joinPath('link');
+      fs.writeFileSync(file, '', { mode: 0o600 });
+      fs.symlinkSync(file, link);
+      expect(() => ensure(link, 0o666, { noFollow: true })).to.throw();
+      expect(fs.statSync(file).mode & 0o777).to.equal(0o600); // eslint-disable-line no-bitwise
+    } finally {
+      home.remove();
+    }
+  });
+
   it('should set permissions on the verified file descriptor', function it() {
     const home = HomeDir.createTemp();
     try {
