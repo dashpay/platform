@@ -21,6 +21,7 @@
 //! form: a witness cannot be rewritten into another form, and the request to store the key
 //! cannot be added to a witness or taken off it, by anyone but the holder of the private key.
 
+use crate::address_funds::witness_verification_operations::sha256_blocks;
 use crate::address_funds::PlatformAddress;
 use crate::identity::KeyType;
 use crate::util::{ml_dsa_65, slh_dsa_sha2_128s};
@@ -185,6 +186,13 @@ impl AddressPublicKey {
     /// again.
     pub fn hashed_size(&self) -> usize {
         1 + self.data.len()
+    }
+
+    /// The number of SHA-256 blocks a node processes to hash this key to its address: the
+    /// [`Self::hashed_size`] bytes, one byte of padding and the eight bytes of the length, in
+    /// blocks of 64 bytes. The one count both the witness check and Drive's store charge by.
+    pub fn hash_blocks(&self) -> u16 {
+        sha256_blocks(self.hashed_size())
     }
 
     /// The hash of the address of this key: the tagged hash, under

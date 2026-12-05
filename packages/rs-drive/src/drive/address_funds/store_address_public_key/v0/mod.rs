@@ -32,16 +32,11 @@ impl Drive {
         }
         // The hash above is work of its own, beside the one the witness was charged for, so
         // it is charged here, by its SHA-256 blocks, in the estimate and when applied alike,
-        // whether the key is then written or was stored already. The block the tag fills is
-        // a constant and is not counted, as for the witness.
-        let hashed_size = u16::try_from(public_key.hashed_size()).map_err(|_| {
-            Error::Drive(DriveError::CorruptedCodeExecution(
-                "a public key an address may use is hashed in fewer than 65,536 bytes",
-            ))
-        })?;
-        let mut drive_operations = vec![FunctionOperation(FunctionOp::new_with_byte_count(
+        // whether the key is then written or was stored already. The blocks are counted by
+        // the key itself, as the witness check counts them, so the two charges cannot drift.
+        let mut drive_operations = vec![FunctionOperation(FunctionOp::new_with_round_count(
             HashFunction::Sha256,
-            hashed_size,
+            u32::from(public_key.hash_blocks()),
         ))];
 
         let element = Element::new_item(public_key.to_storage_bytes());
@@ -173,9 +168,9 @@ mod tests {
                     matches!(
                         operation,
                         LowLevelDriveOperation::FunctionOperation(function)
-                            if *function == FunctionOp::new_with_byte_count(
+                            if *function == FunctionOp::new_with_round_count(
                                 HashFunction::Sha256,
-                                (1 + 1952) as u16
+                                31
                             )
                     )
                 })

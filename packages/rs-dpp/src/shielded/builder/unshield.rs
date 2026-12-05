@@ -57,6 +57,20 @@ pub fn build_unshield_transition<P: OrchardProver>(
         )));
     }
 
+    // The fee below is the fee of `platform_version`, and the signature commits to the gross
+    // amount, not to the fee. An unshield to an address type that version does not have
+    // cannot be included before a later version, whose fee may be higher, and the recipient
+    // would get the difference less. So it is not built: a wallet builds it at the version
+    // that has the address type.
+    if output_address.initial_protocol_version() > platform_version.protocol_version {
+        return Err(ProtocolError::ShieldedBuildError(format!(
+            "the output address is a {} address, which protocol version {} does not have: build the unshield at protocol version {} or later",
+            output_address.type_name(),
+            platform_version.protocol_version,
+            output_address.initial_protocol_version()
+        )));
+    }
+
     let total_spent: u64 = spends.iter().map(|s| s.note.value().inner()).sum();
 
     // Orchard's BundleType::DEFAULT pads every bundle to a 2-action minimum
@@ -197,6 +211,35 @@ mod tests {
             "unexpected error: {}",
             err
         );
+    }
+
+    /// An unshield built at protocol version 15 is priced with the fee of 15, which a later
+    /// version may raise, and its signature does not commit to the fee. One to a `P2pqkh`
+    /// address could only be included from protocol version 16, so it is not built at 15.
+    #[test]
+    fn should_not_build_an_unshield_to_an_address_type_its_protocol_version_lacks() {
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15 exists");
+        let change_address = test_orchard_address();
+        let sk = grovedb_commitment_tree::SpendingKey::from_bytes([42u8; 32]).expect("valid sk");
+        let fvk = FullViewingKey::from(&sk);
+        let ask = SpendAuthorizingKey::from(&sk);
+
+        let result = build_unshield_transition(
+            vec![test_spendable_note(10_000_000_000)],
+            PlatformAddress::P2pqkh([1u8; 32]),
+            1_000_000_000,
+            &change_address,
+            &fvk,
+            &ask,
+            Anchor::empty_tree(),
+            &TestProver,
+            [0u8; 36],
+            platform_version,
+        );
+        let err = result
+            .expect_err("protocol version 15 has no P2pqkh addresses")
+            .to_string();
+        assert!(err.contains("protocol version 15 does not have"), "{err}");
     }
 
     #[test]

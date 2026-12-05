@@ -50,7 +50,7 @@ pub struct AddressWitnessVerificationOperations {
 
 /// The number of blocks SHA-256 processes for a message of `len` bytes: the message, one
 /// byte of padding and the eight bytes of its length, in blocks of 64 bytes.
-fn sha256_blocks(len: usize) -> u16 {
+pub(crate) fn sha256_blocks(len: usize) -> u16 {
     u16::try_from((len + 9).div_ceil(64)).unwrap_or(u16::MAX)
 }
 
@@ -98,7 +98,7 @@ impl AddressWitnessVerificationOperations {
     pub fn for_p2pqkh(public_key: &AddressPublicKey) -> Self {
         Self {
             keyed_signature_verifications: [(public_key.key_type(), 1)].into(),
-            public_key_hash_blocks: sha256_blocks(public_key.hashed_size()),
+            public_key_hash_blocks: public_key.hash_blocks(),
             ..Default::default()
         }
     }
