@@ -292,7 +292,10 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      a carried public key by its SHA-256 blocks (31 for an ML-DSA-65 key), and each
 ///      stored key read at `fetch_address_public_key_processing_cost`, 10,000 credits, a new
 ///      entry of the processing fee table that no earlier version reads. Storing a key is
-///      charged as the storage it takes. `for_address_balance_update` 2 describes address
+///      charged as the storage it takes, and a request to store one also pays for the hash
+///      of the key to its address that Drive does before it writes, by its SHA-256 blocks
+///      (`store_address_public_key` 0), whether or not the key was stored already.
+///      `for_address_balance_update` 2 describes address
 ///      keys of 33 bytes and the tree of the stored public keys under `[AddressBalances]`.
 ///      The flat allowance of an `Unshield` for the balance it writes,
 ///      `shielded_unshield_address_storage_bytes`, is 246 effective bytes where earlier
