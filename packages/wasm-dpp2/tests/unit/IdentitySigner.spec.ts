@@ -93,7 +93,7 @@ describe('IdentitySigner', () => {
   });
 
   describe('addIdentityKey()', () => {
-    const mlDsaKey = (data) => new wasm.IdentityPublicKey({
+    const mlDsaKey = (data: Uint8Array) => new wasm.IdentityPublicKey({
       keyId: 1,
       purpose: 'AUTHENTICATION',
       securityLevel: 'HIGH',

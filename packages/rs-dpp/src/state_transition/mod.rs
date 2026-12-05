@@ -9,8 +9,10 @@ use platform_value::{BinaryData, Identifier};
 pub use state_transition_types::*;
 
 use bincode::{Decode, DecodeUntrusted, Encode};
+#[cfg(feature = "state-transition-signing")]
+use dashcore::crypto::ecdsa::EcdsaPublicKey;
 #[cfg(all(feature = "state-transition-signing", feature = "core_key_wallet"))]
-use dashcore::crypto::ecdsa::{EcdsaPublicKey, EcdsaRecSignature};
+use dashcore::crypto::ecdsa::EcdsaRecSignature;
 #[cfg(any(
     feature = "state-transition-signing",
     feature = "state-transition-validation"
@@ -2309,11 +2311,16 @@ impl StateTransition {
             KeyType::ECDSA_SECP256K1 => {
                 let public_key_compressed = get_compressed_public_ec_key(private_key)?;
 
-                // we store compressed public key in the identity ,
-                // and here we compare the private key used to sing the state transition with
-                // the compressed key stored in the identity
-
-                if public_key_compressed.as_slice() != identity_public_key.data().as_slice() {
+                // The identity holds the public key compressed (33 bytes) or uncompressed (65
+                // bytes): the private key used to sign must give that encoding of its point.
+                let matches = if identity_public_key.data().len() == 65 {
+                    EcdsaPublicKey::from_bytes(&public_key_compressed).is_ok_and(|point| {
+                        point.to_uncompressed().as_slice() == identity_public_key.data().as_slice()
+                    })
+                } else {
+                    public_key_compressed.as_slice() == identity_public_key.data().as_slice()
+                };
+                if !matches {
                     return Err(ProtocolError::InvalidSignaturePublicKeyError(
                         InvalidSignaturePublicKeyError::new(identity_public_key.data().to_vec()),
                     ));
@@ -3738,6 +3745,43 @@ mod tests {
                 .verify_identity_signed_signature(&key, &bls, last_without_the_check)
                 .expect("protocol version 13 replays as it ran");
         }
+    }
+
+    /// An ECDSA key the identity holds uncompressed (65 bytes) signs a transition with its
+    /// private key, as the compressed key does, and another private key is refused.
+    #[test]
+    #[cfg(all(
+        feature = "state-transition-signing",
+        feature = "state-transition-validation"
+    ))]
+    fn should_sign_with_an_ecdsa_key_held_uncompressed() {
+        use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use dashcore::crypto::ecdsa::EcdsaSecretKey;
+
+        let bls = crate::bls::native_bls::NativeBlsModule;
+        let private_key = [1; 32];
+        let point = EcdsaSecretKey::from_bytes(&private_key)
+            .expect("a valid scalar")
+            .public_key();
+        let key: IdentityPublicKey = IdentityPublicKeyV0 {
+            id: 11,
+            purpose: Purpose::TRANSFER,
+            security_level: SecurityLevel::CRITICAL,
+            key_type: KeyType::ECDSA_SECP256K1,
+            data: point.to_uncompressed().to_vec().into(),
+            ..Default::default()
+        }
+        .into();
+
+        let mut signed = sample_transfer_st();
+        signed
+            .sign(&key, &private_key, &bls)
+            .expect("the uncompressed key signs the transfer");
+        assert_eq!(signed.signature_public_key_id(), Some(11));
+        assert!(matches!(
+            sample_transfer_st().sign(&key, &[2; 32], &bls),
+            Err(ProtocolError::InvalidSignaturePublicKeyError(_))
+        ));
     }
 
     // An ML_DSA_65 key signs the signable bytes themselves, and only its own signature over them

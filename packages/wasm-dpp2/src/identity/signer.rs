@@ -14,13 +14,14 @@ use dpp::address_funds::{AddressWitness, PlatformAddress};
 use dpp::dashcore::Network;
 use dpp::dashcore::signer;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::{IdentityPublicKey, KeyType};
 use dpp::platform_value::BinaryData;
+use simple_signer::IdentityPrivateKeys;
 use std::collections::BTreeMap;
 use std::fmt;
 use wasm_bindgen::prelude::*;
+use zeroize::Zeroizing;
 
 /// A signer for identity-based state transitions.
 ///
@@ -33,9 +34,8 @@ use wasm_bindgen::prelude::*;
 pub struct IdentitySignerWasm {
     /// Maps public key hash (20 bytes) to private key bytes (32 bytes)
     private_keys: BTreeMap<[u8; 20], [u8; 32]>,
-    /// Maps an identity key's type and data to its private key, checked against the key when
-    /// it was added.
-    identity_keys: BTreeMap<(KeyType, Vec<u8>), Vec<u8>>,
+    /// Private keys added with `addIdentityKey`, held by the identity key they belong to.
+    identity_keys: IdentityPrivateKeys,
 }
 
 impl fmt::Debug for IdentitySignerWasm {
@@ -102,8 +102,11 @@ impl IdentitySignerWasm {
     /// ECDSA_SECP256K1 or ECDSA_HASH160 key. The signer then signs for that key in the scheme
     /// of its type.
     ///
-    /// A key type no private key signs for (BLS, EdDSA, script hash, ML-KEM) is refused, and
-    /// so is a private key that is not the key's.
+    /// The private key is checked against the key by dpp (`IdentityPublicKey::check_private_key`):
+    /// a key type no private key signs for (BLS, EdDSA, script hash, ML-KEM) is refused, and so
+    /// is a private key that is not the key's. An ECDSA_SECP256K1 key held uncompressed (65
+    /// bytes) is accepted as one held compressed. The signer wipes its copies of the private
+    /// key when it drops them; the caller's array stays the caller's to clear.
     ///
     /// @param publicKey - The identity key the private key belongs to
     /// @param privateKey - The private key's bytes
@@ -111,22 +114,15 @@ impl IdentitySignerWasm {
     pub fn add_identity_key(
         &mut self,
         #[wasm_bindgen(js_name = "publicKey")] public_key: &IdentityPublicKeyWasm,
-        #[wasm_bindgen(js_name = "privateKey")] private_key: &[u8],
+        #[wasm_bindgen(js_name = "privateKey")] private_key: Vec<u8>,
     ) -> WasmDppResult<()> {
-        let public_key: IdentityPublicKey = public_key.clone().into();
-        let key_type = public_key.key_type();
-        if !key_type.signs_with_private_key() {
-            return Err(WasmDppError::invalid_argument(format!(
-                "A {key_type} key is not signed with a private key"
-            )));
-        }
-        if !public_key.validate_private_key_slice(private_key, PRIVATE_KEY_CHECK_NETWORK)? {
-            return Err(WasmDppError::invalid_argument(format!(
-                "The private key is not the private key of this {key_type} key"
-            )));
-        }
-        self.identity_keys
-            .insert((key_type, public_key.data().to_vec()), private_key.to_vec());
+        // Owned, so the copy wasm-bindgen made of the caller's bytes is wiped whatever happens.
+        let private_key = Zeroizing::new(private_key);
+        self.identity_keys.add(
+            &public_key.clone().into(),
+            private_key,
+            PRIVATE_KEY_CHECK_NETWORK,
+        )?;
         Ok(())
     }
 
@@ -138,14 +134,6 @@ impl IdentitySignerWasm {
 }
 
 impl IdentitySignerWasm {
-    /// The private key added with `addIdentityKey` for `identity_public_key`, if any.
-    fn identity_key(&self, identity_public_key: &IdentityPublicKey) -> Option<&Vec<u8>> {
-        self.identity_keys.get(&(
-            identity_public_key.key_type(),
-            identity_public_key.data().to_vec(),
-        ))
-    }
-
     /// Get the public key hash from an identity public key.
     /// For ECDSA_HASH160: the key data is already the hash.
     /// For ECDSA_SECP256K1: compute hash160 of the compressed public key.
@@ -174,9 +162,10 @@ impl IdentitySignerWasm {
                 }
                 Ok(hash160(key_data))
             }
-            _ => Err(ProtocolError::Generic(format!(
-                "IdentitySigner only supports ECDSA_HASH160 and ECDSA_SECP256K1 keys, got {:?}",
-                identity_public_key.key_type()
+            // A key of another type is signed only with a private key added for it with
+            // `addIdentityKey`, which was looked up first.
+            key_type => Err(ProtocolError::Generic(format!(
+                "No private key was added for this {key_type} key"
             ))),
         }
     }
@@ -189,12 +178,8 @@ impl Signer<IdentityPublicKey> for IdentitySignerWasm {
         identity_public_key: &IdentityPublicKey,
         data: &[u8],
     ) -> Result<BinaryData, ProtocolError> {
-        // Checked against this key when it was added, so it is signed with directly.
-        if let Some(private_key) = self.identity_key(identity_public_key) {
-            return identity_public_key
-                .key_type()
-                .sign_with_private_key(private_key, data)
-                .map(BinaryData::new);
+        if let Some(signature) = self.identity_keys.sign(identity_public_key, data)? {
+            return Ok(signature);
         }
         let key_hash = Self::get_key_hash(identity_public_key)?;
 
@@ -228,7 +213,9 @@ impl Signer<IdentityPublicKey> for IdentitySignerWasm {
     }
 
     fn can_sign_with(&self, identity_public_key: &IdentityPublicKey) -> bool {
-        self.identity_key(identity_public_key).is_some()
+        self.identity_keys
+            .private_key(identity_public_key)
+            .is_some()
             || Self::get_key_hash(identity_public_key)
                 .map(|hash| self.private_keys.contains_key(&hash))
                 .unwrap_or(false)
@@ -304,7 +291,7 @@ mod tests {
             let key = key_with_private_key(key_type, &seed);
             let mut signer = IdentitySignerWasm::constructor();
             signer
-                .add_identity_key(&key.clone().into(), &seed)
+                .add_identity_key(&key.clone().into(), seed.to_vec())
                 .expect("expected the seed to be added");
             assert_eq!(signer.key_count(), 1, "{key_type}");
             assert!(signer.can_sign_with(&key), "{key_type}");
@@ -315,7 +302,7 @@ mod tests {
         let key = key_with_private_key(KeyType::ML_DSA_65, &seed);
         let mut signer = IdentitySignerWasm::constructor();
         signer
-            .add_identity_key(&key.clone().into(), &seed)
+            .add_identity_key(&key.clone().into(), seed.to_vec())
             .expect("expected the seed to be added");
         let signature = ready(signer.sign(&key, data)).expect("expected a signature");
         ml_dsa_65::verify_data_signature(data, signature.as_slice(), key.data().as_slice())
@@ -330,7 +317,7 @@ mod tests {
         let mut signer = IdentitySignerWasm::constructor();
         assert!(
             signer
-                .add_identity_key(&key.clone().into(), &[8; 32])
+                .add_identity_key(&key.clone().into(), vec![8; 32])
                 .is_err()
         );
         assert!(!signer.can_sign_with(&key));
@@ -346,7 +333,11 @@ mod tests {
             disabled_at: None,
         }
         .into();
-        assert!(signer.add_identity_key(&bls_key.into(), &[7; 32]).is_err());
+        assert!(
+            signer
+                .add_identity_key(&bls_key.into(), vec![7; 32])
+                .is_err()
+        );
         assert_eq!(signer.key_count(), 0);
     }
 
@@ -357,7 +348,7 @@ mod tests {
         let key = key_with_private_key(KeyType::ECDSA_SECP256K1, &private_key);
         let mut signer = IdentitySignerWasm::constructor();
         signer
-            .add_identity_key(&key.clone().into(), &private_key)
+            .add_identity_key(&key.clone().into(), private_key.to_vec())
             .expect("expected the private key to be added");
         let signature = ready(signer.sign(&key, b"data")).expect("expected a signature");
         assert_eq!(
