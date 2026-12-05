@@ -27,7 +27,6 @@
 //!     post-broadcast GroveDB proof-verification recursion. The owner's
 //!     balance the proof carries (from protocol version 14) is kept.
 
-use super::key_selection::usable_authentication_key_preferring_types;
 use super::signing_key::require_available;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -360,17 +359,18 @@ impl IdentityWallet {
     /// level `required_level` admits (`SecurityLevel::document_signing_levels`),
     /// whose contract bounds cover every one of `document_type_names` of
     /// `contract_id`, and that `signer` can sign with. See
-    /// [`usable_authentication_key_preferring_types`]: a key bound to another
+    /// [`usable_authentication_key_for_types`]: a key bound to another
     /// contract or document type, a group-bound key (group membership is not
     /// wallet state), a disabled key and an expired key are skipped, and a
     /// key without limits is preferred, so an ineligible key with a lower id
     /// never shadows a usable later one.
     ///
     /// Order: keys without limits first, then limited ones (whose budget may
-    /// be spent, which the wallet cannot see offline); within each tier
-    /// ECDSA_SECP256K1 keys before ECDSA_HASH160 keys, each in key-id order.
-    /// So an unlimited HASH160 key is taken before a limited SECP256K1 one,
-    /// and a HASH160 key never shadows a SECP256K1 key of the same tier.
+    /// be spent, which the wallet cannot see offline); within each tier by
+    /// type in the order of [`SIGNING_KEY_TYPES`] (ECDSA first, smallest
+    /// signature first), each in key-id order. So an unlimited HASH160 key is
+    /// taken before a limited SECP256K1 one, and a HASH160 or post-quantum
+    /// key never shadows a SECP256K1 key of the same tier.
     /// The wallet manager lock is released before `signer` is asked. An
     /// eligible key the signer cannot use keeps the structured
     /// key-unavailable failure; no eligible key at all is refused as
@@ -395,7 +395,7 @@ impl IdentityWallet {
                 .ok_or(PlatformWalletError::IdentityNotFound(*signing_identity_id))?
         };
         let levels = required_level.document_signing_levels();
-        usable_authentication_key_preferring_types(
+        usable_authentication_key_for_types(
             &identity,
             signer,
             contract_id,

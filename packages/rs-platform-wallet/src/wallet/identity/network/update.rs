@@ -10,7 +10,6 @@ use dpp::identity::identity_public_key::accessors::v0::{
 };
 use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
-use dpp::identity::Purpose;
 use dpp::identity::SecurityLevel;
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
@@ -25,7 +24,6 @@ use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
 use crate::error::{as_identity_revision_invalid, PlatformWalletError};
 
 use super::identity_handle::identity_key_derivation_type;
-use super::signing_key::AvailableSigningKey;
 use super::*;
 
 // Borrowed-signer adapter — see `dpns.rs` for the same pattern.
@@ -82,9 +80,9 @@ fn update_signing_key<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
-    identity.available_signing_key(
+    unbound_authentication_key(
+        identity,
         signer,
-        Purpose::AUTHENTICATION,
         &[SecurityLevel::MASTER],
         &SIGNING_KEY_TYPES,
         false,
@@ -559,7 +557,7 @@ mod update_identity_tests {
     use crate::PlatformWallet;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-    use dpp::identity::KeyType;
+    use dpp::identity::{KeyType, Purpose};
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
 
