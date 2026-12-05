@@ -21,6 +21,7 @@ use dpp::state_transition::shielded_transfer_transition::ShieldedTransferTransit
 use dpp::state_transition::unshield_transition::v0::UnshieldTransitionV0;
 use dpp::state_transition::unshield_transition::UnshieldTransition;
 use dpp::state_transition::StateTransition;
+use dpp::version::feature_initial_protocol_versions::SHIELDED_POOL_INITIAL_PROTOCOL_VERSION;
 use dpp::version::PlatformVersion;
 use grovedb_commitment_tree::{
     DashMemo, Domain, ExtractedNoteCommitment, Hashable, MerkleHashOrchard, MerklePath, Note,
@@ -45,7 +46,7 @@ use super::tip_payment::{
 };
 use super::viewing_key_bind_tests::{
     add_identity_at_slot, coordinator_at, platform_wallet_with, seed_master_key, temp_dir,
-    tip_race_fixture, CapturingPersistence, BIND_SEED,
+    tip_race_fixture, tip_race_fixture_at, CapturingPersistence, BIND_SEED,
 };
 use super::{shielded_identity_account_index, FileBackedShieldedStore};
 use crate::{PaymentDelivery, PlatformWalletError};
@@ -2587,4 +2588,56 @@ fn should_treat_only_a_plan_refusal_that_sent_nothing_as_one() {
     assert_eq!(dispatched.payment_delivery(), PaymentDelivery::MaybeSent);
     assert!(!is_plan_refusal(&dispatched));
     assert!(!is_plan_refusal(&PlatformWalletError::ShieldedTipPending));
+}
+
+/// A protocol version at which the SDK cannot build the transfer is told
+/// before the plan, as the tip without a plan tells it: on an SDK pinned
+/// below the shielded pool's activation a tip with a plan that does not fit
+/// is refused for the version, with the same class, and the recipient stays
+/// recorded as that tip records it.
+#[tokio::test]
+async fn should_refuse_a_version_the_transfer_is_not_active_at_before_the_plan() {
+    let below = PlatformVersion::get(SHIELDED_POOL_INITIAL_PROTOCOL_VERSION - 1)
+        .expect("a version below the shielded pool");
+    let (wallet, seed, _id, coordinator) =
+        tip_race_fixture_at("tip_plan_version_first", below).await;
+    let payer = SubwalletId::new(wallet.wallet_id(), 0);
+    save_tip_note(&coordinator, payer, 5, BIG_NOTE).await;
+    let paid = recipient(2, keys_of(3, 0).default_address.to_raw_address_bytes());
+    let before = account_state(&coordinator, payer).await;
+
+    let mut outcomes = Vec::new();
+    for (label, plan) in [("a11ce", None), ("b0b", Some([0xEE; 32]))] {
+        let error = send_resolved_with(
+            &wallet,
+            &coordinator,
+            &seed[..],
+            ShieldedTipSource::Account(0),
+            0,
+            label,
+            &paid,
+            1_000,
+            plan.as_ref(),
+        )
+        .await
+        .expect_err("the transfer is not active");
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::ShieldedBuildError(_)
+            ),
+            "plan {plan:?}: {error:?}"
+        );
+        assert_eq!(
+            on_file(&coordinator, &wallet, label).await,
+            Some(paid.clone())
+        );
+        assert_eq!(account_state(&coordinator, payer).await, before);
+        outcomes.push((
+            std::mem::discriminant(error.dispatched_source()),
+            error.payment_delivery(),
+        ));
+    }
+    assert_eq!(outcomes[0], outcomes[1]);
+    assert_eq!(outcomes[0].1, PaymentDelivery::NotSent);
 }
