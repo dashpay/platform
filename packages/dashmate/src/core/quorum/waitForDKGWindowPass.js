@@ -1,7 +1,10 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import wait from '../../util/wait.js';
 import checkMasternodeSafeToStop, { readCoreVersion } from './checkMasternodeSafeToStop.js';
 import { getBlockersAt, isDkgKeyCurrent } from './getDkgStopBlockers.js';
 
+export const DKG_WAIT_TIMEOUT = 'DKG_WAIT_TIMEOUT';
+const DKG_TIMEOUT_MESSAGE = 'The four-hour DKG wait expired. The node was left running for the next auto-update tick.';
 export const CHECK_INTERVAL_MS = 10000;
 
 // Unreadable DKG data does not clear while dashmate and Core stay as they
@@ -12,40 +15,7 @@ export const MAX_UNREADABLE_POLLS = 3;
 // or briefly unreachable without ending a long wait.
 export const MAX_FAILED_POLLS = 6;
 
-/**
- * Poll Core until the masternode is safe to stop without disrupting a
- * DKG session. See {@link checkMasternodeSafeToStop} for the
- * safety rule. It resolves only once that is safe, so that `--safe` cannot
- * silently fall back to an unsafe restart, and throws, leaving the node
- * running, when Core's DKG data stays unreadable or Core keeps failing to
- * answer.
- *
- * DKGs this node takes part in, announced or running, are remembered until
- * their Commit phase ends. Once a session starts Core no longer announces
- * it, Core older than 24.1 reports it only after its DKG worker has computed
- * the session's members and recorded it, which can take a while at the
- * start of a rotation cycle, and a restarted Core keeps no record of it at
- * all. DKGs announced without this node are remembered too, so their
- * sessions need not wait for a record that never comes, as long as the
- * chain they were announced on stays: a reorg replacing it may make this
- * node a member after all.
- *
- * `progressCallback` receives one of:
- * - `{ type: 'blocked', height, blockers }`: blockers at and above `height`,
- *   remembered DKGs included
- * - `{ type: 'confirming', height }`: a safe result waits to be confirmed
- * - `{ type: 'unsettled', height }`: Core's state changed while reading it
- * - `{ type: 'rpc-error', error, failedPolls, maxFailedPolls }`
- *
- * The error for unreadable data carries the `blocker` that could not be
- * read.
- *
- * @param {RpcClient} rpcClient
- * @param {Object} [options]
- * @param {function(Object)} [options.progressCallback]
- * @return {Promise<void>}
- */
-export default async function waitForDKGWindowPass(rpcClient, { progressCallback = () => {} } = {}) {
+async function pollDKGWindow(rpcClient, progressCallback, signal) {
   const knownDkgs = new Map();
   let nonMemberDkgs = new Set();
   let lastTip;
@@ -91,11 +61,13 @@ export default async function waitForDKGWindowPass(rpcClient, { progressCallback
       // Which rule applies depends on the version, and Core may have been
       // replaced since the last poll.
       const coreVersion = await readCoreVersion(rpcClient);
+      signal?.throwIfAborted();
 
       check = await checkMasternodeSafeToStop(rpcClient, coreVersion, {
         knownNonMemberDkgs: nonMemberDkgs,
         ancestor: lastTip,
         beforeConfirmation: (first) => {
+          signal?.throwIfAborted();
           // Keep what the first check learned even if its confirmation is cut
           // short, as by Core restarting and forgetting its announcements.
           remember(first);
@@ -113,6 +85,7 @@ export default async function waitForDKGWindowPass(rpcClient, { progressCallback
 
       failedPolls = 0;
     } catch (e) {
+      signal?.throwIfAborted();
       failedPolls += 1;
 
       if (failedPolls >= MAX_FAILED_POLLS) {
@@ -125,6 +98,7 @@ export default async function waitForDKGWindowPass(rpcClient, { progressCallback
       });
     }
 
+    signal?.throwIfAborted();
     if (check) {
       remember(check);
     }
@@ -162,6 +136,68 @@ export default async function waitForDKGWindowPass(rpcClient, { progressCallback
       progressCallback({ type: 'blocked', height: check.height, blockers });
     }
 
-    await wait(CHECK_INTERVAL_MS);
+    if (signal) {
+      await delay(CHECK_INTERVAL_MS, undefined, { signal });
+    } else {
+      await wait(CHECK_INTERVAL_MS);
+    }
+  }
+}
+
+/**
+ * Poll Core until the masternode is safe to stop without disrupting a
+ * DKG session. See {@link checkMasternodeSafeToStop} for the
+ * safety rule. It resolves only once that is safe, so that `--safe` cannot
+ * silently fall back to an unsafe restart, and throws, leaving the node
+ * running, when Core's DKG data stays unreadable or Core keeps failing to
+ * answer.
+ *
+ * DKGs this node takes part in, announced or running, are remembered until
+ * their Commit phase ends. Once a session starts Core no longer announces
+ * it, Core older than 24.1 reports it only after its DKG worker has computed
+ * the session's members and recorded it, which can take a while at the
+ * start of a rotation cycle, and a restarted Core keeps no record of it at
+ * all. DKGs announced without this node are remembered too, so their
+ * sessions need not wait for a record that never comes, as long as the
+ * chain they were announced on stays: a reorg replacing it may make this
+ * node a member after all.
+ *
+ * `progressCallback` receives one of:
+ * - `{ type: 'blocked', height, blockers }`: blockers at and above `height`,
+ *   remembered DKGs included
+ * - `{ type: 'confirming', height }`: a safe result waits to be confirmed
+ * - `{ type: 'unsettled', height }`: Core's state changed while reading it
+ * - `{ type: 'rpc-error', error, failedPolls, maxFailedPolls }`
+ *
+ * The error for unreadable data carries the `blocker` that could not be
+ * read.
+ *
+ * @param {RpcClient} rpcClient
+ * @param {Object} [options]
+ * @param {function(Object)} [options.progressCallback]
+ * @param {number} [options.timeoutMs] Maximum time to wait before leaving the node running
+ * @return {Promise<void>}
+ */
+export default async function waitForDKGWindowPass(rpcClient, {
+  progressCallback = () => {}, timeoutMs,
+} = {}) {
+  if (timeoutMs === undefined) {
+    await pollDKGWindow(rpcClient, progressCallback);
+    return;
+  }
+
+  const controller = new AbortController();
+  const deadline = performance.now() + timeoutMs;
+  const timeout = Object.assign(new Error(DKG_TIMEOUT_MESSAGE), { code: DKG_WAIT_TIMEOUT });
+  const elapsed = delay(timeoutMs, undefined, { signal: controller.signal }).then(() => {
+    throw timeout;
+  });
+  try {
+    await Promise.race([pollDKGWindow(rpcClient, progressCallback, controller.signal), elapsed]);
+    if (performance.now() >= deadline) {
+      throw timeout;
+    }
+  } finally {
+    controller.abort();
   }
 }

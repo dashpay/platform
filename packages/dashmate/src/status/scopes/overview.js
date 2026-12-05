@@ -1,13 +1,38 @@
+import { NETWORK_LOCAL } from '../../constants.js';
+import { parseVersion } from '../../util/remoteInput.js';
+import { AUTO_UPDATE_STATE, INTERRUPTED_RESTART, readState } from '../../update/autoUpdateState.js';
+
+export function getAutoUpdateStatus(config, homeDir) {
+  const mode = config.get('network') === NETWORK_LOCAL ? 'off' : (config.get('dashmate.autoUpdate.mode') ?? 'off');
+  let state = {};
+  try {
+    if (homeDir) {
+      state = readState(homeDir.joinPath(AUTO_UPDATE_STATE));
+    }
+  } catch {
+    state = { outcome: 'unreadable' };
+  }
+  const configStatus = state.configs?.[config.getName?.()];
+  return {
+    mode,
+    lastTickAt: state.lastTickAt ?? null,
+    outcome: configStatus?.outcome === INTERRUPTED_RESTART ? INTERRUPTED_RESTART : (state.outcome ?? null),
+    newerOutsidePolicy: parseVersion(state.newerOutsidePolicy),
+  };
+}
+
 /**
  * @returns {getOverviewScopeFactory}
  * @param getCoreScope {getCoreScope}
  * @param getMasternodeScope {getMasternodeScope}
  * @param getPlatformScope {getPlatformScope}
+ * @param homeDir {HomeDir}
  */
 export default function getOverviewScopeFactory(
   getCoreScope,
   getMasternodeScope,
   getPlatformScope,
+  homeDir,
 ) {
   /**
    * Get overview status scope
@@ -68,6 +93,7 @@ export default function getOverviewScopeFactory(
       core,
       platform,
       masternode,
+      autoUpdate: getAutoUpdateStatus(config, homeDir),
     };
   }
 

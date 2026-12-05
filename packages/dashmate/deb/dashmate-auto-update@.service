@@ -1,0 +1,11 @@
+[Unit]
+Description=Dashmate automatic update for %i
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/
+ExecStart=/usr/bin/dashmate auto-update --user %i
+TimeoutStartSec=5h30m
+StateDirectory=dashmate

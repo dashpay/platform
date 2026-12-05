@@ -38,21 +38,37 @@ If the running helper is missing or uses a different release, Dashmate pulls the
 
 For a host with multiple configs, run the command once per config using `--config=<name>`. Stopped nodes stay stopped. Helpers built from local sources skip the restart. For a local network, follow [Local Network Updates](#local-network-updates).
 
-### Update from cron
+## Automatic updates on Linux
 
-For a root-owned Dashmate home, run this in root's crontab. The `flock -n` guard skips a run if the preceding run still holds the lock.
+Enroll a mainnet or testnet config during setup with `--auto-update=patch`, or enroll an existing config.
 
-```cron
-15 3 * * * flock -n "$HOME/.dashmate-update.cron.lock" dashmate update --upgrade --config=mainnet >> "$HOME/dashmate-update.log" 2>&1
+```bash
+dashmate config set dashmate.autoUpdate.mode patch --config=mainnet
 ```
 
-For an apt installation with a dedicated node user, let root's cron run the two apt commands above or configure unattended-upgrades to install the package. Run the apply job as the user who owns the Dashmate home directory.
+`off` is the default. `patch` allows updates within the installed minor version. `minor` also allows minor releases, which can change the Platform protocol and upgrade Dash Core. `major` allows all newer versions, including releases with breaking changes. Set the mode to `off` to opt out. Finish initial setup before setting the mode on an existing config, because setup treats any change to preset defaults as an existing configuration.
 
-```cron
-45 3 * * * flock -n "$HOME/.dashmate-update.cron.lock" dashmate update --apply --config=mainnet >> "$HOME/dashmate-update.log" 2>&1
+### Debian packages
+
+Activate one systemd timer for the user who owns the Dashmate home. Use `root` for a root-owned home.
+
+```bash
+sudo systemctl enable --now dashmate-auto-update@ubuntu.timer
 ```
 
-For several configs, add one line per `--config`. Use the same lock path and stagger the jobs because the DKG wait can outlast the scheduled interval. The package is shared, so the next config can apply the version the earlier job installed. See the [command reference](commands/update.md) for JSON output and exit status.
+For a custom home, set an absolute `DASHMATE_HOME_DIR` in a systemd drop-in for `dashmate-auto-update@ubuntu.service`. The service installs the package as root and runs node operations as the home owner. Keep that user's Docker access in place.
+
+### Global npm installs
+
+For a user-writable global npm installation, add the exact cron line printed by setup or `config set` to the home owner's crontab with `crontab -e`. The line includes absolute paths to Node and Dashmate, the Dashmate home, and a host-specific schedule.
+
+### What a tick does
+
+The timer or cron checks every six hours at a fixed offset spread across the fleet. A package version must be seen at least six hours before it can be installed automatically. The most restrictive enrolled config limits the package upgrade, and any running mainnet or testnet config set to `off` vetoes it. Local configs are ignored.
+
+Dashmate applies the installed version to running enrolled configs only when the step fits the config's policy. A DKG wait that reaches four hours defers the restart to a later tick and leaves Core running. Check `dashmate status` for the last outcome and releases outside the policy. If status reports an interrupted restart, run `dashmate start` for the affected config.
+
+Use [`dashmate auto-update --dry-run --format json`](commands/auto-update.md) to preview a tick, or `dashmate update --upgrade` for an urgent manual upgrade.
 
 ## Update with the node stopped
 

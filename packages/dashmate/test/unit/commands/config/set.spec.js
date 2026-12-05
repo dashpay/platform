@@ -66,8 +66,19 @@ describe('Config set command', () => {
       config,
       configFileRepository,
       writeConfigTemplates,
+      homeDir,
     );
   }
+
+  it('should preserve stdout and print scheduler activation on stderr when enrolled', async function it() {
+    this.sinon.stub(command, 'autoUpdateActivation').resolves('sudo systemctl enable --now dashmate-auto-update@owner.timer');
+    const stdout = this.sinon.stub(console, 'log');
+    const stderr = this.sinon.stub(process.stderr, 'write');
+    await run('dashmate.autoUpdate.mode', 'patch');
+    expect(persisted('dashmate.autoUpdate.mode')).to.equal('patch');
+    expect(stdout.calledOnceWithExactly('dashmate.autoUpdate.mode set to patch')).to.equal(true);
+    expect(stderr.calledOnceWithExactly('sudo systemctl enable --now dashmate-auto-update@owner.timer\n')).to.equal(true);
+  });
 
   describe('#platform', () => {
     it('should allow setting strings', async () => {

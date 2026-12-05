@@ -92,7 +92,6 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
      */
     function repinStockImage(docker, repository, image) {
       if (docker && historicalStockImagePattern(repository).test(docker.image)) {
-        // eslint-disable-next-line no-param-reassign
         docker.image = image;
       }
     }
@@ -2021,6 +2020,13 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
               tenderdash.docker.image = 'dashpay/tenderdash:2.0';
             }
           });
+
+        return configFile;
+      },
+      '5.2.0-dev.1': (configFile) => {
+        Object.entries(configFile.configs).forEach(([name, options]) => {
+          configFile.configs[name] = { ...options, dashmate: { ...options.dashmate, autoUpdate: { mode: 'off' } } };
+        });
 
         return configFile;
       },

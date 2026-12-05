@@ -1,4 +1,7 @@
-import getOverviewScopeFactory from '../../../../src/status/scopes/overview.js';
+import HomeDir from '../../../../src/config/HomeDir.js';
+import { describeAutoUpdate } from '../../../../src/commands/status/index.js';
+import { AUTO_UPDATE_STATE, writeState } from '../../../../src/update/autoUpdateState.js';
+import getOverviewScopeFactory, { getAutoUpdateStatus } from '../../../../src/status/scopes/overview.js';
 import { DockerStatusEnum } from '../../../../src/status/enums/dockerStatus.js';
 import { ServiceStatusEnum } from '../../../../src/status/enums/serviceStatus.js';
 import { MasternodeStateEnum } from '../../../../src/status/enums/masternodeState.js';
@@ -69,6 +72,9 @@ describe('getOverviewScopeFactory', () => {
 
       const scope = await getOverviewScope(config);
 
+      expect(scope.autoUpdate).to.deep.equal({
+        mode: 'off', lastTickAt: null, outcome: null, newerOutsidePolicy: null,
+      });
       expect(scope.core.version).to.be.equal(mockCoreScope.version);
       expect(scope.core.dockerStatus).to.be.equal(mockCoreScope.dockerStatus);
       expect(scope.core.dockerStatus).to.be.equal(mockCoreScope.dockerStatus);
@@ -100,5 +106,23 @@ describe('getOverviewScopeFactory', () => {
       expect(mockGetPlatformScope.notCalled).to.be.true();
       expect(scope.platform.tenderdash).to.be.equal(null);
     });
+  });
+});
+
+describe('auto-update status', () => {
+  it('should expose the policy, last tick, outcome and newer release in the overview', () => {
+    const home = HomeDir.createTemp();
+    try {
+      const lastTickAt = new Date(Date.now() - 3 * 3600000 - 1000).toISOString();
+      writeState(home.joinPath(AUTO_UPDATE_STATE), { lastTickAt, outcome: 'up-to-date', newerOutsidePolicy: '6.0.0' });
+      const config = { get: (key) => ({ network: 'mainnet', 'dashmate.autoUpdate.mode': 'patch' }[key]) };
+      const status = getAutoUpdateStatus(config, home);
+      expect(status).to.deep.equal({
+        mode: 'patch', lastTickAt, outcome: 'up-to-date', newerOutsidePolicy: '6.0.0',
+      });
+      expect(describeAutoUpdate(status)).to.equal('patch · last check 3h ago (up to date) · 6.0.0 is outside this policy');
+    } finally {
+      home.remove();
+    }
   });
 });
