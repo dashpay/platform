@@ -62,6 +62,11 @@ pub fn identity_private_key_match(
     private_key: &[u8],
     network: Network,
 ) -> IdentityPrivateKeyMatch {
+    // No private key gives a script hash, so a script hash key is never decided, whatever the
+    // size of the bytes offered for it: dpp would refuse a wrong size before the key type.
+    if key_type == KeyType::BIP13_SCRIPT_HASH {
+        return IdentityPrivateKeyMatch::CannotCheck;
+    }
     let key = identity_key_with_data(key_type, public_key_data);
     let result = if key_type.signs_with_private_key() {
         key.check_private_key(private_key, network).map(|()| true)
@@ -233,12 +238,22 @@ mod tests {
         }
     }
 
-    /// A script hash key cannot be checked against a private key: never a mismatch.
+    /// A script hash key cannot be checked against a private key: never a mismatch, whatever
+    /// the size of the private key offered for it.
     #[test]
     fn should_not_decide_a_key_type_no_private_key_gives() {
-        assert_eq!(
-            identity_private_key_match(KeyType::BIP13_SCRIPT_HASH, &[1; 20], &[2; 32], NETWORK),
-            IdentityPrivateKeyMatch::CannotCheck
-        );
+        for private_key in [&[2u8; 32][..], &[2u8; 16][..], &[][..]] {
+            assert_eq!(
+                identity_private_key_match(
+                    KeyType::BIP13_SCRIPT_HASH,
+                    &[1; 20],
+                    private_key,
+                    NETWORK
+                ),
+                IdentityPrivateKeyMatch::CannotCheck,
+                "{} byte private key",
+                private_key.len()
+            );
+        }
     }
 }
