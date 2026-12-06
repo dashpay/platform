@@ -10,7 +10,6 @@ use dpp::identity::identity_public_key::accessors::v0::{
 };
 use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
-use dpp::identity::SecurityLevel;
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::ProtocolError;
@@ -24,7 +23,11 @@ use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
 use crate::error::{as_identity_revision_invalid, PlatformWalletError};
 
 use super::identity_handle::identity_key_derivation_type;
+use super::signing_key::require_available;
 use super::*;
+use dash_sdk::platform::transition::update_identity::{
+    update_signing_key as sdk_update_signing_key, UpdateSigningKey,
+};
 
 // Borrowed-signer adapter — see `dpns.rs` for the same pattern.
 pub(super) struct SignerRef<'a, S: ?Sized>(pub(super) &'a S);
@@ -71,21 +74,19 @@ fn takes_a_derivation_breadcrumb(key: &IdentityPublicKey) -> bool {
     identity_key_derivation_type(key.key_type()).is_some()
 }
 
-/// The MASTER key an identity update of `identity` is signed with: DPP requires identity
-/// update transitions to be authorized by MASTER specifically. An enabled key of one of the
-/// wallet's signing types that `signer` can sign with, so an identity that replaced its ECDSA
-/// master key with a post-quantum one (disabling the old key) signs with the new one: a
-/// disabled key cannot sign a transition.
+/// The MASTER key an identity update of `identity` is signed with: the SDK's rule every
+/// client follows (`dash_sdk::platform::transition::update_identity::update_signing_key`), so
+/// the wallet and the JavaScript SDK sign the same update with the same key. An eligible key
+/// the signer cannot sign with is the signer-unavailable error, as for every other operation.
 fn update_signing_key<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
-    unbound_authentication_key(
-        identity,
-        signer,
-        &[SecurityLevel::MASTER],
-        &SIGNING_KEY_TYPES,
-    )
+    match sdk_update_signing_key(identity, signer) {
+        UpdateSigningKey::Signable(key) => Ok(Some(key)),
+        UpdateSigningKey::NotSignable(key) => require_available(key, signer).map(Some),
+        UpdateSigningKey::NoEligibleKey => Ok(None),
+    }
 }
 
 impl IdentityWallet {
@@ -556,7 +557,7 @@ mod update_identity_tests {
     use crate::PlatformWallet;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-    use dpp::identity::{KeyType, Purpose};
+    use dpp::identity::{KeyType, Purpose, SecurityLevel};
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
 

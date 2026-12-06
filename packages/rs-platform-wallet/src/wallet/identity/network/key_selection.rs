@@ -17,23 +17,14 @@ use crate::util::now_ms;
 use std::collections::BTreeSet;
 
 /// The key types the wallet signs an identity's state transition with when it picks the key
-/// itself: both ECDSA forms and the post-quantum signature types Platform checks, so an
-/// identity whose keys are post-quantum (every identity created from protocol version 16) can
-/// sign. Every selector here takes them in this order inside each limits tier, smallest
-/// signature first: ECDSA_SECP256K1, ECDSA_HASH160 (65 bytes), ML_DSA_65 (3,309),
-/// ML_DSA_65_HASH256 (5,261, the public key with it), SLH_DSA_SHA2_128S (7,856, and slow to
-/// make). This is not the order of the fee for checking the signature, which is higher for
-/// ML_DSA_65 than for SLH_DSA_SHA2_128S. An identity that holds an eligible ECDSA key keeps
-/// signing with it. No key of a post-quantum type exists
-/// before protocol version 16. Listing a type does not make a signer sign it: a key the host's
-/// signer cannot sign with is passed over through `can_sign_with`.
-pub(crate) const SIGNING_KEY_TYPES: [KeyType; 5] = [
-    KeyType::ECDSA_SECP256K1,
-    KeyType::ECDSA_HASH160,
-    KeyType::ML_DSA_65,
-    KeyType::ML_DSA_65_HASH256,
-    KeyType::SLH_DSA_SHA2_128S,
-];
+/// itself: dpp's `KeyType::PRIVATE_KEY_SIGNING_TYPES`, both ECDSA forms and the post-quantum
+/// signature types Platform checks, so an identity whose keys are post-quantum (every identity
+/// created from protocol version 16) can sign. Every selector here takes them in that order
+/// inside each limits tier, smallest signature first, so an identity that holds an eligible
+/// ECDSA key keeps signing with it. No key of a post-quantum type exists before protocol
+/// version 16. Listing a type does not make a signer sign it: a key the host's signer cannot
+/// sign with is passed over through `can_sign_with`.
+pub(crate) const SIGNING_KEY_TYPES: [KeyType; 5] = KeyType::PRIVATE_KEY_SIGNING_TYPES;
 
 /// The first AUTHENTICATION key of `identity` at one of `security_levels`, of one of
 /// `key_types`, that can sign a `document_type_name` document of `contract_id` now

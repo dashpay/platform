@@ -392,6 +392,20 @@ impl KeyType {
         }
     }
 
+    /// The key types [`KeyType::signs_with_private_key`] accepts, in the order a client that
+    /// picks a key itself takes them: smallest signature first, so an identity that holds an
+    /// eligible ECDSA key keeps signing with it. `ECDSA_SECP256K1` and `ECDSA_HASH160` (65
+    /// bytes), `ML_DSA_65` (3,309), `ML_DSA_65_HASH256` (5,261, the public key with it),
+    /// `SLH_DSA_SHA2_128S` (7,856, and slow to make). This is not the order of the fee for
+    /// checking the signature, which is higher for `ML_DSA_65` than for `SLH_DSA_SHA2_128S`.
+    pub const PRIVATE_KEY_SIGNING_TYPES: [KeyType; 5] = [
+        KeyType::ECDSA_SECP256K1,
+        KeyType::ECDSA_HASH160,
+        KeyType::ML_DSA_65,
+        KeyType::ML_DSA_65_HASH256,
+        KeyType::SLH_DSA_SHA2_128S,
+    ];
+
     /// Whether [`KeyType::sign_with_private_key`] signs for a key of this type: the two
     /// secp256k1 ECDSA forms and the post-quantum signature types, each signed from its 32 byte
     /// private key alone. A BLS key is signed through a `BlsModule`, which that function does
@@ -1505,6 +1519,18 @@ mod tests {
             ml_dsa_65::public_key_hash(&ml_dsa_65::public_key_from_seed(&private_key))
                 .expect("expected the hash of a 1,952 byte key")
         );
+    }
+
+    /// The ordered list holds exactly the key types a private key signs for.
+    #[test]
+    fn should_list_exactly_the_key_types_a_private_key_signs_for() {
+        for key_type in KeyType::all_key_types() {
+            assert_eq!(
+                KeyType::PRIVATE_KEY_SIGNING_TYPES.contains(&key_type),
+                key_type.signs_with_private_key(),
+                "{key_type}"
+            );
+        }
     }
 
     #[cfg(feature = "message-signing")]
