@@ -12,8 +12,9 @@
   - dist/index.js and .d.ts: every module's wrappers, and `init`.
 
   The modules are the crate's source directories (MODULES). Every function the glue exports
-  must belong to exactly one of them, and every one they name must be exported, or the bundle
-  is not written: a wrapper can neither drift from the binding it calls nor be missing.
+  must belong to exactly one of them, or the bundle is not written, and a wrapper is written
+  only for a function the glue exports: a wrapper can neither drift from the binding it calls
+  nor be missing.
 
   Run after ./build.sh, from the package directory.
 */
@@ -78,8 +79,9 @@ function boundNames(directory) {
 
 /**
  * Each module's functions, from `functions` the glue exports and the Rust sources under
- * `sourceDir`. Throws where a function belongs to no module or to two, or a module's sources
- * bind a free function the glue does not export.
+ * `sourceDir`. Throws where a function belongs to no module or to two. A name the sources bind
+ * that the glue does not export as a free function is a class method or accessor, which the
+ * glue exports on its class, and is skipped.
  */
 function assignModules(functions, sourceDir) {
   const owner = new Map();
