@@ -913,11 +913,13 @@ fn should_leave_historical_pv13_dispatch_token_history_unchanged() {
 
 /// A token history contract installed by the historical upgrade path and flagged with an owner
 /// and earlier allocations keeps its owner and base epoch through the upgrade to protocol
-/// version 14 and then to 17 (a jump that runs the upgrades to 15, 16 and 17), which stores it
-/// as its typed definitions and replaces it with v3. Stored that way v3 takes fewer bytes than v2
-/// did: the bytes freed come off the epochs that paid for them, the latest first, which here
-/// frees every later allocation. The legacy documents are untouched, and a history document of
-/// a type v3 adds can be written afterwards.
+/// version 14 and then to 17 (a jump that runs the upgrades to 15, 16 and 17). The upgrade to
+/// 16 rewrites v2 as its typed definitions and keeps its storage flags as they are, refunding
+/// nothing for the bytes the rewrite frees; the upgrade to 17 then replaces it with v3, whose
+/// definitions take more bytes than v2's, and that growth is allocated at the epoch of the
+/// upgrade. v3 stored as its definitions still takes fewer bytes than v2 did at 14. The legacy
+/// documents are untouched, and a history document of a type v3 adds can be written
+/// afterwards.
 #[test]
 fn should_carry_flagged_token_history_through_the_upgrades_to_14_and_17() {
     let pv17 = pv17();
@@ -968,9 +970,8 @@ fn should_carry_flagged_token_history_through_the_upgrades_to_14_and_17() {
         .expect("decode flags")
         .expect("nonempty flags");
     let documents_at_14 = document_elements(&platform, documents_path(), None);
-    // An epoch that stored bytes had a block, which recorded its protocol version: bytes the
-    // jump to 17 frees, rewriting the contract as its typed definitions, are refunded at the
-    // rate of that version
+    // An epoch that stored bytes had a block, which recorded its protocol version: bytes an
+    // update frees are refunded at the rate of that version
     let mut epochs = GroveDbOpBatch::new();
     for (stored_in, protocol_version) in [(3, 13), (5, 13), (7, 14)] {
         epochs.push(
@@ -1018,8 +1019,23 @@ fn should_carry_flagged_token_history_through_the_upgrades_to_14_and_17() {
     assert_eq!(bytes_at_17.first(), Some(&3));
     assert_eq!(flags_at_17.owner_id(), Some(&[99; 32]));
     assert_eq!(flags_at_17.base_epoch(), flags_at_14.base_epoch());
-    assert!(flags_at_14.epoch_index_map().is_some());
-    assert_eq!(flags_at_17.epoch_index_map(), None);
+    // The rewrite at 16 keeps the allocations of 14; v3 grows the definitions v2 was rewritten
+    // to, and the growth is allocated at the upgrade's epoch (9): the bytes the definitions grow
+    // by, and the 4 the flags grow by to record that epoch (its index and its byte count).
+    let v2_as_definitions = load_system_data_contract(
+        SystemDataContract::TokenHistory,
+        PlatformVersion::get(16).expect("expected protocol version 16"),
+    )
+    .expect("token history contract v2")
+    .serialize_to_storage_bytes(PlatformVersion::get(16).expect("expected protocol version 16"))
+    .expect("v2 stored as its definitions");
+    assert!(bytes_at_17.len() > v2_as_definitions.len());
+    let mut expected_allocations = flags_at_14
+        .epoch_index_map()
+        .cloned()
+        .expect("allocations at 14");
+    expected_allocations.insert(9, (bytes_at_17.len() - v2_as_definitions.len() + 4) as u32);
+    assert_eq!(flags_at_17.epoch_index_map(), Some(&expected_allocations));
     let Element::Item(version, Some(version_flags)) = version_item(&platform, None) else {
         panic!("flagged version item")
     };
