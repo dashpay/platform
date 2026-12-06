@@ -17,6 +17,7 @@ use dapi_grpc::tonic::{Request, Response, Status};
 use dashcore_rpc::dashcore::Transaction;
 use dashcore_rpc::dashcore::consensus::encode::deserialize as deserialize_tx;
 use dashcore_rpc::dashcore::policy::MAX_STANDARD_TX_WEIGHT;
+use dashcore_rpc::json::{MasternodeStatus, MnSyncStatus};
 use std::any::type_name_of_val;
 use std::sync::Arc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -450,9 +451,6 @@ impl Core for CoreServiceImpl {
         trace!("Received get_masternode_status request");
         let method = type_name_of_val(request.get_ref());
         let _ = request;
-        use dapi_grpc::core::v0::get_masternode_status_response::Status as MnStatus;
-        use dashcore_rpc::json::MasternodeState as CoreStatus;
-
         let result: Result<Response<GetMasternodeStatusResponse>, Status> = async {
             // Query core for masternode status and overall sync status
             let (mn_status_res, mnsync_res) = tokio::join!(
@@ -463,57 +461,21 @@ impl Core for CoreServiceImpl {
             let mn_status = mn_status_res.map_err(tonic::Status::from)?;
             let mnsync = mnsync_res.map_err(tonic::Status::from)?;
 
-            // Map masternode state to gRPC enum
-            let status_enum = match mn_status.state {
-                CoreStatus::MasternodeWaitingForProtx => MnStatus::WaitingForProtx as i32,
-                CoreStatus::MasternodePoseBanned => MnStatus::PoseBanned as i32,
-                CoreStatus::MasternodeRemoved => MnStatus::Removed as i32,
-                CoreStatus::MasternodeOperatorKeyChanged => MnStatus::OperatorKeyChanged as i32,
-                CoreStatus::MasternodeProtxIpChanged => MnStatus::ProtxIpChanged as i32,
-                CoreStatus::MasternodeReady => MnStatus::Ready as i32,
-                CoreStatus::MasternodeError => MnStatus::Error as i32,
-                CoreStatus::Nonrecognised | CoreStatus::Unknown => MnStatus::Unknown as i32,
+            // Get PoSe penalty via masternode list filtered by protx hash. A masternode Core has
+            // not listed at the tip has no ProTx hash and nothing to look up.
+            let pose_penalty = match mn_status.pro_tx_hash {
+                Some(pro_tx_hash) => match self
+                    .core_client
+                    .get_masternode_pos_penalty(&pro_tx_hash.to_string())
+                    .await
+                {
+                    Ok(Some(score)) => score,
+                    _ => 0,
+                },
+                None => 0,
             };
 
-            // Core gives the ProTx hash only for a masternode in the list at the tip. One that
-            // is not (waiting for its ProTx, removed, ...) answers with no hash, no PoSe
-            // penalty to look up, and its state.
-            let (pro_tx_hash_bytes, pose_penalty) = match mn_status.pro_tx_hash {
-                Some(pro_tx_hash) => {
-                    let pro_tx_hash_hex = pro_tx_hash.to_string();
-                    let pro_tx_hash_bytes = hex::decode(&pro_tx_hash_hex).unwrap_or_default();
-
-                    // Get PoSe penalty via masternode list filtered by protx hash
-                    let pose_penalty = match self
-                        .core_client
-                        .get_masternode_pos_penalty(&pro_tx_hash_hex)
-                        .await
-                    {
-                        Ok(Some(score)) => score,
-                        _ => 0,
-                    };
-                    (pro_tx_hash_bytes, pose_penalty)
-                }
-                None => (Vec::new(), 0),
-            };
-
-            // Sync flags and progress computed from AssetID (JS parity)
-            let is_synced = mnsync.is_synced;
-            let sync_progress = match mnsync.asset_id {
-                999 => 1.0,     // FINISHED
-                0 => 0.0,       // INITIAL
-                1 => 1.0 / 3.0, // BLOCKCHAIN
-                4 => 2.0 / 3.0, // GOVERNANCE (legacy numeric value)
-                _ => 0.0,
-            };
-
-            let response = GetMasternodeStatusResponse {
-                status: status_enum,
-                pro_tx_hash: pro_tx_hash_bytes,
-                pose_penalty,
-                is_synced,
-                sync_progress,
-            };
+            let response = masternode_status_response(&mn_status, &mnsync, pose_penalty);
 
             Ok(Response::new(response))
         }
@@ -627,6 +589,56 @@ impl Core for CoreServiceImpl {
     }
 }
 
+/// The `getMasternodeStatus` answer for Core's `masternode status` and `mnsync status`, with the
+/// PoSe penalty looked up for its ProTx hash.
+///
+/// Core gives the ProTx hash only for a masternode in the list at the tip. One that is not
+/// (waiting for its ProTx, removed, ...) is answered with its state and an empty ProTx hash, and
+/// the caller passes a PoSe penalty of 0 for it.
+fn masternode_status_response(
+    mn_status: &MasternodeStatus,
+    mnsync: &MnSyncStatus,
+    pose_penalty: u32,
+) -> GetMasternodeStatusResponse {
+    use dapi_grpc::core::v0::get_masternode_status_response::Status as MnStatus;
+    use dashcore_rpc::json::MasternodeState as CoreStatus;
+
+    // Map masternode state to gRPC enum
+    let status = match mn_status.state {
+        CoreStatus::MasternodeWaitingForProtx => MnStatus::WaitingForProtx as i32,
+        CoreStatus::MasternodePoseBanned => MnStatus::PoseBanned as i32,
+        CoreStatus::MasternodeRemoved => MnStatus::Removed as i32,
+        CoreStatus::MasternodeOperatorKeyChanged => MnStatus::OperatorKeyChanged as i32,
+        CoreStatus::MasternodeProtxIpChanged => MnStatus::ProtxIpChanged as i32,
+        CoreStatus::MasternodeReady => MnStatus::Ready as i32,
+        CoreStatus::MasternodeError => MnStatus::Error as i32,
+        CoreStatus::Nonrecognised | CoreStatus::Unknown => MnStatus::Unknown as i32,
+    };
+
+    // The hash in display order, as Core reports it.
+    let pro_tx_hash = mn_status
+        .pro_tx_hash
+        .map(|pro_tx_hash| hex::decode(pro_tx_hash.to_string()).unwrap_or_default())
+        .unwrap_or_default();
+
+    // Sync flags and progress computed from AssetID (JS parity)
+    let sync_progress = match mnsync.asset_id {
+        999 => 1.0,     // FINISHED
+        0 => 0.0,       // INITIAL
+        1 => 1.0 / 3.0, // BLOCKCHAIN
+        4 => 2.0 / 3.0, // GOVERNANCE (legacy numeric value)
+        _ => 0.0,
+    };
+
+    GetMasternodeStatusResponse {
+        status,
+        pro_tx_hash,
+        pose_penalty,
+        is_synced: mnsync.is_synced,
+        sync_progress,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -650,6 +662,64 @@ mod tests {
             }],
             special_transaction_payload: None,
         }
+    }
+
+    fn mnsync_finished() -> MnSyncStatus {
+        serde_json::from_value(serde_json::json!({
+            "AssetID": 999,
+            "AssetName": "MASTERNODE_SYNC_FINISHED",
+            "AssetStartTime": 1507662300,
+            "Attempt": 0,
+            "IsBlockchainSynced": true,
+            "IsSynced": true,
+        }))
+        .expect("Core's mnsync status deserializes")
+    }
+
+    /// Core leaves the ProTx fields out of `masternode status` for a masternode that is not in
+    /// the list at the tip. DAPI answers it with its state, no ProTx hash and no PoSe penalty,
+    /// where it used to fail the request.
+    #[test]
+    fn should_answer_the_status_of_a_masternode_core_has_not_listed() {
+        use dapi_grpc::core::v0::get_masternode_status_response::Status as MnStatus;
+
+        let mn_status: MasternodeStatus = serde_json::from_value(serde_json::json!({
+            "outpoint": "0000000000000000000000000000000000000000000000000000000000000000-4294967295",
+            "service": "192.0.2.1:9999",
+            "state": "WAITING_FOR_PROTX",
+            "status": "Waiting for ProTx to appear on-chain"
+        }))
+        .expect("the status of a masternode that is not ready deserializes");
+
+        let response = masternode_status_response(&mn_status, &mnsync_finished(), 0);
+        assert_eq!(response.status, MnStatus::WaitingForProtx as i32);
+        assert!(response.pro_tx_hash.is_empty());
+        assert_eq!(response.pose_penalty, 0);
+        assert!(response.is_synced);
+        assert_eq!(response.sync_progress, 1.0);
+    }
+
+    #[test]
+    fn should_answer_the_status_of_a_ready_masternode_with_its_pro_tx_hash() {
+        use dapi_grpc::core::v0::get_masternode_status_response::Status as MnStatus;
+
+        let pro_tx_hash = "c560a9be2be9db79e1aaa16e4dd3cd22bddcb0155f88aba68aa4797d375ef370";
+        let mn_status: MasternodeStatus = serde_json::from_value(serde_json::json!({
+            "outpoint": "ff6226e6c97bfcf40b6d04e12e3f75678024988823bfba28cde2a9ac11b1a765-1",
+            "service": "192.0.2.1:9999",
+            "proTxHash": pro_tx_hash,
+            "type": "Regular",
+            "collateralHash": "ff6226e6c97bfcf40b6d04e12e3f75678024988823bfba28cde2a9ac11b1a765",
+            "collateralIndex": 1,
+            "state": "READY",
+            "status": "Ready"
+        }))
+        .expect("the status of a ready masternode deserializes");
+
+        let response = masternode_status_response(&mn_status, &mnsync_finished(), 7);
+        assert_eq!(response.status, MnStatus::Ready as i32);
+        assert_eq!(response.pro_tx_hash, hex::decode(pro_tx_hash).expect("hex"));
+        assert_eq!(response.pose_penalty, 7);
     }
 
     #[test]
