@@ -1097,12 +1097,17 @@ mod tests {
 
     // -- round-trip: u8 -> KeyType -> u8 --
 
+    /// Every key type converts to its number and back, and the numbers are 0 to the count of
+    /// key types less one, with no gap.
     #[test]
     fn test_round_trip_all_valid() {
-        for val in 0u8..=10 {
-            let key_type = KeyType::try_from(val).unwrap();
-            assert_eq!(key_type as u8, val);
+        let all_key_types = KeyType::all_key_types();
+        for (position, key_type) in all_key_types.into_iter().enumerate() {
+            let val = key_type as u8;
+            assert_eq!(val as usize, position, "{key_type}");
+            assert_eq!(KeyType::try_from(val).unwrap(), key_type);
         }
+        assert!(KeyType::try_from(all_key_types.len() as u8).is_err());
     }
 
     // -- unique vs core address are complementary for full-size key types --

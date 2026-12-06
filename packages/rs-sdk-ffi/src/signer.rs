@@ -500,7 +500,7 @@ impl Signer<IdentityPublicKey> for VTableSigner {
 // The `Signer` trait in `rs-dpp` is generic over `K`, so the same
 // `VTableSigner` struct can satisfy both bounds — the FFI vtable
 // chooses what to do based on the `key_type` discriminant byte:
-// the standard `KeyType` values (0–9) for identity-key signing, and
+// the standard `KeyType` values (0–11) for identity-key signing, and
 // [`SIGNER_KEY_TYPE_PLATFORM_ADDRESS_HASH`] (0xFF) for address signing.
 // The byte payload across the FFI is the 20-byte address hash, so the
 // Swift side can look up the matching SwiftData
@@ -914,7 +914,7 @@ pub unsafe extern "C" fn dash_sdk_signer_destroy(handle: *mut SignerHandle) {
 /// - `Inner::Native` delegates to the wrapped Rust `Signer`, which compares
 ///   the key material it holds.
 ///
-/// `key_type` is the `dpp::identity::KeyType` discriminant byte (0–9). This
+/// `key_type` is the `dpp::identity::KeyType` discriminant byte (0–11). This
 /// FFI is for *identity* public keys only; the `0xFF` platform-address tag
 /// (and any other out-of-range byte) returns `false`.
 ///
@@ -941,7 +941,7 @@ pub unsafe extern "C" fn dash_sdk_signer_can_sign(
     }
 
     // This FFI is for identity public keys only. `KeyType::try_from` rejects
-    // anything outside 0–9 (including the 0xFF platform-address tag), so an
+    // anything outside 0–11 (including the 0xFF platform-address tag), so an
     // out-of-range byte fails closed.
     let key_type = match dash_sdk::dpp::identity::KeyType::try_from(key_type) {
         Ok(kt) => kt,
@@ -1549,7 +1549,7 @@ mod tests {
         );
         assert!(
             KeyType::try_from(key_type).is_ok(),
-            "identity-key signing must use a real KeyType discriminant (0–9); got {key_type}"
+            "identity-key signing must use a real KeyType discriminant (0–11); got {key_type}"
         );
     }
 }
