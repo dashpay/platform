@@ -221,7 +221,7 @@ pub enum TokenOperationType {
         remaining_after: TokenAmount,
     },
     /// Holds `credits` in escrow for the new offer `order_id` (the token marketplace, protocol
-    /// version 16). The credits come out of the buyer's balance through an identity balance
+    /// version 17). The credits come out of the buyer's balance through an identity balance
     /// operation of the same batch; the escrow sits under the prefunded specialized balances,
     /// which the credit conservation check counts.
     TokenHoldCreditsInOrderEscrow {

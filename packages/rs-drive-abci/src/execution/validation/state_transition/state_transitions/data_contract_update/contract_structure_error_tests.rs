@@ -398,7 +398,7 @@ async fn should_refuse_an_update_adding_a_tradeable_token_unpaid_at_protocol_ver
 }
 
 /// Protocol version 15 decodes the trade mode and refuses the update as protocol version 13
-/// does: nothing can trade a token before protocol version 16.
+/// does: nothing can trade a token before protocol version 17.
 #[tokio::test]
 async fn should_refuse_an_update_adding_a_tradeable_token_unpaid_at_protocol_version_15() {
     let outcome = update_fixture_contract(
