@@ -92,7 +92,7 @@ impl EcdsaP384Error {
     /// The error dpp reports for an error of `dashcore-crypto`, so a consensus error built from
     /// one keeps the text dpp gives it. Exhaustive, so an error the library adds does not build
     /// until it is mapped here.
-    fn from_library(error: LibraryError) -> Self {
+    pub(crate) fn from_library(error: LibraryError) -> Self {
         match error {
             LibraryError::InvalidPublicKeyLength(size) => {
                 EcdsaP384Error::InvalidPublicKeySize(size)

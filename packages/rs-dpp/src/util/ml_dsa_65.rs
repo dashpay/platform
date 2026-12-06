@@ -108,7 +108,7 @@ impl MlDsa65Error {
     /// the scheme dpp called before reported it as a failure to sign or to verify:
     /// `refused_context` is that failure. Every context string dpp signs or verifies under is
     /// a constant far shorter than 255 bytes, so no transition reaches it.
-    fn from_library(error: LibraryError, refused_context: MlDsa65Error) -> Self {
+    pub(crate) fn from_library(error: LibraryError, refused_context: MlDsa65Error) -> Self {
         match error {
             LibraryError::InvalidPublicKeyLength(size) => MlDsa65Error::InvalidPublicKeySize(size),
             LibraryError::InvalidSignatureLength(size) => MlDsa65Error::InvalidSignatureSize(size),

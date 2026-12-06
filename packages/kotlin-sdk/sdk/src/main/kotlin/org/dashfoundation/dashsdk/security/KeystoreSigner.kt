@@ -31,8 +31,9 @@ import org.dashfoundation.dashsdk.persistence.dao.PlatformAddressDao
  * Identity keys (a DPP `KeyType` value) are looked up directly from [storage] by
  * public-key hex. The stored key is signed through Rust's ECDSA secp256k1
  * helper, so a key of a type that helper does not sign for (BLS, ECDSA P-384,
- * the post-quantum types) is refused in [canSignWith] and in signing, on
- * Rust's verdict ([SignerNative.storedKeySignerSupportsKeyType]) and before anything is
+ * the post-quantum types, ML-DSA-65 ECDSA P-384 among them) is refused in
+ * [canSignWith] and in signing, on Rust's verdict
+ * ([SignerNative.storedKeySignerSupportsKeyType]) and before anything is
  * decrypted. Counterpart of `KeychainSigner.refusesKeyType` on iOS. Platform-payment addresses (`keyType == 0xFF`,
  * `Signer<PlatformAddress>`) are handled separately: their private keys are
  * NEVER persisted (the production wallet is external-signable and holds only
@@ -425,8 +426,8 @@ class KeystoreSigner(
         } else if (!SignerNative.storedKeySignerSupportsKeyType(keyType)) {
             // An entry can sit under a key of a type the ECDSA secp256k1
             // helper does not sign for (a scalar re-derived for a disabled
-            // key another client added, an imported seed). Matches
-            // [dispatchSign].
+            // key another client added, an imported seed, an ML-DSA-65
+            // ECDSA P-384 seed and scalar). Matches [dispatchSign].
             false
         } else {
             // Ciphertext presence is not signing capability after Android

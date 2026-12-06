@@ -14,8 +14,8 @@ final class SlhDsaSha2128sKeyTypeTests: XCTestCase {
     private let identityId = Data(repeating: 0xE2, count: 32)
     private let slhDsaPublicKey = Data(repeating: 0x8A, count: 32)
     private let ecdsaPublicKey = Data(repeating: 0x02, count: 33)
-    /// A key type byte no pull request assigns: 6, 7, 9 and 10 are taken by
-    /// other key types, so the test must not borrow them.
+    /// A key type byte no pull request assigns: 6, 7, 9, 10 and 11 are taken
+    /// by other key types, so the test must not borrow them.
     private let unknownKeyType: UInt8 = 200
 
     private func snapshot(
@@ -310,7 +310,9 @@ final class SlhDsaSha2128sKeyTypeTests: XCTestCase {
     }
 
     func testSignerRefusesExactlyTheTypesItCannotSign() {
-        for keyType in [KeyType.mlDsa65, .mlKem768, .mlKem1024, .slhDsaSha2128s, .mlDsa65Hash256, .ecdsaP384] {
+        for keyType in [
+            KeyType.mlDsa65, .mlKem768, .mlKem1024, .slhDsaSha2128s, .mlDsa65Hash256, .ecdsaP384, .mlDsa65EcdsaP384,
+        ] {
             XCTAssertTrue(KeychainSigner.refusesKeyType(keyType.rawValue), keyType.name)
         }
         for keyType in [KeyType.ecdsaSecp256k1, .bls12_381, .ecdsaHash160, .bip13ScriptHash, .eddsa25519Hash160] {

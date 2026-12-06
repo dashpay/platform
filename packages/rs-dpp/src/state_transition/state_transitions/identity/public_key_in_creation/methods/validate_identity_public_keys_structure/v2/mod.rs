@@ -35,7 +35,9 @@ pub(super) fn may_be_added(
         | KeyType::ML_KEM_768
         | KeyType::ML_KEM_1024
         | KeyType::SLH_DSA_SHA2_128S
-        | KeyType::ML_DSA_65_HASH256 => true,
+        | KeyType::ML_DSA_65_HASH256
+        // Post-quantum while its ML-DSA-65 half holds, whatever becomes of its P-384 half.
+        | KeyType::ML_DSA_65_ECDSA_P384 => true,
         KeyType::ECDSA_SECP256K1 => {
             has_expiry || matches!(purpose, Purpose::ENCRYPTION | Purpose::DECRYPTION)
         }
@@ -480,6 +482,22 @@ mod tests {
                 KeyType::ML_DSA_65,
                 Purpose::AUTHENTICATION,
                 SecurityLevel::MASTER,
+                false,
+                false,
+                true,
+            ),
+            (
+                KeyType::ML_DSA_65_ECDSA_P384,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::MASTER,
+                false,
+                false,
+                true,
+            ),
+            (
+                KeyType::ML_DSA_65_ECDSA_P384,
+                Purpose::TRANSFER,
+                SecurityLevel::CRITICAL,
                 false,
                 false,
                 true,

@@ -1,7 +1,9 @@
 #[cfg(feature = "bls-signatures")]
 use crate::bls::{self, Signature};
 #[cfg(feature = "message-signing")]
-use crate::identity::identity_public_key::ecdsa_p384_private_key;
+use crate::identity::identity_public_key::{
+    ecdsa_p384_private_key, ml_dsa_65_ecdsa_p384_private_key,
+};
 use crate::identity::KeyType;
 use crate::serialization::PlatformMessageSignable;
 #[cfg(feature = "message-signature-verification")]
@@ -20,12 +22,17 @@ use crate::util::ml_dsa_65;
     feature = "message-signature-verification",
     feature = "message-signing"
 ))]
+use crate::util::ml_dsa_65_ecdsa_p384;
+#[cfg(any(
+    feature = "message-signature-verification",
+    feature = "message-signing"
+))]
 use crate::util::slh_dsa_sha2_128s;
 #[cfg(feature = "message-signature-verification")]
 use crate::{
     consensus::signature::{
-        BasicBLSError, BasicECDSAError, BasicECDSAP384Error, BasicMLDSAError, BasicSLHDSAError,
-        SignatureError, SignatureShouldNotBePresentError,
+        BasicBLSError, BasicECDSAError, BasicECDSAP384Error, BasicMLDSAECDSAP384Error,
+        BasicMLDSAError, BasicSLHDSAError, SignatureError, SignatureShouldNotBePresentError,
     },
     validation::SimpleConsensusValidationResult,
 };
@@ -204,6 +211,22 @@ impl PlatformMessageSignable for &[u8] {
                     SimpleConsensusValidationResult::default()
                 }
             }
+            KeyType::ML_DSA_65_ECDSA_P384 => {
+                if let Err(e) = ml_dsa_65_ecdsa_p384::verify_data_signature(
+                    signable_data,
+                    signature,
+                    public_key_data,
+                ) {
+                    SimpleConsensusValidationResult::new_with_error(
+                        SignatureError::BasicMLDSAECDSAP384Error(BasicMLDSAECDSAP384Error::new(
+                            e.to_string(),
+                        ))
+                        .into(),
+                    )
+                } else {
+                    SimpleConsensusValidationResult::default()
+                }
+            }
         }
     }
     #[cfg(feature = "message-signing")]
@@ -253,6 +276,11 @@ impl PlatformMessageSignable for &[u8] {
 
             KeyType::ECDSA_P384 => ecdsa_p384::sign(self, ecdsa_p384_private_key(private_key)?)
                 .map_err(|e| ProtocolError::Generic(e.to_string())),
+
+            KeyType::ML_DSA_65_ECDSA_P384 => {
+                ml_dsa_65_ecdsa_p384::sign(self, ml_dsa_65_ecdsa_p384_private_key(private_key)?)
+                    .map_err(|e| ProtocolError::Generic(e.to_string()))
+            }
         }
     }
 }
@@ -369,6 +397,89 @@ mod tests {
             Err(ProtocolError::PrivateKeyWrongSizeError {
                 expected: 48,
                 got: 32
+            })
+        ));
+    }
+
+    /// A proof of possession by an ML_DSA_65_ECDSA_P384 key is its composite signature over the
+    /// message, both halves. Anything else is `BasicMLDSAECDSAP384Error`, naming the half that
+    /// failed.
+    #[test]
+    fn should_verify_a_message_signed_by_an_ml_dsa_65_ecdsa_p384_key_and_refuse_any_other_signature(
+    ) {
+        let private_key = [5u8; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
+        let public_key = ml_dsa_65_ecdsa_p384::public_key_from_private_key(&private_key)
+            .expect("expected a public key");
+        let message: &[u8] = b"the signable bytes of a transition";
+
+        let signature = message
+            .sign_by_private_key(
+                &private_key,
+                KeyType::ML_DSA_65_ECDSA_P384,
+                &NativeBlsModule,
+            )
+            .expect("expected to sign");
+        assert_eq!(signature.len(), ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE);
+        assert!(message
+            .verify_signature(KeyType::ML_DSA_65_ECDSA_P384, &public_key, &signature)
+            .is_valid());
+
+        let other_message: &[u8] = b"the signable bytes of another transition";
+        let mut ml_dsa_65_half_altered = signature.clone();
+        ml_dsa_65_half_altered[60] ^= 0x01;
+        let mut p384_half_altered = signature.clone();
+        p384_half_altered[ml_dsa_65::SIGNATURE_SIZE + 60] ^= 0x01;
+        for (message, public_key, signature, label) in [
+            (
+                other_message,
+                &public_key[..],
+                &signature[..],
+                "another message",
+            ),
+            (
+                message,
+                &public_key[..],
+                &ml_dsa_65_half_altered[..],
+                "the ML-DSA-65 half altered",
+            ),
+            (
+                message,
+                &public_key[..],
+                &p384_half_altered[..],
+                "the P-384 half altered",
+            ),
+            (message, &public_key[..], &[][..], "no signature"),
+            (
+                message,
+                &public_key[..ml_dsa_65::PUBLIC_KEY_SIZE],
+                &signature[..],
+                "the ML-DSA-65 key alone",
+            ),
+        ] {
+            let result =
+                message.verify_signature(KeyType::ML_DSA_65_ECDSA_P384, public_key, signature);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::SignatureError(
+                        SignatureError::BasicMLDSAECDSAP384Error(_)
+                    )]
+                ),
+                "{label}: {:?}",
+                result.errors
+            );
+        }
+
+        // The private key is 80 bytes.
+        assert!(matches!(
+            message.sign_by_private_key(
+                &[5u8; 48],
+                KeyType::ML_DSA_65_ECDSA_P384,
+                &NativeBlsModule
+            ),
+            Err(ProtocolError::PrivateKeyWrongSizeError {
+                expected: 80,
+                got: 48
             })
         ));
     }

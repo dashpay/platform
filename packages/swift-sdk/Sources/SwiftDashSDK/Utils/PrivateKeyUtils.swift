@@ -209,9 +209,10 @@ public enum KeyValidator {
     /// - Parameters:
     ///   - privateKeyInput: The private key as text: WIF, or hex of any even
     ///     length (64 characters for a 32-byte key, 96 for a 48-byte ECDSA
-    ///     P-384 scalar, 128 for a 64-byte ML-KEM seed). The text is only
-    ///     decoded here; Rust decides the size for each public key's type, as
-    ///     in `validatePrivateKey`.
+    ///     P-384 scalar, 128 for a 64-byte ML-KEM seed, 160 for the 80-byte
+    ///     ML-DSA-65 seed and P-384 scalar of an ML-DSA-65 ECDSA P-384 key).
+    ///     The text is only decoded here; Rust decides the size for each
+    ///     public key's type, as in `validatePrivateKey`.
     ///   - publicKeys: List of public keys to match against.
     ///   - network: Which network the keys belong to (default: testnet).
     /// - Returns: ValidationResult with the matched key or error.
@@ -279,6 +280,10 @@ public enum KeySizeValidator {
             return Int(dash_sdk_key_type_private_key_size(keyType.rawValue))
         case .ecdsaP384:
             // The size is dpp's KeyType::private_key_size (the P-384 scalar).
+            return Int(dash_sdk_key_type_private_key_size(keyType.rawValue))
+        case .mlDsa65EcdsaP384:
+            // The size is dpp's KeyType::private_key_size (the ML-DSA-65 seed, then the P-384
+            // scalar).
             return Int(dash_sdk_key_type_private_key_size(keyType.rawValue))
         }
     }

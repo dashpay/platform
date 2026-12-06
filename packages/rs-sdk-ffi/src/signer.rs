@@ -59,9 +59,10 @@ use tokio::sync::oneshot;
 /// hash of a [`PlatformAddress`] (P2PKH).
 ///
 /// This sits outside the standard `dpp::identity::KeyType` enum range
-/// (which only uses 0–10: `ECDSA_SECP256K1`, `BLS12_381`, `ECDSA_HASH160`,
+/// (which only uses 0–11: `ECDSA_SECP256K1`, `BLS12_381`, `ECDSA_HASH160`,
 /// `BIP13_SCRIPT_HASH`, `EDDSA_25519_HASH160`, `ML_DSA_65`, `ML_KEM_768`,
-/// `ML_KEM_1024`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_HASH256`, `ECDSA_P384`). Picking 0xFF guarantees
+/// `ML_KEM_1024`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_HASH256`, `ECDSA_P384`,
+/// `ML_DSA_65_ECDSA_P384`). Picking 0xFF guarantees
 /// no collision with any future `KeyType` addition while still fitting
 /// the existing `u8` slot in `SignAsyncCallback` / `CanSignCallback`,
 /// so the same C vtable can serve both `Signer<IdentityPublicKey>` and
@@ -69,8 +70,8 @@ use tokio::sync::oneshot;
 ///
 /// The Swift side dispatches on this tag in the trampoline:
 /// a `KeyType` value → look up `PersistentPublicKey` by raw pubkey bytes
-/// (an `ML_DSA_65`, an `SLH_DSA_SHA2_128S`, an `ML_DSA_65_HASH256` or an `ECDSA_P384` key
-/// is refused: the Swift signer signs ECDSA secp256k1 only);
+/// (an `ML_DSA_65`, an `SLH_DSA_SHA2_128S`, an `ML_DSA_65_HASH256`, an `ECDSA_P384` or an
+/// `ML_DSA_65_ECDSA_P384` key is refused: the Swift signer signs ECDSA secp256k1 only);
 /// `key_type == 0xFF` → look up `PersistentPlatformAddress` by the
 /// 20-byte address hash. See `KeychainSigner.swift`.
 pub const SIGNER_KEY_TYPE_PLATFORM_ADDRESS_HASH: u8 = 0xFF;
@@ -140,6 +141,7 @@ pub struct SignerVTable {
 /// | 8    | `SLH_DSA_SHA2_128S`     |
 /// | 9    | `ML_DSA_65_HASH256`     |
 /// | 10   | `ECDSA_P384`            |
+/// | 11   | `ML_DSA_65_ECDSA_P384`  |
 ///
 /// The two together are sufficient for an FFI signer to look up the
 /// matching private-key handle in its own store (e.g. iOS Keychain keyed
