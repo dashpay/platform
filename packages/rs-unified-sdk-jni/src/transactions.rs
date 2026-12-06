@@ -773,10 +773,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
         // Rust's outcome says whether anything was submitted: only a
         // submission is a paid call whose output must keep the handback class.
         let submitted = out.kind != Kind::NotSubmitted;
+        // Only an outcome Rust left `Unset` fails here, and then whether
+        // anything was submitted is unknown: it keeps the handback class.
         let Ok(json) = erase_outcome_to_json(out) else {
             throw_handback_failure(
                 env,
-                PlatformWalletFFIResultCode::ErrorNullPointer,
+                PlatformWalletFFIResultCode::ErrorSerialization,
                 "Erase result unreadable; read history before retrying.",
             );
             return ptr::null_mut();

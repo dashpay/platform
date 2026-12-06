@@ -89,14 +89,43 @@ impl DashPayProfileFFI {
         }
     }
 
-    /// The C form of `profile`. A text field holding a NUL cannot be a C
-    /// string; it is refused (naming the field) rather than handed over as
-    /// absent, which would publish a partial profile. Nothing is allocated
-    /// for the caller until every text field converted.
+    /// The C form of the profile the wallet just wrote. A text field holding
+    /// a NUL cannot be a C string; it is refused (naming the field) rather
+    /// than handed over as absent, which would report a partial profile as
+    /// the one written. Nothing is allocated for the caller until every text
+    /// field converted.
     fn from_profile(profile: &DashPayProfile) -> Result<Self, String> {
         let display_name = option_cstring(profile.display_name.as_deref(), "display name")?;
         let public_message = option_cstring(profile.public_message.as_deref(), "public message")?;
         let avatar_url = option_cstring(profile.avatar_url.as_deref(), "avatar URL")?;
+        Ok(Self::with_text(
+            profile,
+            display_name,
+            public_message,
+            avatar_url,
+        ))
+    }
+
+    /// The C form of a cached profile for a read. The schema does not forbid
+    /// a NUL in a text field, so a profile (a contact's included) could
+    /// otherwise make itself unreadable to every wallet, its payment
+    /// addresses with it; only that field is handed over as absent.
+    fn for_read(profile: &DashPayProfile) -> Self {
+        let text = |s: Option<&str>| s.and_then(|value| CString::new(value).ok());
+        Self::with_text(
+            profile,
+            text(profile.display_name.as_deref()),
+            text(profile.public_message.as_deref()),
+            text(profile.avatar_url.as_deref()),
+        )
+    }
+
+    fn with_text(
+        profile: &DashPayProfile,
+        display_name: Option<CString>,
+        public_message: Option<CString>,
+        avatar_url: Option<CString>,
+    ) -> Self {
         let display_name = display_name.map_or(ptr::null_mut(), CString::into_raw);
         let public_message = public_message.map_or(ptr::null_mut(), CString::into_raw);
         let avatar_url = avatar_url.map_or(ptr::null_mut(), CString::into_raw);
@@ -116,7 +145,7 @@ impl DashPayProfileFFI {
         let (shielded_address, shielded_address_is_some) =
             fixed_address(profile.shielded_address.as_deref());
 
-        Ok(Self {
+        Self {
             display_name,
             public_message,
             avatar_url,
@@ -130,7 +159,7 @@ impl DashPayProfileFFI {
             platform_payment_address,
             shielded_address_is_some,
             shielded_address,
-        })
+        }
     }
 }
 
@@ -175,17 +204,9 @@ pub unsafe extern "C" fn managed_identity_get_dashpay_profile(
     });
     let profile_opt = unwrap_option_or_return!(option);
     match profile_opt {
-        Some(profile) => match DashPayProfileFFI::from_profile(&profile) {
-            Ok(ffi) => unsafe {
-                *out_profile = ffi;
-                *out_has_profile = true;
-            },
-            Err(message) => {
-                return PlatformWalletFFIResult::err(
-                    PlatformWalletFFIResultCode::ErrorUtf8Conversion,
-                    message,
-                )
-            }
+        Some(profile) => unsafe {
+            *out_profile = DashPayProfileFFI::for_read(&profile);
+            *out_has_profile = true;
         },
         None => unsafe {
             *out_profile = DashPayProfileFFI::empty();
@@ -298,17 +319,9 @@ pub unsafe extern "C" fn platform_wallet_get_dashpay_profile(
     let inner = unwrap_option_or_return!(option);
     let profile = unwrap_option_or_return!(inner);
     match profile {
-        Some(profile) => match DashPayProfileFFI::from_profile(&profile) {
-            Ok(ffi) => unsafe {
-                *out_profile = ffi;
-                *out_has_profile = true;
-            },
-            Err(message) => {
-                return PlatformWalletFFIResult::err(
-                    PlatformWalletFFIResultCode::ErrorUtf8Conversion,
-                    message,
-                )
-            }
+        Some(profile) => unsafe {
+            *out_profile = DashPayProfileFFI::for_read(&profile);
+            *out_has_profile = true;
         },
         None => unsafe {
             *out_profile = DashPayProfileFFI::empty();
@@ -354,17 +367,9 @@ pub unsafe extern "C" fn platform_wallet_get_contact_profile(
     });
     let entry = unwrap_option_or_return!(option);
     match entry.and_then(|e| e.profile) {
-        Some(profile) => match DashPayProfileFFI::from_profile(&profile) {
-            Ok(ffi) => unsafe {
-                *out_profile = ffi;
-                *out_has_profile = true;
-            },
-            Err(message) => {
-                return PlatformWalletFFIResult::err(
-                    PlatformWalletFFIResultCode::ErrorUtf8Conversion,
-                    message,
-                )
-            }
+        Some(profile) => unsafe {
+            *out_profile = DashPayProfileFFI::for_read(&profile);
+            *out_has_profile = true;
         },
         None => unsafe {
             *out_profile = DashPayProfileFFI::empty();
@@ -637,6 +642,124 @@ mod tests {
         assert_eq!(result.payment_delivery, expected.payment_delivery);
         assert_eq!(result.retryable, expected.retryable);
         unsafe { platform_wallet_ffi_result_free(&mut result) };
+    }
+
+    /// Every read of a cached profile (own by identity handle, own by
+    /// wallet, a contact's) hands a text field holding a NUL over as absent
+    /// and keeps the rest, payment addresses included: the schema does not
+    /// forbid the NUL, so refusing would let a profile make itself
+    /// unreadable. Only the paid write refuses it (test above).
+    #[test]
+    fn should_read_a_profile_whose_text_field_holds_a_nul_without_that_field() {
+        use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+        use platform_wallet::ContactProfileEntry;
+
+        let with_nul = |name: &str| DashPayProfile {
+            display_name: Some(name.to_string()),
+            public_message: Some("hi\0there".to_string()),
+            avatar_url: Some("https://example.com/a.png".to_string()),
+            core_payment_address: Some(vec![1; 21]),
+            ..Default::default()
+        };
+        let assert_read = |result: PlatformWalletFFIResult,
+                           mut out: DashPayProfileFFI,
+                           has_profile: bool,
+                           name: &str,
+                           site: &str| unsafe {
+            assert_eq!(result.code, PlatformWalletFFIResultCode::Success, "{site}");
+            assert!(has_profile, "{site}");
+            assert!(
+                out.public_message.is_null(),
+                "{site}: the NUL field is absent"
+            );
+            assert_eq!(
+                CStr::from_ptr(out.display_name).to_str().unwrap(),
+                name,
+                "{site}"
+            );
+            assert_eq!(
+                CStr::from_ptr(out.avatar_url).to_str().unwrap(),
+                "https://example.com/a.png",
+                "{site}"
+            );
+            assert!(out.core_payment_address_is_some, "{site}");
+            assert_eq!(out.core_payment_address, [1; 21], "{site}");
+            dashpay_profile_ffi_free(&mut out);
+        };
+
+        // By identity handle.
+        let mut managed = platform_wallet::ManagedIdentity::new(make_test_identity(), 0);
+        *managed.dashpay_profile_mut() = Some(with_nul("Alice"));
+        let identity_handle = MANAGED_IDENTITY_STORAGE.insert(managed);
+        let mut out = DashPayProfileFFI::empty();
+        let mut has_profile = false;
+        let result = unsafe {
+            managed_identity_get_dashpay_profile(identity_handle, &mut out, &mut has_profile)
+        };
+        assert_read(result, out, has_profile, "Alice", "managed identity");
+        unsafe { crate::managed_identity_destroy(identity_handle) };
+
+        // By wallet: the owner's own profile and a contact's.
+        let manager = crate::test_fixtures::mock_manager();
+        let wallet = crate::runtime::runtime()
+            .block_on(manager.create_wallet_from_seed_bytes(
+                key_wallet::Network::Testnet,
+                &[5; 64],
+                WalletAccountCreationOptions::Default,
+                Some(0),
+            ))
+            .expect("a wallet");
+        let owner = make_test_identity();
+        let owner_id = Identifier::from([7u8; 32]);
+        let contact_id = Identifier::from([8u8; 32]);
+        crate::runtime::runtime().block_on(async {
+            let mut wm = wallet.wallet_manager().write().await;
+            let identities = &mut wm
+                .get_wallet_info_mut(&wallet.wallet_id())
+                .expect("the wallet's info")
+                .identity_manager;
+            identities
+                .add_identity(owner, 0, wallet.wallet_id(), wallet.persister())
+                .expect("the identity");
+            let managed = identities
+                .managed_identity_mut(&owner_id)
+                .expect("the identity");
+            *managed.dashpay_profile_mut() = Some(with_nul("Owner"));
+            managed.dashpay_contact_profiles_mut().insert(
+                contact_id,
+                ContactProfileEntry {
+                    profile: Some(with_nul("Contact")),
+                    checked_at_ms: 1,
+                },
+            );
+        });
+        let handle = PLATFORM_WALLET_STORAGE.insert(wallet);
+
+        let mut out = DashPayProfileFFI::empty();
+        let mut has_profile = false;
+        let result = unsafe {
+            platform_wallet_get_dashpay_profile(
+                handle,
+                owner_id.to_buffer().as_ptr(),
+                &mut out,
+                &mut has_profile,
+            )
+        };
+        assert_read(result, out, has_profile, "Owner", "wallet identity");
+
+        let mut out = DashPayProfileFFI::empty();
+        let mut has_profile = false;
+        let result = unsafe {
+            platform_wallet_get_contact_profile(
+                handle,
+                owner_id.to_buffer().as_ptr(),
+                contact_id.to_buffer().as_ptr(),
+                &mut out,
+                &mut has_profile,
+            )
+        };
+        assert_read(result, out, has_profile, "Contact", "contact");
+        let _ = PLATFORM_WALLET_STORAGE.remove(handle);
     }
 
     #[test]
