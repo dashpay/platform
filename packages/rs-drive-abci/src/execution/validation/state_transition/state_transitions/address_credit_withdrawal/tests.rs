@@ -3,7 +3,8 @@
 mod tests {
     use crate::config::{PlatformConfig, PlatformTestConfig};
     use crate::execution::validation::state_transition::state_transitions::test_helpers::{
-        create_dummy_witness, create_p2pqkh_address, create_platform_address,
+        create_dummy_witness, create_output_address_for, create_p2pqkh_address,
+        create_platform_address,
         setup_address_with_balance_and_system_credits as setup_address_with_balance,
         TestAddressSigner, TestScriptBuf as ScriptBuf, OP_RETURN,
     };
@@ -5927,8 +5928,12 @@ mod tests {
                 (1 as AddressNonce, dash_to_credits!(0.01)),
             );
 
-            // Output (change) is 100x larger than input sum
-            let output = Some((create_platform_address(2), dash_to_credits!(1.0)));
+            // Output (change) is 100x larger than input sum. The change goes to an address the
+            // version may credit, so the refusal is the amounts' and not the receiver rule's.
+            let output = Some((
+                create_output_address_for(2, platform_version),
+                dash_to_credits!(1.0),
+            ));
 
             let transition = AddressCreditWithdrawalTransitionV0 {
                 inputs,
@@ -5945,11 +5950,13 @@ mod tests {
 
             let result = transition.validate_structure(platform_version);
 
-            // SHOULD be invalid: output (1.0 Dash) > input (0.01 Dash) would
-            // cause underflow in withdrawal amount calculation.
-            // Currently FAILS: structure validation does not check this invariant.
-            assert!(
-                !result.is_valid(),
+            // Output (1.0 Dash) > input (0.01 Dash) would underflow the withdrawal amount:
+            // structure validation refuses it for the amounts.
+            assert_matches!(
+                result.errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::WithdrawalBalanceMismatchError(_)
+                )],
                 "AUDIT C1: Structure validation should reject when output amount ({}) exceeds \
                 input sum ({}). The withdrawal amount would underflow to a huge u64 value.",
                 dash_to_credits!(1.0),
@@ -6186,7 +6193,12 @@ mod tests {
                 (1 as AddressNonce, input_amount),
             );
 
-            let output = Some((create_platform_address(2), output_amount));
+            // The change goes to an address the version may credit, so the refusal is the
+            // amount's and not the receiver rule's.
+            let output = Some((
+                create_output_address_for(2, platform_version),
+                output_amount,
+            ));
 
             let transition = AddressCreditWithdrawalTransitionV0 {
                 inputs,
@@ -6203,10 +6215,12 @@ mod tests {
 
             let result = transition.validate_structure(platform_version);
 
-            // SHOULD be invalid: 1000 credits is below any reasonable MIN_WITHDRAWAL_AMOUNT.
-            // The identity credit withdrawal enforces this, but address withdrawal does not.
-            assert!(
-                !result.is_valid(),
+            // 1000 credits is below the minimum withdrawal amount.
+            assert_matches!(
+                result.errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::WithdrawalBelowMinAmountError(_)
+                )],
                 "AUDIT H2: Dust withdrawal of 1000 credits (input {} - output {} = {}) \
                 should be rejected by structure validation. Identity credit withdrawal \
                 enforces MIN_WITHDRAWAL_AMOUNT but address credit withdrawal does not. \

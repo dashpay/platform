@@ -37,7 +37,9 @@ use std::time::Duration;
 
 use crate::changeset::ShieldedRecipientRaw;
 use dashcore::OutPoint;
+use dpp::address_funds::{validate_credited_address_types, PlatformAddress};
 use dpp::prelude::AssetLockProof;
+use dpp::version::PlatformVersion;
 use key_wallet::bip32::DerivationPath;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
@@ -240,6 +242,22 @@ pub enum AssetLockFunding {
     },
 }
 
+impl AssetLockFunding {
+    /// `error`, refusing a request before this funding was resolved, with the delivery class
+    /// that fits it: for a lock the call would build (every variant but
+    /// [`Self::FromExistingAssetLock`]) nothing was built or sent, so it is
+    /// [`PlatformWalletError::RefusedBeforeDispatch`] (`NotSent`); a resumed lock may have been
+    /// used by an earlier attempt, so its refusal keeps its own, conservative class.
+    pub(crate) fn refused_before_funding(&self, error: PlatformWalletError) -> PlatformWalletError {
+        match self {
+            Self::FromWalletBalance { .. }
+            | Self::DrainWalletBalance { .. }
+            | Self::DrainAccountBalance { .. } => error.before_dispatch(),
+            Self::FromExistingAssetLock { .. } => error,
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Funding resolution outcome
 // ---------------------------------------------------------------------------
@@ -299,6 +317,28 @@ pub(crate) fn out_point_from_proof(proof: &AssetLockProof) -> OutPoint {
         }
         AssetLockProof::Chain(chain) => chain.out_point,
     }
+}
+
+/// Refuses, before `funding` is resolved, an asset-lock-funded request whose transition would
+/// credit a platform address `platform_version` may not credit: dpp's
+/// [`validate_credited_address_types`] decides, from protocol version 16 refusing a `P2pkh` or a
+/// `P2sh` address. Platform refuses such a transition in its structure validation, which the
+/// SDK runs only once the asset lock exists; found there, a fresh lock's coins would already be
+/// locked with nothing to credit them to.
+///
+/// `platform_version` is the SDK's, the version the transition would be built and checked at.
+/// The refusal is the consensus error the SDK's structure check gives, as
+/// [`PlatformWalletError::Sdk`], classed by [`AssetLockFunding::refused_before_funding`].
+pub(crate) fn refuse_uncreditable_addresses_before_funding<'a>(
+    funding: &AssetLockFunding,
+    credited_addresses: impl IntoIterator<Item = &'a PlatformAddress>,
+    platform_version: &PlatformVersion,
+) -> Result<(), PlatformWalletError> {
+    let result = validate_credited_address_types(credited_addresses, platform_version);
+    if result.is_valid() {
+        return Ok(());
+    }
+    Err(funding.refused_before_funding(PlatformWalletError::Sdk(result.into())))
 }
 
 // ---------------------------------------------------------------------------

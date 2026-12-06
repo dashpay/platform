@@ -5850,10 +5850,12 @@ mod tests {
         // Fee Strategy Attacks
         // ------------------------------------------
 
+        /// A `ReduceOutput` fee strategy whose output is the minimum output amount cannot cover the
+        /// transfer's minimum fee from that output: the transition is refused, unpaid, for not
+        /// enough funds, before anything executes. The output is an address the version may
+        /// credit, so the refusal is the fee check's and not the receiver rule's.
         #[tokio::test]
-        async fn test_fee_reduces_output_to_zero() {
-            // What happens when ReduceOutput strategy reduces output to exactly 0?
-            // The output should be removed, but is this handled correctly?
+        async fn should_refuse_unpaid_a_fee_a_minimum_output_cannot_cover() {
             let platform_version = PlatformVersion::latest();
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
@@ -5871,13 +5873,12 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(99);
+            let output_address = create_output_address_for(99, platform_version);
 
-            // Input has exactly enough for output + estimated fee
             let input_balance = dash_to_credits!(1.0);
             setup_address_with_balance(&mut platform, input_address, 0, input_balance);
 
-            // Output is at minimum - fee will reduce it below minimum
+            // The output is the minimum output amount, less than the minimum fee.
             let min_output = platform_version
                 .dpp
                 .state_transitions
@@ -5919,36 +5920,32 @@ mod tests {
                 )
                 .expect("expected to process");
 
-            // This should either succeed (output becomes small but valid) or fail gracefully
-            // The key is it should NOT panic or cause undefined behavior
-            let result = &processing_result.execution_results()[0];
-            // Document the actual behavior
-            match result {
-                StateTransitionExecutionResult::SuccessfulExecution { .. } => {
-                    // If it succeeds, verify the output was reduced but still valid
-                    platform
-                        .drive
-                        .grove
-                        .commit_transaction(transaction)
-                        .unwrap()
-                        .expect("expected to commit");
+            let min_fee = AddressFundsTransferTransition::estimate_min_fee(1, 1, platform_version);
+            assert!(
+                min_output < min_fee,
+                "the minimum output must be below the minimum fee for this test to mean anything"
+            );
+            assert_matches!(
+                processing_result.execution_results().as_slice(),
+                [StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::StateError(StateError::AddressesNotEnoughFundsError(error))
+                )] if error.required_balance() == min_fee
+            );
 
-                    let (_, output_balance) = platform
-                        .drive
-                        .fetch_balance_and_nonce(&output_address, None, platform_version)
-                        .expect("expected to fetch")
-                        .expect("expected address");
-
-                    // Output should be less than the original min_output (fee was deducted)
-                    assert!(output_balance < min_output);
-                }
-                StateTransitionExecutionResult::UnpaidConsensusError(_) => {
-                    // Also acceptable - the system rejected it
-                }
-                _ => {
-                    // Any other result should be documented
-                }
-            }
+            platform
+                .drive
+                .grove
+                .commit_transaction(transaction)
+                .unwrap()
+                .expect("expected to commit");
+            assert_eq!(
+                platform
+                    .drive
+                    .fetch_balance_and_nonce(&output_address, None, platform_version)
+                    .expect("expected to fetch"),
+                None,
+                "a refused transfer credits nothing"
+            );
         }
 
         #[tokio::test]
@@ -6753,10 +6750,12 @@ mod tests {
             );
         }
 
+        /// A 2-of-3 multisig witness with 5 signatures, the first three by the three keys in
+        /// order: the keys are matched in order and the extra signatures are never reached, so
+        /// the spend is accepted and the output credited, less the fee. The output is an address
+        /// the version may credit, so the outcome is the witness's and not the receiver rule's.
         #[tokio::test]
-        async fn test_p2sh_extra_signatures_beyond_threshold() {
-            // For a 2-of-3 multisig, provide 5 signatures
-            // System should either accept (ignoring extras) or reject
+        async fn should_accept_a_p2sh_witness_with_signatures_beyond_the_threshold() {
             let platform_version = PlatformVersion::latest();
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
@@ -6785,7 +6784,7 @@ mod tests {
                 .collect();
 
             let input_address = signer.add_p2sh_multisig(2, &seeds);
-            let output_address = create_platform_address(99);
+            let output_address = create_output_address_for(99, platform_version);
 
             let amount = dash_to_credits!(1.0);
             setup_address_with_balance(&mut platform, input_address, 0, amount);
@@ -6829,13 +6828,17 @@ mod tests {
                 redeem_script: BinaryData::new(entry.redeem_script.clone()),
             };
 
-            let transition = AddressFundsTransferTransition::V0(AddressFundsTransferTransitionV0 {
-                inputs,
-                outputs,
-                fee_strategy: vec![AddressFundsFeeStrategyStep::ReduceOutput(0)],
-                user_fee_increase: 0,
-                input_witnesses: vec![witness],
-            });
+            // Serialized as a state transition, the form a block carries, so the witness is
+            // what is judged.
+            let transition: StateTransition =
+                AddressFundsTransferTransition::V0(AddressFundsTransferTransitionV0 {
+                    inputs,
+                    outputs,
+                    fee_strategy: vec![AddressFundsFeeStrategyStep::ReduceOutput(0)],
+                    user_fee_increase: 0,
+                    input_witnesses: vec![witness],
+                })
+                .into();
 
             let transition_bytes = transition.serialize_to_bytes().unwrap();
 
@@ -6855,20 +6858,26 @@ mod tests {
                 )
                 .expect("expected to process");
 
-            // Document actual behavior - either accept (ignoring extras) or reject
-            // The important thing is it doesn't panic or cause undefined behavior
-            let result = &processing_result.execution_results()[0];
-            match result {
-                StateTransitionExecutionResult::SuccessfulExecution { .. } => {
-                    // Acceptable if system ignores extra signatures
-                }
-                StateTransitionExecutionResult::UnpaidConsensusError(_) => {
-                    // Also acceptable if system rejects extra signatures
-                }
-                _ => {
-                    // Document any other behavior
-                }
-            }
+            assert_matches!(
+                processing_result.execution_results().as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+            );
+
+            platform
+                .drive
+                .grove
+                .commit_transaction(transaction)
+                .unwrap()
+                .expect("expected to commit");
+            let (_, output_balance) = platform
+                .drive
+                .fetch_balance_and_nonce(&output_address, None, platform_version)
+                .expect("expected to fetch")
+                .expect("expected the output to be credited");
+            assert!(
+                output_balance > 0 && output_balance < amount,
+                "the output is credited the amount less the fee, got {output_balance}"
+            );
         }
 
         #[tokio::test]
@@ -7118,7 +7127,9 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = create_platform_address(99);
+            // An address the version may credit, so the success asserted below is the
+            // signature's to decide.
+            let output_address = create_output_address_for(99, platform_version);
 
             let amount = dash_to_credits!(1.0);
             setup_address_with_balance(&mut platform, input_address, 0, amount);
@@ -7448,9 +7459,10 @@ mod tests {
             );
         }
 
+        /// A transfer so small its fee could take the whole output never reaches the fee: its
+        /// input is below the minimum, and structure validation refuses it for that.
         #[tokio::test]
-        async fn test_zero_output_after_fee_deduction() {
-            // What if fee deduction makes output exactly 0?
+        async fn should_refuse_a_tiny_reduce_output_transfer_for_its_input_below_the_minimum() {
             let platform_version = PlatformVersion::latest();
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
@@ -7496,8 +7508,19 @@ mod tests {
                 .validate_basic_structure(dpp::dashcore::Network::Testnet, platform_version)
                 .expect("validation should not return Err");
 
-            // Should fail due to output below minimum
-            assert!(!result.is_valid());
+            // Refused for its input below the minimum, the first amount rule structure
+            // validation applies, and not for any later rule.
+            let min_input_amount = platform_version
+                .dpp
+                .state_transitions
+                .address_funds
+                .min_input_amount;
+            assert_matches!(
+                result.errors.as_slice(),
+                [ConsensusError::BasicError(BasicError::InputBelowMinimumError(error))]
+                    if error.input_amount() == tiny_transfer
+                        && error.minimum_amount() == min_input_amount
+            );
         }
     }
 

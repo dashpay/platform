@@ -1,3 +1,14 @@
+//! The platform address types a state transition may credit.
+//!
+//! From protocol version 16 a transition may not credit a `P2pkh` or a `P2sh` address. Both
+//! stay spendable as inputs, so a balance of at least `min_input_amount` on one can move to a
+//! `P2pqkh` or a `P2pqsh` address. A smaller balance cannot be spent from protocol version 16:
+//! no input may take less than `min_input_amount`, and the address can no longer be credited up
+//! to it. It could only ever be recovered by topping the address up first, which costs more in
+//! fees than it recovers, and from protocol version 16 not even that. A wallet migrating should
+//! therefore spend each old address's whole balance, with the fee taken from an output, so that
+//! no remainder is left behind on it.
+
 mod v0;
 
 use crate::address_funds::credited_address_types::v0::validate_credited_address_types_v0;

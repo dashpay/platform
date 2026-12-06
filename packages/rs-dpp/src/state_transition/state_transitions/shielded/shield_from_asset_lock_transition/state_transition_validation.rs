@@ -1,5 +1,3 @@
-use crate::address_funds::validate_credited_address_types;
-use crate::state_transition::shield_from_asset_lock_transition::accessors::ShieldFromAssetLockTransitionAccessorsV0;
 use crate::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
 use crate::state_transition::StateTransitionStructureValidation;
 use crate::validation::SimpleConsensusValidationResult;
@@ -10,19 +8,12 @@ impl StateTransitionStructureValidation for ShieldFromAssetLockTransition {
         &self,
         platform_version: &PlatformVersion,
     ) -> SimpleConsensusValidationResult {
-        let result = match self {
+        // Each version applies every rule, the address its surplus is paid to included, in the
+        // structure body both share.
+        match self {
             ShieldFromAssetLockTransition::V0(v0) => v0.validate_structure(platform_version),
             ShieldFromAssetLockTransition::V1(v1) => v1.validate_structure(platform_version),
-        };
-        if !result.is_valid() {
-            return result;
         }
-
-        // The surplus output, of either transition version, may not be a P2PKH or a P2SH address
-        // from protocol version 16, types that may no longer receive credits. Added in place:
-        // `deprecated_output_address_types` is `None` in the tables of every earlier protocol
-        // version, where this refuses nothing and the result is what it was.
-        validate_credited_address_types(self.surplus_output(), platform_version)
     }
 }
 
@@ -131,6 +122,51 @@ mod tests {
                     BasicError::ShieldedZeroAnchorError(_)
                 )]
             );
+        }
+    }
+
+    /// A concrete version 0, a concrete version 1 and the enum over either reach the same
+    /// verdict on a `P2pkh` surplus output: refused at the latest version, accepted at protocol
+    /// version 15. The rule lives in the structure body both versions share, so a caller that
+    /// validates the concrete transition gets the enum's answer.
+    #[test]
+    fn should_give_the_same_verdict_on_a_p2pkh_surplus_output_for_concrete_and_enum_transitions() {
+        let surplus_output = PlatformAddress::P2pkh([0x44; 20]);
+        let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+        for (platform_version, refused) in [(PlatformVersion::latest(), true), (version_15, false)]
+        {
+            let [ShieldFromAssetLockTransition::V0(v0), ShieldFromAssetLockTransition::V1(v1)] =
+                both_versions(Some(surplus_output))
+            else {
+                panic!("expected a version 0 and a version 1 transition");
+            };
+            let concrete_v0 = v0.validate_structure(platform_version);
+            let concrete_v1 = v1.validate_structure(platform_version);
+            let enum_v0 =
+                ShieldFromAssetLockTransition::V0(v0).validate_structure(platform_version);
+            let enum_v1 =
+                ShieldFromAssetLockTransition::V1(v1).validate_structure(platform_version);
+
+            let protocol_version = platform_version.protocol_version;
+            for result in [&concrete_v0, &concrete_v1, &enum_v0, &enum_v1] {
+                if refused {
+                    assert_matches!(
+                        result.errors.as_slice(),
+                        [ConsensusError::BasicError(
+                            BasicError::DeprecatedPlatformAddressTypeError(error)
+                        )] if error.address() == &surplus_output,
+                        "at protocol version {protocol_version}"
+                    );
+                } else {
+                    assert!(
+                        result.is_valid(),
+                        "at protocol version {protocol_version}: {:?}",
+                        result.errors
+                    );
+                }
+            }
+            assert_eq!(concrete_v0.errors, enum_v0.errors);
+            assert_eq!(concrete_v1.errors, enum_v1.errors);
         }
     }
 

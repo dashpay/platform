@@ -68,7 +68,8 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::error::is_asset_lock_already_consumed;
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::asset_lock::orchestration::{
-    out_point_from_proof, AssetLockFunding, FundingResolution, ResolvedFunding,
+    out_point_from_proof, refuse_uncreditable_addresses_before_funding, AssetLockFunding,
+    FundingResolution, ResolvedFunding,
 };
 use crate::wallet::asset_lock::AssetLockBuiltObserver;
 use crate::wallet::PlatformWallet;
@@ -216,6 +217,12 @@ impl PlatformWallet {
     ///   surplus) regardless of the resume call's `surplus_output` — so
     ///   the surplus destination cannot desync the in-flight operation
     ///   even though each attempt re-signs the bundle with fresh randomness.
+    ///
+    ///   It must be an address the SDK's protocol version may credit (dpp's
+    ///   `validate_credited_address_types`; from protocol version 16 not a
+    ///   P2PKH or a P2SH address). Another is refused before any funding is
+    ///   resolved, with the consensus error the SDK's structure check gives,
+    ///   classed as the batch refusal below is.
     /// * `settings` — Optional `PutSettings`; `user_fee_increase` is
     ///   bumped by the CL-height retry wrapper on consensus 10506.
     /// * `cl_wait` — ChainLock-fallback wait policy (`Option<Duration>`).
@@ -344,13 +351,15 @@ impl PlatformWallet {
         // account or wallet drain, resume) nothing is funded, reserved or awaited for it.
         // For a fresh lock that proves nothing was sent; a resumed lock may have been used
         // by an earlier attempt, so its refusal keeps the conservative class.
-        ensure_shield_batch_fits(num_actions, self.sdk.version()).map_err(
-            |error| match &funding {
-                AssetLockFunding::FromWalletBalance { .. }
-                | AssetLockFunding::DrainWalletBalance { .. }
-                | AssetLockFunding::DrainAccountBalance { .. } => error.before_dispatch(),
-                AssetLockFunding::FromExistingAssetLock { .. } => error,
-            },
+        ensure_shield_batch_fits(num_actions, self.sdk.version())
+            .map_err(|error| funding.refused_before_funding(error))?;
+        // So is a surplus output the SDK's protocol version may not credit (from protocol
+        // version 16 a P2PKH or a P2SH address), with dpp's rule and the same class: the SDK's
+        // own structure check runs only after the asset lock is broadcast.
+        refuse_uncreditable_addresses_before_funding(
+            &funding,
+            surplus_output.as_ref(),
+            self.sdk.version(),
         )?;
         // `pool_fee = compute_minimum_shielded_fee(num_actions) + asset_lock_base_cost` — the
         // SAME flat fee consensus charges (`transform_into_action` Step 3b).

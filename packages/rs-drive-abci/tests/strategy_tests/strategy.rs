@@ -2440,6 +2440,10 @@ impl NetworkStrategy {
             "Preparing identity create from addresses transition"
         );
 
+        // The candidate identity's private keys, and that of its change address, are staged
+        // apart: they join the signer only if the transition is emitted.
+        let mut candidate_keys = SimpleSigner::default();
+
         // Create a new identity with random keys
         let (mut identity, keys) = Identity::random_identity_with_main_keys_with_private_key::<
             Vec<_>,
@@ -2461,13 +2465,13 @@ impl NetworkStrategy {
                     )
                     .expect("expected to create random key");
                     identity.add_public_key(key.clone());
-                    signer.add_identity_public_key(key, private_key);
+                    candidate_keys.add_identity_public_key(key, private_key);
                 }
             }
         }
 
-        // Add all keys to the signer
-        signer.add_identity_public_keys(keys);
+        // Stage all keys
+        candidate_keys.add_identity_public_keys(keys);
 
         // Determine fee strategy
         let fee_strategy = fee_strategy
@@ -2478,23 +2482,26 @@ impl NetworkStrategy {
         // transition is signed.
         let output = maybe_output_amount.as_ref().map(|output_range| {
             let output_amount = rng.gen_range(output_range.clone());
-            let output_address = add_random_creditable_address_key(signer, rng, platform_version);
+            let output_address =
+                add_random_creditable_address_key(&mut candidate_keys, rng, platform_version);
             (output_address, output_amount)
         });
 
-        // The inputs that do not fit beside the identity's keys are given back. When not even
-        // one fits, no identity is created, rather than one whose transition is refused for its
-        // size.
-        let (transition, _inputs) = sign_identity_create_from_addresses_within_size_limit(
-            &identity,
-            inputs,
-            output,
-            fee_strategy,
-            signer,
-            current_addresses_with_balance,
-            platform_version,
-        )
-        .await?;
+        // The inputs that do not fit beside the identity's keys are given back. When no valid
+        // transition fits, no identity is created, rather than one whose transition is refused
+        // for its size or its amounts, and the signer keeps none of the candidate's keys.
+        let (transition, _inputs, _fee_strategy) =
+            sign_identity_create_from_addresses_within_size_limit(
+                &identity,
+                inputs,
+                output,
+                fee_strategy,
+                candidate_keys,
+                signer,
+                current_addresses_with_balance,
+                platform_version,
+            )
+            .await?;
 
         // Register the output address with balance
         if let Some((output_address, output_amount)) = output {

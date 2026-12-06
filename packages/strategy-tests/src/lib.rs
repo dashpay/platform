@@ -2026,6 +2026,11 @@ impl Strategy {
                                 break;
                             };
 
+                            // The candidate identity's private keys, and that of its change
+                            // address, are staged apart: they join the signer only if the
+                            // transition is emitted.
+                            let mut candidate_keys = SimpleSigner::default();
+
                             // Create a new identity with random keys
                             let (mut identity, keys) = Identity::random_identity_with_main_keys_with_private_key::<
                                 Vec<_>,
@@ -2048,13 +2053,13 @@ impl Strategy {
                                             )
                                             .expect("expected to create random key");
                                         identity.add_public_key(key.clone());
-                                        signer.add_identity_public_key(key, private_key);
+                                        candidate_keys.add_identity_public_key(key, private_key);
                                     }
                                 }
                             }
 
-                            // Add all keys to the signer
-                            signer.add_identity_public_keys(keys);
+                            // Stage all keys
+                            candidate_keys.add_identity_public_keys(keys);
 
                             // Determine fee strategy
                             let fee_strategy = fee_strategy
@@ -2066,29 +2071,34 @@ impl Strategy {
                             let output = maybe_output_amount.as_ref().map(|output_range| {
                                 let output_amount = rng.gen_range(output_range.clone());
                                 let output_address = add_random_creditable_address_key(
-                                    signer,
+                                    &mut candidate_keys,
                                     rng,
                                     platform_version,
                                 );
                                 (output_address, output_amount)
                             });
 
-                            // The inputs that do not fit beside the identity's keys are given back.
-                            let Some((state_transition, inputs)) =
+                            // The inputs that do not fit beside the identity's keys are given
+                            // back, and the staged keys join the signer only with the
+                            // transition. The fee strategy comes back numbered for the inputs
+                            // kept, as the transition carries it.
+                            let Some((state_transition, inputs, fee_strategy)) =
                                 sign_identity_create_from_addresses_within_size_limit(
                                     &identity,
                                     inputs,
                                     output,
-                                    fee_strategy.clone(),
+                                    fee_strategy,
+                                    candidate_keys,
                                     signer,
                                     current_addresses_with_balance,
                                     platform_version,
                                 )
                                 .await
                             else {
-                                // Not even one input fits beside this identity's keys: rather
-                                // than a transition refused for its size, no identity is created
-                                // from addresses, and the inputs are given back.
+                                // No valid transition fits beside this identity's keys: rather
+                                // than a transition refused for its size or its amounts, no
+                                // identity is created from addresses, the inputs are given back
+                                // and the signer keeps none of the candidate's keys.
                                 continue;
                             };
 
@@ -3120,12 +3130,19 @@ mod tests {
     /// fits `max_state_transition_size`, though the inputs `max_p2pqkh_inputs_per_transition`
     /// lets a transition take may not fit beside those keys. The addresses the identity
     /// creations spend from, and the outputs they credit, are all the strategy stages: an input
-    /// left out is given back.
+    /// left out is given back. A creation whose inputs that fit do not make a valid transition
+    /// is skipped, and the signer holds the private keys of the identities created and of their
+    /// change addresses, and none of a skipped candidate's.
     #[tokio::test]
     async fn should_build_identity_creations_from_addresses_within_the_size_limit_with_post_quantum_keys(
     ) {
         let platform_version = PlatformVersion::latest();
         let max_size = platform_version.system_limits.max_state_transition_size;
+        let min_output_amount = platform_version
+            .dpp
+            .state_transitions
+            .address_funds
+            .min_output_amount;
         let mut rng = StdRng::seed_from_u64(5);
         let mut signer = SimpleSigner::default();
         let mut addresses = AddressesWithBalance::new();
@@ -3146,7 +3163,7 @@ mod tests {
             operations: vec![Operation {
                 op_type: OperationType::IdentityCreateFromAddresses(
                     balance..=balance * 4,
-                    Some(1..=balance),
+                    Some(min_output_amount..=balance),
                     None,
                     2,
                     BTreeMap::from([(
@@ -3186,9 +3203,14 @@ mod tests {
             )
             .await;
 
-        assert_eq!(state_transitions.len(), usize::from(identity_count));
+        assert!(!state_transitions.is_empty(), "no identity was created");
+        assert!(
+            state_transitions.len() < usize::from(identity_count),
+            "the test shows no creation skipped"
+        );
         assert_eq!(current_identities.len(), state_transitions.len());
         let mut spent_or_credited = BTreeSet::<PlatformAddress>::new();
+        let mut change_address_hashes = BTreeSet::new();
         for state_transition in &state_transitions {
             let size = state_transition
                 .serialize_to_bytes()
@@ -3207,6 +3229,12 @@ mod tests {
                 .any(|key| key.key_type() == KeyType::ML_DSA_65));
             spent_or_credited.extend(transition.inputs.keys().copied());
             spent_or_credited.extend(transition.output.map(|(address, _)| address));
+            if let Some((change_address, _)) = transition.output {
+                let PlatformAddress::P2pqkh(hash) = change_address else {
+                    panic!("expected a P2pqkh change address, got {change_address}");
+                };
+                change_address_hashes.insert(hash);
+            }
         }
         assert_eq!(
             addresses
@@ -3215,6 +3243,24 @@ mod tests {
                 .copied()
                 .collect::<BTreeSet<_>>(),
             spent_or_credited
+        );
+        // The signer started with no identity key and no change address key: it holds those
+        // of the creations emitted, and none of a skipped one's.
+        assert_eq!(
+            signer.private_keys.keys().cloned().collect::<BTreeSet<_>>(),
+            current_identities
+                .iter()
+                .flat_map(|identity| identity.public_keys().values().cloned())
+                .collect::<BTreeSet<_>>()
+        );
+        assert!(signer.private_keys_in_creation.is_empty());
+        assert_eq!(
+            signer
+                .p2pqkh_address_private_keys_in_creation
+                .keys()
+                .copied()
+                .collect::<BTreeSet<_>>(),
+            change_address_hashes
         );
     }
 

@@ -9,6 +9,9 @@ use std::sync::{Arc, Mutex};
 use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
 use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 use dashcore::{Network, OutPoint, ScriptBuf, Transaction, TxOut};
+use dpp::address_funds::PlatformAddress;
+use dpp::consensus::basic::BasicError;
+use dpp::consensus::ConsensusError;
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::prelude::AssetLockProof;
 use dpp::version::PlatformVersion;
@@ -339,6 +342,22 @@ async fn signed_wallet_fixture_with(
     TestDirectory,
     WalletSigner,
 ) {
+    signed_wallet_fixture_at(lock, keys, instant_send, PlatformVersion::latest()).await
+}
+
+/// [`signed_wallet_fixture_with`], with the SDK pinned to `platform_version`.
+async fn signed_wallet_fixture_at(
+    lock: &TrackedAssetLock,
+    keys: BTreeMap<u32, AccountViewingKeys>,
+    instant_send: bool,
+    platform_version: &'static PlatformVersion,
+) -> (
+    PlatformWallet,
+    Arc<RecoveryPersistence>,
+    NetworkShieldedCoordinator,
+    TestDirectory,
+    WalletSigner,
+) {
     let (manager, id, generation, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
     let (stored_wallet, info) = {
@@ -365,7 +384,7 @@ async fn signed_wallet_fixture_with(
     let sdk = Arc::new(
         dash_sdk::SdkBuilder::new_mock()
             .with_network(Network::Testnet)
-            .with_version(PlatformVersion::latest())
+            .with_version(platform_version)
             .build()
             .unwrap(),
     );
@@ -1091,6 +1110,116 @@ async fn should_report_a_fresh_shield_lock_to_the_caller() {
         .await
         .iter()
         .any(|tracked| tracked.out_point == seen[0]));
+}
+
+/// Shields a fresh lock of the wallet balance to the fixture's own Orchard
+/// address, its surplus paid to a P2PKH address, with the SDK pinned to
+/// `platform_version`. Returns the call's error, the surplus address, the
+/// outpoints the lock builder reported, and the outpoints tracked before and
+/// after the call.
+async fn shield_with_p2pkh_surplus_output_at(
+    platform_version: &'static PlatformVersion,
+) -> (
+    PlatformWalletError,
+    PlatformAddress,
+    Vec<OutPoint>,
+    Vec<OutPoint>,
+    Vec<OutPoint>,
+) {
+    let (mut lock, keys) = drain_lock_fixture();
+    lock.operation_id = None;
+    let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
+    let (wallet, _persistence, coordinator, _dir, signer) =
+        signed_wallet_fixture_at(&lock, keys, false, platform_version).await;
+    let coordinator = Arc::new(coordinator);
+    let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
+    let surplus_output = PlatformAddress::P2pkh([0x44; 20]);
+    let tracked = |locks: Vec<TrackedAssetLock>| {
+        locks
+            .iter()
+            .map(|tracked| tracked.out_point)
+            .collect::<Vec<_>>()
+    };
+    let tracked_before = tracked(wallet.asset_locks.list_tracked_locks().await);
+    let seen = Mutex::new(Vec::new());
+    let observer = |out_point: OutPoint| seen.lock().unwrap().push(out_point);
+
+    let error = wallet
+        .shielded_fund_from_asset_lock(
+            &coordinator,
+            AssetLockFunding::FromWalletBalance {
+                amount_duffs: 5_000_000,
+                account_index: 0,
+            },
+            vec![(recipient, None)],
+            &signer,
+            prover,
+            Some(surplus_output),
+            0,
+            None,
+            None,
+            Some(&observer),
+        )
+        .await
+        .expect_err("the call cannot complete without Core or Platform");
+
+    let tracked_after = tracked(wallet.asset_locks.list_tracked_locks().await);
+    (
+        error,
+        surplus_output,
+        seen.into_inner().unwrap(),
+        tracked_before,
+        tracked_after,
+    )
+}
+
+/// At the latest protocol version a P2PKH address may not be credited, so a
+/// shield whose surplus would be paid to one is refused before any lock is
+/// built or broadcast. The refusal is the consensus error the SDK's structure
+/// check gives, and nothing was sent.
+#[tokio::test]
+async fn should_refuse_a_p2pkh_surplus_output_before_building_a_shield_lock() {
+    let (error, surplus_output, seen, tracked_before, tracked_after) =
+        shield_with_p2pkh_surplus_output_at(PlatformVersion::latest()).await;
+
+    assert!(seen.is_empty(), "no lock may be built: {seen:?}");
+    assert_eq!(tracked_after, tracked_before, "no lock may be tracked");
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    let PlatformWalletError::Sdk(source) = error.dispatched_source() else {
+        panic!("expected the SDK's consensus refusal, got {error:?}");
+    };
+    assert!(
+        matches!(
+            source.consensus_error(),
+            Some(ConsensusError::BasicError(
+                BasicError::DeprecatedPlatformAddressTypeError(refused)
+            )) if refused.address() == &surplus_output
+        ),
+        "{error:?}"
+    );
+}
+
+/// At protocol version 15 the same shield is admitted as before: the lock is
+/// built, and the call fails only when the never-started SPV client refuses to
+/// send it.
+#[tokio::test]
+async fn should_build_the_shield_lock_for_a_p2pkh_surplus_output_at_protocol_version_15() {
+    let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+    let (error, _surplus_output, seen, _tracked_before, tracked_after) =
+        shield_with_p2pkh_surplus_output_at(version_15).await;
+
+    assert_eq!(seen.len(), 1, "one lock is built: {error:?}");
+    assert!(
+        !tracked_after.contains(&seen[0]),
+        "a lock that was never sent is untracked again"
+    );
+    assert!(
+        !matches!(
+            error.dispatched_source(),
+            PlatformWalletError::Sdk(source) if source.consensus_error().is_some()
+        ),
+        "the request is not refused by a consensus rule: {error:?}"
+    );
 }
 
 /// A fresh lock whose first Orchard proof fails is held: the call built
