@@ -325,7 +325,11 @@ struct DashPayTabView: View {
                             identityId: identity.identityId,
                             walletId: identity.wallet?.walletId,
                             existing: ownProfile,
-                            onSaved: { saved in
+                            onSaved: { [savedFor = identity.identityId] saved in
+                                // A save that ends after the tab switched
+                                // identity must not show its profile as the
+                                // new identity's, nor seed that one's editor.
+                                guard activeIdentity?.identityId == savedFor else { return }
                                 ownProfile = saved
                             }
                         )

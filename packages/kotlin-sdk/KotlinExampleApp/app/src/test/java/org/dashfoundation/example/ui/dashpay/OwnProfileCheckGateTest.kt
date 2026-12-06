@@ -147,6 +147,24 @@ class OwnProfileCheckGateTest {
         }
     }
 
+    /**
+     * Edit opens a new draft only on a checked answer with no hold, no reread
+     * after one and no save of the screen still running: a save left running
+     * by Cancel closes the editor when it ends, even after its hold released.
+     */
+    @Test
+    fun shouldNotOpenANewDraftWhileTheScreensSaveRuns() {
+        assertTrue(profileEditCanOpen(checked = true, held = false, reloadingAfterHold = false, saving = false))
+        assertEquals(
+            "a save released its hold but still runs",
+            false,
+            profileEditCanOpen(checked = true, held = false, reloadingAfterHold = false, saving = true),
+        )
+        assertEquals(false, profileEditCanOpen(checked = true, held = true, reloadingAfterHold = false, saving = false))
+        assertEquals(false, profileEditCanOpen(checked = true, held = false, reloadingAfterHold = true, saving = false))
+        assertEquals(false, profileEditCanOpen(checked = false, held = false, reloadingAfterHold = false, saving = false))
+    }
+
     @Test
     fun shouldAnswerAtOnceOnACacheHit() = runTest {
         val checker = OwnProfileChecker(readProfile = { "{\"displayName\":\"Alice\"}" }, readLastSync = { 1_000L })

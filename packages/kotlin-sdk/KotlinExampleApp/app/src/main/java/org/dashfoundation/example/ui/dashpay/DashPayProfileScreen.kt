@@ -311,9 +311,12 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                             }
                             isEditing = !isEditing
                         },
-                        // Editing waits for the wallet's check: until then
-                        // it is unknown whether Save creates or updates.
-                        enabled = isEditing || (profileChecked && heldMessage == null && !reloadAfterHold),
+                        enabled = isEditing || profileEditCanOpen(
+                            checked = profileChecked,
+                            held = heldMessage != null,
+                            reloadingAfterHold = reloadAfterHold,
+                            saving = isSaving,
+                        ),
                         modifier = Modifier.testTag("dashpay.profile.edit"),
                     ) { Text(if (isEditing) "Cancel" else "Edit") }
                 },
@@ -673,6 +676,16 @@ internal fun profileTextFieldUpdate(value: String, snapshot: DashPayProfile?, be
     if (snapshot == null) return typed
     return if (typed != before?.trim()?.ifEmpty { null }) typed else null
 }
+
+/**
+ * Whether Edit may open a new draft. It waits for the wallet's check (until
+ * then it is unknown whether Save creates or updates), for any hold of the
+ * identity and the reread after one is released, and for a save of this
+ * screen still running after Cancel: that save ends by closing the editor
+ * and writing into the draft, so a draft opened before it ends would be lost.
+ */
+internal fun profileEditCanOpen(checked: Boolean, held: Boolean, reloadingAfterHold: Boolean, saving: Boolean): Boolean =
+    checked && !held && !reloadingAfterHold && !saving
 
 /**
  * Reads Your Profile's answer from the wallet: the cached own profile, and
