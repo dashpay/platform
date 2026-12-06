@@ -12,7 +12,7 @@ use dash_sdk::dpp::fee::Credits;
 use dash_sdk::dpp::identity::core_script::CoreScript;
 use dash_sdk::dpp::withdrawal::Pooling;
 use dash_sdk::platform::transition::address_credit_withdrawal::WithdrawAddressFunds;
-use dash_sdk::platform::transition::withdraw_from_identity::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
+use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 use std::collections::BTreeMap;
 use std::ffi::CStr;
 use std::os::raw::c_char;

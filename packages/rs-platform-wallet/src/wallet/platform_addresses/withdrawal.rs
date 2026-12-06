@@ -58,10 +58,10 @@ pub struct WithdrawalPlan {
     /// its BTreeMap index. The AUTO path owns this because only the planner
     /// knows the final input ordering.
     pub fee_strategy: AddressFundsFeeStrategy,
-    /// The net credits that will actually be withdrawn:
-    /// `Σ inputs − estimated_fee`. This is the figure a UI should show as
-    /// "amount to withdraw" and the figure that must clear the protocol's
-    /// minimum withdrawal at the chosen Core fee rate (see
+    /// The credits that leave Platform for Core: `Σ inputs − estimated_fee`.
+    /// From protocol version 14 the Core fee at the plan's rate is carved out
+    /// of it, so it is not the L1 payout. It is the figure that must clear
+    /// the protocol's minimum withdrawal at the chosen Core fee rate (see
     /// `min_withdrawal_amount_for`).
     pub net_withdrawable: Credits,
     /// The estimated address-credit-withdrawal transition fee reserved on the
@@ -666,10 +666,11 @@ fn reserve_withdrawal_fee_on_largest_input(
         max_withdrawable,
         inputs: selected,
         fee_strategy,
-        // `withdraw_total = accumulated − estimated_fee` is the net amount the
-        // chain pays out (the fee is booked from the fee-source input's
-        // remaining balance). We computed and validated it above against
-        // `min_withdrawal_amount`, so it is the figure a UI should display.
+        // `withdraw_total = accumulated − estimated_fee` is the amount that
+        // leaves Platform for Core (the transition fee is booked from the
+        // fee-source input's remaining balance). From protocol version 14 the
+        // Core fee is carved out of it, so the L1 payout is lower. We validated
+        // it above against `min_withdrawal_amount`.
         net_withdrawable: withdraw_total,
         estimated_fee,
     })

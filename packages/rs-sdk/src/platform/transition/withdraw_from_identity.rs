@@ -9,6 +9,7 @@ use dpp::identity::{Identity, IdentityPublicKey};
 use crate::platform::transition::broadcast::BroadcastStateTransition;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::validation::ensure_valid_state_transition_structure;
+use crate::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 use crate::{Error, Sdk};
 use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
     IdentityCreditWithdrawalTransitionMethodsV0, PreferredKeyPurposeForSigningWithdrawal,
@@ -16,17 +17,6 @@ use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
 use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::withdrawal::Pooling;
-
-/// The Core fee rate, in duffs per byte, a credit withdrawal pays when its
-/// caller does not choose one. It applies to identity, Platform address and
-/// shielded withdrawals alike: each becomes a Core asset unlock transaction
-/// whose fee is carved out of the withdrawn amount at this rate.
-///
-/// Platform accepts only a non-zero Fibonacci rate no higher than the active
-/// protocol version's `max_core_fee_per_byte`, so this cannot simply follow
-/// the wallet's 100 duffs/byte rate for its own Core transactions: 144 is the
-/// smallest accepted rate at or above it.
-pub const DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE: u32 = 144;
 
 #[async_trait::async_trait]
 pub trait WithdrawFromIdentity {
@@ -135,26 +125,6 @@ impl WithdrawFromIdentityWithMetadata for Identity {
                 ))
                 .map(|balance| (balance, metadata)),
             _ => Err(Error::Generic("proved a non identity".to_string())),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
-    use dpp::util::is_non_zero_fibonacci_number::is_non_zero_fibonacci_number;
-    use dpp::version::PlatformVersion;
-
-    #[test]
-    fn should_default_to_a_core_fee_rate_platform_accepts() {
-        assert!(is_non_zero_fibonacci_number(
-            DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE as u64
-        ));
-        if let Some(max) = PlatformVersion::latest()
-            .system_limits
-            .max_core_fee_per_byte
-        {
-            assert!(DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE <= max);
         }
     }
 }

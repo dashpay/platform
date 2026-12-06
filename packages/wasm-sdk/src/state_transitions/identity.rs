@@ -391,9 +391,11 @@ export interface IdentityCreditWithdrawalOptions {
   toAddress?: string;
 
   /**
-   * Core (L1) fee per byte for the withdrawal transaction.
-   * This determines the mining fee for the Core blockchain transaction.
-   * @default 1
+   * Core (L1) fee per byte for the withdrawal transaction, a non-zero
+   * Fibonacci number. This determines the mining fee for the Core blockchain
+   * transaction; from protocol version 14 it is taken out of the amount.
+   * When omitted, the Rust SDK's `DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE` (144).
+   * @default 144
    */
   coreFeePerByte?: number;
 
