@@ -13,7 +13,7 @@
 //! `state_transitions/document/batch_transition/methods/v0/mod.rs:133-138`.
 
 use super::super::{
-    has_group_bound_authentication_key, token_authentication_key, TokenGroups, SIGNING_KEY_TYPES,
+    has_group_bound_authentication_key, token_authentication_key, SIGNING_KEY_TYPES,
 };
 use dash_sdk::platform::contract_groups::ContractGroupMembershipsForContract;
 use dash_sdk::platform::Fetch;
@@ -39,7 +39,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// contract bounds or with bounds DPP allows for the token at
     /// `token_contract_position` of `token_contract_id`; failing those, a key
     /// bound to a contract group Platform records as holding the token or its
-    /// whole contract (read, proved, only when the identity has such a key).
+    /// whole contract (read, proved, only when no other key can sign and the
+    /// identity has such a key).
     /// Callers that pass a `signing_key_id` over FFI are advisory —
     /// this Rust path is authoritative and Drive validates the chosen
     /// key matches what the state transition needs.
@@ -62,47 +63,40 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
         drop(wm);
 
-        // A key bound to a contract group signs only for a token its group holds, as the
-        // token or its whole contract: Platform records which, and the wallet reads it,
-        // proved, before it offers such a key. Read only when the identity has one; a failed
-        // read refuses the operation before anything is signed.
-        let token_groups = if has_group_bound_authentication_key(
-            &identity,
-            &[SecurityLevel::CRITICAL],
-            &SIGNING_KEY_TYPES,
-        ) {
-            let memberships =
-                ContractGroupMembershipsForContract::fetch(&self.sdk, token_contract_id)
-                    .await
-                    .map_err(|e| {
-                        PlatformWalletError::TokenError(format!(
-                            "Reading the contract groups of contract {token_contract_id} \
-                             failed: {e}"
-                        ))
-                    })?
-                    .unwrap_or_default();
-            let mut groups: TokenGroups = memberships.contract;
-            groups.extend(
-                memberships
-                    .tokens
-                    .get(&token_contract_position)
-                    .into_iter()
-                    .flatten()
-                    .copied(),
-            );
-            Some(groups)
-        } else {
-            None
+        let choose = |memberships| {
+            token_authentication_key(
+                &identity,
+                signer,
+                token_contract_id,
+                token_contract_position,
+                memberships,
+                &[SecurityLevel::CRITICAL],
+                &SIGNING_KEY_TYPES,
+            )
         };
-        let signing_key = token_authentication_key(
-            &identity,
-            signer,
-            token_contract_id,
-            token_contract_position,
-            token_groups.as_ref(),
-            &[SecurityLevel::CRITICAL],
-            &SIGNING_KEY_TYPES,
-        )?
+        // A key Platform authorizes outright is chosen without asking Platform anything.
+        let chosen = match choose(None) {
+            Ok(Some(key)) => Ok(Some(key)),
+            // None can sign: a key bound to a contract group may, if its group holds the token
+            // or its whole contract. Platform records which, and the wallet reads it, proved,
+            // before it offers such a key. A failed read refuses the operation before anything
+            // is built or signed.
+            _ if has_group_bound_authentication_key(
+                &identity,
+                &[SecurityLevel::CRITICAL],
+                &SIGNING_KEY_TYPES,
+            ) =>
+            {
+                let memberships =
+                    ContractGroupMembershipsForContract::fetch(&self.sdk, token_contract_id)
+                        .await
+                        .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?
+                        .unwrap_or_default();
+                choose(Some(&memberships))
+            }
+            outright => outright,
+        };
+        let signing_key = chosen?
             .ok_or_else(|| {
                 PlatformWalletError::InvalidIdentityData(format!(
                     "No signable AUTHENTICATION key at CRITICAL security level on identity {} — \
@@ -152,6 +146,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
 #[cfg(test)]
 mod signing_tests {
     use super::*;
+    use crate::error::PaymentDelivery;
     use crate::wallet::identity::network::signing_key::tests::{
         lock_checking_signer, wallet_with_signing_keys, wallet_with_signing_keys_on, KeyFilter,
     };
@@ -162,6 +157,85 @@ mod signing_tests {
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::{KeyType, Purpose};
     use std::collections::{BTreeMap, BTreeSet};
+
+    /// A wallet on `sdk` whose identity holds, besides its unbound CRITICAL keys 1 and 2, key
+    /// 3: a CRITICAL key bound to the contract group `group`.
+    async fn wallet_with_group_bound_key(
+        sdk: dash_sdk::Sdk,
+        group: Identifier,
+    ) -> Arc<crate::PlatformWallet> {
+        let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+        {
+            let identity_wallet = wallet.identity();
+            let mut wm = identity_wallet.wallet_manager.write().await;
+            let managed = wm
+                .get_wallet_info_mut(&identity_wallet.wallet_id)
+                .unwrap()
+                .identity_manager
+                .managed_identity_mut(&Identifier::default())
+                .unwrap();
+            managed.identity.add_public_key(
+                IdentityPublicKeyV0 {
+                    id: 3,
+                    purpose: Purpose::AUTHENTICATION,
+                    security_level: SecurityLevel::CRITICAL,
+                    key_type: KeyType::ECDSA_SECP256K1,
+                    data: vec![3; KeyType::ECDSA_SECP256K1.default_size()].into(),
+                    contract_bounds: Some(ContractBounds::ContractGroup { id: group }),
+                    ..Default::default()
+                }
+                .into(),
+            );
+            managed.identity.set_revision(1);
+        }
+        wallet
+    }
+
+    /// A signable unbound key is chosen without reading the token contract's groups, though
+    /// the identity also has a group-bound key: the mock SDK expects no read, so one would
+    /// fail the choice.
+    #[tokio::test]
+    async fn should_choose_an_unbound_key_without_reading_the_contract_groups() {
+        let sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+        let wallet = wallet_with_group_bound_key(sdk, Identifier::from([0x77; 32])).await;
+        let chosen = wallet
+            .identity()
+            .token_resolve_signing_key(
+                &Identifier::default(),
+                Identifier::from([0x31; 32]),
+                0,
+                &KeyFilter(|_: &IdentityPublicKey| true),
+            )
+            .await;
+        assert_eq!(
+            chosen.as_ref().ok().map(|key| key.id()),
+            Some(1),
+            "{chosen:?}"
+        );
+    }
+
+    /// When only the group-bound key can sign and reading the contract groups fails, nothing
+    /// was built or signed, and the error says so: the operation was not sent.
+    #[tokio::test]
+    async fn should_report_a_failed_contract_groups_read_as_not_sent() {
+        let sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+        let wallet = wallet_with_group_bound_key(sdk, Identifier::from([0x77; 32])).await;
+        let error = wallet
+            .identity()
+            .token_resolve_signing_key(
+                &Identifier::default(),
+                Identifier::from([0x31; 32]),
+                0,
+                &KeyFilter(|key: &IdentityPublicKey| key.id() == 3),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{error:?}"
+        );
+    }
 
     #[tokio::test]
     async fn should_check_token_key_availability_outside_wallet_lock() {
@@ -212,31 +286,7 @@ mod signing_tests {
                 .expect_fetch(token_contract_id, Some(memberships.clone()))
                 .await
                 .unwrap();
-            let wallet =
-                wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await;
-            {
-                let identity_wallet = wallet.identity();
-                let mut wm = identity_wallet.wallet_manager.write().await;
-                let managed = wm
-                    .get_wallet_info_mut(&identity_wallet.wallet_id)
-                    .unwrap()
-                    .identity_manager
-                    .managed_identity_mut(&Identifier::default())
-                    .unwrap();
-                managed.identity.add_public_key(
-                    IdentityPublicKeyV0 {
-                        id: 3,
-                        purpose: Purpose::AUTHENTICATION,
-                        security_level: SecurityLevel::CRITICAL,
-                        key_type: KeyType::ECDSA_SECP256K1,
-                        data: vec![3; KeyType::ECDSA_SECP256K1.default_size()].into(),
-                        contract_bounds: Some(ContractBounds::ContractGroup { id: group }),
-                        ..Default::default()
-                    }
-                    .into(),
-                );
-                managed.identity.set_revision(1);
-            }
+            let wallet = wallet_with_group_bound_key(sdk, group).await;
             // The signer holds only the group-bound key.
             let signer = KeyFilter(|key: &IdentityPublicKey| key.id() == 3);
             let chosen = wallet

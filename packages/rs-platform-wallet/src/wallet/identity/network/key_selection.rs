@@ -1,6 +1,7 @@
 //! Choosing an authentication key to sign with, now that a key may carry limits or contract
 //! bounds, and may be of a post-quantum type.
 
+use dash_sdk::platform::contract_groups::ContractGroupMembershipsForContract;
 use dpp::data_contract::TokenContractPosition;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -14,7 +15,6 @@ use dpp::prelude::Identifier;
 
 use super::signing_key::first_available;
 use crate::util::now_ms;
-use std::collections::BTreeSet;
 
 /// The key types the wallet signs an identity's state transition with when it picks the key
 /// itself: dpp's `KeyType::PRIVATE_KEY_SIGNING_TYPES`, both ECDSA forms and the post-quantum
@@ -99,12 +99,6 @@ pub(crate) fn unbound_authentication_key<'a>(
     })
 }
 
-/// The groups a key bound to a contract group must name to sign an operation on a token, read
-/// from Platform: the groups the token's whole contract belongs to and those the token itself
-/// belongs to (`ContractGroupMembershipsForContract`). Consensus authorizes a group-bound key
-/// by these same memberships.
-pub(crate) type TokenGroups = BTreeSet<Identifier>;
-
 /// The first AUTHENTICATION key of `identity` at one of `security_levels` and of one of
 /// `key_types` that may sign an operation on the token at `token_contract_position` of
 /// `token_contract_id` and that `signer` can sign with:
@@ -112,9 +106,11 @@ pub(crate) type TokenGroups = BTreeSet<Identifier>;
 /// 1. a key without contract bounds, or one whose bounds DPP allows for that token outright
 ///    (`ContractBounds::check_token_operation`, the rule consensus applies to a token
 ///    transition);
-/// 2. only when no such key can sign, a key bound to a contract group in `token_groups`, the
-///    groups Platform records as holding the token or its whole contract. `None` stands for
-///    memberships not read (no group-bound candidate), and takes no group-bound key.
+/// 2. only when no such key can sign, a key bound to a contract group that holds the token or
+///    its whole contract in `memberships`, the token contract's group memberships read from
+///    Platform, by the rule consensus applies
+///    (`ContractGroupMembershipsForContract::group_covers`). `None` stands for memberships not
+///    read, and takes no group-bound key.
 ///
 /// A key bound to another contract, to a document type, or to a group not holding the token is
 /// never taken. Inside each step, keys are taken in the order of [`usable_authentication_key`].
@@ -123,7 +119,7 @@ pub(crate) fn token_authentication_key<'a>(
     signer: &impl Signer<IdentityPublicKey>,
     token_contract_id: Identifier,
     token_contract_position: TokenContractPosition,
-    token_groups: Option<&TokenGroups>,
+    memberships: Option<&ContractGroupMembershipsForContract>,
     security_levels: &[SecurityLevel],
     key_types: &[KeyType],
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
@@ -144,7 +140,7 @@ pub(crate) fn token_authentication_key<'a>(
     if let Ok(Some(key)) = authorized {
         return Ok(Some(key));
     }
-    let Some(token_groups) = token_groups else {
+    let Some(memberships) = memberships else {
         return authorized;
     };
     let group_bound = first_signable_key(identity, signer, key_types, |key| {
@@ -153,8 +149,9 @@ pub(crate) fn token_authentication_key<'a>(
                 check(key),
                 Some(BatchedTransitionBoundsCheck::RequiresContractGroupMembership {
                     contract_group_id,
+                    member,
                     ..
-                }) if token_groups.contains(&contract_group_id)
+                }) if memberships.group_covers(&contract_group_id, &member)
             )
     });
     match (authorized, group_bound) {
@@ -722,20 +719,26 @@ mod tests {
         ]);
         let group_a = Identifier::from([0x77; 32]);
         let group_b = Identifier::from([0x78; 32]);
-        let pick_token_key = |identity: &Identity, groups: Option<&TokenGroups>| {
-            token_authentication_key(
-                identity,
-                &KeyFilter(|_| true),
-                Identifier::from(CONTRACT),
-                0,
-                groups,
-                &[SecurityLevel::CRITICAL],
-                &SIGNING_KEY_TYPES,
-            )
-            .unwrap()
-            .map(|key| key.id())
+        // The memberships of a contract whose token 0 belongs to `group`.
+        let token_held_by = |group: Identifier| ContractGroupMembershipsForContract {
+            tokens: BTreeMap::from([(0, [group].into())]),
+            ..Default::default()
         };
-        let holding_a: TokenGroups = [group_a].into();
+        let pick_token_key =
+            |identity: &Identity, memberships: Option<&ContractGroupMembershipsForContract>| {
+                token_authentication_key(
+                    identity,
+                    &KeyFilter(|_| true),
+                    Identifier::from(CONTRACT),
+                    0,
+                    memberships,
+                    &[SecurityLevel::CRITICAL],
+                    &SIGNING_KEY_TYPES,
+                )
+                .unwrap()
+                .map(|key| key.id())
+            };
+        let holding_a = token_held_by(group_a);
         // The key bound to the token's contract comes before the group-bound key 3.
         assert_eq!(pick_token_key(&identity, Some(&holding_a)), Some(4));
         // Without it, the group-bound key is taken when its group holds the token, and only
@@ -754,7 +757,7 @@ mod tests {
             Some(3)
         );
         assert_eq!(
-            pick_token_key(&without_contract_key, Some(&[group_b].into())),
+            pick_token_key(&without_contract_key, Some(&token_held_by(group_b))),
             None
         );
         assert_eq!(pick_token_key(&without_contract_key, None), None);
@@ -770,7 +773,7 @@ mod tests {
                 .collect(),
         );
         assert_eq!(
-            pick_token_key(&two_groups, Some(&[group_b].into())),
+            pick_token_key(&two_groups, Some(&token_held_by(group_b))),
             Some(5)
         );
         assert_eq!(pick_token_key(&two_groups, Some(&holding_a)), Some(3));
