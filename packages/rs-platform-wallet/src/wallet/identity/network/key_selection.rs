@@ -1,6 +1,7 @@
 //! Choosing an authentication key to sign with, now that a key may carry limits or contract
 //! bounds, and may be of a post-quantum type.
 
+use dash_sdk::platform::contract_groups::ContractGroupMembershipsForContract;
 use dpp::data_contract::TokenContractPosition;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -16,23 +17,14 @@ use super::signing_key::first_available;
 use crate::util::now_ms;
 
 /// The key types the wallet signs an identity's state transition with when it picks the key
-/// itself: both ECDSA forms and the post-quantum signature types Platform checks, so an
-/// identity whose keys are post-quantum (every identity created from protocol version 16) can
-/// sign. Every selector here takes them in this order inside each limits tier, smallest
-/// signature first: ECDSA_SECP256K1, ECDSA_HASH160 (65 bytes), ML_DSA_65 (3,309),
-/// ML_DSA_65_HASH256 (5,261, the public key with it), SLH_DSA_SHA2_128S (7,856, and slow to
-/// make). This is not the order of the fee for checking the signature, which is higher for
-/// ML_DSA_65 than for SLH_DSA_SHA2_128S. An identity that holds an eligible ECDSA key keeps
-/// signing with it. No key of a post-quantum type exists
-/// before protocol version 16. Listing a type does not make a signer sign it: a key the host's
-/// signer cannot sign with is passed over through `can_sign_with`.
-pub(crate) const SIGNING_KEY_TYPES: [KeyType; 5] = [
-    KeyType::ECDSA_SECP256K1,
-    KeyType::ECDSA_HASH160,
-    KeyType::ML_DSA_65,
-    KeyType::ML_DSA_65_HASH256,
-    KeyType::SLH_DSA_SHA2_128S,
-];
+/// itself: dpp's `KeyType::PRIVATE_KEY_SIGNING_TYPES`, both ECDSA forms and the post-quantum
+/// signature types Platform checks, so an identity whose keys are post-quantum (every identity
+/// created from protocol version 16) can sign. Every selector here takes them in that order
+/// inside each limits tier, smallest signature first, so an identity that holds an eligible
+/// ECDSA key keeps signing with it. No key of a post-quantum type exists before protocol
+/// version 16. Listing a type does not make a signer sign it: a key the host's signer cannot
+/// sign with is passed over through `can_sign_with`.
+pub(crate) const SIGNING_KEY_TYPES: [KeyType; 5] = KeyType::PRIVATE_KEY_SIGNING_TYPES;
 
 /// The first AUTHENTICATION key of `identity` at one of `security_levels`, of one of
 /// `key_types`, that can sign a `document_type_name` document of `contract_id` now
@@ -107,16 +99,23 @@ pub(crate) fn unbound_authentication_key<'a>(
     })
 }
 
-/// The first AUTHENTICATION key of `identity` at one of `security_levels` and of one of
-/// `key_types` that may sign an operation on the token at `token_contract_position` of
-/// `token_contract_id` and that `signer` can sign with: a key without contract bounds, or one
-/// whose bounds DPP allows for that token (`ContractBounds::check_token_operation`, the rule
-/// consensus applies to a token transition). A key bound to a contract group is taken only
-/// when no such key can sign: whether the group holds the token or its contract is state the
-/// wallet does not read, and Platform answers it when the transition arrives. A key bound to
-/// another contract or to a document type is never taken. Inside each of the two groups, keys
-/// are taken in the order of [`usable_authentication_key`].
-pub(crate) fn token_authentication_key<'a>(
+/// Choosing the key for an operation on the token at `token_contract_position` of
+/// `token_contract_id`, among the AUTHENTICATION keys of `identity` at one of
+/// `security_levels` and of one of `key_types`, goes in two steps:
+///
+/// 1. [`token_key_authorized_outright`]: a key without contract bounds, or one whose bounds DPP
+///    allows for that token outright (`ContractBounds::check_token_operation`, the rule
+///    consensus applies to a token transition);
+/// 2. only when no such key can sign, [`token_key_bound_to_a_covering_group`]: a key bound to a
+///    contract group that holds the token or its whole contract, by the token contract's group
+///    memberships read from Platform and the rule consensus applies
+///    (`ContractGroupMembershipsForContract::group_covers`). [`token_key_after_group_fallback`]
+///    gives the answer of both steps.
+///
+/// A key bound to another contract, to a document type, or to a group not holding the token is
+/// never taken. Inside each step, keys are taken in the order of [`usable_authentication_key`],
+/// and the signer is asked about each key once.
+pub(crate) fn token_key_authorized_outright<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
     token_contract_id: Identifier,
@@ -124,38 +123,95 @@ pub(crate) fn token_authentication_key<'a>(
     security_levels: &[SecurityLevel],
     key_types: &[KeyType],
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
-    let check = |key: &IdentityPublicKey| {
-        key.contract_bounds()
-            .map(|bounds| bounds.check_token_operation(token_contract_id, token_contract_position))
-    };
-    let authentication_key_at_level = |key: &IdentityPublicKey| {
-        key.purpose() == Purpose::AUTHENTICATION && security_levels.contains(&key.security_level())
-    };
-    let authorized = first_signable_key(identity, signer, key_types, |key| {
-        authentication_key_at_level(key)
+    first_signable_key(identity, signer, key_types, |key| {
+        token_authentication_key_at_level(key, security_levels)
             && matches!(
-                check(key),
+                token_bounds_check(key, token_contract_id, token_contract_position),
                 None | Some(BatchedTransitionBoundsCheck::Allowed)
             )
-    });
-    if let Ok(Some(key)) = authorized {
-        return Ok(Some(key));
-    }
-    let group_bound = first_signable_key(identity, signer, key_types, |key| {
-        authentication_key_at_level(key)
+    })
+}
+
+/// Step 2 of choosing a token key ([`token_key_authorized_outright`]): the first key bound to
+/// a contract group that `memberships` (the token contract's, read from Platform) records as
+/// holding the token or its whole contract, that `signer` can sign with. Asks the signer only
+/// about such keys.
+pub(crate) fn token_key_bound_to_a_covering_group<'a>(
+    identity: &'a Identity,
+    signer: &impl Signer<IdentityPublicKey>,
+    token_contract_id: Identifier,
+    token_contract_position: TokenContractPosition,
+    memberships: &ContractGroupMembershipsForContract,
+    security_levels: &[SecurityLevel],
+    key_types: &[KeyType],
+) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
+    first_signable_key(identity, signer, key_types, |key| {
+        token_authentication_key_at_level(key, security_levels)
             && matches!(
-                check(key),
-                Some(BatchedTransitionBoundsCheck::RequiresContractGroupMembership { .. })
+                token_bounds_check(key, token_contract_id, token_contract_position),
+                Some(BatchedTransitionBoundsCheck::RequiresContractGroupMembership {
+                    contract_group_id,
+                    member,
+                    ..
+                }) if memberships.group_covers(&contract_group_id, &member)
             )
-    });
-    match (authorized, group_bound) {
+    })
+}
+
+/// The answer for a token key when step 1 (`outright`) found no key the signer can sign with
+/// and step 2 (`group_bound`) ran: step 2's key; else, when only group-bound keys are eligible
+/// and the signer can sign with none of them, step 2's signer-unavailable error; else step 1's
+/// answer (no eligible key at all, or the signer-unavailable error for its keys).
+pub(crate) fn token_key_after_group_fallback<'a>(
+    outright: Result<Option<&'a IdentityPublicKey>, dash_sdk::Error>,
+    group_bound: Result<Option<&'a IdentityPublicKey>, dash_sdk::Error>,
+) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
+    match (outright, group_bound) {
         (_, Ok(Some(key))) => Ok(Some(key)),
-        // Only group-bound keys are eligible, and the signer can sign with none of them.
         (Ok(None), Err(error)) => Err(error),
-        // Otherwise the answer for the keys Platform authorizes outright: none at all, or one
-        // the signer cannot sign with.
-        (authorized, _) => authorized,
+        (outright, _) => outright,
     }
+}
+
+/// Whether `key` is an AUTHENTICATION key at one of `security_levels`.
+fn token_authentication_key_at_level(
+    key: &IdentityPublicKey,
+    security_levels: &[SecurityLevel],
+) -> bool {
+    key.purpose() == Purpose::AUTHENTICATION && security_levels.contains(&key.security_level())
+}
+
+/// What signing an operation on the token with `key` needs, by its contract bounds; `None` for
+/// a key without bounds.
+fn token_bounds_check(
+    key: &IdentityPublicKey,
+    token_contract_id: Identifier,
+    token_contract_position: TokenContractPosition,
+) -> Option<BatchedTransitionBoundsCheck> {
+    key.contract_bounds()
+        .map(|bounds| bounds.check_token_operation(token_contract_id, token_contract_position))
+}
+
+/// Whether `identity` has an enabled, unexpired AUTHENTICATION key at one of `security_levels`
+/// and of one of `key_types` bound to a contract group: the only case in which choosing a key
+/// for a token operation needs the token's group memberships from Platform.
+pub(crate) fn has_group_bound_authentication_key(
+    identity: &Identity,
+    security_levels: &[SecurityLevel],
+    key_types: &[KeyType],
+) -> bool {
+    let now = now_ms();
+    identity.public_keys().values().any(|key| {
+        key.purpose() == Purpose::AUTHENTICATION
+            && security_levels.contains(&key.security_level())
+            && key_types.contains(&key.key_type())
+            && !key.is_disabled()
+            && !key.is_expired_at(now)
+            && matches!(
+                key.contract_bounds(),
+                Some(ContractBounds::ContractGroup { .. })
+            )
+    })
 }
 
 /// The first key of `identity` that `eligible` admits and `signer` can sign with, in the
@@ -689,22 +745,53 @@ mod tests {
                 },
             ),
         ]);
-        let pick_token_key = |identity: &Identity| {
-            token_authentication_key(
-                identity,
-                &KeyFilter(|_| true),
-                Identifier::from(CONTRACT),
-                0,
-                &[SecurityLevel::CRITICAL],
-                &SIGNING_KEY_TYPES,
-            )
-            .unwrap()
-            .map(|key| key.id())
+        let group_a = Identifier::from([0x77; 32]);
+        let group_b = Identifier::from([0x78; 32]);
+        // The memberships of a contract whose token 0 belongs to `group`.
+        let token_held_by = |group: Identifier| ContractGroupMembershipsForContract {
+            tokens: BTreeMap::from([(0, [group].into())]),
+            ..Default::default()
         };
+        // The two steps as the wallet takes them: the second only when the first found no
+        // signable key and memberships were read.
+        let pick_token_key =
+            |identity: &Identity, memberships: Option<&ContractGroupMembershipsForContract>| {
+                let signer = KeyFilter(|_| true);
+                let levels = [SecurityLevel::CRITICAL];
+                let contract = Identifier::from(CONTRACT);
+                let outright = token_key_authorized_outright(
+                    identity,
+                    &signer,
+                    contract,
+                    0,
+                    &levels,
+                    &SIGNING_KEY_TYPES,
+                );
+                match (outright, memberships) {
+                    (Ok(Some(key)), _) => Ok(Some(key)),
+                    (outright, Some(memberships)) => token_key_after_group_fallback(
+                        outright,
+                        token_key_bound_to_a_covering_group(
+                            identity,
+                            &signer,
+                            contract,
+                            0,
+                            memberships,
+                            &levels,
+                            &SIGNING_KEY_TYPES,
+                        ),
+                    ),
+                    (outright, None) => outright,
+                }
+                .unwrap()
+                .map(|key| key.id())
+            };
+        let holding_a = token_held_by(group_a);
         // The key bound to the token's contract comes before the group-bound key 3.
-        assert_eq!(pick_token_key(&identity), Some(4));
-        // Without it, the group-bound key is taken (Platform checks the membership); the keys
-        // bound to another contract or to a document type still never are.
+        assert_eq!(pick_token_key(&identity, Some(&holding_a)), Some(4));
+        // Without it, the group-bound key is taken when its group holds the token, and only
+        // then; without the memberships it is not taken at all. The keys bound to another
+        // contract or to a document type never are.
         let without_contract_key = identity_of_keys(
             identity
                 .public_keys()
@@ -713,16 +800,51 @@ mod tests {
                 .cloned()
                 .collect(),
         );
-        assert_eq!(pick_token_key(&without_contract_key), Some(3));
-        let neither = identity_of_keys(
-            identity
+        assert_eq!(
+            pick_token_key(&without_contract_key, Some(&holding_a)),
+            Some(3)
+        );
+        assert_eq!(
+            pick_token_key(&without_contract_key, Some(&token_held_by(group_b))),
+            None
+        );
+        assert_eq!(pick_token_key(&without_contract_key, None), None);
+        // Two group-bound keys: the one whose group holds the token is taken, whatever the
+        // order of the keys.
+        let other_group_key = bound(5, ContractBounds::ContractGroup { id: group_b });
+        let two_groups = identity_of_keys(
+            without_contract_key
                 .public_keys()
                 .values()
-                .filter(|key| key.id() == 1 || key.id() == 2)
                 .cloned()
+                .chain([other_group_key])
                 .collect(),
         );
-        assert_eq!(pick_token_key(&neither), None);
+        assert_eq!(
+            pick_token_key(&two_groups, Some(&token_held_by(group_b))),
+            Some(5)
+        );
+        assert_eq!(pick_token_key(&two_groups, Some(&holding_a)), Some(3));
+        // An unbound key comes before a group-bound key as well, whatever their ids.
+        let mut unbound = key_of_type(9, KeyType::ECDSA_SECP256K1);
+        {
+            use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+            unbound.set_security_level(SecurityLevel::CRITICAL);
+        }
+        let with_unbound = identity_of_keys(
+            without_contract_key
+                .public_keys()
+                .values()
+                .cloned()
+                .chain([unbound])
+                .collect(),
+        );
+        assert_eq!(pick_token_key(&with_unbound, Some(&holding_a)), Some(9));
+        assert!(has_group_bound_authentication_key(
+            &without_contract_key,
+            &[SecurityLevel::CRITICAL],
+            &SIGNING_KEY_TYPES
+        ));
     }
 
     /// A DPNS registration signs the preorder and the domain with one key: a lower-id

@@ -72,8 +72,9 @@ mod transfer;
 mod transfer_to_addresses;
 mod update;
 pub(crate) use key_selection::{
-    token_authentication_key, unbound_authentication_key, usable_authentication_key,
-    usable_authentication_key_for_types, SIGNING_KEY_TYPES,
+    has_group_bound_authentication_key, token_key_after_group_fallback,
+    token_key_authorized_outright, token_key_bound_to_a_covering_group, unbound_authentication_key,
+    usable_authentication_key, usable_authentication_key_for_types, SIGNING_KEY_TYPES,
 };
 mod withdrawal;
 pub(crate) use withdrawal::{select_owner_withdrawal_key, select_transfer_withdrawal_key};
