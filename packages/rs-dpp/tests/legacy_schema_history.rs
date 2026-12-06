@@ -23,10 +23,17 @@
 //!     --test legacy_schema_history -- --ignored --nocapture
 //! ```
 //!
-//! Each contract a document names is rebuilt from the transitions that registered and updated
-//! it, without validation, as a node reads it back from state, so the crate compiles the type's
-//! schema on its first document, as a node's does. A system contract is loaded at the protocol
-//! version of the document's block.
+//! Each contract a document names is rebuilt from the latest transition that registered or
+//! updated it, without validation and at the protocol version of the document's block, as a
+//! node reads it back from state, so the crate compiles the type's schema on its first
+//! document, as a node's does. A system contract is loaded at that protocol version too.
+//!
+//! Each document is checked as a node checks it: with the properties a `generatedFrom`
+//! property generates filled in, as the action transformer fills them, and judged as
+//! consensus judges it. The rules of a type with `propertyConstraints` read totals and the
+//! stored document from state, which the history does not hold, so such a type's documents
+//! are judged as a client judges them, which skips a rule reading what it does not know, and
+//! are tallied apart (`create, rules`, `replace, rules`).
 #![cfg(all(
     feature = "validation",
     feature = "state-transitions",
@@ -38,6 +45,8 @@ use base64::Engine;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use dpp::data_contract::document_type::property_constraints::DocumentSystemValues;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
@@ -293,26 +302,51 @@ impl Report {
 }
 
 /// The contracts a document can name: those history registered, as last updated, and the
-/// system contracts, loaded at the protocol version of each document's block.
+/// system contracts, each built at the protocol version of the document's block, as a node
+/// reads a contract from state at the protocol version it runs.
 #[derive(Default)]
 struct Contracts {
-    registered: HashMap<Identifier, DataContract>,
-    system: HashMap<(Identifier, u32), DataContract>,
+    /// The latest create or update of each registered contract that succeeded.
+    registered: HashMap<Identifier, DataContractInSerializationFormat>,
+    /// Contracts built, per protocol version.
+    built: HashMap<(Identifier, u32), DataContract>,
 }
 
 impl Contracts {
-    fn get(&mut self, id: Identifier, platform_version: &PlatformVersion) -> Option<&DataContract> {
-        if self.registered.contains_key(&id) {
-            return self.registered.get(&id);
-        }
+    fn register(&mut self, format: &DataContractInSerializationFormat) {
+        let id = format.id();
+        self.built.retain(|(built, _), _| *built != id);
+        self.registered.insert(id, format.clone());
+    }
+
+    /// The contract `id` at `platform_version`, or the reason it has none.
+    fn get(
+        &mut self,
+        id: Identifier,
+        platform_version: &PlatformVersion,
+    ) -> Result<&DataContract, &'static str> {
         let key = (id, platform_version.protocol_version);
-        if let Entry::Vacant(vacant) = self.system.entry(key) {
-            let system = SYSTEM_CONTRACTS
-                .into_iter()
-                .find(|system| system.id().to_buffer() == id.to_buffer())?;
-            vacant.insert(load_system_data_contract(system, platform_version).ok()?);
+        if let Entry::Vacant(vacant) = self.built.entry(key) {
+            let contract = match self.registered.get(&id) {
+                Some(format) => DataContract::try_from_platform_versioned(
+                    format.clone(),
+                    false,
+                    &mut vec![],
+                    platform_version,
+                )
+                .map_err(|_| "registered contract does not build")?,
+                None => {
+                    let system = SYSTEM_CONTRACTS
+                        .into_iter()
+                        .find(|system| system.id().to_buffer() == id.to_buffer())
+                        .ok_or("document of a contract not in history")?;
+                    load_system_data_contract(system, platform_version)
+                        .map_err(|_| "system contract does not load")?
+                }
+            };
+            vacant.insert(contract);
         }
-        self.system.get(&key)
+        self.built.get(&key).ok_or("contract not built")
     }
 }
 
@@ -374,23 +408,50 @@ fn replay(network: &Network, report: &mut Report) {
                     let BatchedTransitionRef::Document(document_transition) = batched else {
                         continue;
                     };
-                    let (kind, data) = match document_transition {
-                        DocumentTransition::Create(create) => {
-                            ("document create", create.data().clone())
-                        }
-                        DocumentTransition::Replace(replace) => {
-                            ("document replace", replace.data().clone())
-                        }
+                    let (create, mut data) = match document_transition {
+                        DocumentTransition::Create(create) => (true, create.data().clone()),
+                        DocumentTransition::Replace(replace) => (false, replace.data().clone()),
                         _ => continue,
                     };
                     let base = document_transition.base();
                     let type_name = base.document_type_name().clone();
-                    let Some(contract) = contracts.get(base.data_contract_id(), platform_version)
-                    else {
-                        report.skip(&network.name, "document of a contract not in history");
-                        continue;
+                    let contract = match contracts.get(base.data_contract_id(), platform_version) {
+                        Ok(contract) => contract,
+                        Err(reason) => {
+                            report.skip(&network.name, reason);
+                            continue;
+                        }
                     };
-                    let system = DocumentSystemValues::created_in_block(owner_id, &block_info);
+                    let mut with_rules = false;
+                    if let Some(document_type) =
+                        contract.document_type_optional_for_name(&type_name)
+                    {
+                        with_rules = !document_type.property_constraints().is_empty();
+                        // As the action transformer does before anything reads the data
+                        if document_type
+                            .fill_generated_properties(&mut data, platform_version)
+                            .is_err()
+                        {
+                            report.skip(&network.name, "generated properties not filled");
+                            continue;
+                        }
+                    }
+                    let kind = match (create, with_rules) {
+                        (true, false) => "document create",
+                        (false, false) => "document replace",
+                        (true, true) => "create, rules",
+                        (false, true) => "replace, rules",
+                    };
+                    // Consensus judges a replace, and a create from protocol version 14, with
+                    // `consensus` set; no document check before 14 reads it. The other values
+                    // reach only property constraints, so a replace takes a create's. Property
+                    // constraints read totals and the stored document from state, which the
+                    // history does not hold: a type with them is judged as a client judges it,
+                    // which skips a rule reading what it does not know.
+                    let system = DocumentSystemValues {
+                        consensus: !with_rules,
+                        ..DocumentSystemValues::created_in_block(owner_id, &block_info)
+                    };
                     let properties = Value::from(data);
                     let crate_outcome = document_outcome(&contract.validate_document_properties(
                         &type_name,
@@ -474,19 +535,9 @@ fn registration(
             candidate_outcome,
         });
     }
-    // The contract as a node reads it back from state, for the documents that name it
+    // The contract the documents naming it read
     if succeeded {
-        match DataContract::try_from_platform_versioned(
-            format.clone(),
-            false,
-            &mut vec![],
-            platform_version,
-        ) {
-            Ok(contract) => {
-                contracts.registered.insert(contract.id(), contract);
-            }
-            Err(_) => report.skip(&network.name, "registered contract does not build"),
-        }
+        contracts.register(format);
     }
 }
 
@@ -505,6 +556,11 @@ fn should_give_every_historical_input_the_outcome_the_jsonschema_crate_gave_it()
         .filter(|path| path.join("transactions.jsonl").exists())
         .collect();
     networks.sort();
+    assert!(
+        !networks.is_empty(),
+        "expected a network directory holding transactions.jsonl in {}",
+        directory.display()
+    );
     for path in networks {
         let network = Network::load(&path);
         eprintln!(
@@ -537,6 +593,10 @@ fn should_give_every_historical_input_the_outcome_the_jsonschema_crate_gave_it()
             divergence.candidate_outcome
         );
     }
+    assert!(
+        !report.tallies.is_empty(),
+        "expected the history to hold an input both ways check"
+    );
     assert!(
         report.divergences.is_empty(),
         "{} inputs diverged",
