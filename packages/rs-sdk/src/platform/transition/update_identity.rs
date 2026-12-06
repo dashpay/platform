@@ -2,7 +2,8 @@
 //!
 //! Platform takes an identity update only when an enabled MASTER authentication key signs it.
 //! [`update_signing_key`] is the rule a client uses to pick that key, so every client using it
-//! signs the same update with the same key. The Rust wallet (`rs-platform-wallet`) uses it.
+//! signs the same update with the same key. The Rust wallet (`rs-platform-wallet`) and the
+//! JavaScript SDK (`wasm-sdk`'s `identityUpdate`) use it.
 
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
