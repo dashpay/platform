@@ -6550,7 +6550,7 @@
           "kind": "unit",
           "file": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
           "id": "map_asset_lock_funding_result_preserves_typed_funding_codes",
-          "command": "cargo test -p platform-wallet-ffi --lib map_asset_lock_funding_result",
+          "command": "cargo test -p platform-wallet-ffi --features shielded --lib map_asset_lock_funding_result",
           "covers_restart": false
         },
         {
