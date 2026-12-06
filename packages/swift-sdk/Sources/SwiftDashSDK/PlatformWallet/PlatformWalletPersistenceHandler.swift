@@ -4553,11 +4553,17 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // key on demand from the Keychain seed (derive-sign-destroy),
             // independent of whether a scalar was carried this callback. Always
             // overwrite when the key is wallet-derivable so a backfilled value
-            // and a freshly-persisted one stay byte-identical.
+            // and a freshly-persisted one stay byte-identical. The path is the
+            // one Rust gives for the key's type at the slot; a type Rust
+            // refuses gets none.
             if let indices = entry.derivationIndices {
                 let resolvedWalletId = entry.walletId ?? walletId
                 row.walletId = resolvedWalletId
-                if let path = identityAuthPath(walletId: resolvedWalletId, indices: indices) {
+                if let path = identityKeyDerivationPath(
+                    walletId: resolvedWalletId,
+                    keyType: entry.keyType,
+                    indices: indices
+                ) {
                     row.identityDerivationPath = path
                 }
             }
@@ -5231,14 +5237,17 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
 
     // MARK: - Identity key derivation-path helpers
 
-    /// Resolve the wallet's network and format the DIP-9 identity-auth path
-    /// for `(identityIndex, keyIndex)`. Pure string formatting (the FFI
-    /// formatter takes only network + indices, no mnemonic — not key
-    /// derivation). `nil` if the wallet row is missing or the path build
-    /// fails. Scoped to THIS handler's network via `walletRecordPredicate`,
-    /// since the same `walletId` can have a row per network.
-    private func identityAuthPath(
+    /// Resolve the wallet's network and format the derivation path of the
+    /// identity key of `keyType` at `(identityIndex, keyIndex)`, as Rust gives
+    /// it for that key type (`KeyDerivation.identityKeyDerivationPath`). Pure
+    /// string formatting (the FFI formatter takes only network, key type and
+    /// indices, no mnemonic — not key derivation). `nil` if the wallet row is
+    /// missing or Rust refuses the key type or slot. Scoped to THIS handler's
+    /// network via `walletRecordPredicate`, since the same `walletId` can have
+    /// a row per network.
+    private func identityKeyDerivationPath(
         walletId: Data,
+        keyType: UInt8,
         indices: (identityIndex: UInt32, keyIndex: UInt32)
     ) -> String? {
         let walletDescriptor = FetchDescriptor<PersistentWallet>(
@@ -5248,8 +5257,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             return nil
         }
         let network: Network = persistentWallet.network ?? .testnet
-        return try? KeyDerivation.getIdentityAuthenticationPath(
+        return try? KeyDerivation.identityKeyDerivationPath(
             network: network,
+            keyType: keyType,
             identityIndex: indices.identityIndex,
             keyIndex: indices.keyIndex
         )
@@ -5259,9 +5269,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// breadcrumb columns for `walletId`'s identity keys that were materialized
     /// before those columns existed. For each `identity_privkey.*` item owned
     /// by the wallet it matches the `PersistentPublicKey` row by public key and
-    /// — when the stored path is the canonical DIP-9 path for its indices (a
-    /// seedless self-check) — writes `(walletId, identityDerivationPath)` so the
-    /// key signs via the resolver instead of the stored scalar.
+    /// — when the stored path is the path Rust gives for the row's key type at
+    /// its indices (a seedless self-check) — writes
+    /// `(walletId, identityDerivationPath)` so the key signs via the resolver
+    /// instead of the stored scalar.
     ///
     /// Idempotent: rows that already carry a path are skipped. Keychain-sourced,
     /// so it heals even after a SwiftData store rebuild. The sign-time pubkey
@@ -5352,9 +5363,16 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 skipped += 1
                 continue
             }
+            // The row's own key type picks the path, through the same Rust
+            // formatter the persister uses: a row whose type Rust does not
+            // derive (or whose stored type does not read) has no path and
+            // fails the check, and a post-quantum row passes only with its
+            // hardened-tree path.
             guard
-                let expectedPath = try? KeyDerivation.getIdentityAuthenticationPath(
+                let rowKeyType = UInt8(row.keyType),
+                let expectedPath = try? KeyDerivation.identityKeyDerivationPath(
                     network: network,
+                    keyType: rowKeyType,
                     identityIndex: meta.identityIndex,
                     keyIndex: meta.keyIndex
                 ),
@@ -5837,9 +5855,12 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         let publicKeyHash: Data
         /// Owning wallet if this key is derivable from one we control.
         let walletId: Data?
-        /// DIP-9 `(identity_index, key_index)` pair. Present iff the key is
-        /// wallet-derivable; the client derives it on demand from the Keychain
-        /// seed at this path when it needs to sign (no secret crosses the FFI).
+        /// `(identity_index, key_index)` slot. Present iff the key is
+        /// wallet-derivable (its type is one the wallet derives, ECDSA or
+        /// post-quantum); the breadcrumb path for the slot comes from Rust by
+        /// key type, and the client derives the key on demand from the
+        /// Keychain seed at that path when it needs to sign (no secret
+        /// crosses the FFI).
         let derivationIndices: (identityIndex: UInt32, keyIndex: UInt32)?
         /// Full ContractBounds projection mirrored from Rust:
         /// `nil` when the key has no bounds; `.singleContract` for

@@ -2,19 +2,34 @@ package org.dashfoundation.dashsdk.security
 
 import kotlinx.coroutines.runBlocking
 import org.dashfoundation.dashsdk.Network
+import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.IdentityNative
 import org.dashfoundation.dashsdk.persistence.DerivedKeyStoreResult
 import org.dashfoundation.dashsdk.persistence.PrivateKeyDeriver
 import org.dashfoundation.dashsdk.persistence.toHex
 
 /**
- * Production [PrivateKeyDeriver]: derives an identity key's 32-byte
- * private scalar via Rust and encrypts it into [WalletStorage].
+ * Production [PrivateKeyDeriver]: derives an identity key's private key via
+ * Rust, by the key's type, and encrypts it into [WalletStorage].
  *
  * This is the Android realization of the `packages/kotlin-sdk/CLAUDE.md`
  * "one allowed exception" — Rust performs the whole `mnemonic → seed →
  * path → key` derivation behind a single FFI call; Kotlin only encrypts
  * the returned bytes into Keystore-backed storage and never derives.
+ *
+ * ## Rust decides the key
+ *
+ * Every derive goes through
+ * [IdentityNative.deriveIdentityKeyOfTypeWithResolver] with the row's key
+ * type and the row's public key data as the expected data. Rust derives the
+ * key as the wallet derives that type (the ECDSA identity path for
+ * `ECDSA_SECP256K1` / `ECDSA_HASH160`, the hardened tree for `ML_DSA_65`,
+ * `SLH_DSA_SHA2_128S` and `ML_DSA_65_HASH256`) and hands it back only when
+ * its public key data is the key's; otherwise it answers
+ * [DashSDKException.CODE_PLATFORM_WALLET_NOT_FOUND], which this deriver
+ * turns into [IdentityKeyDerivationMismatchException] before anything is
+ * stored. Kotlin compares no key bytes. The private key's length depends on
+ * the key type; it is stored as Rust gives it.
  *
  * ## Why the resolver-keyed FFI
  *
@@ -23,11 +38,10 @@ import org.dashfoundation.dashsdk.persistence.toHex
  * (`registration.rs` persists the identity changeset under
  * `wallet_manager.write().await`). A wallet-handle-keyed derive would
  * re-`blocking_read` that same RwLock in its capability check and
- * **deadlock**. This deriver uses
- * [IdentityNative.deriveIdentityPrivateKeyWithResolver], a pure derive
- * (`resolver → mnemonic → master → key`) that never touches the
- * wallet-manager registry, so it is safe from the callback. The mnemonic
- * is resolved on the [mnemonicResolverHandle] keyed by `walletId`.
+ * **deadlock**. The resolver-keyed derive is pure (`resolver → mnemonic →
+ * seed → key`) and never touches the wallet-manager registry, so it is safe
+ * from the callback. The mnemonic is resolved on the
+ * [mnemonicResolverHandle] keyed by `walletId`.
  *
  * Reference: `PlatformWalletPersistenceHandler.swift`'s
  * `deriveAndStoreIdentityKey` (Swift inlines the pipeline; we push it
@@ -36,7 +50,7 @@ import org.dashfoundation.dashsdk.persistence.toHex
  * @param network the manager's network (network-locked); its
  *   [Network.ffiValue] is the FFINetwork ordinal the FFI derive expects.
  * @param mnemonicResolverHandle the live `MnemonicResolverHandle`.
- * @param walletStorage where the encrypted scalar lands, keyed by
+ * @param walletStorage where the encrypted private key lands, keyed by
  *   public-key hex so [KeystoreSigner] can locate it at signing time.
  */
 class IdentityKeyPrivateKeyDeriver(
@@ -45,6 +59,13 @@ class IdentityKeyPrivateKeyDeriver(
     private val walletStorage: WalletStorage,
 ) : PrivateKeyDeriver {
 
+    /**
+     * Throws [IdentityKeyDerivationMismatchException], on both the store and
+     * the repair ([force]) path, when the key Rust derives at the slot is not
+     * the key whose data is [publicKeyData]; nothing is stored then. The
+     * persistence callback records such a key watch-only with a pending
+     * repair entry naming the mismatch, as it does for any failed derive.
+     */
     override fun deriveAndStore(
         walletId: ByteArray,
         publicKeyData: ByteArray,
@@ -54,89 +75,71 @@ class IdentityKeyPrivateKeyDeriver(
         force: Boolean,
     ): DerivedKeyStoreResult {
         val pubkeyHex = publicKeyData.toHex()
-        var scalar: ByteArray? = null
+        var privateKey: ByteArray? = null
+        // One derive for both paths, run OUTSIDE WalletStorage's private-key
+        // lock (the storeIfAbsent/replacePrivateKey contract). Rust checks the
+        // derived key is the key before handing it back, so a wrong slot or a
+        // breadcrumb of another key type never reaches storage: a mis-indexed
+        // repair (dashpay/platform#4060 blocker 1) would otherwise persist a
+        // valid but unusable key that round-trips through encrypt/decrypt.
+        val deriveVerified: suspend () -> ByteArray = {
+            val pair = try {
+                IdentityNative.deriveIdentityKeyOfTypeWithResolver(
+                    networkOrd = network.ffiValue,
+                    walletId = walletId,
+                    resolverHandle = mnemonicResolverHandle,
+                    keyType = keyType,
+                    identityIndex = identityIndex,
+                    keyIndex = keyIndex,
+                    expectedPublicKeyData = publicKeyData,
+                )
+            } catch (e: DashSDKException) {
+                if (e.code != DashSDKException.CODE_PLATFORM_WALLET_NOT_FOUND) throw e
+                throw IdentityKeyDerivationMismatchException(
+                    "the key type $keyType key derived at slot $identityIndex/$keyIndex is " +
+                        "not the identity key $pubkeyHex — refusing to store an unusable " +
+                        "key (the derivation breadcrumbs are wrong or corrupt)",
+                    e,
+                )
+            }
+            privateKey = pair.firstOrNull()
+            check(pair.size == 2) { "key derive returned ${pair.size} elements" }
+            pair[0]
+        }
         // WalletStorage.storeIfAbsent is suspend; the callback thread
         // already runs everything under runBlocking on the persistence
         // dispatcher, so a nested runBlocking here is consistent with the
         // handler's own pattern (Room DAOs, resolver reads). It checks for
         // an existing (decryptable) entry and records ownerWalletId's
-        // ownership atomically with the store, so it derives via Rust
-        // (the single FFI call below) ONLY when the alias doesn't already
-        // have a usable stored scalar under ANY owner — a re-derive of an
-        // existing key would just reproduce the same deterministic bytes.
+        // ownership atomically with the store, so it derives via Rust ONLY
+        // when the alias doesn't already have a usable stored private key
+        // under ANY owner — a re-derive of an existing key would just
+        // reproduce the same deterministic bytes.
         //
         // force = true (the repair path, dashpay/platform#4060 finding 6)
         // routes through WalletStorage.replacePrivateKey instead: the
         // usability short-circuit is exactly what must NOT run when a
         // shape+fingerprint-valid but undecryptable blob is being repaired.
-        val deriveScalarOnly: suspend () -> ByteArray = {
-            // Single Rust FFI call — the whole derivation, deadlock-safe —
-            // runs OUTSIDE WalletStorage's private-key lock (the
-            // storeIfAbsent/replacePrivateKey contract).
-            IdentityNative.deriveIdentityPrivateKeyWithResolver(
-                networkOrd = network.ffiValue,
-                walletId = walletId,
-                resolverHandle = mnemonicResolverHandle,
-                identityIndex = identityIndex,
-                keyIndex = keyIndex,
-            ).also { scalar = it }
-        }
-        // force = true is the repair path (dashpay/platform#4060 blocker 1):
-        // it must PROVE the derived key matches [publicKeyData] before any
-        // persistence. The caller only knows an (identityIndex, keyIndex) —
-        // a WRONG pair derives a DIFFERENT valid scalar that round-trips
-        // through encrypt/decrypt perfectly (probeIdentityKeyRecoverability
-        // only proves the blob decrypts, not that it is the RIGHT key), so
-        // without this check a mis-indexed repair would clear the pending
-        // state and persist an unusable key. Derive the KEYPAIR, compare its
-        // public half to [publicKeyData], and THROW before storing on
-        // mismatch — replacePrivateKey never runs, so nothing is persisted.
-        val deriveVerifiedForRepair: suspend () -> ByteArray = {
-            val pair = IdentityNative.deriveIdentityKeyPairWithResolver(
-                networkOrd = network.ffiValue,
-                walletId = walletId,
-                resolverHandle = mnemonicResolverHandle,
-                identityIndex = identityIndex,
-                keyIndex = keyIndex,
-            )
-            check(pair.size == 2) { "keypair derive returned ${pair.size} elements" }
-            val derivedPrivate = pair[0]
-            val derivedPublic = pair[1]
-            scalar = derivedPrivate
-            if (!derivedPublicKeyMatches(derivedPublic, publicKeyData, keyType)) {
-                // Scrub the wrong scalar immediately; the finally scrubs
-                // again harmlessly (idempotent zero-fill).
-                derivedPrivate.fill(0)
-                throw IdentityKeyDerivationMismatchException(
-                    "identity-key repair derived a key whose public half does " +
-                        "not match the requested pubkey $pubkeyHex at slot " +
-                        "$identityIndex/$keyIndex — refusing to persist an " +
-                        "unusable key (the derivation breadcrumbs are wrong " +
-                        "or corrupt); pending state left intact",
-                )
-            }
-            derivedPrivate
-        }
         val wasNewlyCreated = try {
             runBlocking {
                 if (force) {
                     walletStorage.replacePrivateKey(
                         pubkeyHex,
                         ownerWalletId = walletId,
-                        derive = deriveVerifiedForRepair,
+                        derive = deriveVerified,
                     )
                     true
                 } else {
                     walletStorage.storeIfAbsent(
                         pubkeyHex,
                         ownerWalletId = walletId,
-                        derive = deriveScalarOnly,
+                        derive = deriveVerified,
                     )
                 }
             }
         } finally {
             // Scrub the only copy that escaped Rust, if a derive happened.
-            scalar?.fill(0)
+            privateKey?.fill(0)
         }
         // Recorded identifier on the persisted row — mirrors the
         // `WalletStorage` privkey storage-key prefix (`"privkey."`) and
@@ -164,44 +167,19 @@ class IdentityKeyPrivateKeyDeriver(
     internal companion object {
         /** Matches `WalletStorage`'s private `PRIVKEY_PREFIX`. */
         const val PRIVKEY_IDENTIFIER_PREFIX = "privkey."
-
-        /** DPP `KeyType` discriminants whose on-chain data is a HASH160. */
-        private const val KEY_TYPE_ECDSA_HASH160 = 2
-        private const val KEY_TYPE_EDDSA_25519_HASH160 = 4
-
-        /**
-         * Whether a freshly derived public key [derived] is the key [expected]
-         * a repair was asked to restore, interpreted per [keyType]. Pure and
-         * side-effect free so the repair's before-persistence identity check
-         * (dashpay/platform#4060 blocker 1) is unit-testable without the
-         * native derive.
-         *
-         * [derived] is always the compressed public-key bytes Rust emits. What
-         * [expected] holds depends on the key type (dashpay/platform#4183
-         * review):
-         * - For `ECDSA_HASH160` / `EDDSA_25519_HASH160`, DPP stores the 20-byte
-         *   HASH160 of the public key as the key's on-chain data — NOT the key
-         *   itself — so we must HASH160 the derived pubkey before comparing.
-         *   A raw byte compare (33-byte pubkey vs 20-byte hash) can never
-         *   match, which made these key types permanently un-repairable before
-         *   this fix.
-         * - For every other key type the stored data IS the public key, so a
-         *   plain content comparison is the whole check.
-         */
-        fun derivedPublicKeyMatches(derived: ByteArray, expected: ByteArray, keyType: Int): Boolean =
-            when (keyType) {
-                KEY_TYPE_ECDSA_HASH160, KEY_TYPE_EDDSA_25519_HASH160 ->
-                    Hash160.hash160(derived).contentEquals(expected)
-                else -> derived.contentEquals(expected)
-            }
     }
 }
 
 /**
- * The repair path derived a key whose PUBLIC half does not match the pubkey
- * it was asked to restore — the requested (identityIndex, keyIndex) do not
- * belong to [publicKeyData]. Thrown BEFORE any Keystore write so a
- * mis-indexed repair persists nothing and never clears the pending-repair
- * state (dashpay/platform#4060 blocker 1).
+ * Rust derived a key at the requested slot, of the requested key type, that
+ * is not the identity key it was asked for — the (identityIndex, keyIndex)
+ * or the key type do not belong to the key's public key data (Rust's
+ * `NotFound`, [DashSDKException.CODE_PLATFORM_WALLET_NOT_FOUND]). Thrown
+ * BEFORE any Keystore write, on the store and the repair path alike, so a
+ * mis-indexed derive persists nothing and a repair never clears the
+ * pending-repair state (dashpay/platform#4060 blocker 1).
  */
-class IdentityKeyDerivationMismatchException(message: String) : RuntimeException(message)
+class IdentityKeyDerivationMismatchException(
+    message: String,
+    cause: Throwable? = null,
+) : RuntimeException(message, cause)

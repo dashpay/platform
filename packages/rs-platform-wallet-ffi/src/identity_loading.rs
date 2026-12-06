@@ -4,7 +4,7 @@
 //!
 //! Exposes [`platform_wallet_load_identity_at_index`] which drives
 //! `IdentityWallet::load_identity_by_index` (or
-//! `load_identity_by_index_from_master`): derives the MASTER
+//! `load_identity_by_index_from_seed`): derives the MASTER
 //! authentication key from the wallet's DIP-9 tree at the supplied
 //! identity index, queries Platform for a registered identity bound to
 //! that key hash (unique pubkey-hash lookup), and — if found — folds it
@@ -39,11 +39,13 @@
 //!   wallet's mnemonic on demand via the Swift-owned
 //!   [`MnemonicResolverHandle`] (its `resolve` callback reads the
 //!   mnemonic from iOS Keychain keyed by the wallet handle's own
-//!   `wallet_id`), build the master `ExtendedPrivKey`, and drive
-//!   `load_identity_by_index_from_master`. The mnemonic / seed / master
-//!   scalar all live in `Zeroizing` buffers (the master's `private_key`
-//!   is explicitly `zeroize`d — `ExtendedPrivKey` also wipes on
-//!   `Drop`) and are scrubbed before this function returns. This is the
+//!   `wallet_id`), turn it into the wallet's BIP-39 seed, and drive
+//!   `load_identity_by_index_from_seed` (the probe uses the ECDSA master
+//!   key it builds from the seed, and each found key's breadcrumb
+//!   candidate is derived by key type, post-quantum keys from the
+//!   hardened tree that starts at the seed). The mnemonic and seed live
+//!   in `Zeroizing` buffers and are scrubbed before this function
+//!   returns. This is the
 //!   path the iOS app takes. If the resolver is null for such a wallet,
 //!   the call returns an error hinting that a mnemonic resolver handle
 //!   is required for this wallet shape.
@@ -59,12 +61,10 @@ use dpp::identity::accessors::IdentityGettersV0;
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
-use crate::identity_keys_from_mnemonic::resolve_master_from_resolver;
+use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::runtime::block_on_worker;
-use crate::types::Network;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 use rs_sdk_ffi::MnemonicResolverHandle;
-use zeroize::Zeroize;
 
 /// Load the identity registered for this wallet at a single BIP-9 HD
 /// identity index by deriving the DIP-9 MASTER authentication key at
@@ -84,8 +84,8 @@ use zeroize::Zeroize;
 ///   — the iOS Keychain-backed `WalletType::ExternalSignable` shape
 ///   whose seed is not in process). For such a wallet, when non-null
 ///   the mnemonic is resolved on demand (keyed by the wallet handle's
-///   own `wallet_id`), a master `ExtendedPrivKey` is built, and the
-///   probe hash is derived from that master; when null the call errors
+///   own `wallet_id`) into the wallet's BIP-39 seed, and the probe hash
+///   is derived from that seed; when null the call errors
 ///   with a hint that a resolver handle is required for this wallet
 ///   shape. For a wallet that holds resident private keys this argument
 ///   is ignored and the probe derives from the in-process wallet (the
@@ -169,53 +169,34 @@ pub unsafe extern "C" fn platform_wallet_load_identity_at_index(
             ));
         }
 
-        // Resolver path: resolve the wallet's mnemonic → build master
-        // xpriv → drive `load_identity_by_index_from_master`. Self-pin on
-        // the wallet handle's own `wallet_id` (same rationale as
+        // Resolver path: resolve the wallet's mnemonic → its BIP-39 seed
+        // → drive `load_identity_by_index_from_seed`. Self-pin on the
+        // wallet handle's own `wallet_id` (same rationale as
         // `platform_wallet_discover_identities`): a separate wallet_id
-        // param would let a caller derive from one wallet's mnemonic
-        // while loading against a different wallet's handle.
+        // param would let a caller derive from one wallet's mnemonic while
+        // loading against a different wallet's handle. The load derives on
+        // the wallet's own network.
         let wallet_id = wallet.wallet_id();
-        // `wallet.network()` returns `dashcore::Network`, which is the
-        // same type `ExtendedPrivKey::new_master` and the load derive
-        // use.
-        let network: Network = wallet.network();
 
         // SAFETY: `mnemonic_resolver_handle` is non-null (checked above)
         // and the caller's safety contract guarantees it came from
         // `dash_sdk_mnemonic_resolver_create` and is valid for this call.
-        // Resolves the mnemonic + builds the master in the same shared
-        // helper the discovery and preview paths use so they can't drift;
-        // the helper holds the mnemonic / seed in `Zeroizing` buffers and
-        // scrubs them before returning. The master's inner scalar is
-        // wiped by us below (`ExtendedPrivKey` also wipes on `Drop`).
-        let master = match unsafe {
-            resolve_master_from_resolver(mnemonic_resolver_handle, &wallet_id, network)
-        } {
-            Ok(m) => m,
-            Err(e) => return Err(e),
-        };
+        // Resolves the mnemonic into the seed in the same shared helper the
+        // discovery and startup paths use so they can't drift; the helper
+        // holds the mnemonic in a `Zeroizing` buffer and scrubs it before
+        // returning, and the seed it returns is `Zeroizing` too.
+        let seed = unsafe { resolve_seed_from_resolver(mnemonic_resolver_handle, &wallet_id) }?;
 
-        // Run the load against the resolved master. The master is MOVED
-        // into the spawned future: `block_on_worker` polls on a worker
-        // thread (the `'static` bound forbids borrowing our stack
-        // `master`), so we hand ownership in and wipe it INSIDE the
-        // future once `load_identity_by_index_from_master` is done
-        // deriving.
-        //
-        // `ExtendedPrivKey` also wipes on `Drop` / `Zeroize`, so the inner
-        // secp256k1 scalar is scrubbed explicitly with
-        // `zeroize` — same hygiene as
-        // `platform_wallet_discover_identities`. (`seed` / `mnemonic_buf`
-        // are `Zeroizing` and already scrubbed inside
-        // `resolve_master_from_resolver`.)
+        // Run the load against the resolved seed. The seed is MOVED into
+        // the spawned future: `block_on_worker` polls on a worker thread
+        // (the `'static` bound forbids borrowing our stack `seed`), so we
+        // hand ownership in; it is wiped when the future drops it, once
+        // `load_identity_by_index_from_seed` is done deriving, on every
+        // path out.
         block_on_worker(async move {
-            let mut master = master;
-            let load_result = identity
-                .load_identity_by_index_from_master(identity_index, &master)
-                .await;
-            master.private_key.zeroize();
-            load_result
+            identity
+                .load_identity_by_index_from_seed(identity_index, &seed)
+                .await
         })
         .map_err(PlatformWalletFFIResult::from)
     });

@@ -20,6 +20,31 @@ public class KeyDerivation {
         }
     }
 
+    /// The derivation path of the identity key of `keyType` at
+    /// `(identityIndex, keyIndex)`, as the wallet derives that key type
+    /// (`platform_wallet_identity_key_derivation_path`): the ECDSA identity
+    /// path for `ECDSA_SECP256K1` and `ECDSA_HASH160` (the path
+    /// ``getIdentityAuthenticationPath(network:identityIndex:keyIndex:)``
+    /// gives), the hardened tree's path for a post-quantum signature type.
+    /// A key's derivation breadcrumb is this path.
+    ///
+    /// - Parameter keyType: the key's DPP key type byte, passed through.
+    /// - Throws: `PlatformWalletError.invalidParameter` for a byte that is no
+    ///   key type or a type the wallet does not derive (BLS, ML-KEM, a script
+    ///   hash), and for an index at `2^31` or above.
+    public static func identityKeyDerivationPath(
+        network: Network,
+        keyType: UInt8,
+        identityIndex: UInt32,
+        keyIndex: UInt32
+    ) throws -> String {
+        try ownedString("platform_wallet_identity_key_derivation_path") { out in
+            try platform_wallet_identity_key_derivation_path(
+                network.ffiValue, keyType, identityIndex, keyIndex, &out
+            ).check()
+        }
+    }
+
     /// Throws when `value` contains a NUL. The C string would end there, so
     /// the FFI would answer for the prefix.
     static func requireNoNUL(_ value: String, _ name: String) throws {

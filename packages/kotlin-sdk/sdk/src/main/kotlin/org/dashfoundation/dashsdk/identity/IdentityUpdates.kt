@@ -23,8 +23,9 @@ enum class KeyType(val ffiValue: Int) {
 
     /**
      * Post-quantum ML-DSA-65 signing key (FIPS 204), from protocol version 16.
-     * Its private key is a 32-byte seed. The wallet does not derive this type;
-     * it signs with one from a stored private key, through Rust.
+     * Its private key is a 32-byte seed. The wallet derives it from its seed
+     * (Rust's hardened tree) and signs with the stored private key, through
+     * Rust.
      */
     ML_DSA_65(5),
 
@@ -46,9 +47,9 @@ enum class KeyType(val ffiValue: Int) {
     /**
      * Post-quantum SLH-DSA-SHA2-128s signing key (FIPS 205, hash-based), from
      * protocol version 16. Its data is the 32-byte public key and each of its
-     * signatures is 7,856 bytes. The wallet does not derive this type; it
-     * signs with one from a stored private key (its 32-byte seed), through
-     * Rust.
+     * signatures is 7,856 bytes. The wallet derives it from its seed (Rust's
+     * hardened tree) and signs with the stored private key (its 32-byte
+     * seed), through Rust.
      */
     SLH_DSA_SHA2_128S(8),
 
@@ -56,8 +57,9 @@ enum class KeyType(val ffiValue: Int) {
      * The hashed form of [ML_DSA_65], from protocol version 16. Its data is
      * the 32-byte SHA-256 of the 1,952-byte ML-DSA-65 public key, and a
      * signature carries the public key in front of the signature, 5,261 bytes.
-     * The wallet does not derive this type; it signs with one from a stored
-     * private key (the seed of the ML-DSA-65 key pair), through Rust.
+     * The wallet derives it from its seed (Rust's hardened tree) and signs
+     * with the stored private key (the seed of the ML-DSA-65 key pair),
+     * through Rust.
      */
     ML_DSA_65_HASH256(9),
 }

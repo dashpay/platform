@@ -1309,6 +1309,7 @@ class PlatformWalletPersistenceHandlerTest {
      */
     private class FakeDeriver(private val id: String? = "privkey.deadbeef") : PrivateKeyDeriver {
         val calls = mutableListOf<Triple<ByteArray, Int, Int>>()
+        val keyTypes = mutableListOf<Int>()
         var lastPublicKey: ByteArray? = null
         val deletedAliases = mutableListOf<String>()
 
@@ -1327,6 +1328,7 @@ class PlatformWalletPersistenceHandlerTest {
             force: Boolean,
         ): DerivedKeyStoreResult? {
             calls.add(Triple(walletId, identityIndex, keyIndex))
+            keyTypes.add(keyType)
             lastPublicKey = publicKeyData
             val pubkeyHex = publicKeyData.toHex()
             return id?.let { DerivedKeyStoreResult(it, wasNewlyCreated = pubkeyHex !in preExisting) }
@@ -1403,6 +1405,70 @@ class PlatformWalletPersistenceHandlerTest {
         val row = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)
         assertNotNull(row)
         assertEquals("privkey.deadbeef", row!!.privateKeyKeychainIdentifier)
+    }
+
+    /**
+     * The deriver gets the key type of the key's row, so Rust derives a
+     * post-quantum key by its type (the hardened tree) and an ECDSA key on
+     * the ECDSA path; Kotlin chooses no path.
+     */
+    @Test
+    fun identityKeyUpsertHandsTheDeriverTheKeysType() = runTest {
+        val deriver = FakeDeriver()
+        handler = newHandler(deriver)
+        val identityId = ByteArray(32) { 17 }
+        seedIdentity(identityId)
+
+        // ECDSA_HASH160, ML_DSA_65, SLH_DSA_SHA2_128S, ML_DSA_65_HASH256.
+        val keyTypes = listOf(2, 5, 8, 9)
+        handler.onChangesetBegin(walletId)
+        keyTypes.forEachIndexed { keyId, keyType ->
+            handler.onPersistIdentityKeyUpsert(
+                walletId, identityId, keyId, 0, 0, keyType.toByte(), false, false, 0,
+                ByteArray(33) { (40 + keyId).toByte() }, ByteArray(20), true, walletId,
+                true, 3, keyId, 0, ByteArray(32), null,
+            )
+        }
+        handler.onChangesetEnd(walletId, success = true)
+
+        assertEquals(keyTypes, deriver.keyTypes)
+    }
+
+    /**
+     * Rust deriving another key at the slot (the production deriver's
+     * [org.dashfoundation.dashsdk.security.IdentityKeyDerivationMismatchException])
+     * stores nothing: the key persists watch-only with a pending entry that
+     * names the mismatch, as any failed derive does.
+     */
+    @Test
+    fun identityKeyUpsertWhoseDerivedKeyIsAnotherKeyStaysWatchOnlyAndPending() = runTest {
+        val deriver = object : PrivateKeyDeriver {
+            override fun deriveAndStore(
+                walletId: ByteArray,
+                publicKeyData: ByteArray,
+                identityIndex: Int,
+                keyIndex: Int,
+                keyType: Int,
+                force: Boolean,
+            ): DerivedKeyStoreResult =
+                throw org.dashfoundation.dashsdk.security.IdentityKeyDerivationMismatchException(
+                    "not the identity key",
+                )
+
+            override fun deleteUnownedStored(
+                pubkeyHexes: Collection<String>,
+                excludingWalletId: ByteArray,
+            ): Set<String> = emptySet()
+        }
+        handler = newHandler(deriver)
+        val identityId = ByteArray(32) { 18 }
+        seedIdentity(identityId)
+        val pubkey = ByteArray(33) { 19 }
+        upsertIdentityKey(pubkey, identityId)
+
+        val row = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)
+        assertNull(row!!.privateKeyKeychainIdentifier)
+        assertEquals("not the identity key", handler.pendingIdentityKeys.value[pubkey.toHex()]!!.reason)
     }
 
     @Test
@@ -2061,6 +2127,7 @@ class PlatformWalletPersistenceHandlerTest {
      */
     private class VerifyingRepairDeriver : PrivateKeyDeriver {
         var lastForceCall: Triple<ByteArray, Int, Int>? = null
+        var lastForceKeyType: Int? = null
         val storedFor = mutableSetOf<String>()
 
         override fun deriveAndStore(
@@ -2077,6 +2144,7 @@ class PlatformWalletPersistenceHandlerTest {
                 return null
             }
             lastForceCall = Triple(walletId, identityIndex, keyIndex)
+            lastForceKeyType = keyType
             val derivedPublic = fakePubkeyFor(identityIndex, keyIndex)
             // BLOCKER 1: verify BEFORE persistence; wrong slot → no store.
             if (!derivedPublic.contentEquals(publicKeyData)) {
@@ -2317,6 +2385,64 @@ class PlatformWalletPersistenceHandlerTest {
             thrown is DashSdkError.PlatformWallet.SigningKeyUnavailable,
         )
         assertNull(deriver.lastForceCall)
+    }
+
+    /** The repair derives by the key type of the key's row, read from Room. */
+    @Test
+    fun repairHandsTheDeriverTheRowsKeyType() = runTest {
+        val deriver = VerifyingRepairDeriver()
+        handler = newHandler(deriver)
+        val identityId = ByteArray(32) { 34 }
+        seedIdentity(identityId)
+        val pubkey = VerifyingRepairDeriver.fakePubkeyFor(3, 5)
+        handler.onChangesetBegin(walletId)
+        handler.onPersistIdentityKeyUpsert(
+            walletId, identityId, 0, 0, 0, /* ML_DSA_65_HASH256 */ 9, false, false, 0,
+            pubkey, ByteArray(20), true, walletId,
+            true, 3, 5, 0, ByteArray(32), null,
+        )
+        handler.onChangesetEnd(walletId, success = true)
+
+        handler.repairIdentityKeyDurably(
+            walletId = walletId,
+            publicKeyData = pubkey,
+            verifyRecoverable = { true },
+        )
+
+        assertEquals(9, deriver.lastForceKeyType)
+    }
+
+    /**
+     * A row whose key type does not read back cannot be repaired: guessing a
+     * type would derive by the wrong scheme. The repair fails before deriving
+     * and leaves pending intact.
+     */
+    @Test
+    fun repairOfARowWhoseKeyTypeDoesNotReadBackFailsAndLeavesPending() = runTest {
+        val deriver = VerifyingRepairDeriver()
+        handler = newHandler(deriver)
+        val identityId = ByteArray(32) { 35 }
+        seedIdentity(identityId)
+        val pubkey = VerifyingRepairDeriver.fakePubkeyFor(3, 5)
+        upsertIdentityKey(pubkey, identityId)
+        db.publicKeyDao().getByPublicKeyData(pubkey).forEach { row ->
+            db.publicKeyDao().update(row.copy(keyType = "not a key type"))
+        }
+
+        val thrown = runCatching {
+            handler.repairIdentityKeyDurably(
+                walletId = walletId,
+                publicKeyData = pubkey,
+                verifyRecoverable = { true },
+            )
+        }.exceptionOrNull()
+
+        assertTrue(
+            "expected SigningKeyUnavailable, got $thrown",
+            thrown is DashSdkError.PlatformWallet.SigningKeyUnavailable,
+        )
+        assertNull(deriver.lastForceCall)
+        assertNotNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
     }
 
     @Test
