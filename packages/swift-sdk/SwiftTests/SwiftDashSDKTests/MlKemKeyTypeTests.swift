@@ -77,14 +77,6 @@ final class MlKemKeyTypeTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode([KeyType].self, from: encoded), [.mlKem768, .mlKem1024])
     }
 
-    func testMlKemPrivateKeyIsTheSixtyFourByteSeed() {
-        for keyType in [KeyType.mlKem768, .mlKem1024] {
-            XCTAssertEqual(KeySizeValidator.expectedPrivateKeySize(for: keyType), 64)
-            XCTAssertTrue(KeySizeValidator.isValidSize(Data(repeating: 0x01, count: 64), for: keyType))
-            XCTAssertFalse(KeySizeValidator.isValidSize(Data(repeating: 0x01, count: 32), for: keyType))
-        }
-    }
-
     // MARK: - Persistence
 
     /// An identity holding ML-KEM keys stores each as its own type, with the
@@ -250,16 +242,6 @@ final class MlKemKeyTypeTests: XCTestCase {
             }
             XCTAssertEqual(refused, keyType.rawValue, "the error names the key's real type")
         }
-    }
-
-    func testSignerRefusesExactlyTheTypesItCannotSign() {
-        XCTAssertTrue(KeychainSigner.refusesKeyType(KeyType.mlDsa65.rawValue))
-        XCTAssertTrue(KeychainSigner.refusesKeyType(KeyType.mlKem768.rawValue))
-        XCTAssertTrue(KeychainSigner.refusesKeyType(KeyType.mlKem1024.rawValue))
-        for keyType in [KeyType.ecdsaSecp256k1, .bls12_381, .ecdsaHash160, .bip13ScriptHash, .eddsa25519Hash160] {
-            XCTAssertFalse(KeychainSigner.refusesKeyType(keyType.rawValue), keyType.name)
-        }
-        XCTAssertFalse(KeychainSigner.refusesKeyType(0xFF), "the platform-address tag is not an identity key type")
     }
 
     /// Rust's resolver predicate decides; it never derive-signs ML-KEM.
