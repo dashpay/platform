@@ -670,6 +670,7 @@ fn enforce_asset_lock_amount_covers_address_funding_floor(
         AssetLockFunding::FromWalletBalance {
             amount_duffs,
             account_index,
+            max_fee_duffs,
         } => {
             if amount_duffs < required {
                 return Err(PlatformWalletError::AssetLockInsufficientFunds {
@@ -680,6 +681,7 @@ fn enforce_asset_lock_amount_covers_address_funding_floor(
             Ok(AssetLockFunding::FromWalletBalance {
                 amount_duffs,
                 account_index,
+                max_fee_duffs,
             })
         }
         AssetLockFunding::DrainAccountBalance {
@@ -1328,6 +1330,7 @@ mod tests {
         let funding = AssetLockFunding::FromWalletBalance {
             amount_duffs: required - 1,
             account_index: 0,
+            max_fee_duffs: None,
         };
 
         let err = enforce_asset_lock_amount_covers_address_funding_floor(
@@ -1355,6 +1358,7 @@ mod tests {
         let funding = AssetLockFunding::FromWalletBalance {
             amount_duffs: required,
             account_index: 0,
+            max_fee_duffs: None,
         };
 
         let funding = enforce_asset_lock_amount_covers_address_funding_floor(
@@ -1368,7 +1372,8 @@ mod tests {
             funding,
             AssetLockFunding::FromWalletBalance {
                 amount_duffs,
-                account_index: 0
+                account_index: 0,
+                max_fee_duffs: None,
             } if amount_duffs == required
         ));
     }
@@ -1480,6 +1485,7 @@ mod tests {
                 AssetLockFunding::FromWalletBalance {
                     amount_duffs: required - 1,
                     account_index: 0,
+                    max_fee_duffs: None,
                 },
                 0,
                 addresses,
@@ -1541,6 +1547,7 @@ mod tests {
                         LATEST_PLATFORM_VERSION,
                     ),
                     account_index: 0,
+                    max_fee_duffs: None,
                 },
                 0,
                 addresses,
@@ -1594,6 +1601,7 @@ mod tests {
                         LATEST_PLATFORM_VERSION,
                     ),
                     account_index: 0,
+                    max_fee_duffs: None,
                 },
                 0,
                 addresses,
@@ -1649,6 +1657,7 @@ mod tests {
                 AssetLockFunding::FromWalletBalance {
                     amount_duffs,
                     account_index: 0,
+                    max_fee_duffs: None,
                 },
                 0,
                 addresses,
