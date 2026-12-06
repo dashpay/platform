@@ -39,7 +39,7 @@ pub(super) const ROOT_URL: &str = "json-schema:///";
 const ROOT_SCHEME: &str = "json-schema";
 
 /// The formats the validator checked under draft 2020-12, the only ones a schema may name.
-pub(super) const KNOWN_FORMATS: [&str; 10] = [
+const KNOWN_FORMATS: [&str; 10] = [
     "date",
     "date-time",
     "email",

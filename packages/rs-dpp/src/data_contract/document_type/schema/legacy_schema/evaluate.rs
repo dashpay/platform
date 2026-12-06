@@ -9,7 +9,6 @@
 
 use super::compile::{
     base_of, compilation_base, of_unevaluated, stands_for_its_properties, Compile, View,
-    KNOWN_FORMATS,
 };
 use super::patterns::Patterns;
 use super::unique::unique_as_the_meta_schema_check_compared;
@@ -1205,7 +1204,7 @@ fn is_of_type(name: &str, instance: &JsonValue) -> bool {
     }
 }
 
-/// Whether `text` follows the format `format`, one of [`KNOWN_FORMATS`]. A `regex` is a
+/// Whether `text` follows the format `format`, one of those a schema may name. A `regex` is a
 /// pattern that compiles under `size_limit`, as the validator compiled one.
 fn format_admits_named(format: &str, text: &str, size_limit: Option<usize>) -> bool {
     let format = match format {
@@ -1219,10 +1218,8 @@ fn format_admits_named(format: &str, text: &str, size_limit: Option<usize>) -> b
         "regex" => return validator_regex_within(text, size_limit).is_some(),
         "time" => ValidatorFormat::Time,
         "uri" => ValidatorFormat::Uri,
-        _ => {
-            debug_assert!(!KNOWN_FORMATS.contains(&format));
-            return false;
-        }
+        // No other format compiles
+        _ => return false,
     };
     format_admits(format, text)
 }
