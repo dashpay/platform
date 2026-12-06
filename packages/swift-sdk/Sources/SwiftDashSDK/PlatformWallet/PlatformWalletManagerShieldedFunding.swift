@@ -119,9 +119,10 @@ extension PlatformWalletManager {
     ///     empty or multi-recipient lists). Each recipient's
     ///     `credits` becomes the Orchard `value_balance` for that
     ///     output.
-    ///   - surplusOutput: Optional platform address (raw 21-byte
-    ///     `PlatformAddress` storage bytes: 1-byte variant tag +
-    ///     20-byte hash) to receive the asset-lock surplus
+    ///   - surplusOutput: Optional platform address (raw
+    ///     `PlatformAddress` storage bytes: the variant tag and the
+    ///     hash, 21 bytes for a P2PKH or P2SH address and 33 for a
+    ///     P2PQKH or P2PQSH one) to receive the asset-lock surplus
     ///     (`lock_value − shield_amount − pool_fee`). Pass `nil` for
     ///     none. In today's single-recipient "remainder" flow the
     ///     surplus is structurally zero (the recipient receives
@@ -404,11 +405,12 @@ extension PlatformWalletManager {
 
     /// Seed the shielded pool's anonymity set up to `targetTotalNotes`
     /// by submitting a series of `ShieldFromAssetLock` (Type 18) batches,
-    /// each adding up to 6 notes (1 real note to the wallet's own default
-    /// shielded address + up to 5 zero-value anonymity-set fillers). 6 is
-    /// `MAX_ACTIONS_PER_BATCH` in rs-platform-wallet's `seed_pool.rs` —
-    /// the most that fits the 20 KiB `max_state_transition_size`, NOT the
-    /// 16-action consensus cap.
+    /// each adding as many notes as one shielded transition carries at the
+    /// network's protocol version (1 real note to the wallet's own default
+    /// shielded address, the others zero-value anonymity-set fillers): 16,
+    /// the consensus action cap, from protocol version 16, and before it
+    /// the 6 that fit the 20 KiB `max_state_transition_size`. The bound is
+    /// `max_actions_per_batch` in rs-platform-wallet's `seed_pool.rs`.
     ///
     /// **Devnet/testnet only** — the Rust side hard-errors on mainnet
     /// (`Network.mainnet`). It exists so a freshly-reset devnet can satisfy
@@ -416,7 +418,8 @@ extension PlatformWalletManager {
     /// action, without a `DRIVE_SHIELDED_SNAPSHOT` genesis ingest.
     ///
     /// Batches run serially and each waits for proven execution, so a
-    /// 250-note seed is ~42 batches and can take an hour or more. `progress`
+    /// 250-note seed from an empty pool is 16 batches from protocol version
+    /// 16 (about 42 before it) and can take a long time. `progress`
     /// is invoked before and after each batch with the live counters; it is
     /// called from a background worker thread, so hop to your own UI executor
     /// inside the handler if you touch UI state.
@@ -561,9 +564,9 @@ extension PlatformWalletManager {
     /// surplus output". A non-nil value is pinned for the call via
     /// `withUnsafeBytes` so the pointer is valid for the duration of
     /// `body`. The FFI expects raw `PlatformAddress` storage bytes
-    /// (1-byte variant tag + 20-byte hash); it validates the encoding
-    /// and returns an error for malformed input, so no length check is
-    /// duplicated here.
+    /// (the variant tag and the hash, 21 or 33 bytes); it decodes them
+    /// exactly and returns an error for malformed input, so no length
+    /// check is duplicated here.
     ///
     /// `nonisolated` because `PlatformWalletManager` is
     /// `@MainActor`-isolated by default and the call sites run inside

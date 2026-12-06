@@ -4,15 +4,9 @@ use crate::identity::KeyType;
 use crate::serialization::PlatformMessageSignable;
 #[cfg(feature = "message-signature-verification")]
 use crate::util::ecdsa;
-#[cfg(any(
-    feature = "message-signature-verification",
-    feature = "message-signing"
-))]
+#[cfg(feature = "message-signature-verification")]
 use crate::util::ml_dsa_65;
-#[cfg(any(
-    feature = "message-signature-verification",
-    feature = "message-signing"
-))]
+#[cfg(feature = "message-signature-verification")]
 use crate::util::slh_dsa_sha2_128s;
 #[cfg(feature = "message-signature-verification")]
 use crate::{
@@ -24,8 +18,6 @@ use crate::{
 };
 #[cfg(feature = "message-signing")]
 use crate::{BlsModule, ProtocolError};
-#[cfg(feature = "message-signing")]
-use dashcore::signer;
 
 impl PlatformMessageSignable for &[u8] {
     #[cfg(feature = "message-signature-verification")]
@@ -196,10 +188,13 @@ impl PlatformMessageSignable for &[u8] {
             KeyType::BLS12_381 => Ok(bls.sign(self, private_key)?),
 
             // https://github.com/dashevo/platform/blob/9c8e6a3b6afbc330a6ab551a689de8ccd63f9120/packages/js-dpp/lib/stateTransition/AbstractStateTransition.js#L169
-            KeyType::ECDSA_SECP256K1 | KeyType::ECDSA_HASH160 => {
-                let signature = signer::sign(self, private_key)?;
-                Ok(signature.to_vec())
-            }
+            // ECDSA and the post-quantum types: one dispatch for every caller that signs bytes
+            // with a private key.
+            KeyType::ECDSA_SECP256K1
+            | KeyType::ECDSA_HASH160
+            | KeyType::ML_DSA_65
+            | KeyType::SLH_DSA_SHA2_128S
+            | KeyType::ML_DSA_65_HASH256 => key_type.sign_with_private_key(private_key, self),
 
             // the default behavior from
             // https://github.com/dashevo/platform/blob/6b02b26e5cd3a7c877c5fdfe40c4a4385a8dda15/packages/js-dpp/lib/stateTransition/AbstractStateTransition.js#L187
@@ -211,24 +206,6 @@ impl PlatformMessageSignable for &[u8] {
                 "key type {} can not sign",
                 key_type
             ))),
-
-            KeyType::ML_DSA_65 => {
-                ml_dsa_65::sign(self, ml_dsa_65::seed_from_private_key(private_key)?)
-                    .map_err(|e| ProtocolError::Generic(e.to_string()))
-            }
-
-            KeyType::SLH_DSA_SHA2_128S => slh_dsa_sha2_128s::sign(
-                self,
-                slh_dsa_sha2_128s::seed_from_private_key(private_key)?,
-            )
-            .map_err(|e| ProtocolError::Generic(e.to_string())),
-
-            // The public key in front of the signature: the identity holds only its hash.
-            KeyType::ML_DSA_65_HASH256 => ml_dsa_65::sign_with_public_key(
-                self,
-                ml_dsa_65::seed_from_private_key(private_key)?,
-            )
-            .map_err(|e| ProtocolError::Generic(e.to_string())),
         }
     }
 }

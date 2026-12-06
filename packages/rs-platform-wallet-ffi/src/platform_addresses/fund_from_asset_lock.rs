@@ -13,6 +13,10 @@
 //!
 //! Two entry points: one for fresh wallet-balance funding, one for
 //! resuming a tracked asset lock by outpoint (crash-recovery shape).
+//! Each, and each of their `external` siblings, has a `_typed` sibling
+//! whose recipients carry an address of any type
+//! ([`PlatformAddressDestinationFundingFFI`]); the fixed-size recipients
+//! name P2PKH addresses only, which protocol version 16 no longer credits.
 
 use std::collections::BTreeMap;
 use std::os::raw::c_void;
@@ -64,6 +68,14 @@ use crate::{unwrap_option_or_return, unwrap_result_or_return};
 /// also first lexicographically. So the index is no longer the
 /// caller's to supply.
 ///
+/// ## Protocol version 16
+///
+/// `addresses` name P2PKH addresses only (see [`PlatformAddressFFI`]), and
+/// from protocol version 16 no P2PKH or P2SH address may be credited, so
+/// this entry point then funds no accepted address. Use
+/// [`platform_address_wallet_fund_from_asset_lock_signer_typed`], whose
+/// recipients carry an address of any type.
+///
 /// # Safety
 /// - `signer_address_handle` must be a valid, non-destroyed
 ///   `*mut SignerHandle` produced by `dash_sdk_signer_create_with_ctx`.
@@ -94,77 +106,72 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer(
     on_asset_lock_built: AssetLockBuiltFn,
     on_asset_lock_built_context: *mut c_void,
 ) -> PlatformWalletFFIResult {
-    catch_funding_panic("platform-address funding", || unsafe {
-        check_ptr!(out_changeset);
-        // Sentinel first: address decoding, the wallet lookup, and the async
-        // fund below are all fallible. See `PlatformAddressChangeSetFFI::empty`
-        // for the double-free rationale.
-        *out_changeset = PlatformAddressChangeSetFFI::empty();
-        check_ptr!(addresses);
-        check_ptr!(signer_address_handle);
-        check_ptr!(core_signer_handle);
+    fund_from_wallet_balance(
+        RecipientScope::Owned,
+        handle,
+        amount_duffs,
+        max_fee_duffs,
+        account_index,
+        platform_account_index,
+        FundingRecipients::Fixed(addresses, addresses_count),
+        signer_address_handle,
+        core_signer_handle,
+        out_changeset,
+        on_asset_lock_built,
+        on_asset_lock_built_context,
+    )
+}
 
-        // Blocking on the runtime may panic inside a Tokio context:
-        // refused before anything is built.
-        if let Err(result) = ensure_not_on_runtime("platform-address funding") {
-            return result;
-        }
-
-        let address_map = match decode_funding_addresses(addresses, addresses_count) {
-            Ok(m) => m,
-            Err(e) => return e,
-        };
-
-        // Round-trip both handles through `usize` so the spawned future's
-        // capture is `Send + 'static` (raw pointers are `!Send`).
-        let signer_addr = signer_address_handle as usize;
-        let core_signer_addr = core_signer_handle as usize;
-        let built_callback =
-            AssetLockBuiltCallback::new(on_asset_lock_built, on_asset_lock_built_context);
-
-        let option = PLATFORM_ADDRESS_WALLET_STORAGE.with_item(handle, |wallet| {
-            let wallet_clone = wallet.clone();
-            let wallet_id = wallet.wallet_id();
-            // Pull the network from the wallet rather than threading it
-            // as an extra FFI parameter — it would be ambiguous if the
-            // two disagreed.
-            let network = wallet.network();
-            block_on_worker(async move {
-                // SAFETY: see the fn-level safety doc — both handles are
-                // pinned alive for the duration of this FFI call.
-                let address_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-                let asset_lock_signer = MnemonicResolverCoreSigner::new(
-                    core_signer_addr as *mut MnemonicResolverHandle,
-                    wallet_id,
-                    network,
-                );
-                let on_built = built_callback.map(AssetLockBuiltCallback::into_observer);
-                wallet_clone
-                    .fund_from_asset_lock(
-                        AssetLockFunding::FromWalletBalance {
-                            amount_duffs,
-                            account_index,
-                            max_fee_duffs: fee_ceiling(max_fee_duffs),
-                        },
-                        platform_account_index,
-                        address_map,
-                        // Vestigial: the Rust method retains this argument
-                        // for source compatibility and ignores it, deriving
-                        // the remainder strategy from `address_map`.
-                        Vec::new(),
-                        address_signer,
-                        &asset_lock_signer,
-                        None,
-                        observer_ref(&on_built),
-                    )
-                    .await
-            })
-        });
-        let result = unwrap_option_or_return!(option);
-        let changeset = unwrap_result_or_return!(result);
-        *out_changeset = PlatformAddressChangeSetFFI::from(&changeset);
-        PlatformWalletFFIResult::ok()
-    })
+/// Fund platform addresses of any type from a Core L1 asset lock.
+///
+/// Identical to [`platform_address_wallet_fund_from_asset_lock_signer`]
+/// except for the recipients: each names its address as a
+/// [`PlatformAddressDestinationFFI`] (the address's storage bytes, 21 or 33
+/// bytes), and the vestigial fee-strategy parameters are gone. Rust decodes
+/// every recipient and refuses a malformed one, or one named twice, with
+/// `ErrorInvalidParameter` before anything is built. The recipient rules
+/// stay `platform-wallet`'s: exactly one remainder (`has_credits = false`),
+/// every recipient a member of `platform_account_index`, the address types
+/// it supports, and those the protocol may credit (from protocol version 16
+/// not a P2PKH or P2SH address), all checked before any lock is built.
+///
+/// # Safety
+/// - `addresses` must be non-null and point to `addresses_count` valid
+///   [`PlatformAddressDestinationFundingFFI`] values, each destination's
+///   bytes readable for its length for the duration of the call. A `0`
+///   count is not dereferenced.
+/// - The handles, `out_changeset` and the callback follow
+///   [`platform_address_wallet_fund_from_asset_lock_signer`].
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer_typed(
+    handle: Handle,
+    amount_duffs: u64,
+    max_fee_duffs: u64,
+    account_index: u32,
+    platform_account_index: u32,
+    addresses: *const PlatformAddressDestinationFundingFFI,
+    addresses_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    on_asset_lock_built: AssetLockBuiltFn,
+    on_asset_lock_built_context: *mut c_void,
+) -> PlatformWalletFFIResult {
+    fund_from_wallet_balance(
+        RecipientScope::Owned,
+        handle,
+        amount_duffs,
+        max_fee_duffs,
+        account_index,
+        platform_account_index,
+        FundingRecipients::Typed(addresses, addresses_count),
+        signer_address_handle,
+        core_signer_handle,
+        out_changeset,
+        on_asset_lock_built,
+        on_asset_lock_built_context,
+    )
 }
 
 /// Resume a platform-address funding flow from an already-tracked
@@ -195,6 +202,12 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer(
 /// also first lexicographically. So the index is no longer the
 /// caller's to supply.
 ///
+/// ## Protocol version 16
+///
+/// As for [`platform_address_wallet_fund_from_asset_lock_signer`], from
+/// protocol version 16 this funds no accepted address. Use
+/// [`platform_address_wallet_resume_fund_from_asset_lock_signer_typed`].
+///
 /// # Safety
 /// - `out_point` must be a valid, non-null pointer to an
 ///   `OutPointFFI` (32-byte raw txid + u32 vout). The caller retains
@@ -215,74 +228,54 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_sig
     core_signer_handle: *mut MnemonicResolverHandle,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
-    catch_funding_panic("resumed platform-address funding", || unsafe {
-        check_ptr!(out_changeset);
-        // Sentinel first: address decoding, the wallet lookup, and the async
-        // resume-fund below are all fallible. See
-        // `PlatformAddressChangeSetFFI::empty` for the double-free rationale.
-        *out_changeset = PlatformAddressChangeSetFFI::empty();
-        check_ptr!(addresses);
-        check_ptr!(out_point);
-        check_ptr!(signer_address_handle);
-        check_ptr!(core_signer_handle);
+    fund_from_tracked_lock(
+        RecipientScope::Owned,
+        handle,
+        out_point,
+        platform_account_index,
+        FundingRecipients::Fixed(addresses, addresses_count),
+        signer_address_handle,
+        core_signer_handle,
+        out_changeset,
+    )
+}
 
-        // Blocking on the runtime may panic inside a Tokio context:
-        // refused before anything is built.
-        if let Err(result) = ensure_not_on_runtime("resumed platform-address funding") {
-            return result;
-        }
-
-        let address_map = match decode_funding_addresses(addresses, addresses_count) {
-            Ok(m) => m,
-            Err(e) => return e,
-        };
-
-        let out_point_ffi = *out_point;
-        let resume_outpoint = dashcore::OutPoint {
-            txid: dashcore::Txid::from_byte_array(out_point_ffi.txid),
-            vout: out_point_ffi.vout,
-        };
-
-        let signer_addr = signer_address_handle as usize;
-        let core_signer_addr = core_signer_handle as usize;
-
-        let option = PLATFORM_ADDRESS_WALLET_STORAGE.with_item(handle, |wallet| {
-            let wallet_clone = wallet.clone();
-            let wallet_id = wallet.wallet_id();
-            let network = wallet.network();
-            block_on_worker(async move {
-                // SAFETY: see the fn-level safety doc — both handles are
-                // pinned alive for the duration of this FFI call.
-                let address_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-                let asset_lock_signer = MnemonicResolverCoreSigner::new(
-                    core_signer_addr as *mut MnemonicResolverHandle,
-                    wallet_id,
-                    network,
-                );
-                wallet_clone
-                    .fund_from_asset_lock(
-                        AssetLockFunding::FromExistingAssetLock {
-                            out_point: resume_outpoint,
-                            consume_invitation_voucher: false,
-                        },
-                        platform_account_index,
-                        address_map,
-                        // Vestigial: see the sibling call site above.
-                        Vec::new(),
-                        address_signer,
-                        &asset_lock_signer,
-                        None,
-                        // A resume builds no new lock.
-                        None,
-                    )
-                    .await
-            })
-        });
-        let result = unwrap_option_or_return!(option);
-        let changeset = unwrap_result_or_return!(result);
-        *out_changeset = PlatformAddressChangeSetFFI::from(&changeset);
-        PlatformWalletFFIResult::ok()
-    })
+/// Resume a platform-address funding flow from an already-tracked asset
+/// lock by outpoint, to recipients of any address type.
+///
+/// Identical to
+/// [`platform_address_wallet_resume_fund_from_asset_lock_signer`] except
+/// for the recipients, which are typed as on
+/// [`platform_address_wallet_fund_from_asset_lock_signer_typed`], and the
+/// vestigial fee-strategy parameters, which are gone.
+///
+/// # Safety
+/// - `addresses` as on
+///   [`platform_address_wallet_fund_from_asset_lock_signer_typed`].
+/// - `out_point`, the handles and `out_changeset` follow
+///   [`platform_address_wallet_resume_fund_from_asset_lock_signer`].
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_signer_typed(
+    handle: Handle,
+    out_point: *const OutPointFFI,
+    platform_account_index: u32,
+    addresses: *const PlatformAddressDestinationFundingFFI,
+    addresses_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+) -> PlatformWalletFFIResult {
+    fund_from_tracked_lock(
+        RecipientScope::Owned,
+        handle,
+        out_point,
+        platform_account_index,
+        FundingRecipients::Typed(addresses, addresses_count),
+        signer_address_handle,
+        core_signer_handle,
+        out_changeset,
+    )
 }
 
 /// Decode an FFI array of `FundingAddressEntryFFI` into the
@@ -367,6 +360,12 @@ pub(super) unsafe fn decode_funding_addresses(
 /// also first lexicographically. So the index is no longer the
 /// caller's to supply.
 ///
+/// ## Protocol version 16
+///
+/// As for [`platform_address_wallet_fund_from_asset_lock_signer`], from
+/// protocol version 16 this funds no accepted address. Use
+/// [`platform_address_wallet_fund_from_asset_lock_external_signer_typed`].
+///
 /// # Safety
 /// - `addresses` must be non-null. When `addresses_count > 0` it must
 ///   point to `addresses_count` consecutive, properly aligned and
@@ -420,66 +419,68 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_s
     on_asset_lock_built: AssetLockBuiltFn,
     on_asset_lock_built_context: *mut c_void,
 ) -> PlatformWalletFFIResult {
-    catch_funding_panic("external platform-address funding", || unsafe {
-        check_ptr!(out_changeset);
-        // Sentinel first — see `platform_address_wallet_fund_from_asset_lock_signer`.
-        *out_changeset = PlatformAddressChangeSetFFI::empty();
-        check_ptr!(addresses);
-        check_ptr!(signer_address_handle);
-        check_ptr!(core_signer_handle);
+    fund_from_wallet_balance(
+        RecipientScope::External,
+        handle,
+        amount_duffs,
+        max_fee_duffs,
+        account_index,
+        platform_account_index,
+        FundingRecipients::Fixed(addresses, addresses_count),
+        signer_address_handle,
+        core_signer_handle,
+        out_changeset,
+        on_asset_lock_built,
+        on_asset_lock_built_context,
+    )
+}
 
-        // Blocking on the runtime may panic inside a Tokio context:
-        // refused before anything is built.
-        if let Err(result) = ensure_not_on_runtime("external platform-address funding") {
-            return result;
-        }
-
-        let address_map = match decode_funding_addresses(addresses, addresses_count) {
-            Ok(m) => m,
-            Err(e) => return e,
-        };
-
-        let signer_addr = signer_address_handle as usize;
-        let core_signer_addr = core_signer_handle as usize;
-        let built_callback =
-            AssetLockBuiltCallback::new(on_asset_lock_built, on_asset_lock_built_context);
-
-        let option = PLATFORM_ADDRESS_WALLET_STORAGE.with_item(handle, |wallet| {
-            let wallet_clone = wallet.clone();
-            let wallet_id = wallet.wallet_id();
-            let network = wallet.network();
-            block_on_worker(async move {
-                // SAFETY: see the fn-level safety doc — both handles are
-                // pinned alive for the duration of this FFI call.
-                let address_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-                let asset_lock_signer = MnemonicResolverCoreSigner::new(
-                    core_signer_addr as *mut MnemonicResolverHandle,
-                    wallet_id,
-                    network,
-                );
-                let on_built = built_callback.map(AssetLockBuiltCallback::into_observer);
-                wallet_clone
-                    .fund_from_asset_lock_external(
-                        AssetLockFunding::FromWalletBalance {
-                            amount_duffs,
-                            account_index,
-                            max_fee_duffs: fee_ceiling(max_fee_duffs),
-                        },
-                        platform_account_index,
-                        address_map,
-                        address_signer,
-                        &asset_lock_signer,
-                        None,
-                        observer_ref(&on_built),
-                    )
-                    .await
-            })
-        });
-        let result = unwrap_option_or_return!(option);
-        let changeset = unwrap_result_or_return!(result);
-        *out_changeset = PlatformAddressChangeSetFFI::from(&changeset);
-        PlatformWalletFFIResult::ok()
-    })
+/// Fund a THIRD PARTY's platform address, of any address type, from a Core
+/// L1 asset lock, with the caller's own address absorbing the remainder.
+///
+/// Identical to
+/// [`platform_address_wallet_fund_from_asset_lock_external_signer`] except
+/// for the recipients, which are typed as on
+/// [`platform_address_wallet_fund_from_asset_lock_signer_typed`], and the
+/// vestigial fee-strategy parameters, which are gone. The recipient rules
+/// stay `platform-wallet`'s, as on the fixed-size sibling: the explicit
+/// payees may be third parties, the remainder must be owned.
+///
+/// # Safety
+/// - `addresses` as on
+///   [`platform_address_wallet_fund_from_asset_lock_signer_typed`].
+/// - The handles, `out_changeset` and the callback follow
+///   [`platform_address_wallet_fund_from_asset_lock_external_signer`].
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_signer_typed(
+    handle: Handle,
+    amount_duffs: u64,
+    max_fee_duffs: u64,
+    account_index: u32,
+    platform_account_index: u32,
+    addresses: *const PlatformAddressDestinationFundingFFI,
+    addresses_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    on_asset_lock_built: AssetLockBuiltFn,
+    on_asset_lock_built_context: *mut c_void,
+) -> PlatformWalletFFIResult {
+    fund_from_wallet_balance(
+        RecipientScope::External,
+        handle,
+        amount_duffs,
+        max_fee_duffs,
+        account_index,
+        platform_account_index,
+        FundingRecipients::Typed(addresses, addresses_count),
+        signer_address_handle,
+        core_signer_handle,
+        out_changeset,
+        on_asset_lock_built,
+        on_asset_lock_built_context,
+    )
 }
 
 /// Resume an external-recipient platform-address funding flow from an
@@ -525,6 +526,12 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_s
 /// tried silently mis-targeted the fee whenever the remainder was not
 /// also first lexicographically. So the index is no longer the
 /// caller's to supply.
+///
+/// ## Protocol version 16
+///
+/// As for [`platform_address_wallet_fund_from_asset_lock_signer`], from
+/// protocol version 16 this funds no accepted address. Use
+/// [`platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed`].
 ///
 /// # Safety
 /// - `out_point` must be non-null, properly aligned, and point to one
@@ -576,9 +583,248 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_ext
     core_signer_handle: *mut MnemonicResolverHandle,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
-    catch_funding_panic("resumed external platform-address funding", || unsafe {
+    fund_from_tracked_lock(
+        RecipientScope::External,
+        handle,
+        out_point,
+        platform_account_index,
+        FundingRecipients::Fixed(addresses, addresses_count),
+        signer_address_handle,
+        core_signer_handle,
+        out_changeset,
+    )
+}
+
+/// Resume an external-recipient funding flow from an already-tracked asset
+/// lock by outpoint, to recipients of any address type.
+///
+/// Identical to
+/// [`platform_address_wallet_resume_fund_from_asset_lock_external_signer`]
+/// except for the recipients, which are typed as on
+/// [`platform_address_wallet_fund_from_asset_lock_signer_typed`], and the
+/// vestigial fee-strategy parameters, which are gone.
+///
+/// # Safety
+/// - `addresses` as on
+///   [`platform_address_wallet_fund_from_asset_lock_signer_typed`].
+/// - `out_point`, the handles and `out_changeset` follow
+///   [`platform_address_wallet_resume_fund_from_asset_lock_external_signer`].
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed(
+    handle: Handle,
+    out_point: *const OutPointFFI,
+    platform_account_index: u32,
+    addresses: *const PlatformAddressDestinationFundingFFI,
+    addresses_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+) -> PlatformWalletFFIResult {
+    fund_from_tracked_lock(
+        RecipientScope::External,
+        handle,
+        out_point,
+        platform_account_index,
+        FundingRecipients::Typed(addresses, addresses_count),
+        signer_address_handle,
+        core_signer_handle,
+        out_changeset,
+    )
+}
+
+/// The recipient array an export was handed, decoded inside the export's
+/// panic guard by [`FundingRecipients::decode`].
+#[derive(Clone, Copy)]
+enum FundingRecipients {
+    /// [`FundingAddressEntryFFI`] rows, P2PKH only.
+    Fixed(*const FundingAddressEntryFFI, usize),
+    /// [`PlatformAddressDestinationFundingFFI`] rows, any address type.
+    Typed(*const PlatformAddressDestinationFundingFFI, usize),
+}
+
+impl FundingRecipients {
+    fn is_null(&self) -> bool {
+        match self {
+            Self::Fixed(addresses, _) => addresses.is_null(),
+            Self::Typed(addresses, _) => addresses.is_null(),
+        }
+    }
+
+    /// # Safety
+    /// The array must satisfy its export's `addresses` contract.
+    unsafe fn decode(
+        self,
+    ) -> Result<BTreeMap<PlatformAddress, Option<dpp::fee::Credits>>, PlatformWalletFFIResult> {
+        match self {
+            Self::Fixed(addresses, count) => decode_funding_addresses(addresses, count),
+            Self::Typed(addresses, count) => {
+                parse_destination_fundings(addresses, count).map_err(|e| {
+                    PlatformWalletFFIResult::err(
+                        PlatformWalletFFIResultCode::ErrorInvalidParameter,
+                        e,
+                    )
+                })
+            }
+        }
+    }
+}
+
+/// Which recipient rule an export asks `platform-wallet` to enforce, chosen
+/// by which export the host calls and never by a row.
+#[derive(Clone, Copy)]
+enum RecipientScope {
+    /// Every recipient belongs to `platform_account_index`
+    /// (`PlatformAddressWallet::fund_from_asset_lock`).
+    Owned,
+    /// Explicit-amount recipients may be third parties; the remainder still
+    /// belongs to `platform_account_index`
+    /// (`PlatformAddressWallet::fund_from_asset_lock_external`).
+    External,
+}
+
+/// Body of the exports that fund from a new lock built out of the wallet's
+/// balance.
+///
+/// # Safety
+/// As [`platform_address_wallet_fund_from_asset_lock_signer`], with
+/// `addresses` per its export.
+#[allow(clippy::too_many_arguments)]
+unsafe fn fund_from_wallet_balance(
+    scope: RecipientScope,
+    handle: Handle,
+    amount_duffs: u64,
+    max_fee_duffs: u64,
+    account_index: u32,
+    platform_account_index: u32,
+    addresses: FundingRecipients,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    on_asset_lock_built: AssetLockBuiltFn,
+    on_asset_lock_built_context: *mut c_void,
+) -> PlatformWalletFFIResult {
+    let operation = match scope {
+        RecipientScope::Owned => "platform-address funding",
+        RecipientScope::External => "external platform-address funding",
+    };
+    catch_funding_panic(operation, || unsafe {
         check_ptr!(out_changeset);
-        // Sentinel first — see `platform_address_wallet_fund_from_asset_lock_signer`.
+        // Sentinel first: address decoding, the wallet lookup, and the async
+        // fund below are all fallible. See `PlatformAddressChangeSetFFI::empty`
+        // for the double-free rationale.
+        *out_changeset = PlatformAddressChangeSetFFI::empty();
+        check_ptr!(addresses);
+        check_ptr!(signer_address_handle);
+        check_ptr!(core_signer_handle);
+
+        // Blocking on the runtime may panic inside a Tokio context:
+        // refused before anything is built.
+        if let Err(result) = ensure_not_on_runtime(operation) {
+            return result;
+        }
+
+        let address_map = match addresses.decode() {
+            Ok(m) => m,
+            Err(e) => return e,
+        };
+
+        // Round-trip both handles through `usize` so the spawned future's
+        // capture is `Send + 'static` (raw pointers are `!Send`).
+        let signer_addr = signer_address_handle as usize;
+        let core_signer_addr = core_signer_handle as usize;
+        let built_callback =
+            AssetLockBuiltCallback::new(on_asset_lock_built, on_asset_lock_built_context);
+
+        let option = PLATFORM_ADDRESS_WALLET_STORAGE.with_item(handle, |wallet| {
+            let wallet_clone = wallet.clone();
+            let wallet_id = wallet.wallet_id();
+            // Pull the network from the wallet rather than threading it
+            // as an extra FFI parameter: it would be ambiguous if the
+            // two disagreed.
+            let network = wallet.network();
+            block_on_worker(async move {
+                // SAFETY: see the fn-level safety doc: both handles are
+                // pinned alive for the duration of this FFI call.
+                let address_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+                let asset_lock_signer = MnemonicResolverCoreSigner::new(
+                    core_signer_addr as *mut MnemonicResolverHandle,
+                    wallet_id,
+                    network,
+                );
+                let on_built = built_callback.map(AssetLockBuiltCallback::into_observer);
+                let funding = AssetLockFunding::FromWalletBalance {
+                    amount_duffs,
+                    account_index,
+                    max_fee_duffs: fee_ceiling(max_fee_duffs),
+                };
+                match scope {
+                    RecipientScope::Owned => {
+                        wallet_clone
+                            .fund_from_asset_lock(
+                                funding,
+                                platform_account_index,
+                                address_map,
+                                // Vestigial: the Rust method retains this
+                                // argument for source compatibility and
+                                // ignores it, deriving the remainder strategy
+                                // from `address_map`.
+                                Vec::new(),
+                                address_signer,
+                                &asset_lock_signer,
+                                None,
+                                observer_ref(&on_built),
+                            )
+                            .await
+                    }
+                    RecipientScope::External => {
+                        wallet_clone
+                            .fund_from_asset_lock_external(
+                                funding,
+                                platform_account_index,
+                                address_map,
+                                address_signer,
+                                &asset_lock_signer,
+                                None,
+                                observer_ref(&on_built),
+                            )
+                            .await
+                    }
+                }
+            })
+        });
+        let result = unwrap_option_or_return!(option);
+        let changeset = unwrap_result_or_return!(result);
+        *out_changeset = PlatformAddressChangeSetFFI::from(&changeset);
+        PlatformWalletFFIResult::ok()
+    })
+}
+
+/// Body of the exports that resume a funding from a tracked lock.
+///
+/// # Safety
+/// As [`platform_address_wallet_resume_fund_from_asset_lock_signer`], with
+/// `addresses` per its export.
+#[allow(clippy::too_many_arguments)]
+unsafe fn fund_from_tracked_lock(
+    scope: RecipientScope,
+    handle: Handle,
+    out_point: *const OutPointFFI,
+    platform_account_index: u32,
+    addresses: FundingRecipients,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+) -> PlatformWalletFFIResult {
+    let operation = match scope {
+        RecipientScope::Owned => "resumed platform-address funding",
+        RecipientScope::External => "resumed external platform-address funding",
+    };
+    catch_funding_panic(operation, || unsafe {
+        check_ptr!(out_changeset);
+        // Sentinel first: address decoding, the wallet lookup, and the async
+        // resume-fund below are all fallible. See
+        // `PlatformAddressChangeSetFFI::empty` for the double-free rationale.
         *out_changeset = PlatformAddressChangeSetFFI::empty();
         check_ptr!(addresses);
         check_ptr!(out_point);
@@ -587,11 +833,11 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_ext
 
         // Blocking on the runtime may panic inside a Tokio context:
         // refused before anything is built.
-        if let Err(result) = ensure_not_on_runtime("resumed external platform-address funding") {
+        if let Err(result) = ensure_not_on_runtime(operation) {
             return result;
         }
 
-        let address_map = match decode_funding_addresses(addresses, addresses_count) {
+        let address_map = match addresses.decode() {
             Ok(m) => m,
             Err(e) => return e,
         };
@@ -610,7 +856,7 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_ext
             let wallet_id = wallet.wallet_id();
             let network = wallet.network();
             block_on_worker(async move {
-                // SAFETY: see the fn-level safety doc — both handles are
+                // SAFETY: see the fn-level safety doc: both handles are
                 // pinned alive for the duration of this FFI call.
                 let address_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
                 let asset_lock_signer = MnemonicResolverCoreSigner::new(
@@ -618,21 +864,42 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_ext
                     wallet_id,
                     network,
                 );
-                wallet_clone
-                    .fund_from_asset_lock_external(
-                        AssetLockFunding::FromExistingAssetLock {
-                            out_point: resume_outpoint,
-                            consume_invitation_voucher: false,
-                        },
-                        platform_account_index,
-                        address_map,
-                        address_signer,
-                        &asset_lock_signer,
-                        None,
-                        // A resume builds no new lock.
-                        None,
-                    )
-                    .await
+                let funding = AssetLockFunding::FromExistingAssetLock {
+                    out_point: resume_outpoint,
+                    consume_invitation_voucher: false,
+                };
+                match scope {
+                    RecipientScope::Owned => {
+                        wallet_clone
+                            .fund_from_asset_lock(
+                                funding,
+                                platform_account_index,
+                                address_map,
+                                // Vestigial: see `fund_from_wallet_balance`.
+                                Vec::new(),
+                                address_signer,
+                                &asset_lock_signer,
+                                None,
+                                // A resume builds no new lock.
+                                None,
+                            )
+                            .await
+                    }
+                    RecipientScope::External => {
+                        wallet_clone
+                            .fund_from_asset_lock_external(
+                                funding,
+                                platform_account_index,
+                                address_map,
+                                address_signer,
+                                &asset_lock_signer,
+                                None,
+                                // A resume builds no new lock.
+                                None,
+                            )
+                            .await
+                    }
+                }
             })
         });
         let result = unwrap_option_or_return!(option);
@@ -657,6 +924,96 @@ mod tests {
             has_balance: balance.is_some(),
             balance: balance.unwrap_or(0),
         }
+    }
+
+    fn typed_funding(address: &[u8], credits: Option<u64>) -> PlatformAddressDestinationFundingFFI {
+        PlatformAddressDestinationFundingFFI {
+            destination: PlatformAddressDestinationFFI {
+                bytes: address.as_ptr(),
+                len: address.len(),
+            },
+            has_credits: credits.is_some(),
+            credits: credits.unwrap_or(0),
+        }
+    }
+
+    /// Typed recipients decode to the map the wallet takes, whatever their
+    /// storage length, and a malformed one is refused at the boundary with
+    /// `ErrorInvalidParameter` and no wallet involved.
+    #[test]
+    fn should_decode_typed_recipients_and_refuse_a_malformed_one() {
+        let remainder = PlatformAddress::P2pqkh([0x0A; 32]).to_bytes();
+        let payee = PlatformAddress::P2pkh([0xBB; 20]).to_bytes();
+        let rows = [
+            typed_funding(&payee, Some(500)),
+            typed_funding(&remainder, None),
+        ];
+        let map = unsafe { FundingRecipients::Typed(rows.as_ptr(), rows.len()).decode() }
+            .expect("valid typed recipients decode");
+        assert_eq!(map[&PlatformAddress::P2pqkh([0x0A; 32])], None);
+        assert_eq!(map[&PlatformAddress::P2pkh([0xBB; 20])], Some(500));
+
+        let short = &remainder[..21];
+        let rows = [typed_funding(short, None)];
+        let err = unsafe { FundingRecipients::Typed(rows.as_ptr(), rows.len()).decode() }
+            .expect_err("a P2PQKH type byte with a 20-byte hash is no address");
+        assert_eq!(err.code, PlatformWalletFFIResultCode::ErrorInvalidParameter);
+    }
+
+    /// A P2PQKH recipient passes the typed export and reaches
+    /// `platform-wallet`'s recipient pre-flight, which is where the rules
+    /// live: today it accepts P2PKH recipients only, so it refuses this one
+    /// with its own error, before any lock is built and without the signers
+    /// being asked for anything.
+    #[test]
+    fn should_hand_a_p2pqkh_recipient_to_the_wallet_pre_flight() {
+        let manager = crate::test_fixtures::mock_manager();
+        let wallet = crate::runtime::runtime().block_on(async {
+            manager
+                .create_wallet_from_seed_bytes(
+                    dashcore::Network::Testnet,
+                    &[42; 64],
+                    key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
+                    Some(0),
+                )
+                .await
+                .expect("create wallet")
+        });
+        let handle = PLATFORM_ADDRESS_WALLET_STORAGE.insert(wallet.platform().clone());
+        let remainder = PlatformAddress::P2pqkh([0x0A; 32]).to_bytes();
+        let rows = [typed_funding(&remainder, None)];
+        let signer = crate::test_fixtures::refusing_signer();
+        let core_signer = std::ptr::NonNull::<MnemonicResolverHandle>::dangling().as_ptr();
+        let mut changeset = PlatformAddressChangeSetFFI::empty();
+        let result = unsafe {
+            platform_address_wallet_fund_from_asset_lock_signer_typed(
+                handle,
+                100_000,
+                u64::MAX,
+                0,
+                0,
+                rows.as_ptr(),
+                rows.len(),
+                signer,
+                core_signer,
+                &mut changeset,
+                None,
+                std::ptr::null_mut(),
+            )
+        };
+        PLATFORM_ADDRESS_WALLET_STORAGE.remove(handle);
+        unsafe { rs_sdk_ffi::dash_sdk_signer_destroy(signer) };
+        assert!(changeset.updated.is_null());
+        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }.to_string_lossy();
+        assert_ne!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            "{message}"
+        );
+        assert!(
+            message.contains("Only P2PKH addresses are supported"),
+            "{message}"
+        );
     }
 
     /// `decode_funding_addresses` is a pure marshalling step: the array
@@ -739,6 +1096,8 @@ mod tests {
         });
         let handle = PLATFORM_ADDRESS_WALLET_STORAGE.insert(wallet.platform().clone());
         let entries = [entry(0, 0x0A, None)];
+        let typed_address = PlatformAddress::P2pkh([0x0A; 20]).to_bytes();
+        let typed_entries = [typed_funding(&typed_address, None)];
         let out_point = OutPointFFI {
             txid: [1; 32],
             vout: 0,
@@ -755,6 +1114,16 @@ mod tests {
             platform_address_wallet_resume_fund_from_asset_lock_signer
                 as unsafe extern "C" fn(_, _, _, _, _, _, _, _, _, _) -> _,
             platform_address_wallet_resume_fund_from_asset_lock_external_signer,
+        ];
+        let fresh_typed = [
+            platform_address_wallet_fund_from_asset_lock_signer_typed
+                as unsafe extern "C" fn(_, _, _, _, _, _, _, _, _, _, _, _) -> _,
+            platform_address_wallet_fund_from_asset_lock_external_signer_typed,
+        ];
+        let resumed_typed = [
+            platform_address_wallet_resume_fund_from_asset_lock_signer_typed
+                as unsafe extern "C" fn(_, _, _, _, _, _, _, _) -> _,
+            platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed,
         ];
         let mut call_all = |panic: bool| {
             let mut results = Vec::new();
@@ -796,6 +1165,40 @@ mod tests {
                     )
                 });
             }
+            for export in fresh_typed {
+                PANIC_ON_NEXT_USE.with(|flag| flag.set(panic));
+                results.push(unsafe {
+                    export(
+                        handle,
+                        100_000,
+                        u64::MAX,
+                        0,
+                        0,
+                        typed_entries.as_ptr(),
+                        typed_entries.len(),
+                        signer,
+                        core_signer,
+                        &mut changeset,
+                        None,
+                        std::ptr::null_mut(),
+                    )
+                });
+            }
+            for export in resumed_typed {
+                PANIC_ON_NEXT_USE.with(|flag| flag.set(panic));
+                results.push(unsafe {
+                    export(
+                        handle,
+                        &out_point,
+                        0,
+                        typed_entries.as_ptr(),
+                        typed_entries.len(),
+                        signer,
+                        core_signer,
+                        &mut changeset,
+                    )
+                });
+            }
             results
         };
         let results: Vec<PlatformWalletFFIResult> = call_all(true);
@@ -804,8 +1207,8 @@ mod tests {
             .block_on(async { call_all(false) });
         PLATFORM_ADDRESS_WALLET_STORAGE.remove(handle);
         assert!(changeset.updated.is_null());
-        assert_eq!(results.len(), 4);
-        assert_eq!(refused.len(), 4);
+        assert_eq!(results.len(), 8);
+        assert_eq!(refused.len(), 8);
         for result in refused {
             assert_eq!(
                 result.code,

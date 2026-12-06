@@ -610,7 +610,7 @@ pub(crate) fn retain_coverage_for_held_accounts(
             (
                 Identifier::from(key.user_identity_id),
                 Identifier::from(key.friend_identity_id),
-                key.index,
+                key.index.get(),
             )
         })
         .collect();

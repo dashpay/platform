@@ -1,5 +1,6 @@
 mod v0;
 mod v1;
+pub(in crate::drive::address_funds::estimated_costs) mod v2;
 
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
@@ -25,6 +26,9 @@ impl Drive {
     ///   formula would change fees for already-applied state.
     /// - **v1** (protocol v12+) uses `AllItemsWithSumItem(...)` so the
     ///   sum_value byte cost is included. Unblocked by grovedb #674.
+    /// - **v2** (protocol v16+) describes the leaves with the 33 byte key of a
+    ///   `P2pqkh` address, and the `AddressBalances` layer with the tree of the
+    ///   stored public keys beside the tree of the balances.
     ///
     /// # Parameters
     /// - `estimated_costs_only_with_layer_info`: A mutable reference to an `EstimatedLayers` storing
@@ -56,9 +60,15 @@ impl Drive {
                 );
                 Ok(())
             }
+            2 => {
+                Self::add_estimation_costs_for_address_balance_update_v2(
+                    estimated_costs_only_with_layer_info,
+                );
+                Ok(())
+            }
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "add_estimation_costs_for_address_balance_update".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }

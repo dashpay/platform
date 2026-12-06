@@ -23,12 +23,13 @@ mod tests {
     // Helper Functions (transition-specific)
     // ==========================================
 
-    /// Create a dummy PlatformAddress for the output.
+    /// Create a dummy PlatformAddress for the output: a P2PQKH address, since from protocol
+    /// version 16 a transition may not credit a P2PKH or a P2SH address.
     fn create_output_address() -> PlatformAddress {
-        let mut hash = [0u8; 20];
+        let mut hash = [0u8; 32];
         hash[0] = 42;
-        hash[19] = 42;
-        PlatformAddress::P2pkh(hash)
+        hash[31] = 42;
+        PlatformAddress::P2pqkh(hash)
     }
 
     /// Minimum unshield fee for `num_actions`, sourced from the canonical
@@ -731,7 +732,7 @@ mod tests {
             insert_anchor_into_state(&platform, &anchor_bytes);
 
             // ATTACK: Use a completely different output address
-            let attacker_address = PlatformAddress::P2pkh([0xAA; 20]);
+            let attacker_address = PlatformAddress::P2pqkh([0xAA; 32]);
 
             let transition = create_unshield_transition(
                 attacker_address, // ATTACKER's address, not the original recipient

@@ -11,7 +11,7 @@ use crate::changeset::ShieldedRecipientRaw;
 use dashcore::Address as DashAddress;
 use dashcore::{OutPoint, Transaction, TxOut};
 use key_wallet::account::AccountType;
-use key_wallet::bip32::DerivationPath;
+use key_wallet::bip32::{ChildIndex, DerivationPath};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::signer::ExtendedPubKeySigner;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::{
@@ -233,6 +233,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 "a fee ceiling is enforced only by the funded asset-lock pipeline".to_string(),
             ));
         }
+        let source_index = asset_lock_child_index(source_index, "funding account index")?;
+        let identity_index = asset_lock_child_index(identity_index, "identity index")?;
         let (transaction, path, token, accounts, pin, _funding_pools, _fee) = self
             .build_asset_lock_transaction_fenced(
                 amount,
@@ -276,9 +278,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         amount: AssetLockBuildAmount,
         funding_sources: &[AccountTypePreference],
-        source_index: u32,
+        source_index: ChildIndex,
         funding_type: AssetLockFundingType,
-        identity_index: u32,
+        identity_index: ChildIndex,
         signer: &S,
     ) -> Result<
         (
@@ -495,7 +497,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     fn peek_next_funding_address(
         wallet_info: &mut ManagedWalletInfo,
         funding_type: AssetLockFundingType,
-        identity_index: u32,
+        identity_index: ChildIndex,
         issuance_floors: &BTreeMap<AccountType, u32>,
     ) -> Result<DashAddress, PlatformWalletError> {
         let managed_account = match funding_type {
@@ -603,7 +605,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     fn release_discarded_funding_index(
         wallet_info: &mut ManagedWalletInfo,
         funding_type: AssetLockFundingType,
-        identity_index: u32,
+        identity_index: ChildIndex,
         path: &DerivationPath,
     ) {
         let account_type = funding_account_type(funding_type, identity_index);
@@ -680,7 +682,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         wallet: &mut Wallet,
         info: &mut PlatformWalletInfo,
-        identity_index: u32,
+        identity_index: ChildIndex,
         signer: &S,
     ) -> Result<(), PlatformWalletError> {
         let account_type = AccountType::IdentityTopUp {
@@ -709,12 +711,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 // External-signable wallet (production): no root key at
                 // rest — derive the hardened account xpub through the
                 // external signer, then insert it explicitly.
-                let path = account_type.derivation_path(wallet.network).map_err(|e| {
-                    PlatformWalletError::AssetLockTransaction(format!(
-                        "Failed to compute identity top-up derivation path for index {}: {}",
-                        identity_index, e
-                    ))
-                })?;
+                let path = account_type.derivation_path(wallet.network);
                 let account_xpub = signer.extended_public_key(&path).await.map_err(|e| {
                     PlatformWalletError::AssetLockTransaction(format!(
                         "Failed to derive identity top-up account xpub for index {} via signer: {}",
@@ -1003,7 +1000,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         self.create_funded_asset_lock_proof_pooled(
             amount,
             &[AccountTypePreference::from(funding_account)],
-            funding_account.account_index(),
+            funding_account.account_index().get(),
             funding_type,
             identity_index,
             shielded_recipient,
@@ -1221,6 +1218,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
     ) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
+        let source_index = asset_lock_child_index(source_index, "funding account index")?;
+        let identity_index = asset_lock_child_index(identity_index, "identity index")?;
         if operation.is_some() {
             self.require_wallet_drain_persistence()?;
         }
@@ -1487,9 +1486,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             operation_id: operation.map(|context| context.operation_id),
             out_point,
             transaction: tx.clone(),
-            account_index: source_index,
+            account_index: source_index.get(),
             funding_type,
-            identity_index,
+            identity_index: identity_index.get(),
             amount: locked_amount_duffs,
             status: AssetLockStatus::Built,
             proof: None,
@@ -1871,6 +1870,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 }
 
+/// `index` as a BIP32 child index. One of 2^31 or above names no account, so
+/// the build is refused before anything is reserved.
+fn asset_lock_child_index(index: u32, name: &str) -> Result<ChildIndex, PlatformWalletError> {
+    ChildIndex::new(index).map_err(|e| {
+        PlatformWalletError::AssetLockTransaction(format!("Invalid {name} {index}: {e}"))
+    })
+}
+
 /// Map a key-wallet [`AssetLockError`] to a [`PlatformWalletError`], promoting
 /// every coin-selection shortfall shape to the typed
 /// [`PlatformWalletError::AssetLockInsufficientFunds`] so callers get one
@@ -1949,7 +1956,7 @@ mod tests {
     use dashcore::OutPoint;
     use key_wallet::account::account_type::StandardAccountType;
     use key_wallet::account::AccountType;
-    use key_wallet::bip32::{ChildNumber, DerivationPath};
+    use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
     use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
     use key_wallet::managed_account::transaction_record::{
         TransactionDirection, TransactionRecord,
@@ -2056,7 +2063,7 @@ mod tests {
         let next = AssetLockManager::<AlwaysOkBroadcaster>::peek_next_funding_address(
             &mut info,
             AssetLockFundingType::IdentityInvitation,
-            0,
+            ChildIndex::ZERO,
             &stats.funding_issuance_floors,
         );
 
@@ -2656,7 +2663,7 @@ mod tests {
             .core_wallet
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("BIP-44 managed account 0")
             .utxos;
         assert_eq!(
@@ -3119,7 +3126,9 @@ mod tests {
         manager
             .resolve_funding_with_is_timeout_fallback(
                 AssetLockFunding::DrainAccountBalance {
-                    account: AssetLockFundingAccount::CoinJoin { account_index: 0 },
+                    account: AssetLockFundingAccount::CoinJoin {
+                        account_index: ChildIndex::ZERO,
+                    },
                     minimum_lock_duffs: Some(1),
                 },
                 AssetLockFundingType::AssetLockShieldedAddressTopUp,
@@ -4900,7 +4909,7 @@ mod tests {
         TransactionRecord::new(
             transaction,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::InstantSend(
@@ -5423,7 +5432,7 @@ mod tests {
                 info.core_wallet
                     .accounts
                     .standard_bip44_accounts
-                    .get_mut(&0)
+                    .get_mut(&ChildIndex::ZERO)
                     .expect("BIP44 account 0")
                     .transactions_mut()
                     .remove(&transaction.txid());
@@ -5994,7 +6003,7 @@ mod tests {
         assert_eq!(manager.broadcaster.calls(), 1);
         assert_eq!(
             path.into_iter().last(),
-            Some(&ChildNumber::from_normal_idx(0).expect("index 0")),
+            Some(&ChildNumber::Normal(ChildIndex::ZERO)),
             "the lock reuses the funding index the refusals handed back"
         );
     }
@@ -6044,11 +6053,11 @@ mod tests {
         let index = |path: &DerivationPath| path.into_iter().last().copied();
         assert_eq!(
             index(&published),
-            Some(ChildNumber::from_normal_idx(0).expect("index 0"))
+            Some(ChildNumber::Normal(ChildIndex::ZERO))
         );
         assert_eq!(
             index(&next),
-            Some(ChildNumber::from_normal_idx(1).expect("index 1"))
+            Some(ChildNumber::Normal(ChildIndex::new_const(1)))
         );
     }
 
@@ -7017,7 +7026,7 @@ mod tests {
         *persistence.record.lock().unwrap() = Some(TransactionRecord::new(
             transaction,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::InstantSend(InstantLock::default()),

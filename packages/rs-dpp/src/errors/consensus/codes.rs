@@ -130,6 +130,7 @@ impl ErrorWithCode for BasicError {
             Self::ContractError(DataContractError::DecodedValueBudgetExceeded(_)) => 10283,
             Self::InvalidDocumentTypeDefinitionError(_) => 10284,
             Self::DataContractMaxSerializedSizeExceededError(_) => 10285,
+            Self::DataContractExpandedDefinitionsSizeExceededError(_) => 10286,
 
             // Group Errors: 10350-10399
             Self::GroupPositionDoesNotExistError(_) => 10350,
@@ -282,6 +283,7 @@ impl ErrorWithCode for BasicError {
             Self::ShieldedInvalidDenominationError(_) => 10827,
             Self::InvalidTokenDistributionEpochIntervalTooShortError(_) => 10828,
             Self::InvalidTokenOncePerIdentityDistributionAmountError(_) => 10829,
+            Self::DeprecatedPlatformAddressTypeError(_) => 10830,
 
             // Contract Moderation Errors: 10900-10949
             Self::InvalidContractModerationConfigError(_) => 10900,

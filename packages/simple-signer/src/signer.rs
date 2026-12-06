@@ -1,7 +1,9 @@
 use async_trait::async_trait;
 use base64::prelude::BASE64_STANDARD;
 use base64::Engine;
-use dpp::address_funds::{AddressWitness, PlatformAddress};
+use dpp::address_funds::{
+    AddressPublicKey, AddressWitness, P2pqkhWitnessForm, PlatformAddress, P2PQKH_HASH_SIZE,
+};
 use dpp::bincode::{Decode, Encode};
 
 use dpp::bls;
@@ -23,6 +25,9 @@ use std::collections::BTreeMap;
 use std::fmt::{Debug, Formatter};
 
 /// This simple signer is only to be used in tests
+///
+/// Persisted strategies (`strategy-tests`) carry it in a format of their own that older
+/// binaries read in full or refuse: a field added here needs a new version of that format.
 #[derive(Default, Clone, PartialEq, Encode, Decode)]
 pub struct SimpleSigner {
     /// Private keys is a map from the public key to the Private key bytes
@@ -34,6 +39,13 @@ pub struct SimpleSigner {
     pub address_private_keys: BTreeMap<[u8; 20], [u8; 32]>,
     /// Address private keys to be added at the end of a block
     pub address_private_keys_in_creation: BTreeMap<[u8; 20], [u8; 32]>,
+
+    /// Maps the hash of a `P2pqkh` address (32 bytes) to the type and the private key
+    /// (32 bytes) of the post-quantum key the address is the hash of
+    pub p2pqkh_address_private_keys: BTreeMap<[u8; P2PQKH_HASH_SIZE], (KeyType, [u8; 32])>,
+    /// `P2pqkh` address private keys to be added at the end of a block
+    pub p2pqkh_address_private_keys_in_creation:
+        BTreeMap<[u8; P2PQKH_HASH_SIZE], (KeyType, [u8; 32])>,
 }
 
 impl Debug for SimpleSigner {
@@ -92,6 +104,8 @@ impl SimpleSigner {
         self.private_keys.append(&mut self.private_keys_in_creation);
         self.address_private_keys
             .append(&mut self.address_private_keys_in_creation);
+        self.p2pqkh_address_private_keys
+            .append(&mut self.p2pqkh_address_private_keys_in_creation);
     }
 
     /// Generate a new random ECDSA keypair and corresponding P2PKH address hash,
@@ -117,6 +131,47 @@ impl SimpleSigner {
             .insert(address_hash, *secret_key.to_bytes());
 
         PlatformAddress::P2pkh(address_hash)
+    }
+
+    /// Generate a new random ML-DSA-65 key pair and the `P2pqkh` address of its public key,
+    /// store the private key so this signer can spend from the address, and return the
+    /// address. The key pair comes from 32 bytes of `rng`, as many as
+    /// [`Self::add_random_address_key`] takes.
+    ///
+    /// The signer spends from the address with a witness that carries the public key and does
+    /// not ask to store it (`AddressWitness::P2pqkh` with `store_public_key` unset).
+    ///
+    /// This is only for tests.
+    ///
+    /// # Errors
+    /// As `AddressPublicKey::from_private_key`, which gives a key pair for any 32 byte seed.
+    // The error is dpp's, as the signer's other methods return it.
+    #[allow(clippy::result_large_err)]
+    pub fn add_random_p2pqkh_address_key<R: RngCore + ?Sized>(
+        &mut self,
+        rng: &mut R,
+    ) -> Result<PlatformAddress, ProtocolError> {
+        let mut private_key = [0u8; 32];
+        rng.fill_bytes(&mut private_key);
+        let public_key = AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &private_key)?;
+        let address_hash = public_key.hash();
+
+        // Added at the end of the block, like the keys of the other address types.
+        self.p2pqkh_address_private_keys_in_creation
+            .insert(address_hash, (KeyType::ML_DSA_65, private_key));
+
+        Ok(PlatformAddress::P2pqkh(address_hash))
+    }
+
+    /// The type and the private key of the key the `P2pqkh` address of `hash` is the hash of,
+    /// when this signer holds it.
+    fn p2pqkh_address_private_key(
+        &self,
+        hash: &[u8; P2PQKH_HASH_SIZE],
+    ) -> Option<&(KeyType, [u8; 32])> {
+        self.p2pqkh_address_private_keys
+            .get(hash)
+            .or_else(|| self.p2pqkh_address_private_keys_in_creation.get(hash))
     }
 }
 
@@ -272,12 +327,32 @@ impl Signer<PlatformAddress> for SimpleSigner {
                     "P2SH addresses not supported".to_string(),
                 ));
             }
+            // The signature of the witness `sign_create_witness` makes, which carries the
+            // public key.
+            PlatformAddress::P2pqkh(hash) => {
+                let (key_type, private_key) = self
+                    .p2pqkh_address_private_key(hash)
+                    .ok_or_else(|| missing_address_key(address))?;
+                return AddressPublicKey::sign_witness(
+                    *key_type,
+                    private_key,
+                    P2pqkhWitnessForm::CarriesPublicKey,
+                    data,
+                )
+                .map(Into::into);
+            }
+            // This signer holds no key sets.
+            PlatformAddress::P2pqsh(_) => {
+                return Err(ProtocolError::Generic(
+                    "P2PQSH addresses not supported".to_string(),
+                ));
+            }
         };
         let private_key = self
             .address_private_keys
             .get(hash)
             .or_else(|| self.address_private_keys_in_creation.get(hash))
-            .ok_or(format!("No private key found for address {:?}", address))?;
+            .ok_or_else(|| missing_address_key(address))?;
 
         let signature = signer::sign(data, private_key)?;
         Ok(signature.to_vec().into())
@@ -288,12 +363,23 @@ impl Signer<PlatformAddress> for SimpleSigner {
         key: &PlatformAddress,
         data: &[u8],
     ) -> Result<AddressWitness, ProtocolError> {
-        // First, sign the data to get the signature
-        let signature = self.sign(key, data).await?;
         match key {
-            PlatformAddress::P2pkh(_) => Ok(AddressWitness::P2pkh { signature }),
+            PlatformAddress::P2pkh(_) => Ok(AddressWitness::P2pkh {
+                signature: self.sign(key, data).await?,
+            }),
             PlatformAddress::P2sh(_) => Err(ProtocolError::Generic(
                 "P2SH addresses not supported".to_string(),
+            )),
+            // The witness carries the public key and does not ask to store it, so it is valid
+            // whatever is stored for the address.
+            PlatformAddress::P2pqkh(hash) => {
+                let (key_type, private_key) = self
+                    .p2pqkh_address_private_key(hash)
+                    .ok_or_else(|| missing_address_key(key))?;
+                AddressWitness::p2pqkh_from_private_key(*key_type, private_key, data, false)
+            }
+            PlatformAddress::P2pqsh(_) => Err(ProtocolError::Generic(
+                "P2PQSH addresses not supported".to_string(),
             )),
         }
     }
@@ -305,9 +391,15 @@ impl Signer<PlatformAddress> for SimpleSigner {
                 .get(hash)
                 .or_else(|| self.address_private_keys_in_creation.get(hash))
                 .is_some(),
-            PlatformAddress::P2sh(_) => false,
+            PlatformAddress::P2pqkh(hash) => self.p2pqkh_address_private_key(hash).is_some(),
+            PlatformAddress::P2sh(_) | PlatformAddress::P2pqsh(_) => false,
         }
     }
+}
+
+/// The refusal for an address this signer holds no private key for.
+fn missing_address_key(address: &PlatformAddress) -> ProtocolError {
+    ProtocolError::Generic(format!("No private key found for address {:?}", address))
 }
 
 #[cfg(test)]
@@ -319,19 +411,23 @@ mod tests {
     use std::future::Future;
 
     /// Runs a signing call to its end. `SimpleSigner` awaits nothing, so one poll finishes it.
+    fn finish_now<T>(signing: impl Future<Output = T>) -> T {
+        let mut signing = std::pin::pin!(signing);
+        match signing
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        {
+            std::task::Poll::Ready(result) => result,
+            std::task::Poll::Pending => panic!("expected signing to finish at once"),
+        }
+    }
+
     fn sign_now(
         signer: &SimpleSigner,
         key: &IdentityPublicKey,
         data: &[u8],
     ) -> Result<BinaryData, Box<ProtocolError>> {
-        let mut signing = std::pin::pin!(signer.sign(key, data));
-        match signing
-            .as_mut()
-            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
-        {
-            std::task::Poll::Ready(result) => result.map_err(Box::new),
-            std::task::Poll::Pending => panic!("expected signing to finish at once"),
-        }
+        finish_now(signer.sign(key, data)).map_err(Box::new)
     }
 
     fn key_of(key_type: KeyType, data: Vec<u8>) -> IdentityPublicKey {
@@ -415,5 +511,122 @@ mod tests {
             );
             assert_eq!(rng.next_u64(), expected_rng.next_u64());
         }
+    }
+
+    /// A `P2pqkh` address key is an ML-DSA-65 key pair from 32 bytes of the rng, as many as a
+    /// `P2pkh` address key takes, so a seeded run draws the same values after either.
+    #[test]
+    fn should_derive_a_p2pqkh_address_key_from_32_bytes_of_the_rng() {
+        for seed in 0..8 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let mut expected_rng = rng.clone();
+            let mut private_key = [0; 32];
+            expected_rng.fill_bytes(&mut private_key);
+            let expected_address =
+                AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &private_key)
+                    .expect("expected a key pair")
+                    .address();
+            let mut signer = SimpleSigner::default();
+            let address = signer
+                .add_random_p2pqkh_address_key(&mut rng)
+                .expect("expected an address");
+            assert_eq!(address, expected_address);
+            let PlatformAddress::P2pqkh(hash) = address else {
+                panic!("expected a P2pqkh address, got {address}");
+            };
+            assert_eq!(
+                signer.p2pqkh_address_private_keys_in_creation[&hash],
+                (KeyType::ML_DSA_65, private_key)
+            );
+            assert_eq!(rng.next_u64(), expected_rng.next_u64());
+        }
+    }
+
+    /// The signer spends from a `P2pqkh` address it made with a witness that carries the public
+    /// key the address is the hash of, before and after the block's keys are committed.
+    #[test]
+    fn should_spend_from_a_p2pqkh_address_it_holds_the_key_of() {
+        let mut signer = SimpleSigner::default();
+        let address = signer
+            .add_random_p2pqkh_address_key(&mut StdRng::seed_from_u64(7))
+            .expect("expected an address");
+        let data = b"signable bytes";
+        for commit in [false, true] {
+            if commit {
+                signer.commit_block_keys();
+                assert!(signer.p2pqkh_address_private_keys_in_creation.is_empty());
+            }
+            assert!(Signer::<PlatformAddress>::can_sign_with(&signer, &address));
+            let witness =
+                finish_now(signer.sign_create_witness(&address, data)).expect("expected a witness");
+            let AddressWitness::P2pqkh {
+                key_type,
+                public_key,
+                signature,
+                store_public_key,
+            } = witness
+            else {
+                panic!("expected a P2pqkh witness, got {witness:?}");
+            };
+            assert_eq!(key_type, KeyType::ML_DSA_65);
+            assert!(!store_public_key);
+            let public_key =
+                AddressPublicKey::new(key_type, public_key).expect("expected a public key");
+            assert_eq!(public_key.address(), address);
+            public_key
+                .verify_witness_signature(
+                    P2pqkhWitnessForm::CarriesPublicKey,
+                    data,
+                    signature.as_slice(),
+                )
+                .expect("expected the witness to verify");
+            // `sign` gives the signature the witness carries: signing is deterministic.
+            assert_eq!(
+                finish_now(Signer::<PlatformAddress>::sign(&signer, &address, data))
+                    .expect("expected a signature"),
+                signature
+            );
+        }
+    }
+
+    /// An address the signer holds no key for is refused as one whose key is missing, a
+    /// `P2pqkh` address as a `P2pkh` one; key sets are not supported at all.
+    #[test]
+    fn should_refuse_an_address_it_holds_no_key_for() {
+        let mut signer = SimpleSigner::default();
+        signer
+            .add_random_p2pqkh_address_key(&mut StdRng::seed_from_u64(7))
+            .expect("expected an address");
+        signer.add_random_address_key(&mut StdRng::seed_from_u64(7));
+        let data = b"signable bytes";
+        for address in [
+            PlatformAddress::P2pkh([3; 20]),
+            PlatformAddress::P2pqkh([3; 32]),
+        ] {
+            assert!(!Signer::<PlatformAddress>::can_sign_with(&signer, &address));
+            let refusals = [
+                finish_now(Signer::<PlatformAddress>::sign(&signer, &address, data))
+                    .expect_err("expected no signature"),
+                finish_now(signer.sign_create_witness(&address, data))
+                    .expect_err("expected no witness"),
+            ];
+            let expected = format!("No private key found for address {:?}", address);
+            for refusal in refusals {
+                assert!(
+                    matches!(&refusal, ProtocolError::Generic(message) if *message == expected),
+                    "{refusal:?}"
+                );
+            }
+        }
+        let key_set = PlatformAddress::P2pqsh([3; 32]);
+        assert!(!Signer::<PlatformAddress>::can_sign_with(&signer, &key_set));
+        let refusal = finish_now(signer.sign_create_witness(&key_set, data))
+            .expect_err("expected no witness");
+        assert!(
+            refusal
+                .to_string()
+                .contains("P2PQSH addresses not supported"),
+            "{refusal}"
+        );
     }
 }

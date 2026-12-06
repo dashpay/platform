@@ -54,6 +54,7 @@ use dpp::shielded::{
 };
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::ProtocolError;
+use key_wallet::bip32::ChildIndex;
 use platform_wallet::wallet::asset_lock::AssetLockFunding;
 use platform_wallet::wallet::shielded::note_selection::{
     compute_token_purchase_from_pool_fee, ShieldedSpendAmount, ShieldedSpendKind, ShieldedSpendPlan,
@@ -77,6 +78,7 @@ use crate::error::*;
 use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::identity_registration_with_signer::{decode_identity_pubkeys, IdentityPubkeyFFI};
+use crate::platform_address_types::decode_platform_address_destination;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime, runtime};
 use crate::shielded_sync::map_shielded_error;
 use crate::shielded_types::{
@@ -85,21 +87,26 @@ use crate::shielded_types::{
 use crate::types::read_identifier;
 use crate::unwrap_result_or_return;
 
-/// A serialized `PlatformAddress` is exactly 21 bytes (1-byte variant tag + 20-byte hash).
-const PLATFORM_ADDRESS_LEN: usize = 21;
+/// The storage bytes of a P2PKH or P2SH `PlatformAddress` (1-byte variant tag + 20-byte hash): what
+/// the fixed-size `send_to_address_on_creation_failure_bytes` parameter of
+/// [`platform_wallet_manager_shielded_identity_create_from_pool`] reads, as it takes no length.
+const FIXED_PLATFORM_ADDRESS_LEN: usize = 21;
 
 /// Parse an optional platform address supplied as raw `PlatformAddress`
-/// storage bytes (21 bytes: 1-byte variant tag + 20-byte hash — the
-/// encoding `PlatformAddress::to_bytes()` produces and
-/// `PlatformAddressWasm`/the Swift wrapper expose). Shared by the
-/// `surplus_output` and `send_to_address_on_creation_failure` params;
-/// `field_name` names the parameter in any error message.
+/// storage bytes: the type byte and the hash, as `PlatformAddress::to_bytes()`
+/// writes them, 21 bytes for a P2PKH or P2SH address and 33 for a P2PQKH or
+/// P2PQSH one (the encoding `PlatformAddressWasm` and the Swift wrapper
+/// expose). Shared by the `surplus_output` and
+/// `send_to_address_on_creation_failure` params; `field_name` names the
+/// parameter in any error message.
 ///
 /// `ptr == null` (or `len == 0`) means "no address" → `Ok(None)`.
-/// A non-null pointer is read for `len` bytes and decoded; a malformed
-/// address is surfaced as an `Err(PlatformWalletFFIResult)` so the
-/// caller fails fast rather than building a transition the wallet would
-/// reject.
+/// A non-null pointer is read for `len` bytes and decoded with
+/// `PlatformAddress::from_bytes_exact`, so bytes past the address are refused
+/// rather than dropped; a malformed address is surfaced as an
+/// `Err(PlatformWalletFFIResult)` so the caller fails fast rather than
+/// building a transition the wallet would reject. Whether the address may be
+/// credited is decided later by the wallet and the protocol.
 ///
 /// # Safety
 /// When `ptr` is non-null it must point to at least `len` readable
@@ -112,42 +119,31 @@ unsafe fn parse_optional_platform_address(
     if ptr.is_null() || len == 0 {
         return Ok(None);
     }
-    // A serialized PlatformAddress is exactly 21 bytes (1-byte variant tag + 20-byte hash).
-    // `from_bytes` decodes via bincode, which does NOT require full-slice consumption, so an
-    // over-length buffer with a valid 21-byte prefix would otherwise be silently accepted (and the
-    // trailing bytes dropped). Reject any non-21-byte input so a malformed/padded address fails fast
-    // here rather than being silently truncated before signing.
-    if len != PLATFORM_ADDRESS_LEN {
-        return Err(PlatformWalletFFIResult::err(
-            PlatformWalletFFIResultCode::ErrorInvalidParameter,
-            format!("{field_name} must be exactly {PLATFORM_ADDRESS_LEN} bytes, got {len}"),
-        ));
-    }
-    let bytes = std::slice::from_raw_parts(ptr, len);
-    match PlatformAddress::from_bytes(bytes) {
+    match decode_platform_address_destination(ptr, len) {
         Ok(addr) => Ok(Some(addr)),
         Err(e) => Err(PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorInvalidParameter,
-            format!("invalid {field_name} platform address: {e}"),
+            format!("{field_name}: {e}"),
         )),
     }
 }
 
-/// Decode a REQUIRED `PlatformAddress` from a raw pointer with no companion length argument over the
-/// C ABI — the caller's safety contract guarantees exactly [`PLATFORM_ADDRESS_LEN`] readable bytes.
-/// A null pointer or a malformed address is a hard error. `field_name` names the parameter in errors.
+/// Decode a REQUIRED `PlatformAddress` from storage bytes at `ptr` for `len` bytes (see
+/// [`parse_optional_platform_address`]). A null pointer, a zero length or a malformed address is a
+/// hard error. `field_name` names the parameter in errors.
 ///
 /// # Safety
-/// `ptr` must point to at least [`PLATFORM_ADDRESS_LEN`] readable bytes for the duration of the call.
+/// `ptr` must be null or point to at least `len` readable bytes for the duration of the call.
 unsafe fn parse_required_platform_address(
     ptr: *const u8,
+    len: usize,
     field_name: &str,
 ) -> Result<PlatformAddress, PlatformWalletFFIResult> {
-    match parse_optional_platform_address(ptr, PLATFORM_ADDRESS_LEN, field_name)? {
+    match parse_optional_platform_address(ptr, len, field_name)? {
         Some(addr) => Ok(addr),
         None => Err(PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorInvalidParameter,
-            format!("{field_name} is required ({PLATFORM_ADDRESS_LEN} PlatformAddress bytes)"),
+            format!("{field_name} is required (PlatformAddress storage bytes)"),
         )),
     }
 }
@@ -1362,6 +1358,13 @@ fn map_asset_lock_funding_result(
 /// - `out_identity_id` must point to 32 writable bytes. It is written on `Success` AND on the
 ///   `ErrorShieldedBroadcastUnconfirmed` result code (and only those); on all other codes it is
 ///   left untouched, so it need not be initialized.
+///
+/// ## Protocol version 16
+///
+/// The fixed 21 bytes name a P2PKH or P2SH address only, and from protocol version 16 neither may
+/// be credited, so a create through this entry point is then refused. Use
+/// [`platform_wallet_manager_shielded_identity_create_from_pool_typed`], which takes the fallback
+/// address with its length and so an address of any type.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_create_from_pool(
@@ -1374,6 +1377,91 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_create_from_p
     identity_pubkeys_count: usize,
     denomination: u64,
     send_to_address_on_creation_failure_bytes: *const u8,
+    signer_identity_handle: *mut SignerHandle,
+    out_identity_id: *mut [u8; 32],
+) -> PlatformWalletFFIResult {
+    identity_create_from_pool(
+        handle,
+        wallet_id_bytes,
+        mnemonic_resolver_handle,
+        account,
+        identity_index,
+        identity_pubkeys,
+        identity_pubkeys_count,
+        denomination,
+        send_to_address_on_creation_failure_bytes,
+        None,
+        signer_identity_handle,
+        out_identity_id,
+    )
+}
+
+/// IdentityCreateFromShieldedPool (Type 20) with a fallback address of any type.
+///
+/// Identical to [`platform_wallet_manager_shielded_identity_create_from_pool`] except for the
+/// fallback address, which comes with its length: `send_to_address_on_creation_failure` points to
+/// `send_to_address_on_creation_failure_len` storage bytes of a `PlatformAddress` (the type byte and
+/// the hash, as `PlatformAddress::to_bytes()` writes them: 21 bytes for a P2PKH or P2SH address, 33
+/// for a P2PQKH or P2PQSH one). Rust decodes them with `PlatformAddress::from_bytes_exact` and
+/// refuses a null pointer, a zero length or a malformed address with `ErrorInvalidParameter` before
+/// anything is spent. Whether an address of the decoded type may be credited is the wallet's and the
+/// protocol's decision: from protocol version 16 a P2PKH or P2SH fallback is refused with consensus
+/// error 10830.
+///
+/// # Safety
+/// As [`platform_wallet_manager_shielded_identity_create_from_pool`], except that
+/// `send_to_address_on_creation_failure` must point to `send_to_address_on_creation_failure_len`
+/// readable bytes for the duration of this call.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_create_from_pool_typed(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    denomination: u64,
+    send_to_address_on_creation_failure: *const u8,
+    send_to_address_on_creation_failure_len: usize,
+    signer_identity_handle: *mut SignerHandle,
+    out_identity_id: *mut [u8; 32],
+) -> PlatformWalletFFIResult {
+    identity_create_from_pool(
+        handle,
+        wallet_id_bytes,
+        mnemonic_resolver_handle,
+        account,
+        identity_index,
+        identity_pubkeys,
+        identity_pubkeys_count,
+        denomination,
+        send_to_address_on_creation_failure,
+        Some(send_to_address_on_creation_failure_len),
+        signer_identity_handle,
+        out_identity_id,
+    )
+}
+
+/// Body of the identity-create-from-pool exports. `fallback_len` is the length of the fallback
+/// address's storage bytes, or `None` for the fixed-size export, which reads
+/// [`FIXED_PLATFORM_ADDRESS_LEN`] bytes.
+///
+/// # Safety
+/// As the export that calls it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn identity_create_from_pool(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    denomination: u64,
+    send_to_address_on_creation_failure_bytes: *const u8,
+    fallback_len: Option<usize>,
     signer_identity_handle: *mut SignerHandle,
     out_identity_id: *mut [u8; 32],
 ) -> PlatformWalletFFIResult {
@@ -1397,12 +1485,20 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_create_from_p
             );
         }
 
-        // Decode the REQUIRED fallback failure address (raw `PlatformAddress` bytes: 1-byte variant tag +
-        // 20-byte hash). The fallback is mandatory for Type 20, so a null / malformed address is a hard
-        // error. No companion length arg crosses the C ABI — the helper enforces the 21-byte contract.
+        // Decode the REQUIRED fallback failure address (raw `PlatformAddress` storage bytes). The
+        // fallback is mandatory for Type 20, so a null / malformed address is a hard error. The
+        // fixed-size export passes no length, so its caller's contract is exactly 21 readable bytes.
+        let (fallback_len, fallback_name) = match fallback_len {
+            Some(len) => (len, "send_to_address_on_creation_failure"),
+            None => (
+                FIXED_PLATFORM_ADDRESS_LEN,
+                "send_to_address_on_creation_failure_bytes",
+            ),
+        };
         let send_to_address_on_creation_failure = match parse_required_platform_address(
             send_to_address_on_creation_failure_bytes,
-            "send_to_address_on_creation_failure_bytes",
+            fallback_len,
+            fallback_name,
         ) {
             Ok(addr) => addr,
             Err(result) => return result,
@@ -2864,8 +2960,9 @@ unsafe fn shielded_shield_to_recipient_inner(
 /// receives the full `lock_value − pool_fee` credits.
 ///
 /// `surplus_output_ptr` / `surplus_output_len` optionally supply a
-/// platform address (raw `PlatformAddress` bytes: 1-byte variant tag +
-/// 20-byte hash) to receive the asset-lock surplus
+/// platform address (raw `PlatformAddress` storage bytes: the variant tag
+/// and the hash, 21 bytes for a P2PKH or P2SH address and 33 for a P2PQKH
+/// or P2PQSH one) to receive the asset-lock surplus
 /// (`lock_value − shield_amount − pool_fee`). Pass `null` / `0` for
 /// none. In this single-recipient "remainder" flow the wallet derives
 /// `shield_amount = lock_value − pool_fee`, so the surplus is always
@@ -3134,6 +3231,15 @@ unsafe fn shielded_fund_from_asset_lock_coinjoin_drain_inner(
             );
         }
     };
+    let account_index = match ChildIndex::new(account_index) {
+        Ok(index) => index,
+        Err(e) => {
+            return PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
+                format!("invalid CoinJoin account index {account_index}: {e}"),
+            );
+        }
+    };
 
     // The Type 18 live activity recorder writes to the coordinator's
     // shared in-memory store, so resolve the coordinator alongside the
@@ -3378,11 +3484,12 @@ unsafe fn platform_wallet_manager_shielded_resume_fund_from_asset_lock_inner(
 
 /// Seed the shielded pool's anonymity set up to `target_total_notes` by
 /// submitting a series of `ShieldFromAssetLock` (Type 18) batches, each
-/// adding up to 6 notes (1 real note to the wallet's own default
-/// shielded address + up to 5 zero-value anonymity-set fillers). 6 is
-/// `MAX_ACTIONS_PER_BATCH` in rs-platform-wallet's `seed_pool.rs` — the
-/// most that fits the 20 KiB `max_state_transition_size`, NOT the
-/// 16-action consensus cap.
+/// adding as many notes as one shielded transition carries at the
+/// network's protocol version (1 real note to the wallet's own default
+/// shielded address, the others zero-value anonymity-set fillers): 16,
+/// the consensus action cap, from protocol version 16, and before it the
+/// 6 that fit the 20 KiB `max_state_transition_size`. The bound is
+/// `max_actions_per_batch` in rs-platform-wallet's `seed_pool.rs`.
 ///
 /// Devnet/testnet ONLY — the Rust side hard-errors on `Network::Mainnet`
 /// (the mainnet pool is seeded at genesis via `DRIVE_SHIELDED_SNAPSHOT`).
@@ -3393,8 +3500,8 @@ unsafe fn platform_wallet_manager_shielded_resume_fund_from_asset_lock_inner(
 /// `MnemonicResolverHandle` — the raw key never crosses the FFI boundary.
 ///
 /// Batches run serially; each waits for proven execution before the next
-/// starts (so a 250-note seed is roughly 42 batches and can take an hour
-/// or more).
+/// starts (so a 250-note seed from an empty pool is 16 batches from
+/// protocol version 16, about 42 before it, and can take a long time).
 /// `progress_fn`, when non-null, is invoked before and after each batch
 /// with the live counters so the host can render a progress UI. It is
 /// called from a background worker thread — the host trampoline is
@@ -3768,6 +3875,63 @@ pub(crate) fn resolve_shielded_coordinator(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The surplus and fallback parameters take an address of any type in
+    /// its storage form with its length: 21 bytes for P2PKH and P2SH, 33 for
+    /// P2PQKH and P2PQSH. Bytes past the address, a short form, or an
+    /// unknown type byte are refused; no bytes is "no address" for the
+    /// optional parameter and an error for the required one.
+    #[test]
+    fn should_parse_a_shielded_address_parameter_of_any_type_exactly() {
+        for address in [
+            PlatformAddress::P2pkh([0x11; 20]),
+            PlatformAddress::P2sh([0x22; 20]),
+            PlatformAddress::P2pqkh([0x33; 32]),
+            PlatformAddress::P2pqsh([0x44; 32]),
+        ] {
+            let bytes = address.to_bytes();
+            let parsed = unsafe {
+                parse_optional_platform_address(bytes.as_ptr(), bytes.len(), "surplus_output")
+            }
+            .expect("the storage form parses");
+            assert_eq!(parsed, Some(address));
+            let parsed =
+                unsafe { parse_required_platform_address(bytes.as_ptr(), bytes.len(), "fallback") }
+                    .expect("the storage form parses");
+            assert_eq!(parsed, address);
+        }
+
+        let mut padded = PlatformAddress::P2pqkh([0x33; 32]).to_bytes();
+        padded.push(0);
+        let unknown = [0x04u8; 33];
+        for bytes in [&padded[..], &padded[..32], &unknown[..]] {
+            let error = unsafe {
+                parse_optional_platform_address(bytes.as_ptr(), bytes.len(), "surplus_output")
+            }
+            .expect_err("a malformed address is refused");
+            assert_eq!(
+                error.code,
+                PlatformWalletFFIResultCode::ErrorInvalidParameter
+            );
+            assert!(
+                message_of(&error).starts_with("surplus_output: invalid platform address"),
+                "{}",
+                message_of(&error)
+            );
+        }
+
+        assert_eq!(
+            unsafe { parse_optional_platform_address(std::ptr::null(), 33, "surplus_output") }
+                .expect("null is no address"),
+            None
+        );
+        let error = unsafe { parse_required_platform_address(padded.as_ptr(), 0, "fallback") }
+            .expect_err("the fallback is required");
+        assert_eq!(
+            error.code,
+            PlatformWalletFFIResultCode::ErrorInvalidParameter
+        );
+    }
     use crate::event_handler::EventHandlerCallbacks;
     use crate::manager::{platform_wallet_manager_create, platform_wallet_manager_destroy};
     use crate::persistence::PersistenceCallbacks;
@@ -5846,6 +6010,7 @@ mod tests {
             expires_at: 0,
         };
         let fallback = [0u8; 21];
+        let typed_fallback = PlatformAddress::P2pqkh([0x33; 32]).to_bytes();
         let resolver = std::ptr::NonNull::<MnemonicResolverHandle>::dangling().as_ptr();
         let mut balance = 7u64;
         let mut identity_id = [9u8; 32];
@@ -5868,7 +6033,7 @@ mod tests {
                     fixture.signer,
                     &mut balance,
                 ),
-                _ => platform_wallet_manager_shielded_identity_create_from_pool(
+                2 => platform_wallet_manager_shielded_identity_create_from_pool(
                     fixture.handle,
                     fixture.wallet_id.as_ptr(),
                     resolver,
@@ -5881,15 +6046,29 @@ mod tests {
                     fixture.signer,
                     &mut identity_id,
                 ),
+                _ => platform_wallet_manager_shielded_identity_create_from_pool_typed(
+                    fixture.handle,
+                    fixture.wallet_id.as_ptr(),
+                    resolver,
+                    0,
+                    0,
+                    &key,
+                    1,
+                    1,
+                    typed_fallback.as_ptr(),
+                    typed_fallback.len(),
+                    fixture.signer,
+                    &mut identity_id,
+                ),
             }
         };
-        let results = [0, 1, 2].map(|export| {
+        let results = [0, 1, 2, 3].map(|export| {
             PANIC_ON_NEXT_USE.with(|panic| panic.set(true));
             call(export)
         });
         let refused = tokio::runtime::Runtime::new()
             .expect("runtime")
-            .block_on(async { [0, 1, 2].map(&mut call) });
+            .block_on(async { [0, 1, 2, 3].map(&mut call) });
         for result in &refused {
             assert_eq!(
                 result.code,
@@ -5904,6 +6083,7 @@ mod tests {
         for (result, operation) in results.iter().zip([
             "shielded shield",
             "shielded shield from identity",
+            IDENTITY_CREATE_FROM_POOL_OPERATION,
             IDENTITY_CREATE_FROM_POOL_OPERATION,
         ]) {
             let message = message_of(result);

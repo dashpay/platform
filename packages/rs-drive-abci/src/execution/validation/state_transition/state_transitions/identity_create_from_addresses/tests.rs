@@ -3,8 +3,9 @@
 mod tests {
     use crate::config::{PlatformConfig, PlatformTestConfig};
     use crate::execution::validation::state_transition::state_transitions::test_helpers::{
-        create_dummy_witness, create_platform_address, setup_address_with_balance,
-        TestAddressSigner, TestHash as Hash, TestPublicKey as PublicKey,
+        create_dummy_witness, create_output_address_for, create_p2pqkh_address,
+        create_platform_address, setup_address_with_balance, TestAddressSigner, TestHash as Hash,
+        TestPublicKey as PublicKey,
     };
     use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
     use crate::test::helpers::setup::TestPlatformBuilder;
@@ -32,6 +33,7 @@ mod tests {
     use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
     use dpp::state_transition::StateTransition;
     use dpp::state_transition::StateTransitionAddressesFeeStrategy;
+    use dpp::validation::SimpleConsensusValidationResult;
     use platform_version::version::PlatformVersion;
     use rand::rngs::StdRng;
     use rand::SeedableRng;
@@ -2800,7 +2802,7 @@ mod tests {
             // Create address signer
             let mut address_signer = TestAddressSigner::new();
             let address = address_signer.add_p2pkh([55u8; 32]);
-            let output_address = address_signer.add_p2pkh([56u8; 32]);
+            let output_address = address_signer.add_p2pqkh([56u8; 32]);
 
             // Set up address with balance (include fee buffer)
             let input_amount = dash_to_credits!(1.0);
@@ -2878,7 +2880,7 @@ mod tests {
             let mut address_signer = TestAddressSigner::new();
             let address1 = address_signer.add_p2pkh([1u8; 32]);
             let address2 = address_signer.add_p2pkh([2u8; 32]);
-            let output_address = address_signer.add_p2pkh([3u8; 32]);
+            let output_address = address_signer.add_p2pqkh([3u8; 32]);
 
             // Set up addresses with balance
             setup_address_with_balance(&mut platform, address1, 0, dash_to_credits!(0.5));
@@ -3001,7 +3003,7 @@ mod tests {
             // Create address signer
             let mut address_signer = TestAddressSigner::new();
             let address = address_signer.add_p2pkh([58u8; 32]);
-            let output_address = address_signer.add_p2pkh([59u8; 32]);
+            let output_address = address_signer.add_p2pqkh([59u8; 32]);
 
             // Set up address with balance (include fee buffer)
             let input_amount = dash_to_credits!(2.0);
@@ -3297,7 +3299,7 @@ mod tests {
             // Create address signer
             let mut address_signer = TestAddressSigner::new();
             let address = address_signer.add_p2pkh([1u8; 32]);
-            let output_address = address_signer.add_p2pkh([2u8; 32]);
+            let output_address = address_signer.add_p2pqkh([2u8; 32]);
 
             // Set up address with balance
             setup_address_with_balance(&mut platform, address, 0, dash_to_credits!(5.0));
@@ -4906,7 +4908,7 @@ mod tests {
             inputs.insert(create_platform_address(1), (1 as AddressNonce, u64::MAX));
 
             // Max u64 output with max u64 input
-            let output = Some((create_platform_address(2), u64::MAX - dash_to_credits!(0.1)));
+            let output = Some((create_p2pqkh_address(2), u64::MAX - dash_to_credits!(0.1)));
 
             let transition = create_raw_transition_with_dummy_witnesses(
                 public_keys,
@@ -5160,7 +5162,7 @@ mod tests {
                 (1 as AddressNonce, dash_to_credits!(2.0)),
             );
 
-            let output = Some((create_platform_address(2), dash_to_credits!(1.0)));
+            let output = Some((create_p2pqkh_address(2), dash_to_credits!(1.0)));
 
             // Fee strategy that only reduces output
             let transition = create_raw_transition_with_dummy_witnesses(
@@ -5201,7 +5203,7 @@ mod tests {
                 (1 as AddressNonce, dash_to_credits!(1.0)),
             );
 
-            let output = Some((create_platform_address(3), dash_to_credits!(0.5)));
+            let output = Some((create_p2pqkh_address(3), dash_to_credits!(0.5)));
 
             // Mixed fee strategy: deduct from input 0, then reduce output
             let transition = create_raw_transition_with_dummy_witnesses(
@@ -5387,12 +5389,16 @@ mod tests {
             );
         }
 
-        #[tokio::test]
-        async fn test_p2pkh_address_in_output() {
+        /// The basic structure result at `platform_version` of a transition creating an
+        /// identity from a P2PKH input, with a change output to `output`.
+        fn basic_structure_with_change_output_to(
+            output: PlatformAddress,
+            seed: u64,
+            platform_version: &PlatformVersion,
+        ) -> SimpleConsensusValidationResult {
             use crate::execution::validation::state_transition::processor::traits::basic_structure::StateTransitionBasicStructureValidationV0;
 
-            let platform_version = PlatformVersion::latest();
-            let mut rng = StdRng::seed_from_u64(2102);
+            let mut rng = StdRng::seed_from_u64(seed);
 
             let public_keys = create_default_public_keys(&mut rng, platform_version);
 
@@ -5402,69 +5408,72 @@ mod tests {
                 (1 as AddressNonce, dash_to_credits!(2.0)),
             );
 
-            // P2PKH output address
-            let p2pkh_hash = [44u8; 20];
-            let p2pkh_output = PlatformAddress::P2pkh(p2pkh_hash);
-
             let transition = create_raw_transition_with_dummy_witnesses(
                 public_keys,
                 inputs,
-                Some((p2pkh_output, dash_to_credits!(0.5))),
+                Some((output, dash_to_credits!(0.5))),
                 AddressFundsFeeStrategy::from(vec![AddressFundsFeeStrategyStep::DeductFromInput(
                     0,
                 )]),
                 1,
             );
 
-            let result = transition
+            transition
                 .validate_basic_structure(dpp::dashcore::Network::Testnet, platform_version)
-                .expect("validation should not return Err");
-
-            assert!(
-                result.is_valid(),
-                "P2PKH output address should be valid, got {:?}",
-                result.errors
-            );
+                .expect("validation should not return Err")
         }
 
         #[tokio::test]
-        async fn test_p2sh_address_in_output() {
-            use crate::execution::validation::state_transition::processor::traits::basic_structure::StateTransitionBasicStructureValidationV0;
+        async fn should_refuse_a_p2pkh_or_p2sh_address_in_output() {
+            for (output, seed) in [
+                (PlatformAddress::P2pkh([44u8; 20]), 2102),
+                (PlatformAddress::P2sh([45u8; 20]), 2103),
+            ] {
+                let result =
+                    basic_structure_with_change_output_to(output, seed, PlatformVersion::latest());
 
-            let platform_version = PlatformVersion::latest();
-            let mut rng = StdRng::seed_from_u64(2103);
+                assert_matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::DeprecatedPlatformAddressTypeError(e)
+                    )] if e.address() == &output,
+                    "{output} as the change output"
+                );
+            }
+        }
 
-            let public_keys = create_default_public_keys(&mut rng, platform_version);
+        #[tokio::test]
+        async fn should_accept_a_p2pqkh_or_p2pqsh_address_in_output() {
+            for (output, seed) in [
+                (PlatformAddress::P2pqkh([44u8; 32]), 2102),
+                (PlatformAddress::P2pqsh([45u8; 32]), 2103),
+            ] {
+                let result =
+                    basic_structure_with_change_output_to(output, seed, PlatformVersion::latest());
 
-            let mut inputs = BTreeMap::new();
-            inputs.insert(
-                create_platform_address(1),
-                (1 as AddressNonce, dash_to_credits!(2.0)),
-            );
+                assert!(
+                    result.is_valid(),
+                    "{output} output address should be valid, got {:?}",
+                    result.errors
+                );
+            }
+        }
 
-            // P2SH output address
-            let p2sh_hash = [45u8; 20];
-            let p2sh_output = PlatformAddress::P2sh(p2sh_hash);
+        #[tokio::test]
+        async fn should_accept_a_p2pkh_or_p2sh_address_in_output_protocol_version_15() {
+            let platform_version = PlatformVersion::get(15).expect("expected version 15");
+            for (output, seed) in [
+                (PlatformAddress::P2pkh([44u8; 20]), 2102),
+                (PlatformAddress::P2sh([45u8; 20]), 2103),
+            ] {
+                let result = basic_structure_with_change_output_to(output, seed, platform_version);
 
-            let transition = create_raw_transition_with_dummy_witnesses(
-                public_keys,
-                inputs,
-                Some((p2sh_output, dash_to_credits!(0.5))),
-                AddressFundsFeeStrategy::from(vec![AddressFundsFeeStrategyStep::DeductFromInput(
-                    0,
-                )]),
-                1,
-            );
-
-            let result = transition
-                .validate_basic_structure(dpp::dashcore::Network::Testnet, platform_version)
-                .expect("validation should not return Err");
-
-            assert!(
-                result.is_valid(),
-                "P2SH output address should be valid, got {:?}",
-                result.errors
-            );
+                assert!(
+                    result.is_valid(),
+                    "{output} output address should be valid, got {:?}",
+                    result.errors
+                );
+            }
         }
     }
 
@@ -7523,7 +7532,7 @@ mod tests {
             let transition = create_raw_transition_with_dummy_witnesses(
                 public_keys,
                 inputs,
-                Some((create_platform_address(2), dash_to_credits!(0.5))),
+                Some((create_p2pqkh_address(2), dash_to_credits!(0.5))),
                 AddressFundsFeeStrategy::from(vec![
                     AddressFundsFeeStrategyStep::DeductFromInput(0),
                     AddressFundsFeeStrategyStep::ReduceOutput(0),
@@ -8946,7 +8955,7 @@ mod tests {
             let public_keys = create_default_public_keys(&mut rng, platform_version);
 
             let input_address = create_platform_address(1);
-            let new_output_address = create_platform_address(99); // Never used before
+            let new_output_address = create_p2pqkh_address(99); // Never used before
 
             let mut inputs = BTreeMap::new();
             inputs.insert(
@@ -9093,7 +9102,7 @@ mod tests {
 
             let addr1 = create_platform_address(1);
             let addr2 = create_platform_address(2);
-            let output_addr = create_platform_address(3);
+            let output_addr = create_p2pqkh_address(3);
 
             // Set up multiple addresses
             setup_address_with_balance(&mut platform, addr1.clone(), 0, dash_to_credits!(5.0));
@@ -10999,7 +11008,7 @@ mod tests {
             let transition = create_raw_transition_with_dummy_witnesses(
                 public_keys,
                 inputs,
-                Some((create_platform_address(2), min_output)), // Exactly minimum
+                Some((create_p2pqkh_address(2), min_output)), // Exactly minimum
                 AddressFundsFeeStrategy::from(vec![AddressFundsFeeStrategyStep::DeductFromInput(
                     0,
                 )]),
@@ -12193,7 +12202,10 @@ mod tests {
                     &address_signer,
                     &identity_signer,
                     second_inputs,
-                    Some((first_address, dash_to_credits!(0.1))),
+                    Some((
+                        create_output_address_for(93, platform_version),
+                        dash_to_credits!(0.1),
+                    )),
                     None,
                     platform_version,
                 )
@@ -12230,7 +12242,7 @@ mod tests {
                 let mut rng = StdRng::seed_from_u64(9400);
                 let mut address_signer = TestAddressSigner::new();
                 let address = address_signer.add_p2pkh([95u8; 32]);
-                let change_address = address_signer.add_p2pkh([96u8; 32]);
+                let change_address = create_output_address_for(96, platform_version);
                 setup_address_with_balance_and_system_credits(
                     &mut platform,
                     address,

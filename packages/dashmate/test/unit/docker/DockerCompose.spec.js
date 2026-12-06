@@ -3,6 +3,31 @@ import compose from '@dashevo/docker-compose';
 import DockerCompose from '../../../src/docker/DockerCompose.js';
 import getConfigMock from '../../../src/test/mock/getConfigMock.js';
 
+describe('DockerCompose service replicas', () => {
+  it('should read the same effective services and replicas that Compose will start', async function it() {
+    const dockerCompose = new DockerCompose(null, null, null, () => ({
+      COMPOSE_PROFILES: 'core,platform',
+    }));
+    this.sinon.stub(dockerCompose, 'throwErrorIfNotInstalled').resolves();
+    const model = this.sinon.stub(compose, 'config').resolves({
+      data: {
+        config: {
+          services: {
+            core: {},
+            rs_dapi: { deploy: { replicas: 0 } },
+            gateway: { scale: 2 },
+          },
+        },
+      },
+    });
+
+    expect(await dockerCompose.getServiceReplicas({})).to.deep.equal({
+      core: 1, rs_dapi: 0, gateway: 2,
+    });
+    expect(model.firstCall.firstArg.env.COMPOSE_PROFILES).to.equal('core,platform');
+  });
+});
+
 describe('DockerCompose Tor lifecycle', () => {
   let sandbox;
   let docker;
@@ -103,6 +128,23 @@ describe('DockerCompose Tor lifecycle', () => {
         });
       });
     });
+  });
+
+  it('should abort before compose stop when beforeStop fails after removing a disabled Tor sidecar', async () => {
+    let guardLost = false;
+    sidecar.remove.callsFake(async () => {
+      guardLost = true;
+    });
+    const beforeStop = () => {
+      if (guardLost) {
+        throw new Error('Lost the dashmate update restart guard.');
+      }
+    };
+
+    await expect(dockerCompose.stop(config, { beforeStop }))
+      .to.be.rejectedWith('Lost the dashmate update restart guard.');
+
+    expect(compose.stop).to.not.have.been.called();
   });
 });
 

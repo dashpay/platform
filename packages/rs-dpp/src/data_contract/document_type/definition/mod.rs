@@ -112,7 +112,15 @@
 //! definitions where that leaves them unchanged, and query responses give a contract held as
 //! definitions in that format. A contract the rewrite keeps as stored still holds schemas.
 
+#[cfg(any(feature = "validation", feature = "json-conversion"))]
+mod expanded_size;
 pub mod v0;
+#[cfg(any(feature = "validation", feature = "json-conversion"))]
+pub use expanded_size::expanded_definitions_size;
+#[cfg(feature = "validation")]
+pub use expanded_size::first_expanded_definitions_size_error;
+#[cfg(feature = "json-conversion")]
+mod written_depth;
 
 #[cfg(feature = "json-conversion")]
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
@@ -145,6 +153,8 @@ use std::collections::BTreeMap;
 use v0::property::Property;
 use v0::support::{OrderedMap, SortedMap};
 pub use v0::DocumentTypeDefinitionV0;
+#[cfg(feature = "json-conversion")]
+use written_depth::written_depth;
 
 /// A document type as its author declares it. See the module documentation.
 #[derive(Debug, Clone, PartialEq, Encode, Decode, DecodeUntrusted, From, PlatformSerialize)]
@@ -412,7 +422,7 @@ fn deeper_than_a_schema_registers(
 
 /// The error of a definition that does not write as a schema.
 #[cfg(feature = "json-conversion")]
-fn write_error(what: &str, error: impl std::fmt::Display) -> ProtocolError {
+fn write_error(what: impl std::fmt::Display, error: impl std::fmt::Display) -> ProtocolError {
     ProtocolError::DataContractError(DataContractError::InvalidContractStructure(format!(
         "{what} does not write as a schema: {error}"
     )))
@@ -427,11 +437,60 @@ fn definition_schema<T: Serialize>(
     definition: &T,
     platform_version: &PlatformVersion,
 ) -> Result<Value, ProtocolError> {
+    record_schema_written();
     let json = serde_json::to_value(definition).map_err(|error| write_error(what, error))?;
     match deeper_than_a_schema_registers(&json, platform_version) {
         Some(deeper) => Err(write_error(what, deeper)),
         None => Ok(Value::from(json)),
     }
+}
+
+/// Refuses `definition` where [`definition_schema`] refuses it, with the same error, and
+/// writes no schema: for a build that is held to what writes back and reads nothing of what
+/// is written. The definition is serialized as it is to be written, into nothing
+/// ([`written_depth`]), so a value of it that refuses to be written refuses here, and the
+/// depth its schema would nest to is counted as it goes. `what` names the definition in the
+/// refusal, and is written only for one: a definition that writes costs no text.
+#[cfg(feature = "json-conversion")]
+fn ensure_definition_writes<T: Serialize>(
+    what: impl std::fmt::Display,
+    definition: &T,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    let depth = match written_depth(definition) {
+        Ok(depth) => depth,
+        Err(error) => return Err(write_error(what, error)),
+    };
+    let max_depth = max_schema_depth(platform_version);
+    if depth > max_depth {
+        // The first value the walk of the written schema finds past the bound is one level
+        // past it
+        return Err(write_error(
+            what,
+            deeper_than_registered(max_depth + 1, max_depth),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "json-conversion"))]
+std::thread_local! {
+    static SCHEMAS_WRITTEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread has written a definition, a document type's or one of a
+/// contract's, as the schema it declares, since it started: for a test that holds a build to
+/// writing none.
+#[cfg(all(test, feature = "json-conversion"))]
+pub(crate) fn schemas_written() -> u64 {
+    SCHEMAS_WRITTEN.with(std::cell::Cell::get)
+}
+
+/// Records one definition written as a schema. Nothing outside tests.
+#[cfg(feature = "json-conversion")]
+fn record_schema_written() {
+    #[cfg(test)]
+    SCHEMAS_WRITTEN.with(|count| count.set(count.get() + 1));
 }
 
 /// Where two schemas first differ, as a path of keys and positions: at their root when empty.
@@ -554,6 +613,20 @@ impl DocumentTypeDefinition {
             }
         }
     }
+
+    /// Refuses the definition where [`Self::to_schema`] refuses it, with the same error, and
+    /// writes no schema: what a build of a document type asks, which reads the definition and
+    /// nothing of the schema it writes back to.
+    pub fn ensure_writes_as_schema(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), ProtocolError> {
+        match self {
+            DocumentTypeDefinition::V0(v0) => {
+                ensure_definition_writes("the definition", v0, platform_version)
+            }
+        }
+    }
 }
 
 #[cfg(feature = "json-conversion")]
@@ -645,6 +718,26 @@ impl SchemaDefinitions {
                     .map(|schema| (name.to_string(), schema))
                 })
                 .collect(),
+        }
+    }
+
+    /// Refuses the definitions where [`Self::to_schema_defs`] refuses them, with the same
+    /// error, that of the first of them in the order of their names that does not write, and
+    /// writes no `$defs`.
+    pub fn ensure_write_as_schema_defs(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), ProtocolError> {
+        match self {
+            SchemaDefinitions::V0(definitions) => {
+                definitions.iter().try_for_each(|(name, property)| {
+                    ensure_definition_writes(
+                        format_args!("the definition `{name}`"),
+                        property,
+                        platform_version,
+                    )
+                })
+            }
         }
     }
 }

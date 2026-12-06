@@ -1938,6 +1938,7 @@ mod tests {
     use crate::events::PlatformEventHandler;
     use crate::manager::WalletWorker;
     use crate::test_support::NoopTestEventHandler;
+    use key_wallet::bip32::ChildIndex;
 
     /// Strong `Arc<P>` clones a freshly built [`PlatformWalletManager`] holds:
     /// its `persister` field, the `DashPayPaymentHandler`, and the
@@ -2192,7 +2193,7 @@ mod tests {
         let account = |seed: u8| key_wallet::Account {
             parent_wallet_id: None,
             account_type: AccountType::DashpayExternalAccount {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: [0xAA; 32],
                 friend_identity_id: [0x01; 32],
             },
@@ -2469,14 +2470,14 @@ mod private_payment_hold_tests {
 mod address_pool_restore_tests {
     use super::*;
     use crate::wallet::address_pool_restore::{derive_through, MAX_RESTORE_GAP_FILL};
-    use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey};
+    use key_wallet::bip32::{ChildIndex, ExtendedPrivKey, ExtendedPubKey};
     use key_wallet::managed_account::address_pool::AddressState;
     use key_wallet::managed_account::ManagedCoreFundsAccount;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::Network;
 
     const BIP44_0: AccountType = AccountType::Standard {
-        index: 0,
+        index: ChildIndex::ZERO,
         standard_account_type: StandardAccountType::BIP44Account,
     };
 
@@ -2494,7 +2495,7 @@ mod address_pool_restore_tests {
     fn external_pool(info: &mut ManagedWalletInfo) -> &mut AddressPool {
         info.accounts
             .standard_bip44_accounts
-            .get_mut(&0)
+            .get_mut(&ChildIndex::ZERO)
             .expect("BIP44 account 0")
             .managed_account_type_mut()
             .address_pools_mut()
@@ -2738,7 +2739,9 @@ mod address_pool_restore_tests {
             &wallet,
             &mut info,
             vec![entry(
-                AccountType::CoinJoin { index: 9 },
+                AccountType::CoinJoin {
+                    index: ChildIndex::new_const(9),
+                },
                 AddressPoolType::External,
                 vec![row],
             )],
@@ -2782,7 +2785,7 @@ mod address_pool_restore_tests {
     fn should_not_reissue_a_lost_dashpay_payment_address_after_restart() {
         let (mut wallet, mut info) = wallet_and_info();
         let key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: [0xAA; 32],
             friend_identity_id: [0x01; 32],
         };

@@ -8,7 +8,7 @@ use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel
 use dpp::ProtocolError;
 
 /// Preserve the signer's unavailable-key discriminator through SDK and FFI errors.
-fn signing_key_unavailable(key: &IdentityPublicKey) -> dash_sdk::Error {
+pub(super) fn signing_key_unavailable(key: &IdentityPublicKey) -> dash_sdk::Error {
     ProtocolError::Generic(format!(
         "{SIGNER_KEY_UNAVAILABLE_PREFIX}Signing key {} is unavailable to signer",
         key.id()

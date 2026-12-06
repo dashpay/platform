@@ -2355,7 +2355,8 @@ class PlatformWalletManager(
      *   (11-byte diversifier + 32-byte pk_d).
      * @param fundingAccountIndex the Core BIP44 account funding the lock.
      * @param amountDuffs the L1 lock amount in duffs.
-     * @param surplusOutput optional 21-byte remainder platform address.
+     * @param surplusOutput optional remainder platform address as its storage
+     *   bytes (21 or 33; see [PlatformAddressDestination]), decoded by Rust.
      */
     suspend fun shieldedFundFromAssetLock(
         walletId: ByteArray,
@@ -2753,10 +2754,13 @@ class PlatformWalletManager(
      * a new identity at [identityIndex]. [keys] are the rich registration rows
      * (built via `RegistrationKeys.buildRegistrationRows`), encoded to the same
      * blob every registration path uses; each row's private half must already
-     * be persisted. [fallbackAddress] is the REQUIRED 21-byte PlatformAddress
-     * that receives the value (minus a penalty) if creation fails a stateful
-     * check. Signed by the Keystore identity signer ([signerHandle]). Blocks
-     * for the ~30s Halo 2 proof.
+     * be persisted. [fallbackAddress] is the REQUIRED PlatformAddress, as its
+     * storage bytes (21 for a P2PKH or P2SH address, 33 for a P2PQKH or
+     * P2PQSH one; see [PlatformAddressDestination]), that receives the value
+     * (minus a penalty) if creation fails a stateful check. Rust decodes it
+     * and refuses a malformed one, and from protocol version 16 the protocol
+     * refuses a P2PKH or P2SH fallback. Signed by the Keystore identity signer
+     * ([signerHandle]). Blocks for the ~30s Halo 2 proof.
      *
      * @return the new 32-byte identity id.
      */
@@ -2770,9 +2774,6 @@ class PlatformWalletManager(
     ): ByteArray = teardownGate.op {
         require(identityIndex >= 0) { "identityIndex must be non-negative, got $identityIndex" }
         require(denomination > 0) { "denomination must be positive, got $denomination" }
-        require(fallbackAddress.size == 21) {
-            "fallbackAddress must be 21 bytes, got ${fallbackAddress.size}"
-        }
         require(keys.isNotEmpty()) { "keys must not be empty" }
         val packed = mapNativeErrors {
             FundingNative.shieldedIdentityCreateFromPool(

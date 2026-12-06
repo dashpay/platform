@@ -43,8 +43,6 @@ pub mod state_transition_factory;
 pub mod errors;
 #[cfg(feature = "state-transition-validation")]
 use crate::util::ecdsa;
-#[cfg(feature = "state-transition-signing")]
-use crate::util::hash::ripemd160_sha256;
 use crate::util::hash::{hash_double_to_vec, hash_single};
 #[cfg(feature = "state-transition-validation")]
 use crate::util::ml_dsa_65;
@@ -52,6 +50,7 @@ use crate::util::ml_dsa_65;
 use crate::util::slh_dsa_sha2_128s;
 
 mod emergency_switches;
+mod platform_addresses;
 pub mod proof_result;
 mod serialization;
 pub mod state_transitions;
@@ -84,6 +83,10 @@ use crate::fee::Credits;
 use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 #[cfg(feature = "state-transition-signing")]
 use crate::identity::identity_public_key::contract_bounds::BatchedTransitionBoundsCheck;
+#[cfg(feature = "state-transition-signing")]
+use crate::identity::identity_public_key::{
+    ecdsa_hash160_private_key_matches, ecdsa_secp256k1_private_key_matches,
+};
 #[cfg(feature = "state-transition-signing")]
 use crate::identity::signer::Signer;
 use crate::identity::state_transition::OptionallyAssetLockProved;
@@ -1347,7 +1350,19 @@ impl StateTransition {
             let registers_a_later_key_type =
                 later_key_type_initial_protocol_version(state_transition.public_keys_in_creation())
                     .is_some();
-            if state_transition.carried_contract().is_none() && !registers_a_later_key_type {
+            // And a transition naming a platform address of a type added after platform
+            // addresses started, or carrying a witness that spends from one (a P2pqkh address,
+            // from 16), in the same way: before the address type existed its number did not
+            // decode in any build, so a build without `validation` refused such bytes at every
+            // version; it now refuses them below 16, as a network does, and decodes them from
+            // 16.
+            let names_a_later_address_type = state_transition
+                .later_address_type_initial_protocol_version()
+                .is_some();
+            if state_transition.carried_contract().is_none()
+                && !registers_a_later_key_type
+                && !names_a_later_address_type
+            {
                 return Ok(state_transition);
             }
             let active_version_range = state_transition.active_version_range();
@@ -1377,7 +1392,27 @@ impl StateTransition {
         }
     }
 
+    /// The protocol versions this transition is active at: a node refuses it, without
+    /// charging, at every other, as software that cannot decode it does.
+    ///
+    /// A transition that names a platform address of a type added after platform addresses
+    /// started, or carries a witness that spends from one (a `P2pqkh` address, from protocol
+    /// version 16), is active from that type's version at the earliest, whatever the rest of
+    /// it admits.
     pub fn active_version_range(&self) -> RangeInclusive<ProtocolVersion> {
+        let active_version_range = self.active_version_range_without_address_types();
+        match self.later_address_type_initial_protocol_version() {
+            Some(initial_protocol_version) => {
+                (*active_version_range.start()).max(initial_protocol_version)
+                    ..=*active_version_range.end()
+            }
+            None => active_version_range,
+        }
+    }
+
+    /// [`Self::active_version_range`] as the transition's own format, its contract, its keys
+    /// and its vote decide it, before the address types it names are looked at.
+    fn active_version_range_without_address_types(&self) -> RangeInclusive<ProtocolVersion> {
         match self {
             StateTransition::DataContractCreate(data_contract_create_transition) => {
                 match data_contract_create_transition {
@@ -2307,13 +2342,13 @@ impl StateTransition {
 
         match identity_public_key.key_type() {
             KeyType::ECDSA_SECP256K1 => {
-                let public_key_compressed = get_compressed_public_ec_key(private_key)?;
-
-                // we store compressed public key in the identity ,
-                // and here we compare the private key used to sing the state transition with
-                // the compressed key stored in the identity
-
-                if public_key_compressed.as_slice() != identity_public_key.data().as_slice() {
+                // Matched by its point, as the identity holds the key compressed (33 bytes) or
+                // uncompressed (65 bytes): the one check `IdentityPublicKey::check_private_key`
+                // makes too, with the same errors.
+                if !ecdsa_secp256k1_private_key_matches(
+                    identity_public_key.data().as_slice(),
+                    private_key,
+                )? {
                     return Err(ProtocolError::InvalidSignaturePublicKeyError(
                         InvalidSignaturePublicKeyError::new(identity_public_key.data().to_vec()),
                     ));
@@ -2322,10 +2357,12 @@ impl StateTransition {
                 self.sign_by_private_key(private_key, identity_public_key.key_type(), bls)
             }
             KeyType::ECDSA_HASH160 => {
-                let public_key_compressed = get_compressed_public_ec_key(private_key)?;
-                let pub_key_hash = ripemd160_sha256(&public_key_compressed);
-
-                if identity_public_key.data().as_slice() != pub_key_hash {
+                // The one check `IdentityPublicKey::check_private_key` makes too, with the same
+                // errors: `PrivateKeySizeError` for a private key that is not 32 bytes.
+                if !ecdsa_hash160_private_key_matches(
+                    identity_public_key.data().as_slice(),
+                    private_key,
+                )? {
                     return Err(ProtocolError::InvalidSignaturePublicKeyError(
                         InvalidSignaturePublicKeyError::new(identity_public_key.data().to_vec()),
                     ));
@@ -3740,6 +3777,108 @@ mod tests {
         }
     }
 
+    /// An ECDSA key the identity holds uncompressed (65 bytes) signs a transition with its
+    /// private key, as the compressed key does, and another private key is refused.
+    #[test]
+    #[cfg(all(
+        feature = "state-transition-signing",
+        feature = "state-transition-validation"
+    ))]
+    fn should_sign_with_an_ecdsa_key_held_uncompressed() {
+        use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use dashcore::crypto::ecdsa::EcdsaSecretKey;
+
+        let bls = crate::bls::native_bls::NativeBlsModule;
+        let private_key = [1; 32];
+        let point = EcdsaSecretKey::from_bytes(&private_key)
+            .expect("a valid scalar")
+            .public_key();
+        let key: IdentityPublicKey = IdentityPublicKeyV0 {
+            id: 11,
+            purpose: Purpose::TRANSFER,
+            security_level: SecurityLevel::CRITICAL,
+            key_type: KeyType::ECDSA_SECP256K1,
+            data: point.to_uncompressed().to_vec().into(),
+            ..Default::default()
+        }
+        .into();
+
+        let mut signed = sample_transfer_st();
+        signed
+            .sign(&key, &private_key, &bls)
+            .expect("the uncompressed key signs the transfer");
+        assert_eq!(signed.signature_public_key_id(), Some(11));
+        assert!(matches!(
+            sample_transfer_st().sign(&key, &[2; 32], &bls),
+            Err(ProtocolError::InvalidSignaturePublicKeyError(_))
+        ));
+        // A secret of the wrong length gets the size error `check_private_key` gives too.
+        assert!(matches!(
+            sample_transfer_st().sign(&key, &[1; 31], &bls),
+            Err(ProtocolError::PrivateKeySizeError { got: 31 })
+        ));
+    }
+
+    // An ECDSA_HASH160 key is checked as `IdentityPublicKey::check_private_key` checks it, with
+    // the same errors: a private key of the wrong length is a size error, one that is not the
+    // key's (a valid scalar or not) is the wrong public key.
+    #[test]
+    #[cfg(all(
+        feature = "state-transition-signing",
+        feature = "state-transition-validation"
+    ))]
+    fn should_check_an_ecdsa_hash160_private_key_as_check_private_key_does() {
+        use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use crate::util::hash::ripemd160_sha256;
+        use dashcore::crypto::ecdsa::EcdsaSecretKey;
+        use dashcore::Network;
+
+        let bls = crate::bls::native_bls::NativeBlsModule;
+        let private_key = [1; 32];
+        let point = EcdsaSecretKey::from_bytes(&private_key)
+            .expect("a valid scalar")
+            .public_key();
+        let key: IdentityPublicKey = IdentityPublicKeyV0 {
+            id: 11,
+            purpose: Purpose::TRANSFER,
+            security_level: SecurityLevel::CRITICAL,
+            key_type: KeyType::ECDSA_HASH160,
+            data: ripemd160_sha256(point.to_compressed().as_slice())
+                .to_vec()
+                .into(),
+            ..Default::default()
+        }
+        .into();
+
+        let mut signed = sample_transfer_st();
+        signed
+            .sign(&key, &private_key, &bls)
+            .expect("the key signs the transfer");
+        assert_eq!(signed.signature_public_key_id(), Some(11));
+        key.check_private_key(&private_key, Network::Testnet)
+            .expect("the private key is the key's");
+
+        // Another scalar, and 32 bytes above the curve order that are no scalar at all
+        for not_the_keys in [[2; 32], [0xFF; 32]] {
+            assert!(matches!(
+                sample_transfer_st().sign(&key, &not_the_keys, &bls),
+                Err(ProtocolError::InvalidSignaturePublicKeyError(_))
+            ));
+            assert!(matches!(
+                key.check_private_key(&not_the_keys, Network::Testnet),
+                Err(ProtocolError::InvalidSignaturePublicKeyError(_))
+            ));
+        }
+        assert!(matches!(
+            sample_transfer_st().sign(&key, &[1; 31], &bls),
+            Err(ProtocolError::PrivateKeySizeError { got: 31 })
+        ));
+        assert!(matches!(
+            key.check_private_key(&[1; 31], Network::Testnet),
+            Err(ProtocolError::PrivateKeySizeError { got: 31 })
+        ));
+    }
+
     // An ML_DSA_65 key signs the signable bytes themselves, and only its own signature over them
     // verifies. The private key is the 32 byte seed the key pair is expanded from.
     #[cfg(feature = "state-transition-signing")]
@@ -4135,6 +4274,7 @@ mod tests {
     fn should_refuse_an_ecdsa_hash160_signature_twin_from_protocol_version_15() {
         use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
         use crate::tests::utils::{high_s_twin, uncompressed_header_twin};
+        use crate::util::hash::ripemd160_sha256;
         use secp256k1::{PublicKey as SecpPublicKey, SecretKey};
 
         let bls = crate::bls::native_bls::NativeBlsModule;
