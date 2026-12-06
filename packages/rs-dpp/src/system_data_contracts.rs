@@ -2185,8 +2185,8 @@ mod token_market_tests {
     }
 
     #[test]
-    fn should_not_exist_before_protocol_version_16() {
-        for protocol_version in [14, 15] {
+    fn should_not_exist_before_protocol_version_17() {
+        for protocol_version in [14, 15, 16] {
             let platform_version =
                 PlatformVersion::get(protocol_version).expect("expected the protocol version");
             assert!(
