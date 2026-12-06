@@ -213,6 +213,20 @@ pub(in crate::identity::identity_public_key) fn validate_private_key_slice_for_k
     }
 }
 
+/// Whether `private_key` is the private key of the `ECDSA_HASH160` key whose data is
+/// `key_data`: the hash160 of its compressed public key. A private key that is no secp256k1
+/// scalar matches nothing. The one match for such a key: wallet discovery
+/// (`validate_private_key_bytes`) and the signing check (`IdentityPublicKey::check_private_key`,
+/// `StateTransition::sign`) both ask it.
+pub(in crate::identity::identity_public_key) fn ecdsa_hash160_key_matches(
+    key_data: &[u8],
+    private_key: &[u8; 32],
+) -> bool {
+    EcdsaSecretKey::from_bytes(private_key).is_ok_and(|secret_key| {
+        ripemd160_sha256(secret_key.public_key().to_compressed().as_slice()).as_slice() == key_data
+    })
+}
+
 /// Verifies that the private key bytes match a key of the given type and data. Shared by every
 /// key version.
 pub(in crate::identity::identity_public_key) fn validate_private_key_bytes_for_key_data(
@@ -248,18 +262,10 @@ pub(in crate::identity::identity_public_key) fn validate_private_key_bytes_for_k
                 "Converting a private key to a bls public key is not supported without the bls-signatures feature".to_string(),
             ));
         }
-        KeyType::ECDSA_HASH160 => {
-            let secret_key = match EcdsaSecretKey::from_bytes(private_key_bytes) {
-                Ok(secret_key) => secret_key,
-                Err(_) => return Ok(false),
-            };
-            let public_key = secret_key.public_key();
-
-            Ok(
-                ripemd160_sha256(public_key.to_compressed().as_slice()).as_slice()
-                    == data.as_slice(),
-            )
-        }
+        KeyType::ECDSA_HASH160 => Ok(ecdsa_hash160_key_matches(
+            data.as_slice(),
+            private_key_bytes,
+        )),
         KeyType::EDDSA_25519_HASH160 => {
             #[cfg(feature = "ed25519-dalek")]
             {

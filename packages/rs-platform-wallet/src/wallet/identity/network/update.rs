@@ -22,9 +22,9 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
 use crate::error::{as_identity_revision_invalid, PlatformWalletError};
 
-use super::identity_handle::identity_key_derivation_type;
 use super::signing_key::signing_key_unavailable;
 use super::*;
+use crate::wallet::identity::crypto::takes_a_derivation_breadcrumb;
 use dash_sdk::platform::transition::update_identity::{
     update_signing_key as sdk_update_signing_key, UpdateSigningKey,
 };
@@ -64,16 +64,6 @@ where
 // ---------------------------------------------------------------------------
 // Identity update (add/disable keys)
 // ---------------------------------------------------------------------------
-
-/// Whether a key an update added is stored with the derivation breadcrumb of its wallet slot:
-/// only when the wallet derives keys of its type ([`identity_key_derivation_type`]). A key of
-/// any other type (the post-quantum ones, ML-KEM, a script hash) can only have been supplied
-/// from outside, and a host that finds a slot stored with a key derives the ECDSA key of that
-/// slot and keeps it under this key's name. Registration and invitation claims ask the same
-/// question of every key they store.
-pub(crate) fn takes_a_derivation_breadcrumb(key: &IdentityPublicKey) -> bool {
-    identity_key_derivation_type(key.key_type()).is_some()
-}
 
 /// The MASTER key an identity update of `identity` is signed with: the SDK's rule
 /// (`dash_sdk::platform::transition::update_identity::update_signing_key`), so the wallet signs
@@ -313,7 +303,7 @@ impl IdentityWallet {
                 .into_iter()
                 .map(|key| KeyWithBreadcrumb {
                     breadcrumb: identity_index
-                        .filter(|_| takes_a_derivation_breadcrumb(&key))
+                        .filter(|_| takes_a_derivation_breadcrumb(key.key_type()))
                         .map(|idx| (self.wallet_id, idx, key.id())),
                     key: managed
                         .identity
@@ -357,7 +347,7 @@ impl IdentityWallet {
             .into_iter()
             .map(|key| KeyWithBreadcrumb {
                 breadcrumb: identity_index
-                    .filter(|_| takes_a_derivation_breadcrumb(&key))
+                    .filter(|_| takes_a_derivation_breadcrumb(key.key_type()))
                     .map(|idx| (self.wallet_id, idx, key.id())),
                 key,
             })
@@ -806,26 +796,11 @@ mod update_identity_tests {
     /// ECDSA_SECP256K1 key keeps its slot.
     #[test]
     fn should_give_an_ecdsa_p384_key_no_derivation_breadcrumb() {
-        let key_of_type = |key_type: KeyType| -> IdentityPublicKey {
-            IdentityPublicKeyV0 {
-                id: 3,
-                purpose: Purpose::AUTHENTICATION,
-                security_level: SecurityLevel::MEDIUM,
-                key_type,
-                data: vec![3; key_type.default_size()].into(),
-                ..Default::default()
-            }
-            .into()
-        };
-        assert!(!takes_a_derivation_breadcrumb(&key_of_type(
-            KeyType::ECDSA_P384
-        )));
-        assert!(!takes_a_derivation_breadcrumb(&key_of_type(
+        assert!(!takes_a_derivation_breadcrumb(KeyType::ECDSA_P384));
+        assert!(!takes_a_derivation_breadcrumb(
             KeyType::ML_DSA_65_ECDSA_P384
-        )));
-        assert!(takes_a_derivation_breadcrumb(&key_of_type(
-            KeyType::ECDSA_SECP256K1
-        )));
+        ));
+        assert!(takes_a_derivation_breadcrumb(KeyType::ECDSA_SECP256K1));
     }
 
     /// The wallet derives no ML_DSA_65_HASH256 key either, so one an update
@@ -1004,10 +979,10 @@ mod update_identity_tests {
         );
     }
 
-    /// The wallet derives no ML_DSA_65 key and no script hash key, so one an
-    /// update added came from outside the wallet and is stored without a
-    /// derivation breadcrumb, as the other key types the wallet does not
-    /// derive are: `derive_identity_key_bytes` and this rule are one rule.
+    /// An added key takes its wallet slot's breadcrumb only when a host can re-derive it from
+    /// one, on the BIP32 identity path (`takes_a_derivation_breadcrumb`). A post-quantum key,
+    /// which the wallet derives in the hardened tree, takes none yet, nor does a key of a type
+    /// the wallet does not derive (a script hash key).
     #[tokio::test]
     async fn should_store_a_key_of_a_type_the_wallet_does_not_derive_without_a_breadcrumb() {
         let identity_id = Identifier::default();
@@ -1031,7 +1006,7 @@ mod update_identity_tests {
             let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
             assert_eq!(
                 stored.derivation_indices.is_some(),
-                identity_key_derivation_type(key_type).is_some(),
+                takes_a_derivation_breadcrumb(key_type),
                 "{key_type}"
             );
             if matches!(key_type, KeyType::ML_DSA_65 | KeyType::BIP13_SCRIPT_HASH) {

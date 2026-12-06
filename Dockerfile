@@ -714,6 +714,7 @@ COPY --parents \
     packages/rs-sdk \
     packages/rs-sdk-trusted-context-provider \
     # Common
+    packages/simple-signer \
     packages/wasm-dpp \
     packages/wasm-dpp2 \
     packages/wasm-sdk \
