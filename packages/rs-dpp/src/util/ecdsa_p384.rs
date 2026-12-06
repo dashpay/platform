@@ -86,6 +86,14 @@ pub enum EcdsaP384Error {
     /// The private key does not have the size of a scalar.
     #[error("the private key is {0} bytes, a P-384 private key is {PRIVATE_KEY_SIZE} bytes")]
     InvalidPrivateKeySize(usize),
+    /// A tweak added to a key is not below the order of the curve. dpp tweaks no key, so no
+    /// call here returns it; it is mapped so that every error of the library has one here.
+    #[error("the tweak is not below the order of the P-384 curve")]
+    InvalidTweak,
+    /// A tweak added to a key cancels it. dpp tweaks no key, so no call here returns it; it is
+    /// mapped so that every error of the library has one here.
+    #[error("the tweak cancels the P-384 key")]
+    InvalidTweakedKey,
 }
 
 impl EcdsaP384Error {
@@ -109,6 +117,8 @@ impl EcdsaP384Error {
                 EcdsaP384Error::InvalidPrivateKeySize(size)
             }
             LibraryError::SigningFailed => EcdsaP384Error::SigningFailed,
+            LibraryError::InvalidTweak => EcdsaP384Error::InvalidTweak,
+            LibraryError::InvalidTweakedKey => EcdsaP384Error::InvalidTweakedKey,
         }
     }
 }
