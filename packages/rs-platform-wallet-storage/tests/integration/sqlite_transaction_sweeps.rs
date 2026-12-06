@@ -14,6 +14,7 @@ use common::{ensure_wallet_meta, fresh_persister, wid, SqlitePersister, SqlitePe
 
 use dashcore::{Address, Network, OutPoint, Transaction, TxIn, TxOut, Txid};
 use key_wallet::account::{AccountType, StandardAccountType};
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
 use key_wallet::transaction_checking::{TransactionContext, TransactionType};
 use key_wallet::Utxo;
@@ -81,7 +82,7 @@ fn tx_record(nonce: u32, inputs: Vec<OutPoint>, outputs: Vec<TxOut>) -> Transact
     TransactionRecord::new(
         inner,
         AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         TransactionContext::Mempool,

@@ -135,9 +135,12 @@ impl DocumentTypeInSerializationFormat {
     }
 }
 
-/// What a build of document types from typed definitions that nothing has authenticated is
-/// held to: the document types built so far may not compile to more than a registered
-/// contract does.
+/// What a build of document types from bytes nothing has validated yet is held to: the
+/// document types built so far may not compile to more than a registered contract does. A
+/// proof reader builds a contract of typed definitions under it before the proof is checked
+/// against a signed root, and a mempool builds a transition's contract under it before a block
+/// validates it (`DataContract::try_from_carried_format_for_mempool`), from typed definitions
+/// and from JSON schemas alike.
 ///
 /// A definition shared through `$defs` is stored once and built into every document type
 /// that refers to it, so stored bytes within `max_serialized_size` can build to far more than
@@ -165,8 +168,14 @@ impl CompiledSizeFloorBudget {
     /// The budget of a build at `platform_version`, with nothing built: its cap is
     /// `max_compiled_contract_size`, and a version without one bounds nothing.
     pub fn new(platform_version: &PlatformVersion) -> Self {
+        Self::with_cap(platform_version.system_limits.max_compiled_contract_size)
+    }
+
+    /// The budget of a build held to `max_compiled_size`, with nothing built: `None` bounds
+    /// nothing.
+    pub fn with_cap(max_compiled_size: Option<u32>) -> Self {
         Self {
-            max_compiled_size: platform_version.system_limits.max_compiled_contract_size,
+            max_compiled_size,
             compiled_size_floor: 0,
             document_types_built: 0,
         }

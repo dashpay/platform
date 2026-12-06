@@ -1,16 +1,18 @@
 //! The public key of a `P2pqkh` platform address, and the signatures that spend from one.
 //!
 //! A `P2pqkh` address is the tagged hash, as BIP-340 defines one, of the number of a key type
-//! and a public key of that type, under the tag [`P2PQKH_HASH_DOMAIN_TAG`]:
+//! and a public key of that type, under the tag `DASH_PLATFORM_P2PQKH`:
 //! `SHA-256(SHA-256(tag) || SHA-256(tag) || key type || public key)`. The key type is inside
 //! the hash, so one address type covers every signature scheme an address may use, and the 32
 //! byte hash gives 128 bits against a quantum preimage search and against collisions.
 //!
 //! The tag keeps the hash apart from every other hash of the same key: the data of an
 //! `ML_DSA_65_HASH256` identity key is the plain SHA-256 of an ML-DSA-65 public key, and an
-//! address is never equal to one. A tagged hash is the construction the Dash and Bitcoin
-//! libraries already carry for this (`dashcore::hashes::sha256t`), so a wallet or a signer
-//! computes the address with a function it has.
+//! address is never equal to one. The hash comes from `dashcore-crypto`
+//! (`dashcore_crypto::platform_address::P2pqkhHash`), the crypto library Dash Core's Rust
+//! crates share, so a wallet or a signer computes the address with the code a node checks it
+//! with. Which address a key has decides consensus from protocol version 16, so the tests below
+//! pin it at this level: a release of the library that hashed otherwise fails them.
 //!
 //! A witness signs the signable bytes of its transition as they are, with nothing hashed
 //! beforehand, under a context string (FIPS 204 and FIPS 205, `ctx`) that names the form of the
@@ -26,23 +28,18 @@ use crate::address_funds::PlatformAddress;
 use crate::identity::KeyType;
 use crate::util::{ml_dsa_65, slh_dsa_sha2_128s};
 use crate::ProtocolError;
-use dashcore::hashes::{sha256, sha256t, HashEngine};
+use dashcore_crypto::platform_address::{
+    P2pqkhHash, PLATFORM_KEY_TYPE_ML_DSA_65, PLATFORM_KEY_TYPE_SLH_DSA_SHA2_128S,
+};
 use platform_value::BinaryData;
 
 /// The size of the hash of a `P2pqkh` address.
 pub const P2PQKH_HASH_SIZE: usize = 32;
 
-/// The tag of the tagged hash a `P2pqkh` address is.
-pub const P2PQKH_HASH_DOMAIN_TAG: &[u8] = b"DASH_PLATFORM_P2PQKH";
-
-/// The tagged hash engine of a `P2pqkh` address: SHA-256 started on the hash of
-/// [`P2PQKH_HASH_DOMAIN_TAG`], twice, a block computed when this is compiled.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct P2pqkhHashTag;
-
-impl sha256t::Tag for P2pqkhHashTag {
-    const MIDSTATE: sha256::Midstate = sha256::Midstate::hash_tag(P2PQKH_HASH_DOMAIN_TAG);
-}
+// The library hashes a key type as its number. These are Platform's numbers, so a release of
+// the library that numbered the types otherwise fails to build instead of changing addresses.
+const _: () = assert!(KeyType::ML_DSA_65 as u8 == PLATFORM_KEY_TYPE_ML_DSA_65);
+const _: () = assert!(KeyType::SLH_DSA_SHA2_128S as u8 == PLATFORM_KEY_TYPE_SLH_DSA_SHA2_128S);
 
 /// The form of a witness that spends from a `P2pqkh` address: how it hands in the public key.
 /// Each form signs under a context string of its own, so a signature made for one form
@@ -195,14 +192,10 @@ impl AddressPublicKey {
         sha256_blocks(self.hashed_size())
     }
 
-    /// The hash of the address of this key: the tagged hash, under
-    /// [`P2PQKH_HASH_DOMAIN_TAG`], of the number of the key type as one byte followed by the
-    /// encoded public key.
+    /// The hash of the address of this key: the tagged hash, under `DASH_PLATFORM_P2PQKH`, of
+    /// the number of the key type as one byte followed by the encoded public key.
     pub fn hash(&self) -> [u8; P2PQKH_HASH_SIZE] {
-        let mut engine = sha256t::Hash::<P2pqkhHashTag>::engine();
-        engine.input(&[self.key_type as u8]);
-        engine.input(self.data.as_slice());
-        sha256t::Hash::from_engine(engine).to_byte_array()
+        P2pqkhHash::from_public_key(self.key_type as u8, self.data.as_slice()).to_byte_array()
     }
 
     /// The `P2pqkh` address of this key.
