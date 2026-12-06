@@ -10,7 +10,7 @@ use crate::settings::PutSettingsInput;
 use dash_sdk::dpp::identity::accessors::IdentityGettersV0;
 use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dash_sdk::dpp::identity::signer::Signer;
-use dash_sdk::dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+use dash_sdk::dpp::identity::{Identity, IdentityPublicKey, KeyID, Purpose, SecurityLevel};
 use dash_sdk::dpp::platform_value::Identifier;
 use dash_sdk::dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
 use dash_sdk::dpp::voting::vote_choices::yes_no_abstain_vote_choice::YesNoAbstainVoteChoice;
@@ -643,35 +643,7 @@ impl WasmSdk {
         let original_revision = identity.revision();
         identity.set_revision(original_revision + 1);
 
-        // Find all valid master keys (AUTHENTICATION + MASTER + supported key type)
-        let master_keys: Vec<_> = identity
-            .public_keys()
-            .iter()
-            .filter(|(_, key)| {
-                key.purpose() == Purpose::AUTHENTICATION
-                    && key.security_level() == SecurityLevel::MASTER
-                    && (key.key_type() == KeyType::ECDSA_HASH160
-                        || key.key_type() == KeyType::ECDSA_SECP256K1)
-            })
-            .collect();
-
-        // Check if identity has any master keys
-        if master_keys.is_empty() {
-            return Err(WasmSdkError::invalid_argument(
-                "Identity does not have any master key with supported key type (ECDSA_HASH160 or ECDSA_SECP256K1)",
-            ));
-        }
-
-        // Find a master key that the signer can sign with
-        let master_key_id = master_keys
-            .iter()
-            .find(|(_, key)| signer.can_sign_with(key))
-            .map(|(id, _)| **id)
-            .ok_or_else(|| {
-                WasmSdkError::invalid_argument(
-                    "Signer does not have a private key for any of the identity's master keys",
-                )
-            })?;
+        let master_key_id = update_master_key_id(&identity, &signer)?;
 
         // Get keys to disable
         let keys_to_disable = parsed.disable_public_keys.unwrap_or_default();
@@ -971,5 +943,116 @@ impl WasmSdk {
             .await?;
 
         Ok(updated_key.into())
+    }
+}
+
+/// The id of the MASTER key an identity update of `identity` is signed with: an enabled
+/// AUTHENTICATION key at MASTER, of a type a private key signs for (dpp's
+/// `KeyType::signs_with_private_key`: both ECDSA forms and the post-quantum signature types),
+/// that `signer` can sign with, the first in key id order. A disabled key cannot sign a
+/// transition.
+fn update_master_key_id(
+    identity: &Identity,
+    signer: &impl Signer<IdentityPublicKey>,
+) -> Result<KeyID, WasmSdkError> {
+    let master_keys: Vec<&IdentityPublicKey> = identity
+        .public_keys()
+        .values()
+        .filter(|key| {
+            key.purpose() == Purpose::AUTHENTICATION
+                && key.security_level() == SecurityLevel::MASTER
+                && key.key_type().signs_with_private_key()
+                && !key.is_disabled()
+        })
+        .collect();
+    if master_keys.is_empty() {
+        return Err(WasmSdkError::invalid_argument(
+            "Identity does not have an enabled master key of a type a private key signs for",
+        ));
+    }
+    master_keys
+        .into_iter()
+        .find(|key| signer.can_sign_with(key))
+        .map(|key| key.id())
+        .ok_or_else(|| {
+            WasmSdkError::invalid_argument(
+                "Signer does not have a private key for any of the identity's master keys",
+            )
+        })
+}
+
+#[cfg(test)]
+mod update_master_key_tests {
+    use super::*;
+    use dash_sdk::dpp::dashcore::Network;
+    use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+    use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dash_sdk::dpp::identity::v0::IdentityV0;
+    use dash_sdk::dpp::identity::KeyType;
+    use wasm_dpp2::IdentitySignerWasm;
+
+    fn master(id: KeyID, key_type: KeyType, data: Vec<u8>) -> IdentityPublicKey {
+        IdentityPublicKeyV0 {
+            id,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::MASTER,
+            contract_bounds: None,
+            key_type,
+            read_only: false,
+            data: data.into(),
+            disabled_at: None,
+        }
+        .into()
+    }
+
+    /// An identity that replaced its ECDSA master key with an ML_DSA_65 one, disabling the old
+    /// key, signs its update with the new key once its seed is loaded, though the signer still
+    /// holds the old one.
+    #[test]
+    fn should_sign_an_update_with_a_loaded_post_quantum_master_key() {
+        let ecdsa_private_key = [3u8; 32];
+        let seed = [0x44u8; 32];
+        let mut old_master = master(
+            0,
+            KeyType::ECDSA_SECP256K1,
+            KeyType::ECDSA_SECP256K1
+                .public_key_data_from_private_key_data(&ecdsa_private_key, Network::Testnet)
+                .expect("expected the key data"),
+        );
+        old_master.set_disabled_at(1);
+        let new_master = master(
+            4,
+            KeyType::ML_DSA_65,
+            KeyType::ML_DSA_65
+                .public_key_data_from_private_key_data(&seed, Network::Testnet)
+                .expect("expected the key data"),
+        );
+        let identity: Identity = IdentityV0 {
+            id: Identifier::from([1; 32]),
+            public_keys: [old_master, new_master.clone()]
+                .into_iter()
+                .map(|key| (key.id(), key))
+                .collect(),
+            balance: 0,
+            revision: 1,
+        }
+        .into();
+
+        let mut signer = IdentitySignerWasm::constructor();
+        signer
+            .add_key(
+                &dash_sdk::dpp::dashcore::PrivateKey::from_byte_array(
+                    &ecdsa_private_key,
+                    Network::Testnet,
+                )
+                .expect("expected a valid key")
+                .into(),
+            )
+            .expect("expected the ECDSA key to be added");
+        assert!(update_master_key_id(&identity, &signer).is_err());
+        signer
+            .add_identity_key(&new_master.into(), seed.to_vec())
+            .expect("expected the seed to be added");
+        assert_eq!(update_master_key_id(&identity, &signer).ok(), Some(4));
     }
 }

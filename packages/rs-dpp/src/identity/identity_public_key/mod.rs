@@ -176,6 +176,34 @@ mod json_convertible_tests {
     }
 }
 
+/// Whether `private_key` is the private key of the `ECDSA_SECP256K1` key whose data is
+/// `key_data`, matched by its point: 33 bytes against the compressed encoding, 65 against the
+/// uncompressed one, any other size never. A private key that is not 32 bytes is
+/// `PrivateKeySizeError`; one that is no secp256k1 scalar matches nothing. The one check
+/// [`IdentityPublicKey::check_private_key`] and `StateTransition::sign` make for such a key.
+#[cfg(feature = "state-transition-signing")]
+pub(crate) fn ecdsa_secp256k1_private_key_matches(
+    key_data: &[u8],
+    private_key: &[u8],
+) -> Result<bool, ProtocolError> {
+    let private_key: &[u8; 32] =
+        private_key
+            .try_into()
+            .map_err(|_| ProtocolError::PrivateKeySizeError {
+                got: private_key.len() as u32,
+            })?;
+    Ok(EcdsaSecretKey::from_bytes(private_key)
+        .map(|secret_key| {
+            let point = secret_key.public_key();
+            match key_data.len() {
+                33 => point.to_compressed().as_slice() == key_data,
+                65 => point.to_uncompressed().as_slice() == key_data,
+                _ => false,
+            }
+        })
+        .unwrap_or(false))
+}
+
 impl IdentityPublicKey {
     /// Checks if public key security level is MASTER
     pub fn is_master(&self) -> bool {
@@ -255,22 +283,7 @@ impl IdentityPublicKey {
         }
         let matches = match key_type {
             KeyType::ECDSA_SECP256K1 => {
-                let private_key: &[u8; 32] =
-                    private_key
-                        .try_into()
-                        .map_err(|_| ProtocolError::PrivateKeySizeError {
-                            got: private_key.len() as u32,
-                        })?;
-                EcdsaSecretKey::from_bytes(private_key)
-                    .map(|secret_key| {
-                        let point = secret_key.public_key();
-                        match self.data().len() {
-                            33 => point.to_compressed().as_slice() == self.data().as_slice(),
-                            65 => point.to_uncompressed().as_slice() == self.data().as_slice(),
-                            _ => false,
-                        }
-                    })
-                    .unwrap_or(false)
+                ecdsa_secp256k1_private_key_matches(self.data().as_slice(), private_key)?
             }
             _ => self.validate_private_key_slice(private_key, network)?,
         };

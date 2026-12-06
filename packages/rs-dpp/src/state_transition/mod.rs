@@ -9,10 +9,8 @@ use platform_value::{BinaryData, Identifier};
 pub use state_transition_types::*;
 
 use bincode::{Decode, DecodeUntrusted, Encode};
-#[cfg(feature = "state-transition-signing")]
-use dashcore::crypto::ecdsa::EcdsaPublicKey;
 #[cfg(all(feature = "state-transition-signing", feature = "core_key_wallet"))]
-use dashcore::crypto::ecdsa::EcdsaRecSignature;
+use dashcore::crypto::ecdsa::{EcdsaPublicKey, EcdsaRecSignature};
 #[cfg(any(
     feature = "state-transition-signing",
     feature = "state-transition-validation"
@@ -86,6 +84,8 @@ use crate::fee::Credits;
 use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 #[cfg(feature = "state-transition-signing")]
 use crate::identity::identity_public_key::contract_bounds::BatchedTransitionBoundsCheck;
+#[cfg(feature = "state-transition-signing")]
+use crate::identity::identity_public_key::ecdsa_secp256k1_private_key_matches;
 #[cfg(feature = "state-transition-signing")]
 use crate::identity::signer::Signer;
 use crate::identity::state_transition::OptionallyAssetLockProved;
@@ -2309,18 +2309,13 @@ impl StateTransition {
 
         match identity_public_key.key_type() {
             KeyType::ECDSA_SECP256K1 => {
-                let public_key_compressed = get_compressed_public_ec_key(private_key)?;
-
-                // The identity holds the public key compressed (33 bytes) or uncompressed (65
-                // bytes): the private key used to sign must give that encoding of its point.
-                let matches = if identity_public_key.data().len() == 65 {
-                    EcdsaPublicKey::from_bytes(&public_key_compressed).is_ok_and(|point| {
-                        point.to_uncompressed().as_slice() == identity_public_key.data().as_slice()
-                    })
-                } else {
-                    public_key_compressed.as_slice() == identity_public_key.data().as_slice()
-                };
-                if !matches {
+                // Matched by its point, as the identity holds the key compressed (33 bytes) or
+                // uncompressed (65 bytes): the one check `IdentityPublicKey::check_private_key`
+                // makes too, with the same errors.
+                if !ecdsa_secp256k1_private_key_matches(
+                    identity_public_key.data().as_slice(),
+                    private_key,
+                )? {
                     return Err(ProtocolError::InvalidSignaturePublicKeyError(
                         InvalidSignaturePublicKeyError::new(identity_public_key.data().to_vec()),
                     ));
@@ -3781,6 +3776,11 @@ mod tests {
         assert!(matches!(
             sample_transfer_st().sign(&key, &[2; 32], &bls),
             Err(ProtocolError::InvalidSignaturePublicKeyError(_))
+        ));
+        // A secret of the wrong length gets the size error `check_private_key` gives too.
+        assert!(matches!(
+            sample_transfer_st().sign(&key, &[1; 31], &bls),
+            Err(ProtocolError::PrivateKeySizeError { got: 31 })
         ));
     }
 

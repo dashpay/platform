@@ -1,7 +1,7 @@
 //! Identity signer for WASM bindings.
 //!
-//! This module provides a signer for identity-based state transitions that implements
-//! `Signer<IdentityPublicKey>`.
+//! `IdentitySigner` wraps the Rust signer `simple_signer::IdentityKeySigner`, which holds the
+//! private keys, checks them and signs; this binding converts arguments and errors only.
 
 use crate::core::private_key::PrivateKeyWasm;
 use crate::error::{WasmDppError, WasmDppResult};
@@ -10,32 +10,27 @@ use crate::impl_try_from_js_value;
 use crate::impl_try_from_options;
 use crate::impl_wasm_type_info;
 use dpp::ProtocolError;
-use dpp::address_funds::{AddressWitness, PlatformAddress};
+use dpp::address_funds::AddressWitness;
 use dpp::dashcore::Network;
-use dpp::dashcore::signer;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::IdentityPublicKey;
 use dpp::identity::signer::Signer;
-use dpp::identity::{IdentityPublicKey, KeyType};
 use dpp::platform_value::BinaryData;
-use simple_signer::IdentityPrivateKeys;
-use std::collections::BTreeMap;
+use simple_signer::IdentityKeySigner;
 use std::fmt;
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 
 /// A signer for identity-based state transitions.
 ///
-/// Keys added with `addKey` are ECDSA private keys, stored by their public key hash (20
-/// bytes): both ECDSA_HASH160 and ECDSA_SECP256K1 keys are looked up by hash160. Keys added
-/// with `addIdentityKey` are stored with the identity key they belong to, so the signer signs
-/// for that key in the scheme of its type, the post-quantum ones included.
+/// Keys added with `addKey` are secp256k1 private keys alone: they sign for an
+/// ECDSA_SECP256K1 key with their public key (compressed or not) and an ECDSA_HASH160 key with
+/// its hash160. Keys added with `addIdentityKey` are held with the identity key they belong
+/// to, so the signer signs for that key in the scheme of its type, the post-quantum ones
+/// included. The signer is `simple_signer::IdentityKeySigner`.
 #[wasm_bindgen(js_name = "IdentitySigner")]
 #[derive(Clone, Default)]
 pub struct IdentitySignerWasm {
-    /// Maps public key hash (20 bytes) to private key bytes (32 bytes)
-    private_keys: BTreeMap<[u8; 20], [u8; 32]>,
-    /// Private keys added with `addIdentityKey`, held by the identity key they belong to.
-    identity_keys: IdentityPrivateKeys,
+    signer: IdentityKeySigner,
 }
 
 impl fmt::Debug for IdentitySignerWasm {
@@ -50,11 +45,6 @@ impl fmt::Debug for IdentitySignerWasm {
 /// every network, so the check's answer does not depend on it.
 const PRIVATE_KEY_CHECK_NETWORK: Network = Network::Mainnet;
 
-/// Compute hash160 (RIPEMD160(SHA256(data))) of a compressed public key.
-fn hash160(pubkey: &[u8]) -> [u8; 20] {
-    dpp::dashcore::hashes::hash160::Hash::hash(pubkey).to_byte_array()
-}
-
 #[wasm_bindgen(js_class = IdentitySigner)]
 impl IdentitySignerWasm {
     /// Creates a new empty IdentitySigner.
@@ -63,9 +53,8 @@ impl IdentitySignerWasm {
         IdentitySignerWasm::default()
     }
 
-    /// Adds a private key to the signer.
-    ///
-    /// The key is stored by public key hash (20 bytes): Hash160(compressed_public_key)
+    /// Adds a secp256k1 private key to the signer. It signs for the ECDSA_SECP256K1 key with
+    /// its public key and the ECDSA_HASH160 key with the hash160 of its compressed public key.
     ///
     /// @param privateKey - The PrivateKey object
     #[wasm_bindgen(js_name = "addKey")]
@@ -73,17 +62,11 @@ impl IdentitySignerWasm {
         &mut self,
         #[wasm_bindgen(js_name = "privateKey")] private_key: &PrivateKeyWasm,
     ) -> WasmDppResult<()> {
-        let private_key_bytes: [u8; 32] = private_key
+        let private_key: [u8; 32] = private_key
             .to_bytes()
             .try_into()
             .map_err(|_| WasmDppError::invalid_argument("Private key must be 32 bytes"))?;
-
-        // Derive public key hash from private key
-        let platform_address = PlatformAddress::from(private_key.inner());
-        let public_key_hash = *platform_address.hash();
-
-        self.private_keys.insert(public_key_hash, private_key_bytes);
-
+        self.signer.add_ecdsa_key(Zeroizing::new(private_key))?;
         Ok(())
     }
 
@@ -118,7 +101,7 @@ impl IdentitySignerWasm {
     ) -> WasmDppResult<()> {
         // Owned, so the copy wasm-bindgen made of the caller's bytes is wiped whatever happens.
         let private_key = Zeroizing::new(private_key);
-        self.identity_keys.add(
+        self.signer.add_identity_key(
             &public_key.clone().into(),
             private_key,
             PRIVATE_KEY_CHECK_NETWORK,
@@ -129,45 +112,7 @@ impl IdentitySignerWasm {
     /// Returns the number of keys in this signer.
     #[wasm_bindgen(getter = keyCount)]
     pub fn key_count(&self) -> usize {
-        self.private_keys.len() + self.identity_keys.len()
-    }
-}
-
-impl IdentitySignerWasm {
-    /// Get the public key hash from an identity public key.
-    /// For ECDSA_HASH160: the key data is already the hash.
-    /// For ECDSA_SECP256K1: compute hash160 of the compressed public key.
-    #[allow(clippy::result_large_err)]
-    fn get_key_hash(identity_public_key: &IdentityPublicKey) -> Result<[u8; 20], ProtocolError> {
-        let key_data = identity_public_key.data().as_slice();
-
-        match identity_public_key.key_type() {
-            KeyType::ECDSA_HASH160 => {
-                if key_data.len() != 20 {
-                    return Err(ProtocolError::Generic(format!(
-                        "Expected 20-byte public key hash for ECDSA_HASH160, got {} bytes",
-                        key_data.len()
-                    )));
-                }
-                let mut key_hash = [0u8; 20];
-                key_hash.copy_from_slice(key_data);
-                Ok(key_hash)
-            }
-            KeyType::ECDSA_SECP256K1 => {
-                if key_data.len() != 33 {
-                    return Err(ProtocolError::Generic(format!(
-                        "Expected 33-byte compressed public key for ECDSA_SECP256K1, got {} bytes",
-                        key_data.len()
-                    )));
-                }
-                Ok(hash160(key_data))
-            }
-            // A key of another type is signed only with a private key added for it with
-            // `addIdentityKey`, which was looked up first.
-            key_type => Err(ProtocolError::Generic(format!(
-                "No private key was added for this {key_type} key"
-            ))),
-        }
+        self.signer.len()
     }
 }
 
@@ -178,20 +123,7 @@ impl Signer<IdentityPublicKey> for IdentitySignerWasm {
         identity_public_key: &IdentityPublicKey,
         data: &[u8],
     ) -> Result<BinaryData, ProtocolError> {
-        if let Some(signature) = self.identity_keys.sign(identity_public_key, data)? {
-            return Ok(signature);
-        }
-        let key_hash = Self::get_key_hash(identity_public_key)?;
-
-        let private_key = self.private_keys.get(&key_hash).ok_or_else(|| {
-            ProtocolError::Generic(format!(
-                "No private key found for public key hash {}",
-                hex::encode(key_hash)
-            ))
-        })?;
-
-        let signature = signer::sign(data, private_key)?;
-        Ok(signature.to_vec().into())
+        self.signer.sign(identity_public_key, data).await
     }
 
     async fn sign_create_witness(
@@ -199,26 +131,11 @@ impl Signer<IdentityPublicKey> for IdentitySignerWasm {
         key: &IdentityPublicKey,
         data: &[u8],
     ) -> Result<AddressWitness, ProtocolError> {
-        let signature = self.sign(key, data).await?;
-
-        match key.key_type() {
-            KeyType::ECDSA_HASH160 | KeyType::ECDSA_SECP256K1 => {
-                Ok(AddressWitness::P2pkh { signature })
-            }
-            _ => Err(ProtocolError::Generic(format!(
-                "IdentitySigner only supports ECDSA_HASH160 and ECDSA_SECP256K1 keys, got {:?}",
-                key.key_type()
-            ))),
-        }
+        self.signer.sign_create_witness(key, data).await
     }
 
     fn can_sign_with(&self, identity_public_key: &IdentityPublicKey) -> bool {
-        self.identity_keys
-            .private_key(identity_public_key)
-            .is_some()
-            || Self::get_key_hash(identity_public_key)
-                .map(|hash| self.private_keys.contains_key(&hash))
-                .unwrap_or(false)
+        self.signer.can_sign_with(identity_public_key)
     }
 }
 
@@ -236,8 +153,10 @@ impl_wasm_type_info!(IdentitySignerWasm, IdentitySigner);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dpp::dashcore::signer;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-    use dpp::identity::{Purpose, SecurityLevel};
+    use dpp::identity::{KeyType, Purpose, SecurityLevel};
     use dpp::util::{ml_dsa_65, slh_dsa_sha2_128s};
     use std::future::Future;
     use std::task::{Context, Poll, Waker};
