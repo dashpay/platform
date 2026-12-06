@@ -398,11 +398,11 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       by the switch of each key type that signs it, and
 ///       `PlatformAddressSpends` gates a spend from a `P2pkh` or a `P2sh` address alone.
 ///
-/// 12. **ECDSA platform addresses take no more credits**: from this version a state transition
+/// 13. **ECDSA platform addresses take no more credits**: from this version a state transition
 ///     may not credit a `PlatformAddress::P2pkh` or a `PlatformAddress::P2sh`, the two address
 ///     types spent with an ECDSA signature, which a quantum computer could forge. An address of
 ///     either type stays spendable as an input, so the credits it holds can move to a `P2pqkh`
-///     or a `P2pqsh` address (note 11); nothing held in state changes.
+///     or a `P2pqsh` address (note 12); nothing held in state changes.
 ///     - Basic structure validation refuses, without a fee, in check tx and in a block, a
 ///       transition that names such an address where it pays to: an output of
 ///       `AddressFundsTransfer` or of `AddressFundingFromAssetLock`, the change output of
@@ -427,7 +427,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values (note 11)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
-        state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 12)
+        state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13)
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)
