@@ -9,9 +9,10 @@
 //!
 //! 1. **Pre-flight** — exactly-one-`None`-recipient invariant; each
 //!    address must belong to the supplied platform-payment account, and
-//!    be one the SDK's protocol version may credit (dpp's
-//!    `validate_credited_address_types`), all before any Core funds are
-//!    locked.
+//!    be one Platform may credit (dpp's `validate_credited_address_types`,
+//!    at the SDK's protocol version and, for a fresh lock crediting an
+//!    address a later version refuses, at the network's verified one), all
+//!    before any Core funds are locked.
 //! 2. **Resolve funding** — delegate to the shared
 //!    [`AssetLockManager::resolve_funding_with_is_timeout_fallback`].
 //!    `FromWalletBalance` builds an asset-lock tx out of the
@@ -78,12 +79,18 @@ impl PlatformAddressWallet {
     ///   amount in credits. Exactly one entry must be `None` — the
     ///   remainder-after-fees-and-explicit-outputs recipient (the lock
     ///   is consumed in full, so a remainder bucket is mandatory). Each
-    ///   must be an address the SDK's protocol version may credit (dpp's
+    ///   must be an address Platform may credit (dpp's
     ///   `validate_credited_address_types`; from protocol version 16 not
     ///   a P2PKH or a P2SH address); a request crediting another is
     ///   refused before any funding is resolved, with the consensus error
     ///   the SDK's structure check gives, wrapped in
     ///   [`PlatformWalletError::RefusedBeforeDispatch`] for a fresh lock.
+    ///   The rule is asked at the SDK's version, and, before a fresh lock
+    ///   crediting an address a later version refuses (a P2PKH one while
+    ///   the SDK is below 16), at the version a verified answer shows the
+    ///   network runs, which may cost one proved query. Without such an
+    ///   answer the fresh lock is refused as well, with
+    ///   [`PlatformWalletError::AssetLockTransaction`] (also wrapped).
     /// * `_fee_strategy` — **IGNORED.** Retained so the pre-derivation
     ///   signature still compiles for out-of-tree callers; pass
     ///   whatever you passed before (`vec![]` is fine). The strategy
@@ -310,16 +317,15 @@ impl PlatformAddressWallet {
         validate_recipient_addresses(self, platform_account_index, &addresses, ownership).await?;
 
         // Step 1a: every recipient is an output of the transition, so each
-        // must be an address the SDK's protocol version may credit (from
-        // protocol version 16 no P2PKH or P2SH address). Checked with dpp's
-        // rule before any funding is resolved: the SDK's own structure check
-        // runs only after the asset lock is broadcast, when its coins are
-        // already locked.
-        refuse_uncreditable_addresses_before_funding(
-            &funding,
-            addresses.keys(),
-            self.sdk.version(),
-        )?;
+        // must be an address Platform may credit (from protocol version 16
+        // no P2PKH or P2SH address). Checked with dpp's rule before any
+        // funding is resolved, at the SDK's version and, before a fresh lock
+        // for an address a later version refuses, at the version a verified
+        // answer shows the network runs: the SDK's own structure check runs
+        // only after the asset lock is broadcast, when its coins are already
+        // locked. Before the floor below, which an unpinned SDK then prices at
+        // the version it learned.
+        refuse_uncreditable_addresses_before_funding(&self.sdk, &funding, addresses.keys()).await?;
 
         // Step 1b: derive the fee strategy from the recipient map. This
         // is deliberately NOT a caller-supplied value — see
@@ -877,8 +883,10 @@ fn validate_address_infos_complete(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broadcast_outcome::test_sdks::cold_sdk_refusing_connections;
     use crate::test_support::{
-        fund_test_platform_wallet, platform_address_wallet_in, test_platform_wallet_manager,
+        cold_mock_sdk_on_network_at, fund_test_platform_wallet, platform_address_wallet_in,
+        test_platform_wallet_manager,
     };
     use crate::PaymentDelivery;
     use dash_sdk::query_types::AddressInfo;
@@ -1415,6 +1423,11 @@ mod tests {
     async fn fund_from_asset_lock_rejects_underfloor_fresh_lock_before_broadcast() {
         let (manager, wallet_id) = crate::test_support::test_platform_wallet_manager().await;
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet handle");
+        // A P2PKH recipient is creditable on a network shown below protocol version 16.
+        wallet
+            .sdk()
+            .mock_verified_protocol_version(15)
+            .expect("a mock SDK");
         let address = wallet
             .platform()
             .next_unused_receive_address(
@@ -1467,6 +1480,11 @@ mod tests {
     async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock() {
         let (manager, wallet_id) = test_platform_wallet_manager().await;
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet handle");
+        // A P2PKH recipient is creditable on a network shown below protocol version 16.
+        wallet
+            .sdk()
+            .mock_verified_protocol_version(15)
+            .expect("a mock SDK");
         let signer =
             fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 10_000_000).await;
         let address = wallet
@@ -1516,6 +1534,10 @@ mod tests {
     async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock_external() {
         let (manager, wallet_id) = test_platform_wallet_manager().await;
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet handle");
+        wallet
+            .sdk()
+            .mock_verified_protocol_version(15)
+            .expect("a mock SDK");
         let signer =
             fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 10_000_000).await;
         let address = wallet
@@ -1559,11 +1581,10 @@ mod tests {
     }
 
     /// Funds the wallet's own first platform-payment address, a P2PKH one, from a fresh lock
-    /// of the wallet's balance, with an SDK pinned to `platform_version`. Returns the call's
-    /// error, the recipient, the outpoints the lock builder reported, and whether any asset
-    /// lock is tracked afterwards.
-    async fn fund_own_p2pkh_address_at(
-        platform_version: &'static PlatformVersion,
+    /// of the wallet's balance, on `sdk`. Returns the call's error, the recipient, the
+    /// outpoints the lock builder reported, and whether any asset lock is tracked afterwards.
+    async fn fund_own_p2pkh_address_on(
+        sdk: dash_sdk::Sdk,
     ) -> (PlatformWalletError, PlatformAddress, Vec<OutPoint>, bool) {
         let (manager, wallet_id) = test_platform_wallet_manager().await;
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet handle");
@@ -1578,15 +1599,14 @@ mod tests {
             .await
             .expect("owned platform payment address");
         assert!(matches!(address, PlatformAddress::P2pkh(_)), "{address}");
-        let sdk = Arc::new(
-            SdkBuilder::new_mock()
-                .with_network(Network::Testnet)
-                .with_version(platform_version)
-                .build()
-                .expect("mock sdk"),
+        // The floor of the newest version the SDK may build at, which covers the older ones.
+        let amount_duffs = minimum_address_funding_asset_lock_duffs(1, PlatformVersion::latest())
+            .max(minimum_address_funding_asset_lock_duffs(1, sdk.version()));
+        let platform = platform_address_wallet_in(
+            Arc::new(sdk),
+            Arc::clone(wallet.wallet_manager()),
+            wallet_id,
         );
-        let platform =
-            platform_address_wallet_in(sdk, Arc::clone(wallet.wallet_manager()), wallet_id);
         let mut addresses = BTreeMap::new();
         addresses.insert(address, None);
         let seen = Mutex::new(Vec::new());
@@ -1595,7 +1615,7 @@ mod tests {
         let error = platform
             .fund_from_asset_lock(
                 AssetLockFunding::FromWalletBalance {
-                    amount_duffs: minimum_address_funding_asset_lock_duffs(1, platform_version),
+                    amount_duffs,
                     account_index: 0,
                 },
                 0,
@@ -1625,9 +1645,79 @@ mod tests {
     /// the SDK's structure check gives, and nothing was sent.
     #[tokio::test]
     async fn should_refuse_a_p2pkh_recipient_before_building_an_asset_lock() {
-        let (error, address, seen, tracked) =
-            fund_own_p2pkh_address_at(PlatformVersion::latest()).await;
+        let sdk = SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("mock sdk");
+        let (error, address, seen, tracked) = fund_own_p2pkh_address_on(sdk).await;
 
+        assert_refused_as_deprecated_before_any_lock(&error, &address, &seen, tracked);
+    }
+
+    /// A cold SDK, unpinned and still at its starting protocol version (14), admits a P2PKH
+    /// recipient by its own version. A verified answer showing the network at protocol version
+    /// 16 refuses it all the same, before any lock is built: the payment would be refused
+    /// after the Core funds were locked.
+    #[tokio::test]
+    async fn should_refuse_a_p2pkh_recipient_before_building_an_asset_lock_on_a_network_proven_at_protocol_version_16(
+    ) {
+        let (error, address, seen, tracked) =
+            fund_own_p2pkh_address_on(cold_mock_sdk_on_network_at(16)).await;
+
+        assert_refused_as_deprecated_before_any_lock(&error, &address, &seen, tracked);
+    }
+
+    /// On a network a verified answer shows at protocol version 15 the same request from a
+    /// cold SDK is admitted as before: the lock is built, and the call fails only when the
+    /// never-started SPV client refuses to send it.
+    #[tokio::test]
+    async fn should_build_the_asset_lock_for_a_p2pkh_recipient_on_a_network_proven_at_protocol_version_15(
+    ) {
+        let (error, _address, seen, tracked) =
+            fund_own_p2pkh_address_on(cold_mock_sdk_on_network_at(15)).await;
+
+        assert_eq!(seen.len(), 1, "one lock is built: {error:?}");
+        assert!(!tracked, "a lock that was never sent is untracked again");
+        assert!(
+            !matches!(
+                error.dispatched_source(),
+                PlatformWalletError::Sdk(source) if source.consensus_error().is_some()
+            ),
+            "the request is not refused by a consensus rule: {error:?}"
+        );
+    }
+
+    /// A cold SDK whose query for the network's protocol version fails (here its only node
+    /// refuses the connection) has no evidence the network still credits a P2PKH address, so
+    /// the request is refused before any lock is built, and nothing was sent.
+    #[tokio::test]
+    async fn should_refuse_a_p2pkh_recipient_before_building_an_asset_lock_when_the_network_version_cannot_be_verified(
+    ) {
+        let (sdk, _port) = cold_sdk_refusing_connections();
+        let (error, _address, seen, tracked) = fund_own_p2pkh_address_on(sdk).await;
+
+        assert!(seen.is_empty(), "no lock may be built: {seen:?}");
+        assert!(!tracked, "no lock may be tracked");
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::AssetLockTransaction(reason)
+                    if reason.contains("could not be verified")
+            ),
+            "{error:?}"
+        );
+    }
+
+    /// `error` is the consensus refusal of `address` the SDK's structure check gives, and it
+    /// came before any lock was built, tracked or sent.
+    fn assert_refused_as_deprecated_before_any_lock(
+        error: &PlatformWalletError,
+        address: &PlatformAddress,
+        seen: &[OutPoint],
+        tracked: bool,
+    ) {
         assert!(seen.is_empty(), "no lock may be built: {seen:?}");
         assert!(!tracked, "no lock may be tracked");
         assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
@@ -1639,27 +1729,9 @@ mod tests {
                 source.consensus_error(),
                 Some(ConsensusError::BasicError(
                     BasicError::DeprecatedPlatformAddressTypeError(refused)
-                )) if refused.address() == &address
+                )) if refused.address() == address
             ),
             "{error:?}"
-        );
-    }
-
-    /// At protocol version 15 the same request is admitted as before: the lock is built,
-    /// and the call fails only when the never-started SPV client refuses to send it.
-    #[tokio::test]
-    async fn should_build_the_asset_lock_for_a_p2pkh_recipient_at_protocol_version_15() {
-        let version_15 = PlatformVersion::get(15).expect("protocol version 15");
-        let (error, _address, seen, tracked) = fund_own_p2pkh_address_at(version_15).await;
-
-        assert_eq!(seen.len(), 1, "one lock is built: {error:?}");
-        assert!(!tracked, "a lock that was never sent is untracked again");
-        assert!(
-            !matches!(
-                error.dispatched_source(),
-                PlatformWalletError::Sdk(source) if source.consensus_error().is_some()
-            ),
-            "the request is not refused by a consensus rule: {error:?}"
         );
     }
 

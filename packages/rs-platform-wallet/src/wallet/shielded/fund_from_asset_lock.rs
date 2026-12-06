@@ -220,11 +220,16 @@ impl PlatformWallet {
     ///   the surplus destination cannot desync the in-flight operation
     ///   even though each attempt re-signs the bundle with fresh randomness.
     ///
-    ///   It must be an address the SDK's protocol version may credit (dpp's
+    ///   It must be an address Platform may credit (dpp's
     ///   `validate_credited_address_types`; from protocol version 16 not a
     ///   P2PKH or a P2SH address). Another is refused before any funding is
     ///   resolved, with the consensus error the SDK's structure check gives,
-    ///   classed as the batch refusal below is.
+    ///   classed as the batch refusal below is. The rule is asked at the
+    ///   SDK's version, and, before a fresh lock whose surplus address a
+    ///   later version refuses (a P2PKH one while the SDK is below 16), at
+    ///   the version a verified answer shows the network runs, which may cost
+    ///   one proved query. Without such an answer the fresh lock is refused
+    ///   as well, with [`PlatformWalletError::AssetLockTransaction`].
     /// * `settings` — Optional `PutSettings`; `user_fee_increase` is
     ///   bumped by the CL-height retry wrapper on consensus 10506.
     /// * `cl_wait` — ChainLock-fallback wait policy (`Option<Duration>`).
@@ -355,14 +360,14 @@ impl PlatformWallet {
         // by an earlier attempt, so its refusal keeps the conservative class.
         ensure_shield_batch_fits(num_actions, self.sdk.version())
             .map_err(|error| funding.refused_before_funding(error))?;
-        // So is a surplus output the SDK's protocol version may not credit (from protocol
-        // version 16 a P2PKH or a P2SH address), with dpp's rule and the same class: the SDK's
-        // own structure check runs only after the asset lock is broadcast.
-        refuse_uncreditable_addresses_before_funding(
-            &funding,
-            surplus_output.as_ref(),
-            self.sdk.version(),
-        )?;
+        // So is a surplus output Platform may not credit (from protocol version 16 a P2PKH or
+        // a P2SH address), with dpp's rule and the same class: the SDK's own structure check
+        // runs only after the asset lock is broadcast. The rule is asked at the SDK's version
+        // and, before a fresh lock for an address a later version refuses, at the version a
+        // verified answer shows the network runs. Before the fee below is priced, which an
+        // unpinned SDK then prices at the version it learned.
+        refuse_uncreditable_addresses_before_funding(&self.sdk, &funding, surplus_output.as_ref())
+            .await?;
         // `pool_fee = compute_minimum_shielded_fee(num_actions) + asset_lock_base_cost` — the
         // SAME flat fee consensus charges (`transform_into_action` Step 3b).
         // The initial protocol-version snapshot sizes a fresh lock and prices

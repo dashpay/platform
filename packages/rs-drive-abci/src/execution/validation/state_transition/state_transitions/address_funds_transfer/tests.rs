@@ -7106,120 +7106,156 @@ mod tests {
             );
         }
 
+        /// A P2PKH witness signature is a 65-byte compact recoverable signature: a header of
+        /// `31 + recovery id` for the compressed key `TestAddressSigner` signs with, then R, then
+        /// S. Its high-S twin, S replaced by `n - S` and the recovery id's parity flipped (dpp's
+        /// `high_s_twin`), recovers the same key, so anyone can make it from a signed
+        /// transition and change the transition's hash. dpp's `verify_hash_signature` refuses
+        /// it from protocol version 15 (generation 1), so `check_tx` and a block refuse it
+        /// unpaid there; protocol version 14 (generation 0) accepts it, for replay. The low-S
+        /// signature the key made passes `check_tx` and executes at both.
         #[tokio::test]
-        async fn test_signature_with_high_s_value() {
-            // ECDSA signatures can be malleable - for any valid (r, s), (r, n-s) is also valid
-            // Systems should enforce low-S to prevent malleability
-            let platform_version = PlatformVersion::latest();
-            let platform_config = PlatformConfig {
-                testing_configs: PlatformTestConfig {
-                    disable_instant_lock_signature_verification: true,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
+        async fn should_refuse_a_high_s_p2pkh_witness_from_protocol_version_15_and_accept_its_low_s_original(
+        ) {
+            use dpp::tests::utils::high_s_twin;
 
-            let mut platform = TestPlatformBuilder::new()
-                .with_config(platform_config)
-                .with_latest_protocol_version()
-                .build_with_mock_rpc()
-                .set_genesis_state();
+            // Half the secp256k1 group order, rounded down, big-endian: an S above it is high.
+            const HALF_ORDER: [u8; 32] = [
+                0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                0xff, 0xff, 0x5d, 0x57, 0x6e, 0x73, 0x57, 0xa4, 0x50, 0x1d, 0xdf, 0xe9, 0x2f, 0x46,
+                0x68, 0x1b, 0x20, 0xa0,
+            ];
 
-            let mut signer = TestAddressSigner::new();
-            let input_address = signer.add_p2pkh([1u8; 32]);
-            // An address the version may credit, so the success asserted below is the
-            // signature's to decide.
-            let output_address = create_output_address_for(99, platform_version);
+            for platform_version in [
+                PlatformVersion::get(14).expect("expected protocol version 14"),
+                PlatformVersion::latest(),
+            ] {
+                let protocol_version = platform_version.protocol_version;
+                let mut platform = TestPlatformBuilder::new()
+                    .with_config(PlatformConfig::default())
+                    .with_initial_protocol_version(protocol_version)
+                    .build_with_mock_rpc()
+                    .set_genesis_state();
 
-            let amount = dash_to_credits!(1.0);
-            setup_address_with_balance(&mut platform, input_address, 0, amount);
+                let mut signer = TestAddressSigner::new();
+                let input_address = signer.add_p2pkh([1u8; 32]);
+                setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(1.0));
+                let mut inputs = BTreeMap::new();
+                inputs.insert(input_address, (1 as AddressNonce, dash_to_credits!(0.1)));
+                // An address the version may credit, so each outcome below is the witness's
+                // to decide.
+                let mut outputs = BTreeMap::new();
+                outputs.insert(
+                    create_output_address_for(99, platform_version),
+                    dash_to_credits!(0.1),
+                );
+                let signed = AddressFundsTransferTransitionV0::try_from_inputs_with_signer(
+                    inputs,
+                    outputs,
+                    vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+                    &signer,
+                    0,
+                    platform_version,
+                )
+                .await
+                .expect("should create signed transition");
 
-            // Create a valid transition with normal signature
-            let mut inputs = BTreeMap::new();
-            inputs.insert(input_address, (1 as AddressNonce, amount));
-            let mut outputs = BTreeMap::new();
-            outputs.insert(output_address, amount);
+                let StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(
+                    signed_v0,
+                )) = &signed
+                else {
+                    panic!("expected an address funds transfer");
+                };
+                let AddressWitness::P2pkh { signature } = &signed_v0.input_witnesses[0] else {
+                    panic!("expected a P2PKH witness");
+                };
+                let low_s = signature.to_vec();
+                assert_eq!(low_s.len(), 65, "a compact recoverable signature");
+                assert!(
+                    (31..=34).contains(&low_s[0]),
+                    "the header names a compressed key"
+                );
+                assert!(low_s[33..] <= HALF_ORDER[..], "the key signs with a low S");
 
-            let transition = AddressFundsTransferTransitionV0::try_from_inputs_with_signer(
-                inputs.clone(),
-                outputs.clone(),
-                vec![AddressFundsFeeStrategyStep::ReduceOutput(0)],
-                &signer,
-                0,
-                platform_version,
-            )
-            .await
-            .expect("should create transition");
+                let high_s = high_s_twin(&low_s);
+                assert_eq!(high_s[1..33], low_s[1..33], "the twin keeps R");
+                assert!(high_s[33..] > HALF_ORDER[..], "the twin's S is high");
+                assert_eq!(
+                    high_s[0] - 31,
+                    (low_s[0] - 31) ^ 1,
+                    "the twin flips the recovery id's parity"
+                );
+                let mut malleated = signed.clone();
+                let StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(
+                    malleated_v0,
+                )) = &mut malleated
+                else {
+                    panic!("expected an address funds transfer");
+                };
+                malleated_v0.input_witnesses[0] = AddressWitness::P2pkh {
+                    signature: BinaryData::new(high_s),
+                };
 
-            // Extract the signature and create a high-S version
-            let st: StateTransition = transition;
-            if let StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(
-                ref inner,
-            )) = st
-            {
-                if let AddressWitness::P2pkh { ref signature } = inner.input_witnesses[0] {
-                    // Try to create a high-S signature by flipping the S value
-                    // DER format: 0x30 <len> 0x02 <r_len> <r> 0x02 <s_len> <s>
-                    let sig_bytes = signature.as_slice();
+                // Each transition runs in its own uncommitted block transaction, so both spend
+                // the same nonce.
+                let process = |transition: &StateTransition| {
+                    let platform_state = platform.state.load();
+                    let transaction = platform.drive.grove.start_transaction();
+                    platform
+                        .platform
+                        .process_raw_state_transitions(
+                            &[transition.serialize_to_bytes().expect("serializes")],
+                            &platform_state,
+                            &BlockInfo::default(),
+                            &transaction,
+                            platform_version,
+                            false,
+                            None,
+                        )
+                        .expect("expected to process state transition")
+                        .into_execution_results()
+                };
+                let admitted = |transition: &StateTransition| {
+                    check_tx_is_valid(
+                        &platform,
+                        &transition.serialize_to_bytes().expect("serializes"),
+                        platform_version,
+                    )
+                };
 
-                    // secp256k1 order n
-                    let n_hex = "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141";
-                    let _n = hex::decode(n_hex).unwrap();
-
-                    // Parse the DER signature to extract r and s
-                    if sig_bytes.len() > 8 && sig_bytes[0] == 0x30 {
-                        let r_len = sig_bytes[3] as usize;
-                        let s_start = 4 + r_len + 2;
-                        let s_len = sig_bytes[s_start - 1] as usize;
-
-                        if s_start + s_len <= sig_bytes.len() {
-                            // Check if S is already low or high
-                            // For a proper test, we'd compute n - s, but this is complex
-                            // Instead, just verify the system handles the signature
-
-                            // Create witness with potentially malleated signature
-                            let witness = AddressWitness::P2pkh {
-                                signature: signature.clone(),
-                            };
-
-                            let malleated_transition = AddressFundsTransferTransition::V0(
-                                AddressFundsTransferTransitionV0 {
-                                    inputs: inputs.clone(),
-                                    outputs: outputs.clone(),
-                                    fee_strategy: vec![AddressFundsFeeStrategyStep::ReduceOutput(
-                                        0,
-                                    )],
-                                    user_fee_increase: 0,
-                                    input_witnesses: vec![witness],
-                                },
-                            );
-
-                            let transition_bytes =
-                                malleated_transition.serialize_to_bytes().unwrap();
-
-                            let platform_state = platform.state.load();
-                            let transaction = platform.drive.grove.start_transaction();
-
-                            let processing_result = platform
-                                .platform
-                                .process_raw_state_transitions(
-                                    &vec![transition_bytes],
-                                    &platform_state,
-                                    &BlockInfo::default(),
-                                    &transaction,
-                                    platform_version,
-                                    false,
-                                    None,
-                                )
-                                .expect("expected to process");
-
-                            // Original low-S signature should work
-                            assert_matches!(
-                                processing_result.execution_results().as_slice(),
-                                [StateTransitionExecutionResult::SuccessfulExecution { .. }]
-                            );
-                        }
-                    }
+                assert!(
+                    admitted(&signed),
+                    "check_tx at protocol version {protocol_version} admits the low-S original"
+                );
+                assert_matches!(
+                    process(&signed).as_slice(),
+                    [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+                    "protocol version {protocol_version} executes the low-S original"
+                );
+                if protocol_version < 15 {
+                    assert!(
+                        admitted(&malleated),
+                        "check_tx at protocol version {protocol_version} admits the high-S twin"
+                    );
+                    assert_matches!(
+                        process(&malleated).as_slice(),
+                        [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+                        "protocol version {protocol_version} executes the high-S twin"
+                    );
+                } else {
+                    assert!(
+                        !admitted(&malleated),
+                        "check_tx at protocol version {protocol_version} refuses the high-S twin"
+                    );
+                    assert_matches!(
+                        process(&malleated).as_slice(),
+                        [StateTransitionExecutionResult::UnpaidConsensusError(
+                            ConsensusError::SignatureError(
+                                SignatureError::InvalidStateTransitionSignatureError(_)
+                            )
+                        )],
+                        "protocol version {protocol_version} refuses the high-S twin unpaid"
+                    );
                 }
             }
         }

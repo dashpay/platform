@@ -3130,9 +3130,14 @@ mod tests {
     /// fits `max_state_transition_size`, though the inputs `max_p2pqkh_inputs_per_transition`
     /// lets a transition take may not fit beside those keys. The addresses the identity
     /// creations spend from, and the outputs they credit, are all the strategy stages: an input
-    /// left out is given back. A creation whose inputs that fit do not make a valid transition
-    /// is skipped, and the signer holds the private keys of the identities created and of their
-    /// change addresses, and none of a skipped candidate's.
+    /// left out is given back. The signer holds the private keys of the identities created and
+    /// of their change addresses, and none of a skipped candidate's.
+    ///
+    /// Whether a creation is skipped (its inputs that fit do not make a valid transition)
+    /// depends on how many inputs fit beside the keys: one within 20,480 bytes, but about ten
+    /// within the 65,535 bytes of protocol version 16, more than this strategy usually takes,
+    /// so this seeded run skips none. The tests of `platform_addresses` build skipped creations
+    /// directly, with as many keys as leave no room for the inputs.
     #[tokio::test]
     async fn should_build_identity_creations_from_addresses_within_the_size_limit_with_post_quantum_keys(
     ) {
@@ -3204,10 +3209,6 @@ mod tests {
             .await;
 
         assert!(!state_transitions.is_empty(), "no identity was created");
-        assert!(
-            state_transitions.len() < usize::from(identity_count),
-            "the test shows no creation skipped"
-        );
         assert_eq!(current_identities.len(), state_transitions.len());
         let mut spent_or_credited = BTreeSet::<PlatformAddress>::new();
         let mut change_address_hashes = BTreeSet::new();
