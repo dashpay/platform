@@ -639,7 +639,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// preflight reserves does not depend on it.
     public func preflightWithdrawal(
         accountIndex: UInt32,
-        coreFeePerByte: UInt32 = 1
+        coreFeePerByte: UInt32 = WithdrawalFees.defaultCoreFeePerByte
     ) async throws -> WithdrawalPreflight {
         // Pin the handle so the detached task's capture is a plain scalar
         // (`Handle` is a raw pointer/int); the caller guarantees this
@@ -707,7 +707,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     public func preflightWithdrawal(
         accountIndex: UInt32,
         amountCredits: UInt64,
-        coreFeePerByte: UInt32 = 1
+        coreFeePerByte: UInt32 = WithdrawalFees.defaultCoreFeePerByte
     ) async throws -> WithdrawalPreflight {
         let handle = self.handle
         return try await Task.detached(priority: .userInitiated) {
@@ -788,7 +788,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     public func withdraw(
         accountIndex: UInt32,
         coreAddress: String,
-        coreFeePerByte: UInt32 = 1,
+        coreFeePerByte: UInt32 = WithdrawalFees.defaultCoreFeePerByte,
         signer: KeychainSigner
     ) async throws -> [UpdatedBalance] {
         let trimmed = coreAddress.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -867,7 +867,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         accountIndex: UInt32,
         coreAddress: String,
         amountCredits: UInt64,
-        coreFeePerByte: UInt32 = 1,
+        coreFeePerByte: UInt32 = WithdrawalFees.defaultCoreFeePerByte,
         signer: KeychainSigner
     ) async throws -> [UpdatedBalance] {
         let trimmed = coreAddress.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -949,7 +949,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         accountIndex: UInt32,
         coreAddress: String,
         inputs: [WithdrawalInput],
-        coreFeePerByte: UInt32 = 1,
+        coreFeePerByte: UInt32 = WithdrawalFees.defaultCoreFeePerByte,
         signer: KeychainSigner
     ) async throws -> [UpdatedBalance] {
         let trimmed = coreAddress.trimmingCharacters(in: .whitespacesAndNewlines)

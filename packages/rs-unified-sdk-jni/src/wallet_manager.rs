@@ -953,6 +953,26 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_c
     })
 }
 
+/// `platform_wallet_default_withdrawal_core_fee_per_byte` — the Core fee
+/// rate, in duffs/byte, a credit withdrawal pays when its caller does not
+/// choose one.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_defaultWithdrawalCoreFeePerByte(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    guard(&mut env, 0, |env| {
+        let rate = platform_wallet_ffi::platform_wallet_default_withdrawal_core_fee_per_byte();
+        match jint::try_from(rate) {
+            Ok(rate) => rate,
+            Err(_) => {
+                throw_sdk_exception(env, 1, "default withdrawal fee rate does not fit a jint");
+                0
+            }
+        }
+    })
+}
+
 /// `core_wallet_default_fee_rate_sat_per_kb` — the fee rate, in duffs/kB,
 /// every new builder starts at and the wallet's own transactions pay.
 #[no_mangle]

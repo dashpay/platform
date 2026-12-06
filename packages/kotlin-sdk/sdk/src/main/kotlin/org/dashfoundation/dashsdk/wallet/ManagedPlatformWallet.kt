@@ -1308,7 +1308,8 @@ class ManagedPlatformWallet internal constructor(
      * Handle the result before the next suspension point.
      *
      * @param coreFeePerByte a Fibonacci-sequence core fee rate (DPP rejects
-     *   non-Fibonacci values).
+     *   non-Fibonacci values); [WithdrawalFees.defaultCoreFeePerByte] unless
+     *   the user picks another.
      * @param signerHandle the platform-address per-input `SignerHandle`.
      */
     suspend fun withdrawCredits(
@@ -1368,7 +1369,8 @@ class ManagedPlatformWallet internal constructor(
      * Handle the result before the next suspension point.
      *
      * @param coreFeePerByte a Fibonacci-sequence core fee rate (DPP rejects
-     *   non-Fibonacci values).
+     *   non-Fibonacci values); [WithdrawalFees.defaultCoreFeePerByte] unless
+     *   the user picks another.
      * @param signerHandle the platform-address per-input `SignerHandle`.
      * @throws IllegalArgumentException if [accountIndex] is negative, or an
      *   input cannot be encoded (a hash that is not 20 bytes, or an
@@ -1407,11 +1409,12 @@ class ManagedPlatformWallet internal constructor(
      * [coreFeePerByte] must match the rate passed to the withdrawal: from
      * protocol version 14 the Core fee is carved out of the withdrawn amount,
      * so the minimum net the preflight enforces is the protocol floor plus the
-     * Core fee at that rate. The default is the minimum valid rate.
+     * Core fee at that rate. The default is
+     * [WithdrawalFees.defaultCoreFeePerByte].
      */
     suspend fun preflightWithdrawal(
         accountIndex: Int = 0,
-        coreFeePerByte: Int = 1,
+        coreFeePerByte: Int = WithdrawalFees.defaultCoreFeePerByte,
     ): WithdrawalPreflight = withContext(Dispatchers.IO) {
         val triple = mapNativeErrors {
             WalletManagerNative.walletPlatformAddressPreflightWithdrawal(
@@ -1584,11 +1587,12 @@ class ManagedPlatformWallet internal constructor(
      * withdrawal can proceed (no reason to show) or no message was recorded.
      * Complements [preflightWithdrawal], whose `canWithdraw` flag remains the
      * authoritative gate. [coreFeePerByte] must match the rate passed to the
-     * withdrawal, as for [preflightWithdrawal].
+     * withdrawal, as for [preflightWithdrawal], and defaults to
+     * [WithdrawalFees.defaultCoreFeePerByte].
      */
     suspend fun preflightWithdrawalReason(
         accountIndex: Int = 0,
-        coreFeePerByte: Int = 1,
+        coreFeePerByte: Int = WithdrawalFees.defaultCoreFeePerByte,
     ): String? = withContext(Dispatchers.IO) {
         mapNativeErrors {
             WalletManagerNative.walletPlatformAddressPreflightWithdrawalReason(

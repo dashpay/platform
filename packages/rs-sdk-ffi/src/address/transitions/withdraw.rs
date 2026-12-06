@@ -12,6 +12,7 @@ use dash_sdk::dpp::fee::Credits;
 use dash_sdk::dpp::identity::core_script::CoreScript;
 use dash_sdk::dpp::withdrawal::Pooling;
 use dash_sdk::platform::transition::address_credit_withdrawal::WithdrawAddressFunds;
+use dash_sdk::platform::transition::withdraw_from_identity::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 use std::collections::BTreeMap;
 use std::ffi::CStr;
 use std::os::raw::c_char;
@@ -43,7 +44,8 @@ impl From<DashSDKPooling> for Pooling {
 /// - `inputs`: Array of input addresses with amounts and private keys
 /// - `inputs_count`: Number of input entries
 /// - `core_address`: Base58-encoded Dash Core address to withdraw to (null-terminated C string)
-/// - `core_fee_per_byte`: Core network fee per byte (0 means use default)
+/// - `core_fee_per_byte`: Core network fee per byte (0 means the SDK's
+///   `DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`, 144)
 /// - `pooling`: Pooling strategy for the withdrawal
 /// - `fee_from_input_index`: Which input index to deduct fees from (0-based, max 65535)
 /// - `change_address`: Optional change address (Platform address bytes, null if not used)
@@ -361,11 +363,11 @@ unsafe fn dash_sdk_address_withdraw_funds_inner(
         fee_from_input_index,
     )];
 
-    // Use default core fee if 0
+    // 0 means the SDK's default withdrawal rate
     let core_fee = if core_fee_per_byte > 0 {
         core_fee_per_byte
     } else {
-        1 // Default
+        DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE
     };
 
     // Execute the withdrawal

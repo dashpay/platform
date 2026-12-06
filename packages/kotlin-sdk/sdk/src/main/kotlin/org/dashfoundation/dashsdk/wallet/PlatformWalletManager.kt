@@ -3695,14 +3695,14 @@ class PlatformWalletManager(
      *   parses it and verifies it matches the wallet's network.
      * @param amount credits to withdraw (1 DASH = 1e11 credits); the
      *   network converts to L1 duffs at the 1000:1 rate.
-     * @param coreFeePerByte the L1 fee rate in duffs/byte (1 is the
-     *   dashmate default, matching the Swift default).
+     * @param coreFeePerByte the L1 fee rate in duffs/byte, a non-zero
+     *   Fibonacci number; defaults to [WithdrawalFees.defaultCoreFeePerByte].
      */
     suspend fun shieldedWithdraw(
         walletId: ByteArray,
         toCoreAddress: String,
         amount: Long,
-        coreFeePerByte: Int = 1,
+        coreFeePerByte: Int = WithdrawalFees.defaultCoreFeePerByte,
         account: Int = 0,
     ): Unit = teardownGate.op {
         require(amount > 0) { "amount must be positive, got $amount" }
