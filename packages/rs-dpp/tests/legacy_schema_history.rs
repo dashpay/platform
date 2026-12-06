@@ -37,7 +37,9 @@
 //! stored document from state, which the history does not hold, so such a type's documents
 //! are judged as a client judges them, which skips a rule reading what it does not know, and
 //! are tallied apart (`create, rules`, `replace, rules`). A delete by value (of an `indexOnly`
-//! type) is judged on its values without `$createdAt`, as the node judges it.
+//! type) is judged on its values without `$createdAt`, as the node judges it once the delete
+//! passes its own checks; one in a refused batch, which may have failed them, is tallied apart
+//! (`refused delete`).
 //!
 //! Not replayed: a moderator's change to a document's fields, which the node also checks
 //! against the type's schema; the fetch script collects no moderation transitions.
@@ -110,14 +112,15 @@ const LAST_CRATE_PROTOCOL_VERSION: u32 = 14;
 /// (`transition_to_version_12`).
 const SCHEMA_STRIP_PROTOCOL_VERSION: u32 = 12;
 
-/// The kinds of document check, every one of which a protocol version holding documents is
-/// expected to report.
-const DOCUMENT_KINDS: [&str; 5] = [
+/// The kinds of document check: a protocol version holding documents is expected to report one
+/// at least.
+const DOCUMENT_KINDS: [&str; 6] = [
     "document create",
     "document replace",
     "create, rules",
     "replace, rules",
     "delete by value",
+    "refused delete",
 ];
 
 /// `platform_version`, one of the protocol versions that check through the `jsonschema` crate,
@@ -649,10 +652,18 @@ fn replay(network: &Network, report: &mut Report) {
                     }
                     let (kind, system) = match written {
                         // The node judges the values without `$createdAt`, with no system
-                        // value known, as a client judges a document
+                        // value known, as a client judges a document. It judges them only once
+                        // the delete passes its own checks (of the type, and of `$createdAt`),
+                        // so a delete in a refused batch, which may have failed one, is a
+                        // comparison of what was sent, tallied apart.
                         Written::DeleteByValue => {
                             data.remove("$createdAt");
-                            ("delete by value", DocumentSystemValues::default())
+                            let kind = if succeeded {
+                                "delete by value"
+                            } else {
+                                "refused delete"
+                            };
+                            (kind, DocumentSystemValues::default())
                         }
                         Written::Create | Written::Replace(_) => {
                             let replaced_revision = match written {
