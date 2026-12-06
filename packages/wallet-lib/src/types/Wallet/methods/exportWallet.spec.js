@@ -94,6 +94,21 @@ describe('Wallet - exportWallet - integration', function suite() {
       wallet.disconnect();
     });
   });
+  describe('fromSeed, a 32 byte BIP32 seed', () => {
+    const shortSeed = knifeMnemonic.seed.slice(0, 64);
+    const wallet = new Wallet({
+      offlineMode: true,
+      seed: shortSeed,
+    });
+    it('should keep the HDPrivateKey default and have no seed export', () => {
+      expect(wallet.exportWallet()).to.equal(wallet.exportWallet('HDPrivateKey'));
+      expect(() => wallet.exportWallet('seed'))
+        .to.throw('Wallet has no BIP39 seed: it was not made from a mnemonic or a 64 byte seed');
+    });
+    after(() => {
+      wallet.disconnect();
+    });
+  });
   describe('fromMnemonic, the mnemonic cleared', () => {
     const wallet = new Wallet({
       offlineMode: true,
@@ -117,7 +132,7 @@ describe('Wallet - exportWallet - integration', function suite() {
     });
     it('should work as expected', () => {
       const exceptedException = "Wallet was not initiated with a mnemonic, can't export it.";
-      const exceptedException2 = 'Wallet has no BIP39 seed: it was not made from a mnemonic or a seed';
+      const exceptedException2 = 'Wallet has no BIP39 seed: it was not made from a mnemonic or a 64 byte seed';
 
       expect(wallet.exportWallet()).to.equal(knifeMnemonic.HDRootPrivateKeyTestnet);
       expect(() => wallet.exportWallet('mnemonic')).to.throw(exceptedException);
