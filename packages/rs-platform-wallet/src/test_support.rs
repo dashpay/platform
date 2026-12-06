@@ -1310,6 +1310,27 @@ pub(crate) fn cold_mock_sdk_on_network_at(network: u32) -> dash_sdk::Sdk {
     sdk
 }
 
+/// A testnet mock SDK pinned at the latest protocol version this build knows, on a network a
+/// verified answer has shown at `network`, which may be below the SDK's own version
+/// (`Sdk::mock_verified_protocol_version`; a pinned SDK never moves).
+#[cfg(test)]
+pub(crate) fn pinned_mock_sdk_on_network_at(network: u32) -> dash_sdk::Sdk {
+    let latest = dpp::version::PlatformVersion::latest();
+    let sdk = SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
+        .with_version(latest)
+        .build()
+        .expect("mock sdk");
+    sdk.mock_verified_protocol_version(network)
+        .expect("a mock SDK takes a verified version");
+    assert_eq!(
+        sdk.protocol_version_number(),
+        latest.protocol_version,
+        "the pinned SDK stays at its own version"
+    );
+    sdk
+}
+
 /// A valid Orchard payment address, deterministic in `seed_byte`, for tests
 /// that need a recipient without a shielded key set: the external address
 /// at diversifier index 0 of the spending key whose 32 bytes all equal

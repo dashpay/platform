@@ -228,13 +228,14 @@ impl PlatformWallet {
     ///   [`PlatformWalletError::Sdk`], classed as the batch refusal below
     ///   is. The rule is asked at the SDK's version, and, when the call may
     ///   put a Core lock on the network (a fresh lock, or a resume of one
-    ///   still `Built` or `Broadcast`) and the answer depends on the
-    ///   network's version (a P2PKH or a post-quantum address while the SDK
-    ///   is below 16), both are asked at the version a verified answer
-    ///   obtained for this call shows the network runs, at the cost of one
-    ///   proved query. When that query fails the request is refused as well,
-    ///   with the SDK's error as [`PlatformWalletError::Sdk`], classed the
-    ///   same way.
+    ///   still `Built` or `Broadcast`) and the network's version can decide
+    ///   the answer (any address of a type this build has: a P2PKH or P2SH
+    ///   address is refused from 16, a post-quantum one exists only from
+    ///   16), both are asked at the version a verified answer obtained for
+    ///   this call shows the network runs, whatever the SDK's own version,
+    ///   at the cost of one proved query. When that query fails the request
+    ///   is refused as well, with the SDK's error as
+    ///   [`PlatformWalletError::Sdk`], classed the same way.
     /// * `settings` — Optional `PutSettings`; `user_fee_increase` is
     ///   bumped by the CL-height retry wrapper on consensus 10506.
     /// * `cl_wait` — ChainLock-fallback wait policy (`Option<Duration>`).
@@ -371,7 +372,7 @@ impl PlatformWallet {
         // from 16 a P2PKH or a P2SH address), with the same class: Platform's own checks run
         // only after the asset lock is broadcast. Asked at the SDK's version and, when this
         // call may put a Core lock on the network (a fresh lock, or a resume of one still
-        // `Built` or `Broadcast`) and the answer depends on the network's version, at the
+        // `Built` or `Broadcast`) and the network's version can decide the answer, at the
         // version a verified answer obtained now shows. Before the fee below is priced, which
         // an unpinned SDK then prices at the version it learned.
         self.asset_locks
