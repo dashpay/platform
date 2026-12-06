@@ -44,6 +44,7 @@ use base64::Engine;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
 use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use dpp::data_contract::document_type::property_constraints::DocumentSystemValues;
@@ -52,6 +53,7 @@ use dpp::data_contract::validate_document::DataContractDocumentValidationMethods
 use dpp::data_contract::DataContract;
 use dpp::identifier::Identifier;
 use dpp::platform_value::Value;
+use dpp::prelude::Revision;
 use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::{
@@ -387,9 +389,12 @@ fn replay(network: &Network, report: &mut Report) {
                     let BatchedTransitionRef::Document(document_transition) = batched else {
                         continue;
                     };
-                    let (create, mut data) = match document_transition {
-                        DocumentTransition::Create(create) => (true, create.data().clone()),
-                        DocumentTransition::Replace(replace) => (false, replace.data().clone()),
+                    // The revision a replace writes; `None` for a create
+                    let (replaced_revision, mut data) = match document_transition {
+                        DocumentTransition::Create(create) => (None, create.data().clone()),
+                        DocumentTransition::Replace(replace) => {
+                            (Some(replace.revision()), replace.data().clone())
+                        }
                         _ => continue,
                     };
                     let base = document_transition.base();
@@ -415,22 +420,21 @@ fn replay(network: &Network, report: &mut Report) {
                             continue;
                         }
                     }
-                    let kind = match (create, with_rules) {
+                    let kind = match (replaced_revision.is_none(), with_rules) {
                         (true, false) => "document create",
                         (false, false) => "document replace",
                         (true, true) => "create, rules",
                         (false, true) => "replace, rules",
                     };
-                    // Consensus judges a replace, and a create from protocol version 14, with
-                    // `consensus` set; no document check before 14 reads it. The other values
-                    // reach only property constraints, so a replace takes a create's. Property
-                    // constraints read totals and the stored document from state, which the
-                    // history does not hold: a type with them is judged as a client judges it,
-                    // which skips a rule reading what it does not know.
-                    let system = DocumentSystemValues {
-                        consensus: !with_rules,
-                        ..DocumentSystemValues::created_in_block(owner_id, &block_info)
-                    };
+                    // Property constraints read totals and the stored document from state,
+                    // which the history does not hold: a type with them is judged as a client
+                    // judges it, which skips a rule reading what it does not know.
+                    let system = document_system_values(
+                        owner_id,
+                        &block_info,
+                        replaced_revision,
+                        !with_rules,
+                    );
                     let properties = Value::from(data);
                     let crate_outcome = document_outcome(&contract.validate_document_properties(
                         &type_name,
@@ -461,6 +465,37 @@ fn replay(network: &Network, report: &mut Report) {
             }
             _ => {}
         }
+    }
+}
+
+/// The system values a document written by `owner_id` in the block `block_info` is judged
+/// with, as far as the history tells them: a create's own, or, for a replace writing
+/// `replaced_revision`, that revision and the update's time and height, with the stored
+/// document and the times and heights it keeps unknown. The history holds no Core height.
+/// `consensus` is set as consensus sets it (a replace, and a create from protocol version 14;
+/// no document check before 14 reads it) unless the document is judged as a client judges it.
+fn document_system_values(
+    owner_id: Identifier,
+    block_info: &BlockInfo,
+    replaced_revision: Option<Revision>,
+    consensus: bool,
+) -> DocumentSystemValues {
+    let known = match replaced_revision {
+        None => DocumentSystemValues::created_in_block(owner_id, block_info),
+        Some(revision) => DocumentSystemValues {
+            owner_id: Some(owner_id),
+            updated_at: Some(block_info.time_ms),
+            updated_at_block_height: Some(block_info.height),
+            revision: Some(revision),
+            ..Default::default()
+        },
+    };
+    DocumentSystemValues {
+        created_at_core_block_height: None,
+        updated_at_core_block_height: None,
+        transferred_at_core_block_height: None,
+        consensus,
+        ..known
     }
 }
 
@@ -580,4 +615,63 @@ fn should_give_every_historical_input_the_outcome_the_jsonschema_crate_gave_it()
         "{} inputs diverged",
         report.divergences.len()
     );
+}
+
+/// A replace the replay judges as a client is judged with what its transition tells: its own
+/// revision, which a rule reading `$revision` is held to, and no stored document, so a rule
+/// reading `$old.` is skipped rather than judged against a document taken as absent.
+#[test]
+fn should_judge_a_replace_by_its_own_revision_and_skip_what_reads_the_stored_document() {
+    let platform_version = PlatformVersion::get(14).expect("expected protocol version 14");
+    let contract = DataContract::from_json(
+        serde_json::json!({
+            "$formatVersion": "1",
+            "id": "2oguNdqiNnwzo9AjXspmJj4TWCnfyEYpntynPv1QtArR",
+            "ownerId": "2b994p95akyNFKtkDnDvBRUotDbkH54MHwGbhQLr5gcU",
+            "version": 1,
+            "documentSchemas": {
+                "item": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "properties": {
+                        "price": { "type": "integer", "minimum": 0, "position": 0 }
+                    },
+                    "required": ["price"],
+                    "propertyConstraints": {
+                        "atMostTwoRevisions": { "lessThanOrEqual": ["$revision", 2] },
+                        "neverCheaper": {
+                            "greaterThanOrEqual": ["price", { "ifAbsent": ["$old.price", 10] }]
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            }
+        }),
+        true,
+        platform_version,
+    )
+    .expect("expected the contract to parse at protocol version 14");
+    let owner_id = Identifier::from([1; 32]);
+    let block_info = BlockInfo {
+        height: 10,
+        time_ms: 1_000,
+        ..Default::default()
+    };
+    let properties = Value::from(BTreeMap::from([("price".to_string(), Value::U64(5))]));
+    let judged = |replaced_revision| {
+        document_outcome(&contract.validate_document_properties(
+            "item",
+            properties.clone(),
+            &document_system_values(owner_id, &block_info, replaced_revision, false),
+            platform_version,
+        ))
+    };
+
+    // The stored price is unknown, so `neverCheaper` is skipped rather than read as absent
+    assert_eq!(judged(Some(2)), Outcome::Valid);
+    // Revision 3 is the replace's own, which `atMostTwoRevisions` refuses
+    assert!(matches!(judged(Some(3)), Outcome::Refused(_)));
+    // A create has no stored document, which is known: `neverCheaper` reads 10 in place of the
+    // stored price and refuses 5
+    assert!(matches!(judged(None), Outcome::Refused(_)));
 }
