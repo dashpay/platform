@@ -468,7 +468,11 @@ enum TrackedLockCredits {
     /// ([`funds_address_type`]).
     OfTheseTypes(Vec<PlatformAddress>),
     /// An address of any type: a shielded funding's surplus output, which neither the row
-    /// records nor its flow restricts.
+    /// records nor its flow restricts. Every type must exist and be accepted, which no
+    /// protocol version this build knows satisfies (before 16 the post-quantum types do not
+    /// exist, from 16 the ECDSA types are refused), so catch-up never sends such a lock: it
+    /// waits for an explicit resume, which names its surplus and checks that one. Recording the
+    /// surplus on the row would let catch-up check it instead.
     AnyType,
 }
 
@@ -490,12 +494,12 @@ impl TrackedLockCredits {
         }
     }
 
-    /// What Platform at `platform_version` answers the payment, whichever of these it credits.
-    /// For the types a flow names, each must exist at that version and dpp's rule must accept
-    /// it ([`credited_addresses_at`]). For any type, dpp's rule must accept every type this
-    /// build has ([`PlatformAddress::one_of_each_type`]); whether each exists is not asked
-    /// there, as a surplus of a type the network lacks could not have passed the check the
-    /// lock's own request ran against the network's version then, which is no later than now.
+    /// What Platform at `platform_version` answers the payment, whichever of these it credits:
+    /// each address type it may credit must exist at that version and dpp's rule must accept
+    /// it ([`credited_addresses_at`]). For a lock that may credit any type, that is every type
+    /// this build has ([`PlatformAddress::one_of_each_type`]), as the row does not say which
+    /// one, if any, its surplus is: a row written by older software may name a type its
+    /// network did not have yet.
     fn at(&self, platform_version: &PlatformVersion) -> SimpleConsensusValidationResult {
         match self {
             Self::NoAddress => SimpleConsensusValidationResult::new(),
@@ -504,8 +508,11 @@ impl TrackedLockCredits {
                 StateTransitionType::AddressFundingFromAssetLock,
                 platform_version,
             ),
-            Self::AnyType => validate_credited_address_types(
-                PlatformAddress::one_of_each_type().iter(),
+            Self::AnyType => credited_addresses_at(
+                &PlatformAddress::one_of_each_type()
+                    .iter()
+                    .collect::<Vec<_>>(),
+                StateTransitionType::ShieldFromAssetLock,
                 platform_version,
             ),
         }

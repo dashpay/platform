@@ -4622,29 +4622,28 @@ mod tests {
 
     /// A shielded funding's row does not record its surplus output, which
     /// its flow lets be of any type, so a catch-up that would broadcast its
-    /// Core transaction sends it only when the network's version, asked
-    /// afresh, credits every address type: below 16, not from 16.
+    /// Core transaction would need the network to have and credit every
+    /// address type, which no protocol version does: before 16 the
+    /// post-quantum types do not exist, from 16 the ECDSA types are
+    /// refused. So catch-up leaves it, at 15 and at 16, for an explicit
+    /// resume that names its surplus.
     #[tokio::test]
-    async fn should_send_a_shielded_lock_on_catch_up_only_while_the_network_credits_every_address_type(
-    ) {
+    async fn should_leave_a_shielded_lock_needing_a_broadcast_for_an_explicit_resume() {
         let funding_type = AssetLockFundingType::AssetLockShieldedAddressTopUp;
-        let at_15 = catch_up_lock_with(
-            cold_mock_sdk_on_network_at(15),
-            funding_type,
-            AssetLockStatus::Built,
-            false,
-        )
-        .await;
-        assert_sent(&at_15, "Built on 15");
-
-        let at_16 = catch_up_lock_with(
-            cold_mock_sdk_on_network_at(16),
-            funding_type,
-            AssetLockStatus::Built,
-            false,
-        )
-        .await;
-        assert_left(&at_16, AssetLockStatus::Built, "Built on 16");
+        for network in [15, 16] {
+            let caught_up = catch_up_lock_with(
+                cold_mock_sdk_on_network_at(network),
+                funding_type,
+                AssetLockStatus::Built,
+                false,
+            )
+            .await;
+            assert_left(
+                &caught_up,
+                AssetLockStatus::Built,
+                &format!("Built on {network}"),
+            );
+        }
     }
 
     /// A lock whose transaction the wallet's record already proves final
