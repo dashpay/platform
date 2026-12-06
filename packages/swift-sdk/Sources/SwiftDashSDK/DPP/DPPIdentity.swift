@@ -37,6 +37,13 @@ public enum KeyType: UInt8, CaseIterable, Codable, Sendable {
     /// scalar, and a signature is 96 bytes (`r || s`). The wallet cannot
     /// derive or sign with this type yet.
     case ecdsaP384 = 10
+    /// Post-quantum composite of ML-DSA-65 and ECDSA P-384 (RFC 10073); a
+    /// signature is valid only when both halves verify. The 2,001-byte
+    /// public key is stored (the 1,952-byte ML-DSA-65 key, then the 49-byte
+    /// compressed P-384 point); the private key is 80 bytes (the 32-byte
+    /// ML-DSA-65 seed, then the 48-byte P-384 scalar), and a signature is
+    /// 3,405 bytes. The wallet cannot derive or sign with this type yet.
+    case mlDsa65EcdsaP384 = 11
 
     public var name: String {
         switch self {
@@ -51,6 +58,7 @@ public enum KeyType: UInt8, CaseIterable, Codable, Sendable {
         case .slhDsaSha2128s: return "SLH-DSA-SHA2-128s"
         case .mlDsa65Hash256: return "ML-DSA-65 Hash256"
         case .ecdsaP384: return "ECDSA P-384"
+        case .mlDsa65EcdsaP384: return "ML-DSA-65 ECDSA P-384"
         }
     }
 

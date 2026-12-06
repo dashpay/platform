@@ -26,7 +26,7 @@ object IdentityKeys {
         "ECDSA_SECP256K1", "BLS12_381", "ECDSA_HASH160",
         "BIP13_SCRIPT_HASH", "EDDSA_25519_HASH160", "ML_DSA_65",
         "ML_KEM_768", "ML_KEM_1024", "SLH_DSA_SHA2_128S", "ML_DSA_65_HASH256",
-        "ECDSA_P384",
+        "ECDSA_P384", "ML_DSA_65_ECDSA_P384",
     )
 
     /** Canonical DPP purpose name for a raw Room value ("0" or "AUTHENTICATION"). */
@@ -50,7 +50,7 @@ object IdentityKeys {
     private val KEY_TYPE_LABELS = listOf(
         "ECDSA secp256k1", "BLS12-381", "ECDSA Hash160", "BIP13 Script Hash", "EdDSA 25519 Hash160",
         "ML-DSA-65", "ML-KEM-768", "ML-KEM-1024", "SLH-DSA-SHA2-128s", "ML-DSA-65 Hash256",
-        "ECDSA P-384",
+        "ECDSA P-384", "ML-DSA-65 ECDSA P-384",
     )
 
     /**

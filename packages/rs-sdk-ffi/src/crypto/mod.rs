@@ -11,7 +11,8 @@ use zeroize::Zeroizing;
 /// The public key data DPP derives from the private key in `private_key_hex` for `key_type`.
 ///
 /// DPP decides which size a key type's private key has (32 bytes, the 64 byte seed of an
-/// ML-KEM key, or the 48 byte scalar of an ECDSA_P384 key) and derives the key (`KeyType::public_key_data_from_private_key_slice`); this
+/// ML-KEM key, the 48 byte scalar of an ECDSA_P384 key, or the 80 byte seed and scalar of an
+/// ML_DSA_65_ECDSA_P384 key) and derives the key (`KeyType::public_key_data_from_private_key_slice`); this
 /// only decodes the hex and gives dpp's error a code. A private key dpp refuses for its size
 /// is `InvalidParameter` with dpp's message, any other failure to derive is `CryptoError`.
 fn derive_public_key_data(
@@ -55,7 +56,8 @@ fn derive_public_key_data(
 /// The public key is derived by DPP's `KeyType::public_key_data_from_private_key_slice`: for
 /// `ML_KEM_768` and `ML_KEM_1024` the private key is the 64 byte FIPS 203 seed and the public
 /// key its encapsulation key, for `ECDSA_P384` the 48 byte scalar and the compressed point, for
-/// every other key type the private key is 32 bytes.
+/// `ML_DSA_65_ECDSA_P384` the 80 byte seed and scalar and the composite key, for every other
+/// key type the private key is 32 bytes.
 ///
 /// Returns the string "true" when the derived public key equals `public_key_hex` and "false"
 /// otherwise. A private key of the wrong size for its key type is an `InvalidParameter` error.
@@ -204,8 +206,9 @@ pub unsafe extern "C" fn dash_sdk_private_key_to_wif(
 ///
 /// # Safety
 /// - `private_key_hex` must be a valid, non-null pointer to a NUL-terminated C string holding the private key in hex
-///   (32 bytes, the 64 byte seed of an ML-KEM key type, or the 48 byte scalar of an ECDSA_P384
-///   key) and remain valid for the duration of the call.
+///   (32 bytes, the 64 byte seed of an ML-KEM key type, the 48 byte scalar of an ECDSA_P384
+///   key, or the 80 byte seed and scalar of an ML_DSA_65_ECDSA_P384 key) and remain valid for
+///   the duration of the call.
 /// - `key_type` and `network` are passed by value; no references are retained.
 /// - On success, the returned `DashSDKResult` contains a heap-allocated C string pointer which must be freed using
 ///   the SDK's free routine.
@@ -297,8 +300,8 @@ pub unsafe extern "C" fn dash_sdk_private_key_bytes_from_text(
 /// The size in bytes of a private key of the given key type.
 ///
 /// The size is dpp's `KeyType::private_key_size` (the 64 byte seed for the ML-KEM types, the
-/// 48 byte scalar for ECDSA_P384, 32 bytes for every other type), so callers keep no copy of
-/// the rule.
+/// 48 byte scalar for ECDSA_P384, the 80 byte seed and scalar for ML_DSA_65_ECDSA_P384, 32
+/// bytes for every other type), so callers keep no copy of the rule.
 ///
 /// # Parameters
 /// * `key_type` - The key type's byte.
