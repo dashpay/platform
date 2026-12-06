@@ -32,19 +32,34 @@ export interface IdentityKeys {
  * version, which knows no ML_DSA_65 keys. A wallet made from an HD private key has no BIP39 seed
  * and is refused at the later versions.
  *
+ * A protocol version the bundled DPP does not know is refused: its rules for the keys are not
+ * known, so the keys cannot be checked.
+ *
  * @param {Platform} this
  * @param {number} identityIndex - the identity's index in the wallet
  * @param {number} protocolVersion - the protocol version the network runs
+ * @param {Account} [account] - the wallet account to derive the keys with; the client's default
+ *  account when not given
  * @return {Promise<IdentityKeys>}
  */
 export async function createIdentityKeys(
   this: Platform,
   identityIndex: number,
   protocolVersion: number,
+  account?: any,
 ): Promise<IdentityKeys> {
   await this.initialize();
 
-  const account = await this.client.getWalletAccount();
+  const latestProtocolVersion = getLatestProtocolVersion();
+  if (protocolVersion > latestProtocolVersion) {
+    throw new Error(
+      `The network runs protocol version ${protocolVersion}, which this SDK does not know (it `
+      + `knows up to ${latestProtocolVersion}), so it cannot check the keys of an identity for `
+      + 'it. Update the SDK.',
+    );
+  }
+
+  const walletAccount = account || await this.client.getWalletAccount();
 
   const { TYPES, PURPOSES, SECURITY_LEVELS } = IdentityPublicKey;
 
@@ -65,7 +80,7 @@ export async function createIdentityKeys(
   for (let keyId = 0; keyId < keySlots.length; keyId += 1) {
     const { purpose, securityLevel } = keySlots[keyId];
 
-    const privateKey = await account.identities
+    const privateKey = await walletAccount.identities
       .getIdentityPrivateKeyByIndex(identityIndex, keyId, keyType);
 
     const publicKey = new IdentityPublicKey(1);
@@ -79,10 +94,12 @@ export async function createIdentityKeys(
     privateKeys.push(privateKey);
   }
 
-  // A network at a version the bundled DPP does not know yet is checked at the latest version
-  // it knows, the nearest it can check.
-  const checkedVersion = Math.min(protocolVersion, getLatestProtocolVersion());
-  const result = validateIdentityPublicKeysStructure(publicKeys, true, checkedVersion);
+  // The keys go to the check serialized, as its wasm module decodes them
+  const result = validateIdentityPublicKeysStructure(
+    publicKeys.map((publicKey) => publicKey.toBuffer()),
+    true,
+    protocolVersion,
+  );
   if (!result.isValid()) {
     const messages = result.getErrors().map((error) => error.message);
     throw new Error(

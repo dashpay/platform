@@ -1,5 +1,6 @@
 import { Platform } from '../../Platform';
 import broadcastStateTransition from '../../broadcastStateTransition';
+import { PlatformProofVerificationUnavailableError } from '../../../../../errors/PlatformProofVerificationUnavailableError';
 
 /**
  * The asset lock a failed registration leaves, with the one-time private key that spends it.
@@ -15,29 +16,30 @@ export interface RegistrationAssetLock {
   identityId?: any,
 }
 
-// The registration each wallet account runs now, so that two registrations of one account do
+// The registration each wallet runs now, keyed by the wallet store that holds its identity
+// slots, which every account of the wallet shares, so that two registrations of one wallet do
 // not read the same unused identity index (`getUnusedIdentityIndex` reserves nothing). A
 // registration holds it from the index read until it stores the identity's id at that index.
 // In memory only: two clients of the same wallet are not serialized.
-const accountRegistrations: WeakMap<object, Promise<void>> = new WeakMap();
+const walletRegistrations: WeakMap<object, Promise<void>> = new WeakMap();
 
 /**
- * Waits for the account's earlier registrations to store their identity ids, and returns the
+ * Waits for the wallet's earlier registrations to store their identity ids, and returns the
  * function that lets the next one run.
  */
-async function takeIdentityIndexTurn(account: object): Promise<() => void> {
-  const earlier = accountRegistrations.get(account) || Promise.resolve();
+async function takeIdentityIndexTurn(wallet: object): Promise<() => void> {
+  const earlier = walletRegistrations.get(wallet) || Promise.resolve();
   let release: () => void = () => {};
   const done = new Promise<void>((resolve) => { release = resolve; });
   const turn = earlier.then(() => done);
-  accountRegistrations.set(account, turn);
+  walletRegistrations.set(wallet, turn);
 
   await earlier;
 
   return () => {
     release();
-    if (accountRegistrations.get(account) === turn) {
-      accountRegistrations.delete(account);
+    if (walletRegistrations.get(wallet) === turn) {
+      walletRegistrations.delete(wallet);
     }
   };
 }
@@ -85,10 +87,15 @@ function withAssetLock(error: unknown, assetLock: RegistrationAssetLock): unknow
 /**
  * Register identities to the platform
  *
- * The identity's keys are made and checked against the protocol version the network runs before
- * the asset lock is broadcast, so a key set the network would refuse costs nothing (see
- * `createIdentityKeys`). Registrations of one wallet account run one after another until each
- * stores its identity's id, so that two of them do not take the same identity index.
+ * Before the asset lock is funded, registration requires the proof verifier the identity
+ * create's broadcast needs, and makes and checks the identity's keys against the protocol version
+ * the network runs, refusing one the bundled DPP does not know (see `createIdentityKeys`), so a
+ * registration that could not proceed costs nothing. That version is the `driveProtocolVersion`
+ * option when given, otherwise what the network reports (`getStatus`), which no proof backs: pin
+ * `driveProtocolVersion` to rely on a version you trust. Registrations of one wallet, through any
+ * of its accounts, run one after another until each stores its identity's id, so that two of them
+ * do not take the same identity index. The account is the client's default account when the
+ * registration starts, and funds the whole registration.
  *
  * Once the asset lock is broadcast, its funds can only be spent with the one-time private key
  * made for it, which is not persisted. Errors fall into two kinds:
@@ -122,16 +129,26 @@ export default async function register(
 
   const { client } = this;
 
+  // The identity create's broadcast needs a proof verifier: refused here, before anything is
+  // funded, rather than after the asset lock is.
+  if (!client.getPlatformProofVerifier()) {
+    throw new PlatformProofVerificationUnavailableError('Identity registration');
+  }
+
+  // Resolved once: the account that funds the registration, whatever the client's default
+  // account becomes meanwhile
   const account = await client.getWalletAccount();
+  const walletStore = account.storage.getWalletStore(account.walletId);
 
   let identity;
   let identityIndex;
 
-  const endTurn = await takeIdentityIndexTurn(account);
+  const endTurn = await takeIdentityIndexTurn(walletStore || account);
   try {
     const identityKeys = await this.identities.utils.createIdentityKeys(
       await account.getUnusedIdentityIndex(),
       await this.getNetworkProtocolVersion(),
+      account,
     );
     this.logger.silly(`[Identity#register] Made the keys of identity ${identityKeys.identityIndex}`);
 
@@ -139,7 +156,7 @@ export default async function register(
       transaction: assetLockTransaction,
       privateKey: assetLockPrivateKey,
       outputIndex: assetLockOutputIndex,
-    } = await this.identities.utils.createAssetLockTransaction(fundingAmount);
+    } = await this.identities.utils.createAssetLockTransaction(fundingAmount, account);
 
     const assetLock: RegistrationAssetLock = {
       transaction: assetLockTransaction,
@@ -153,7 +170,7 @@ export default async function register(
       this.logger.silly(`[Identity#register] Broadcasted asset lock transaction "${assetLockTransaction.hash}"`);
 
       const assetLockProof = await this.identities.utils
-        .createAssetLockProof(assetLockTransaction, assetLockOutputIndex);
+        .createAssetLockProof(assetLockTransaction, assetLockOutputIndex, account);
       this.logger.silly(`[Identity#register] Created asset lock proof with tx "${assetLockTransaction.hash}"`);
 
       let identityCreateTransition;

@@ -9,7 +9,9 @@ Parameters:
 
 **Example**: `await client.platform.identities.register()`
 
-**Keys**: The identity registers four keys: AUTHENTICATION MASTER (id 0), AUTHENTICATION HIGH (id 1), AUTHENTICATION CRITICAL (id 2) and TRANSFER CRITICAL (id 3). On a network at protocol version 16 or later they are `ML_DSA_65` keys, derived from the wallet's BIP39 seed, so the wallet must be made from a mnemonic or a seed; before it they are `ECDSA_SECP256K1` keys. The keys are made and checked before the asset lock is broadcast, and registrations of one account run one after another until each has stored its identity's id, so two of them never take the same identity index.
+**Keys**: The identity registers four keys: AUTHENTICATION MASTER (id 0), AUTHENTICATION HIGH (id 1), AUTHENTICATION CRITICAL (id 2) and TRANSFER CRITICAL (id 3). On a network at protocol version 16 or later they are `ML_DSA_65` keys, derived from the wallet's BIP39 seed, so the wallet must be made from a mnemonic or a seed; before it they are `ECDSA_SECP256K1` keys. The keys are made and checked before the asset lock is broadcast, and registrations of one wallet, through any of its accounts, run one after another until each has stored its identity's id, so two of them never take the same identity index. The account is the client's default account when the registration starts, and it funds the whole registration.
+
+**Before funding**: registration is refused, before the asset lock is created, without a `platformProofVerifier` (the identity create's broadcast needs it), and on a network whose protocol version this SDK does not know. That version is the `driveProtocolVersion` option when given; otherwise it is what the network reports through `getStatus`, which no proof backs. Pin `driveProtocolVersion` to register with keys for a version you trust.
 
 **Errors after the asset lock is broadcast**: the lock's funds can only be spent with the one-time private key made for it, which is not persisted.
 

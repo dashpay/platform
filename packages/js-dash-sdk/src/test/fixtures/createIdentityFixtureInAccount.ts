@@ -3,17 +3,18 @@ import loadWasmDpp, { IdentityPublicKey, publicKeyDataFromPrivateKey } from '@da
 const getIdentityFixture = require('@dashevo/wasm-dpp/lib/test/fixtures/getIdentityFixture');
 
 /**
- * An identity of the account at identity index 0, with a MASTER (id 0), a HIGH (id 1) and a
- * CRITICAL (id 2) authentication key of `keyType` derived by the wallet, as it registers them.
+ * An identity of the account at `identityFixtureIndex` (0 by default), with a MASTER (id 0), a
+ * HIGH (id 1) and a CRITICAL (id 2) authentication key of `keyType` derived by the wallet at
+ * that index, as it registers them.
  */
 export async function createIdentityFixtureInAccount(
   account,
   keyType: number = IdentityPublicKey.TYPES.ML_DSA_65,
+  identityFixtureIndex: number = 0,
 ) {
   await loadWasmDpp();
 
   const identityFixture = await getIdentityFixture();
-  const identityFixtureIndex = 0;
 
   const securityLevels = [
     IdentityPublicKey.SECURITY_LEVELS.MASTER,
