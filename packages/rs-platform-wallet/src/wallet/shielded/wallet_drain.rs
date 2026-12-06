@@ -8,19 +8,15 @@ use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 use dashcore::{PubkeyHash, ScriptBuf, TxOut};
 use dpp::balances::credits::CREDITS_PER_DUFF;
 use key_wallet::wallet::managed_wallet_info::coin_selection::{SelectionError, SelectionStrategy};
-use key_wallet::wallet::managed_wallet_info::fee::FeeRate;
-use key_wallet::wallet::managed_wallet_info::transaction_builder::{
-    BuilderError, TransactionBuilder,
-};
+use key_wallet::wallet::managed_wallet_info::transaction_builder::BuilderError;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
 use crate::error::PlatformWalletError;
-use crate::wallet::asset_lock::manager::DEFAULT_FEE_PER_KB;
 use crate::wallet::asset_lock::{
     max_asset_lock_inputs, AssetLockOperationContext, AssetLockOperationRegistration,
     AssetLockOperationSnapshot,
 };
-use crate::wallet::core::resolved_funding_accounts;
+use crate::wallet::core::{core_transaction_builder, resolved_funding_accounts};
 use crate::wallet::PlatformWallet;
 use crate::ASSET_LOCK_FUNDING_SOURCES;
 
@@ -35,7 +31,9 @@ pub enum WalletDrainPreviewStatus {
 
 /// Optimistic preview: the account reservation sets are private to key-wallet,
 /// so other operations' reserved inputs may be counted. It never reserves,
-/// signs, consumes a change/funding address, or promises a minimum amount.
+/// signs or consumes a change/funding address. A caller that passes
+/// `estimated_lock_duffs` to the drain as its minimum lock value gets a drain
+/// refused before broadcast rather than one that delivers less.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalletDrainPreview {
     pub status: WalletDrainPreviewStatus,
@@ -44,6 +42,9 @@ pub struct WalletDrainPreview {
     pub pool_fee_credits: u64,
     pub estimated_l1_fee_duffs: Option<u64>,
     pub estimated_recipient_credits: Option<u64>,
+    /// The asset-lock value the drain would carry: the candidate balance less
+    /// the estimated L1 fee. `None` when the fee could not be sized.
+    pub estimated_lock_duffs: Option<u64>,
 }
 
 impl PlatformWallet {
@@ -119,6 +120,7 @@ impl PlatformWallet {
             pool_fee_credits,
             estimated_l1_fee_duffs: None,
             estimated_recipient_credits: None,
+            estimated_lock_duffs: None,
         };
         // Dash Core relays at most `max_asset_lock_transaction_inputs` (100)
         // asset-lock inputs and Platform consensus holds an instant proof to
@@ -131,8 +133,7 @@ impl PlatformWallet {
         // Only a P2PKH placeholder is needed for the payload size. No wallet
         // key or address is touched. With no add_funding calls this local
         // builder carries no live reservation sets.
-        let built = TransactionBuilder::new()
-            .set_fee_rate(FeeRate::new(DEFAULT_FEE_PER_KB))
+        let built = core_transaction_builder()
             .set_current_height(height)
             .set_selection_strategy(SelectionStrategy::All)
             .require_final_inputs()
@@ -147,8 +148,9 @@ impl PlatformWallet {
         match built {
             Ok((_, fee, _)) => {
                 preview.estimated_l1_fee_duffs = Some(fee);
-                let recipient = candidate_balance_duffs
-                    .checked_sub(fee)
+                let lock_duffs = candidate_balance_duffs.checked_sub(fee);
+                preview.estimated_lock_duffs = lock_duffs;
+                let recipient = lock_duffs
                     .and_then(|duffs| duffs.checked_mul(CREDITS_PER_DUFF))
                     .and_then(|credits| credits.checked_sub(pool_fee_credits))
                     .filter(|credits| *credits > 0);
@@ -188,6 +190,7 @@ mod tests {
     };
     use crate::wallet::persister::NoPlatformPersistence;
     use key_wallet::account::StandardAccountType;
+    use key_wallet::bip32::ChildIndex;
     use std::sync::Arc;
     use tokio::sync::Notify;
 
@@ -228,6 +231,10 @@ mod tests {
         assert_eq!(quote.status, WalletDrainPreviewStatus::Ready);
         assert_eq!(quote.candidate_balance_duffs, 300_000);
         assert_eq!(quote.candidate_input_count, 2);
+        assert_eq!(
+            quote.estimated_lock_duffs,
+            Some(300_000 - quote.estimated_l1_fee_duffs.unwrap())
+        );
         assert_eq!(
             quote.estimated_recipient_credits,
             Some(
@@ -274,6 +281,7 @@ mod tests {
         assert_eq!(quote.candidate_input_count, 101);
         assert_eq!(quote.estimated_l1_fee_duffs, None);
         assert_eq!(quote.estimated_recipient_credits, None);
+        assert_eq!(quote.estimated_lock_duffs, None);
     }
 
     #[tokio::test]
@@ -286,7 +294,7 @@ mod tests {
                 .core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .unwrap();
             for utxo in account.utxos.values_mut() {
                 if utxo.value() == 200_000 {

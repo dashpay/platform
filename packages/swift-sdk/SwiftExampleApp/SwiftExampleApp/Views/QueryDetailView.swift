@@ -830,6 +830,14 @@ struct QueryDetailView: View {
             let tokenId = queryInputs["tokenId"] ?? ""
             return try await sdk.getTokenTotalSupply(tokenId: tokenId)
 
+        case "getTokenPreProgrammedDistributions":
+            let tokenId = queryInputs["tokenId"] ?? ""
+            let limitStr = (queryInputs["limit"] ?? "").trimmingCharacters(in: .whitespaces)
+            return try await sdk.getTokenPreProgrammedDistributions(
+                tokenId: tokenId,
+                limit: UInt32(limitStr) ?? 0
+            )
+
         // Group Queries
         case "getGroupInfo":
             let contractId = queryInputs["contractId"] ?? ""
@@ -1545,6 +1553,12 @@ struct QueryDetailView: View {
         case "getTokenTotalSupply":
             return [
                 QueryInput(name: "tokenId", label: "Token ID", required: true)
+            ]
+
+        case "getTokenPreProgrammedDistributions":
+            return [
+                QueryInput(name: "tokenId", label: "Token ID", required: true),
+                QueryInput(name: "limit", label: "Limit", required: false)
             ]
 
         // Group Queries

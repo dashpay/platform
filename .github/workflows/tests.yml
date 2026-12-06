@@ -142,6 +142,7 @@ jobs:
               - .github/workflows/tests-rs-wasm.yml
               - .github/workflows/tests.yml
               - .github/scripts/check-wallet-closure.py
+              - .github/scripts/check-crypto-wrappers.py
               - .github/runner-requirements.json
               - .github/runner-requirements.arm64.json
               - .github/scripts/runner-image.py
@@ -390,6 +391,7 @@ jobs:
             swift-sdk-changed:
               - .github/workflows/swift-sdk-build.yml
               - .github/workflows/swift-sdk-freeze-release.yml
+              - .github/workflows/swift-sdk-schema-freeze-guard.yml
               - .github/workflows/tests.yml
               - packages/swift-sdk/**
               - packages/app-connect-contract/**

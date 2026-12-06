@@ -211,7 +211,12 @@ cat > dist/contract.js << 'EOF'
 import init, {
   verifyContract as verify_contract,
   verifyContractHistory as verify_contract_history,
-  verifyContractsByRange as verify_contracts_by_range
+  verifyContractsByRange as verify_contracts_by_range,
+  verifyContractBytes as verify_contract_bytes,
+  verifyContractHistoryBytes as verify_contract_history_bytes,
+  verifyContractsByRangeBytes as verify_contracts_by_range_bytes,
+  dataContractFromProvedBytes as data_contract_from_proved_bytes,
+  dataContractFromProvedRangeRow as data_contract_from_proved_range_row
 } from '../pkg/wasm_drive_verify.js';
 
 let initialized = false;
@@ -223,19 +228,47 @@ async function ensureInitialized() {
   }
 }
 
-export async function verifyContract(proof, contractId, platformVersion) {
+export async function verifyContract(proof, contractKnownKeepsHistory, isProofSubset, inMultipleContractProofForm, contractId, platformVersion) {
   await ensureInitialized();
-  return verify_contract(proof, contractId, platformVersion);
+  return verify_contract(proof, contractKnownKeepsHistory, isProofSubset, inMultipleContractProofForm, contractId, platformVersion);
 }
 
-export async function verifyContractHistory(proof, contractId, limit, offset, startAtMs, platformVersion) {
+export async function verifyContractHistory(proof, contractId, startAtDate, limit, offset, platformVersion) {
   await ensureInitialized();
-  return verify_contract_history(proof, contractId, limit, offset, startAtMs, platformVersion);
+  return verify_contract_history(proof, contractId, startAtDate, limit, offset, platformVersion);
 }
 
 export async function verifyContractsByRange(proof, startAfter, startAt, limit, idsOnly, platformVersion) {
   await ensureInitialized();
   return verify_contracts_by_range(proof, startAfter, startAt, limit, idsOnly, platformVersion);
+}
+
+// The verifiers below give the root hash and each contract's bytes, not read: check the
+// root hash against a signed block, then build with dataContractFromProvedBytes, or
+// dataContractFromProvedRangeRow for a row of a page.
+export async function verifyContractBytes(proof, contractKnownKeepsHistory, isProofSubset, inMultipleContractProofForm, contractId, platformVersion) {
+  await ensureInitialized();
+  return verify_contract_bytes(proof, contractKnownKeepsHistory, isProofSubset, inMultipleContractProofForm, contractId, platformVersion);
+}
+
+export async function verifyContractHistoryBytes(proof, contractId, startAtDate, limit, offset, platformVersion) {
+  await ensureInitialized();
+  return verify_contract_history_bytes(proof, contractId, startAtDate, limit, offset, platformVersion);
+}
+
+export async function verifyContractsByRangeBytes(proof, startAfter, startAt, limit, idsOnly, platformVersion) {
+  await ensureInitialized();
+  return verify_contracts_by_range_bytes(proof, startAfter, startAt, limit, idsOnly, platformVersion);
+}
+
+export async function dataContractFromProvedBytes(contractBytes, platformVersion) {
+  await ensureInitialized();
+  return data_contract_from_proved_bytes(contractBytes, platformVersion);
+}
+
+export async function dataContractFromProvedRangeRow(contractId, contractBytes, platformVersion) {
+  await ensureInitialized();
+  return data_contract_from_proved_range_row(contractId, contractBytes, platformVersion);
 }
 EOF
 
@@ -469,8 +502,11 @@ EOF
 
 # Create transitions module
 cat > dist/transitions.js << 'EOF'
+// wasm-bindgen exports the camelCase js_name of each verifier; alias to the
+// snake_case names the wrappers below call.
 import init, {
-  verify_state_transition_was_executed_with_proof
+  verifyStateTransitionWasExecutedWithProof as verify_state_transition_was_executed_with_proof,
+  verifyStateTransitionProofRootBeforeContractBuild as verify_state_transition_proof_root_before_contract_build
 } from '../pkg/wasm_drive_verify.js';
 
 let initialized = false;
@@ -482,9 +518,17 @@ async function ensureInitialized() {
   }
 }
 
-export async function verifyStateTransitionWasExecutedWithProof(proof, stateTransitionHash, platformVersion) {
+export async function verifyStateTransitionWasExecutedWithProof(stateTransition, blockHeight, blockTimeMs, blockCoreHeight, proof, knownContracts, platformVersion) {
   await ensureInitialized();
-  return verify_state_transition_was_executed_with_proof(proof, stateTransitionHash, platformVersion);
+  return verify_state_transition_was_executed_with_proof(stateTransition, blockHeight, blockTimeMs, blockCoreHeight, proof, knownContracts, platformVersion);
+}
+
+// The root hash of the proof of a contract create or update, with no contract built, or
+// undefined for a transition of another kind: check it against a signed block before
+// verifyStateTransitionWasExecutedWithProof builds the contract the proof carries.
+export async function verifyStateTransitionProofRootBeforeContractBuild(stateTransition, proof, platformVersion) {
+  await ensureInitialized();
+  return verify_state_transition_proof_root_before_contract_build(stateTransition, proof, platformVersion);
 }
 EOF
 

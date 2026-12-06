@@ -62,3 +62,27 @@ pub const DASHPAY_CONTACT_REQUEST_SHIELDED_ADDRESS_INITIAL_PROTOCOL_VERSION: Pro
 /// store paying from the credit shielded pool, is not active before it, as software that
 /// predates it cannot decode one.
 pub const PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 15;
+/// ML_DSA_65 identity keys (key type 5, the ML-DSA-65 signature scheme of FIPS 204) exist from
+/// protocol version 16: a transition that registers one is not active before it, as software
+/// that predates the key type cannot decode one, so no identity holds such a key earlier.
+pub const ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// ML_KEM_768 and ML_KEM_1024 identity keys (key types 6 and 7, the key encapsulation
+/// mechanisms ML-KEM-768 and ML-KEM-1024 of FIPS 203) exist from protocol version 16: a
+/// transition that registers one is not active before it, as software that predates the key
+/// types cannot decode one, so no identity holds such a key earlier.
+pub const ML_KEM_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// SLH_DSA_SHA2_128S identity keys (key type 8, the SLH-DSA-SHA2-128s signature scheme of FIPS
+/// 205) exist from protocol version 16: a transition that registers one is not active before
+/// it, as software that predates the key type cannot decode one, so no identity holds such a
+/// key earlier.
+pub const SLH_DSA_SHA2_128S_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// ML_DSA_65_HASH256 identity keys (key type 9, the SHA-256 of an ML-DSA-65 public key) exist
+/// from protocol version 16: a transition that registers one is not active before it, as
+/// software that predates the key type cannot decode one, so no identity holds such a key
+/// earlier.
+pub const ML_DSA_65_HASH256_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// Contract create and update transitions carry a contract's document types as typed
+/// definitions (format version 3 of a contract) from protocol version 16, and their JSON
+/// schemas (format versions 0 and 1) only before it: a transition carrying a format outside its
+/// range is not active, as software that predates format version 3 cannot decode one.
+pub const CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;

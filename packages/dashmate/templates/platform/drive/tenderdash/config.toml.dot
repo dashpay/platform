@@ -269,7 +269,7 @@ external-address = "{{? it.externalIp}}{{=it.externalIp}}:{{=it.platform.drive.t
 # Comma separated list of peers to be added to the peer store
 # on startup. Either BootstrapPeers or PersistentPeers are
 # needed for peer discovery
-bootstrap-peers = "{{~it.platform.drive.tenderdash.p2p.seeds :seed:index}}{{? index }},{{?}}{{=seed.id}}@{{=seed.host}}:{{=seed.port}}{{~}}"
+bootstrap-peers = "{{~it.tenderdashBootstrapSeeds :seed:index}}{{? index }},{{?}}{{=seed.id}}@{{=seed.host}}:{{=seed.port}}{{~}}"
 
 # Comma separated list of nodes to keep persistent connections to
 persistent-peers = "{{~it.platform.drive.tenderdash.p2p.persistentPeers :peer:index}}{{? index }},{{?}}{{=peer.id}}@{{=peer.host}}:{{=peer.port}}{{~}}"
@@ -386,7 +386,15 @@ tx-recv-rate-punish-peer = false
 
 # Maximum size of a single transaction.
 # NOTE: the max size of a tx transmitted over the network is {max-tx-bytes}.
-max-tx-bytes = 20480
+#
+# Not an option: it has to be at least the largest state transition any protocol
+# version this release runs admits (`max_state_transition_size` in Drive: 20480
+# through protocol version 15, 65535 from 16). Drive refuses a larger transition
+# for the protocol version in force, so this is not what holds a version to its
+# own size. A node left at a smaller value keeps large transactions out of its
+# mempool and drops the peers that relay them, since the mempool channel's
+# message capacity is taken from this value too.
+max-tx-bytes = 65535
 
 # Maximum size of a batch of transactions to send to a peer
 # Including space needed by encoding (one varint per transaction).

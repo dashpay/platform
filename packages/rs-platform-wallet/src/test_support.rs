@@ -21,7 +21,7 @@ use dashcore::PublicKey as AddressPublicKey;
 use dashcore::Txid;
 use dashcore::{Address, Network, ScriptBuf, Transaction, TxOut};
 use key_wallet::account::account_type::StandardAccountType;
-use key_wallet::bip32::ExtendedPubKey;
+use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 // Only the `#[cfg(test)]` CoinJoin fixture needs the trait (for
 // `next_address_with_info` on a non-standard account); gate it to match so a
@@ -224,6 +224,7 @@ pub mod core_fixtures {
     use dashcore::{
         Address, BlockHash, Network, OutPoint, PubkeyHash, Transaction, TxIn, TxOut, Txid,
     };
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::transaction_record::TransactionRecord;
     use key_wallet::transaction_checking::{
         BlockInfo, TransactionCheckResult, TransactionContext, WalletTransactionChecker,
@@ -288,8 +289,12 @@ pub mod core_fixtures {
         let wallet =
             Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::Default).unwrap();
         let mut info = ManagedWalletInfo::from_wallet(&wallet, 0);
-        let xpub = wallet.accounts.standard_bip44_accounts[&0].account_xpub;
-        let account = info.accounts.standard_bip44_accounts.get_mut(&0).unwrap();
+        let xpub = wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO].account_xpub;
+        let account = info
+            .accounts
+            .standard_bip44_accounts
+            .get_mut(&ChildIndex::ZERO)
+            .unwrap();
         let address = account.next_receive_address(Some(&xpub)).unwrap();
         (wallet, info, address)
     }
@@ -372,7 +377,7 @@ pub(crate) async fn funded_wallet_manager_from_seed(
     let xpub = wallet
         .accounts
         .standard_bip44_accounts
-        .get(&0)
+        .get(&ChildIndex::ZERO)
         .expect("bip44 account")
         .account_xpub;
     let receive_address = managed_wallet
@@ -410,7 +415,7 @@ async fn funded_wallet_manager_of(
                 .wallet
                 .accounts
                 .standard_bip32_accounts
-                .get(&0)
+                .get(&ChildIndex::ZERO)
                 .expect("bip32 account")
                 .account_xpub;
             ctx.managed_wallet
@@ -574,7 +579,7 @@ pub(crate) fn observed_spend_event(
     let record = TransactionRecord::new(
         tx.clone(),
         key_wallet::account::AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         TransactionContext::InBlock(BlockInfo::new(
@@ -630,7 +635,7 @@ pub(crate) async fn funded_wallet_manager_dual_standard(
             .wallet
             .accounts
             .standard_bip32_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("bip32 account")
             .account_xpub;
         ctx.managed_wallet
@@ -710,7 +715,7 @@ pub(crate) async fn funded_wallet_manager_with_contact(
     let owner = Identifier::from([0xAA; 32]);
     let contact = Identifier::from([0xBB; 32]);
     let account_type = AccountType::DashpayReceivingFunds {
-        index: 0,
+        index: ChildIndex::ZERO,
         user_identity_id: owner.to_buffer(),
         friend_identity_id: contact.to_buffer(),
     };
@@ -817,7 +822,7 @@ pub(crate) async fn funded_coinjoin_wallet_manager() -> (
         .wallet
         .accounts
         .coinjoin_accounts
-        .get(&0)
+        .get(&ChildIndex::ZERO)
         .expect("default wallet has CoinJoin account 0")
         .account_xpub;
     // CoinJoin is a non-standard account type: its addresses come from the
@@ -917,7 +922,7 @@ pub(crate) async fn fund_test_platform_wallet(
     let xpub = wallet
         .accounts
         .standard_bip44_accounts
-        .get(&0)
+        .get(&ChildIndex::ZERO)
         .expect("bip44 account")
         .account_xpub;
     let receive_address = info
@@ -1189,7 +1194,7 @@ pub(crate) async fn mnemonic_wallet_manager(
     let xpub = wallet
         .accounts
         .standard_bip44_accounts
-        .get(&0)
+        .get(&ChildIndex::ZERO)
         .expect("default options create BIP44 account 0")
         .account_xpub;
     // `true` registers the address in the external pool, which is what makes it

@@ -42,6 +42,7 @@ use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::state_transition::address_funding_from_asset_lock_transition::calculate_address_funding_from_asset_lock_min_required_fee;
 use dpp::version::PlatformVersion;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 use key_wallet::PlatformP2PKHAddress;
 use std::collections::BTreeMap;
@@ -360,37 +361,45 @@ impl PlatformAddressWallet {
         // bump `user_fee_increase` to bypass Tenderdash's invalid-tx
         // cache, and an unusable IS proof triggers an IS→CL upgrade on
         // the same outpoint.
+        //
+        // The Core lock exists from here on, so every failure until Platform
+        // accepts goes through the funded-lock seam: the lock is named as
+        // held, never `NotSent`.
         let proof_out_point = out_point_from_proof(&proof);
         // `proof_height` is the broadcast proof's committed block — the
         // height pin for the reconciled absolutes below.
-        let (submit_result, effective_proof) = self
-            .asset_locks
-            .submit_with_chain_lock_fallback(
-                proof,
-                settings,
-                None,
-                "platform-address top-up",
-                |proof, s| {
-                    addresses.top_up_with_signers(
-                        &self.sdk,
-                        proof,
-                        &path,
-                        fee_strategy.clone(),
-                        address_signer,
-                        asset_lock_signer,
-                        s,
-                    )
-                },
-            )
-            .await?;
         let (address_infos, proof_height) = self
             .asset_locks
-            .reconcile_asset_lock_submit_result(
-                submit_result,
-                &proof_out_point,
-                &effective_proof,
-                None,
-            )
+            .with_funded_lock(tracked_out_point, async {
+                let (submit_result, effective_proof) = self
+                    .asset_locks
+                    .submit_with_chain_lock_fallback(
+                        proof,
+                        settings,
+                        None,
+                        "platform-address top-up",
+                        |proof, s| {
+                            addresses.top_up_with_signers(
+                                &self.sdk,
+                                proof,
+                                &path,
+                                fee_strategy.clone(),
+                                address_signer,
+                                asset_lock_signer,
+                                s,
+                            )
+                        },
+                    )
+                    .await?;
+                self.asset_locks
+                    .reconcile_asset_lock_submit_result(
+                        submit_result,
+                        &proof_out_point,
+                        &effective_proof,
+                        None,
+                    )
+                    .await
+            })
             .await?;
 
         // Step 4: bookkeeping + cleanup. Write the proof-attested
@@ -406,7 +415,11 @@ impl PlatformAddressWallet {
         // zero-credit funding. We fail loud rather than silently
         // consume the asset lock with no recorded credits for some
         // or all recipients.
-        validate_address_infos_complete(&addresses, &address_infos)?;
+        //
+        // Platform accepted the transition, so this refusal is never
+        // `NotSent`.
+        validate_address_infos_complete(&addresses, &address_infos)
+            .map_err(PlatformWalletError::after_dispatch)?;
 
         // The shared seam applies the proof-attested balances to the
         // managed accounts, updates the provider's sync seed, and
@@ -690,9 +703,12 @@ async fn validate_recipient_addresses(
             hex::encode(wallet.wallet_id)
         ))
     })?;
-    let account = info
-        .core_wallet
-        .platform_payment_managed_account_at_index(platform_account_index)
+    let account = ChildIndex::new(platform_account_index)
+        .ok()
+        .and_then(|index| {
+            info.core_wallet
+                .platform_payment_managed_account_at_index(index)
+        })
         .ok_or_else(|| {
             PlatformWalletError::AddressSync(format!(
                 "No platform payment account at index {}",
@@ -1303,7 +1319,9 @@ mod tests {
 
         let required = minimum_address_funding_asset_lock_duffs(2, LATEST_PLATFORM_VERSION);
         let funding = AssetLockFunding::DrainAccountBalance {
-            account: AssetLockFundingAccount::Bip44 { account_index: 0 },
+            account: AssetLockFundingAccount::Bip44 {
+                account_index: ChildIndex::ZERO,
+            },
             minimum_lock_duffs: None,
         };
 
@@ -1329,7 +1347,9 @@ mod tests {
         let required = minimum_address_funding_asset_lock_duffs(2, LATEST_PLATFORM_VERSION);
         let higher_floor = required + 1;
         let funding = AssetLockFunding::DrainAccountBalance {
-            account: AssetLockFundingAccount::Bip44 { account_index: 0 },
+            account: AssetLockFundingAccount::Bip44 {
+                account_index: ChildIndex::ZERO,
+            },
             minimum_lock_duffs: Some(higher_floor),
         };
 
@@ -1379,8 +1399,8 @@ mod tests {
             .platform()
             .next_unused_receive_address(
                 key_wallet::account::account_collection::PlatformPaymentAccountKey {
-                    account: 0,
-                    key_class: 0,
+                    account: ChildIndex::ZERO,
+                    key_class: ChildIndex::ZERO,
                 },
             )
             .await
@@ -1432,8 +1452,8 @@ mod tests {
         let address = wallet
             .platform()
             .next_unused_receive_address(PlatformPaymentAccountKey {
-                account: 0,
-                key_class: 0,
+                account: ChildIndex::ZERO,
+                key_class: ChildIndex::ZERO,
             })
             .await
             .expect("owned platform payment address");
@@ -1481,8 +1501,8 @@ mod tests {
         let address = wallet
             .platform()
             .next_unused_receive_address(PlatformPaymentAccountKey {
-                account: 0,
-                key_class: 0,
+                account: ChildIndex::ZERO,
+                key_class: ChildIndex::ZERO,
             })
             .await
             .expect("owned platform payment address");

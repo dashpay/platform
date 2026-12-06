@@ -3,8 +3,10 @@
 use crate::signer::{signer_handle_from_single_key, VTableSigner};
 use crate::types::{FFINetwork, Network, SignerHandle};
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult};
+use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dash_sdk::dpp::identity::signer::Signer;
 use dash_sdk::dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+use dash_sdk::dpp::ProtocolError;
 use simple_signer::SingleKeySigner;
 use zeroize::Zeroizing;
 
@@ -89,6 +91,143 @@ pub unsafe extern "C" fn dash_sdk_signer_create_from_private_key(
 
     let handle = signer_handle_from_single_key(signer);
     DashSDKResult::success(handle as *mut std::os::raw::c_void)
+}
+
+/// Whether a signer made by [`dash_sdk_signer_create_from_private_key`] signs for an identity
+/// key of the DPP `key_type`, without needing the private key.
+///
+/// Lets a caller that stores private keys (the Android Keystore signer) answer "would signing
+/// this key through the single key signer give a signature of the key's own scheme?" on its
+/// preflight path, and before it decrypts anything, instead of keeping a list of key types of
+/// its own. Returns `true` exactly for the key types [`SingleKeySigner::signs_key_type`]
+/// accepts, the ECDSA ones; every other key type, and a byte that is no key type, is `false`.
+///
+/// # Safety
+/// Takes only a plain `u8` by value and touches no pointers, so it is always safe to call.
+/// Declared `unsafe extern "C"` for a uniform FFI surface with its siblings in this module.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_signer_from_private_key_supports_key_type(key_type: u8) -> bool {
+    KeyType::try_from(key_type).is_ok_and(SingleKeySigner::signs_key_type)
+}
+
+/// Whether [`dash_sdk_sign_with_identity_private_key`] signs for an identity key of the DPP
+/// `key_type`, without needing the private key.
+///
+/// Lets a signer that stores private keys (the iOS Keychain signer, the Android Keystore
+/// signer) answer "can I sign for this key?" on its preflight path, before it reads any
+/// secret, instead of keeping a list of key types of its own. Returns `true` exactly for the
+/// key types `KeyType::signs_with_private_key` accepts: `ECDSA_SECP256K1`, `ECDSA_HASH160`,
+/// `ML_DSA_65`, `SLH_DSA_SHA2_128S` and `ML_DSA_65_HASH256`. Every other key type, and a byte
+/// that is no key type, is `false`.
+///
+/// # Safety
+/// Takes only a plain `u8` by value and touches no pointers, so it is always safe to call.
+/// Declared `unsafe extern "C"` for a uniform FFI surface with its siblings in this module.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_identity_private_key_signs_key_type(key_type: u8) -> bool {
+    KeyType::try_from(key_type).is_ok_and(|key_type| key_type.signs_with_private_key())
+}
+
+/// Sign `data` for an identity key with the private key a caller stored for it, in the
+/// scheme of the key's type: a 65 byte ECDSA signature for `ECDSA_SECP256K1` and
+/// `ECDSA_HASH160` (a 32 byte secp256k1 scalar), 3,309 bytes for `ML_DSA_65`, 5,261 bytes for
+/// `ML_DSA_65_HASH256` (the public key and the signature) and 7,856 bytes for
+/// `SLH_DSA_SHA2_128S` (each a 32 byte seed). `IdentityPublicKey::sign_with_private_key` does
+/// the work.
+///
+/// `key_type` is the DPP `KeyType` byte and `public_key_data` the key's data as the identity
+/// holds it (`IdentityPublicKey::data()`). The private key must be that key's: a private key
+/// of another key gives an error, not a signature Platform would refuse.
+///
+/// On success the result carries a [`DashSDKSignature`], to be freed with
+/// [`dash_sdk_signature_free`], as the one [`dash_sdk_signer_sign`] gives: `dash_sdk_result_free`
+/// does not free it. Errors:
+/// - `InvalidParameter`: a null pointer, a byte that is no key type, or a key type
+///   [`dash_sdk_identity_private_key_signs_key_type`] refuses (dpp's
+///   `InvalidIdentityPublicKeyTypeError`).
+/// - `NotFound`: the private key is not the key's, or not of the size its type takes, so no
+///   private key of this key was given; a host reports the key as unavailable.
+/// - `CryptoError`: signing itself failed.
+///
+/// `network` is passed to the private key check and does not change a signature.
+///
+/// # Safety
+/// - `public_key_data` must point to `public_key_data_len` readable bytes.
+/// - `private_key` must point to `private_key_len` readable bytes. They are read in place and
+///   not copied; the caller zeroes them.
+/// - `data` must point to `data_len` readable bytes, or be null with `data_len == 0`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn dash_sdk_sign_with_identity_private_key(
+    key_type: u8,
+    public_key_data: *const u8,
+    public_key_data_len: usize,
+    private_key: *const u8,
+    private_key_len: usize,
+    data: *const u8,
+    data_len: usize,
+    network: FFINetwork,
+) -> DashSDKResult {
+    if public_key_data.is_null() || private_key.is_null() || (data.is_null() && data_len > 0) {
+        return DashSDKResult::error(DashSDKError::new(
+            DashSDKErrorCode::InvalidParameter,
+            "Public key data, private key or data is null".to_string(),
+        ));
+    }
+    let Ok(key_type) = KeyType::try_from(key_type) else {
+        return DashSDKResult::error(DashSDKError::new(
+            DashSDKErrorCode::InvalidParameter,
+            format!("{key_type} is no identity key type"),
+        ));
+    };
+    // Borrowed: the caller owns the private key and zeroes it.
+    let private_key = std::slice::from_raw_parts(private_key, private_key_len);
+    let data: &[u8] = if data_len == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(data, data_len)
+    };
+    // Only the key type and the data take part in signing; the other fields are placeholders.
+    let identity_public_key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
+        id: 0,
+        key_type,
+        purpose: Purpose::AUTHENTICATION,
+        security_level: SecurityLevel::HIGH,
+        data: std::slice::from_raw_parts(public_key_data, public_key_data_len)
+            .to_vec()
+            .into(),
+        read_only: false,
+        disabled_at: None,
+        contract_bounds: None,
+    });
+
+    match identity_public_key.sign_with_private_key(private_key, data, network.into()) {
+        Ok(signature) => {
+            let (signature, signature_len) = leak_binary_to_ptr(signature.0);
+            let boxed = Box::new(DashSDKSignature {
+                signature,
+                signature_len,
+            });
+            DashSDKResult::success(Box::into_raw(boxed) as *mut std::os::raw::c_void)
+        }
+        // dpp refuses a key type no private key signs for before it reads the private key.
+        Err(e @ ProtocolError::InvalidIdentityPublicKeyTypeError(_)) => DashSDKResult::error(
+            DashSDKError::new(DashSDKErrorCode::InvalidParameter, e.to_string()),
+        ),
+        // The private key handed in is not this key's, or not of its size: no private key of
+        // this key was found, which a host reports as the key being unavailable.
+        Err(
+            e @ (ProtocolError::InvalidSignaturePublicKeyError(_)
+            | ProtocolError::PrivateKeySizeError { .. }),
+        ) => DashSDKResult::error(DashSDKError::new(
+            DashSDKErrorCode::NotFound,
+            format!("No private key of the {key_type} key: {e}"),
+        )),
+        Err(e) => DashSDKResult::error(DashSDKError::new(
+            DashSDKErrorCode::CryptoError,
+            format!("Failed to sign for the {key_type} key: {e}"),
+        )),
+    }
 }
 
 /// Signature result structure.
@@ -436,6 +575,184 @@ pub unsafe extern "C" fn dash_sdk_sign_with_mnemonic_and_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dash_sdk_error_free;
+    use dash_sdk::dpp::util::{ml_dsa_65, slh_dsa_sha2_128s};
+
+    /// The single key signer signs ECDSA, so the predicate a storing signer asks before it
+    /// signs is true for the two ECDSA key types and false for every other key type, the
+    /// post-quantum ones included, and for a byte that names no key type.
+    #[test]
+    fn should_report_only_the_ecdsa_key_types_as_signable_with_a_single_private_key() {
+        for key_type in KeyType::all_key_types() {
+            let expected = matches!(key_type, KeyType::ECDSA_SECP256K1 | KeyType::ECDSA_HASH160);
+            assert_eq!(
+                unsafe { dash_sdk_signer_from_private_key_supports_key_type(key_type as u8) },
+                expected,
+                "{key_type}"
+            );
+        }
+        assert!(!unsafe {
+            dash_sdk_signer_from_private_key_supports_key_type(KeyType::SLH_DSA_SHA2_128S as u8)
+        });
+        for not_a_key_type in [200u8, 0xFF] {
+            assert!(!unsafe { dash_sdk_signer_from_private_key_supports_key_type(not_a_key_type) });
+        }
+    }
+
+    /// The predicate a storing signer asks before it reads a secret is dpp's answer for every
+    /// key type, and false for a byte that names no key type.
+    #[test]
+    fn should_report_the_key_types_a_stored_private_key_signs_for_as_dpp_does() {
+        for key_type in KeyType::all_key_types() {
+            assert_eq!(
+                unsafe { dash_sdk_identity_private_key_signs_key_type(key_type as u8) },
+                key_type.signs_with_private_key(),
+                "{key_type}"
+            );
+        }
+        for key_type in [
+            KeyType::ML_DSA_65,
+            KeyType::ML_DSA_65_HASH256,
+            KeyType::SLH_DSA_SHA2_128S,
+        ] {
+            assert!(unsafe { dash_sdk_identity_private_key_signs_key_type(key_type as u8) });
+        }
+        for not_a_key_type in [200u8, 0xFF] {
+            assert!(!unsafe { dash_sdk_identity_private_key_signs_key_type(not_a_key_type) });
+        }
+    }
+
+    /// Signs through the FFI and returns the signature, or the error code and message.
+    fn sign_through_ffi(
+        key_type: KeyType,
+        public_key_data: &[u8],
+        private_key: &[u8],
+        data: &[u8],
+    ) -> Result<Vec<u8>, (DashSDKErrorCode, String)> {
+        let result = unsafe {
+            dash_sdk_sign_with_identity_private_key(
+                key_type as u8,
+                public_key_data.as_ptr(),
+                public_key_data.len(),
+                private_key.as_ptr(),
+                private_key.len(),
+                data.as_ptr(),
+                data.len(),
+                FFINetwork::Testnet,
+            )
+        };
+        unsafe {
+            if !result.error.is_null() {
+                let error = Box::from_raw(result.error);
+                let message = std::ffi::CStr::from_ptr(error.message)
+                    .to_string_lossy()
+                    .into_owned();
+                let code = error.code;
+                dash_sdk_error_free(Box::into_raw(error));
+                return Err((code, message));
+            }
+            let signature = result.data as *mut DashSDKSignature;
+            let bytes =
+                std::slice::from_raw_parts((*signature).signature, (*signature).signature_len)
+                    .to_vec();
+            dash_sdk_signature_free(signature);
+            Ok(bytes)
+        }
+    }
+
+    /// A stored seed signs for its post-quantum key in the key's own scheme and size, and a
+    /// stored scalar for its ECDSA key, each verifying against the key's data.
+    #[test]
+    fn should_sign_for_each_key_type_with_its_stored_private_key() {
+        let private_key = [0x21u8; 32];
+        let data = b"signable bytes";
+        let key_data = |key_type: KeyType| {
+            key_type
+                .public_key_data_from_private_key_data(&private_key, Network::Testnet)
+                .expect("expected the key data of the private key")
+        };
+
+        let ecdsa_data = key_data(KeyType::ECDSA_SECP256K1);
+        let signature = sign_through_ffi(KeyType::ECDSA_SECP256K1, &ecdsa_data, &private_key, data)
+            .expect("expected an ECDSA signature");
+        assert_eq!(signature.len(), 65);
+        dash_sdk::dpp::dashcore::signer::verify_data_signature(data, &signature, &ecdsa_data)
+            .expect("expected the ECDSA signature to verify");
+
+        let ml_dsa_data = key_data(KeyType::ML_DSA_65);
+        let signature = sign_through_ffi(KeyType::ML_DSA_65, &ml_dsa_data, &private_key, data)
+            .expect("expected an ML-DSA-65 signature");
+        assert_eq!(signature.len(), ml_dsa_65::SIGNATURE_SIZE);
+        ml_dsa_65::verify_data_signature(data, &signature, &ml_dsa_data)
+            .expect("expected the ML-DSA-65 signature to verify");
+
+        let hash_data = key_data(KeyType::ML_DSA_65_HASH256);
+        let signature =
+            sign_through_ffi(KeyType::ML_DSA_65_HASH256, &hash_data, &private_key, data)
+                .expect("expected an ML-DSA-65 signature with its public key");
+        assert_eq!(signature.len(), ml_dsa_65::SIGNATURE_WITH_PUBLIC_KEY_SIZE);
+        ml_dsa_65::verify_data_signature_with_public_key(data, &signature, &hash_data)
+            .expect("expected the hashed ML-DSA-65 signature to verify");
+
+        let slh_dsa_data = key_data(KeyType::SLH_DSA_SHA2_128S);
+        let signature = sign_through_ffi(
+            KeyType::SLH_DSA_SHA2_128S,
+            &slh_dsa_data,
+            &private_key,
+            data,
+        )
+        .expect("expected an SLH-DSA-SHA2-128s signature");
+        assert_eq!(signature.len(), slh_dsa_sha2_128s::SIGNATURE_SIZE);
+        slh_dsa_sha2_128s::verify_data_signature(data, &signature, &slh_dsa_data)
+            .expect("expected the SLH-DSA-SHA2-128s signature to verify");
+    }
+
+    /// A private key stored under another key's public key, or of the wrong size, gives
+    /// `NotFound` (the key is unavailable) and no signature, not `CryptoError`, which is kept
+    /// for a failed signature.
+    #[test]
+    fn should_refuse_a_stored_private_key_that_is_not_the_keys() {
+        let key_data = KeyType::ML_DSA_65
+            .public_key_data_from_private_key_data(&[0x21u8; 32], Network::Testnet)
+            .expect("expected the key data of the private key");
+        let refused = sign_through_ffi(KeyType::ML_DSA_65, &key_data, &[0x22u8; 32], b"data");
+        assert!(
+            matches!(refused, Err((DashSDKErrorCode::NotFound, _))),
+            "{refused:?}"
+        );
+        let wrong_size = sign_through_ffi(KeyType::ML_DSA_65, &key_data, &[0x21u8; 31], b"data");
+        assert!(
+            matches!(wrong_size, Err((DashSDKErrorCode::NotFound, _))),
+            "{wrong_size:?}"
+        );
+    }
+
+    /// A key type that is not signed with a stored private key, and a byte that is no key
+    /// type, are refused as parameters.
+    #[test]
+    fn should_refuse_a_key_type_a_stored_private_key_does_not_sign_for() {
+        let refused = sign_through_ffi(KeyType::BLS12_381, &[1; 48], &[1u8; 32], b"data");
+        assert!(
+            matches!(refused, Err((DashSDKErrorCode::InvalidParameter, _))),
+            "{refused:?}"
+        );
+        let result = unsafe {
+            dash_sdk_sign_with_identity_private_key(
+                200,
+                [1u8; 33].as_ptr(),
+                33,
+                [1u8; 32].as_ptr(),
+                32,
+                std::ptr::null(),
+                0,
+                FFINetwork::Testnet,
+            )
+        };
+        assert!(result.data.is_null());
+        let error = unsafe { Box::from_raw(result.error) };
+        assert_eq!(error.code, DashSDKErrorCode::InvalidParameter);
+        unsafe { dash_sdk_error_free(Box::into_raw(error)) };
+    }
 
     /// English BIP-39 test vector (all-zero entropy).
     const ENGLISH_PHRASE: &str =

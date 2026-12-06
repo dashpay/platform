@@ -245,9 +245,10 @@ impl Default for ParsedStateTransitionFFI {
 
 /// Bytes the summary could not decode.
 pub(crate) fn deserialization_error(error: PlatformWalletError) -> PlatformWalletFFIResult {
-    PlatformWalletFFIResult::err(
+    PlatformWalletFFIResult::err_from_wallet_error(
         PlatformWalletFFIResultCode::ErrorDeserialization,
         error.to_string(),
+        &error,
     )
 }
 
@@ -732,10 +733,15 @@ mod tests {
     }
 
     /// The rs-dpp fixture contract (owner `OWNER`), in the wire form a
-    /// create / update transition carries. Its id and document type names
-    /// are read back from the fixture rather than hard-coded so the test
-    /// follows the fixture if it changes.
-    fn contract_format() -> (DataContractInSerializationFormat, Identifier, Vec<String>) {
+    /// create / update transition carries: its schemas (format version 1),
+    /// which the client vectors pin and transitions carry through protocol
+    /// version 15, or, with `definitions`, its typed definitions (format
+    /// version 3), which a transition built at protocol version 16 carries.
+    /// Its id and document type names are read back from the fixture rather
+    /// than hard-coded so the test follows the fixture if it changes.
+    fn contract_format(
+        definitions: bool,
+    ) -> (DataContractInSerializationFormat, Identifier, Vec<String>) {
         let created = get_data_contract_fixture(
             Some(Identifier::from(OWNER)),
             1,
@@ -744,16 +750,32 @@ mod tests {
         let contract = created.data_contract();
         let id = contract.id();
         let names: Vec<String> = contract.document_types().keys().cloned().collect();
-        let format = DataContractInSerializationFormat::try_from_platform_versioned(
-            contract,
-            PlatformVersion::latest(),
-        )
+        let format = if definitions {
+            DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                contract,
+                PlatformVersion::latest(),
+            )
+        } else {
+            DataContractInSerializationFormat::try_from_platform_versioned(
+                contract,
+                PlatformVersion::latest(),
+            )
+        }
         .expect("fixture contract converts to its serialization format");
         (format, id, names)
     }
 
     fn data_contract_create_bytes() -> (Vec<u8>, Identifier, Vec<String>) {
-        let (format, id, names) = contract_format();
+        data_contract_create_bytes_of(contract_format(false))
+    }
+
+    fn data_contract_update_bytes() -> (Vec<u8>, Identifier, Vec<String>) {
+        data_contract_update_bytes_of(contract_format(false))
+    }
+
+    fn data_contract_create_bytes_of(
+        (format, id, names): (DataContractInSerializationFormat, Identifier, Vec<String>),
+    ) -> (Vec<u8>, Identifier, Vec<String>) {
         let bytes = StateTransition::DataContractCreate(
             DataContractCreateTransitionV0 {
                 data_contract: format,
@@ -769,8 +791,9 @@ mod tests {
         (bytes, id, names)
     }
 
-    fn data_contract_update_bytes() -> (Vec<u8>, Identifier, Vec<String>) {
-        let (format, id, names) = contract_format();
+    fn data_contract_update_bytes_of(
+        (format, id, names): (DataContractInSerializationFormat, Identifier, Vec<String>),
+    ) -> (Vec<u8>, Identifier, Vec<String>) {
         let bytes = StateTransition::DataContractUpdate(
             DataContractUpdateTransitionV0 {
                 identity_contract_nonce: 2,
@@ -964,6 +987,8 @@ mod tests {
         assert_eq!(out.credit_transfer.amount, 0);
     }
 
+    /// Carrying schemas (format version 1) or typed definitions (format
+    /// version 3, from protocol version 16), the document type names read alike.
     #[test]
     fn parses_data_contract_create_and_update_with_document_type_names() {
         for (fixture, kind, name) in [
@@ -974,6 +999,16 @@ mod tests {
             ),
             (
                 data_contract_update_bytes(),
+                PARSED_STATE_TRANSITION_KIND_DATA_CONTRACT_UPDATE,
+                "DataContractUpdate",
+            ),
+            (
+                data_contract_create_bytes_of(contract_format(true)),
+                PARSED_STATE_TRANSITION_KIND_DATA_CONTRACT_CREATE,
+                "DataContractCreate",
+            ),
+            (
+                data_contract_update_bytes_of(contract_format(true)),
                 PARSED_STATE_TRANSITION_KIND_DATA_CONTRACT_UPDATE,
                 "DataContractUpdate",
             ),

@@ -167,16 +167,33 @@ pub(super) fn build_block_proof(
     commit: ResultCommit,
     quorum_type: u32,
 ) -> DAPIResult<TenderdashBlockProof> {
+    let block_hash = decode_hex("hash", &block_id.hash)?;
+    let proof = signed_block_proof(height, commit, quorum_type)?;
+    if proof.block_id.as_ref().map(|signed| &signed.hash) != Some(&block_hash) {
+        return Err(another_block(height));
+    }
+    Ok(proof)
+}
+
+fn another_block(height: u64) -> DapiError {
+    DapiError::Internal(format!(
+        "the commit Tenderdash returned for height {height} is for another block"
+    ))
+}
+
+/// Build the proof of the block at `height` from the commit Tenderdash returned for it. What
+/// the block holds is tied to it only by the header's roots, which the caller checks.
+pub(super) fn signed_block_proof(
+    height: u64,
+    commit: ResultCommit,
+    quorum_type: u32,
+) -> DAPIResult<TenderdashBlockProof> {
     let ResultCommit {
         signed_header: signed,
     } = commit;
 
-    let block_hash = decode_hex("hash", &block_id.hash)?;
-    let signed_hash = decode_hex("hash", &signed.commit.block_id.hash)?;
-    if signed.header.height != height || signed_hash != block_hash {
-        return Err(DapiError::Internal(format!(
-            "the commit Tenderdash returned for height {height} is for another block"
-        )));
+    if signed.header.height != height {
+        return Err(another_block(height));
     }
     let signature = base64_decode(&signed.commit.threshold_block_signature).ok_or_else(|| {
         DapiError::Internal(format!("the signature of block {height} is not base64"))
@@ -216,15 +233,33 @@ pub(super) fn tenderdash_commit_json(
     transaction_hashes: &[Vec<u8>],
     results: &[BlockTxResult],
 ) -> serde_json::Value {
+    tenderdash_commit_json_at(
+        height,
+        transaction_hashes,
+        results,
+        11,
+        "2024-07-29T15:00:00.123456789Z",
+    )
+}
+
+/// [`tenderdash_commit_json`] of a block executed under `protocol_version` at `time`.
+#[cfg(test)]
+pub(super) fn tenderdash_commit_json_at(
+    height: u64,
+    transaction_hashes: &[Vec<u8>],
+    results: &[BlockTxResult],
+    protocol_version: u32,
+    time: &str,
+) -> serde_json::Value {
     let results_root = merkle_root(&result_leaves(results).unwrap());
     let mut commit = serde_json::json!({
         "signed_header": {
             "header": {
-                "version": { "block": "14", "app": "11" },
+                "version": { "block": "14", "app": protocol_version.to_string() },
                 "chain_id": "dash-1",
                 "height": height.to_string(),
                 "core_chain_locked_height": 2300000,
-                "time": "2024-07-29T15:00:00.123456789Z",
+                "time": time,
                 "last_block_id": {
                     "hash": "AA",
                     "parts": { "total": 2, "hash": "BB" },

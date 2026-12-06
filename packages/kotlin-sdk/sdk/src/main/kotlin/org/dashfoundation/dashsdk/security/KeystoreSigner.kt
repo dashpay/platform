@@ -28,8 +28,12 @@ import org.dashfoundation.dashsdk.persistence.dao.PlatformAddressDao
  * Activity-bound BiometricPrompt supplied by the app) is invoked and the
  * decrypt retried — the Rust side tolerates the latency (5-minute bound).
  *
- * Identity keys (`keyType < 5`) are looked up directly from [storage] by
- * public-key hex. Platform-payment addresses (`keyType == 0xFF`,
+ * Identity keys (a DPP `KeyType` value) are looked up directly from [storage] by
+ * public-key hex. The stored key is signed through Rust's ECDSA helper, so a
+ * key of a type that helper does not sign for (BLS, the post-quantum types)
+ * is refused in [canSignWith] and in signing, on Rust's verdict
+ * ([SignerNative.storedKeySignerSupportsKeyType]) and before anything is
+ * decrypted. Counterpart of `KeychainSigner.refusesKeyType` on iOS. Platform-payment addresses (`keyType == 0xFF`,
  * `Signer<PlatformAddress>`) are handled separately: their private keys are
  * NEVER persisted (the production wallet is external-signable and holds only
  * account XPUBs), so they are derived on demand from `(mnemonic,
@@ -190,6 +194,17 @@ class KeystoreSigner(
         // key: derive on demand from (mnemonic, derivationPath).
         if (keyType == PLATFORM_ADDRESS_HASH_KEY_TYPE) {
             signPlatformAddressOnDemand(pubkeyBytes, data, complete)
+            return
+        }
+        // The stored-key path signs ECDSA whatever it is handed. A key of
+        // another type must fail here, before its entry is decrypted, not
+        // come back signed with the wrong scheme. Rust decides which types.
+        if (!SignerNative.storedKeySignerSupportsKeyType(keyType)) {
+            complete(
+                null,
+                SignerNative.SIGNER_ERROR_CODE_GENERIC,
+                "this signer cannot sign with an identity key of type $keyType",
+            )
             return
         }
         signWithStoredKey(pubkeyBytes, data, complete)
@@ -406,6 +421,11 @@ class KeystoreSigner(
                     row.derivationPath.isNotEmpty() && storage.hasMnemonic(row.walletId)
                 }
             }
+        } else if (!SignerNative.storedKeySignerSupportsKeyType(keyType)) {
+            // An entry can sit under a key of a type the ECDSA helper does
+            // not sign for (a scalar re-derived for a disabled key another
+            // client added, an imported seed). Matches [dispatchSign].
+            false
         } else {
             // Ciphertext presence is not signing capability after Android
             // replaces KEYS_ALIAS: the stale blob remains in DataStore but

@@ -2719,13 +2719,18 @@ mod tests {
         use dpp::data_contract::accessors::v0::DataContractV0Getters;
         use dpp::fee::Credits;
         use dpp::identity::contract_bounds::ContractBounds;
-        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+        use dpp::identity::identity_public_key::accessors::v0::{
+            IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
+        };
+        use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
         use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
         use dpp::identity::state_transition::asset_lock_proof::{
             AssetLockProof, InstantAssetLockProof,
         };
-        use dpp::identity::KeyType::ECDSA_HASH160;
-        use dpp::identity::{Purpose, SecurityLevel};
+        use dpp::identity::KeyType::{
+            ECDSA_HASH160, ML_DSA_65, ML_DSA_65_HASH256, SLH_DSA_SHA2_128S,
+        };
+        use dpp::identity::{KeyType, Purpose, SecurityLevel};
         use dpp::platform_value::Bytes36;
         use dpp::prelude::UserFeeIncrease;
         use dpp::serialization::Signable;
@@ -2852,6 +2857,21 @@ mod tests {
             WithAHashKeyOfSize(usize),
             /// The valid keys, except that the critical key is bound to this contract
             WithAKeyBoundToContract(Identifier),
+            /// The valid keys, except that the master key and the critical key are ML_DSA_65
+            /// keys
+            MlDsa65,
+            /// The valid keys, and an ENCRYPTION key (id 3) and a DECRYPTION key (id 4) of this
+            /// ML-KEM key type
+            MlKem(KeyType),
+            /// The valid keys, except that the master key and the critical key are
+            /// SLH_DSA_SHA2_128S keys
+            SlhDsaSha2128s,
+            /// A master key, a critical key and a high level key that are all
+            /// SLH_DSA_SHA2_128S keys
+            ThreeSlhDsaSha2128s,
+            /// The valid keys, except that the master key and the critical key are
+            /// ML_DSA_65_HASH256 keys
+            MlDsa65Hash256,
         }
 
         /// How an identity create proves its asset lock.
@@ -2907,13 +2927,14 @@ mod tests {
             let mut rng = StdRng::seed_from_u64(567);
 
             let (first_key, first_private_key) = match keys {
-                Keys::Valid | Keys::WithAHashKeyOfSize(_) | Keys::WithAKeyBoundToContract(_) => {
-                    IdentityPublicKey::random_ecdsa_master_authentication_key(
-                        0,
-                        Some(58),
-                        platform_version,
-                    )
-                }
+                Keys::Valid
+                | Keys::WithAHashKeyOfSize(_)
+                | Keys::WithAKeyBoundToContract(_)
+                | Keys::MlKem(_) => IdentityPublicKey::random_ecdsa_master_authentication_key(
+                    0,
+                    Some(58),
+                    platform_version,
+                ),
                 Keys::WithoutAMasterKey => {
                     IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
                         0,
@@ -2921,17 +2942,82 @@ mod tests {
                         platform_version,
                     )
                 }
+                Keys::MlDsa65 => IdentityPublicKey::random_key_with_known_attributes(
+                    0,
+                    &mut StdRng::seed_from_u64(58),
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::MASTER,
+                    ML_DSA_65,
+                    None,
+                    platform_version,
+                ),
+                Keys::SlhDsaSha2128s | Keys::ThreeSlhDsaSha2128s => {
+                    IdentityPublicKey::random_key_with_known_attributes(
+                        0,
+                        &mut StdRng::seed_from_u64(58),
+                        Purpose::AUTHENTICATION,
+                        SecurityLevel::MASTER,
+                        SLH_DSA_SHA2_128S,
+                        None,
+                        platform_version,
+                    )
+                }
+                Keys::MlDsa65Hash256 => IdentityPublicKey::random_key_with_known_attributes(
+                    0,
+                    &mut StdRng::seed_from_u64(58),
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::MASTER,
+                    ML_DSA_65_HASH256,
+                    None,
+                    platform_version,
+                ),
             }
             .expect("expected to get key pair");
             signer.add_identity_public_key(first_key.clone(), first_private_key);
 
-            let (mut second_key, second_private_key) =
-                IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+            let (mut second_key, second_private_key) = match keys {
+                Keys::Valid
+                | Keys::WithoutAMasterKey
+                | Keys::WithAHashKeyOfSize(_)
+                | Keys::WithAKeyBoundToContract(_)
+                | Keys::MlKem(_) => {
+                    IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+                        1,
+                        Some(999),
+                        platform_version,
+                    )
+                }
+                Keys::MlDsa65 => IdentityPublicKey::random_key_with_known_attributes(
                     1,
-                    Some(999),
+                    &mut StdRng::seed_from_u64(999),
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::CRITICAL,
+                    ML_DSA_65,
+                    None,
                     platform_version,
-                )
-                .expect("expected to get key pair");
+                ),
+                Keys::SlhDsaSha2128s | Keys::ThreeSlhDsaSha2128s => {
+                    IdentityPublicKey::random_key_with_known_attributes(
+                        1,
+                        &mut StdRng::seed_from_u64(999),
+                        Purpose::AUTHENTICATION,
+                        SecurityLevel::CRITICAL,
+                        SLH_DSA_SHA2_128S,
+                        None,
+                        platform_version,
+                    )
+                }
+                Keys::MlDsa65Hash256 => IdentityPublicKey::random_key_with_known_attributes(
+                    1,
+                    &mut StdRng::seed_from_u64(999),
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::CRITICAL,
+                    ML_DSA_65_HASH256,
+                    None,
+                    platform_version,
+                ),
+            }
+            .expect("expected to get key pair");
             if let Keys::WithAKeyBoundToContract(contract_id) = keys {
                 let IdentityPublicKey::V0(second_key_v0) = &mut second_key else {
                     panic!("expected a version 0 key");
@@ -2953,6 +3039,21 @@ mod tests {
             .expect("expected to get key pair");
             if let Keys::WithAHashKeyOfSize(size) = keys {
                 hash_key.set_data(vec![0x5a; size].into());
+            }
+            if let Keys::ThreeSlhDsaSha2128s = keys {
+                let (third_key, third_private_key) =
+                    IdentityPublicKey::random_key_with_known_attributes(
+                        2,
+                        &mut StdRng::seed_from_u64(205),
+                        Purpose::AUTHENTICATION,
+                        SecurityLevel::HIGH,
+                        SLH_DSA_SHA2_128S,
+                        None,
+                        platform_version,
+                    )
+                    .expect("expected to get key pair");
+                signer.add_identity_public_key(third_key.clone(), third_private_key);
+                hash_key = third_key;
             }
 
             let (_, pk) = ECDSA_SECP256K1
@@ -2994,11 +3095,36 @@ mod tests {
                 }
             };
 
+            let mut public_keys = BTreeMap::from([(0, first_key), (1, second_key), (2, hash_key)]);
+            if let Keys::MlKem(key_type) = keys {
+                // An ML-KEM key cannot sign, so it is added without a proof of possession and
+                // the signer holds nothing for it.
+                for (id, purpose) in [(3, Purpose::ENCRYPTION), (4, Purpose::DECRYPTION)] {
+                    public_keys.insert(
+                        id,
+                        IdentityPublicKeyV0 {
+                            id,
+                            purpose,
+                            security_level: SecurityLevel::MEDIUM,
+                            contract_bounds: None,
+                            key_type,
+                            read_only: false,
+                            data: key_type
+                                .random_public_key_data(&mut rng, platform_version)
+                                .expect("expected an encapsulation key")
+                                .into(),
+                            disabled_at: None,
+                        }
+                        .into(),
+                    );
+                }
+            }
+
             let identity: Identity = IdentityV0 {
                 id: asset_lock_proof
                     .create_identifier()
                     .expect("expected an identifier"),
-                public_keys: BTreeMap::from([(0, first_key), (1, second_key), (2, hash_key)]),
+                public_keys,
                 balance: 0,
                 revision: 0,
             }
@@ -3576,6 +3702,444 @@ mod tests {
                     "{size} bytes"
                 );
             }
+        }
+
+        /// An identity is created with ML-KEM keys to encrypt to beside the keys it signs with:
+        /// an ENCRYPTION and a DECRYPTION key of 1,184 bytes (ML_KEM_768) or 1,568 bytes
+        /// (ML_KEM_1024), neither with a proof of possession. check_tx admits it, and a block
+        /// creates the identity with both keys.
+        #[tokio::test]
+        async fn should_create_an_identity_with_ml_kem_keys() {
+            let platform_version = PlatformVersion::latest();
+            for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+                let platform = new_platform(platform_version.protocol_version);
+                let registration = registration(Keys::MlKem(key_type), platform_version).await;
+
+                assert_eq!(
+                    check_tx(
+                        &platform,
+                        &registration.transition,
+                        CheckTxLevel::FirstTimeCheck
+                    ),
+                    vec![],
+                    "{key_type}"
+                );
+                let created = process_block(&platform, &[&registration.transition]);
+                assert_matches!(
+                    created.as_slice(),
+                    [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+                    "{key_type}: {created:?}"
+                );
+
+                let identity = platform
+                    .drive
+                    .fetch_full_identity(
+                        registration.identity_id.into_buffer(),
+                        None,
+                        platform_version,
+                    )
+                    .expect("expected to fetch the identity")
+                    .expect("expected the identity to exist");
+                for (key_id, purpose) in [(3, Purpose::ENCRYPTION), (4, Purpose::DECRYPTION)] {
+                    let key = identity
+                        .public_keys()
+                        .get(&key_id)
+                        .expect("expected the key to be stored");
+                    assert_eq!(key.key_type(), key_type);
+                    assert_eq!(key.purpose(), purpose);
+                    assert_eq!(key.data().len(), key_type.default_size());
+                }
+            }
+        }
+
+        /// Before protocol version 16 the ML-KEM key types do not exist: check_tx refuses the
+        /// same identity create as not active, and a block refuses it without spending the
+        /// asset lock, as software that cannot decode the key types does.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_identity_create_with_ml_kem_keys_before_protocol_version_16(
+        ) {
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+            for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+                let platform = new_platform(platform_version.protocol_version);
+                let registration = registration(Keys::MlKem(key_type), platform_version).await;
+
+                let errors = check_tx(
+                    &platform,
+                    &registration.transition,
+                    CheckTxLevel::FirstTimeCheck,
+                );
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::StateTransitionNotActiveError(_)
+                    )],
+                    "{key_type}: {errors:?}"
+                );
+
+                let refused = process_block(&platform, &[&registration.transition]);
+                assert_matches!(
+                    refused.as_slice(),
+                    [StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(_))
+                    )],
+                    "{key_type}: {refused:?}"
+                );
+                assert_eq!(
+                    asset_lock_info(&platform, &registration, platform_version),
+                    StoredAssetLockInfo::NotPresent
+                );
+                assert_eq!(
+                    identity_balance(&platform, &registration, platform_version),
+                    None
+                );
+            }
+        }
+
+        /// An identity create whose master key and critical key are ML_DSA_65 keys carries two
+        /// keys of 1,952 bytes and two proofs of possession of 3,309 bytes. It fits a state
+        /// transition, check_tx admits it, and a block creates the identity with both keys.
+        #[tokio::test]
+        async fn should_create_an_identity_with_ml_dsa_65_keys() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version.protocol_version);
+            let registration = registration(Keys::MlDsa65, platform_version).await;
+
+            assert_eq!(
+                check_tx(
+                    &platform,
+                    &registration.transition,
+                    CheckTxLevel::FirstTimeCheck
+                ),
+                vec![]
+            );
+            let created = process_block(&platform, &[&registration.transition]);
+            assert_matches!(
+                created.as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+                "{created:?}"
+            );
+
+            let identity = platform
+                .drive
+                .fetch_full_identity(
+                    registration.identity_id.into_buffer(),
+                    None,
+                    platform_version,
+                )
+                .expect("expected to fetch the identity")
+                .expect("expected the identity to exist");
+            for key_id in [0, 1] {
+                let key = identity
+                    .public_keys()
+                    .get(&key_id)
+                    .expect("expected the key to be stored");
+                assert_eq!(key.key_type(), ML_DSA_65);
+                assert_eq!(key.data().len(), 1952);
+            }
+        }
+
+        /// Before protocol version 16 the key type does not exist: check_tx refuses the same
+        /// identity create as not active, and a block refuses it without spending the asset
+        /// lock, as software that cannot decode the key type does.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_identity_create_with_ml_dsa_65_keys_before_protocol_version_16(
+        ) {
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+            let platform = new_platform(platform_version.protocol_version);
+            let registration = registration(Keys::MlDsa65, platform_version).await;
+
+            let errors = check_tx(
+                &platform,
+                &registration.transition,
+                CheckTxLevel::FirstTimeCheck,
+            );
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                )],
+                "{errors:?}"
+            );
+
+            let refused = process_block(&platform, &[&registration.transition]);
+            assert_matches!(
+                refused.as_slice(),
+                [StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(_))
+                )],
+                "{refused:?}"
+            );
+            assert_eq!(
+                asset_lock_info(&platform, &registration, platform_version),
+                StoredAssetLockInfo::NotPresent
+            );
+            assert_eq!(
+                identity_balance(&platform, &registration, platform_version),
+                None
+            );
+        }
+
+        /// An identity create whose master key and critical key are ML_DSA_65_HASH256 keys
+        /// carries two hashes of 32 bytes and no proof of possession. check_tx admits it, and a
+        /// block creates the identity with both hashes.
+        #[tokio::test]
+        async fn should_create_an_identity_with_ml_dsa_65_hash256_keys() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version.protocol_version);
+            let registration = registration(Keys::MlDsa65Hash256, platform_version).await;
+
+            assert_eq!(
+                check_tx(
+                    &platform,
+                    &registration.transition,
+                    CheckTxLevel::FirstTimeCheck
+                ),
+                vec![]
+            );
+            let created = process_block(&platform, &[&registration.transition]);
+            assert_matches!(
+                created.as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+                "{created:?}"
+            );
+
+            let identity = platform
+                .drive
+                .fetch_full_identity(
+                    registration.identity_id.into_buffer(),
+                    None,
+                    platform_version,
+                )
+                .expect("expected to fetch the identity")
+                .expect("expected the identity to exist");
+            for key_id in [0, 1] {
+                let key = identity
+                    .public_keys()
+                    .get(&key_id)
+                    .expect("expected the key to be stored");
+                assert_eq!(key.key_type(), ML_DSA_65_HASH256);
+                assert_eq!(key.data().len(), 32);
+            }
+        }
+
+        /// Before protocol version 16 this key type does not exist either: check_tx refuses the
+        /// same identity create as not active, and a block refuses it without spending the
+        /// asset lock.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_identity_create_with_ml_dsa_65_hash256_keys_before_protocol_version_16(
+        ) {
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+            let platform = new_platform(platform_version.protocol_version);
+            let registration = registration(Keys::MlDsa65Hash256, platform_version).await;
+
+            let errors = check_tx(
+                &platform,
+                &registration.transition,
+                CheckTxLevel::FirstTimeCheck,
+            );
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                )],
+                "{errors:?}"
+            );
+
+            let refused = process_block(&platform, &[&registration.transition]);
+            assert_matches!(
+                refused.as_slice(),
+                [StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(_))
+                )],
+                "{refused:?}"
+            );
+            assert_eq!(
+                asset_lock_info(&platform, &registration, platform_version),
+                StoredAssetLockInfo::NotPresent
+            );
+            assert_eq!(
+                identity_balance(&platform, &registration, platform_version),
+                None
+            );
+        }
+
+        /// An identity create whose master key and critical key are SLH_DSA_SHA2_128S keys
+        /// carries two keys of 32 bytes and two proofs of possession of 7,856 bytes. It fits a
+        /// state transition, check_tx admits it, and a block creates the identity with both
+        /// keys.
+        #[tokio::test]
+        async fn should_create_an_identity_with_slh_dsa_sha2_128s_keys() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version.protocol_version);
+            let registration = registration(Keys::SlhDsaSha2128s, platform_version).await;
+            let size = registration
+                .transition
+                .serialize_to_bytes()
+                .expect("expected to serialize")
+                .len() as u64;
+            assert!(
+                size > 2 * 7856 && size <= platform_version.system_limits.max_state_transition_size,
+                "{size} bytes"
+            );
+
+            assert_eq!(
+                check_tx(
+                    &platform,
+                    &registration.transition,
+                    CheckTxLevel::FirstTimeCheck
+                ),
+                vec![]
+            );
+            let created = process_block(&platform, &[&registration.transition]);
+            assert_matches!(
+                created.as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+                "{created:?}"
+            );
+
+            let identity = platform
+                .drive
+                .fetch_full_identity(
+                    registration.identity_id.into_buffer(),
+                    None,
+                    platform_version,
+                )
+                .expect("expected to fetch the identity")
+                .expect("expected the identity to exist");
+            for key_id in [0, 1] {
+                let key = identity
+                    .public_keys()
+                    .get(&key_id)
+                    .expect("expected the key to be stored");
+                assert_eq!(key.key_type(), SLH_DSA_SHA2_128S);
+                assert_eq!(key.data().len(), 32);
+            }
+        }
+
+        /// From protocol version 16 a state transition is up to 65,535 bytes, so an identity
+        /// create registering three SLH_DSA_SHA2_128S keys, with their three proofs of
+        /// possession of 7,856 bytes, fits one: check_tx admits it and a block creates the
+        /// identity with the three keys. Protocol version 15 holds a transition to 20,480
+        /// bytes: there check_tx refuses the same bytes for their size, and a block refuses
+        /// them without spending the asset lock.
+        #[tokio::test]
+        async fn should_create_an_identity_with_three_slh_dsa_sha2_128s_keys() {
+            let platform_version = PlatformVersion::latest();
+            let max_size = platform_version.system_limits.max_state_transition_size;
+            let platform = new_platform(platform_version.protocol_version);
+            let registration = registration(Keys::ThreeSlhDsaSha2128s, platform_version).await;
+            let size = registration
+                .transition
+                .serialize_to_bytes()
+                .expect("expected to serialize")
+                .len() as u64;
+            assert!(size > 3 * 7856 && size <= max_size, "{size} bytes");
+
+            assert_eq!(
+                check_tx(
+                    &platform,
+                    &registration.transition,
+                    CheckTxLevel::FirstTimeCheck
+                ),
+                vec![]
+            );
+            let created = process_block(&platform, &[&registration.transition]);
+            assert_matches!(
+                created.as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+                "{created:?}"
+            );
+            let identity = platform
+                .drive
+                .fetch_full_identity(
+                    registration.identity_id.into_buffer(),
+                    None,
+                    platform_version,
+                )
+                .expect("expected to fetch the identity")
+                .expect("expected the identity to exist");
+            for key_id in [0, 1, 2] {
+                let key = identity
+                    .public_keys()
+                    .get(&key_id)
+                    .expect("expected the key to be stored");
+                assert_eq!(key.key_type(), SLH_DSA_SHA2_128S);
+            }
+
+            let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+            let max_size_15 = version_15.system_limits.max_state_transition_size;
+            assert!(size > max_size_15, "{size} bytes");
+            let platform_15 = new_platform(version_15.protocol_version);
+            let errors = check_tx(
+                &platform_15,
+                &registration.transition,
+                CheckTxLevel::FirstTimeCheck,
+            );
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::StateTransitionMaxSizeExceededError(error)
+                )] if error.actual_size_bytes() == size && error.max_size_bytes() == max_size_15,
+                "{errors:?}"
+            );
+
+            let refused = process_block(&platform_15, &[&registration.transition]);
+            assert_matches!(
+                refused.as_slice(),
+                [StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::BasicError(BasicError::StateTransitionMaxSizeExceededError(_))
+                )],
+                "{refused:?}"
+            );
+            assert_eq!(
+                asset_lock_info(&platform_15, &registration, version_15),
+                StoredAssetLockInfo::NotPresent
+            );
+            assert_eq!(
+                identity_balance(&platform_15, &registration, version_15),
+                None
+            );
+        }
+
+        /// Before protocol version 16 the key type does not exist: check_tx refuses the same
+        /// identity create as not active, and a block refuses it without spending the asset
+        /// lock, as software that cannot decode the key type does.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_identity_create_with_slh_dsa_sha2_128s_keys_before_protocol_version_16(
+        ) {
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+            let platform = new_platform(platform_version.protocol_version);
+            let registration = registration(Keys::SlhDsaSha2128s, platform_version).await;
+
+            let errors = check_tx(
+                &platform,
+                &registration.transition,
+                CheckTxLevel::FirstTimeCheck,
+            );
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                )],
+                "{errors:?}"
+            );
+
+            let refused = process_block(&platform, &[&registration.transition]);
+            assert_matches!(
+                refused.as_slice(),
+                [StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(_))
+                )],
+                "{refused:?}"
+            );
+            assert_eq!(
+                asset_lock_info(&platform, &registration, platform_version),
+                StoredAssetLockInfo::NotPresent
+            );
+            assert_eq!(
+                identity_balance(&platform, &registration, platform_version),
+                None
+            );
         }
 
         /// Protocol version 13 does not check the size of a hash key's data, so such a key fails

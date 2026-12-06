@@ -13,7 +13,7 @@ use std::time::Duration;
 use dashcore::Address as DashAddress;
 use dashcore::{OutPoint, Txid};
 use dpp::prelude::CoreBlockHeight;
-use key_wallet::bip32::DerivationPath;
+use key_wallet::bip32::{ChildIndex, DerivationPath};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::transaction_checking::TransactionContext;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -920,6 +920,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// row still needs a send afterwards, a retry is deferred until the
     /// transport comes up, off this thread. See
     /// [`resume_when_transport_ready`](Self::resume_when_transport_ready).
+    ///
+    /// Whatever ends a resume, an error that leaves the lock tracked and
+    /// unconsumed names it ([`PaymentDelivery::LockHeld`](crate::PaymentDelivery::LockHeld)
+    /// through [`PlatformWalletError::PaymentAlreadyDispatched`]), keeping the
+    /// failed step's diagnostic: the variants named above are then its
+    /// [`dispatched_source`](PlatformWalletError::dispatched_source). An entry
+    /// refusal (the lock not tracked, already consumed) keeps its own class.
     pub async fn resume_asset_lock(
         &self,
         out_point: &OutPoint,
@@ -934,7 +941,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 self.resume_when_transport_ready(*out_point, deferred_from, timeout);
             }
         }
-        result
+        // A lock the failed resume leaves tracked and unconsumed is the way
+        // on, whichever step failed: name it, keeping the step's diagnostic.
+        match result {
+            Ok(resumed) => Ok(resumed),
+            Err(error) => Err(self.resume_error(error, out_point).await),
+        }
     }
 
     /// One resume attempt, with no readiness-deferred retry: what the
@@ -1106,7 +1118,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         if local_finality.is_none() {
             if let Some(cap_error) = match status {
                 AssetLockStatus::Built | AssetLockStatus::Broadcast => {
-                    input_cap_violation(&tx, self.sdk.version())
+                    input_cap_violation(&tx, self.sdk.version(), true)
                 }
                 AssetLockStatus::InstantSendLocked
                 | AssetLockStatus::ChainLocked
@@ -1921,9 +1933,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             AssetLockFundingType::IdentityRegistration => {
                 wi.accounts.identity_registration.as_ref()
             }
-            AssetLockFundingType::IdentityTopUp => {
-                wi.accounts.identity_topup.get(&lock.identity_index)
-            }
+            // An index of 2^31 or above names no top-up account.
+            AssetLockFundingType::IdentityTopUp => ChildIndex::new(lock.identity_index)
+                .ok()
+                .and_then(|index| wi.accounts.identity_topup.get(&index)),
             AssetLockFundingType::IdentityTopUpNotBound => {
                 wi.accounts.identity_topup_not_bound.as_ref()
             }
@@ -1971,6 +1984,7 @@ mod tests {
     use key_wallet::account::account_collection::AccountCollection;
     use key_wallet::account::account_type::StandardAccountType;
     use key_wallet::account::{Account, AccountType};
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
     use key_wallet::managed_account::transaction_record::{
         TransactionDirection, TransactionRecord,
@@ -2179,7 +2193,7 @@ mod tests {
         info.core_wallet
             .accounts
             .standard_bip44_accounts
-            .get_mut(&0)
+            .get_mut(&ChildIndex::ZERO)
             .expect("funded fixture has BIP44 account 0")
             .transactions_mut()
             .insert(record.txid, record);
@@ -2435,7 +2449,9 @@ mod tests {
         let (error, status, manager, signer) =
             resume_built_lock_with(Arc::new(AlwaysRejectedBroadcaster)).await;
 
-        let PlatformWalletError::TransactionBroadcastUnconfirmed(reason) = &error else {
+        let PlatformWalletError::TransactionBroadcastUnconfirmed(reason) =
+            error.dispatched_source()
+        else {
             panic!(
                 "a rejection that never dispatched must not be reported as a \
                  definite rejection, whose contract is that the inputs were \
@@ -2532,7 +2548,7 @@ mod tests {
             .expect("build top-up asset lock");
 
         let topup_account_type = AccountType::IdentityTopUp {
-            registration_index: TOPUP_INDEX,
+            registration_index: ChildIndex::new_const(TOPUP_INDEX),
         };
         let registrations: Vec<crate::changeset::AccountRegistrationEntry> = {
             let stored = persistence.stored.lock().expect("recording mutex");
@@ -2910,7 +2926,7 @@ mod tests {
             info.core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("funded fixture has BIP44 account 0")
                 .transactions_mut()
                 .insert(record.txid, record);
@@ -2963,7 +2979,7 @@ mod tests {
             info.core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("funded fixture has BIP44 account 0")
                 .transactions_mut()
                 .remove(&txid);
@@ -2983,7 +2999,7 @@ mod tests {
         TransactionRecord::new(
             transaction,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             context,
@@ -3507,7 +3523,7 @@ mod tests {
                 .core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get(&0)
+                .get(&ChildIndex::ZERO)
                 .expect("funded fixture has BIP44 account 0");
             #[cfg(not(feature = "keep-finalized-transactions"))]
             assert!(
@@ -3972,7 +3988,7 @@ mod tests {
                     info.core_wallet
                         .accounts
                         .standard_bip44_accounts
-                        .get_mut(&0)
+                        .get_mut(&ChildIndex::ZERO)
                         .expect("funded fixture has BIP44 account 0")
                         .transactions_mut()
                         .get_mut(&spender_txid)
@@ -4030,11 +4046,18 @@ mod tests {
 
         assert!(
             matches!(
-                outcome,
+                outcome
+                    .as_ref()
+                    .map_err(PlatformWalletError::dispatched_source),
                 Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_))
             ),
             "expected the unknown-outcome contract, got {outcome:?}"
         );
+        // The row survives in the tracked list; an unknown outcome names no
+        // lock.
+        let error = outcome.as_ref().expect_err("unknown outcome");
+        assert_eq!(error.held_asset_lock(), None);
+        assert!(!error.is_retryable());
         let status = {
             let wm = fixture.wallet_manager.read().await;
             wm.get_wallet_info(&fixture.wallet_id)
@@ -4429,7 +4452,7 @@ mod tests {
             .expect_err("the transport is down for the whole bounded wait");
         assert!(
             matches!(
-                error,
+                error.dispatched_source(),
                 PlatformWalletError::TransactionBroadcastUnconfirmed(_)
             ),
             "the caller still gets the attempt's own verdict: {error:?}"
@@ -4721,7 +4744,7 @@ mod tests {
 
         assert!(
             matches!(
-                error,
+                error.dispatched_source(),
                 PlatformWalletError::TransactionBroadcastUnconfirmed(_)
             ),
             "an unbounded resume whose re-broadcast was ambiguous must end as a \
@@ -4796,7 +4819,7 @@ mod tests {
         );
         assert!(
             matches!(
-                error,
+                error.dispatched_source(),
                 PlatformWalletError::TransactionBroadcastUnconfirmed(_)
             ),
             "a rejected defensive re-broadcast must fail the resume as an unknown \
@@ -4874,7 +4897,7 @@ mod tests {
             let record = TransactionRecord::new(
                 transaction.clone(),
                 AccountType::Standard {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     standard_account_type: StandardAccountType::BIP44Account,
                 },
                 TransactionContext::InstantSend(InstantLock::default()),
@@ -4887,7 +4910,7 @@ mod tests {
             info.core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("funded wallet has BIP44 account 0")
                 .transactions_mut()
                 .insert(record.txid, record);
@@ -4999,7 +5022,7 @@ mod tests {
             let record = TransactionRecord::new(
                 transaction.clone(),
                 AccountType::Standard {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     standard_account_type: StandardAccountType::BIP44Account,
                 },
                 TransactionContext::InstantSend(InstantLock::default()),
@@ -5012,7 +5035,7 @@ mod tests {
             info.core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("funded wallet has BIP44 account 0")
                 .transactions_mut()
                 .insert(record.txid, record);
@@ -5102,7 +5125,7 @@ mod tests {
 
         assert!(
             matches!(
-                error,
+                error.dispatched_source(),
                 PlatformWalletError::TransactionBroadcastUnconfirmed(_)
             ),
             "an unbounded resume of a Broadcast row must end as a \
@@ -5152,9 +5175,16 @@ mod tests {
         .await;
 
         assert!(
-            matches!(error, PlatformWalletError::FinalityTimeout(_)),
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::FinalityTimeout(_)
+            ),
             "a proof-less RecoveredFromChain resume must terminate, got {error:?}"
         );
+        // Consumption-unknown: Platform may already have spent the lock, so
+        // the timeout names none to resume.
+        assert_eq!(error.held_asset_lock(), None, "{error:?}");
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
         assert_eq!(
             status,
             Some(AssetLockStatus::RecoveredFromChain),
@@ -5331,7 +5361,9 @@ mod tests {
             Some(&BROADCAST_TRANSPORT_READY_WAIT),
             "an unbounded caller must still hand the transport wait a ceiling"
         );
-        let PlatformWalletError::TransactionBroadcastUnconfirmed(reason) = &error else {
+        let PlatformWalletError::TransactionBroadcastUnconfirmed(reason) =
+            error.dispatched_source()
+        else {
             panic!(
                 "once the wait expires the send is attempted anyway, and the \
                  pre-dispatch rejection it draws must surface as an unknown \
@@ -5399,7 +5431,7 @@ mod tests {
             info.core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("funded fixture has BIP44 account 0")
                 .transactions_mut()
                 .insert(spender_txid, record_for(spender, confirmed_at(1_234)));
@@ -5830,9 +5862,14 @@ mod tests {
             "a proof-only arm must not broadcast"
         );
         assert!(
-            matches!(error, PlatformWalletError::FinalityTimeout(_)),
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::FinalityTimeout(_)
+            ),
             "unchanged verdict for a record that never becomes final: {error:?}"
         );
+        // Consumption-unknown: no lock is named for resume.
+        assert_eq!(error.held_asset_lock(), None);
     }
 
     /// Resume a row at `status` whose funding record is ALREADY IS-locked,
@@ -5889,7 +5926,7 @@ mod tests {
             let record = TransactionRecord::new(
                 transaction.clone(),
                 AccountType::Standard {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     standard_account_type: StandardAccountType::BIP44Account,
                 },
                 TransactionContext::InstantSend(InstantLock::default()),
@@ -5902,7 +5939,7 @@ mod tests {
             info.core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("funded wallet has BIP44 account 0")
                 .transactions_mut()
                 .insert(record.txid, record);
@@ -6192,11 +6229,12 @@ mod tests {
     // Input cap on resume (dashpay/platform#5714)
     // -----------------------------------------------------------------
 
-    /// A tracked row whose transaction was built by the build-only API,
-    /// which applies no input cap: `coins` coins of 10 000 duffs under a
-    /// recording broadcaster and persister, with the lock tracked at
-    /// `status` the way a row from before the pre-broadcast check, or from
-    /// that API, is restored.
+    /// A tracked row whose transaction was built by the build-only API:
+    /// `coins` coins of 1 000 000 duffs under a recording broadcaster and
+    /// persister, with the lock tracked at `status` the way a row from before
+    /// the pre-broadcast check is restored. key-wallet refuses to build an
+    /// asset lock over 100 inputs, so `padding` unsigned inputs appended
+    /// after the build stand in for a row built before that cap.
     struct SmallCoinRow {
         wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
         wallet_id: WalletId,
@@ -6208,11 +6246,16 @@ mod tests {
     }
 
     impl SmallCoinRow {
-        async fn tracked(coins: usize, amount_duffs: u64, status: AssetLockStatus) -> Self {
+        async fn tracked(
+            coins: usize,
+            amount_duffs: u64,
+            padding: u8,
+            status: AssetLockStatus,
+        ) -> Self {
             let (wallet_manager, wallet_id, _generation, signer) =
                 crate::test_support::funded_wallet_manager_with_outputs(
                     StandardAccountType::BIP44Account,
-                    &vec![10_000; coins],
+                    &vec![1_000_000; coins],
                 )
                 .await;
             let broadcaster = Arc::new(RecordingBroadcaster::default());
@@ -6231,7 +6274,7 @@ mod tests {
                 Arc::clone(&broadcaster),
                 WalletPersister::new(wallet_id, Arc::clone(&persistence) as Arc<_>),
             );
-            let (transaction, _path) = manager
+            let (mut transaction, _path) = manager
                 .build_asset_lock_transaction(
                     amount_duffs,
                     0,
@@ -6240,7 +6283,11 @@ mod tests {
                     &signer,
                 )
                 .await
-                .expect("the build-only API applies no input cap");
+                .expect("the lock fits the input cap");
+            transaction.input.extend((0..padding).map(|byte| TxIn {
+                previous_output: OutPoint::new(Txid::from_byte_array([byte; 32]), 0),
+                ..Default::default()
+            }));
             let out_point = OutPoint::new(transaction.txid(), 0);
             {
                 let mut wm = wallet_manager.write().await;
@@ -6274,10 +6321,10 @@ mod tests {
             }
         }
 
-        /// A row over the cap: 100 coins of 10 000 duffs cover 1 000 000
-        /// only before the fee, so the lock takes more than 100 inputs.
+        /// A row over the cap: a lock of exactly 100 inputs plus two padding
+        /// inputs.
         async fn oversized(status: AssetLockStatus) -> Self {
-            let row = Self::tracked(120, 1_000_000, status).await;
+            let row = Self::tracked(100, 98_000_000, 2, status).await;
             assert!(
                 row.transaction.input.len() > 100,
                 "fixture must exceed the cap"
@@ -6293,7 +6340,7 @@ mod tests {
                 .core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("funded fixture has BIP44 account 0")
                 .transactions_mut()
                 .insert(record.txid, record);
@@ -6339,10 +6386,16 @@ mod tests {
         assert!(
             matches!(
                 error,
-                PlatformWalletError::AssetLockTooManyInputs { count, max: 100 } if count > 100
+                PlatformWalletError::AssetLockTooManyInputs {
+                    count,
+                    max: 100,
+                    resumed: true,
+                } if count > 100
             ),
             "{error:?}"
         );
+        // An earlier attempt may have sent the row: ambiguous, not `NotSent`.
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
         assert_eq!(row.sends(), 0, "nothing may be sent: every peer drops it");
         assert_eq!(
             row.status().await,
@@ -6370,7 +6423,7 @@ mod tests {
     /// Exactly the cap still re-sends: the check is `>`, as on the build.
     #[tokio::test]
     async fn should_still_re_broadcast_a_resumed_lock_of_exactly_100_inputs() {
-        let row = SmallCoinRow::tracked(100, 980_000, AssetLockStatus::Built).await;
+        let row = SmallCoinRow::tracked(100, 98_000_000, 0, AssetLockStatus::Built).await;
         assert_eq!(row.transaction.input.len(), 100);
 
         let error = row
