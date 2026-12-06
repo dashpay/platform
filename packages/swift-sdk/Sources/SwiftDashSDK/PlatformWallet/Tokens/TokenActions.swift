@@ -32,6 +32,47 @@ public enum GroupActionMode: Equatable, Sendable {
     case signExisting(position: UInt16, actionId: Data, actionIsProposer: Bool)
 }
 
+// MARK: - Token trade mode change
+
+/// The trade mode a `TokenConfigChange.marketplaceTradeMode` sets, mirroring
+/// `dpp::data_contract::associated_token::token_marketplace_rules::v0::TokenTradeMode`.
+///
+/// Unlike the persisted `TokenTradeMode`, a tradeable mode carries its minimum
+/// fill: the smallest amount, in base units, a fill of one of the token's
+/// listings or offers takes unless it takes all the order has left. Platform
+/// decides which minimum fills it admits; none is checked here.
+public enum TokenTradeModeChange: Sendable, Equatable {
+    /// Holders cannot trade the token through Platform.
+    case notTradeable
+    /// Holders may list the token and make offers for it through Platform,
+    /// with fills of at least `minFill` base units.
+    case tradeable(minFill: UInt64)
+}
+
+// MARK: - Token price tier
+
+/// One tier of a tiered direct-purchase price schedule
+/// (`TokenPricingSchedule::SetPrices` in rs-dpp): buying at least
+/// `minimumAmount` tokens costs `pricePerToken` credits per token, up to
+/// the next tier.
+public struct TokenPriceTier: Equatable, Sendable {
+    /// The smallest purchase, in raw token units, this tier applies to.
+    public var minimumAmount: UInt64
+    /// Credits per token from `minimumAmount` up to the next tier.
+    public var pricePerToken: UInt64
+
+    public init(minimumAmount: UInt64, pricePerToken: UInt64) {
+        self.minimumAmount = minimumAmount
+        self.pricePerToken = pricePerToken
+    }
+
+    /// The rows `platform_wallet_token_set_price_tiers` reads, in the
+    /// order given. Nothing is sorted, merged or dropped here.
+    static func ffiRows(_ tiers: [TokenPriceTier]) -> [TokenPriceTierFFI] {
+        tiers.map { TokenPriceTierFFI(amount: $0.minimumAmount, price: $0.pricePerToken) }
+    }
+}
+
 // MARK: - Token configuration change
 /// A token configuration item whose value is who may do something: the 26
 /// `TokenConfigurationChangeItem` variants that carry an
@@ -195,12 +236,13 @@ public enum TokenConfigChange: Sendable, Equatable {
     case maxSupply(newValue: UInt64?)
 
     /// MarketplaceTradeMode(TokenTradeMode): the token's configuration for
-    /// trading through Platform. Changing it places no order. Platform
-    /// decides whether the token may become tradeable (it must be
-    /// transferable, and the network at protocol version 16 or later) and
+    /// trading through Platform, a tradeable mode with its minimum fill.
+    /// Changing it places no order. Platform decides whether the token may
+    /// become tradeable (it must be transferable, and the network at
+    /// protocol version 17 or later) and which minimum fills it admits, and
     /// refuses the update otherwise; setting `notTradeable` has neither
     /// condition.
-    case marketplaceTradeMode(TokenTradeMode)
+    case marketplaceTradeMode(TokenTradeModeChange)
 
     /// NewTokensDestinationIdentity(Option<Identifier>): the identity newly
     /// minted tokens go to when the mint names no recipient. `nil` removes
@@ -256,8 +298,10 @@ public enum TokenConfigChange: Sendable, Equatable {
 
     /// JSON object the FFI parses for this variant. The shape is
     /// per-tag: for MaxSupply the field is `newMaxSupply` (string-encoded
-    /// u64 or null); for MarketplaceTradeMode it is `tradeMode`, the mode's
-    /// name in a contract's JSON (`"Tradeable"` / `"NotTradeable"`); for
+    /// u64 or null); for MarketplaceTradeMode it is `tradeMode`, the mode as
+    /// a contract's JSON gives it (`"NotTradeable"`, or
+    /// `{"Tradeable":{"minFill":<n>}}` with the minimum fill a JSON number,
+    /// which the FFI reads exactly for every u64); for
     /// NewTokensDestinationIdentity it is `identityId` (base58 or null); for
     /// MintingAllowChoosingDestination it is `allow` (a boolean); for
     /// MainControlGroup it is `groupPosition` (a number or null); for
@@ -272,8 +316,10 @@ public enum TokenConfigChange: Sendable, Equatable {
                 return "{\"newMaxSupply\":\"\(v)\"}"
             }
             return "{\"newMaxSupply\":null}"
-        case .marketplaceTradeMode(let mode):
-            return "{\"tradeMode\":\"\(mode.rawValue)\"}"
+        case .marketplaceTradeMode(.notTradeable):
+            return "{\"tradeMode\":\"NotTradeable\"}"
+        case .marketplaceTradeMode(.tradeable(let minFill)):
+            return "{\"tradeMode\":{\"Tradeable\":{\"minFill\":\(minFill)}}}"
         case .newTokensDestinationIdentity(let identityId):
             if let identityId {
                 return "{\"identityId\":\"\(identityId.toBase58String())\"}"
@@ -784,9 +830,8 @@ extension ManagedPlatformWallet {
     /// the schedule on the Rust side, disabling direct purchase.
     /// `groupAction` selects single-signer vs group-action semantics.
     ///
-    /// Only the flat-price form is exposed at this layer; tiered
-    /// (`SetPrices`) schedules are intentionally unsupported until a
-    /// future wave surfaces them.
+    /// This is the flat-price form. For a tiered (`SetPrices`) schedule
+    /// call `tokenSetPriceTiers`.
     ///
     /// Same signing-key resolution and lifetime contract as
     /// `tokenTransfer` / `tokenBurn`.
@@ -830,6 +875,80 @@ extension ManagedPlatformWallet {
                     }
                 }
             }
+        }.value
+    }
+
+    /// Set a tiered direct-purchase price schedule for the token at
+    /// `tokenPosition` on `contractId`: each tier gives the price per
+    /// token from its `minimumAmount` up, and the smallest
+    /// `minimumAmount` is the minimum purchase. `groupAction` selects
+    /// single-signer vs group-action semantics.
+    ///
+    /// The tiers are sent as given. Platform validates the schedule (it
+    /// refuses an empty one) and its refusal is thrown with the
+    /// consensus code. The one refusal made before the broadcast is for
+    /// two tiers with the same `minimumAmount`, which a schedule cannot
+    /// hold. To clear the schedule or set one flat price call
+    /// `tokenSetPrice`.
+    ///
+    /// - Throws: `PlatformWalletError.invalidParameter`, before anything
+    ///   is signed or sent, for an identity, contract or group action id
+    ///   that is not 32 bytes and for a `publicNote` containing a NUL.
+    ///
+    /// Same signing-key resolution and lifetime contract as
+    /// `tokenTransfer` / `tokenBurn`.
+    public func tokenSetPriceTiers(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        tiers: [TokenPriceTier],
+        publicNote: String?,
+        groupAction: GroupActionMode = .none,
+        signer: KeychainSigner
+    ) async throws {
+        try ManagedPlatformWallet.requireTokenSetPriceTiersArguments(
+            identityId: identityId,
+            contractId: contractId,
+            publicNote: publicNote,
+            groupAction: groupAction
+        )
+        let handle = self.handle
+        let signerHandle = signer.handle
+        let identityBytes = identityId.toFFIByteArray()
+        let contractBytes = contractId.toFFIByteArray()
+        let groupTuple = groupAction.toFFITuple()
+        let rows = TokenPriceTier.ffiRows(tiers)
+
+        try await Task.detached(priority: .userInitiated) { [self] in
+            // Pin the wallet and `signer` for the whole FFI call (see
+            // `claimContractFees`).
+            let result = withExtendedLifetime((self, signer)) {
+                identityBytes.withUnsafeBufferPointer { idBp in
+                    contractBytes.withUnsafeBufferPointer { contractBp in
+                        rows.withUnsafeBufferPointer { rowsBp in
+                            ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
+                                ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
+                                    platform_wallet_token_set_price_tiers(
+                                        handle,
+                                        idBp.baseAddress!,
+                                        contractBp.baseAddress!,
+                                        tokenPosition,
+                                        rowsBp.baseAddress,
+                                        UInt(rowsBp.count),
+                                        notePtr,
+                                        groupTuple.kind,
+                                        groupTuple.position,
+                                        actionIdPtr,
+                                        groupTuple.actionIsProposer,
+                                        signerHandle
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            try result.check()
         }.value
     }
 
@@ -893,8 +1012,11 @@ extension ManagedPlatformWallet {
     ///
     /// - Throws: a refusal by Platform as
     ///   `PlatformWalletError.consensusRejection`, with its consensus code
-    ///   (for making a token tradeable: 10603 on a network below protocol
-    ///   version 16, 10281 for a token that is not transferable); an update
+    ///   (for making a token tradeable: 10603 from software that decodes the
+    ///   minimum fill but runs below protocol version 17, while 5.1 and
+    ///   5.2 software cannot decode it and refuses the update while
+    ///   decoding, neither changing state; 10281 for a token that is not
+    ///   transferable); an update
     ///   that was broadcast and whose outcome is unknown as
     ///   `PlatformWalletError.transactionBroadcastUnconfirmed`.
     public func tokenUpdateConfig(
@@ -963,6 +1085,31 @@ extension ManagedPlatformWallet {
     }
 
     // MARK: Helpers
+
+    /// Throws for arguments `tokenSetPriceTiers` could not hand to the C
+    /// function as given: an id that is not 32 bytes (lowering it would
+    /// trap) or a note with a NUL in it (the C string would end there and
+    /// Platform would get the prefix). This checks the shape of the call,
+    /// not the schedule.
+    static func requireTokenSetPriceTiersArguments(
+        identityId: Identifier,
+        contractId: Identifier,
+        publicNote: String?,
+        groupAction: GroupActionMode
+    ) throws {
+        guard identityId.count == 32 else {
+            throw PlatformWalletError.invalidParameter("identityId must be 32 bytes")
+        }
+        guard contractId.count == 32 else {
+            throw PlatformWalletError.invalidParameter("contractId must be 32 bytes")
+        }
+        if case .signExisting(_, let actionId, _) = groupAction, actionId.count != 32 {
+            throw PlatformWalletError.invalidParameter("actionId must be 32 bytes")
+        }
+        if let publicNote {
+            try KeyDerivation.requireNoNUL(publicNote, "publicNote")
+        }
+    }
 
     /// Run `body` with a NUL-terminated C string for `value`, or NULL
     /// when `value` is nil. Mirrors `createDataContract`'s

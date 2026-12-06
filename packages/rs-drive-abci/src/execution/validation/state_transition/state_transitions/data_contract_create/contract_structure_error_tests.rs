@@ -713,7 +713,7 @@ async fn should_keep_registering_a_dotted_summable_name_at_protocol_version_13()
 #[tokio::test]
 async fn should_refuse_a_contract_with_a_tradeable_token_unpaid_at_protocol_version_13() {
     let outcome = register_contract_with(
-        |contract| add_token_with_trade_mode(contract, TokenTradeMode::Tradeable),
+        |contract| add_token_with_trade_mode(contract, TokenTradeMode::Tradeable { min_fill: 1 }),
         13,
         dash_to_credits!(1.0),
     )
@@ -724,12 +724,12 @@ async fn should_refuse_a_contract_with_a_tradeable_token_unpaid_at_protocol_vers
 }
 
 /// Protocol version 15 decodes the trade mode and creates the marketplace's state, and refuses a
-/// tradeable token as protocol version 13 does: nothing can trade one before protocol version 16,
+/// tradeable token as protocol version 13 does: nothing can trade one before protocol version 17,
 /// so no contract stores the mode before then.
 #[tokio::test]
 async fn should_refuse_a_contract_with_a_tradeable_token_unpaid_at_protocol_version_15() {
     let outcome = register_contract_with(
-        |contract| add_token_with_trade_mode(contract, TokenTradeMode::Tradeable),
+        |contract| add_token_with_trade_mode(contract, TokenTradeMode::Tradeable { min_fill: 1 }),
         15,
         dash_to_credits!(1.0),
     )

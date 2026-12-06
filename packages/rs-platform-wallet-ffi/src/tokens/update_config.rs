@@ -312,9 +312,10 @@ unsafe fn decode_minimum_pool_notes_payload(
     })
 }
 
-/// Decode `{"tradeMode":"Tradeable"}` or `{"tradeMode":"NotTradeable"}`, the
-/// names dpp gives the modes in a contract's JSON. Whether the token may take
-/// the mode is Platform's decision, not made here.
+/// Decode `{"tradeMode":{"Tradeable":{"minFill":<u64>}}}` or
+/// `{"tradeMode":"NotTradeable"}`, the forms dpp gives the modes in a contract's
+/// JSON (`minFill` a number, or a decimal string above 2^53 - 1). Whether the
+/// token may take the mode is Platform's decision, not made here.
 unsafe fn decode_marketplace_trade_mode_payload(
     payload_json: *const c_char,
 ) -> Result<TokenConfigurationChangeItem, PlatformWalletFFIResult> {
@@ -438,8 +439,8 @@ fn outcome_json(
 ///
 /// - `0`, max supply: `{"newMaxSupply":"<u64>"}`, or `{"newMaxSupply":null}`
 ///   to remove the cap.
-/// - `1`, marketplace trade mode: `{"tradeMode":"Tradeable"}` or
-///   `{"tradeMode":"NotTradeable"}`.
+/// - `1`, marketplace trade mode: `{"tradeMode":{"Tradeable":{"minFill":<u64>}}}`
+///   or `{"tradeMode":"NotTradeable"}`.
 /// - `2`, new tokens destination identity: `{"identityId":"<base58>"}`, or
 ///   `{"identityId":null}` to remove it.
 /// - `3`, minting allow choosing destination: `{"allow":true}` or
@@ -637,11 +638,20 @@ mod tests {
     #[test]
     fn should_decode_both_marketplace_trade_modes() {
         unsafe {
-            for (name, mode) in [
-                ("Tradeable", TokenTradeMode::Tradeable),
-                ("NotTradeable", TokenTradeMode::NotTradeable),
+            for (json, mode) in [
+                (
+                    r#"{"Tradeable":{"minFill":1000}}"#,
+                    TokenTradeMode::Tradeable { min_fill: 1000 },
+                ),
+                (
+                    r#"{"Tradeable":{"minFill":"9223372036854775807"}}"#,
+                    TokenTradeMode::Tradeable {
+                        min_fill: i64::MAX as u64,
+                    },
+                ),
+                (r#""NotTradeable""#, TokenTradeMode::NotTradeable),
             ] {
-                let payload = cstr(&format!(r#"{{"tradeMode":"{name}"}}"#));
+                let payload = cstr(&format!(r#"{{"tradeMode":{json}}}"#));
                 let item =
                     decode_change_item(TAG_MARKETPLACE_TRADE_MODE, payload.as_ptr()).unwrap();
                 assert_eq!(
@@ -659,6 +669,8 @@ mod tests {
                 r#"{}"#,
                 r#"{"tradeMode":"Sometimes"}"#,
                 r#"{"tradeMode":1}"#,
+                // A tradeable mode names its minimum fill.
+                r#"{"tradeMode":"Tradeable"}"#,
             ] {
                 let payload = cstr(payload);
                 let result = decode_change_item(TAG_MARKETPLACE_TRADE_MODE, payload.as_ptr());

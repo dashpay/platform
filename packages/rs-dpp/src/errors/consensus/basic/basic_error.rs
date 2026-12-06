@@ -119,6 +119,9 @@ use crate::consensus::basic::state_transition::{
     TransitionOverMaxInputsError, TransitionOverMaxOutputsError, WithdrawalBalanceMismatchError,
     WithdrawalBelowMinAmountError,
 };
+use crate::consensus::basic::token::{
+    InvalidTokenOrderFillRangeError, InvalidTokenOrderPriceError, InvalidTokenOrderValueError,
+};
 use crate::consensus::basic::{
     IncompatibleProtocolVersionError, UnsupportedFeatureError, UnsupportedProtocolVersionError,
 };
@@ -919,6 +922,18 @@ pub enum BasicError {
     // transition carrying typed definitions can reach (protocol version 16).
     #[error(transparent)]
     DataContractMaxSerializedSizeExceededError(DataContractMaxSerializedSizeExceededError),
+
+    // A token order's structure (protocol version 17).
+    #[error(transparent)]
+    InvalidTokenOrderPriceError(InvalidTokenOrderPriceError),
+
+    // A token order's structure (protocol version 17).
+    #[error(transparent)]
+    InvalidTokenOrderFillRangeError(InvalidTokenOrderFillRangeError),
+
+    // A token order's structure (protocol version 17).
+    #[error(transparent)]
+    InvalidTokenOrderValueError(InvalidTokenOrderValueError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -1166,8 +1181,7 @@ mod tests {
             )),
             210
         );
-        // A `PrivateDocumentCreateFromShieldedPool`'s entries (protocol version 15): the tail
-        // of the enum.
+        // A `PrivateDocumentCreateFromShieldedPool`'s entries (protocol version 15).
         assert_eq!(
             discriminant_of(BasicError::InvalidPrivateDocumentEntryCountError(
                 InvalidPrivateDocumentEntryCountError::new(17, 16)
@@ -1210,12 +1224,33 @@ mod tests {
             215
         );
         // A contract over the size Drive stores a contract at, in schema form (protocol
-        // version 16): the tail of the enum.
+        // version 16).
         assert_eq!(
             discriminant_of(BasicError::DataContractMaxSerializedSizeExceededError(
                 DataContractMaxSerializedSizeExceededError::new(65_001, 65_000)
             )),
             216
+        );
+        // A token order's structure (protocol version 17).
+        assert_eq!(
+            discriminant_of(BasicError::InvalidTokenOrderPriceError(
+                InvalidTokenOrderPriceError::new(0, 1)
+            )),
+            217
+        );
+        // A token order's structure (protocol version 17).
+        assert_eq!(
+            discriminant_of(BasicError::InvalidTokenOrderFillRangeError(
+                InvalidTokenOrderFillRangeError::new(0, 1)
+            )),
+            218
+        );
+        // A token order's structure (protocol version 17): the tail of the enum.
+        assert_eq!(
+            discriminant_of(BasicError::InvalidTokenOrderValueError(
+                InvalidTokenOrderValueError::new(u64::MAX, u64::MAX, 0)
+            )),
+            219
         );
     }
 

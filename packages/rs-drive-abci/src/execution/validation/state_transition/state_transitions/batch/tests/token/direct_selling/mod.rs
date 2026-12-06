@@ -34,7 +34,7 @@ mod token_selling_tests {
             // PROTOCOL_VERSION_15: 48_640 credits less in fees: the decision proposals
             // contract adds one sibling to the genesis contracts tree, which reshapes the tree
             // so the token contract's node is billed fewer bytes to reach
-            // PROTOCOL_VERSION_16: 97_280 credits more in fees: the token market contract joins
+            // PROTOCOL_VERSION_17: 97_280 credits more in fees: the token market contract joins
             // the genesis contracts tree, which reshapes it so the token contract's node is
             // billed more bytes to reach
             699_868_001_200,

@@ -136,7 +136,11 @@ where
         }
 
         if previous_protocol_version < 16 && platform_version.protocol_version >= 16 {
-            self.transition_to_version_16(block_info, transaction, platform_version)?;
+            self.transition_to_version_16(transaction, platform_version)?;
+        }
+
+        if previous_protocol_version < 17 && platform_version.protocol_version >= 17 {
+            self.transition_to_version_17(block_info, transaction, platform_version)?;
         }
 
         Ok(())
@@ -1014,10 +1018,36 @@ where
         Ok(())
     }
 
-    /// When transitioning to version 16 we add the token marketplace (v16 note 1): its escrow
-    /// trees and the token market contract, and the emergency switches branch of the votes
-    /// tree (v16 note 2).
+    /// When transitioning to version 16 we add the emergency switches branch of the votes tree
+    /// (v16 note 2) and rewrite every stored contract as typed definitions (v16 note 6).
     fn transition_to_version_16(
+        &self,
+        transaction: &Transaction,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        // The emergency switches branch of the votes tree (v16 note 2): the statuses and the
+        // flips trees, empty. The same helper builds them at genesis
+        // (`create_initial_state_structure_v5`), so both node populations build the same
+        // `[Votes]` subtree.
+        self.drive
+            .insert_emergency_switch_trees(Some(transaction), platform_version)?;
+
+        // Contracts stored as typed definitions (v16 note 6): from this version a contract
+        // registered or updated is stored as its definitions alone, and this rewrites every
+        // contract already in state, each revision of a contract keeping its history
+        // included, to the same form.
+        // A stored contract whose definitions would not give the contract its stored bytes
+        // give is left as it is and read from its schemas as before, so nothing a stored
+        // contract holds fails the block: an error here is one of reading or writing state.
+        self.drive
+            .rewrite_contracts_as_definitions(transaction, platform_version)?;
+
+        Ok(())
+    }
+
+    /// When transitioning to version 17 we add the token marketplace (v17 note 1): its escrow
+    /// trees and the token market contract.
+    fn transition_to_version_17(
         &self,
         block_info: &BlockInfo,
         transaction: &Transaction,
@@ -1026,22 +1056,16 @@ where
         // Token order escrow trees: the BigSumTree under the Tokens tree of the tokens open
         // listings hold, and the SumTree under the prefunded specialized balances of the credits
         // open offers hold. The same helper builds them at genesis
-        // (`create_initial_state_structure_v5`), last, so both node populations build the same
+        // (`create_initial_state_structure_v6`), last, so both node populations build the same
         // `[Tokens]` and `[PreFundedSpecializedBalances]` subtrees.
         self.drive
             .insert_token_order_escrow_trees(Some(transaction), platform_version)?;
 
-        // The emergency switches branch of the votes tree (v16 note 2): the statuses and the
-        // flips trees, empty. The same helper builds them at genesis
-        // (`create_initial_state_structure_v5`), so both node populations build the same
-        // `[Votes]` subtree.
-        self.drive
-            .insert_emergency_switch_trees(Some(transaction), platform_version)?;
-
         // Token market contract: the open listings and offers of the token marketplace, one
         // system contract id on every network from this version. Fresh chains register it at
         // genesis (`create_genesis_state` v1). Stored without storage flags, as genesis stores
-        // system contracts.
+        // system contracts, and as typed definitions, as every contract is from protocol
+        // version 16 (v16 note 6).
         let token_market_contract =
             load_system_data_contract(SystemDataContract::TokenMarket, platform_version)?;
 
@@ -1053,16 +1077,6 @@ where
             Some(transaction),
             platform_version,
         )?;
-
-        // Contracts stored as typed definitions (v16 note 6): from this version a contract
-        // registered or updated is stored as its definitions alone, and this rewrites every
-        // contract already in state, each revision of a contract keeping its history
-        // included, to the same form. Last, so the contract applied above is rewritten too.
-        // A stored contract whose definitions would not give the contract its stored bytes
-        // give is left as it is and read from its schemas as before, so nothing a stored
-        // contract holds fails the block: an error here is one of reading or writing state.
-        self.drive
-            .rewrite_contracts_as_definitions(transaction, platform_version)?;
 
         Ok(())
     }
@@ -4616,109 +4630,117 @@ mod tests {
         );
     }
 
-    /// The token marketplace starts with protocol version 16: protocol version 15 creates
-    /// neither of its escrow trees nor the token market contract, at genesis or on the upgrade.
+    /// The token marketplace starts with protocol version 17: protocol versions 15 and 16
+    /// create neither of its escrow trees nor the token market contract, at genesis or on the
+    /// upgrade to them.
     #[test]
-    fn should_not_create_the_token_marketplace_at_genesis_v15_or_on_the_upgrade_to_v15() {
+    fn should_not_create_the_token_marketplace_before_v17() {
         use drive::drive::prefunded_specialized_balances::PREFUNDED_BALANCES_FOR_TOKEN_ORDERS;
         use drive::drive::tokens::paths::TOKEN_ORDER_ESCROW_KEY;
 
-        let platform_version_15 = PlatformVersion::get(15).expect("expected v15");
         let token_market_id = SystemDataContract::TokenMarket.id();
 
-        let born_at_15 = TestPlatformBuilder::new()
-            .with_initial_protocol_version(15)
-            .build_with_mock_rpc()
-            .with_no_core_masternodes()
-            .set_genesis_state();
+        for version in [15, 16] {
+            let platform_version = PlatformVersion::get(version).expect("expected the version");
 
-        let upgraded_to_15 = TestPlatformBuilder::new()
-            .with_initial_protocol_version(14)
-            .build_with_mock_rpc()
-            .with_no_core_masternodes()
-            .set_genesis_state();
+            let born_at_version = TestPlatformBuilder::new()
+                .with_initial_protocol_version(version)
+                .build_with_mock_rpc()
+                .with_no_core_masternodes()
+                .set_genesis_state();
 
-        let transaction = upgraded_to_15.drive.grove.start_transaction();
-        upgraded_to_15
-            .transition_to_version_15(
-                &mut PlatformState::clone(&upgraded_to_15.state.load()),
-                &BlockInfo::default(),
-                &transaction,
-                platform_version_15,
-            )
-            .expect("upgrade: transition_to_version_15 should succeed");
+            let upgraded_to_version = TestPlatformBuilder::new()
+                .with_initial_protocol_version(version - 1)
+                .build_with_mock_rpc()
+                .with_no_core_masternodes()
+                .set_genesis_state();
 
-        for (platform, transaction) in [(&born_at_15, None), (&upgraded_to_15, Some(&transaction))]
-        {
-            for (root, key) in [
-                (RootTree::Tokens as u8, TOKEN_ORDER_ESCROW_KEY),
-                (
-                    RootTree::PreFundedSpecializedBalances as u8,
-                    PREFUNDED_BALANCES_FOR_TOKEN_ORDERS,
-                ),
+            let transaction = upgraded_to_version.drive.grove.start_transaction();
+            upgraded_to_version
+                .perform_events_on_first_block_of_protocol_change(
+                    &upgraded_to_version.state.load(),
+                    &mut PlatformState::clone(&upgraded_to_version.state.load()),
+                    &BlockInfo::default(),
+                    &transaction,
+                    version - 1,
+                    platform_version,
+                )
+                .expect("expected the protocol change to succeed");
+
+            for (platform, transaction) in [
+                (&born_at_version, None),
+                (&upgraded_to_version, Some(&transaction)),
             ] {
-                let root_path: [&[u8]; 1] = [&[root]];
-                let escrow_root = platform.drive.grove.get(
-                    SubtreePath::from(&root_path[..]),
-                    &[key],
-                    transaction,
-                    &platform_version_15.drive.grove_version,
-                );
-                assert!(
-                    escrow_root.value.is_err(),
-                    "protocol version 15 must not hold the escrow tree {key} under root {root}; got {:?}",
-                    escrow_root.value
-                );
-            }
-
-            assert!(
-                platform
-                    .drive
-                    .fetch_contract(
-                        token_market_id.to_buffer(),
-                        None,
-                        None,
+                for (root, key) in [
+                    (RootTree::Tokens as u8, TOKEN_ORDER_ESCROW_KEY),
+                    (
+                        RootTree::PreFundedSpecializedBalances as u8,
+                        PREFUNDED_BALANCES_FOR_TOKEN_ORDERS,
+                    ),
+                ] {
+                    let root_path: [&[u8]; 1] = [&[root]];
+                    let escrow_root = platform.drive.grove.get(
+                        SubtreePath::from(&root_path[..]),
+                        &[key],
                         transaction,
-                        platform_version_15,
-                    )
-                    .value
-                    .expect("expected to query the token market contract")
-                    .is_none(),
-                "protocol version 15 must not hold the token market contract"
-            );
-            assert!(platform
-                .drive
-                .cache
-                .system_data_contracts
-                .find_by_id(token_market_id, platform_version_15)
-                .expect("expected the lookup to succeed")
-                .is_none());
+                        &platform_version.drive.grove_version,
+                    );
+                    assert!(
+                        escrow_root.value.is_err(),
+                        "protocol version {version} must not hold the escrow tree {key} under root {root}; got {:?}",
+                        escrow_root.value
+                    );
+                }
+
+                assert!(
+                    platform
+                        .drive
+                        .fetch_contract(
+                            token_market_id.to_buffer(),
+                            None,
+                            None,
+                            transaction,
+                            platform_version,
+                        )
+                        .value
+                        .expect("expected to query the token market contract")
+                        .is_none(),
+                    "protocol version {version} must not hold the token market contract"
+                );
+                assert!(platform
+                    .drive
+                    .cache
+                    .system_data_contracts
+                    .find_by_id(token_market_id, platform_version)
+                    .expect("expected the lookup to succeed")
+                    .is_none());
+            }
         }
     }
 
     /// The token marketplace escrow trees are built by two paths that must coincide byte for
-    /// byte: `Drive::create_initial_state_structure_v5` at a v16 genesis and
-    /// `transition_to_version_16` on a chain upgraded from v15.
+    /// byte: `Drive::create_initial_state_structure_v6` at a v17 genesis and
+    /// `transition_to_version_17` on a chain upgraded from v16.
     #[test]
-    fn test_genesis_v16_and_upgrade_to_v16_build_identical_token_order_escrow_trees() {
+    fn test_genesis_v17_and_upgrade_to_v17_build_identical_token_order_escrow_trees() {
         use drive::drive::prefunded_specialized_balances::PREFUNDED_BALANCES_FOR_TOKEN_ORDERS;
         use drive::drive::tokens::paths::TOKEN_ORDER_ESCROW_KEY;
 
-        let platform_version_16 = PlatformVersion::get(16).expect("expected v16");
+        let platform_version_17 = PlatformVersion::get(17).expect("expected v17");
 
         let platform_a = TestPlatformBuilder::new()
-            .with_initial_protocol_version(16)
+            .with_initial_protocol_version(17)
             .build_with_mock_rpc()
             .with_no_core_masternodes()
             .set_genesis_state();
 
         let platform_b = TestPlatformBuilder::new()
-            .with_initial_protocol_version(15)
+            .with_initial_protocol_version(16)
             .build_with_mock_rpc()
             .with_no_core_masternodes()
             .set_genesis_state();
 
-        // A genuine v15 genesis has neither escrow tree yet.
+        // A genuine v16 genesis has neither escrow tree yet.
         {
             let txn = platform_b.drive.grove.start_transaction();
             for (root, key) in [
@@ -4733,18 +4755,18 @@ mod tests {
                     SubtreePath::from(&root_path[..]),
                     &[key],
                     Some(&txn),
-                    &platform_version_16.drive.grove_version,
+                    &platform_version_17.drive.grove_version,
                 );
                 assert!(
                     escrow_root.value.is_err(),
-                    "v15 genesis must not contain the escrow tree {key} under root {root}; got {:?}",
+                    "v16 genesis must not contain the escrow tree {key} under root {root}; got {:?}",
                     escrow_root.value
                 );
             }
         }
 
         // Through the dispatcher a block runs on the first block of a version, so the test
-        // fails if the ladder stops reaching the rung for 16.
+        // fails if the ladder stops reaching the rung for 17.
         let txn_b = platform_b.drive.grove.start_transaction();
         platform_b
             .perform_events_on_first_block_of_protocol_change(
@@ -4752,10 +4774,10 @@ mod tests {
                 &mut PlatformState::clone(&platform_b.state.load()),
                 &BlockInfo::default(),
                 &txn_b,
-                15,
-                platform_version_16,
+                16,
+                platform_version_17,
             )
-            .expect("upgrade: the protocol change from 15 to 16 should succeed");
+            .expect("upgrade: the protocol change from 16 to 17 should succeed");
 
         let roots = [
             RootTree::Tokens as u8,
@@ -4775,7 +4797,7 @@ mod tests {
         assert!(
             diffs.is_empty(),
             "CONSENSUS FORK: the [Tokens] or [PreFundedSpecializedBalances] subtree differs \
-             between a fresh genesis-v16 node and an in-place-upgraded v16 node.\n{}",
+             between a fresh genesis-v17 node and an in-place-upgraded v17 node.\n{}",
             diffs.join("\n"),
         );
 
@@ -4793,7 +4815,7 @@ mod tests {
                     drive::grovedb_path::SubtreePath::empty(),
                     &[root],
                     txn,
-                    &platform_version_16.drive.grove_version,
+                    &platform_version_17.drive.grove_version,
                 )
                 .unwrap()
                 .expect("expected to read the root element")
@@ -4803,7 +4825,7 @@ mod tests {
                 root_element(&platform_a, root, None),
                 root_element(&platform_b, root, Some(&txn_b)),
                 "CONSENSUS FORK: the Merk of root {root} is shaped differently on a fresh \
-                 genesis-v16 node and an in-place-upgraded one"
+                 genesis-v17 node and an in-place-upgraded one"
             );
         }
 
@@ -4823,7 +4845,7 @@ mod tests {
             crate::rpc::core::MockCoreRPCLike,
         >,
                             root: u8| {
-            let grove_version = &platform_version_16.drive.grove_version;
+            let grove_version = &platform_version_17.drive.grove_version;
             let query = drive::grovedb::PathQuery::new_single_key(vec![], vec![root]);
             let proof = platform
                 .drive
@@ -4842,23 +4864,23 @@ mod tests {
                 subtree_hash(&platform_a, root),
                 subtree_hash(&platform_b, root),
                 "CONSENSUS FORK: root {root} authenticates to a different hash on a fresh \
-                 genesis-v16 node and an in-place-upgraded one"
+                 genesis-v17 node and an in-place-upgraded one"
             );
         }
     }
 
     #[test]
-    fn should_insert_the_token_market_contract_on_transition_to_version_16() {
+    fn should_insert_the_token_market_contract_on_transition_to_version_17() {
         use dpp::data_contract::accessors::v0::DataContractV0Getters;
 
         let platform = TestPlatformBuilder::new()
-            .with_initial_protocol_version(15)
+            .with_initial_protocol_version(16)
             .build_with_mock_rpc()
             .with_no_core_masternodes()
             .set_genesis_state();
 
-        let platform_version_15 = PlatformVersion::get(15).expect("expected platform version 15");
-        let platform_version = PlatformVersion::get(16).expect("expected platform version 16");
+        let platform_version_16 = PlatformVersion::get(16).expect("expected platform version 16");
+        let platform_version = PlatformVersion::get(17).expect("expected platform version 17");
         let token_market_id = SystemDataContract::TokenMarket.id();
 
         let transaction = platform.drive.grove.start_transaction();
@@ -4871,12 +4893,12 @@ mod tests {
                     None,
                     None,
                     Some(&transaction),
-                    platform_version_15,
+                    platform_version_16,
                 )
                 .value
                 .expect("expected to query the token market contract")
                 .is_none(),
-            "the token market contract must not exist before transition_to_version_16"
+            "the token market contract must not exist before transition_to_version_17"
         );
 
         platform
@@ -4885,10 +4907,10 @@ mod tests {
                 &mut PlatformState::clone(&platform.state.load()),
                 &BlockInfo::default(),
                 &transaction,
-                15,
+                16,
                 platform_version,
             )
-            .expect("expected the protocol change from 15 to 16 to succeed");
+            .expect("expected the protocol change from 16 to 17 to succeed");
 
         let stored = platform
             .drive
@@ -4901,7 +4923,7 @@ mod tests {
             )
             .value
             .expect("expected to fetch the token market contract")
-            .expect("the token market contract must exist after transition_to_version_16");
+            .expect("the token market contract must exist after transition_to_version_17");
 
         assert_eq!(stored.contract.id(), token_market_id);
         assert_eq!(stored.contract.owner_id(), Identifier::from([0u8; 32]));
