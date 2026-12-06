@@ -21,7 +21,8 @@ final class DashPayProfileSaveHoldsTests: XCTestCase {
 
         holds.finish(id, first!)
         XCTAssertNil(holds.message(for: id), "the save ended without a doubt")
-        XCTAssertEqual(holds.releases, 1, "screens read the profile again")
+        XCTAssertEqual(holds.releases(for: id), 1, "screens read the profile again")
+        XCTAssertEqual(holds.releases(for: other), 0, "another identity's editor stays open")
         XCTAssertNotNil(holds.reserve(id))
     }
 
@@ -41,6 +42,6 @@ final class DashPayProfileSaveHoldsTests: XCTestCase {
         holds.finish(id, running)
         XCTAssertNotNil(holds.message(for: id), "a late finish keeps the hold")
         XCTAssertNil(holds.reserve(id), "no second save")
-        XCTAssertEqual(holds.releases, 0)
+        XCTAssertEqual(holds.releases(for: id), 0)
     }
 }

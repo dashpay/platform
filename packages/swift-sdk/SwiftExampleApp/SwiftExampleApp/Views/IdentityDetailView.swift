@@ -515,7 +515,7 @@ struct IdentityDetailView: View {
             WithdrawCreditsView(identity: identity)
                 .environmentObject(walletManager)
         }
-        .onChange(of: profileSaveHolds.releases) { _, _ in
+        .onChange(of: profileSaveHolds.releases(for: identity.identityId)) { _, _ in
             // A profile save ended with its outcome known: the next edit
             // starts from the profile as the wallet holds it now.
             loadCachedDashPayProfile(for: identity)
@@ -1213,7 +1213,7 @@ struct DashPayProfileEditorView: View {
     /// A save of this identity's profile that runs or may have gone
     /// through: Save stays off (`DashPayProfileSaveHolds`).
     private var heldMessage: String? { saveHolds.message(for: identityId) }
-    /// `saveHolds.releases` when this draft was seeded. Another save of the
+    /// This identity's release count when the draft was seeded. Another save of the
     /// identity that ended since may have changed the profile, so a draft
     /// seeded before it closes instead of writing back older text.
     @State private var seededAtRelease: Int?
@@ -1339,11 +1339,11 @@ struct DashPayProfileEditorView: View {
                     }
                 }
             }
-            .onChange(of: saveHolds.releases) { _, releases in
+            .onChange(of: saveHolds.releases(for: identityId)) { _, releases in
                 if let seeded = seededAtRelease, seeded != releases { dismiss() }
             }
             .onAppear {
-                seededAtRelease = saveHolds.releases
+                seededAtRelease = saveHolds.releases(for: identityId)
                 // Pre-fill fields on edit; create mode starts blank.
                 if let existing {
                     displayName = existing.displayName ?? ""
@@ -1466,13 +1466,13 @@ struct DashPayProfileEditorView: View {
                 dismiss()
             } catch where dispatched && PaymentFailure.holdsSubmission(after: error) {
                 // The save may be on Platform: no second one until the app
-                // restarts (#6187 would settle it). The draft is dropped.
+                // restarts (#6187 would settle it). The editor stays open with
+                // the hold's message and Save off, so the outcome is seen.
                 saveHolds.holdUntilRestart(
                     identityId,
                     running,
                     message: PaymentFailure.ofPayment(error)?.message ?? error.localizedDescription
                 )
-                dismiss()
             } catch {
                 releaseOwn(running)
                 errorMessage = error.localizedDescription
@@ -1484,7 +1484,7 @@ struct DashPayProfileEditorView: View {
     /// draft stays current, so its own release does not close it.
     private func releaseOwn(_ running: UUID) {
         saveHolds.finish(identityId, running)
-        seededAtRelease = saveHolds.releases
+        seededAtRelease = saveHolds.releases(for: identityId)
     }
 
     /// Download the avatar image and return its raw bytes.

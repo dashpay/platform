@@ -46,6 +46,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -247,7 +248,9 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
         if (heldMessage != null) {
             reloadAfterHold = true
         } else if (reloadAfterHold) {
-            loadProfile { !isEditing }
+            // Dropped if the wallet changed meanwhile: its own effect reads it.
+            val issuing = checker
+            loadProfile { !isEditing && currentChecker === issuing }
             reloadAfterHold = false
         }
     }
@@ -468,6 +471,9 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                                         return@launch
                                     }
                                 }
+                                // A screen closed before this point sends
+                                // nothing: `finally` releases the reservation.
+                                ensureActive()
                                 dispatched = true
                                 try {
                                     // Not cancelled by leaving the screen, so
