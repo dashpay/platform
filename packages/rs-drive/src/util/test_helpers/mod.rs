@@ -82,6 +82,8 @@ use rand::rngs::StdRng;
 #[cfg(test)]
 use rand::SeedableRng;
 
+#[cfg(test)]
+pub(crate) mod held_as_definitions;
 #[cfg(any(test, feature = "server"))]
 pub mod setup;
 #[cfg(any(test, feature = "fixtures-and-mocks"))]
@@ -355,6 +357,9 @@ pub fn cbor_inner_map_value<'a>(
     None
 }
 
+#[cfg(any(test, feature = "fixtures-and-mocks"))]
+/// History proof envelope fixtures.
+pub mod history_proof;
 #[cfg(feature = "fixtures-and-mocks")]
 /// The yappr-likes `contract` with its `like` type read whole through
 /// `byLiker`: without a proof, a chained read is refused when its inner index

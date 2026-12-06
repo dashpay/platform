@@ -91,6 +91,23 @@ pub unsafe extern "C" fn dash_sdk_signer_create_from_private_key(
     DashSDKResult::success(handle as *mut std::os::raw::c_void)
 }
 
+/// Whether a signer made by [`dash_sdk_signer_create_from_private_key`] signs for an identity
+/// key of the DPP `key_type`, without needing the private key.
+///
+/// Lets a caller that stores private keys (the Android Keystore signer) answer "would signing
+/// this key through the single key signer give a signature of the key's own scheme?" on its
+/// preflight path, and before it decrypts anything, instead of keeping a list of key types of
+/// its own. Returns `true` exactly for the key types [`SingleKeySigner::signs_key_type`]
+/// accepts, the ECDSA ones; every other key type, and a byte that is no key type, is `false`.
+///
+/// # Safety
+/// Takes only a plain `u8` by value and touches no pointers, so it is always safe to call.
+/// Declared `unsafe extern "C"` for a uniform FFI surface with its siblings in this module.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_signer_from_private_key_supports_key_type(key_type: u8) -> bool {
+    KeyType::try_from(key_type).is_ok_and(SingleKeySigner::signs_key_type)
+}
+
 /// Signature result structure.
 #[repr(C)]
 pub struct DashSDKSignature {
@@ -436,6 +453,27 @@ pub unsafe extern "C" fn dash_sdk_sign_with_mnemonic_and_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The single key signer signs ECDSA, so the predicate a storing signer asks before it
+    /// signs is true for the two ECDSA key types and false for every other key type, the
+    /// post-quantum ones included, and for a byte that names no key type.
+    #[test]
+    fn should_report_only_the_ecdsa_key_types_as_signable_with_a_single_private_key() {
+        for key_type in KeyType::all_key_types() {
+            let expected = matches!(key_type, KeyType::ECDSA_SECP256K1 | KeyType::ECDSA_HASH160);
+            assert_eq!(
+                unsafe { dash_sdk_signer_from_private_key_supports_key_type(key_type as u8) },
+                expected,
+                "{key_type}"
+            );
+        }
+        assert!(!unsafe {
+            dash_sdk_signer_from_private_key_supports_key_type(KeyType::SLH_DSA_SHA2_128S as u8)
+        });
+        for not_a_key_type in [200u8, 0xFF] {
+            assert!(!unsafe { dash_sdk_signer_from_private_key_supports_key_type(not_a_key_type) });
+        }
+    }
 
     /// English BIP-39 test vector (all-zero entropy).
     const ENGLISH_PHRASE: &str =

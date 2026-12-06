@@ -113,7 +113,6 @@ where
             block_info,
             transaction,
             platform_version,
-            None,
         )?;
 
         Ok(UnsignedWithdrawalTxs::from_vec(
@@ -248,6 +247,7 @@ mod tests {
             .dequeue_and_build_unsigned_withdrawal_transactions(
                 quorum_hash,
                 &block_info,
+                &platform.state.load(),
                 transaction,
                 platform_version,
             )
@@ -314,7 +314,6 @@ mod tests {
                 &BlockInfo::default(),
                 Some(&transaction),
                 platform_version,
-                None,
             )
             .expect("expected to queue the withdrawals");
 
@@ -343,7 +342,6 @@ mod tests {
                 &BlockInfo::default(),
                 Some(&transaction),
                 platform_version,
-                None,
             )
             .expect("expected to queue the withdrawals again");
 

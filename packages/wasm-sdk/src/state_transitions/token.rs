@@ -190,7 +190,7 @@ export interface TokenMintOptions {
   amount: bigint;
 
   /**
-   * Optional smallest amount of a random mint (protocol version 15). When set, the amount
+   * Optional smallest amount of a random mint (protocol version 17). When set, the amount
    * minted is drawn from `randomMinimumAmount` to `amount`, both included, from the random
    * beacon of the block that accepts the mint. A random mint must name `recipientId` and
    * cannot be a group action.
@@ -210,6 +210,9 @@ export interface TokenMintOptions {
 
   /**
    * Optional public note for the mint operation.
+   * Only the proposer of a group action writes a note: it is left off when signing
+   * someone else's action (`GroupStateTransitionInfoStatus.otherSigner()` as a
+   * non-proposer), and the action keeps the proposer's note.
    */
   publicNote?: string;
 
@@ -455,6 +458,9 @@ export interface TokenBurnOptions {
 
   /**
    * Optional public note for the burn operation.
+   * Only the proposer of a group action writes a note: it is left off when signing
+   * someone else's action (`GroupStateTransitionInfoStatus.otherSigner()` as a
+   * non-proposer), and the action keeps the proposer's note.
    */
   publicNote?: string;
 
@@ -679,7 +685,7 @@ export interface TokenTransferOptions {
   amount: bigint;
 
   /**
-   * Optional smallest amount of a random transfer (protocol version 15). When set, the amount
+   * Optional smallest amount of a random transfer (protocol version 17). When set, the amount
    * transferred is drawn from `randomMinimumAmount` to `amount`, both included, from the
    * random beacon of the block that accepts the transfer; the rest stays with the sender.
    */
@@ -943,6 +949,9 @@ export interface TokenFreezeOptions {
 
   /**
    * Optional public note for the freeze operation.
+   * Only the proposer of a group action writes a note: it is left off when signing
+   * someone else's action (`GroupStateTransitionInfoStatus.otherSigner()` as a
+   * non-proposer), and the action keeps the proposer's note.
    */
   publicNote?: string;
 
@@ -1156,6 +1165,9 @@ export interface TokenUnfreezeOptions {
 
   /**
    * Optional public note for the unfreeze operation.
+   * Only the proposer of a group action writes a note: it is left off when signing
+   * someone else's action (`GroupStateTransitionInfoStatus.otherSigner()` as a
+   * non-proposer), and the action keeps the proposer's note.
    */
   publicNote?: string;
 
@@ -1369,6 +1381,9 @@ export interface TokenDestroyFrozenOptions {
 
   /**
    * Optional public note for the destruction operation.
+   * Only the proposer of a group action writes a note: it is left off when signing
+   * someone else's action (`GroupStateTransitionInfoStatus.otherSigner()` as a
+   * non-proposer), and the action keeps the proposer's note.
    */
   publicNote?: string;
 
@@ -1571,6 +1586,9 @@ export interface TokenEmergencyActionOptions {
 
   /**
    * Optional public note for the emergency action.
+   * Only the proposer of a group action writes a note: it is left off when signing
+   * someone else's action (`GroupStateTransitionInfoStatus.otherSigner()` as a
+   * non-proposer), and the action keeps the proposer's note.
    */
   publicNote?: string;
 
@@ -1995,6 +2013,9 @@ export interface TokenSetPriceOptions {
 
   /**
    * Optional public note for the price change.
+   * Only the proposer of a group action writes a note: it is left off when signing
+   * someone else's action (`GroupStateTransitionInfoStatus.otherSigner()` as a
+   * non-proposer), and the action keeps the proposer's note.
    */
   publicNote?: string;
 
@@ -2580,6 +2601,9 @@ export interface TokenConfigUpdateOptions {
 
   /**
    * Optional public note for the config update.
+   * Only the proposer of a group action writes a note: it is left off when signing
+   * someone else's action (`GroupStateTransitionInfoStatus.otherSigner()` as a
+   * non-proposer), and the action keeps the proposer's note.
    */
   publicNote?: string;
 

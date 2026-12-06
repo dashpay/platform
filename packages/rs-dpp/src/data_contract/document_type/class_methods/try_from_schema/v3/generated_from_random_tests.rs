@@ -1,4 +1,4 @@
-//! `generatedFrom` with a random function (protocol version 15): `sys.random.uniform`
+//! `generatedFrom` with a random function: `sys.random.uniform`
 //! draws an integer property from its `minimum` to its `maximum` once the block's transitions
 //! are accepted. The parse is `apply_generated_from` 1 and the checks against the rest of the
 //! type are `validate_generated_from_declarations`; the rules reading such a property are
@@ -31,7 +31,7 @@ fn rarity_property() -> Value {
         "type": "integer",
         "minimum": 1,
         "maximum": 100,
-        "generatedFrom": { "function": UNIFORM },
+        "generatedFrom": { "function": UNIFORM, "params": [] },
         "position": 1
     })
 }
@@ -191,7 +191,7 @@ fn data(entries: Vec<(&str, Value)>) -> BTreeMap<String, Value> {
 }
 
 #[test]
-fn should_parse_sys_random_uniform_onto_a_bounded_integer_property_from_protocol_version_15() {
+fn should_parse_sys_random_uniform_onto_a_bounded_integer_property() {
     let expected = Some(GeneratedFrom {
         function: SystemFunction::Random(RandomFunction::Uniform),
         params: vec![],
@@ -208,22 +208,12 @@ fn should_parse_sys_random_uniform_onto_a_bounded_integer_property_from_protocol
     };
     assert_eq!(rarity(parse(card_schema())), expected);
 
-    // `params` may be written out, empty
-    let explicit = card_schema_with_rarity(platform_value!({
-        "type": "integer",
-        "minimum": 1,
-        "maximum": 100,
-        "generatedFrom": { "function": UNIFORM, "params": [] },
-        "position": 1
-    }));
-    assert_eq!(rarity(parse(explicit)), expected);
-
     // A signed range parses too
     let signed = card_schema_with_rarity(platform_value!({
         "type": "integer",
         "minimum": -5,
         "maximum": 5,
-        "generatedFrom": { "function": UNIFORM },
+        "generatedFrom": { "function": UNIFORM, "params": [] },
         "position": 1
     }));
     assert_eq!(
@@ -241,17 +231,42 @@ fn should_parse_sys_random_uniform_onto_a_bounded_integer_property_from_protocol
 
 #[test]
 fn should_refuse_sys_random_uniform_while_no_protocol_version_draws_the_values() {
-    // `random_generated_from` is `None` at the latest protocol version: nothing draws the
-    // values yet, so a document would keep its placeholder
-    let platform_version = PlatformVersion::latest();
-    expect_structure_error(
-        parse_dispatched(card_schema(), platform_version, true),
-        "is not active at this protocol version",
-    );
-    expect_structure_error(
-        parse_dispatched(card_schema(), platform_version, false),
-        "is not active at this protocol version",
-    );
+    // `random_generated_from` is `None` at every protocol version: nothing draws the values
+    // yet, so a document would keep its placeholder. The schema check does not know the name
+    // where the function is not admitted, as at the versions before it existed, so a
+    // validating parse refuses it as an unknown function; the parser alone refuses it as
+    // inactive
+    for protocol_version in [15, 16, PlatformVersion::latest().protocol_version] {
+        let platform_version = PlatformVersion::get(protocol_version).expect("a known version");
+        let error =
+            expect_json_schema_error(parse_dispatched(card_schema(), platform_version, true));
+        assert_eq!(
+            error.instance_path(),
+            "/properties/rarity/generatedFrom/function",
+            "protocol version {protocol_version} refuses the function's name"
+        );
+        expect_structure_error(
+            parse_dispatched(card_schema(), platform_version, false),
+            "is not active at this protocol version",
+        );
+    }
+}
+
+#[test]
+fn should_refuse_sys_random_uniform_without_its_empty_params() {
+    // A typed definition always holds `params`, so a schema writes the empty list too
+    let error = expect_json_schema_error(parse_dispatched(
+        card_schema_with_rarity(platform_value!({
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "generatedFrom": { "function": UNIFORM },
+            "position": 1
+        })),
+        &drawing_platform_version(),
+        true,
+    ));
+    assert_eq!(error.keyword(), "required");
 }
 
 #[test]
@@ -268,7 +283,7 @@ fn should_refuse_sys_random_uniform_before_protocol_version_15() {
 
 #[test]
 fn should_refuse_sys_random_uniform_on_a_property_without_a_bounded_range() {
-    let generated = platform_value!({ "function": UNIFORM });
+    let generated = platform_value!({ "function": UNIFORM, "params": [] });
     let refuse = |rarity: Value, needle: &str| {
         expect_refused(card_schema_with_rarity(rarity), needle);
     };

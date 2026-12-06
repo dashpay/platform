@@ -6,6 +6,7 @@ pub mod v4;
 pub mod v5;
 pub mod v6;
 pub mod v7;
+pub mod v8;
 
 #[derive(Clone, Debug, Default)]
 pub struct DPPContractVersions {
@@ -20,7 +21,26 @@ pub struct DPPContractVersions {
     /// that state transitions carry or clients are sent. Each protocol version so far selects the
     /// format of `contract_serialization_version`'s default; format 2, the stored format with
     /// compiled document types, is written only from the protocol version whose table selects it.
+    /// 3 (protocol version 16) stores a contract in the form it is held in: one held as typed
+    /// definitions in format 3, the definitions of the document types and of the `$defs`
+    /// alone, with no JSON schema and no compiled document type, and one held as JSON schemas
+    /// in format 2. A version that selects 3 also reads a format 3 contract from a proof.
     pub contract_storage_serialization_version: FeatureVersion,
+    /// The format a contract create or update transition built at this protocol version
+    /// carries. 0 and 1 carry the format `contract_serialization_version` selects, as every
+    /// transition did before protocol version 16. 3 carries format version 3, the document
+    /// types and `$defs` as typed definitions. It is the format a transition is built in, not
+    /// the one it is checked against: which formats a node accepts is the transition's active
+    /// version range.
+    pub contract_transition_serialization_version: FeatureVersion,
+    /// The format a contract's bytes are given to a client in: a query answered without a
+    /// proof, and the bytes an SDK or a wallet keeps a contract in
+    /// (`DataContract::serialize_to_bytes_with_platform_version`). 0 gives every contract in
+    /// the format `contract_serialization_version` selects, which holds JSON schemas. 1
+    /// (protocol version 16) gives a contract in the form it is held in: one held as typed
+    /// definitions in format version 3, the bytes a node stores it in and a proof carries, and
+    /// one held as JSON schemas as 0 does. Read back, the contract is then held as it was.
+    pub contract_client_serialization_version: FeatureVersion,
     /// The generation of a document type's stored form (`DocumentTypeInSerializationFormat`)
     /// that a contract stored in format 2 holds each of its document types in. The stored form
     /// carries its generation, so changing this changes only what is written from then on; a
@@ -40,6 +60,9 @@ pub struct DPPContractVersions {
 #[derive(Clone, Debug, Default)]
 pub struct DataContractMethodVersions {
     pub validate_document: FeatureVersion,
+    /// `DataContract::validate_update`. 3 (protocol version 16) judges an update of a contract
+    /// held as typed definitions from the definitions of the two contracts, and any other as
+    /// generation 2 does.
     pub validate_update: FeatureVersion,
     pub schema: FeatureVersion,
     pub validate_groups: FeatureVersion,
@@ -47,12 +70,59 @@ pub struct DataContractMethodVersions {
     pub validate_moderation_config: FeatureVersion,
     pub equal_ignoring_time_fields: FeatureVersion,
     pub registration_cost: FeatureVersion,
+    /// `DataContract::validate_schema_patterns`: refuses a contract whose document schemas and
+    /// `$defs` hold more patterns than `max_contract_schema_patterns`, patterns of more than
+    /// `max_contract_schema_pattern_bytes` bytes together, or one longer than
+    /// `max_schema_pattern_bytes`, folding more than `max_schema_pattern_case_folded_code_points`
+    /// code points, or not compiling within `max_schema_pattern_compiled_size`, each read
+    /// before any is compiled. `None` on versions that predate the
+    /// rule: the method refuses nothing there, so the shipped
+    /// `create_document_types_from_document_schemas` 1 that calls it is inert.
+    pub validate_schema_patterns: OptionalFeatureVersion,
+    /// `DataContract::validate_no_transient_summed_property` and the same method of a
+    /// `DocumentTypeRef`: refuses a document type that sums a property it lists as transient.
+    /// Contract registration and update run it on the contract they would store, and a document
+    /// create on the type it writes. `None` on versions that predate the rule: the method refuses
+    /// nothing there, so the shipped contract create and update and batch transformers that call
+    /// it are inert.
+    pub validate_no_transient_summed_property: OptionalFeatureVersion,
+    /// `DataContract::validate_gained_requirements`: refuses a contract that gains an object
+    /// (in a type it has, in a type an update adds, or anywhere in a contract being registered)
+    /// with a `required` list no document could meet, or a type whose parsed requiredness
+    /// differs from what its lists name. Contract registration and update run it on the
+    /// contract they would store. `None` on versions that predate the rule: the method refuses
+    /// nothing there. 1 (protocol version 16) reads the lists of a contract held as typed
+    /// definitions from them, and those of a contract held as schemas as generation 0 does.
+    pub validate_gained_requirements: OptionalFeatureVersion,
+    /// `DataContract::validate_compiled_size`: the sizes a contract registration, a contract
+    /// update and a token configuration update hold the contract they would store to. 0 refuses
+    /// a contract stored compiled (`contract_storage_serialization_version` 2) over
+    /// `max_compiled_contract_size`, and checks nothing where contracts are not stored compiled.
+    /// 1 (protocol version 16) also refuses one whose schema form, as Drive measures it, is over
+    /// `max_serialized_size`: from 16 a transition carries typed definitions, which encode to
+    /// far fewer bytes than the schemas they write back to. Where a contract held as typed
+    /// definitions is stored as them (`contract_storage_serialization_version` 3) that form is
+    /// the bytes it is stored as, format version 3. It holds every contract to
+    /// `max_compiled_contract_size` too: one stored compiled on the bytes stored, as 0 does,
+    /// and one stored as definitions on its stored bytes plus the bytes its compiled document
+    /// types encode to, which are measured and stored nowhere, since a definition shared
+    /// through `$defs` is built into every document type that refers to it.
+    pub validate_compiled_size: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct DocumentTypeClassMethodVersions {
     pub try_from_schema: FeatureVersion,
     pub create_document_types_from_document_schemas: FeatureVersion,
+    /// Builds a document type from its typed definition
+    /// (`DocumentType::try_from_definition`). `None` where a document type is registered from
+    /// its schema alone.
+    pub try_from_definition: OptionalFeatureVersion,
+    /// Builds the document types of a contract from their typed definitions
+    /// (`DocumentType::create_document_types_from_definitions`), as
+    /// `create_document_types_from_document_schemas` builds them from schemas. `None` where a
+    /// contract's document types are built from its schemas alone.
+    pub create_document_types_from_definitions: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -112,10 +182,11 @@ pub struct DocumentTypeMethodVersions {
     /// keyword: the method returns an empty result there, so the shipped
     /// `DataContract::validate_document_properties` 0 that calls it is inert.
     pub validate_property_constraints: OptionalFeatureVersion,
-    /// `Index::extract_contested_values`: writes an identifier property given as bytes or as
-    /// an array of byte values as `Value::Identifier` in a contest's index values, so every
-    /// contender names one contest with one poll. `None` on versions that predate it, where
-    /// the values are taken as given.
+    /// `Index::extract_contested_values`: writes a contest's index values one way, so every
+    /// contender names one contest with one poll. Generation 0 writes an identifier property
+    /// given as bytes or as an array of byte values as `Value::Identifier`; generation 1 writes
+    /// the value of every property the one way its type keys it. `None` on versions that
+    /// predate it, where the values are taken as given.
     pub canonical_contested_index_values: OptionalFeatureVersion,
     /// `fill_generated_properties`: writes each `generatedFrom` property a
     /// created or replaced document leaves out, generated from its params,
@@ -152,7 +223,12 @@ pub struct DocumentTypeSchemaVersions {
     pub find_identifier_and_binary_paths: FeatureVersion,
     /// Folds the `refersTo` reference keyword into the parsed property type.
     /// `None` on versions that predate the keyword: they ignore it entirely,
-    /// exactly as they parsed before it existed.
+    /// exactly as they parsed before it existed. 0 (protocol version 14) reads every
+    /// reference that names its target in the schema. 1 (protocol version 15) also reads,
+    /// on an identifier property, a permanent or moderated document reference whose target
+    /// the referring document names (`contractId` and `documentType` written
+    /// `"$self.<property>"`, with `documentTypeRequirements`), and refuses such a
+    /// declaration wherever else a reference sits.
     pub apply_property_reference: OptionalFeatureVersion,
     /// Parses the `requiredSince` property keyword (the contract version from
     /// which a property is required). `None` on versions that predate the
@@ -210,6 +286,14 @@ pub struct DocumentTypeSchemaVersions {
     /// the contracts admitted under meta-schema v0, which left the doctype level open. 0
     /// (protocol version 15).
     pub parse_private_document: OptionalFeatureVersion,
+    /// `ContestedIndexResolution::try_from_schema_value`: reads the `resolution` a contested
+    /// index declares. Version 0 also reads 2
+    /// (`ContestedIndexResolution::MasternodeVoteOnDocuments`): each document entered for the
+    /// index values is a contender of its own, named by its document id, so an identity may
+    /// enter several. `None` on versions that predate it: the value is converted as it always
+    /// was, which refuses 2 as an unknown resolution, and so do the meta-schemas (v1 to v3
+    /// list the resolutions they admit). 0 (protocol version 15).
+    pub parse_contested_documents_resolution: OptionalFeatureVersion,
     /// Parses the `generatedFrom` property keyword (a string property whose
     /// value a built-in function generates from other properties of the same
     /// document) onto the property, and checks the properties it reads at
@@ -219,7 +303,7 @@ pub struct DocumentTypeSchemaVersions {
     /// Admits the `generatedFrom` function `sys.random.uniform` in `apply_generated_from` 1:
     /// an integer property the platform draws from the block's random beacon once the block's
     /// transitions are accepted. `None` refuses the function at registration, which every
-    /// table does for now, protocol version 15's included: block execution does not draw the
+    /// table does for now, protocol version 17's included: block execution does not draw the
     /// values yet (`draw_random_document_properties` waits for the beacon Tenderdash
     /// delivers), so a document would keep its placeholder for good. 0 parses it.
     pub random_generated_from: OptionalFeatureVersion,

@@ -3,7 +3,6 @@ package org.dashfoundation.example.services
 import org.dashfoundation.dashsdk.identity.KeyPurpose
 import org.dashfoundation.dashsdk.identity.KeyType
 import org.dashfoundation.dashsdk.identity.SecurityLevel
-import org.dashfoundation.dashsdk.persistence.entities.PublicKeyEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -11,27 +10,12 @@ import org.junit.Test
 
 /**
  * Pure-logic coverage for the key-management helpers behind
- * `AddIdentityKeyScreen` / `KeyDetailScreen` / `DocumentWithPriceScreen`:
+ * `AddIdentityKeyScreen` / `KeyDetailScreen`:
  * DPP-name normalization for the two Room encodings (stringified rawValue
- * vs enum name), signing-key resolution, and the add-key slot / validation
- * rules of [IdentityKeyAdditionFlow].
+ * vs enum name) and the add-key slot / validation rules of
+ * [IdentityKeyAdditionFlow].
  */
 class IdentityKeysTest {
-
-    private fun key(
-        keyId: Int,
-        purpose: String,
-        securityLevel: String,
-        disabledAt: Long? = null,
-    ) = PublicKeyEntity(
-        keyId = keyId,
-        purpose = purpose,
-        securityLevel = securityLevel,
-        keyType = "0",
-        disabledAt = disabledAt,
-        publicKeyData = ByteArray(33) { keyId.toByte() },
-        identityId = "test-identity",
-    )
 
     @Test
     fun normalizesNumericAndNameEncodings() {
@@ -46,48 +30,47 @@ class IdentityKeysTest {
     }
 
     @Test
+    fun `should show key purpose, security level and type by name as Swift does`() {
+        // The QA row "Key #0 · 0" / "0 · 0" read raw Room values.
+        assertEquals("Authentication", IdentityKeys.purposeLabel("0"))
+        assertEquals("Transfer", IdentityKeys.purposeLabel("TRANSFER"))
+        assertEquals("Master", IdentityKeys.securityLevelLabel("0"))
+        assertEquals("Medium", IdentityKeys.securityLevelLabel("medium"))
+        assertEquals("ECDSA secp256k1", IdentityKeys.keyTypeLabel("0"))
+        assertEquals("BLS12-381", IdentityKeys.keyTypeLabel("1"))
+        // Unknown values keep the raw value with what it is.
+        assertEquals("Purpose 9", IdentityKeys.purposeLabel("9"))
+        assertEquals("Level 7", IdentityKeys.securityLevelLabel("7"))
+        assertEquals("Type mystery", IdentityKeys.keyTypeLabel("mystery"))
+    }
+
+    @Test
+    fun `should name the post-quantum key types by their rs-dpp numbers`() {
+        assertEquals("ML_DSA_65", IdentityKeys.keyTypeName("5"))
+        assertEquals("ML_KEM_768", IdentityKeys.keyTypeName("6"))
+        assertEquals("ML_KEM_1024", IdentityKeys.keyTypeName("7"))
+        assertEquals("SLH_DSA_SHA2_128S", IdentityKeys.keyTypeName("8"))
+        assertEquals("ML-DSA-65", IdentityKeys.keyTypeLabel("5"))
+        assertEquals("ML-KEM-768", IdentityKeys.keyTypeLabel("6"))
+        assertEquals("ML-KEM-1024", IdentityKeys.keyTypeLabel("ml_kem_1024"))
+        assertEquals(6, KeyType.ML_KEM_768.ffiValue)
+        assertEquals(7, KeyType.ML_KEM_1024.ffiValue)
+        assertEquals("SLH-DSA-SHA2-128s", IdentityKeys.keyTypeLabel("8"))
+        assertEquals("SLH-DSA-SHA2-128s", IdentityKeys.keyTypeLabel("slh_dsa_sha2_128s"))
+        assertEquals(8, KeyType.SLH_DSA_SHA2_128S.ffiValue)
+        assertEquals("ML_DSA_65_HASH256", IdentityKeys.keyTypeName("9"))
+        assertEquals("ML-DSA-65 Hash256", IdentityKeys.keyTypeLabel("9"))
+        assertEquals("ML-DSA-65 Hash256", IdentityKeys.keyTypeLabel("ml_dsa_65_hash256"))
+        assertEquals(9, KeyType.ML_DSA_65_HASH256.ffiValue)
+        // The next number names no key type yet.
+        assertEquals("Type 10", IdentityKeys.keyTypeLabel("10"))
+    }
+
+    @Test
     fun securityLevelRankOrdersMasterStrongest() {
         assertEquals(0, IdentityKeys.securityLevelRank("MASTER"))
         assertEquals(1, IdentityKeys.securityLevelRank("1"))
         assertEquals(3, IdentityKeys.securityLevelRank("medium"))
-    }
-
-    @Test
-    fun signingKeyPrefersStrongestQualifyingNonMasterAuthKey() {
-        val keys = listOf(
-            key(0, purpose = "0", securityLevel = "0"), // MASTER — never signs documents
-            key(1, purpose = "0", securityLevel = "2"), // HIGH
-            key(2, purpose = "0", securityLevel = "1"), // CRITICAL — preferred
-            key(3, purpose = "3", securityLevel = "1"), // TRANSFER — wrong purpose
-            key(4, purpose = "0", securityLevel = "3"), // MEDIUM — below the bound
-        )
-        val chosen = IdentityKeys.findAuthenticationSigningKeyId(
-            keys = keys,
-            minimumSecurityLevel = 2,
-            hasPrivateKey = { true },
-        )
-        assertEquals(2, chosen)
-    }
-
-    @Test
-    fun signingKeySkipsDisabledAndKeylessRows() {
-        val keys = listOf(
-            key(1, purpose = "0", securityLevel = "1", disabledAt = 123L),
-            key(2, purpose = "0", securityLevel = "2"),
-        )
-        val chosen = IdentityKeys.findAuthenticationSigningKeyId(
-            keys = keys,
-            minimumSecurityLevel = 2,
-            hasPrivateKey = { it.keyId == 2 },
-        )
-        assertEquals(2, chosen)
-        assertNull(
-            IdentityKeys.findAuthenticationSigningKeyId(
-                keys = keys,
-                minimumSecurityLevel = 2,
-                hasPrivateKey = { false },
-            ),
-        )
     }
 
     @Test

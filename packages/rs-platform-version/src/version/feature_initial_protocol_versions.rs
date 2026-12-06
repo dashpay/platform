@@ -30,11 +30,19 @@ pub const TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 14;
 /// version 14 and registered at genesis from that version on; below it the contract does not
 /// exist and lookups must report it absent.
 pub const MODERATION_CHARTERS_CONTRACT_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 14;
-/// The token marketplace (a token whose `marketplaceRules.tradeMode` is `Tradeable`, whose holders
-/// sell it to each other through escrowed listings and offers) activates with protocol version 15.
-/// Below it a token configuration or a configuration update that makes a token tradeable is
-/// refused without a fee, as software that predates the marketplace cannot decode one.
-pub const TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 15;
+/// The token marketplace starts with protocol version 16, the version that brings the
+/// transitions placing and filling its orders. From that version on its escrow trees and the
+/// token market system contract are created at genesis; below it the contract does not exist and
+/// lookups must report it absent. A tradeable token (`marketplaceRules.tradeMode` `Tradeable`,
+/// whose holders sell it to each other through escrowed listings and offers) is admitted from
+/// the same version: below it a token configuration or a configuration update that makes a token
+/// tradeable is refused without a fee. That covers protocol version 15, whose software decodes
+/// the mode: the stored form of the mode is not final until the order transitions ship, so no
+/// contract may store it before then.
+pub const TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// The protocol version emergency switches exist from: the first at which an evonode's vote
+/// flipping one decodes, and at which a paused or switched-off feature is refused.
+pub const EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
 /// Yes/no masternode vote polls activate with protocol version 15: a masternode vote naming one
 /// (a `YesNoVote`, or a resource vote on a `YesNoVotePoll`) is not active before it, every
 /// yes/no method slot is `None` in the tables before it, and the vote decisions trees are
@@ -45,8 +53,41 @@ pub const YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 15;
 /// exist and lookups must report it absent. Creating one of its proposals opens a yes/no vote
 /// poll.
 pub const DECISION_PROPOSALS_CONTRACT_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 15;
+/// A contact request's `encryptedShieldedAddress`, the sender's shielded payment address for
+/// the contact, exists from protocol version 15: DashPay v3, which replaces DashPay at that
+/// version, adds the property, and below it the network's contact requests have none.
+pub const DASHPAY_CONTACT_REQUEST_SHIELDED_ADDRESS_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 15;
 /// Private document entries activate with protocol version 15: a
 /// `PrivateDocumentCreateFromShieldedPool`, which appends entries to a private document type's
 /// store paying from the credit shielded pool, is not active before it, as software that
 /// predates it cannot decode one.
 pub const PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 15;
+/// ML_DSA_65 identity keys (key type 5, the ML-DSA-65 signature scheme of FIPS 204) exist from
+/// protocol version 16: a transition that registers one is not active before it, as software
+/// that predates the key type cannot decode one, so no identity holds such a key earlier.
+pub const ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// ML_KEM_768 and ML_KEM_1024 identity keys (key types 6 and 7, the key encapsulation
+/// mechanisms ML-KEM-768 and ML-KEM-1024 of FIPS 203) exist from protocol version 16: a
+/// transition that registers one is not active before it, as software that predates the key
+/// types cannot decode one, so no identity holds such a key earlier.
+pub const ML_KEM_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// SLH_DSA_SHA2_128S identity keys (key type 8, the SLH-DSA-SHA2-128s signature scheme of FIPS
+/// 205) exist from protocol version 16: a transition that registers one is not active before
+/// it, as software that predates the key type cannot decode one, so no identity holds such a
+/// key earlier.
+pub const SLH_DSA_SHA2_128S_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// ML_DSA_65_HASH256 identity keys (key type 9, the SHA-256 of an ML-DSA-65 public key) exist
+/// from protocol version 16: a transition that registers one is not active before it, as
+/// software that predates the key type cannot decode one, so no identity holds such a key
+/// earlier.
+pub const ML_DSA_65_HASH256_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// Contract create and update transitions carry a contract's document types as typed
+/// definitions (format version 3 of a contract) from protocol version 16, and their JSON
+/// schemas (format versions 0 and 1) only before it: a transition carrying a format outside its
+/// range is not active, as software that predates format version 3 cannot decode one.
+pub const CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// The `generatedFrom` function `sys.random.uniform` is a name of a contract's typed
+/// definitions from protocol version 17: a contract create or update transition whose
+/// definitions use it is not active before it, as software that predates the name cannot decode
+/// one. Registration admits the function only where `random_generated_from` does.
+pub const RANDOM_GENERATED_FROM_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 17;

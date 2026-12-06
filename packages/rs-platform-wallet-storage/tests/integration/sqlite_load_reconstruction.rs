@@ -369,6 +369,7 @@ fn tc043_non_wired_up_persisted_but_not_returned() {
                 auto_accept_proof: None,
                 core_height_created_at: 0,
                 created_at: 0,
+                encrypted_shielded_address: None,
             },
         },
     );
@@ -487,6 +488,7 @@ fn contact_request_entry(sender: u8, recipient: u8) -> ContactRequestEntry {
             auto_accept_proof: None,
             core_height_created_at: 100,
             created_at: 0,
+            encrypted_shielded_address: None,
         },
     }
 }
@@ -683,6 +685,7 @@ fn established_contact(owner: u8, contact: u8) -> EstablishedContact {
         // the read path always reconstructs it as `None`; keep the fixture
         // `None` to match through the round-trip.
         external_account_reference: None,
+        contact_shielded_address: None,
     }
 }
 
@@ -1087,6 +1090,7 @@ fn tc_p4_005_load_asset_locks_bucketed() {
         funding_type: AssetLockFundingType::IdentityTopUp,
         identity_index: 0,
         operation_id: None,
+        shielded_recipient: None,
         amount_duffs: 1000,
         status: AssetLockStatus::Built,
         proof: None,
@@ -1249,8 +1253,8 @@ fn tc_p4_008_corruption_is_hard_error() {
     assert_eq!(b_state.wallet_identities.get(&b).map(|m| m.len()), Some(1));
 }
 
-/// `contacts::load_state` is fail-hard. A garbage `outgoing_request`
-/// blob yields a typed `BincodeDecode`; a non-32-byte id column yields a
+/// `contacts::load_state` is fail-hard. An outgoing request with only some
+/// of its columns set yields a typed `BlobDecode`; a non-32-byte id column yields a
 /// typed `InvalidWalletIdLength`. Neither is silently skipped, and an intact
 /// wallet still decodes cleanly.
 #[test]
@@ -1265,16 +1269,18 @@ fn tc_p4_008b_contacts_corruption_is_hard_error() {
     ensure_wallet_meta(&persister, &good);
     {
         let conn = persister.lock_conn_for_test();
-        // bad_blob: well-formed 32-byte ids, undecodable request blob.
+        // bad_blob: well-formed 32-byte ids, a request missing required columns.
         conn.execute(
-            "INSERT INTO contacts (wallet_id, owner_id, contact_id, state, outgoing_request) \
+            "INSERT INTO contacts \
+                 (wallet_id, owner_id, contact_id, state, outgoing_encrypted_public_key) \
              VALUES (?1, ?2, ?3, 'sent', X'00')",
             rusqlite::params![bad_blob.as_slice(), &[0x11u8; 32][..], &[0x12u8; 32][..]],
         )
         .unwrap();
         // bad_id: owner_id is only 10 bytes — fails the 32-byte check.
         conn.execute(
-            "INSERT INTO contacts (wallet_id, owner_id, contact_id, state, outgoing_request) \
+            "INSERT INTO contacts \
+                 (wallet_id, owner_id, contact_id, state, outgoing_encrypted_public_key) \
              VALUES (?1, ?2, ?3, 'sent', X'00')",
             rusqlite::params![bad_id.as_slice(), &[0xAAu8; 10][..], &[0x12u8; 32][..]],
         )
@@ -1317,8 +1323,8 @@ fn tc_p4_008b_contacts_corruption_is_hard_error() {
     drop(conn);
 
     assert!(
-        matches!(blob_result, Err(WalletStorageError::BincodeDecode { .. })),
-        "garbage contacts entry_blob must be a typed BincodeDecode; got {blob_result:?}"
+        matches!(blob_result, Err(WalletStorageError::BlobDecode { .. })),
+        "a malformed contacts request must be a typed BlobDecode; got {blob_result:?}"
     );
     assert!(
         matches!(
@@ -1392,6 +1398,7 @@ fn tc_p4_008c_asset_locks_corruption_is_hard_error() {
             funding_type: AssetLockFundingType::IdentityTopUp,
             identity_index: 0,
             operation_id: None,
+            shielded_recipient: None,
             amount_duffs: 1000,
             status: AssetLockStatus::Built,
             proof: None,
@@ -1488,19 +1495,24 @@ fn tc_p4_012_load_query_count_bounded() {
         // Hold the conn briefly to install the trace, then drop the
         // guard before calling load() (load takes its own lock).
         {
-            let conn = persister.lock_conn_for_test();
+            let mut conn = persister.lock_conn_for_test();
             conn.trace_v2(
                 rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
                 Some(cb),
-            );
+            )
+            .expect("install trace");
         }
         COUNTER.store(0, Ordering::Relaxed);
         persister.load().expect("load");
         let n = COUNTER.load(Ordering::Relaxed);
         // Disable trace so other tests don't accidentally inherit it.
         {
-            let conn = persister.lock_conn_for_test();
-            conn.trace_v2(rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT, None);
+            let mut conn = persister.lock_conn_for_test();
+            conn.trace_v2(
+                rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
+                None::<fn(rusqlite::trace::TraceEvent<'_>)>,
+            )
+            .expect("remove trace");
         }
         n
     }
@@ -1819,5 +1831,61 @@ fn tc_p4_020_unignore_survives_restart_table_is_authoritative() {
     assert!(
         managed.is_sender_ignored(&sender),
         "an ignore recorded in the table restores even when the blob snapshot predates it"
+    );
+}
+
+#[test]
+fn should_load_wallet_from_one_snapshot_during_an_external_commit() {
+    use key_wallet::account::{AccountType, StandardAccountType};
+    use platform_wallet::changeset::{AccountRegistrationEntry, CoreChangeSet};
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let (persister, _tmp, path) = fresh_persister();
+    let wallet_id = wid(0xC4);
+    ensure_wallet_meta(&persister, &wallet_id);
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                account_registrations: vec![AccountRegistrationEntry {
+                    account_type: AccountType::Standard {
+                        index: 0,
+                        standard_account_type: StandardAccountType::BIP44Account,
+                    },
+                    account_xpub: test_xpub(),
+                }],
+                core: Some(CoreChangeSet {
+                    synced_height: Some(100),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let writer = rusqlite::Connection::open(path).unwrap();
+    let changed = Arc::new(AtomicBool::new(false));
+    let changed_hook = Arc::clone(&changed);
+    persister.lock_conn_for_test().authorizer(Some(move |ctx: AuthContext<'_>| {
+        if matches!(ctx.action, AuthAction::Read { table_name: "core_sync_state", .. })
+            && !changed_hook.swap(true, Ordering::SeqCst)
+        {
+            writer.execute_batch("BEGIN IMMEDIATE; UPDATE wallets SET birth_height = 10; UPDATE core_sync_state SET synced_height = 200; COMMIT;").unwrap();
+        }
+        Authorization::Allow
+    })).unwrap();
+
+    let state = persister.load().unwrap();
+
+    assert!(
+        changed.load(Ordering::SeqCst),
+        "external commit must occur during load"
+    );
+    let metadata = &state.wallets[&wallet_id].wallet_info.metadata;
+    assert_eq!(metadata.birth_height, 0);
+    assert_eq!(
+        metadata.synced_height, 100,
+        "wallet metadata and checkpoint share one snapshot"
     );
 }

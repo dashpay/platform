@@ -56,6 +56,8 @@ export default class UpdateCommand extends ConfigBaseCommand {
    * @param {checkGatewayCertificate} checkGatewayCertificate
    * @param {gatewayCertificateTask} gatewayCertificateTask
    * @param {DockerCompose} dockerCompose
+   * @param {RenewalRecordRepository} renewalRecordRepository
+   * @param {assertPlatformCanStart} assertPlatformCanStart
    * @return {Promise<void>}
    */
   async runWithDependencies(
@@ -68,6 +70,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
     gatewayCertificateTask,
     dockerCompose,
     renewalRecordRepository,
+    assertPlatformCanStart,
   ) {
     const {
       format,
@@ -77,10 +80,27 @@ export default class UpdateCommand extends ConfigBaseCommand {
     const skipCertificateCheck = flags['skip-certificate-check'] === true
       || isEnvironmentFlagSet(process.env.DASHMATE_SKIP_CERTIFICATE_CHECK);
 
-    const interactive = isInteractiveSession({ flags });
-
     const isGated = config.get('platform.enable') === true
       && GATED_NETWORKS.includes(config.get('network'));
+
+    const interactive = isInteractiveSession({ flags });
+
+    // A node whose Platform part is not set up (after `reset --platform
+    // --hard`) is set up before it is updated, and setup obtains the
+    // certificate. The certificate check is skipped until then: its remedies
+    // (an obtain, `ssl obtain`) would configure TLS behind setup's back, and
+    // setup would then refuse to run.
+    const platformSetupError = await assertPlatformCanStart.findPendingSetup(config);
+
+    if (platformSetupError !== null) {
+      const heading = platformSetupError.canStart
+        ? `Platform setup of ${config.getName()} did not finish`
+        : `Platform of ${config.getName()} cannot run yet`;
+
+      process.stderr.write(`${heading}: ${platformSetupError.problem ?? platformSetupError.message}.\n`
+        + `${platformSetupError.remedy ?? ''}\n`
+        + `${isGated ? 'The gateway certificate check is skipped until then.\n' : ''}\n`);
+    }
 
     const reportUnresolved = (verdict, obtainAttemptFailed = false) => reportUnresolved_({
       config,
@@ -118,7 +138,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
 
       if (!result.ok) {
         // Nothing was fetched at all - not a per-image failure, which resolves
-        // as an error row and has always exited 0. Retained so it can be
+        // as an error row and is reported further down. Retained so it can be
         // raised once the certificate has had its say: returning quietly here
         // hands `update && start` a node whose images were never downloaded,
         // with no exit code for the caller to catch.
@@ -137,23 +157,36 @@ export default class UpdateCommand extends ConfigBaseCommand {
       const colors = {
         updated: chalk.yellow,
         'up to date': chalk.green,
+        'built locally': chalk.gray,
         error: chalk.red,
       };
 
       printArrayOfObjects(result.info.map(({
-        name, title, updated, image,
+        name, title, updated, image, error,
       }) => (format === OUTPUT_FORMATS.PLAIN
         ? { Service: title, Image: image, Updated: colors[updated](updated) }
         : {
-          name, title, updated, image,
+          name, title, updated, image, error,
         })), format);
+
+      const failedServices = result.info.filter(({ updated }) => updated === 'error');
+
+      if (failedServices.length > 0) {
+        const reasons = failedServices
+          .map(({ title, image, error }) => `  ${title} (${image}): ${error}`)
+          .join('\n');
+
+        // Reported on stderr so machine-readable output on stdout stays parseable
+        // eslint-disable-next-line no-console
+        console.error(`\nFailed to update ${failedServices.length} of ${result.info.length} images:\n\n${reasons}\n`);
+      }
     };
 
     const tasks = new Listr(
       [
         {
           title: 'Gateway certificate',
-          enabled: () => isGated,
+          enabled: () => isGated && platformSetupError === null,
           task: gatewayCertificateTask(config, { interactive, skipCertificateCheck }),
         },
         {
@@ -260,6 +293,9 @@ export default class UpdateCommand extends ConfigBaseCommand {
       throw new MuteOneLineError(unresolved);
     }
 
-    process.exitCode = 0;
+    // An image that failed to download is reported as a row in the table rather
+    // than thrown, so the exit code is the only thing that tells a caller apart
+    // an update that fetched everything from one that fetched some of it.
+    process.exitCode = this.pullResult?.failed > 0 ? 1 : 0;
   }
 }

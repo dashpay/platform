@@ -16,6 +16,10 @@ pub struct DriveDocumentMethodVersions {
     pub estimation_costs: DriveDocumentEstimationCostsMethodVersions,
     pub index_uniqueness: DriveDocumentIndexUniquenessMethodVersions,
     pub primary_key_tree_type: FeatureVersion,
+    /// `uses_current_document_history_layout`: selects legacy revision subtrees (0)
+    /// or current-document pointers into retained history (1) for derived reads,
+    /// cost estimation, layout descriptions and primary-key query lowering.
+    pub document_history_storage_layout: FeatureVersion,
     pub expiration: DriveDocumentExpirationMethodVersions,
     /// `Drive::fetch_property_constraint_aggregate`: a `countOf` or `sumOf` total a
     /// `propertyConstraints` rule reads, from the count or sum tree keeping it. Reachable
@@ -45,9 +49,8 @@ pub struct DriveDocumentMethodVersions {
     /// `draw_random_document_properties`: fills each `sys.random` property of the documents a
     /// block created with a value drawn from the block's random beacon, once every transition
     /// of the block is accepted, and `prepay_random_document_index_entries`, the same
-    /// generation's price of the index entries the draw may create, which a create pays. `Some(0)`
-    /// from `DRIVE_DOCUMENT_METHOD_VERSIONS_V5` (protocol version 15), `None` in every earlier
-    /// table, which admit no `sys.random` property.
+    /// generation's price of the index entries the draw may create, which a create pays. `None` in
+    /// every document method table; `DRIVE_VERSION_V12` (protocol version 17) sets `Some(0)`.
     pub draw_random_document_properties: OptionalFeatureVersion,
 }
 
@@ -68,6 +71,11 @@ pub struct DriveDocumentExpirationMethodVersions {
 
 #[derive(Clone, Debug, Default)]
 pub struct DriveDocumentQueryMethodVersions {
+    pub fetch_document_lifecycle: OptionalFeatureVersion,
+    /// Reads the total a document type keeps of its summed property, which document create
+    /// and replace state validation hold in range from protocol version 15.
+    pub fetch_document_type_sum: OptionalFeatureVersion,
+
     pub query_documents: FeatureVersion,
     /// Chained document queries (provable semi-join): the version slot
     /// shared by the no-proof and the two-proof execution paths.
@@ -149,6 +157,14 @@ pub struct DriveDocumentQueryMethodVersions {
     /// on such a type (`DocumentQuery::required_protocol_version` in
     /// `dash-platform-queries`).
     pub start_at_document: FeatureVersion,
+    /// Building the GroveDB query of a `SingleDocumentDriveQuery`, shared by prover and
+    /// verifier. 0 preserves released producers' queries and reads the current pointer when
+    /// verifying a newer producer's composite-layout execution proof. 1 (protocol version 15)
+    /// also supports time-bounded reads: the newest retained revision at or before the time,
+    /// highest revision first at equal times, or absence before the first retained entry.
+    /// It states both caps of a maybe-contested query for merge generation 2, and refuses
+    /// history documents in that status at a block time because contests keep no history.
+    pub single_document_path_query: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -201,6 +217,17 @@ pub struct DriveDocumentUpdateMethodVersions {
 
 #[derive(Clone, Debug, Default)]
 pub struct DriveDocumentDeleteMethodVersions {
+    /// Prices the third-party balance updates caused by an erase; inactive before protocol 15.
+    pub erase_refund_recipient_cost: OptionalFeatureVersion,
+    /// Prices, by estimation, the delete of a document a create consumes, which check tx
+    /// reserves for a create whose state it does not validate: 0 the by-id delete of the create
+    /// conversion 0, 1 (protocol version 15) the delete from what the lookup read of the create
+    /// conversion 1.
+    pub consumed_document_delete_cost: FeatureVersion,
+    pub erase_document_for_contract_operations: OptionalFeatureVersion,
+    pub add_estimation_costs_for_erase_document: OptionalFeatureVersion,
+    pub add_estimation_costs_for_lifecycle_record: OptionalFeatureVersion,
+
     pub add_estimation_costs_for_remove_document_to_primary_storage: FeatureVersion,
     pub delete_document_for_contract: FeatureVersion,
     pub delete_document_for_contract_id: FeatureVersion,

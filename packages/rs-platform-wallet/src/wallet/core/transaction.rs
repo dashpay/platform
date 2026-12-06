@@ -22,6 +22,7 @@ use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoIn
 use key_wallet::wallet::Wallet;
 use key_wallet::{DerivationPath, ReservationToken, Utxo};
 
+use super::fee::core_fee_rate;
 use super::{CoreWallet, WalletGeneration};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::wallet::reservations::reservation_expired;
@@ -482,9 +483,10 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     /// lower the answer — so this is a true maximum, not a subtraction from the
     /// gross figure.
     ///
-    /// `fee_rate` defaults to [`FeeRate::normal()`], which is what
-    /// `TransactionBuilder::new` starts from; pass the host's rate if it sets
-    /// one, or the answer will not match the build.
+    /// `fee_rate` defaults to [`core_fee_rate`], which is what
+    /// [`core_transaction_builder`](super::fee::core_transaction_builder)
+    /// starts from; pass the host's rate if it sets another one, or the answer
+    /// will not match the build.
     ///
     /// A pool holding more than [`MAX_STANDARD_TX_INPUTS`] eligible UTXOs is
     /// capped at its largest that many: one transaction cannot carry the rest,
@@ -500,7 +502,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         source_index: u32,
         fee_rate: Option<FeeRate>,
     ) -> Result<u64, PlatformWalletError> {
-        let fee_rate = fee_rate.unwrap_or_else(FeeRate::normal);
+        let fee_rate = fee_rate.unwrap_or_else(core_fee_rate);
         // Per-input and per-output costs derived from key-wallet's estimator by
         // difference, so this crate never re-declares a size that could drift
         // from the one the build charges.
@@ -592,6 +594,11 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
 
     /// Consume a configured builder, atomically fund and reserve its selected
     /// inputs, then sign without holding the wallet-manager lock.
+    ///
+    /// The builder keeps its own fee rate. Start it from
+    /// [`core_transaction_builder`](super::fee::core_transaction_builder) to pay
+    /// the wallet's Core fee rate; `TransactionBuilder::new` pays key-wallet's
+    /// lower default.
     pub async fn finalize_transaction<S: TransactionSigner + ?Sized + Sync>(
         &self,
         builder: TransactionBuilder,
@@ -1014,6 +1021,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
 mod tests {
     use std::sync::Arc;
 
+    use crate::wallet::core::{core_fee_rate, core_transaction_builder};
     use async_trait::async_trait;
     use dashcore::crypto::ecdsa::{EcdsaPublicKey as PublicKey, EcdsaSignature};
     use dashcore::{Address as DashAddress, Network};
@@ -1292,7 +1300,7 @@ mod tests {
         );
 
         let spend = |amount: u64, tag: u8| {
-            TransactionBuilder::new().add_output(
+            core_transaction_builder().add_output(
                 &DashAddress::dummy(Network::Testnet, usize::from(tag)),
                 amount,
             )
@@ -1410,7 +1418,7 @@ mod tests {
 
         let built = core
             .finalize_transaction(
-                TransactionBuilder::new()
+                core_transaction_builder()
                     .set_fee_rate(rate)
                     .add_output(&DashAddress::dummy(Network::Testnet, 81), max),
                 sources,
@@ -1442,8 +1450,8 @@ mod tests {
     #[tokio::test]
     async fn pooled_max_sendable_respects_the_input_cap() {
         // One more than a standard transaction can carry, each well above the
-        // ~296-duff cost of its own input so none is dropped as unprofitable.
-        let outputs = vec![10_000u64; MAX_STANDARD_TX_INPUTS + 1];
+        // cost of its own input so none is dropped as unprofitable.
+        let outputs = vec![1_000_000u64; MAX_STANDARD_TX_INPUTS + 1];
         let (manager, wallet_id, generation, signer) =
             crate::test_support::funded_wallet_manager_with_outputs(
                 StandardAccountType::BIP44Account,
@@ -1466,7 +1474,7 @@ mod tests {
             .expect("gross balance");
         assert_eq!(
             gross,
-            10_000 * (MAX_STANDARD_TX_INPUTS as u64 + 1),
+            1_000_000 * (MAX_STANDARD_TX_INPUTS as u64 + 1),
             "the gross figure counts every UTXO, cap or no cap"
         );
 
@@ -1476,14 +1484,14 @@ mod tests {
             .expect("max sendable");
 
         // The capped total, minus the fee for a transaction that full.
-        let capped_value = 10_000 * MAX_STANDARD_TX_INPUTS as u64;
+        let capped_value = 1_000_000 * MAX_STANDARD_TX_INPUTS as u64;
         assert!(
             max < capped_value,
             "the fee for {MAX_STANDARD_TX_INPUTS} inputs has to come off: max {max}"
         );
 
         let spend = |amount: u64, tag: u8| {
-            TransactionBuilder::new().add_output(
+            core_transaction_builder().add_output(
                 &DashAddress::dummy(Network::Testnet, usize::from(tag)),
                 amount,
             )
@@ -1497,13 +1505,9 @@ mod tests {
         // little for the 501-input fee, fails on funds first, and would keep
         // passing if key-wallet dropped its cap entirely.
         let uncapped_max = gross
-            - FeeRate::normal().calculate_fee(estimate_tx_size(
-                MAX_STANDARD_TX_INPUTS + 1,
-                1,
-                false,
-            ));
-        // Note it is BELOW `capped_value`: the 501st input's fee costs more
-        // than the 10,000 duffs it brings. What makes it need that input is
+            - core_fee_rate().calculate_fee(estimate_tx_size(MAX_STANDARD_TX_INPUTS + 1, 1, false));
+        // Note it is BELOW `capped_value`: the fee of a 501-input build costs
+        // more than the 1,000,000 duffs the 501st input brings. What makes it need that input is
         // that it is beyond what a 500-input build can pay for — which is
         // exactly the reported maximum.
         assert!(
@@ -1589,7 +1593,7 @@ mod tests {
     /// it names a payment that cannot be made. Both sides of the boundary.
     #[tokio::test]
     async fn pooled_max_sendable_reports_nothing_when_the_net_output_would_be_dust() {
-        let fee = FeeRate::normal().calculate_fee(estimate_tx_size(1, 1, false));
+        let fee = core_fee_rate().calculate_fee(estimate_tx_size(1, 1, false));
         let dust = modeled_output_script().dust_value().to_sat();
 
         let max_for = |funding: u64| async move {
@@ -1728,7 +1732,7 @@ mod tests {
     }
 
     fn payment_builder(tag: u8) -> TransactionBuilder {
-        TransactionBuilder::new().add_output(
+        core_transaction_builder().add_output(
             &DashAddress::dummy(Network::Testnet, usize::from(tag)),
             1_000_000,
         )
@@ -1759,7 +1763,7 @@ mod tests {
         .await;
         let destination = DashAddress::dummy(Network::Testnet, 7);
         let memo = b"=:MAYA.CACAO:maya1abc";
-        let builder = TransactionBuilder::new()
+        let builder = core_transaction_builder()
             .set_selection_strategy(SelectionStrategy::All)
             .add_output(&destination, 0)
             .add_op_return(memo)
@@ -1877,7 +1881,7 @@ mod tests {
         // the account's own change address still comes from its bookkeeping.
         let finalized = core
             .finalize_transaction_with_options(
-                TransactionBuilder::new()
+                core_transaction_builder()
                     .add_output(&DashAddress::dummy(Network::Testnet, 61), 500_000)
                     .add_inputs([seeded.clone()]),
                 &[preference(account_type)],
@@ -1988,7 +1992,7 @@ mod tests {
 
         let validation = core
             .finalize_transaction(
-                TransactionBuilder::new(),
+                core_transaction_builder(),
                 &[preference(account_type)],
                 0,
                 &signer,
@@ -2072,5 +2076,206 @@ mod tests {
                 .await,
             Err(PlatformWalletError::CoreInsufficientFunds { .. })
         ));
+    }
+
+    const DASH: u64 = 100_000_000;
+    const SPARE: u64 = 5 * DASH;
+
+    /// A BIP44 core wallet holding a 1,000 DASH masternode collateral, locked
+    /// by the registration the wallet processed, and one 5 DASH coin.
+    async fn collateral_core() -> (
+        CoreWallet<AlwaysOkBroadcaster>,
+        WalletSigner,
+        dashcore::OutPoint,
+        dashcore::OutPoint,
+    ) {
+        let (manager, wallet_id, generation, signer, collateral, spare) =
+            crate::test_support::wallet_manager_with_registered_collateral(
+                StandardAccountType::BIP44Account,
+                SPARE,
+            )
+            .await;
+        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+        (
+            CoreWallet::new(
+                sdk,
+                manager,
+                wallet_id,
+                Arc::new(AlwaysOkBroadcaster),
+                generation,
+            ),
+            signer,
+            collateral,
+            spare,
+        )
+    }
+
+    fn largest_first_send(amount: u64) -> TransactionBuilder {
+        core_transaction_builder()
+            .set_selection_strategy(SelectionStrategy::LargestFirst)
+            .add_output(&DashAddress::dummy(Network::Testnet, 90), amount)
+    }
+
+    /// Sending 1 DASH from a wallet holding a 1,000 DASH collateral and a
+    /// 5 DASH coin spends the 5 DASH coin. Largest-first would reach for the
+    /// collateral first, and the drain would sweep it, if the lock did not
+    /// keep it out of selection.
+    #[tokio::test]
+    async fn should_send_from_the_spare_coin_and_never_the_masternode_collateral() {
+        let (core, signer, _collateral, spare) = collateral_core().await;
+
+        let finalized = core
+            .finalize_transaction(
+                largest_first_send(DASH),
+                &crate::SEND_FUNDING_SOURCES,
+                0,
+                &signer,
+            )
+            .await
+            .expect("the spare coin covers 1 DASH");
+        let inputs: Vec<_> = finalized
+            .transaction()
+            .input
+            .iter()
+            .map(|input| input.previous_output)
+            .collect();
+        assert_eq!(inputs, vec![spare], "only the spare coin may be spent");
+        core.abandon_transaction(&finalized).await;
+
+        let drain = core
+            .finalize_transaction(
+                core_transaction_builder()
+                    .set_selection_strategy(SelectionStrategy::All)
+                    .add_output(&DashAddress::dummy(Network::Testnet, 91), 0),
+                &crate::SEND_FUNDING_SOURCES,
+                0,
+                &signer,
+            )
+            .await
+            .expect("the drain spends the spare coin");
+        let inputs: Vec<_> = drain
+            .transaction()
+            .input
+            .iter()
+            .map(|input| input.previous_output)
+            .collect();
+        assert_eq!(
+            inputs,
+            vec![spare],
+            "a drain must leave the collateral alone"
+        );
+        core.abandon_transaction(&drain).await;
+    }
+
+    /// A payment only the collateral could cover is refused rather than
+    /// funded from it.
+    #[tokio::test]
+    async fn should_refuse_a_send_only_the_masternode_collateral_could_cover() {
+        let (core, signer, _collateral, _spare) = collateral_core().await;
+        let err = core
+            .finalize_transaction(
+                largest_first_send(6 * DASH),
+                &crate::SEND_FUNDING_SOURCES,
+                0,
+                &signer,
+            )
+            .await
+            .expect_err("6 DASH needs the collateral");
+        assert!(
+            matches!(err, PlatformWalletError::CorePooledInsufficientFunds { .. }),
+            "expected a funding shortfall, got {err:?}"
+        );
+    }
+
+    /// The spendable pool and the max-sendable figure count the spare coin
+    /// only, so a host offering "send max" never offers the collateral.
+    #[tokio::test]
+    async fn should_leave_the_masternode_collateral_out_of_max_sendable() {
+        let (core, _signer, _collateral, _spare) = collateral_core().await;
+        let sources = [AccountTypePreference::BIP44];
+        assert_eq!(
+            core.pooled_spendable_balance(&sources[..], 0)
+                .await
+                .expect("pooled balance"),
+            SPARE
+        );
+        let fee = core_fee_rate().calculate_fee(estimate_tx_size(1, 1, false));
+        assert_eq!(
+            core.pooled_max_sendable(&sources[..], 0, None)
+                .await
+                .expect("max sendable"),
+            SPARE - fee,
+            "max sendable is the spare coin less the fee of spending it alone"
+        );
+    }
+
+    /// A caller-seeded copy of the collateral is dropped, not spent: a
+    /// reservation-only build seeded with nothing but the collateral has
+    /// nothing to fund from.
+    #[tokio::test]
+    async fn should_not_spend_a_seeded_masternode_collateral() {
+        let (core, signer, collateral, _spare) = collateral_core().await;
+        let seeded = {
+            let wm = core.wallet_manager.read().await;
+            let info = wm
+                .get_wallet_info(&core.wallet_id())
+                .expect("wallet present in manager");
+            info.core_wallet
+                .first_bip44_managed_account()
+                .expect("bip44 managed account")
+                .utxos
+                .get(&collateral)
+                .cloned()
+                .expect("the wallet holds its collateral")
+        };
+        let err = core
+            .finalize_transaction_with_options(
+                largest_first_send(DASH).add_inputs([seeded]),
+                &[AccountTypePreference::BIP44],
+                0,
+                &signer,
+                true,
+            )
+            .await
+            .expect_err("the seeded collateral must not fund the send");
+        assert!(
+            matches!(err, PlatformWalletError::CoreInsufficientFunds { .. }),
+            "expected a funding shortfall, got {err:?}"
+        );
+    }
+
+    /// Unlocking the collateral hands it back to coin selection:
+    /// largest-first then spends it.
+    #[tokio::test]
+    async fn should_spend_the_masternode_collateral_after_an_explicit_unlock() {
+        let (core, signer, collateral, _spare) = collateral_core().await;
+        {
+            let mut wm = core.wallet_manager.write().await;
+            let info = wm
+                .get_wallet_info_mut(&core.wallet_id())
+                .expect("wallet present in manager");
+            assert!(info.core_wallet.unlock_outpoint(&collateral));
+        }
+        let finalized = core
+            .finalize_transaction(
+                largest_first_send(DASH),
+                &crate::SEND_FUNDING_SOURCES,
+                0,
+                &signer,
+            )
+            .await
+            .expect("the unlocked collateral funds the send");
+        let inputs: Vec<_> = finalized
+            .transaction()
+            .input
+            .iter()
+            .map(|input| input.previous_output)
+            .collect();
+        assert_eq!(
+            inputs,
+            vec![collateral],
+            "largest-first takes the collateral"
+        );
+        core.abandon_transaction(&finalized).await;
     }
 }

@@ -1,4 +1,4 @@
-//! The proof of a random token transfer or mint (protocol version 15): its sender cannot know
+//! The proof of a random token transfer or mint (protocol version 17): its sender cannot know
 //! the amount the block's random beacon drew, so verification takes it from the proved history
 //! document once it lies in the range the transition asked for, and compares every other field
 //! as for any transition. The document's id hashes the range (`token_history_document_id`), so
@@ -69,7 +69,7 @@ enum Execution {
     Fixed,
 }
 
-/// The latest platform version with random token amounts active, which no protocol version
+/// [`PlatformVersion::latest`] with random token amounts active, which no protocol version
 /// is until block execution settles them.
 fn random_platform_version() -> PlatformVersion {
     let mut platform_version = PlatformVersion::latest().clone();
@@ -219,7 +219,6 @@ impl Fixture {
                     &BlockInfo::default(),
                     None,
                     platform_version,
-                    None,
                 )
                 .expect("expected the block to execute the fixed transition");
             return Fixture {
@@ -243,6 +242,7 @@ impl Fixture {
                     sender_id: OWNER.into(),
                     recipient_id: RECIPIENT.into(),
                     identity_contract_nonce: NONCE,
+                    minimum: MINIMUM,
                     maximum: MAXIMUM,
                 },
                 TokenEvent::Transfer(
@@ -253,7 +253,6 @@ impl Fixture {
                     history_amount,
                 ),
                 RandomTokenRequestKind::Transfer {
-                    sender_id: OWNER.into(),
                     recipient_id: RECIPIENT.into(),
                 },
             ),
@@ -263,6 +262,7 @@ impl Fixture {
                     owner_id: OWNER.into(),
                     recipient_id: RECIPIENT.into(),
                     identity_contract_nonce: NONCE,
+                    minimum: MINIMUM,
                     maximum: MAXIMUM,
                     allow_first_mint: false,
                 },
@@ -289,7 +289,6 @@ impl Fixture {
                 &BlockInfo::default(),
                 None,
                 platform_version,
-                None,
             )
             .expect("expected the block to execute the random transition");
 
@@ -408,6 +407,45 @@ impl Fixture {
         }))
     }
 
+    /// [`Self::fixed_transition`] in format version 1, naming no random minimum: a fixed
+    /// amount, where that format is active.
+    fn fixed_transition_in_format_version_1(&self) -> StateTransition {
+        let base = TokenBaseTransition::V0(TokenBaseTransitionV0 {
+            identity_contract_nonce: NONCE,
+            token_contract_position: 0,
+            data_contract_id: CONTRACT.into(),
+            token_id: self.token_id,
+            using_group_info: None,
+        });
+        let token_transition = match self.kind {
+            Kind::Transfer => {
+                TokenTransition::Transfer(TokenTransferTransition::V1(TokenTransferTransitionV1 {
+                    base,
+                    amount: MINIMUM,
+                    recipient_id: RECIPIENT.into(),
+                    public_note: Some(NOTE.to_string()),
+                    shared_encrypted_note: None,
+                    private_encrypted_note: None,
+                    random_minimum_amount: None,
+                }))
+            }
+            Kind::Mint => TokenTransition::Mint(TokenMintTransition::V1(TokenMintTransitionV1 {
+                base,
+                issued_to_identity_id: Some(RECIPIENT.into()),
+                amount: MINIMUM,
+                public_note: Some(NOTE.to_string()),
+                random_minimum_amount: None,
+            })),
+        };
+        StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+            owner_id: OWNER.into(),
+            transitions: vec![BatchedTransition::Token(token_transition)],
+            user_fee_increase: 0,
+            signature_public_key_id: 0,
+            signature: Default::default(),
+        }))
+    }
+
     /// The proof of the genuine transition's execution, from the drive's state.
     fn proof(&self) -> Vec<u8> {
         self.proof_of(&self.genuine_transition())
@@ -444,6 +482,25 @@ impl Fixture {
             &BlockInfo::default(),
             proof,
             &|_| Ok(Some(Arc::new(self.contract.clone()))),
+            platform_version,
+        )
+    }
+
+    /// [`Self::verify`] by a caller at `platform_version` of a proof a producer at
+    /// `query_platform_version` made.
+    fn verify_from_producer(
+        &self,
+        proof: &[u8],
+        transition: &StateTransition,
+        query_platform_version: &PlatformVersion,
+        platform_version: &PlatformVersion,
+    ) -> Result<(RootHash, StateTransitionProofOutcome), Error> {
+        Drive::verify_state_transition_was_executed_with_proof_for_query_version(
+            transition,
+            &BlockInfo::default(),
+            proof,
+            &|_| Ok(Some(Arc::new(self.contract.clone()))),
+            query_platform_version,
             platform_version,
         )
     }
@@ -672,6 +729,47 @@ fn should_refuse_a_random_transfer_or_mint_where_random_amounts_are_inactive() {
             fixture.verify_at(&proof, &fixture.genuine_transition(), &inactive),
             "a random transition where random amounts are inactive",
         );
+    }
+}
+
+#[test]
+fn should_refuse_a_format_version_1_transfer_or_mint_without_a_random_minimum_where_the_format_is_inactive(
+) {
+    // The platform refuses format version 1 as a whole where it is inactive, so a transition
+    // of that format naming no random minimum never executes there, though a fixed one of
+    // format version 0 with the same fields leaves the same history: its proof must not stand
+    // for it. Where the format is active, the same transition is a fixed amount and verifies.
+    let mut inactive = PlatformVersion::latest().clone();
+    inactive
+        .dpp
+        .state_transition_serialization_versions
+        .random_token_amount = None;
+    for kind in [Kind::Transfer, Kind::Mint] {
+        let fixture = Fixture::executing(kind, Execution::Fixed);
+        let proof = fixture.proof_of(&fixture.fixed_transition());
+        let transition = fixture.fixed_transition_in_format_version_1();
+        assert_invalid_transition(
+            fixture.verify_at(&proof, &transition, &inactive),
+            "a format version 1 transition where the format is inactive",
+        );
+        fixture
+            .verify(&proof, &transition)
+            .expect("expected the fixed amount to verify where the format is active");
+
+        // The producer's version decides where the proof was made: a caller whose version
+        // executes the format refuses a proof made where it is inactive, and the other way round
+        let active = random_platform_version();
+        assert_invalid_transition(
+            fixture.verify_from_producer(&proof, &transition, &inactive, &active),
+            "a format version 1 transition proved where the format is inactive",
+        );
+        assert_invalid_transition(
+            fixture.verify_from_producer(&proof, &transition, &active, &inactive),
+            "a format version 1 transition verified where the format is inactive",
+        );
+        fixture
+            .verify_from_producer(&proof, &transition, &active, &active)
+            .expect("expected the fixed amount to verify where both versions execute the format");
     }
 }
 

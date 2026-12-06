@@ -14,7 +14,7 @@ use dpp::data_contract::associated_token::token_configuration::accessors::v0::To
 use dpp::data_contract::associated_token::token_configuration::validate_token_configurations;
 use dpp::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Getters;
 use dpp::data_contract::config::v2::DataContractConfigGettersV2;
-use dpp::data_contract::document_type::action_fees::DocumentActionFees;
+use dpp::data_contract::serialized_version::RequiredSinceAtCreation;
 use dpp::identifier::Identifier;
 use dpp::state_transition::data_contract_create_transition::accessors::{
     DataContractCreateTransitionAccessorsV0, DataContractCreateTransitionAccessorsV1,
@@ -26,9 +26,6 @@ use dpp::version::PlatformVersion;
 use std::collections::BTreeSet;
 
 use super::v1::DataContractCreateStateTransitionBasicStructureValidationV1;
-
-const PROPERTIES: &str = "properties";
-const REQUIRED_SINCE: &str = "requiredSince";
 
 pub(in crate::execution::validation::state_transition::state_transitions::data_contract_create) trait DataContractCreateStateTransitionBasicStructureValidationV2
 {
@@ -59,49 +56,34 @@ impl DataContractCreateStateTransitionBasicStructureValidationV2 for DataContrac
         // but banned: requiredness changes must arrive with the update that
         // creates the version they name.
         //
-        // This raw-JSON scan is an early, cheap rejection only — it cannot
-        // see an annotation reached through a `$defs` `$ref`. The
+        // This scan of the carried contract is an early, cheap rejection only:
+        // it cannot see an annotation reached through a `$defs` `$ref`. The
         // authoritative enforcement is
         // `validate_required_since_within_contract_version` in dpp, which
         // runs on the *parsed* properties (references resolved) whenever the
         // contract is built from its serialized form, including this
-        // transition's transform into action.
-        for (document_type_name, schema) in self.data_contract().document_schemas() {
-            let Some(properties) = schema
-                .get_optional_value(PROPERTIES)
-                .ok()
-                .flatten()
-                .and_then(|properties| properties.as_map())
-            else {
-                continue;
-            };
-
-            for (property_name, property_schema) in properties {
-                let Some(required_since) = property_schema
-                    .as_map()
-                    .and_then(|map| {
-                        map.iter()
-                            .find(|(key, _)| key.as_text() == Some(REQUIRED_SINCE))
-                    })
-                    .and_then(|(_, value)| value.as_integer::<u32>())
-                else {
-                    continue;
-                };
-
-                if required_since != 1 {
-                    return Ok(SimpleConsensusValidationResult::new_with_error(
-                        DataContractInvalidRequiredFieldsUpdateError::new(
-                            document_type_name.clone(),
-                            format!(
-                                "property '{}' of a newly created contract cannot carry requiredSince {} — a fresh contract is version 1",
-                                property_name.as_text().unwrap_or_default(),
-                                required_since
-                            ),
-                        )
-                        .into(),
-                    ));
-                }
-            }
+        // transition's transform into action. The scan reads the raw schemas
+        // of format versions 0 and 1 as it always did, and the typed
+        // definitions of format version 3 with the same answer.
+        if let Some(RequiredSinceAtCreation {
+            document_type_name,
+            property_name,
+            required_since,
+        }) = self
+            .data_contract()
+            .first_property_required_since_after_creation()
+        {
+            return Ok(SimpleConsensusValidationResult::new_with_error(
+                DataContractInvalidRequiredFieldsUpdateError::new(
+                    document_type_name.clone(),
+                    format!(
+                        "property '{}' of a newly created contract cannot carry requiredSince {} — a fresh contract is version 1",
+                        property_name,
+                        required_since
+                    ),
+                )
+                .into(),
+            ));
         }
 
         // Contract groups (version 1 transitions; a version 0 transition carries none).
@@ -131,25 +113,21 @@ impl DataContractCreateStateTransitionBasicStructureValidationV2 for DataContrac
         // Contract moderation: a config that declares it must be well formed (a list or a
         // document type moderators can delete, a non-empty moderator set within the limit, and
         // an elected declaration within its bounds and naming document types of the contract).
-        // That the named moderators exist is checked against the state.
-        if let Some(moderation) = self.data_contract().config().moderation() {
-            let result = moderation.validate(
-                self.data_contract().document_schemas(),
-                network_type,
-                platform_version,
-            )?;
-            if !result.is_valid() {
-                return Ok(result);
-            }
+        // That the named moderators exist is checked against the state. A contract declaring no
+        // moderation passes.
+        let result = self
+            .data_contract()
+            .validate_moderation_declaration(network_type, platform_version)?;
+        if !result.is_valid() {
+            return Ok(result);
         }
 
         // Document action fees: a document type may only charge for the moderators when the
         // contract declares moderation, since the moderation team is who that pot is for.
         if self.data_contract().config().moderation().is_none() {
-            if let Some(document_type_name) =
-                DocumentActionFees::first_document_type_charging_moderators(
-                    self.data_contract().document_schemas(),
-                )
+            if let Some(document_type_name) = self
+                .data_contract()
+                .first_document_type_charging_moderators()
             {
                 return Ok(SimpleConsensusValidationResult::new_with_error(
                     DocumentActionFeesWithoutModerationError::new(document_type_name.clone())
@@ -243,7 +221,7 @@ fn contract_group_basic_structure_error(
             match &membership.member {
                 ContractGroupMember::Contract => {}
                 ContractGroupMember::DocumentType(document_type_name) => {
-                    if !contract.document_schemas().contains_key(document_type_name) {
+                    if !contract.has_document_type(document_type_name) {
                         return Some(
                             ContractGroupMemberNotInContractError::new(
                                 contract.id(),
@@ -322,7 +300,8 @@ mod tests {
     fn create_transition_with_required_since(
         required_since: u32,
     ) -> (DataContractCreateTransition, &'static PlatformVersion) {
-        let platform_version = PlatformVersion::latest();
+        // Generation 2 is the generation protocol version 14 selects
+        let platform_version = PlatformVersion::get(14).expect("expected protocol version 14");
         let identity_nonce = IdentityNonce::default();
 
         let data_contract =
@@ -494,7 +473,8 @@ mod tests {
     // moderation has none: the credits could never be claimed.
     #[test]
     fn should_reject_a_moderators_action_fee_on_a_contract_without_moderation() {
-        let platform_version = PlatformVersion::latest();
+        // Generation 2 is the generation protocol version 14 selects
+        let platform_version = PlatformVersion::get(14).expect("expected protocol version 14");
         let transition = create_transition_with_action_fees(
             platform_value!({"create": {"owner": 5_u64, "moderators": 10_u64}}),
             false,
@@ -515,7 +495,8 @@ mod tests {
 
     #[test]
     fn should_accept_action_fees_the_contract_can_pay_out() {
-        let platform_version = PlatformVersion::latest();
+        // Generation 2 is the generation protocol version 14 selects
+        let platform_version = PlatformVersion::get(14).expect("expected protocol version 14");
         // An owner fee needs no moderation, and a moderators fee is fine once it is declared.
         for (action_fees, moderated) in [
             (platform_value!({"create": {"owner": 5_u64}}), false),
@@ -535,7 +516,8 @@ mod tests {
 
     #[test]
     fn should_reject_a_pre_programmed_release_totalling_over_the_limit() {
-        let platform_version = PlatformVersion::latest();
+        // Generation 2 is the generation protocol version 14 selects
+        let platform_version = PlatformVersion::get(14).expect("expected protocol version 14");
         let over_limit_releases: [&[TokenAmount]; 2] = [
             &[i64::MAX as TokenAmount + 1],
             &[i64::MAX as TokenAmount, 1],
@@ -563,7 +545,8 @@ mod tests {
 
     #[test]
     fn should_accept_a_pre_programmed_release_totalling_the_limit() {
-        let platform_version = PlatformVersion::latest();
+        // Generation 2 is the generation protocol version 14 selects
+        let platform_version = PlatformVersion::get(14).expect("expected protocol version 14");
 
         let transition = create_transition_with_pre_programmed_releases(
             &[&[i64::MAX as TokenAmount - 1, 1]],

@@ -9,13 +9,16 @@ mod identity_based_queries;
 mod prefunded_specialized_balances;
 mod private_document_entries;
 mod proofs;
-mod response_metadata;
+pub(crate) mod response_metadata;
 mod service;
 mod shielded;
 mod system;
 mod token_queries;
 mod validator_queries;
 mod voting;
+
+#[cfg(test)]
+mod contract_cache_tests;
 
 use crate::error::query::QueryError;
 
@@ -152,14 +155,7 @@ pub(crate) mod tests {
 
         platform
             .drive
-            .apply_drive_operations(
-                vec![operation],
-                true,
-                &block_info,
-                None,
-                platform_version,
-                None,
-            )
+            .apply_drive_operations(vec![operation], true, &block_info, None, platform_version)
             .expect("expected to apply drive operations");
     }
 
@@ -263,7 +259,6 @@ pub(crate) mod tests {
                 &BlockInfo::genesis(),
                 None,
                 platform_version,
-                None,
             )
             .expect("expected to remove the post");
     }
@@ -291,14 +286,7 @@ pub(crate) mod tests {
 
         platform
             .drive
-            .apply_drive_operations(
-                vec![operation],
-                true,
-                &block_info,
-                None,
-                platform_version,
-                None,
-            )
+            .apply_drive_operations(vec![operation], true, &block_info, None, platform_version)
             .expect("expected to apply drive operations");
     }
 

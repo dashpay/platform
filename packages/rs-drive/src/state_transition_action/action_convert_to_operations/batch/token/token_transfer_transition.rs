@@ -47,7 +47,7 @@ impl DriveHighLevelBatchOperationConverter for TokenTransferTransitionAction {
                     },
                 )];
 
-                // A random transfer (protocol version 15) moves the most it moves from the
+                // A random transfer (protocol version 17) moves the most it moves from the
                 // sender into a reservation and pays the recipient once the block's random
                 // beacon is known (`Drive::settle_random_token_amounts`), and its history holds
                 // the range's minimum until then. Only a version 1 transfer carries a random minimum amount,
@@ -62,6 +62,7 @@ impl DriveHighLevelBatchOperationConverter for TokenTransferTransitionAction {
                                 sender_id: owner_id,
                                 recipient_id,
                                 identity_contract_nonce,
+                                minimum,
                                 maximum: amount,
                             },
                         ));

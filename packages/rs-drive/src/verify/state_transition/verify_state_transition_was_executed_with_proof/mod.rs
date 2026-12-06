@@ -21,8 +21,11 @@ impl Drive {
     /// [`StateTransitionProofOutcome::ExecutionProved`]. For the transition
     /// families whose proof format cannot establish request-specific
     /// completion (balance top-ups, credit transfers and withdrawals,
-    /// address funds movements, shields, and no-history token
-    /// burn/mint/transfer), the proof only authenticates the affected keys'
+    /// address funds movements, shields, no-history token
+    /// burn/mint/transfer, contract updates, and contract creates carrying
+    /// typed definitions, which a create of the same id carrying schemas
+    /// before protocol version 16 leaves the same contract as), the proof
+    /// only authenticates the affected keys'
     /// state at the committed block, and the outcome is
     /// [`StateTransitionProofOutcome::AffectedState`]: a height-pinned
     /// snapshot (keys derived from the transition, values as of the proof's
@@ -79,10 +82,12 @@ impl Drive {
     ///
     /// The caller's `platform_version` selects the generation of this method and every
     /// rule inside it, so a producer's version cannot lower them. `query_platform_version`
-    /// selects only the layout the producer proved: whether the proof of an owned,
-    /// fee-paying transition carries the owner's credit balance, which the producer's
-    /// `prove_state_transition` generation decides. The caller must authenticate the
-    /// producer version together with the resulting root.
+    /// selects only the layout the producer proved. Its `prove_state_transition` generation
+    /// decides whether an owned, fee-paying transition carries the owner's credit balance;
+    /// `document_history_storage_layout` selects the document history layout. It also tells
+    /// whether the producer executes a token transfer or mint of format version 1 at all
+    /// (`random_token_amount`): one is refused unless both versions do. The caller must
+    /// authenticate the producer version together with the resulting root.
     ///
     /// # Parameters
     ///
@@ -97,8 +102,8 @@ impl Drive {
     /// The root hash of the proof and the verified outcome, as for
     /// [`Self::verify_state_transition_was_executed_with_proof`]. A generation this build
     /// does not know, of this method in the caller's version or of
-    /// `prove_state_transition` in the producer's, is reported as
-    /// [`DriveError::UnknownVersionMismatch`] naming that method.
+    /// `prove_state_transition` or `document_history_storage_layout` in the producer's,
+    /// is reported as [`DriveError::UnknownVersionMismatch`] naming that method.
     pub fn verify_state_transition_was_executed_with_proof_for_query_version(
         state_transition: &StateTransition,
         block_info: &BlockInfo,
@@ -114,8 +119,8 @@ impl Drive {
             .state_transition
             .verify_state_transition_was_executed_with_proof
         {
-            // Generations 0 and 1 run the same checks. The layout comes from the
-            // producer's `prove_state_transition` generation, so either one verifies a
+            // Generations 0 and 1 run the same checks. The owner-balance layout comes from
+            // the producer's `prove_state_transition` generation, so either one verifies a
             // proof from any producer whose prover generation this build knows; an
             // unknown prover generation is refused. Protocol versions 1 to 13 select
             // verifier and prover generation 0, and protocol versions from 14 select 1
@@ -127,12 +132,105 @@ impl Drive {
                 proof,
                 known_contracts_provider_fn,
                 Self::proof_carries_owner_balance(query_platform_version)?,
+                Self::proof_document_history_layout(query_platform_version)?,
+                Self::producer_registers_contracts_from_definitions(query_platform_version)?,
+                query_platform_version
+                    .dpp
+                    .state_transition_serialization_versions
+                    .random_token_amount
+                    .is_some(),
                 platform_version,
             ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "verify_state_transition_was_executed_with_proof".to_string(),
                 known_versions: vec![0, 1],
                 received: version,
+            })),
+        }
+    }
+
+    /// The root hash the proof of a contract create or update computes to, with no contract
+    /// built, and `None` for a transition of any other kind.
+    ///
+    /// [`Self::verify_state_transition_was_executed_with_proof_for_query_version`] builds
+    /// the contract such a proof carries before it returns, so before its caller can check
+    /// the root hash against a signed one. A caller that checks the root itself calls this
+    /// first, checks the root it gives, and verifies the proof after: the contract is then
+    /// built from a proof the network signed. The proof of such a transition is read twice,
+    /// the first time for its root alone.
+    ///
+    /// The versions are those of
+    /// [`Self::verify_state_transition_was_executed_with_proof_for_query_version`], and the
+    /// same generation of the method reads the proof, as the same layout.
+    pub fn verify_state_transition_proof_root_before_contract_build(
+        state_transition: &StateTransition,
+        proof: &[u8],
+        query_platform_version: &PlatformVersion,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<RootHash>, Error> {
+        match platform_version
+            .drive
+            .methods
+            .verify
+            .state_transition
+            .verify_state_transition_was_executed_with_proof
+        {
+            0 | 1 => Drive::verify_state_transition_proof_root_before_contract_build_v0(
+                state_transition,
+                proof,
+                Self::proof_carries_owner_balance(query_platform_version)?,
+                platform_version,
+            ),
+            // The generation read is that of the verification this is the first step of,
+            // so an unknown one is reported under its name, as the verification reports it
+            version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method: "verify_state_transition_was_executed_with_proof".to_string(),
+                known_versions: vec![0, 1],
+                received: version,
+            })),
+        }
+    }
+
+    /// Whether a producer at `query_platform_version` registers a contract from a create
+    /// carrying typed definitions (contract format version 3, from protocol version 16). The
+    /// contract such a producer proves may have been registered by a create carrying
+    /// definitions or, before that version, by one of the same owner and nonce carrying
+    /// schemas, and the proof does not say which. A producer whose transitions carry formats
+    /// 0 or 1 registers from schemas alone. A format this build does not know is refused, as
+    /// an unknown layout of the producer's is.
+    fn producer_registers_contracts_from_definitions(
+        query_platform_version: &PlatformVersion,
+    ) -> Result<bool, Error> {
+        match query_platform_version
+            .dpp
+            .contract_versions
+            .contract_transition_serialization_version
+        {
+            0 | 1 => Ok(false),
+            3 => Ok(true),
+            received => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method: "contract_transition_serialization_version".to_string(),
+                known_versions: vec![0, 1, 3],
+                received,
+            })),
+        }
+    }
+
+    /// The producer's document history storage layout, restricted to supported layouts.
+    fn proof_document_history_layout(
+        query_platform_version: &PlatformVersion,
+    ) -> Result<u16, Error> {
+        match query_platform_version
+            .drive
+            .methods
+            .document
+            .document_history_storage_layout
+        {
+            layout @ (0 | 1) => Ok(layout),
+            received => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method: "document_history_storage_layout".to_string(),
+                known_versions: vec![0, 1],
+                received,
             })),
         }
     }
@@ -163,9 +261,114 @@ impl Drive {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::query::{SingleDocumentDriveQuery, SingleDocumentDriveQueryContestedStatus};
     use dpp::state_transition::state_transitions::identity::identity_credit_transfer_transition::IdentityCreditTransferTransition;
     use dpp::state_transition::state_transitions::identity::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
     use dpp::version::PlatformVersion;
+    use grovedb::PathQuery;
+
+    #[test]
+    fn should_reject_an_unknown_authenticated_document_history_layout() {
+        let mut producer = PlatformVersion::latest().clone();
+        producer
+            .drive
+            .methods
+            .document
+            .document_history_storage_layout = 2;
+        assert!(matches!(Drive::proof_document_history_layout(&producer),
+            Err(Error::Drive(DriveError::UnknownVersionMismatch { method, received: 2, .. }))
+                if method == "document_history_storage_layout"));
+    }
+
+    #[test]
+    fn should_say_which_producers_register_contracts_from_definitions() {
+        for protocol_version in 1..=PlatformVersion::latest().protocol_version {
+            let producer = PlatformVersion::get(protocol_version).expect("expected the version");
+            assert_eq!(
+                Drive::producer_registers_contracts_from_definitions(producer)
+                    .expect("expected a known contract transition format"),
+                protocol_version >= 16,
+                "protocol version {protocol_version}"
+            );
+        }
+        // A format this build does not know, the reserved 2 and one past the last, is refused
+        for unknown in [2, 4] {
+            let mut producer = PlatformVersion::latest().clone();
+            producer
+                .dpp
+                .contract_versions
+                .contract_transition_serialization_version = unknown;
+            assert!(
+                matches!(
+                    Drive::producer_registers_contracts_from_definitions(&producer),
+                    Err(Error::Drive(DriveError::UnknownVersionMismatch { method, received, .. }))
+                        if method == "contract_transition_serialization_version"
+                            && received == unknown
+                ),
+                "format {unknown}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_preserve_execution_queries_for_every_released_caller_and_producer() {
+        for caller in 1..=15 {
+            let caller_version = PlatformVersion::get(caller).expect("released caller");
+            for producer in 1..=15 {
+                let producer_version = PlatformVersion::get(producer).expect("released producer");
+                for keeps_history in [false, true] {
+                    for contested_status in [
+                        SingleDocumentDriveQueryContestedStatus::NotContested,
+                        SingleDocumentDriveQueryContestedStatus::Contested,
+                    ] {
+                        let query = SingleDocumentDriveQuery {
+                            contract_id: [1; 32],
+                            document_type_name: "note".to_string(),
+                            document_type_keeps_history: keeps_history,
+                            document_id: [2; 32],
+                            block_time_ms: None,
+                            contested_status,
+                        };
+                        let mut query_version = caller_version.clone();
+                        query_version
+                            .drive
+                            .methods
+                            .document
+                            .document_history_storage_layout =
+                            Drive::proof_document_history_layout(producer_version).unwrap();
+                        let mut old_query = query.construct_path_query(&query_version).unwrap();
+                        let mut producer_query =
+                            query.construct_path_query(producer_version).unwrap();
+                        assert_eq!(
+                            old_query, producer_query,
+                            "caller {caller}, producer {producer}"
+                        );
+
+                        if producer_version.drive.methods.prove.prove_state_transition == 1 {
+                            old_query.query.limit = None;
+                            producer_query.query.limit = None;
+                            let balance_query = Drive::identity_balance_query(&[3; 32]);
+                            let old_merged = PathQuery::merge(
+                                vec![&old_query, &balance_query],
+                                &caller_version.drive.grove_version,
+                            )
+                            .unwrap();
+                            let producer_merged = PathQuery::merge(
+                                vec![&producer_query, &balance_query],
+                                &producer_version.drive.grove_version,
+                            )
+                            .unwrap();
+                            assert_eq!(
+                                old_merged, producer_merged,
+                                "caller {caller}, producer {producer}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn test_verify_state_transition_was_executed_with_proof_unknown_version_mismatch() {
         let mut platform_version = PlatformVersion::latest().clone();

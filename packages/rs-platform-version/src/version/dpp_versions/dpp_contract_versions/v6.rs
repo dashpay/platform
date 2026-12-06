@@ -43,6 +43,8 @@ pub const CONTRACT_VERSIONS_V6: DPPContractVersions = DPPContractVersions {
         default_current_version: 1,
     },
     contract_storage_serialization_version: 1,
+    contract_transition_serialization_version: 1,
+    contract_client_serialization_version: 0,
     contract_storage_document_type_version: 0,
     contract_structure_version: 1,
     created_data_contract_structure: 0,
@@ -67,6 +69,10 @@ pub const CONTRACT_VERSIONS_V6: DPPContractVersions = DPPContractVersions {
         validate_moderation_config: 0,
         equal_ignoring_time_fields: 0,
         registration_cost: 2, // changed: charges the once-per-identity token distribution surcharge
+        validate_schema_patterns: None,
+        validate_no_transient_summed_property: None,
+        validate_gained_requirements: None,
+        validate_compiled_size: 0,
     },
     document_type_versions: DocumentTypeVersions {
         index_versions: DocumentTypeIndexVersions {
@@ -75,6 +81,8 @@ pub const CONTRACT_VERSIONS_V6: DPPContractVersions = DPPContractVersions {
         class_method_versions: DocumentTypeClassMethodVersions {
             try_from_schema: 3, // changed: parser generation 3 — generation 2 plus the ranked index keywords
             create_document_types_from_document_schemas: 1,
+            try_from_definition: None,
+            create_document_types_from_definitions: None,
         },
         structure_version: 0,
         schema: DocumentTypeSchemaVersions {
@@ -92,6 +100,7 @@ pub const CONTRACT_VERSIONS_V6: DPPContractVersions = DPPContractVersions {
             parse_property_constraints: Some(0), // changed: the meta-schema v3 `propertyConstraints` doctype keyword (named comparisons between integer expressions over the document's properties) is parsed onto the document type and the properties it reads are checked; None before this version means the keyword is ignored, as it was before it existed
             validation_schema: None,
             parse_private_document: None,
+            parse_contested_documents_resolution: None,
             apply_generated_from: Some(0), // changed: the meta-schema v3 `generatedFrom` keyword (a string property whose value a built-in function generates from other properties of the same document) is parsed onto the property and the properties it reads are checked at registration; None before this version means the keyword is ignored, as it was before it existed
             random_generated_from: None,
             expand_property_type_shorthands: Some(0), // new: a property schema of `"type": "identifier"`, or `"type": "bytes"` with a `size`, is read as the byte array it stands for, before the meta-schema, the parser and the document validator see it; the contract is stored as sent. None before this version leaves the schema as sent, which every earlier meta-schema refuses

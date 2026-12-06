@@ -1,17 +1,20 @@
+import { Flags } from '@oclif/core';
 import { Listr } from 'listr2';
 import GroupBaseCommand from '../../oclif/command/GroupBaseCommand.js';
 import MuteOneLineError from '../../oclif/errors/MuteOneLineError.js';
+import isServiceBuildRequired from '../../util/isServiceBuildRequired.js';
+import printUnwrapped from '../../oclif/errors/printUnwrapped.js';
 
 export default class GroupRestartCommand extends GroupBaseCommand {
   static description = 'Restart group nodes';
 
   static flags = {
     ...GroupBaseCommand.flags,
-    safe: {
+    safe: Flags.boolean({
       char: 's',
       description: 'wait for dkg before stop',
       default: false,
-    },
+    }),
   };
 
   /**
@@ -20,7 +23,9 @@ export default class GroupRestartCommand extends GroupBaseCommand {
    * @param {DockerCompose} dockerCompose
    * @param {stopNodeTask} stopNodeTask
    * @param {startGroupNodesTask} startGroupNodesTask
+   * @param {buildServicesTask} buildServicesTask
    * @param {Config[]} configGroup
+   * @param {assertPlatformCanStart} assertPlatformCanStart
    * @return {Promise<void>}
    */
   async runWithDependencies(
@@ -32,9 +37,26 @@ export default class GroupRestartCommand extends GroupBaseCommand {
     dockerCompose,
     stopNodeTask,
     startGroupNodesTask,
+    buildServicesTask,
     configGroup,
+    assertPlatformCanStart,
   ) {
+    // Every member before any is stopped: a restart that cannot start again
+    // would leave the group down.
+    try {
+      await configGroup.reduce(
+        (checked, config) => checked.then(() => assertPlatformCanStart(config)),
+        Promise.resolve(),
+      );
+    } catch (e) {
+      throw printUnwrapped(e);
+    }
+
     const groupName = configGroup[0].get('group');
+
+    // Stop reverses the group passed to start. Use the same member start
+    // would have selected for its build.
+    const buildConfig = configGroup.findLast(isServiceBuildRequired);
 
     const tasks = new Listr(
       {
@@ -42,11 +64,37 @@ export default class GroupRestartCommand extends GroupBaseCommand {
         task: async () => (
           new Listr([
             {
+              // An image built from local sources is in no registry, so the
+              // pull below cannot confirm it. Building before the group is
+              // stopped is what keeps a build failure from leaving it down
+              enabled: () => Boolean(buildConfig),
+              title: 'Build services',
+              task: (ctx) => {
+                // The group start builds the same images, and would otherwise
+                // repeat the whole build on every restart
+                ctx.skipBuildServices = true;
+
+                return buildServicesTask(buildConfig);
+              },
+            },
+            {
+              // Every node's images must be fetched before the first node is
+              // stopped, otherwise a failed pull leaves the group stopped
+              title: 'Pull missing images',
+              task: (ctx, task) => dockerCompose.pullMissingImages(configGroup, {
+                onProgress: (message) => {
+                  // eslint-disable-next-line no-param-reassign
+                  task.output = message;
+                },
+              }),
+            },
+            {
               title: 'Stop nodes',
               task: () => (
                 // So we stop the miner first, as there's a chance that MNs will get banned
                 // if the miner is still running when stopping them
                 new Listr(configGroup.reverse().map((config) => ({
+                  title: `Stop ${config.getName()} node`,
                   task: () => stopNodeTask(config),
                 })))
               ),

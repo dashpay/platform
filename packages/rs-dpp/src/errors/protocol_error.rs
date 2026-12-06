@@ -15,7 +15,7 @@ use crate::document::errors::*;
 ))]
 use crate::state_transition::errors::InvalidIdentityPublicKeyTypeError;
 
-#[cfg(all(feature = "state-transitions", feature = "validation"))]
+#[cfg(feature = "state-transitions")]
 use crate::state_transition::errors::StateTransitionError;
 
 #[cfg(any(
@@ -118,7 +118,7 @@ pub enum ProtocolError {
     #[error(transparent)]
     DataContractError(#[from] DataContractError),
 
-    #[cfg(all(feature = "state-transitions", feature = "validation"))]
+    #[cfg(feature = "state-transitions")]
     #[error(transparent)]
     StateTransitionError(#[from] StateTransitionError),
 
@@ -163,6 +163,29 @@ pub enum ProtocolError {
 
     #[error("Shielded transaction build error: {0}")]
     ShieldedBuildError(String),
+
+    /// A private document type's `entrySize` is smaller than its largest payload needs in the
+    /// standard private document envelope. The chain registers such a type, but clients refuse to.
+    #[error(
+        "private document type {document_type_name} takes entries of {entry_size} bytes, fewer than \
+         the {minimum_entry_size} its largest payload needs in the private document envelope"
+    )]
+    PrivateDocumentEntrySizeTooSmall {
+        document_type_name: String,
+        entry_size: u32,
+        minimum_entry_size: u32,
+    },
+
+    /// A property of a private document type sets no largest value, so no entry size holds every
+    /// payload of the type.
+    #[error(
+        "property {property_name} of private document type {document_type_name} sets no largest \
+         value, so no entry size holds every payload"
+    )]
+    UnboundedPrivateDocumentProperty {
+        document_type_name: String,
+        property_name: String,
+    },
 
     #[error("Not supported Error: {0}")]
     NotSupported(String),
@@ -294,6 +317,11 @@ pub enum ProtocolError {
 
     #[error("Private key wrong size: expected 32, got {got}")]
     PrivateKeySizeError { got: u32 },
+
+    /// A private key that is not the size its key type takes, for a key type whose private
+    /// key is not 32 bytes: an ML-KEM key's is its 64 byte seed.
+    #[error("Private key wrong size for its key type: expected {expected}, got {got}")]
+    PrivateKeyWrongSizeError { expected: u32, got: u32 },
 
     #[error("Private key invalid error: {0}")]
     InvalidBLSPrivateKeyError(String),

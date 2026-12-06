@@ -3,6 +3,13 @@ pub mod action_fees;
 mod property;
 pub use property::*;
 pub mod class_methods;
+pub mod definition;
+mod held_definition;
+#[cfg(test)]
+pub(crate) use held_definition::{definitions_written_back, write_backs};
+pub use held_definition::{
+    ContractSchemaDefinitions, HeldAsSchemas, HeldDefinition, HeldSchemaDefinitions, HeldSchemaDefs,
+};
 mod index;
 mod index_only_delete_values;
 pub mod methods;
@@ -14,8 +21,14 @@ pub mod property_constraints;
 pub use index_level::IndexLevel;
 pub use index_level::IndexLevelTypeInfo;
 pub use index_level::IndexType;
-pub use private_document::PrivateDocumentConfig;
 pub(crate) use private_document::PRIVATE_DOCUMENT_TYPE_KEYWORDS;
+pub use private_document::{
+    decode_private_document_payload, encode_private_document_payload,
+    largest_private_document_payload_size, minimum_private_document_entry_size,
+    validate_private_document_entry_size, PrivateDocumentConfig,
+    PRIVATE_DOCUMENT_ENVELOPE_V1_BODY_HEADER_BYTES, PRIVATE_DOCUMENT_ENVELOPE_V1_OVERHEAD_BYTES,
+    PRIVATE_DOCUMENT_ENVELOPE_V1_WRAPPER_BYTES,
+};
 
 #[cfg(feature = "random-documents")]
 pub mod random_document;
@@ -23,7 +36,9 @@ pub mod restricted_creation;
 pub mod schema;
 pub mod serialized_version;
 
+mod summed_properties;
 mod token_costs;
+pub(in crate::data_contract) mod typed_update_rule;
 mod validate_required_since_within_contract_version;
 pub(crate) use validate_required_since_within_contract_version::validate_required_since_within_contract_version;
 pub mod v0;
@@ -51,6 +66,13 @@ pub const DEFAULT_HASH_SIZE: usize = 32;
 pub const DEFAULT_FLOAT_SIZE: usize = 8;
 pub const EMPTY_TREE_STORAGE_SIZE: usize = 33;
 pub const MAX_INDEX_SIZE: usize = 255;
+/// The longest base 58 text an identifier written as text can decode to an index key from:
+/// every longer one decodes to more than [`MAX_INDEX_SIZE`] bytes. A text of n characters, z of
+/// them leading `1`s, decodes to z zero bytes and the bytes of a number of at least
+/// 58^(n - z - 1); a `1` takes a byte of its own and any other character less than one, so the
+/// fewest bytes n characters decode to is the length of 58^(n - 1). 58^349 is past 256^255,
+/// and 58^348, the 349 characters `2` and `1` 348 times, is 255 bytes.
+pub const MAX_BASE58_INDEX_KEY_LENGTH: usize = 349;
 pub const STORAGE_FLAGS_SIZE: usize = 2;
 /// Worst-case byte length of the contract-version stamp written by document
 /// serialization format 3: a u32 varint.
@@ -64,6 +86,7 @@ pub(crate) mod property_names {
     pub const DOCUMENTS_MUTABLE: &str = "documentsMutable";
 
     pub const CAN_BE_DELETED: &str = "canBeDeleted";
+    pub const CAN_BE_ERASED: &str = "canBeErased";
     /// The `canBeDeleted` value saying a document leaves state only when a
     /// `refersTo` with `consume` deletes it, never by its owner's delete.
     /// Meta-schema v3+ (protocol version 14).
@@ -80,6 +103,7 @@ pub(crate) mod property_names {
     pub const INDICES: &str = "indices";
     pub const NULL_SEARCHABLE: &str = "nullSearchable";
     pub const PROPERTIES: &str = "properties";
+    pub const ADDITIONAL_PROPERTIES: &str = "additionalProperties";
     pub const POSITION: &str = "position";
     pub const REQUIRED: &str = "required";
     pub const REQUIRED_SINCE: &str = "requiredSince";
@@ -168,6 +192,10 @@ pub(crate) mod property_names {
     pub const CONTRACT_ID: &str = "contractId";
     pub const DOCUMENT_TYPE: &str = "documentType";
     pub const KEY_ID_PROPERTY: &str = "keyIdProperty";
+    /// What the document type a dynamic reference names must look like: named slots, each
+    /// describing a property it must have, and which of them must be filled (protocol
+    /// version 15).
+    pub const DOCUMENT_TYPE_REQUIREMENTS: &str = "documentTypeRequirements";
     /// `identityPublicKey` reference on the key id property itself: whose key
     /// the value names (`"$ownerId"`, the writer). Takes the place of
     /// [`KEY_ID_PROPERTY`]; a declaration carries one or the other.

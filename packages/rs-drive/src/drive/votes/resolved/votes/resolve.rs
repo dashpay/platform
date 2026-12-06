@@ -49,6 +49,11 @@ pub trait VoteResolver {
 const YES_NO_VOTE_NOT_RESOLVED: &str =
     "a yes/no vote is resolved with its previous answer, by transform_into_action";
 
+/// A vote on an emergency switch is not resolved here either, for the same reason:
+/// transform_into_action v2 builds its action with how many times the evonode changed its flip.
+const EMERGENCY_SWITCH_VOTE_NOT_RESOLVED: &str =
+    "a vote on an emergency switch is resolved with its change count, by transform_into_action";
+
 impl VoteResolver for Vote {
     fn resolve(
         &self,
@@ -62,6 +67,9 @@ impl VoteResolver for Vote {
             )),
             Vote::YesNoVote(_) => Err(Error::Drive(DriveError::CorruptedCodeExecution(
                 YES_NO_VOTE_NOT_RESOLVED,
+            ))),
+            Vote::EmergencySwitchVote(_) => Err(Error::Drive(DriveError::CorruptedCodeExecution(
+                EMERGENCY_SWITCH_VOTE_NOT_RESOLVED,
             ))),
         }
     }
@@ -78,6 +86,9 @@ impl VoteResolver for Vote {
             )),
             Vote::YesNoVote(_) => Err(Error::Drive(DriveError::CorruptedCodeExecution(
                 YES_NO_VOTE_NOT_RESOLVED,
+            ))),
+            Vote::EmergencySwitchVote(_) => Err(Error::Drive(DriveError::CorruptedCodeExecution(
+                EMERGENCY_SWITCH_VOTE_NOT_RESOLVED,
             ))),
         }
     }

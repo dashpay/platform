@@ -45,6 +45,7 @@ use zeroize::Zeroizing;
 use crate::broadcaster::{SpvBroadcaster, TransactionBroadcaster};
 use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::manager::AssetLockManager;
+use crate::wallet::core::WalletGeneration;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 
 /// Default gap limit for identity discovery scanning.
@@ -508,6 +509,11 @@ pub struct IdentityWallet<B: TransactionBroadcaster + ?Sized = SpvBroadcaster> {
     /// adapter and the DashPay rescan reconcile. See
     /// [`DurableCursors`](crate::changeset::DurableCursors).
     pub(crate) durable_cursors: crate::changeset::DurableCursors,
+    /// The wallet generation this handle belongs to: a public contact
+    /// request is sent only while it is the live one, under its lifecycle
+    /// gate, so a send started on a wallet since removed and re-created under
+    /// the same id never publishes or records on the replacement.
+    pub(crate) generation: Arc<WalletGeneration>,
     /// Broadcaster for DashPay payment transactions. Distinct from the
     /// asset-lock broadcaster — the asset-lock manager is always
     /// `SpvBroadcaster`-pinned, while this one picks the broadcaster
@@ -520,14 +526,21 @@ pub struct IdentityWallet<B: TransactionBroadcaster + ?Sized = SpvBroadcaster> {
     /// signer-generic `PutDocument` trait) behind two by-value methods
     /// so the call sites stay simple.
     pub(crate) sdk_writer: Arc<super::sdk_writer::SdkWriter>,
+    /// Prevents overlapping erase attempts for a document across cloned handles.
+    pub(crate) document_erase_gate: Arc<super::DocumentEraseGate>,
     /// Serializes DPNS marketplace mutations and sync reconciliation for
     /// this wallet. Every cloned handle shares the same gate.
-    pub(crate) dpns_operation_gate: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) dpns_operation_gate: Arc<super::dpns_marketplace::DpnsOperationGate>,
     /// Bounded ownership-scan cursors, one per wallet identity. This is a
     /// short-lived in-memory optimization; durable marketplace rows remain
     /// the source rendered after process restart.
     pub(crate) dpns_sync_progress:
         Arc<StdMutex<BTreeMap<Identifier, super::dpns_marketplace::DpnsMarketplaceSyncProgress>>>,
+    /// The platform wallet's shielded viewing keys, from which the address a contact
+    /// request carries is derived
+    /// ([`Self::contact_shielded_address`]).
+    #[cfg(feature = "shielded")]
+    pub(crate) contact_shielded_addresses: crate::wallet::shielded::ContactShieldedAddresses,
 }
 
 // Manual `Debug`: the derive would require `B: Debug`, which is not part
@@ -551,15 +564,66 @@ impl<B: TransactionBroadcaster + ?Sized> Clone for IdentityWallet<B> {
             persister: self.persister.clone(),
             sync_fault: Arc::clone(&self.sync_fault),
             durable_cursors: Arc::clone(&self.durable_cursors),
+            generation: Arc::clone(&self.generation),
             broadcaster: Arc::clone(&self.broadcaster),
             sdk_writer: Arc::clone(&self.sdk_writer),
+            document_erase_gate: Arc::clone(&self.document_erase_gate),
             dpns_operation_gate: Arc::clone(&self.dpns_operation_gate),
             dpns_sync_progress: Arc::clone(&self.dpns_sync_progress),
+            #[cfg(feature = "shielded")]
+            contact_shielded_addresses: self.contact_shielded_addresses.clone(),
         }
     }
 }
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
+    /// This handle's wallet in `wm`, the wallet manager under its write lock,
+    /// while it is still this handle's generation: refused, as not found, once
+    /// the wallet was removed, or re-created under its id, since the handle
+    /// was taken. Work that ran without the wallet's lifecycle gate (network
+    /// reads, host key resolution) applies its results through this, so a
+    /// replacement never receives a stale handle's state: the check and the
+    /// write are under the one lock a removal takes.
+    pub(crate) fn current_wallet_info_mut<'w>(
+        &self,
+        wm: &'w mut WalletManager<PlatformWalletInfo>,
+    ) -> Result<&'w mut PlatformWalletInfo, PlatformWalletError> {
+        wm.get_wallet_info_mut(&self.wallet_id)
+            .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))
+    }
+
+    /// [`Self::current_wallet_info_mut`] for reading: this handle's wallet and
+    /// its info while it is still this handle's generation, else `None`.
+    pub(crate) fn current_wallet_and_info<'w>(
+        &self,
+        wm: &'w WalletManager<PlatformWalletInfo>,
+    ) -> Option<(&'w Wallet, &'w PlatformWalletInfo)> {
+        wm.get_wallet_and_info(&self.wallet_id)
+            .filter(|(_, info)| Arc::ptr_eq(&info.generation, &self.generation))
+    }
+
+    /// [`Self::current_wallet_info_mut`], for a read: under the manager's
+    /// read lock.
+    pub(crate) fn current_wallet_info<'w>(
+        &self,
+        wm: &'w WalletManager<PlatformWalletInfo>,
+    ) -> Result<&'w PlatformWalletInfo, PlatformWalletError> {
+        wm.get_wallet_info(&self.wallet_id)
+            .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))
+    }
+
+    /// [`Self::current_wallet_info_mut`], with the wallet itself.
+    pub(crate) fn current_wallet_and_info_mut<'w>(
+        &self,
+        wm: &'w mut WalletManager<PlatformWalletInfo>,
+    ) -> Result<(&'w mut Wallet, &'w mut PlatformWalletInfo), PlatformWalletError> {
+        wm.get_wallet_mut_and_info_mut(&self.wallet_id)
+            .filter(|(_, info)| Arc::ptr_eq(&info.generation, &self.generation))
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))
+    }
+
     /// Build the DIP-9 identity authentication derivation path.
     ///
     /// Path format: `m/9'/coin_type'/5'/0'/key_type'/identity_index'/key_id'`
@@ -614,6 +678,26 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             KeyType::BIP13_SCRIPT_HASH => {
                 return Err(PlatformWalletError::InvalidIdentityData(
                     "BIP13_SCRIPT_HASH keys are not supported for signing".to_string(),
+                ));
+            }
+            KeyType::ML_DSA_65 => {
+                return Err(PlatformWalletError::InvalidIdentityData(
+                    "ML_DSA_65 keys are not derived from the wallet".to_string(),
+                ));
+            }
+            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => {
+                return Err(PlatformWalletError::InvalidIdentityData(
+                    "ML-KEM keys are not derived from the wallet and cannot sign".to_string(),
+                ));
+            }
+            KeyType::SLH_DSA_SHA2_128S => {
+                return Err(PlatformWalletError::InvalidIdentityData(
+                    "SLH_DSA_SHA2_128S keys are not derived from the wallet".to_string(),
+                ));
+            }
+            KeyType::ML_DSA_65_HASH256 => {
+                return Err(PlatformWalletError::InvalidIdentityData(
+                    "ML_DSA_65_HASH256 keys are not derived from the wallet".to_string(),
                 ));
             }
         };
@@ -886,7 +970,7 @@ mod tests {
     /// scalar.
     #[test]
     fn connect_keypairs_match_the_pinned_vectors() {
-        use dpp::secp256k1::{PublicKey as SecpPublicKey, SecretKey};
+        use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey as SecretKey;
         use ApplicationKeyPurpose::{Decryption, Encryption};
 
         let rotated = |identity: [u8; 32], contract, purpose, rotation| ConnectKey::AppEncryption {
@@ -958,11 +1042,8 @@ mod tests {
             );
 
             let secret: [u8; 32] = *derived.private_key;
-            let sk = SecretKey::from_secret_bytes(secret).expect("valid scalar");
-            assert_eq!(
-                SecpPublicKey::from_secret_key(&sk).serialize(),
-                derived.public_key
-            );
+            let sk = SecretKey::from_bytes(&secret).expect("valid scalar");
+            assert_eq!(sk.public_key().to_compressed(), derived.public_key);
         }
     }
 

@@ -108,6 +108,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             }
             let lock = TrackedAssetLock {
                 operation_id: None,
+                shielded_recipient: None,
                 out_point,
                 transaction: tx,
                 account_index,
@@ -919,6 +920,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// row still needs a send afterwards, a retry is deferred until the
     /// transport comes up, off this thread. See
     /// [`resume_when_transport_ready`](Self::resume_when_transport_ready).
+    ///
+    /// Whatever ends a resume, an error that leaves the lock tracked and
+    /// unconsumed names it ([`PaymentDelivery::LockHeld`](crate::PaymentDelivery::LockHeld)
+    /// through [`PlatformWalletError::PaymentAlreadyDispatched`]), keeping the
+    /// failed step's diagnostic: the variants named above are then its
+    /// [`dispatched_source`](PlatformWalletError::dispatched_source). An entry
+    /// refusal (the lock not tracked, already consumed) keeps its own class.
     pub async fn resume_asset_lock(
         &self,
         out_point: &OutPoint,
@@ -933,7 +941,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 self.resume_when_transport_ready(*out_point, deferred_from, timeout);
             }
         }
-        result
+        // A lock the failed resume leaves tracked and unconsumed is the way
+        // on, whichever step failed: name it, keeping the step's diagnostic.
+        match result {
+            Ok(resumed) => Ok(resumed),
+            Err(error) => Err(self.resume_error(error, out_point).await),
+        }
     }
 
     /// One resume attempt, with no readiness-deferred retry: what the
@@ -1105,7 +1118,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         if local_finality.is_none() {
             if let Some(cap_error) = match status {
                 AssetLockStatus::Built | AssetLockStatus::Broadcast => {
-                    input_cap_violation(&tx, out_point.vout, self.sdk.version())
+                    input_cap_violation(&tx, self.sdk.version(), true)
                 }
                 AssetLockStatus::InstantSendLocked
                 | AssetLockStatus::ChainLocked
@@ -2224,6 +2237,7 @@ mod tests {
                 out_point,
                 TrackedAssetLock {
                     operation_id: None,
+                    shielded_recipient: None,
                     out_point,
                     transaction: transaction.clone(),
                     account_index: 0,
@@ -2360,6 +2374,7 @@ mod tests {
                     out_point,
                     TrackedAssetLock {
                         operation_id: None,
+                        shielded_recipient: None,
                         out_point,
                         transaction,
                         account_index: 0,
@@ -2432,7 +2447,9 @@ mod tests {
         let (error, status, manager, signer) =
             resume_built_lock_with(Arc::new(AlwaysRejectedBroadcaster)).await;
 
-        let PlatformWalletError::TransactionBroadcastUnconfirmed(reason) = &error else {
+        let PlatformWalletError::TransactionBroadcastUnconfirmed(reason) =
+            error.dispatched_source()
+        else {
             panic!(
                 "a rejection that never dispatched must not be reported as a \
                  definite rejection, whose contract is that the inputs were \
@@ -2573,6 +2590,7 @@ mod tests {
         let restored_wallet = Wallet::new_external_signable(Network::Testnet, wallet_id, accounts);
         let mut restored_info = PlatformWalletInfo {
             observed_input_conflicts: Default::default(),
+            finalized_spends: Default::default(),
             core_wallet: ManagedWalletInfo::from_wallet(&restored_wallet, 0),
             generation: Arc::new(WalletGeneration::new()),
             identity_manager: IdentityManager::new(),
@@ -2580,10 +2598,13 @@ mod tests {
             dpns_name_states: BTreeMap::new(),
             dashpay_backfill: Default::default(),
             rewind_barrier: Default::default(),
+            tracked_collaterals: Default::default(),
+            funding_issuance_floors: Default::default(),
         };
         let out_point = OutPoint::new(tx.txid(), 0);
         let lock = TrackedAssetLock {
             operation_id: None,
+            shielded_recipient: None,
             out_point,
             transaction: tx,
             account_index: 0,
@@ -2861,6 +2882,7 @@ mod tests {
                 self.out_point,
                 TrackedAssetLock {
                     operation_id: None,
+                    shielded_recipient: None,
                     out_point: self.out_point,
                     transaction: self.transaction.clone(),
                     account_index: 0,
@@ -4022,11 +4044,18 @@ mod tests {
 
         assert!(
             matches!(
-                outcome,
+                outcome
+                    .as_ref()
+                    .map_err(PlatformWalletError::dispatched_source),
                 Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_))
             ),
             "expected the unknown-outcome contract, got {outcome:?}"
         );
+        // The row survives in the tracked list; an unknown outcome names no
+        // lock.
+        let error = outcome.as_ref().expect_err("unknown outcome");
+        assert_eq!(error.held_asset_lock(), None);
+        assert!(!error.is_retryable());
         let status = {
             let wm = fixture.wallet_manager.read().await;
             wm.get_wallet_info(&fixture.wallet_id)
@@ -4372,6 +4401,7 @@ mod tests {
                     out_point,
                     TrackedAssetLock {
                         operation_id: None,
+                        shielded_recipient: None,
                         out_point,
                         transaction,
                         account_index: 0,
@@ -4420,7 +4450,7 @@ mod tests {
             .expect_err("the transport is down for the whole bounded wait");
         assert!(
             matches!(
-                error,
+                error.dispatched_source(),
                 PlatformWalletError::TransactionBroadcastUnconfirmed(_)
             ),
             "the caller still gets the attempt's own verdict: {error:?}"
@@ -4712,7 +4742,7 @@ mod tests {
 
         assert!(
             matches!(
-                error,
+                error.dispatched_source(),
                 PlatformWalletError::TransactionBroadcastUnconfirmed(_)
             ),
             "an unbounded resume whose re-broadcast was ambiguous must end as a \
@@ -4787,7 +4817,7 @@ mod tests {
         );
         assert!(
             matches!(
-                error,
+                error.dispatched_source(),
                 PlatformWalletError::TransactionBroadcastUnconfirmed(_)
             ),
             "a rejected defensive re-broadcast must fail the resume as an unknown \
@@ -4886,6 +4916,7 @@ mod tests {
                 out_point,
                 TrackedAssetLock {
                     operation_id: None,
+                    shielded_recipient: None,
                     out_point,
                     transaction,
                     account_index: 0,
@@ -5010,6 +5041,7 @@ mod tests {
                 out_point,
                 TrackedAssetLock {
                     operation_id: None,
+                    shielded_recipient: None,
                     out_point,
                     transaction,
                     account_index: 0,
@@ -5091,7 +5123,7 @@ mod tests {
 
         assert!(
             matches!(
-                error,
+                error.dispatched_source(),
                 PlatformWalletError::TransactionBroadcastUnconfirmed(_)
             ),
             "an unbounded resume of a Broadcast row must end as a \
@@ -5141,9 +5173,16 @@ mod tests {
         .await;
 
         assert!(
-            matches!(error, PlatformWalletError::FinalityTimeout(_)),
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::FinalityTimeout(_)
+            ),
             "a proof-less RecoveredFromChain resume must terminate, got {error:?}"
         );
+        // Consumption-unknown: Platform may already have spent the lock, so
+        // the timeout names none to resume.
+        assert_eq!(error.held_asset_lock(), None, "{error:?}");
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
         assert_eq!(
             status,
             Some(AssetLockStatus::RecoveredFromChain),
@@ -5320,7 +5359,9 @@ mod tests {
             Some(&BROADCAST_TRANSPORT_READY_WAIT),
             "an unbounded caller must still hand the transport wait a ceiling"
         );
-        let PlatformWalletError::TransactionBroadcastUnconfirmed(reason) = &error else {
+        let PlatformWalletError::TransactionBroadcastUnconfirmed(reason) =
+            error.dispatched_source()
+        else {
             panic!(
                 "once the wait expires the send is attempted anyway, and the \
                  pre-dispatch rejection it draws must surface as an unknown \
@@ -5513,6 +5554,7 @@ mod tests {
                 out_point,
                 TrackedAssetLock {
                     operation_id: None,
+                    shielded_recipient: None,
                     out_point,
                     transaction,
                     account_index: 0,
@@ -5618,6 +5660,7 @@ mod tests {
                 out_point,
                 TrackedAssetLock {
                     operation_id: None,
+                    shielded_recipient: None,
                     out_point,
                     transaction,
                     account_index: 0,
@@ -5817,9 +5860,14 @@ mod tests {
             "a proof-only arm must not broadcast"
         );
         assert!(
-            matches!(error, PlatformWalletError::FinalityTimeout(_)),
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::FinalityTimeout(_)
+            ),
             "unchanged verdict for a record that never becomes final: {error:?}"
         );
+        // Consumption-unknown: no lock is named for resume.
+        assert_eq!(error.held_asset_lock(), None);
     }
 
     /// Resume a row at `status` whose funding record is ALREADY IS-locked,
@@ -5897,6 +5945,7 @@ mod tests {
                 out_point,
                 TrackedAssetLock {
                     operation_id: None,
+                    shielded_recipient: None,
                     out_point,
                     transaction,
                     account_index: 0,
@@ -6042,6 +6091,7 @@ mod tests {
                     out_point,
                     TrackedAssetLock {
                         operation_id: None,
+                        shielded_recipient: None,
                         out_point,
                         transaction,
                         account_index: 0,
@@ -6178,7 +6228,7 @@ mod tests {
     // -----------------------------------------------------------------
 
     /// A tracked row whose transaction was built by the build-only API,
-    /// which applies no input cap: `coins` coins of 10 000 duffs under a
+    /// which applies no input cap: `coins` coins of 1 000 000 duffs under a
     /// recording broadcaster and persister, with the lock tracked at
     /// `status` the way a row from before the pre-broadcast check, or from
     /// that API, is restored.
@@ -6197,7 +6247,7 @@ mod tests {
             let (wallet_manager, wallet_id, _generation, signer) =
                 crate::test_support::funded_wallet_manager_with_outputs(
                     StandardAccountType::BIP44Account,
-                    &vec![10_000; coins],
+                    &vec![1_000_000; coins],
                 )
                 .await;
             let broadcaster = Arc::new(RecordingBroadcaster::default());
@@ -6244,6 +6294,7 @@ mod tests {
                             amount: amount_duffs,
                             status,
                             proof: None,
+                            shielded_recipient: None,
                         },
                     );
             }
@@ -6258,10 +6309,10 @@ mod tests {
             }
         }
 
-        /// A row over the cap: 100 coins of 10 000 duffs cover 1 000 000
+        /// A row over the cap: 100 coins of 1 000 000 duffs cover 100 000 000
         /// only before the fee, so the lock takes more than 100 inputs.
         async fn oversized(status: AssetLockStatus) -> Self {
-            let row = Self::tracked(120, 1_000_000, status).await;
+            let row = Self::tracked(120, 100_000_000, status).await;
             assert!(
                 row.transaction.input.len() > 100,
                 "fixture must exceed the cap"
@@ -6323,10 +6374,16 @@ mod tests {
         assert!(
             matches!(
                 error,
-                PlatformWalletError::AssetLockTooManyInputs { count, max: 100 } if count > 100
+                PlatformWalletError::AssetLockTooManyInputs {
+                    count,
+                    max: 100,
+                    resumed: true,
+                } if count > 100
             ),
             "{error:?}"
         );
+        // An earlier attempt may have sent the row: ambiguous, not `NotSent`.
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
         assert_eq!(row.sends(), 0, "nothing may be sent: every peer drops it");
         assert_eq!(
             row.status().await,
@@ -6354,7 +6411,7 @@ mod tests {
     /// Exactly the cap still re-sends: the check is `>`, as on the build.
     #[tokio::test]
     async fn should_still_re_broadcast_a_resumed_lock_of_exactly_100_inputs() {
-        let row = SmallCoinRow::tracked(100, 980_000, AssetLockStatus::Built).await;
+        let row = SmallCoinRow::tracked(100, 98_000_000, AssetLockStatus::Built).await;
         assert_eq!(row.transaction.input.len(), 100);
 
         let error = row

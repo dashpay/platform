@@ -7,9 +7,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{ensure_wallet_meta, secure_tempdir};
+use dashcore::BlockHash;
 use dpp::identity::{Identity, IdentityV0};
 use dpp::prelude::Identifier;
 use key_wallet::account::account_type::StandardAccountType;
+use key_wallet::transaction_checking::BlockInfo;
 use platform_wallet::changeset::{
     spawn_wallet_event_adapter, ClientStartState, PersistenceCapabilities, PersistenceError,
     PlatformWalletChangeSet, PlatformWalletPersistence, WalletMetadataEntry,
@@ -119,7 +121,7 @@ async fn should_preserve_a_payment_persisted_while_a_sweep_snapshot_is_in_flight
             wallet_id,
             txids: vec![loser],
             superseded_by: dashcore::Txid::from_byte_array([0x77; 32]),
-            winner_mined_height: Some(1_499_050),
+            winner_block: Some(BlockInfo::new(1_499_050, BlockHash::all_zeros(), 0)),
             released_outpoints: Vec::new(),
             balance: key_wallet::WalletCoreBalance::default(),
             account_balances: BTreeMap::new(),
