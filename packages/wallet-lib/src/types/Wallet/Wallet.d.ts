@@ -21,7 +21,9 @@ export declare class Wallet {
     createAccount(accOptions: Account.Options): Promise<Account>;
     disconnect(): void;
     /**
-     * Exports the wallet: by default its mnemonic, or what it was made from. `'seed'` gives the
+     * Exports the wallet: by default its mnemonic, or what it was made from; a wallet with a BIP39
+     * seed but no mnemonic has no default and throws, to be called with `'seed'` or
+     * `'HDPrivateKey'`. `'seed'` gives the
      * 64 byte BIP39 seed of a wallet made from a mnemonic or a seed, as hex, which restores its
      * post-quantum identity keys with `new Wallet({ seed, network })`; the seed carries no network,
      * so keep the original network with it.

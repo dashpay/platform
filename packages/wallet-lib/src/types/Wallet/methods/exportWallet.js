@@ -39,12 +39,22 @@ function exportPrivateKeyWallet(outputType = 'privateKey') {
 function exportHDWallet(outputType) {
   switch (outputType) {
     case undefined:
-      // We did not define any output, so we try first mnemonic, or HDPrivateKey
-      try {
+      // We did not define any output: the mnemonic, or the HDPrivateKey when the wallet has none
+      if (this.mnemonic) {
         return exportHDWallet.call(this, 'mnemonic');
-      } catch (e) {
-        return exportHDWallet.call(this, 'HDPrivateKey');
       }
+      // A wallet with a BIP39 seed (one made from a seed, or whose mnemonic was cleared) derives
+      // post-quantum identity keys from it, which the HDPrivateKey does not restore: a backup
+      // that silently misses them would not be a backup, so the caller chooses
+      if (bip39SeedOf(this)) {
+        throw new Error(
+          'The HDPrivateKey of this wallet does not restore its post-quantum identity keys, '
+          + "which are derived from its BIP39 seed: export the seed with exportWallet('seed') "
+          + "and keep the wallet's network with it, or export the HDPrivateKey alone with "
+          + "exportWallet('HDPrivateKey')",
+        );
+      }
+      return exportHDWallet.call(this, 'HDPrivateKey');
     case 'mnemonic':
       if (!this.mnemonic) throw new Error('Wallet was not initiated with a mnemonic, can\'t export it.');
       return exportMnemonic(this.mnemonic);
@@ -79,9 +89,11 @@ function exportHDPublicWallet(outputType = 'HDPublicKey') {
 /**
  * Allow to export the wallet (mnemonic).
  * The default output differs from the wallet type.
- * For an HDWallet, it will be it's mnemonic, or its HDPrivateKey when it has none (a wallet made
- * from a seed, or whose mnemonic was cleared). The HDPrivateKey does not restore the wallet's
- * post-quantum identity keys, which are derived from the BIP39 seed: export 'seed' for that.
+ * For an HDWallet, it will be it's mnemonic, or its HDPrivateKey when it was made from one. A
+ * wallet with a BIP39 seed but no mnemonic (one made from a seed, or whose mnemonic was cleared)
+ * has no default: its HDPrivateKey does not restore its post-quantum identity keys, which are
+ * derived from the seed, so the default export throws and the caller exports 'seed' (keeping the
+ * network with it) or 'HDPrivateKey' explicitly.
  * For an HDPublic wallet (watch), it's will be that HDPubKey.
  * If initiated from a private key, we output that key, similarly
  * if initiated from a public key.
