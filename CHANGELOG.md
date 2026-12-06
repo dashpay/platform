@@ -11,14 +11,14 @@
   instead of a borrowed, non-`'static` prover.
 
 - **dpp (Rust API):** `GeneratedFrom` gains a public `range: Option<RandomRange>` field, and
-  `SystemFunction` a `Random(RandomFunction)` variant, for `sys.random.uniform` (not active at
-  any protocol version yet). The typed definitions' own `SystemFunction` gains a
+  `SystemFunction` a `Random(RandomFunction)` variant, for `sys.random.uniform` (protocol
+  version 17). The typed definitions' own `SystemFunction` gains a
   `RandomUniform` name, which a contract's definitions may use from protocol version 17. This
   is a source change for Rust code whichever protocol version it runs: a `GeneratedFrom`
   literal sets `range: None` for every function but a random one, and an exhaustive match on
   either `SystemFunction` needs an arm for the new function.
-- **dpp, drive, rs-sdk (Rust API):** random token transfer and mint amounts (not active at
-  any protocol version yet) change these items for Rust code whichever protocol version it
+- **dpp, drive, rs-sdk (Rust API):** random token transfer and mint amounts (protocol version
+  17) change these items for Rust code whichever protocol version it
   runs:
   - `TokenEvent::build_historical_document_owned` and
     `Drive::add_token_transaction_history_operations` take a `random_range` argument before
@@ -38,6 +38,22 @@
     a required `random_minimum_amount` method, and `TokenTransitionV0Methods` a required
     `random_amount_range` method. An implementation outside these crates returns `None` for a
     fixed amount.
+- **platform-version, dpp, drive-abci (Rust API):** same-block randomness through
+  `ApplyBlockRandomness` (protocol version 17) changes these items for Rust code whichever
+  protocol version it runs:
+  - `DriveAbciBlockEndMethodVersions` gains a public `apply_random_beacon` field. A struct
+    literal sets it to `None` in a table that does not draw from the beacon.
+  - `BasicError` gains `RandomBeaconUnavailableError` (code 10604). An exhaustive match needs
+    the new arm.
+  - drive-abci's `PlatformState` gains a public `switched_from_protocol_version` field,
+    `BlockExecutionContextV0` public `random_requests` and `applied_randomness` fields, and
+    `CleanedCommitInfo` public `beacon` and `app_hash` fields. A struct literal sets them to
+    `None`, and `random_requests` to `BlockRandomRequests::default()`.
+  - `PlatformStateV0Methods` gains the required methods `switched_from_protocol_version` and
+    `set_switched_from_protocol_version`, `BlockExecutionContextV0Getters` the required
+    methods `random_requests` and `applied_randomness`, and `BlockExecutionContextV0Setters`
+    the required method `set_applied_randomness`. An implementation outside drive-abci
+    returns `None`, an empty `BlockRandomRequests`, or ignores the value set.
 
 
 ### [5.1.1](https://github.com/dashpay/platform/compare/v5.1.0...v5.1.1) (2026-11-27)

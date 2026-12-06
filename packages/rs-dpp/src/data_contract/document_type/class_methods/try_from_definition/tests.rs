@@ -459,10 +459,13 @@ fn should_build_a_property_drawn_at_random_from_a_definition_as_from_its_schema(
         assert!(error.to_string().contains(needle), "{needle}: {error}");
     }
 
-    // Where no table admits it the check of the definition does not know the name, as the
-    // schema check does not
-    let error = from_definition(&definition, PlatformVersion::latest())
-        .expect_err("expected no table to admit the function yet");
+    // Where the table does not admit it (protocol version 16) the check of the definition
+    // does not know the name, as the schema check does not
+    let error = from_definition(
+        &definition,
+        PlatformVersion::get(16).expect("expected protocol version 16"),
+    )
+    .expect_err("expected protocol version 16 not to admit the function");
     assert!(
         error
             .to_string()

@@ -111,7 +111,7 @@ use crate::consensus::basic::state_transition::{
     InputWitnessCountMismatchError, InputsNotLessThanOutputsError, InsufficientFundingAmountError,
     InvalidRemainderOutputCountError, InvalidStateTransitionTypeError,
     MissingStateTransitionTypeError, OutputAddressAlsoInputError, OutputBelowMinimumError,
-    OutputsNotGreaterThanInputsError, ShieldedEmptyProofError,
+    OutputsNotGreaterThanInputsError, RandomBeaconUnavailableError, ShieldedEmptyProofError,
     ShieldedEncryptedNoteSizeMismatchError, ShieldedImplicitFeeCapExceededError,
     ShieldedInvalidDenominationError, ShieldedInvalidValueBalanceError, ShieldedNoActionsError,
     ShieldedTooManyActionsError, ShieldedZeroAnchorError, StateTransitionMaxSizeExceededError,
@@ -924,6 +924,11 @@ pub enum BasicError {
     // its recipient to the token's configuration (protocol version 17).
     #[error(transparent)]
     RandomTokenMintNotAllowedError(RandomTokenMintNotAllowedError),
+
+    // A transition asking for a random value in the block that switches to protocol version 17,
+    // which receives no random beacon.
+    #[error(transparent)]
+    RandomBeaconUnavailableError(RandomBeaconUnavailableError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -1220,7 +1225,7 @@ mod tests {
             )),
             216
         );
-        // A token mint refusing a random amount (protocol version 17): the tail of the enum.
+        // A token mint refusing a random amount (protocol version 17).
         assert_eq!(
             discriminant_of(BasicError::RandomTokenMintNotAllowedError(
                 RandomTokenMintNotAllowedError::new(
@@ -1229,6 +1234,14 @@ mod tests {
                 )
             )),
             217
+        );
+        // A random value asked of the block switching to protocol version 17: the tail of the
+        // enum.
+        assert_eq!(
+            discriminant_of(BasicError::RandomBeaconUnavailableError(
+                RandomBeaconUnavailableError::new("subject", 17)
+            )),
+            218
         );
     }
 
