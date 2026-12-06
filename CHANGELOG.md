@@ -10,6 +10,14 @@
   `P: OrchardProver + Copy + Send + 'static`: pass `&CachedOrchardProver`
   instead of a borrowed, non-`'static` prover.
 
+- **dpp (Rust API):** `GeneratedFrom` gains a public `range: Option<RandomRange>` field, and
+  `SystemFunction` a `Random(RandomFunction)` variant, for `sys.random.uniform` (not active at
+  any protocol version yet). The typed definitions' own `SystemFunction` gains a
+  `RandomUniform` name, which a contract's definitions may use from protocol version 17. This
+  is a source change for Rust code whichever protocol version it runs: a `GeneratedFrom`
+  literal sets `range: None` for every function but a random one, and an exhaustive match on
+  either `SystemFunction` needs an arm for the new function.
+
 ### [5.1.1](https://github.com/dashpay/platform/compare/v5.1.0...v5.1.1) (2026-11-27)
 
 

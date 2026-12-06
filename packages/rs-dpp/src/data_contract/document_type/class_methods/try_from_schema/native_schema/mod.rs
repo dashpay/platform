@@ -317,6 +317,10 @@ struct Checker<'a> {
     /// The longest string a slot's `when` is written with, in characters
     /// (`max_document_type_requirement_condition_text_length`).
     max_requirement_condition_text_length: usize,
+    /// Whether a `generatedFrom` may name `sys.random.uniform` (`random_generated_from`). Where
+    /// it may not, the check knows the function as every version before it does: as no
+    /// function at all.
+    admits_random_generated_from: bool,
 }
 
 type Checked = Result<(), ProtocolError>;
@@ -334,6 +338,13 @@ impl Checker<'_> {
                     .system_limits
                     .max_document_type_requirement_condition_text_length,
             ),
+            admits_random_generated_from: platform_version
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .schema
+                .random_generated_from
+                .is_some(),
         }
     }
 }
@@ -349,6 +360,7 @@ impl Checker<'_> {
             parent: Some((self, segment.to_string())),
             max_index_property_name_bytes: self.max_index_property_name_bytes,
             max_requirement_condition_text_length: self.max_requirement_condition_text_length,
+            admits_random_generated_from: self.admits_random_generated_from,
         })
     }
 

@@ -138,8 +138,10 @@ use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use platform_serialization_derive::PlatformSerialize;
 #[cfg(feature = "json-conversion")]
 use platform_value::Value;
+use platform_version::version::feature_initial_protocol_versions::CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION;
 #[cfg(feature = "json-conversion")]
 use platform_version::version::PlatformVersion;
+use platform_version::version::ProtocolVersion;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 use v0::property::Property;
@@ -163,6 +165,41 @@ pub enum DocumentTypeDefinition {
 pub enum SchemaDefinitions {
     /// Generation 0.
     V0(SortedMap<Property>),
+}
+
+impl DocumentTypeDefinition {
+    /// The first protocol version every keyword and name the definition declares is available
+    /// from: [`CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION`], or the later version a name it
+    /// uses was appended at (see "How the grammar grows" above). A transition carrying it is not
+    /// active before that version, as software that predates the name cannot decode it.
+    pub fn initial_protocol_version(&self) -> ProtocolVersion {
+        match self {
+            DocumentTypeDefinition::V0(definition) => definition
+                .properties
+                .iter()
+                .map(|(_, property)| property.initial_protocol_version())
+                .fold(
+                    CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION,
+                    ProtocolVersion::max,
+                ),
+        }
+    }
+}
+
+impl SchemaDefinitions {
+    /// [`DocumentTypeDefinition::initial_protocol_version`] for the definitions a contract's
+    /// document types refer to.
+    pub fn initial_protocol_version(&self) -> ProtocolVersion {
+        match self {
+            SchemaDefinitions::V0(definitions) => definitions
+                .iter()
+                .map(|(_, property)| property.initial_protocol_version())
+                .fold(
+                    CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION,
+                    ProtocolVersion::max,
+                ),
+        }
+    }
 }
 
 /// Decodes a `T` from the start of `data` with the untrusted decoder, and holds the bytes read

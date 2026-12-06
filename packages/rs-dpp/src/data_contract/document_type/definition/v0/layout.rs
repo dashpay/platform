@@ -598,6 +598,7 @@ SystemFunction at 3 "sys.stringTransformations.lowercase"
 SystemFunction at 4 "sys.stringTransformations.snakeCase"
 SystemFunction at 5 "sys.stringTransformations.uppercase"
 SystemFunction at 6 "sys.tokens.decimals"
+SystemFunction at 7 "sys.random.uniform"
 EncryptedFor always 0 "recipient": String
 EncryptedFor always 1 "recipientKey": String
 EncryptedFor always 2 "senderKey": String

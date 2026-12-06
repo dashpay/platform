@@ -1200,9 +1200,10 @@ fn active_version_range_for_keys_in_creation(
 /// only state holds it, and decoding a contract transition refuses one carrying it.
 ///
 /// Format version 3, which carries the document types as typed definitions, is active from
-/// protocol version 16 (`CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION`), whatever its config:
-/// binaries from before it cannot decode the format, so an earlier version rejects it without
-/// charging, as they do. From that version a contract is registered and updated from its
+/// protocol version 16 (`CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION`), whatever its config,
+/// or from the later version a name its definitions use was appended at (17 for the
+/// `generatedFrom` function `sys.random.uniform`): binaries from before it cannot decode the
+/// format or the name, so an earlier version rejects it without charging, as they do. From that version a contract is registered and updated from its
 /// definitions only, so formats 0 and 1, which carry JSON schemas, are active up to the version
 /// before it, whatever their config.
 fn active_version_range_for_contract(
@@ -1211,8 +1212,8 @@ fn active_version_range_for_contract(
     let last_version_carrying_schemas = CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION - 1;
     match contract {
         DataContractInSerializationFormat::V2(_) => NO_VERSION,
-        DataContractInSerializationFormat::V3(_) => {
-            CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
+        DataContractInSerializationFormat::V3(contract) => {
+            contract.initial_protocol_version()..=LATEST_VERSION
         }
         _ if matches!(contract.config(), DataContractConfig::V2(_)) => {
             14..=last_version_carrying_schemas
@@ -4391,6 +4392,98 @@ mod tests {
                 );
             }
         }
+    }
+
+    // The `generatedFrom` function `sys.random.uniform` is a name appended to the typed
+    // definitions after protocol version 16. Software from before it cannot decode a definition
+    // using it, so new software refuses a transition carrying one, without charging, while an
+    // earlier version is active, and decodes it from protocol version 17. A contract whose
+    // definitions do not use it stays active from 16.
+    #[cfg(feature = "json-conversion")]
+    #[test]
+    fn should_refuse_a_contract_using_sys_random_uniform_before_protocol_version_17() {
+        use crate::data_contract::document_type::definition::DocumentTypeDefinition;
+        use crate::serialization::PlatformSerializable;
+        use platform_value::platform_value;
+
+        let mut drawing = PlatformVersion::latest().clone();
+        drawing
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .random_generated_from = Some(0);
+        let definition = DocumentTypeDefinition::try_from_schema(
+            &platform_value!({
+                "type": "object",
+                "properties": {
+                    "rarity": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
+                        "generatedFrom": { "function": "sys.random.uniform", "params": [] },
+                        "position": 0
+                    }
+                },
+                "additionalProperties": false
+            }),
+            &drawing,
+        )
+        .expect("expected the definition to read");
+        assert_eq!(definition.initial_protocol_version(), 17);
+
+        let DataContractInSerializationFormat::V3(mut contract) =
+            DataContractInSerializationFormat::try_from_data_contract_for_storage(
+                &sample_data_contract(),
+                PlatformVersion::latest(),
+            )
+            .expect("expected the contract to compile")
+        else {
+            panic!("expected the latest version to hold the contract as definitions");
+        };
+        let plain = DataContractInSerializationFormat::V3(contract.clone());
+        assert!(plain.is_carried_by_a_transition_at(16));
+        contract
+            .document_definitions
+            .insert("card".to_string(), definition);
+        let drawing_contract = DataContractInSerializationFormat::V3(contract);
+        assert!(!drawing_contract.is_carried_by_a_transition_at(16));
+        assert!(drawing_contract.is_carried_by_a_transition_at(17));
+
+        let transition = StateTransition::DataContractCreate(DataContractCreateTransition::V1(
+            DataContractCreateTransitionV1 {
+                data_contract: drawing_contract,
+                identity_nonce: 1,
+                contract_group: None,
+                contract_group_memberships: vec![],
+                user_fee_increase: 0,
+                signature_public_key_id: 2,
+                signature: BinaryData::new(vec![0xAB; 65]),
+            },
+        ));
+        assert_eq!(transition.active_version_range(), 17..=LATEST_VERSION);
+        let bytes =
+            PlatformSerializable::serialize_to_bytes(&transition).expect("serialize succeeds");
+        let refusal = StateTransition::deserialize_from_bytes_untrusted_in_version(
+            &bytes,
+            PlatformVersion::get(16).expect("expected protocol version 16"),
+        )
+        .expect_err("expected protocol version 16 to refuse the transition");
+        assert!(
+            matches!(
+                refusal,
+                ProtocolError::StateTransitionError(StateTransitionIsNotActiveError { .. })
+            ),
+            "expected the transition to be inactive at 16, got {refusal:?}"
+        );
+        assert_eq!(
+            StateTransition::deserialize_from_bytes_untrusted_in_version(
+                &bytes,
+                PlatformVersion::get(17).expect("expected protocol version 17"),
+            )
+            .expect("expected protocol version 17 to decode the transition"),
+            transition
+        );
     }
 
     // Version 2 of the document base carries the action fee agreement, which exists from

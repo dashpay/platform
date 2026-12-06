@@ -392,3 +392,81 @@ fn should_compile_contested_patterns_under_the_rules_of_registration_whatever_is
     assert!(built(false, ContestedPatterns::CompiledOnBuild).is_err());
     assert!(built(false, ContestedPatterns::CompiledOnFirstMatch).is_ok());
 }
+
+/// A property drawn at random builds from a definition as from the schema the definition
+/// writes back to, where `random_generated_from` admits the function: the range is read from
+/// the definition's own bounds, under the same rules. Where no table admits it, the definition
+/// is refused as the schema is.
+#[test]
+fn should_build_a_property_drawn_at_random_from_a_definition_as_from_its_schema() {
+    use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+    use crate::data_contract::document_type::RandomRange;
+
+    let mut drawing = PlatformVersion::latest().clone();
+    drawing
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .random_generated_from = Some(0);
+    let drawn = |bounds: Value| {
+        let mut payload = platform_value!({
+            "type": "integer",
+            "generatedFrom": { "function": "sys.random.uniform", "params": [] },
+            "position": 1,
+        });
+        for (key, value) in bounds.into_btree_string_map().expect("bounds are a map") {
+            payload.insert(key, value).expect("payload is a map");
+        }
+        note_schema(payload)
+    };
+
+    let schema = drawn(platform_value!({ "minimum": -5, "maximum": 100 }));
+    let definition = DocumentTypeDefinition::try_from_schema(&schema, &drawing).expect("reads");
+    let built = from_definition(&definition, &drawing).expect("builds");
+    assert_eq!(
+        compiled(&built),
+        compiled(&from_schema(&schema, &drawing).expect("registers")),
+    );
+    assert_eq!(
+        built
+            .as_ref()
+            .flattened_properties()
+            .get("payload")
+            .and_then(|property| property.generated_from.as_ref())
+            .and_then(|generated_from| generated_from.range),
+        RandomRange::new(-5, 100)
+    );
+
+    // The rules the schema's range is held to hold the definition's
+    for (bounds, needle) in [
+        (
+            platform_value!({ "maximum": 100 }),
+            "must declare both a minimum and a maximum",
+        ),
+        (
+            platform_value!({ "minimum": 9, "maximum": 1 }),
+            "may not be above its maximum",
+        ),
+        (
+            platform_value!({ "minimum": 1, "maximum": 100, "multipleOf": 2 }),
+            "may not declare multipleOf",
+        ),
+    ] {
+        let definition = DocumentTypeDefinition::try_from_schema(&drawn(bounds), &drawing)
+            .expect("reads, as the definition does not apply registration's rules");
+        let error = from_definition(&definition, &drawing).expect_err("expected a refusal");
+        assert!(error.to_string().contains(needle), "{needle}: {error}");
+    }
+
+    // Where no table admits it the check of the definition does not know the name, as the
+    // schema check does not
+    let error = from_definition(&definition, PlatformVersion::latest())
+        .expect_err("expected no table to admit the function yet");
+    assert!(
+        error
+            .to_string()
+            .contains("names a function this protocol version does not admit"),
+        "{error}"
+    );
+}

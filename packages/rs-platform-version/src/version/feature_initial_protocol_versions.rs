@@ -86,3 +86,8 @@ pub const ML_DSA_65_HASH256_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
 /// schemas (format versions 0 and 1) only before it: a transition carrying a format outside its
 /// range is not active, as software that predates format version 3 cannot decode one.
 pub const CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// The `generatedFrom` function `sys.random.uniform` is a name of a contract's typed
+/// definitions from protocol version 17: a contract create or update transition whose
+/// definitions use it is not active before it, as software that predates the name cannot decode
+/// one. Registration admits the function only where `random_generated_from` does.
+pub const RANDOM_GENERATED_FROM_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 17;

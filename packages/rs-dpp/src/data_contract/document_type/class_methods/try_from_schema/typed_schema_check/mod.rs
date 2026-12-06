@@ -212,6 +212,18 @@ impl<'a> Place<'a> {
 
     /// Refuses the value in hand, with the rule `message` gives, unless `holds`.
     #[track_caller]
+    /// Whether a `generatedFrom` may name `sys.random.uniform` (`random_generated_from`), as
+    /// the schema check of the schema the definition writes back to admits it.
+    fn admits_random_generated_from(&self) -> bool {
+        self.platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .random_generated_from
+            .is_some()
+    }
+
     fn ensure(&self, holds: bool, message: impl FnOnce() -> String) -> Checked {
         #[cfg(test)]
         if rule_is_left_out(std::panic::Location::caller()) {

@@ -11,6 +11,10 @@ use super::support::{Always, Finite, Negative, Number, OrderedMap};
 use crate::data_contract::errors::DataContractError;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use platform_value::Value;
+use platform_version::version::feature_initial_protocol_versions::{
+    CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION, RANDOM_GENERATED_FROM_INITIAL_PROTOCOL_VERSION,
+};
+use platform_version::version::ProtocolVersion;
 use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -310,6 +314,48 @@ names! {
         "sys.stringTransformations.uppercase" => Uppercase,
         /// The decimals of the token a property names.
         "sys.tokens.decimals" => TokenDecimals,
+        /// An integer the platform draws from the property's minimum to its maximum, out of
+        /// the random beacon of the block that accepted the document. Available from protocol
+        /// version 17 ([`SystemFunction::initial_protocol_version`]).
+        "sys.random.uniform" => RandomUniform,
+    }
+}
+
+impl SystemFunction {
+    /// The protocol version the name is available from: the first that carries definitions for
+    /// the names the grammar started with, and for a name appended later the version that
+    /// introduced it. The match is exhaustive on purpose: a name appended later does not
+    /// compile until it says when it starts.
+    pub fn initial_protocol_version(&self) -> ProtocolVersion {
+        match self {
+            SystemFunction::CamelCase
+            | SystemFunction::Capitalize
+            | SystemFunction::HomographSafeAscii
+            | SystemFunction::Lowercase
+            | SystemFunction::SnakeCase
+            | SystemFunction::Uppercase
+            | SystemFunction::TokenDecimals => CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION,
+            SystemFunction::RandomUniform => RANDOM_GENERATED_FROM_INITIAL_PROTOCOL_VERSION,
+        }
+    }
+}
+
+impl Property {
+    /// The first protocol version every keyword and name the property declares, those of the
+    /// properties it holds (`properties`, `items`, `contains`) included, is available from.
+    pub fn initial_protocol_version(&self) -> ProtocolVersion {
+        let own = self.generated_from.as_ref().map_or(
+            CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION,
+            |generated_from| generated_from.function.initial_protocol_version(),
+        );
+        let held = self
+            .properties
+            .iter()
+            .flat_map(|properties| properties.iter().map(|(_, property)| &property.0))
+            .chain(self.items.as_deref().map(|items| &items.0))
+            .chain(self.contains.as_deref().map(|contains| &contains.0))
+            .map(Property::initial_protocol_version);
+        held.fold(own, ProtocolVersion::max)
     }
 }
 
