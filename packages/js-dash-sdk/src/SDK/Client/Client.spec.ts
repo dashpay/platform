@@ -2,6 +2,7 @@ import { expect } from 'chai';
 import { Transaction, BlockHeader, PrivateKey } from '@dashevo/dashcore-lib';
 import loadWasmDpp, {
   IdentityPublicKey, IdentityPublicKeyWithWitness, StateTransitionTypes, getLatestProtocolVersion,
+  getKeyTypeInitialProtocolVersion, publicKeyDataFromPrivateKey,
 } from '@dashevo/wasm-dpp';
 import { Client } from './index';
 import 'mocha';
@@ -54,8 +55,10 @@ describe('Dash - Client', function suite() {
         verifyStateTransitionResult: this.sinon.stub().resolves(),
         verifyDataContractHistory: this.sinon.stub().resolves([]),
       },
+      // A wallet made from a mnemonic: from protocol version 16 identities register
+      // post-quantum keys, which are derived from the wallet's BIP39 seed.
       wallet: {
-        HDPrivateKey: testHDKey,
+        mnemonic: testMnemonic,
       },
     });
 
@@ -163,6 +166,100 @@ describe('Dash - Client', function suite() {
       expect(importedIdentityIds.length).to.be.equal(accountIdentitiesCountBeforeTest + 1);
       expect(importedIdentityIds[1]).to.be
         .equal(interceptedIdentityStateTransition.getIdentityId().toString());
+
+      // From protocol version 16 the identity registers four ML_DSA_65 keys, the wallet's keys
+      // of its identity index, each proving possession with an ML-DSA-65 signature
+      const { TYPES, PURPOSES, SECURITY_LEVELS } = IdentityPublicKey;
+      const keys = interceptedIdentityStateTransition.getPublicKeys();
+      expect(keys.map((key) => [key.getId(), key.getPurpose(), key.getSecurityLevel()]))
+        .to.deep.equal([
+          [0, PURPOSES.AUTHENTICATION, SECURITY_LEVELS.MASTER],
+          [1, PURPOSES.AUTHENTICATION, SECURITY_LEVELS.HIGH],
+          [2, PURPOSES.AUTHENTICATION, SECURITY_LEVELS.CRITICAL],
+          [3, PURPOSES.TRANSFER, SECURITY_LEVELS.CRITICAL],
+        ]);
+      await Promise.all(keys.map(async (key) => {
+        expect(key.getType()).to.equal(TYPES.ML_DSA_65);
+        const privateKey = await account.identities
+          .getIdentityPrivateKeyByIndex(1, key.getId(), TYPES.ML_DSA_65);
+        expect(key.getData()).to.deep.equal(
+          Buffer.from(publicKeyDataFromPrivateKey(TYPES.ML_DSA_65, privateKey)),
+        );
+        // An ML-DSA-65 signature has 3,309 bytes
+        expect(key.getSignature()).to.have.lengthOf(3309);
+      }));
+    });
+
+    it('should register secp256k1 keys on a network before protocol version 16', async function it() {
+      const protocolVersion = getKeyTypeInitialProtocolVersion(IdentityPublicKey.TYPES.ML_DSA_65) - 1;
+      const olderClient = new Client({
+        network: 'testnet',
+        driveProtocolVersion: protocolVersion,
+        platformProofVerifier: {
+          verifyStateTransitionResult: this.sinon.stub().resolves(),
+          verifyDataContractHistory: this.sinon.stub().resolves([]),
+        },
+        wallet: {
+          mnemonic: testMnemonic,
+        },
+      });
+      const {
+        dapiClientMock: olderDapiClientMock,
+      } = await createAndAttachTransportMocksToClient(olderClient, this.sinon);
+      const olderAccount = await olderClient.getWalletAccount();
+      await createTransactionInAccount(olderAccount);
+
+      await olderClient.platform.identities.register();
+
+      const serializedSt = olderDapiClientMock.platform.broadcastStateTransition.getCall(0).args[0];
+      const interceptedSt = await olderClient
+        .platform.dpp.stateTransition.createFromBuffer(serializedSt, {});
+      const keys = interceptedSt.getPublicKeys();
+
+      expect(keys).to.have.lengthOf(4);
+      keys.forEach((key) => {
+        expect(key.getType()).to.equal(IdentityPublicKey.TYPES.ECDSA_SECP256K1);
+        expect(key.getData()).to.deep.equal(
+          olderAccount.identities.getIdentityHDKeyByIndex(0, key.getId())
+            .privateKey.toPublicKey().toBuffer(),
+        );
+      });
+
+      await olderClient.wallet!.disconnect();
+    });
+
+    it('should refuse a wallet without a BIP39 seed before broadcasting the asset lock', async function it() {
+      const hdKeyClient = new Client({
+        network: 'testnet',
+        driveProtocolVersion: getLatestProtocolVersion(),
+        platformProofVerifier: {
+          verifyStateTransitionResult: this.sinon.stub().resolves(),
+          verifyDataContractHistory: this.sinon.stub().resolves([]),
+        },
+        wallet: {
+          HDPrivateKey: testHDKey,
+        },
+      });
+      const {
+        transportMock: hdKeyTransportMock,
+        dapiClientMock: hdKeyDapiClientMock,
+      } = await createAndAttachTransportMocksToClient(hdKeyClient, this.sinon);
+      await createTransactionInAccount(await hdKeyClient.getWalletAccount());
+
+      let error;
+      try {
+        await hdKeyClient.platform.identities.register();
+      } catch (e) {
+        error = e;
+      }
+
+      expect(error).to.be.an.instanceOf(Error);
+      expect(error.message).to.include('a wallet made from an HD private key has none');
+      // Nothing was funded or sent
+      expect(hdKeyTransportMock.sendTransaction).to.not.have.been.called();
+      expect(hdKeyDapiClientMock.platform.broadcastStateTransition).to.not.have.been.called();
+
+      await hdKeyClient.wallet!.disconnect();
     });
 
     it('should throw TransitionBroadcastError when transport resolves error', async () => {
@@ -192,6 +289,17 @@ describe('Dash - Client', function suite() {
       const importedIdentityIds = account.identities.getIdentityIds();
       // Check that no identities were imported
       expect(importedIdentityIds.length).to.be.equal(accountIdentitiesCountBeforeTest);
+
+      // The broadcast asset lock stays usable: the error carries it with its one-time key,
+      // where a logged error does not show it
+      const sentTransaction = new Transaction(transportMock.sendTransaction.getCall(0).args[0]);
+      expect(error.assetLock.transaction.hash).to.equal(sentTransaction.hash);
+      expect(error.assetLock.outputIndex).to.equal(0);
+      // The lock's credit output pays to the one-time key
+      expect(sentTransaction.toString()).to.include(
+        error.assetLock.privateKey.toPublicKey().hash.toString('hex'),
+      );
+      expect(Object.keys(error)).to.not.include('assetLock');
     });
   });
 
@@ -286,6 +394,41 @@ describe('Dash - Client', function suite() {
       expect(publicKeysDisabled).to.deep.equal(publicKeysToDisable.map((key) => key.getId()));
     });
 
+    it('should add a post-quantum key, signed by the post-quantum master key', async () => {
+      const identity = await client.platform.identities.register(200000);
+      const { TYPES } = IdentityPublicKey;
+
+      // The wallet's ML_DSA_65 key at the identity's index and the new key's id
+      const privateKey = await account.identities.getIdentityPrivateKeyById(
+        identity.getId().toString(),
+        4,
+        TYPES.ML_DSA_65,
+      );
+
+      const newKey = new IdentityPublicKeyWithWitness(1);
+      newKey.setId(4);
+      newKey.setType(TYPES.ML_DSA_65);
+      newKey.setData(Buffer.from(publicKeyDataFromPrivateKey(TYPES.ML_DSA_65, privateKey)));
+      newKey.setSecurityLevel(IdentityPublicKey.SECURITY_LEVELS.MEDIUM);
+
+      await client.platform.identities.update(identity, { add: [newKey] }, { 4: privateKey });
+
+      const serializedSt = dapiClientMock.platform.broadcastStateTransition.getCall(1).args[0];
+      const interceptedSt = await client
+        .platform.dpp.stateTransition.createFromBuffer(serializedSt);
+
+      expect(interceptedSt.getType()).to.equal(StateTransitionTypes.IdentityUpdate);
+      const [addedKey] = interceptedSt.getPublicKeysToAdd();
+      expect(addedKey.getType()).to.equal(TYPES.ML_DSA_65);
+      expect(addedKey.getData()).to.deep.equal(newKey.getData());
+      // Its proof of possession and the transition's signature, by the ML_DSA_65 master key,
+      // are ML-DSA-65 signatures
+      expect(addedKey.getSignature()).to.have.lengthOf(3309);
+      expect(interceptedSt.getSignaturePublicKeyId()).to.equal(0);
+      expect(interceptedSt.getSignature()).to.have.lengthOf(3309);
+      expect(await interceptedSt.verifySignature(identity.getPublicKeyById(0))).to.equal(true);
+    });
+
     it('should throw TransitionBroadcastError when transport resolves error', async () => {
       // Registering an identity we're going to top up
       const identity = await client.platform.identities.register(200000);
@@ -338,6 +481,31 @@ describe('Dash - Client', function suite() {
       expect(error).to.be.an.instanceOf(StateTransitionBroadcastError);
       expect(error.getCode()).to.be.equal(errorResponse.error.code);
       expect(error.getMessage()).to.be.equal(errorResponse.error.message);
+    });
+
+    it('should refuse to sign with an identity key the wallet does not hold', async () => {
+      // Key 1 of the identity is now another wallet's key: the wallet's key 1 is not its key
+      const otherKey = await account.identities
+        .getIdentityPrivateKeyByIndex(7, 1, IdentityPublicKey.TYPES.ML_DSA_65);
+      const publicKeys = identityFixture.getPublicKeys();
+      publicKeys[1].setData(
+        Buffer.from(publicKeyDataFromPrivateKey(IdentityPublicKey.TYPES.ML_DSA_65, otherKey)),
+      );
+      identityFixture.setPublicKeys(publicKeys);
+
+      let error;
+      try {
+        await client.platform.documents.broadcast({
+          create: documentsFixture,
+        }, identityFixture);
+      } catch (e) {
+        error = e;
+      }
+
+      // dpp refuses to sign with a private key that is not the identity key's
+      expect(error).to.be.an.instanceOf(Error);
+      expect(error.message).to.include('the private key is not the private key of the identity key');
+      expect(dapiClientMock.platform.broadcastStateTransition).to.not.have.been.called();
     });
 
     it('should broadcast documents', async () => {

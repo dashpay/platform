@@ -24,8 +24,11 @@ const {
     IdentityAssetLockTransactionOutPointAlreadyExistsError,
     IdentityAssetLockTransactionOutPointNotEnoughBalanceError,
     BasicECDSAError,
+    BasicMLDSAError,
     IdentityPublicKeyWithWitness,
     IdentityInsufficientBalanceError,
+    getKeyTypeInitialProtocolVersion,
+    publicKeyDataFromPrivateKey,
   },
 } = Dash;
 
@@ -36,11 +39,20 @@ describe('Platform', () => {
     let client;
     let identity;
     let walletAccount;
+    // The key type identities register: ML_DSA_65 on a network at protocol version 16 or
+    // later, secp256k1 before it
+    let identityKeyType;
 
     before(async () => {
       client = await createClientWithFundedWallet(150000000); // 1.5 Dash
 
       walletAccount = await client.getWalletAccount();
+
+      const { TYPES } = IdentityPublicKey;
+      identityKeyType = await client.platform.getNetworkProtocolVersion()
+        >= getKeyTypeInitialProtocolVersion(TYPES.ML_DSA_65)
+        ? TYPES.ML_DSA_65
+        : TYPES.ECDSA_SECP256K1;
     });
 
     after(async () => {
@@ -111,7 +123,7 @@ describe('Platform', () => {
 
     it('should fail to create an identity with already used asset lock output', async () => {
       // Create new identity
-      const sourceIdentity = await client.platform.identities.register(400000);
+      const sourceIdentity = await client.platform.identities.register(500000);
 
       const {
         transaction,
@@ -187,11 +199,13 @@ describe('Platform', () => {
       } = await client.platform.identities
         .utils.createIdentityCreateTransition(assetLockProof, privateKey);
 
-      // Remove signature
+      // Replace the master key's proof of possession with zeros of its size: the master key
+      // is an ML_DSA_65 key from protocol version 16, a secp256k1 key before it
 
       const keys = identityCreateTransition.getPublicKeys();
       const [masterKey] = keys;
-      masterKey.setSignature(Buffer.alloc(65));
+      const isMlDsa = masterKey.getType() === IdentityPublicKey.TYPES.ML_DSA_65;
+      masterKey.setSignature(Buffer.alloc(masterKey.getSignature().length));
       identityCreateTransition.setPublicKeys(keys);
 
       // Broadcast
@@ -208,9 +222,9 @@ describe('Platform', () => {
       }
 
       expect(broadcastError).to.be.an.instanceOf(StateTransitionBroadcastError);
-      expect(broadcastError.getCause().getCode()).to.equal(20009);
+      expect(broadcastError.getCause().getCode()).to.equal(isMlDsa ? 20019 : 20009);
       expect(broadcastError.getCause()).to.be.an.instanceOf(
-        BasicECDSAError,
+        isMlDsa ? BasicMLDSAError : BasicECDSAError,
       );
     });
 
@@ -341,7 +355,12 @@ describe('Platform', () => {
       });
 
       it('should fail to create more documents if there are no more credits', async () => {
-        const lowBalanceIdentity = await client.platform.identities.register(228000);
+        // Left with about 112,000 duffs once created, too few for the document: an identity
+        // create costs about 116,000 duffs with four secp256k1 keys, and about 328,000 with the
+        // four ML_DSA_65 keys of protocol version 16
+        const lowBalanceIdentity = await client.platform.identities.register(
+          identityKeyType === IdentityPublicKey.TYPES.ML_DSA_65 ? 440000 : 228000,
+        );
 
         // Additional wait time to mitigate testnet latency
         await waitForSTPropagated();
@@ -474,7 +493,7 @@ describe('Platform', () => {
 
         // Creating ST that tries to spend the same output
 
-        const anotherIdentity = await client.platform.identities.register(228000);
+        const anotherIdentity = await client.platform.identities.register(500000);
 
         // Additional wait time to mitigate testnet latency
         await waitForSTPropagated();
@@ -508,7 +527,7 @@ describe('Platform', () => {
       describe('Credit transfer', () => {
         let recipient;
         before(async () => {
-          recipient = await client.platform.identities.register(400000);
+          recipient = await client.platform.identities.register(500000);
 
           // Additional wait time to mitigate testnet latency
           await waitForSTPropagated();
@@ -588,18 +607,23 @@ describe('Platform', () => {
         const nextKeyId = identityBeforeUpdate.publicKeys.length;
 
         const account = await client.platform.client.getWalletAccount();
-        const identityIndex = await account.getUnusedIdentityIndex();
 
-        const { privateKey: identityPrivateKey } = account
-          .identities
-          .getIdentityHDKeyByIndex(identityIndex, 1);
+        // From protocol version 16 an identity adds no lasting secp256k1 AUTHENTICATION key:
+        // the new key is the wallet's ML_DSA_65 key at the identity's index and the key's id.
+        // A network at an earlier version knows no ML_DSA_65 keys and takes a secp256k1 key.
+        const keyType = identityKeyType;
 
-        const identityPublicKey = identityPrivateKey.toPublicKey().toBuffer();
+        const identityPrivateKey = await account.identities.getIdentityPrivateKeyById(
+          identity.getId().toString(),
+          nextKeyId,
+          keyType,
+        );
 
         const newPublicKey = new IdentityPublicKeyWithWitness(1);
         newPublicKey.setId(nextKeyId);
+        newPublicKey.setType(keyType);
         newPublicKey.setSecurityLevel(IdentityPublicKey.SECURITY_LEVELS.MEDIUM);
-        newPublicKey.setData(identityPublicKey);
+        newPublicKey.setData(Buffer.from(publicKeyDataFromPrivateKey(keyType, identityPrivateKey)));
 
         const update = {
           add: [newPublicKey],

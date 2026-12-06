@@ -1,5 +1,6 @@
 const _ = require('lodash');
 const Wallet = require('../Wallet/Wallet');
+const bip39SeedOf = require('./bip39SeedOf');
 
 class Identities {
   constructor(wallet) {
@@ -11,11 +12,27 @@ class Identities {
     this.storage = wallet.storage;
 
     this.keyChain = wallet.keyChainStore.getMasterKeyChain();
+
+    // The wallet whose BIP39 seed post-quantum identity keys are derived from (`bip39SeedOf`).
+    // Not enumerable, so it does not show when the object is inspected.
+    Object.defineProperty(this, 'wallet', { value: wallet });
+  }
+
+  /**
+   * Whether the wallet can derive post-quantum identity keys: it has a BIP39 seed, as a wallet
+   * made from a mnemonic or a seed does and one made from an HD private key does not.
+   *
+   * @return {boolean}
+   */
+  hasBIP39Seed() {
+    return bip39SeedOf(this.wallet) !== null;
   }
 }
 
 Identities.prototype.getIdentityHDKeyById = require('./methods/getIdentityHDKeyById');
 Identities.prototype.getIdentityHDKeyByIndex = require('./methods/getIdentityHDKeyByIndex');
+Identities.prototype.getIdentityPrivateKeyById = require('./methods/getIdentityPrivateKeyById');
+Identities.prototype.getIdentityPrivateKeyByIndex = require('./methods/getIdentityPrivateKeyByIndex');
 Identities.prototype.getIdentityIds = require('./methods/getIdentityIds');
 
 module.exports = Identities;
