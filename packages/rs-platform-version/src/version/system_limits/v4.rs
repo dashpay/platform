@@ -146,6 +146,7 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     max_contract_schema_pattern_bytes: 4096, // and all of them at most 4 KiB together, one in `$defs` once for each document type
     max_schema_pattern_case_folded_code_points: 4096, // and each is estimated to case-fold at most 4096 code points when it is translated
     max_compiled_contract_size: None, // no contract is stored compiled before protocol version 15
+    max_expanded_definitions_size: None, // no document type is built from a definition before protocol version 16
     max_private_document_entry_size: None, // no private document type before protocol version 15
     private_document_store_target_chunk_bytes: None,
     private_document_store_min_chunk_power: None,

@@ -112,7 +112,13 @@
 //! definitions where that leaves them unchanged, and query responses give a contract held as
 //! definitions in that format. A contract the rewrite keeps as stored still holds schemas.
 
+#[cfg(any(feature = "validation", feature = "json-conversion"))]
+mod expanded_size;
 pub mod v0;
+#[cfg(any(feature = "validation", feature = "json-conversion"))]
+pub use expanded_size::expanded_definitions_size;
+#[cfg(feature = "validation")]
+pub use expanded_size::first_expanded_definitions_size_error;
 #[cfg(feature = "json-conversion")]
 mod written_depth;
 
