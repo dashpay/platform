@@ -4,6 +4,7 @@
 use dapi_grpc::mock::Mockable;
 use dapi_grpc::platform::v0::get_addresses_branch_state_request::GetAddressesBranchStateRequestV0;
 use dapi_grpc::platform::v0::get_addresses_infos_request::GetAddressesInfosRequestV0;
+use dapi_grpc::platform::v0::get_addresses_public_keys_request::GetAddressesPublicKeysRequestV0;
 use dapi_grpc::platform::v0::get_contested_resource_identity_votes_request::GetContestedResourceIdentityVotesRequestV0;
 use dapi_grpc::platform::v0::get_data_contract_history_request::GetDataContractHistoryRequestV0;
 use dapi_grpc::platform::v0::get_data_contract_history_response::get_data_contract_history_response_v0;
@@ -352,6 +353,15 @@ macro_rules! assert_matrix_response {
             panic!("an unproved request must return its data variant");
         };
     }};
+    (get_addresses_public_keys, $request:expr, $response:expr, $prove:expr, $fixture:expr) => {{
+        let Some(wire::get_addresses_public_keys_response::Version::V0(v0)) = &$response.version else {
+            panic!("expected the V0 response");
+        };
+        assert!(!$prove, "this empty selection cannot return a successful proof");
+        let Some(wire::get_addresses_public_keys_response::get_addresses_public_keys_response_v0::Result::AddressPublicKeyEntries(_)) = &v0.result else {
+            panic!("an unproved request must return its data variant");
+        };
+    }};
     (get_epochs_info, $request:expr, $response:expr, $prove:expr, $fixture:expr) => {{
         let Some(wire::get_epochs_info_response::Version::V0(v0)) = &$response.version else {
             panic!("expected the V0 response");
@@ -569,6 +579,16 @@ async fn should_answer_request_errors_with_invalid_argument() {
             get_addresses_infos,
             GetAddressesInfosRequest,
             GetAddressesInfosRequestV0 {
+                addresses: vec![],
+                prove,
+            }
+        );
+        check!(
+            "addresses public keys, no addresses",
+            empty,
+            get_addresses_public_keys,
+            GetAddressesPublicKeysRequest,
+            GetAddressesPublicKeysRequestV0 {
                 addresses: vec![],
                 prove,
             }
