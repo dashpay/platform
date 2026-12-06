@@ -598,11 +598,21 @@ mod tests {
         let stores = backend.stores.lock().unwrap();
         assert_eq!(stores.len(), 4, "the identity, then one store per key");
         assert_breadcrumbs_stored(&stores, identity_id, &[0, 1]);
-        let post_quantum_row = stores
+        // Every write of the key, the identity snapshot's and the key's own
+        // store after it, leaves it without a breadcrumb: the last one is what
+        // registration leaves in persistence.
+        let post_quantum_rows: Vec<_> = stores
             .iter()
-            .find_map(|store| store.identity_keys.as_ref()?.upserts.get(&(identity_id, 2)))
-            .expect("the post-quantum key's row is stored");
-        assert_eq!(post_quantum_row.derivation_indices, None);
+            .filter_map(|store| store.identity_keys.as_ref()?.upserts.get(&(identity_id, 2)))
+            .collect();
+        assert_eq!(
+            post_quantum_rows.len(),
+            2,
+            "the snapshot's write and the key's own store"
+        );
+        for row in post_quantum_rows {
+            assert_eq!(row.derivation_indices, None);
+        }
         let managed = manager.identity(&identity_id).expect("held in memory");
         assert_eq!(managed.identity.public_keys().len(), 3);
     }
