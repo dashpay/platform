@@ -301,7 +301,30 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - No contract registered on mainnet or testnet comes near it: the largest expands to
 ///      15,464 bytes.
 ///
-/// 11. **Post-quantum platform addresses**: two platform address types whose spends stay
+/// 11. **Larger values on elected moderation**: one value of a document (a string, a byte
+///     array, an identifier, at any depth) takes at most 64,000 bytes
+///     (`max_elected_moderated_field_value_size`, `SYSTEM_LIMITS_V6`) where every other
+///     document holds it to 5,120 (`max_field_value_size`), on a document type an elected
+///     moderation team can clear: `validate_document` 3 (`CONTRACT_VERSIONS_V8`).
+///    - The type qualifies when the contract's moderators are elected, the declaration lists
+///      the type among its moderated types with `DeleteDocuments`, the interim is not
+///      `NoModeration`, so somebody moderates the type whenever it can be used (the interim
+///      moderators until a team is seated, then the team), the declaration does not protect
+///      the contract owner from the team (`ownerProtected`), and the type lets its moderators
+///      delete a document however long ago it last changed (no `deleteWithin`). A declaration
+///      and a type's moderator abilities are fixed at creation, so a type that qualifies
+///      always does, and no stored document is ever held to a smaller size than it was
+///      written under.
+///    - The values a moderator's deletion keeps public in its removal record
+///      (`deleteKeepsFields`) stay at 5,120 bytes on a qualifying type, a kept object's
+///      members included: a deletion removes the document, and what it keeps stays readable.
+///    - A larger value is refused with `DocumentFieldMaxSizeExceededError` (10417), naming
+///      the cap of its type, in check tx and with a fee in a block, as before. The same cap
+///      holds a moderator's `changeFields`.
+///    - Nothing else changes: a value is still paid per byte stored, and the whole transition
+///      is still held to `max_state_transition_size` (note 9).
+///
+/// 12. **Post-quantum platform addresses**: two platform address types whose spends stay
 ///     secure against a quantum computer exist from this version
 ///     (`POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION`). A transition that names
 ///     such an address, as an input or as anything it pays to, or that carries a witness of
@@ -394,20 +417,20 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       exhaustive, so a type added later has to say whether it may be credited.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
-    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 11)
+    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2)
-        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 11); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 11)
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12)
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
-        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3)
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values (note 11)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 12)
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 11)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12)
     ..PLATFORM_V15
 };

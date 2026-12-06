@@ -8,6 +8,7 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     credit_pool_nullifier_backfill_batch_size: 0,
     estimated_contract_max_serialized_size: 16384,
     max_field_value_size: 5120, //5 KiB
+    max_elected_moderated_field_value_size: None,
     max_document_value_depth: None,
     max_typed_array_items: 1024,
     max_index_property_name_bytes: 255,
