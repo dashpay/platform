@@ -9,6 +9,7 @@
 use super::{IdentityLocation, IdentityManager};
 use crate::changeset::{IdentityChangeSet, IdentityEntry, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::network::takes_a_derivation_breadcrumb;
 use crate::wallet::identity::state::managed_identity::ManagedIdentity;
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
@@ -101,7 +102,8 @@ impl IdentityManager {
     /// reconciling the funding addresses).
     ///
     /// The identity is stored first, with its keys and no breadcrumbs, as
-    /// [`Self::add_identity`] stores it. A key that has a breadcrumb is then
+    /// [`Self::add_identity`] stores it. A key that takes a breadcrumb (one a
+    /// host re-derives from its slot, `takes_a_derivation_breadcrumb`) is then
     /// stored on its own, and that store carries the identity snapshot
     /// again, so the identity reaches the store when any one of these
     /// stores succeeds. An identity none of them stored stays in memory for
@@ -141,8 +143,15 @@ impl IdentityManager {
         let Some(managed) = self.managed_identity_mut(&identity_id) else {
             return;
         };
-        let keys: Vec<IdentityPublicKey> =
-            managed.identity.public_keys().values().cloned().collect();
+        // Only a key a host can re-derive from its slot takes the slot's breadcrumb; the
+        // others stay stored as the identity was, with none.
+        let keys: Vec<IdentityPublicKey> = managed
+            .identity
+            .public_keys()
+            .values()
+            .filter(|key| takes_a_derivation_breadcrumb(key.key_type()))
+            .cloned()
+            .collect();
         for key in keys {
             let key_id = key.id();
             if let Err(e) =
@@ -553,6 +562,47 @@ mod tests {
             assert!(identities.identities.contains_key(&identity_id));
         }
         assert_breadcrumbs_stored(&stores, identity_id, &[0, 1]);
+    }
+
+    /// A new identity's post-quantum key takes no breadcrumb: a host re-derives a breadcrumb's
+    /// key on the BIP32 identity path, and the wallet derives this one in the hardened tree. Its
+    /// ECDSA keys take theirs, and the post-quantum key is stored with the identity.
+    #[test]
+    fn should_store_no_breadcrumb_for_a_new_identitys_post_quantum_key() {
+        let mut manager = IdentityManager::new();
+        let (backend, recording) = persister(false);
+        let mut identity = identity_with_keys([9u8; 32], &[0, 1]);
+        let post_quantum = IdentityPublicKey::V0(IdentityPublicKeyV0 {
+            id: 2,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::HIGH,
+            contract_bounds: None,
+            key_type: KeyType::ML_DSA_65,
+            read_only: false,
+            data: BinaryData::new(vec![0x05; KeyType::ML_DSA_65.default_size()]),
+            disabled_at: None,
+        });
+        identity.public_keys_mut().insert(2, post_quantum);
+        let identity_id = identity.id();
+
+        manager.record_new_identity(
+            identity,
+            IDENTITY_INDEX,
+            WALLET_ID,
+            NewIdentityKeyOrigin::DerivedAtKeyId,
+            "test_flow",
+            &recording,
+        );
+
+        let stores = backend.stores.lock().unwrap();
+        assert_eq!(
+            stores.len(),
+            3,
+            "the identity, then one store per ECDSA key"
+        );
+        assert_breadcrumbs_stored(&stores, identity_id, &[0, 1]);
+        let managed = manager.identity(&identity_id).expect("held in memory");
+        assert_eq!(managed.identity.public_keys().len(), 3);
     }
 
     /// A host whose store fails once and then recovers must not lose the
