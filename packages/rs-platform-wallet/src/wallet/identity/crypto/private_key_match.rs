@@ -202,6 +202,37 @@ mod tests {
         }
     }
 
+    /// The ECDSA_P384 and ML_DSA_65_ECDSA_P384 keys, which the wallet neither derives nor signs
+    /// with from a stored private key yet, are still checked against their private keys (a 48
+    /// byte scalar, and an 80 byte ML-DSA-65 seed with a P-384 scalar): a key's own private key
+    /// matches it, another one and one of the wrong size do not.
+    #[test]
+    fn should_match_the_p384_and_composite_keys_by_their_private_keys() {
+        for key_type in [KeyType::ECDSA_P384, KeyType::ML_DSA_65_ECDSA_P384] {
+            let size = key_type.private_key_size();
+            let private_key = vec![7u8; size];
+            let other = vec![8u8; size];
+            let data = key_type
+                .public_key_data_from_private_key_slice(&private_key, NETWORK)
+                .expect("the key of a valid private key");
+            assert_eq!(
+                identity_private_key_match(key_type, &data, &private_key, NETWORK),
+                IdentityPrivateKeyMatch::Matches,
+                "{key_type}"
+            );
+            assert_eq!(
+                identity_private_key_match(key_type, &data, &other, NETWORK),
+                IdentityPrivateKeyMatch::DoesNotMatch,
+                "{key_type} with another private key"
+            );
+            assert_eq!(
+                identity_private_key_match(key_type, &data, &private_key[..32], NETWORK),
+                IdentityPrivateKeyMatch::DoesNotMatch,
+                "{key_type} with a 32 byte private key"
+            );
+        }
+    }
+
     /// A script hash key cannot be checked against a private key: never a mismatch.
     #[test]
     fn should_not_decide_a_key_type_no_private_key_gives() {
