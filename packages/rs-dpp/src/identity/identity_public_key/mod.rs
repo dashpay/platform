@@ -3,6 +3,8 @@
 use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 #[cfg(feature = "state-transition-signing")]
 use crate::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
+#[cfg(feature = "state-transition-signing")]
+use crate::identity::identity_public_key::v0::methods::ecdsa_hash160_key_matches;
 use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use crate::identity::identity_public_key::v1::IdentityPublicKeyV1;
 #[cfg(feature = "json-conversion")]
@@ -185,6 +187,57 @@ mod json_convertible_tests {
     }
 }
 
+/// `private_key` as the 32 bytes of a secp256k1 private key, or `PrivateKeySizeError`: the size
+/// check [`ecdsa_secp256k1_private_key_matches`] and [`ecdsa_hash160_private_key_matches`]
+/// share.
+#[cfg(feature = "state-transition-signing")]
+fn ecdsa_private_key_bytes(private_key: &[u8]) -> Result<&[u8; 32], ProtocolError> {
+    private_key
+        .try_into()
+        .map_err(|_| ProtocolError::PrivateKeySizeError {
+            got: private_key.len() as u32,
+        })
+}
+
+/// Whether `private_key` is the private key of the `ECDSA_SECP256K1` key whose data is
+/// `key_data`, matched by its point: 33 bytes against the compressed encoding, 65 against the
+/// uncompressed one, any other size never. A private key that is not 32 bytes is
+/// `PrivateKeySizeError`; one that is no secp256k1 scalar matches nothing. The one check
+/// [`IdentityPublicKey::check_private_key`] and `StateTransition::sign` make for such a key.
+#[cfg(feature = "state-transition-signing")]
+pub(crate) fn ecdsa_secp256k1_private_key_matches(
+    key_data: &[u8],
+    private_key: &[u8],
+) -> Result<bool, ProtocolError> {
+    let private_key = ecdsa_private_key_bytes(private_key)?;
+    Ok(
+        EcdsaSecretKey::from_bytes(private_key).is_ok_and(|secret_key| {
+            let point = secret_key.public_key();
+            match key_data.len() {
+                33 => point.to_compressed().as_slice() == key_data,
+                65 => point.to_uncompressed().as_slice() == key_data,
+                _ => false,
+            }
+        }),
+    )
+}
+
+/// Whether `private_key` is the private key of the `ECDSA_HASH160` key whose data is
+/// `key_data`. A private key that is not 32 bytes is `PrivateKeySizeError`. The match itself is
+/// `v0::methods::ecdsa_hash160_key_matches`, the one wallet discovery
+/// (`validate_private_key_bytes`) uses too. The one check
+/// [`IdentityPublicKey::check_private_key`] and `StateTransition::sign` make for such a key.
+#[cfg(feature = "state-transition-signing")]
+pub(crate) fn ecdsa_hash160_private_key_matches(
+    key_data: &[u8],
+    private_key: &[u8],
+) -> Result<bool, ProtocolError> {
+    Ok(ecdsa_hash160_key_matches(
+        key_data,
+        ecdsa_private_key_bytes(private_key)?,
+    ))
+}
+
 impl IdentityPublicKey {
     /// Checks if public key security level is MASTER
     pub fn is_master(&self) -> bool {
@@ -238,21 +291,53 @@ impl IdentityPublicKey {
         }
     }
 
+    /// Checks that `private_key` is the private key of this key, for a key type a private key
+    /// signs for ([`KeyType::signs_with_private_key`]): the check a signer that stores private
+    /// keys runs when it is given one, and [`Self::sign_with_private_key`] runs before signing.
+    ///
+    /// A key type no private key signs for is refused with `InvalidIdentityPublicKeyTypeError`
+    /// before the private key is read; a private key that is not this key's with
+    /// `InvalidSignaturePublicKeyError`. An `ECDSA_SECP256K1` key is matched by its point, so a
+    /// key held uncompressed (65 bytes) matches as one held compressed (33 bytes).
+    /// `validate_private_key_bytes` and `validate_private_key_slice` answer `false` for the same
+    /// 65-byte key: they compare the compressed encoding, which wallet discovery and the
+    /// mnemonic resolver's binding rely on (#6553 changes them together). `network` is passed to
+    /// the check of the other key types and does not change its answer.
+    #[cfg(feature = "state-transition-signing")]
+    pub fn check_private_key(
+        &self,
+        private_key: &[u8],
+        network: Network,
+    ) -> Result<(), ProtocolError> {
+        let key_type = self.key_type();
+        if !key_type.signs_with_private_key() {
+            return Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
+                InvalidIdentityPublicKeyTypeError::new(key_type),
+            ));
+        }
+        let matches = match key_type {
+            KeyType::ECDSA_SECP256K1 => {
+                ecdsa_secp256k1_private_key_matches(self.data().as_slice(), private_key)?
+            }
+            KeyType::ECDSA_HASH160 => {
+                ecdsa_hash160_private_key_matches(self.data().as_slice(), private_key)?
+            }
+            _ => self.validate_private_key_slice(private_key, network)?,
+        };
+        if matches {
+            Ok(())
+        } else {
+            Err(ProtocolError::InvalidSignaturePublicKeyError(
+                InvalidSignaturePublicKeyError::new(self.data().to_vec()),
+            ))
+        }
+    }
+
     /// Signs `data` for this key with `private_key`, the private key a caller holds for it, in
     /// the scheme of the key's type ([`KeyType::sign_with_private_key`]): ECDSA for a secp256k1
     /// key, ML-DSA-65 or SLH-DSA-SHA2-128s for a post-quantum key, whose private key is its 32
-    /// byte seed.
-    ///
-    /// A key type that does not sign with a private key ([`KeyType::signs_with_private_key`])
-    /// is refused with `InvalidIdentityPublicKeyTypeError` before the private key is read. A
-    /// private key that is not this key's is refused with `InvalidSignaturePublicKeyError` and
-    /// gives no signature: a private key stored under the wrong public key would otherwise give
-    /// a signature Platform refuses. An `ECDSA_SECP256K1` key is matched by its point, so a key
-    /// held in uncompressed form (65 bytes) signs as one held compressed (33 bytes).
-    /// `validate_private_key_bytes` and `validate_private_key_slice` answer `false` for the same
-    /// 65-byte key: they compare the compressed encoding, which wallet discovery and the
-    /// mnemonic resolver's binding rely on (#6553 changes them together).
-    /// `network` is passed to the private key check and does not change a signature.
+    /// byte seed. The private key is checked first ([`Self::check_private_key`]), so a private
+    /// key stored under the wrong public key gives an error, not a signature Platform refuses.
     #[cfg(feature = "state-transition-signing")]
     pub fn sign_with_private_key(
         &self,
@@ -261,56 +346,23 @@ impl IdentityPublicKey {
         network: Network,
     ) -> Result<BinaryData, ProtocolError> {
         let key_type = self.key_type();
-        let not_this_key = || {
-            ProtocolError::InvalidSignaturePublicKeyError(InvalidSignaturePublicKeyError::new(
-                self.data().to_vec(),
-            ))
-        };
-        match key_type {
+        if key_type == KeyType::SLH_DSA_SHA2_128S {
             // The key pair is generated once, for the comparison and for the signature:
             // generating it costs about a tenth of signing.
-            KeyType::SLH_DSA_SHA2_128S => {
-                let key_pair = slh_dsa_sha2_128s::KeyPair::from_seed(
-                    slh_dsa_sha2_128s::seed_from_private_key(private_key)?,
-                );
-                if key_pair.public_key().as_slice() != self.data().as_slice() {
-                    return Err(not_this_key());
-                }
-                return key_pair
-                    .sign(data)
-                    .map(BinaryData::new)
-                    .map_err(|e| ProtocolError::Error(e.into()));
-            }
-            KeyType::ECDSA_SECP256K1 => {
-                let private_key: &[u8; 32] =
-                    private_key
-                        .try_into()
-                        .map_err(|_| ProtocolError::PrivateKeySizeError {
-                            got: private_key.len() as u32,
-                        })?;
-                let point = EcdsaSecretKey::from_bytes(private_key)
-                    .map_err(|_| not_this_key())?
-                    .public_key();
-                let matches = match self.data().len() {
-                    33 => point.to_compressed().as_slice() == self.data().as_slice(),
-                    65 => point.to_uncompressed().as_slice() == self.data().as_slice(),
-                    _ => false,
-                };
-                if !matches {
-                    return Err(not_this_key());
-                }
-            }
-            _ if !key_type.signs_with_private_key() => {
-                return Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
-                    InvalidIdentityPublicKeyTypeError::new(key_type),
+            let key_pair = slh_dsa_sha2_128s::KeyPair::from_seed(
+                slh_dsa_sha2_128s::seed_from_private_key(private_key)?,
+            );
+            if key_pair.public_key().as_slice() != self.data().as_slice() {
+                return Err(ProtocolError::InvalidSignaturePublicKeyError(
+                    InvalidSignaturePublicKeyError::new(self.data().to_vec()),
                 ));
             }
-            _ => {
-                if !self.validate_private_key_slice(private_key, network)? {
-                    return Err(not_this_key());
-                }
-            }
+            return key_pair
+                .sign(data)
+                .map(BinaryData::new)
+                .map_err(|e| ProtocolError::Error(e.into()));
         }
+        self.check_private_key(private_key, network)?;
         key_type
             .sign_with_private_key(private_key, data)
             .map(BinaryData::new)
