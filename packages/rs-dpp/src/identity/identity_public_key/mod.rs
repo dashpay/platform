@@ -14,10 +14,12 @@ use crate::state_transition::errors::{
     InvalidIdentityPublicKeyTypeError, InvalidSignaturePublicKeyError,
 };
 #[cfg(feature = "state-transition-signing")]
+use crate::util::hash::ripemd160_sha256;
+#[cfg(feature = "state-transition-signing")]
 use crate::util::slh_dsa_sha2_128s;
 use bincode::{Decode, DecodeUntrusted, Encode};
 #[cfg(feature = "state-transition-signing")]
-use dashcore::crypto::ecdsa::EcdsaSecretKey;
+use dashcore::crypto::ecdsa::{EcdsaPublicKey, EcdsaSecretKey};
 #[cfg(feature = "state-transition-signing")]
 use dashcore::Network;
 use derive_more::From;
@@ -176,6 +178,24 @@ mod json_convertible_tests {
     }
 }
 
+/// The public key of `private_key` read as a secp256k1 private key: `PrivateKeySizeError` when
+/// it is not 32 bytes, `None` when it is no secp256k1 scalar. The size check
+/// [`ecdsa_secp256k1_private_key_matches`] and [`ecdsa_hash160_private_key_matches`] share.
+#[cfg(feature = "state-transition-signing")]
+fn ecdsa_public_key_of_private_key(
+    private_key: &[u8],
+) -> Result<Option<EcdsaPublicKey>, ProtocolError> {
+    let private_key: &[u8; 32] =
+        private_key
+            .try_into()
+            .map_err(|_| ProtocolError::PrivateKeySizeError {
+                got: private_key.len() as u32,
+            })?;
+    Ok(EcdsaSecretKey::from_bytes(private_key)
+        .ok()
+        .map(|secret_key| secret_key.public_key()))
+}
+
 /// Whether `private_key` is the private key of the `ECDSA_SECP256K1` key whose data is
 /// `key_data`, matched by its point: 33 bytes against the compressed encoding, 65 against the
 /// uncompressed one, any other size never. A private key that is not 32 bytes is
@@ -186,22 +206,26 @@ pub(crate) fn ecdsa_secp256k1_private_key_matches(
     key_data: &[u8],
     private_key: &[u8],
 ) -> Result<bool, ProtocolError> {
-    let private_key: &[u8; 32] =
-        private_key
-            .try_into()
-            .map_err(|_| ProtocolError::PrivateKeySizeError {
-                got: private_key.len() as u32,
-            })?;
-    Ok(EcdsaSecretKey::from_bytes(private_key)
-        .map(|secret_key| {
-            let point = secret_key.public_key();
-            match key_data.len() {
-                33 => point.to_compressed().as_slice() == key_data,
-                65 => point.to_uncompressed().as_slice() == key_data,
-                _ => false,
-            }
-        })
-        .unwrap_or(false))
+    Ok(
+        ecdsa_public_key_of_private_key(private_key)?.is_some_and(|point| match key_data.len() {
+            33 => point.to_compressed().as_slice() == key_data,
+            65 => point.to_uncompressed().as_slice() == key_data,
+            _ => false,
+        }),
+    )
+}
+
+/// Whether `private_key` is the private key of the `ECDSA_HASH160` key whose data is
+/// `key_data`: the hash160 of its compressed public key. A private key that is not 32 bytes is
+/// `PrivateKeySizeError`; one that is no secp256k1 scalar matches nothing. The one check
+/// [`IdentityPublicKey::check_private_key`] and `StateTransition::sign` make for such a key.
+#[cfg(feature = "state-transition-signing")]
+pub(crate) fn ecdsa_hash160_private_key_matches(
+    key_data: &[u8],
+    private_key: &[u8],
+) -> Result<bool, ProtocolError> {
+    Ok(ecdsa_public_key_of_private_key(private_key)?
+        .is_some_and(|point| ripemd160_sha256(point.to_compressed().as_slice()) == key_data))
 }
 
 impl IdentityPublicKey {
@@ -284,6 +308,9 @@ impl IdentityPublicKey {
         let matches = match key_type {
             KeyType::ECDSA_SECP256K1 => {
                 ecdsa_secp256k1_private_key_matches(self.data().as_slice(), private_key)?
+            }
+            KeyType::ECDSA_HASH160 => {
+                ecdsa_hash160_private_key_matches(self.data().as_slice(), private_key)?
             }
             _ => self.validate_private_key_slice(private_key, network)?,
         };
