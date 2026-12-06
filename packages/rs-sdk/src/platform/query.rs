@@ -223,6 +223,7 @@ impl_wire_query!(
     proto::GetAddressInfoRequest,
     proto::GetAddressesBranchStateRequest,
     proto::GetAddressesInfosRequest,
+    proto::GetAddressesPublicKeysRequest,
     proto::GetAddressesTrunkStateRequest,
     proto::GetConsensusParamsRequest,
     proto::GetContestedResourceIdentityVotesRequest,

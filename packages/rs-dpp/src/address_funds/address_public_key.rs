@@ -182,6 +182,11 @@ impl AddressPublicKey {
         &self.data
     }
 
+    /// The key type and the encoded public key, taken out of the key without a copy.
+    pub fn into_parts(self) -> (KeyType, BinaryData) {
+        (self.key_type, self.data)
+    }
+
     /// The number of bytes a node hashes to check this key against its address: the key type
     /// and the key. The block of the tag in front of them is a constant and is not hashed
     /// again.
@@ -327,6 +332,16 @@ mod tests {
         "9177e23c0f743bcd37c0890ff506d49e90387931801752ba4d694fdfcfa9c704";
     const ML_DSA_65_ADDRESS_HASH: &str =
         "242a6c460cd1e07c347582b1882defe9dbaed9ab0497e546dd9fd19799f16eb6";
+
+    #[test]
+    fn should_give_up_the_key_type_and_key_it_holds() {
+        for key_type in [KeyType::ML_DSA_65, KeyType::SLH_DSA_SHA2_128S] {
+            let public_key =
+                AddressPublicKey::from_private_key(key_type, &SEED).expect("expected a public key");
+            let data = public_key.data().clone();
+            assert_eq!(public_key.into_parts(), (key_type, data), "{key_type}");
+        }
+    }
 
     const FORMS: [P2pqkhWitnessForm; 3] = [
         P2pqkhWitnessForm::CarriesPublicKey,
