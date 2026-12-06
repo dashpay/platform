@@ -876,8 +876,8 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
                 Ok(batched_action)
             }
             // The token marketplace arms below are refused before they are reached on protocol
-            // versions 1 through 15: the batch's `is_allowed` gate rejects each order kind unpaid
-            // until protocol version 16.
+            // versions 1 through 16: the batch's `is_allowed` gate rejects each order kind unpaid
+            // until protocol version 17.
             TokenTransition::PlaceAsk(token_place_ask) => {
                 let (batched_action, fee_result) = TokenPlaceAskTransitionAction::try_from_borrowed_token_place_ask_transition_with_contract_lookup(drive, owner_id, token_place_ask, approximate_for_costs, transaction, block_info, user_fee_increase, |_identifier| {
                     Ok(data_contract_fetch_info.clone())

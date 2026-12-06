@@ -67,7 +67,7 @@ when the token is created, so the trade mode is the only half of the rule an upd
 
 Open orders are documents of the token market system contract
 (`AE6yYq65VdfGCg2MSyV9vV7cWGiFWjbwBuy7THesDh4e`), registered at genesis from protocol version 17
-and inserted by the upgrade to 16. It has two document types, `ask` (a listing) and `bid` (an
+and inserted by the upgrade to 17. It has two document types, `ask` (a listing) and `bid` (an
 offer), each with three indexes:
 
 | Index | Properties | Serves |
@@ -113,7 +113,7 @@ What an order holds is kept outside the contract:
 ## Listings
 
 Three token transitions of a batch work with listings. Each is refused before protocol version
-16, unpaid, by the batch's `is_allowed` gate (`StateTransitionNotActiveError` 10603, as
+17, unpaid, by the batch's `is_allowed` gate (`StateTransitionNotActiveError` 10603, as
 `TokenPlaceAsk`, `TokenFillAsk` or `TokenCancelOrder`).
 
 | Transition | Fields | Effect |

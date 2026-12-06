@@ -539,7 +539,7 @@ pub trait TokenTransitionV0Methods {
     fn shielded_pool_actions(&self) -> Option<&[SerializedAction]>;
 
     /// Whether this transition places, fills or cancels a token marketplace order, the kinds
-    /// protocol version 16 introduces. The match names all kinds, so a new kind has to declare
+    /// protocol version 17 introduces. The match names all kinds, so a new kind has to declare
     /// which side it is on before it compiles, and the batch's activation gate follows from it.
     fn is_marketplace_order(&self) -> bool;
 

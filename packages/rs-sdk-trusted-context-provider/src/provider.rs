@@ -2673,7 +2673,7 @@ pub(crate) mod tests {
     }
 
     /// A build without the token market feature still refuses a contract preloaded under the
-    /// token market's id before protocol version 17, and serves it from 16.
+    /// token market's id before protocol version 17, and serves it from 17.
     #[test]
     fn should_refuse_a_preloaded_token_market_id_before_protocol_17_in_any_build() {
         use dpp::data_contract::config::DataContractConfig;
