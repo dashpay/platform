@@ -12878,6 +12878,43 @@ mod spend_plan_tests {
         )
     }
 
+    /// An unshield to an address type the SDK's protocol version does not have is refused
+    /// for that, before anything else: with no note to spend, the wallet still names the
+    /// address, not the missing notes, and reserves nothing.
+    #[tokio::test]
+    async fn should_refuse_an_unshield_to_an_address_type_its_version_lacks_before_selecting_notes()
+    {
+        let sdk = Arc::new(
+            dash_sdk::SdkBuilder::new_mock()
+                .with_version(PlatformVersion::get(15).expect("protocol version 15 exists"))
+                .build()
+                .expect("a mock SDK"),
+        );
+        let store = store_with(&[]).await;
+        let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, 0).expect("keys");
+        let error = unshield_with_plan(
+            &sdk,
+            &store,
+            &RecordedAnchorCache::new(),
+            None,
+            WALLET_ID,
+            &keys,
+            0,
+            &PlatformAddress::P2pqkh([9; 32]),
+            NOTE,
+            &UnreachableProver,
+            None,
+        )
+        .await
+        .expect_err("protocol version 15 has no P2pqkh addresses");
+        assert!(
+            matches!(&error, PlatformWalletError::ShieldedBuildError(message)
+                if message.contains("protocol version 15 does not have")),
+            "{error:?}"
+        );
+        assert_eq!(unspent(&store).await, 0);
+    }
+
     async fn store_with(notes: &[ShieldedNote]) -> Arc<RwLock<InMemoryShieldedStore>> {
         let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
         for note in notes {
