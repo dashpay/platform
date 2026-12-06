@@ -215,7 +215,8 @@ unsafe fn dash_sdk_identity_create_from_addresses_inner(
         }
 
         let address_bytes = std::slice::from_raw_parts(out.address, out.address_len);
-        let address = match PlatformAddress::from_bytes(address_bytes) {
+        // Exact: the output is paid, so bytes past the address are refused, not dropped.
+        let address = match PlatformAddress::from_bytes_exact(address_bytes) {
             Ok(addr) => addr,
             Err(e) => {
                 return DashSDKResult::error(DashSDKError::new(

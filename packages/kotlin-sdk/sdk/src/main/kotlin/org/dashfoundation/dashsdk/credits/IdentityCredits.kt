@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.credits
 
+import org.dashfoundation.dashsdk.wallet.PlatformAddressDestinationCredit
+import org.dashfoundation.dashsdk.wallet.encodeDestinationCredits
 import org.dashfoundation.dashsdk.wallet.op
 import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 
@@ -343,6 +345,36 @@ class IdentityCredits internal constructor(
                 walletHandle,
                 fromIdentityId,
                 FundingInput.encode(outputs),
+                signerHandle,
+            )
+        }
+    }
+
+    /**
+     * [transferToAddresses] to recipients of any Platform address type: each
+     * names its address as a
+     * [org.dashfoundation.dashsdk.wallet.PlatformAddressDestination] (storage
+     * bytes, 21 or 33 long), so a P2PQKH or P2PQSH address can be paid. A
+     * [FundingInput] holds a 20-byte hash and so a P2PKH or P2SH address only,
+     * which protocol version 16 no longer credits. Port of Swift's
+     * `ManagedPlatformWallet.transferCreditsToAddresses(destinations:)`.
+     *
+     * Rust decodes every recipient and refuses a malformed or repeated one
+     * before anything is signed; which address types may be credited is the
+     * protocol's decision. Returns the sender's post-transfer credit balance.
+     */
+    suspend fun transferToDestinations(
+        walletHandle: Long,
+        fromIdentityId: ByteArray,
+        destinations: List<PlatformAddressDestinationCredit>,
+        signerHandle: Long,
+    ): Long = gate.op {
+        require(destinations.isNotEmpty()) { "destinations must not be empty" }
+        mapNativeErrors {
+            CreditsNative.transferCreditsToAddressesTyped(
+                walletHandle,
+                fromIdentityId,
+                encodeDestinationCredits(destinations),
                 signerHandle,
             )
         }

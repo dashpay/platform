@@ -672,6 +672,12 @@ class ManagedPlatformWallet internal constructor(
      * @property hash the 20-byte recipient address hash.
      * @property credits credits to route to this address, or null for the
      *   single remainder recipient.
+     *
+     * A 20-byte hash names a P2PKH or P2SH address only, and from protocol
+     * version 16 neither may be credited, so a funding to these recipients is
+     * then refused. Fund through [fundFromAssetLockToDestinations] and its
+     * siblings, whose [PlatformAddressDestinationFunding] names an address of
+     * any type.
      */
     data class FundRecipient(
         val addressType: Int,
@@ -977,9 +983,175 @@ class ManagedPlatformWallet internal constructor(
         decodeChangeset(blob)
     }
 
+    // ── Asset-lock funding to typed destinations ──────────────────────
+
+    /**
+     * [fundFromAssetLock] to recipients of any Platform address type: each
+     * names its address as a [PlatformAddressDestination] (storage bytes, 21
+     * or 33 long), so a P2PQKH or P2PQSH address can be funded. [FundRecipient]
+     * holds a 20-byte hash and so a P2PKH address only, which protocol version
+     * 16 no longer credits. Port of Swift's
+     * `ManagedPlatformAddressWallet.fundFromAssetLock(destinations:)`.
+     *
+     * Rust decodes every destination and refuses a malformed or repeated one
+     * before anything is built; the recipient rules (exactly one `null`
+     * remainder, membership of [platformAccountIndex], the address types the
+     * wallet and the protocol accept) are `platform-wallet`'s, and its error
+     * surfaces as a [org.dashfoundation.dashsdk.errors.DashSdkError].
+     */
+    suspend fun fundFromAssetLockToDestinations(
+        amountDuffs: Long,
+        fundingAccountIndex: Int,
+        platformAccountIndex: Int,
+        destinations: List<PlatformAddressDestinationFunding>,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): List<UpdatedBalance> = gate.op {
+        require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
+        require(fundingAccountIndex >= 0) {
+            "fundingAccountIndex must be non-negative, got $fundingAccountIndex"
+        }
+        require(platformAccountIndex >= 0) {
+            "platformAccountIndex must be non-negative, got $platformAccountIndex"
+        }
+        val blob = mapNativeErrors {
+            WalletManagerNative.walletFundFromAssetLockTyped(
+                walletHandle = handle,
+                amountDuffs = amountDuffs,
+                accountIndex = fundingAccountIndex,
+                platformAccountIndex = platformAccountIndex,
+                recipientsBlob = encodeDestinationFundings(destinations),
+                signerHandle = signerHandle,
+                coreSignerHandle = coreSignerHandle,
+            )
+        }
+        decodeChangeset(blob)
+    }
+
+    /**
+     * [resumeFundFromAssetLock] to recipients of any Platform address type
+     * (see [fundFromAssetLockToDestinations]). Port of Swift's
+     * `ManagedPlatformAddressWallet.resumeFundFromAssetLock(destinations:)`.
+     *
+     * @param outPointTxid 32-byte raw txid (little-endian wire order).
+     */
+    suspend fun resumeFundFromAssetLockToDestinations(
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        platformAccountIndex: Int,
+        destinations: List<PlatformAddressDestinationFunding>,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): List<UpdatedBalance> = gate.op {
+        require(outPointTxid.size == 32) {
+            "outPointTxid must be exactly 32 bytes, got ${outPointTxid.size}"
+        }
+        require(outPointVout >= 0) { "outPointVout must be non-negative, got $outPointVout" }
+        require(platformAccountIndex >= 0) {
+            "platformAccountIndex must be non-negative, got $platformAccountIndex"
+        }
+        val blob = mapNativeErrors {
+            WalletManagerNative.walletResumeFundFromAssetLockTyped(
+                walletHandle = handle,
+                outPointTxid = outPointTxid,
+                outPointVout = outPointVout,
+                platformAccountIndex = platformAccountIndex,
+                recipientsBlob = encodeDestinationFundings(destinations),
+                signerHandle = signerHandle,
+                coreSignerHandle = coreSignerHandle,
+            )
+        }
+        decodeChangeset(blob)
+    }
+
+    /**
+     * [fundFromAssetLockExternal] to recipients of any Platform address type
+     * (see [fundFromAssetLockToDestinations]): the explicit-amount payees may
+     * be third parties, the `null` remainder must be this wallet's. The
+     * binding of persisted recipients to the reported outpoint is as on
+     * [fundFromAssetLockExternal]; resume with
+     * [resumeFundFromAssetLockExternalToDestinations]. Port of Swift's
+     * `ManagedPlatformAddressWallet.fundFromAssetLockExternal(destinations:)`.
+     */
+    suspend fun fundFromAssetLockExternalToDestinations(
+        amountDuffs: Long,
+        fundingAccountIndex: Int,
+        platformAccountIndex: Int,
+        destinations: List<PlatformAddressDestinationFunding>,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+        onAssetLockBuilt: (AssetLockBuiltOutPoint) -> Unit,
+    ): List<UpdatedBalance> = gate.op {
+        require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
+        require(fundingAccountIndex >= 0) {
+            "fundingAccountIndex must be non-negative, got $fundingAccountIndex"
+        }
+        require(platformAccountIndex >= 0) {
+            "platformAccountIndex must be non-negative, got $platformAccountIndex"
+        }
+        val bridge = AssetLockBuiltBridge { onAssetLockBuilt(AssetLockBuiltOutPoint.fromRawBytes(it)) }
+        val blob = mapNativeErrors {
+            WalletManagerNative.walletFundFromAssetLockExternalTyped(
+                walletHandle = handle,
+                amountDuffs = amountDuffs,
+                accountIndex = fundingAccountIndex,
+                platformAccountIndex = platformAccountIndex,
+                recipientsBlob = encodeDestinationFundings(destinations),
+                signerHandle = signerHandle,
+                coreSignerHandle = coreSignerHandle,
+                onAssetLockBuilt = bridge,
+            )
+        }
+        decodeChangeset(blob)
+    }
+
+    /**
+     * [resumeFundFromAssetLockExternal] to recipients of any Platform address
+     * type (see [fundFromAssetLockExternalToDestinations]). Pass exactly the
+     * list persisted before the original call. Port of Swift's
+     * `ManagedPlatformAddressWallet.resumeFundFromAssetLockExternal(destinations:)`.
+     *
+     * @param outPointTxid 32-byte raw txid (little-endian wire order).
+     */
+    suspend fun resumeFundFromAssetLockExternalToDestinations(
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        platformAccountIndex: Int,
+        destinations: List<PlatformAddressDestinationFunding>,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): List<UpdatedBalance> = gate.op {
+        require(outPointTxid.size == 32) {
+            "outPointTxid must be exactly 32 bytes, got ${outPointTxid.size}"
+        }
+        require(outPointVout >= 0) { "outPointVout must be non-negative, got $outPointVout" }
+        require(platformAccountIndex >= 0) {
+            "platformAccountIndex must be non-negative, got $platformAccountIndex"
+        }
+        val blob = mapNativeErrors {
+            WalletManagerNative.walletResumeFundFromAssetLockExternalTyped(
+                walletHandle = handle,
+                outPointTxid = outPointTxid,
+                outPointVout = outPointVout,
+                platformAccountIndex = platformAccountIndex,
+                recipientsBlob = encodeDestinationFundings(destinations),
+                signerHandle = signerHandle,
+                coreSignerHandle = coreSignerHandle,
+            )
+        }
+        decodeChangeset(blob)
+    }
+
     // ── Wallet-signed Platform-address credit movement (ADDR-02/04) ───
 
-    /** One recipient of a wallet-signed platform-address transfer. */
+    /**
+     * One recipient of a wallet-signed platform-address transfer.
+     *
+     * A 20-byte hash names a P2PKH or P2SH address only, and from protocol
+     * version 16 neither may be credited. Pay through
+     * [transferCreditsToDestinations], whose [PlatformAddressDestinationCredit]
+     * names an address of any type.
+     */
     data class CreditOutput(val addressType: Int, val hash: ByteArray, val credits: Long) {
         init {
             require(hash.size == 20) { "CreditOutput.hash must be 20 bytes, got ${hash.size}" }
@@ -1064,6 +1236,37 @@ class ManagedPlatformWallet internal constructor(
                 walletHandle = handle,
                 accountIndex = accountIndex,
                 outputsBlob = encodeCreditOutputs(outputs),
+                signerHandle = signerHandle,
+            )
+        }
+        decodeChangeset(blob)
+    }
+
+    /**
+     * [transferCredits] to recipients of any Platform address type: each
+     * names its address as a [PlatformAddressDestination] (storage bytes, 21
+     * or 33 long), so a P2PQKH or P2PQSH address can be paid. [CreditOutput]
+     * holds a 20-byte hash and so a P2PKH address only, which protocol version
+     * 16 no longer credits. Port of Swift's
+     * `ManagedPlatformAddressWallet.transfer(accountIndex:destinations:signer:)`.
+     *
+     * Rust decodes every destination and refuses a malformed or repeated one
+     * before anything is selected or signed; which address types may be
+     * credited is the wallet's and the protocol's decision. Inputs are chosen
+     * and signed as for [transferCredits]. Cancellation as for
+     * [transferCredits].
+     */
+    suspend fun transferCreditsToDestinations(
+        destinations: List<PlatformAddressDestinationCredit>,
+        signerHandle: Long,
+        accountIndex: Int = 0,
+    ): List<UpdatedBalance> = gate.opReturningCompletedResult {
+        require(accountIndex >= 0) { "accountIndex must be non-negative, got $accountIndex" }
+        val blob = mapNativeErrors {
+            WalletManagerNative.walletPlatformAddressTransferTyped(
+                walletHandle = handle,
+                accountIndex = accountIndex,
+                outputsBlob = encodeDestinationCredits(destinations),
                 signerHandle = signerHandle,
             )
         }

@@ -675,7 +675,10 @@ public class Addresses: @unchecked Sendable {
 
     /// Output for address transfer operation
     public struct AddressTransferOutput {
-        /// Address bytes (21 bytes: type byte + 20-byte hash)
+        /// The address's storage bytes: the type byte and the hash, 21 bytes
+        /// for a P2PKH or P2SH address and 33 for a P2PQKH or P2PQSH one.
+        /// Rust decodes them exactly; from protocol version 16 only a P2PQKH
+        /// or P2PQSH address may be credited.
         public let addressBytes: Data
         /// Amount to receive at this address in credits
         public let amount: UInt64
@@ -728,12 +731,8 @@ public class Addresses: @unchecked Sendable {
             }
         }
 
-        // Validate outputs
-        for (index, output) in outputs.enumerated() {
-            guard output.addressBytes.count == 21 else {
-                throw SDKError.invalidParameter("Output address at index \(index) must be 21 bytes, got \(output.addressBytes.count)")
-            }
-        }
+        // Output addresses go to Rust as their storage bytes, whatever their
+        // length: Rust decodes them exactly and refuses a malformed one.
 
         // Create FFI input structs
         var ffiInputs: [DashSDKAddressTransferInput] = []
@@ -905,12 +904,8 @@ public class Addresses: @unchecked Sendable {
             }
         }
 
-        // Validate change address if provided
-        if let change = changeAddress {
-            guard change.count == 21 else {
-                throw SDKError.invalidParameter("Change address must be 21 bytes, got \(change.count)")
-            }
-        }
+        // The change address, if any, goes to Rust as its storage bytes,
+        // whatever their length: Rust decodes it exactly.
 
         // Create FFI input structs (same as transfer)
         var ffiInputs: [DashSDKAddressTransferInput] = []
@@ -1081,12 +1076,8 @@ public class Addresses: @unchecked Sendable {
             }
         }
 
-        // Validate outputs
-        for (index, output) in outputs.enumerated() {
-            guard output.addressBytes.count == 21 else {
-                throw SDKError.invalidParameter("Output address at index \(index) must be 21 bytes, got \(output.addressBytes.count)")
-            }
-        }
+        // Output addresses go to Rust as their storage bytes, whatever their
+        // length: Rust decodes them exactly and refuses a malformed one.
 
         // Prepare proof parameters
         let instantLockPtr: UnsafePointer<UInt8>?

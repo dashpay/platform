@@ -223,7 +223,8 @@ unsafe fn dash_sdk_address_top_up_from_asset_lock_inner(
         }
 
         let address_bytes = std::slice::from_raw_parts(output.address, output.address_len);
-        let address = match PlatformAddress::from_bytes(address_bytes) {
+        // Exact: an output is paid, so bytes past the address are refused, not dropped.
+        let address = match PlatformAddress::from_bytes_exact(address_bytes) {
             Ok(addr) => addr,
             Err(e) => {
                 return DashSDKResult::error(DashSDKError::new(
