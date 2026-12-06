@@ -23,7 +23,7 @@ use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
 use crate::error::{as_identity_revision_invalid, PlatformWalletError};
 
 use super::identity_handle::identity_key_derivation_type;
-use super::signing_key::require_available;
+use super::signing_key::signing_key_unavailable;
 use super::*;
 use dash_sdk::platform::transition::update_identity::{
     update_signing_key as sdk_update_signing_key, UpdateSigningKey,
@@ -74,17 +74,19 @@ fn takes_a_derivation_breadcrumb(key: &IdentityPublicKey) -> bool {
     identity_key_derivation_type(key.key_type()).is_some()
 }
 
-/// The MASTER key an identity update of `identity` is signed with: the SDK's rule every
-/// client follows (`dash_sdk::platform::transition::update_identity::update_signing_key`), so
-/// the wallet and the JavaScript SDK sign the same update with the same key. An eligible key
-/// the signer cannot sign with is the signer-unavailable error, as for every other operation.
+/// The MASTER key an identity update of `identity` is signed with: the SDK's rule
+/// (`dash_sdk::platform::transition::update_identity::update_signing_key`), so the wallet signs
+/// an update with the key any other client using that rule picks. When the identity has
+/// eligible keys the signer can sign with none of, that is the signer-unavailable error for the
+/// first of them, as for every other operation; the SDK already asked the signer about each, so
+/// it is not asked again.
 fn update_signing_key<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
     match sdk_update_signing_key(identity, signer) {
         UpdateSigningKey::Signable(key) => Ok(Some(key)),
-        UpdateSigningKey::NotSignable(key) => require_available(key, signer).map(Some),
+        UpdateSigningKey::NotSignable(key) => Err(signing_key_unavailable(key)),
         UpdateSigningKey::NoEligibleKey => Ok(None),
     }
 }
@@ -956,6 +958,22 @@ mod update_identity_tests {
             .unwrap()
             .map(|key| key.id());
         assert_eq!(chosen, Some(0));
+
+        // A signer that can sign with no eligible key is asked once per key, and the answer is
+        // the signer-unavailable error for the first of them.
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let no_key = KeyFilter(|_: &IdentityPublicKey| {
+            asked.fetch_add(1, Ordering::Relaxed);
+            false
+        });
+        let error = update_signing_key(&identity, &no_key).unwrap_err();
+        assert_eq!(asked.load(Ordering::Relaxed), 2);
+        assert!(
+            error
+                .to_string()
+                .contains("Signing key 0 is unavailable to signer"),
+            "{error}"
+        );
     }
 
     /// The wallet derives no ML_DSA_65 key and no script hash key, so one an
