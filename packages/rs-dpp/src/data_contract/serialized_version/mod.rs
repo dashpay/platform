@@ -18,10 +18,12 @@ use crate::data_contract::document_type::class_methods::first_index_listing_too_
 use crate::data_contract::document_type::definition::{
     ensure_read_from_its_own_bytes, DocumentTypeDefinition, SchemaDefinitions,
 };
-#[cfg(feature = "json-conversion")]
-use crate::data_contract::document_type::schema::validate_definition_max_depth;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::schema::validate_max_depth;
+#[cfg(feature = "json-conversion")]
+use crate::data_contract::document_type::schema::{
+    first_definition_max_depth_error, validate_definition_max_depth,
+};
 use crate::data_contract::document_type::schema::{
     DefinitionMemberPositionOrder, MemberPositionOrder, MemberPositionOrderError,
 };
@@ -303,6 +305,46 @@ impl From<TransitionContractFormat> for DataContractInSerializationFormat {
     }
 }
 
+/// The error a block gives a definition that does not write back
+/// (`DocumentType::try_from_definition`): a consensus error where the rules of registration are
+/// compiled.
+#[cfg(feature = "json-conversion")]
+fn refusal_of_a_definition_that_does_not_write(error: ProtocolError) -> ProtocolError {
+    match error {
+        ProtocolError::DataContractError(error) => consensus_or_protocol_data_contract_error(error),
+        error => error,
+    }
+}
+
+/// Hands the definitions of a contract to `document_type` and `shared` in the order a block
+/// writes them back, which is the order it refuses one that does not write: each document type
+/// by name, and the contract's definitions right after the first of them. A contract without
+/// document types hands nothing. The first error either gives ends it, as the error a block
+/// gives.
+///
+/// Whoever writes the schemas and whoever only asks whether they would write go through this,
+/// so the two refuse the same definition first.
+#[cfg(feature = "json-conversion")]
+fn in_the_order_a_block_writes_back<'a>(
+    document_definitions: &'a BTreeMap<DocumentName, DocumentTypeDefinition>,
+    definitions: Option<&'a SchemaDefinitions>,
+    mut document_type: impl FnMut(
+        &'a DocumentName,
+        &'a DocumentTypeDefinition,
+    ) -> Result<(), ProtocolError>,
+    mut shared: impl FnMut(&'a SchemaDefinitions) -> Result<(), ProtocolError>,
+) -> Result<(), ProtocolError> {
+    for (position, (name, definition)) in document_definitions.iter().enumerate() {
+        document_type(name, definition).map_err(refusal_of_a_definition_that_does_not_write)?;
+        if position == 0 {
+            if let Some(definitions) = definitions {
+                shared(definitions).map_err(refusal_of_a_definition_that_does_not_write)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 impl DataContractInSerializationFormat {
     /// The contract as its document schemas define it: format version 2 becomes its format
     /// version 1, without the compiled document types, so reading it parses the schemas. Bytes
@@ -558,8 +600,8 @@ impl DataContractInSerializationFormat {
     ///
     /// The check itself is [`Self::first_schema_depth_error_for_mempool`], which reads a
     /// contract of schemas directly and walks a contract in format version 3 from its
-    /// definitions ([`Self::first_definition_depth_error`]), as a block walks it. That walk calls
-    /// this only for its refusal of a definition that does not write back.
+    /// definitions ([`Self::first_definition_depth_error`]), as a block walks it, and writes
+    /// no schema. This is for a caller that wants the schemas themselves.
     ///
     /// A definition that does not write back, because its schema would nest deeper than a
     /// schema registers, is refused with the error a block refuses it with: a consensus error
@@ -578,26 +620,20 @@ impl DataContractInSerializationFormat {
                 schema_defs: self.schema_defs().map(Cow::Borrowed),
             });
         };
-        // As a block reports a definition that does not write (`DocumentType::try_from_definition`)
-        let refusal = |error: ProtocolError| match error {
-            ProtocolError::DataContractError(error) => {
-                consensus_or_protocol_data_contract_error(error)
-            }
-            error => error,
-        };
         let mut document_schemas = BTreeMap::new();
         let mut schema_defs = None;
-        for (name, definition) in document_definitions {
-            let schema = definition.to_schema(platform_version).map_err(refusal)?;
-            if document_schemas.is_empty() {
-                schema_defs = self
-                    .definitions()
-                    .map(|definitions| definitions.to_schema_defs(platform_version))
-                    .transpose()
-                    .map_err(refusal)?;
-            }
-            document_schemas.insert(name.clone(), schema);
-        }
+        in_the_order_a_block_writes_back(
+            document_definitions,
+            self.definitions(),
+            |name, definition| {
+                document_schemas.insert(name.clone(), definition.to_schema(platform_version)?);
+                Ok(())
+            },
+            |definitions| {
+                schema_defs = Some(definitions.to_schema_defs(platform_version)?);
+                Ok(())
+            },
+        )?;
         Ok(SchemasForDepthCheck {
             document_schemas: Cow::Owned(document_schemas),
             schema_defs: schema_defs.map(Cow::Owned),
@@ -643,9 +679,18 @@ impl DataContractInSerializationFormat {
     /// contract in another format, whose schemas are walked as they are
     /// ([`Self::schemas_for_depth_check`]).
     ///
+    /// The walk of one document type enters the contract's definitions whole. Here they are read
+    /// once for all the document types, and a document type they show the walk accepts is not
+    /// walked (`first_definition_max_depth_error`), so a contract does not cost the number of
+    /// its document types times the size of its definitions. Following a `$ref` still costs
+    /// what the maps on its way are wide. The walk still gives every refusal.
+    ///
     /// A definition that does not write back is refused first, with the error a block refuses it
     /// with, in the order [`Self::schemas_for_depth_check`] and
-    /// [`Self::definitions_schema_for_depth_check`] refuse it; what they write is not walked.
+    /// [`Self::definitions_schema_for_depth_check`] refuse it. No schema is written for that:
+    /// each definition is asked whether it would write
+    /// ([`DocumentTypeDefinition::ensure_writes_as_schema`],
+    /// [`SchemaDefinitions::ensure_write_as_schema_defs`]).
     ///
     /// Compiled with the `json-conversion` feature, which is also what builds a contract from
     /// typed definitions, so that every build that can build one can walk it first.
@@ -657,19 +702,28 @@ impl DataContractInSerializationFormat {
         let DataContractInSerializationFormat::V3(v3) = self else {
             return Ok(None);
         };
-        // For the refusal of a definition that does not write back
-        self.schemas_for_depth_check(platform_version)?;
+        // The refusal of a definition that does not write back, in the order a block refuses
+        // one, which is the order `schemas_for_depth_check` writes them in. Nothing is written
+        in_the_order_a_block_writes_back(
+            &v3.document_definitions,
+            v3.definitions.as_ref(),
+            |_, definition| definition.ensure_writes_as_schema(platform_version),
+            |definitions| definitions.ensure_write_as_schema_defs(platform_version),
+        )?;
         let definitions = v3
             .definitions
             .as_ref()
             .map(|SchemaDefinitions::V0(definitions)| definitions);
-        for definition in v3.document_definitions.values() {
-            let DocumentTypeDefinition::V0(definition) = definition;
-            let result =
-                validate_definition_max_depth(Some(definition), definitions, platform_version)?;
-            if let Some(error) = result.errors.into_iter().next() {
-                return Ok(Some(error));
-            }
+        // Each document type in turn, with the contract's definitions read once for them all
+        let refusal = first_definition_max_depth_error(
+            v3.document_definitions
+                .values()
+                .map(|DocumentTypeDefinition::V0(definition)| definition),
+            definitions,
+            platform_version,
+        )?;
+        if refusal.is_some() {
+            return Ok(refusal);
         }
         // A contract with neither a document type nor a token is left to registration, which
         // refuses it as missing document types before it walks any definition
@@ -677,8 +731,12 @@ impl DataContractInSerializationFormat {
             && !v3.tokens.is_empty()
             && definitions.is_some_and(|entries| !entries.is_empty())
         {
-            // For the refusal of definitions that do not write back
-            self.definitions_schema_for_depth_check(platform_version)?;
+            // The refusal of definitions that do not write back. Nothing is written
+            if let Some(definitions) = &v3.definitions {
+                definitions
+                    .ensure_write_as_schema_defs(platform_version)
+                    .map_err(refusal_of_a_definition_that_does_not_write)?;
+            }
             let result = validate_definition_max_depth(None, definitions, platform_version)?;
             return Ok(result.errors.into_iter().next());
         }

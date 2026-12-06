@@ -29,7 +29,7 @@ use dashcore::crypto::ecdsa::{
 };
 use dashcore::hashes::{sha256, HashEngine};
 use dpp::prelude::Identifier;
-use key_wallet::bip32::{ChildNumber, DerivationPath};
+use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
 use key_wallet::dip9::{
     DASH_COIN_TYPE, DASH_TESTNET_COIN_TYPE, FEATURE_PURPOSE, FEATURE_PURPOSE_DASHPAY_AUTO_ACCEPT,
 };
@@ -91,17 +91,19 @@ pub fn auto_accept_derivation_path(
     network: Network,
     expiry: u32,
 ) -> Result<DerivationPath, PlatformWalletError> {
-    let coin_type: u32 = match network {
+    let coin_type = ChildIndex::new_const(match network {
         Network::Mainnet => DASH_COIN_TYPE,
         _ => DASH_TESTNET_COIN_TYPE,
-    };
+    });
     Ok(DerivationPath::from(vec![
-        ChildNumber::from_hardened_idx(FEATURE_PURPOSE).expect("valid"),
-        ChildNumber::from_hardened_idx(coin_type).expect("valid"),
-        ChildNumber::from_hardened_idx(FEATURE_PURPOSE_DASHPAY_AUTO_ACCEPT).expect("valid"),
-        ChildNumber::from_hardened_idx(expiry).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!("Invalid expiry index: {}", e))
-        })?,
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(coin_type),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_DASHPAY_AUTO_ACCEPT)),
+        ChildIndex::new(expiry)
+            .map(ChildNumber::Hardened)
+            .map_err(|e| {
+                PlatformWalletError::InvalidIdentityData(format!("Invalid expiry index: {}", e))
+            })?,
     ]))
 }
 

@@ -28,11 +28,12 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV
 use dpp::identity::{IdentityPublicKey, KeyType};
 use dpp::prelude::Identifier;
 use key_wallet::bip32::{
-    ApplicationKeyPurpose, ChildNumber, DerivationPath, Error as Bip32Error, ExtendedPrivKey,
-    KeyDerivationType,
+    ApplicationKeyPurpose, ChildIndex, ChildNumber, DerivationPath, Error as Bip32Error,
+    ExtendedPrivKey, KeyDerivationType,
 };
+use key_wallet::derivation_hardened;
 use key_wallet::dip9::{
-    FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_ENCRYPTION,
+    HardenedKeyPath, HardenedKeyType, FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_ENCRYPTION,
     FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_SESSION_AUTHENTICATION,
     IDENTITY_AUTHENTICATION_PATH_MAINNET, IDENTITY_AUTHENTICATION_PATH_TESTNET,
 };
@@ -46,6 +47,7 @@ use crate::broadcaster::{SpvBroadcaster, TransactionBroadcaster};
 use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::core::WalletGeneration;
+use crate::wallet::identity::crypto::{identity_key_derivation, IdentityKeyDerivation};
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 
 /// Default gap limit for identity discovery scanning.
@@ -108,15 +110,21 @@ pub fn identity_auth_derivation_path_for_type(
     let key_type_index: u32 = key_derivation_type.into();
 
     Ok(base_path.extend([
-        ChildNumber::from_hardened_idx(key_type_index).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!("Invalid key type index: {}", e))
-        })?,
-        ChildNumber::from_hardened_idx(identity_index).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!("Invalid identity index: {}", e))
-        })?,
-        ChildNumber::from_hardened_idx(key_index).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!("Invalid key index: {}", e))
-        })?,
+        ChildIndex::new(key_type_index)
+            .map(ChildNumber::Hardened)
+            .map_err(|e| {
+                PlatformWalletError::InvalidIdentityData(format!("Invalid key type index: {}", e))
+            })?,
+        ChildIndex::new(identity_index)
+            .map(ChildNumber::Hardened)
+            .map_err(|e| {
+                PlatformWalletError::InvalidIdentityData(format!("Invalid identity index: {}", e))
+            })?,
+        ChildIndex::new(key_index)
+            .map(ChildNumber::Hardened)
+            .map_err(|e| {
+                PlatformWalletError::InvalidIdentityData(format!("Invalid key index: {}", e))
+            })?,
     ]))
 }
 
@@ -239,14 +247,17 @@ impl ConnectKey {
                 contract_id,
                 purpose,
                 rotation,
-            } => DerivationPath::application_encryption_path(
-                network,
-                identity_id.to_buffer(),
-                contract_id,
-                purpose,
-                rotation,
-            )
-            .map_err(|e| invalid_rotation(rotation, e)),
+            } => ChildIndex::new(rotation)
+                .map(|rotation| {
+                    DerivationPath::application_encryption_path(
+                        network,
+                        identity_id.to_buffer(),
+                        contract_id,
+                        purpose,
+                        rotation,
+                    )
+                })
+                .map_err(|e| invalid_rotation(rotation, e)),
             ConnectKey::AppEncryptionLegacy {
                 identity_id,
                 contract_id,
@@ -277,7 +288,9 @@ fn app_encryption_purpose(purpose: u32) -> Result<ApplicationKeyPurpose, Platfor
 /// The hardened `rotation'` level; a rotation of `2^31` or more does not fit
 /// one and is refused rather than wrapped onto another key.
 fn hardened_rotation(rotation: u32) -> Result<ChildNumber, PlatformWalletError> {
-    ChildNumber::from_hardened_idx(rotation).map_err(|e| invalid_rotation(rotation, e))
+    ChildIndex::new(rotation)
+        .map(ChildNumber::Hardened)
+        .map_err(|e| invalid_rotation(rotation, e))
 }
 
 fn invalid_rotation(rotation: u32, e: Bip32Error) -> PlatformWalletError {
@@ -468,6 +481,90 @@ pub fn derive_identity_auth_key_hash_from_master(
     Ok(key_hash_array)
 }
 
+/// The hardened tree path of an identity key of `key_type` at `(identity_index, key_index)`.
+fn hardened_identity_key_path(
+    network: Network,
+    key_type: HardenedKeyType,
+    identity_index: u32,
+    key_index: u32,
+) -> Result<HardenedKeyPath, PlatformWalletError> {
+    let index = |value: u32, what: &str| {
+        ChildIndex::new(value)
+            .map_err(|e| PlatformWalletError::InvalidIdentityData(format!("Invalid {what}: {e}")))
+    };
+    Ok(HardenedKeyPath::identity_authentication(
+        network,
+        key_type,
+        index(identity_index, "identity index")?,
+        index(key_index, "key index")?,
+    ))
+}
+
+/// An identity key derived from a wallet's seed at a slot.
+pub struct DerivedIdentityKey {
+    /// The private key, in the form dpp signs with (`KeyType::sign_with_private_key`): a
+    /// secp256k1 scalar, or the seed of a post-quantum key. Wiped on drop.
+    pub private_key: Zeroizing<Vec<u8>>,
+    /// The key's data as an identity holds it
+    /// (`KeyType::public_key_data_from_private_key_slice`).
+    pub public_key_data: Vec<u8>,
+}
+
+/// The identity key of `key_type` at `(identity_index, key_index)` of the wallet whose BIP39
+/// seed is `seed`, as [`identity_key_derivation`] derives it. Pure, so it serves wallets whose
+/// seed is resolved outside the wallet manager. A key type the wallet does not derive (BLS,
+/// ML-KEM, a script hash) is refused.
+pub fn derive_identity_key_from_seed(
+    seed: &[u8; 64],
+    network: Network,
+    key_type: KeyType,
+    identity_index: u32,
+    key_index: u32,
+) -> Result<DerivedIdentityKey, PlatformWalletError> {
+    let private_key = match identity_key_derivation(key_type) {
+        Some(IdentityKeyDerivation::Secp256k1Bip32) => {
+            let master = ExtendedPrivKey::new_master(network, seed).map_err(|e| {
+                PlatformWalletError::InvalidIdentityData(format!(
+                    "Failed to make the master key: {e}"
+                ))
+            })?;
+            let derived = derive_ecdsa_identity_auth_keypair_from_master(
+                &master,
+                network,
+                identity_index,
+                key_index,
+            )?;
+            Zeroizing::new(derived.private_key.to_vec())
+        }
+        Some(IdentityKeyDerivation::Hardened(hardened_type)) => {
+            let path =
+                hardened_identity_key_path(network, hardened_type, identity_index, key_index)?;
+            derivation_hardened::derive_private_key(seed, &path).map_err(|e| {
+                PlatformWalletError::InvalidIdentityData(format!(
+                    "Failed to derive the {key_type} key at (identity={identity_index}, \
+                     key={key_index}): {e}"
+                ))
+            })?
+        }
+        None => {
+            return Err(PlatformWalletError::InvalidIdentityData(format!(
+                "{key_type} keys are not derived from the wallet"
+            )));
+        }
+    };
+    let public_key_data = key_type
+        .public_key_data_from_private_key_slice(&private_key, network)
+        .map_err(|e| {
+            PlatformWalletError::InvalidIdentityData(format!(
+                "Failed to compute the {key_type} public key of the derived key: {e}"
+            ))
+        })?;
+    Ok(DerivedIdentityKey {
+        private_key,
+        public_key_data,
+    })
+}
+
 /// Identity + DashPay wallet facade.
 ///
 /// A view onto the shared `PlatformWalletInfo` state inside the wallet
@@ -642,23 +739,36 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let key_type_index: u32 = key_derivation_type.into();
 
         Ok(base_path.extend([
-            ChildNumber::from_hardened_idx(key_type_index).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("Invalid key type index: {}", e))
-            })?,
-            ChildNumber::from_hardened_idx(identity_index).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("Invalid identity index: {}", e))
-            })?,
-            ChildNumber::from_hardened_idx(key_id).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("Invalid key ID: {}", e))
-            })?,
+            ChildIndex::new(key_type_index)
+                .map(ChildNumber::Hardened)
+                .map_err(|e| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "Invalid key type index: {}",
+                        e
+                    ))
+                })?,
+            ChildIndex::new(identity_index)
+                .map(ChildNumber::Hardened)
+                .map_err(|e| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "Invalid identity index: {}",
+                        e
+                    ))
+                })?,
+            ChildIndex::new(key_id)
+                .map(ChildNumber::Hardened)
+                .map_err(|e| {
+                    PlatformWalletError::InvalidIdentityData(format!("Invalid key ID: {}", e))
+                })?,
         ]))
     }
 
     /// Derive the raw private key bytes for an identity authentication key.
     ///
-    /// Determines the correct [`KeyDerivationType`] from the public key's
-    /// [`KeyType`], builds the DIP-9 derivation path, and derives the
-    /// private key from the wallet.
+    /// Follows [`identity_key_derivation`] for the public key's [`KeyType`]: an ECDSA-family
+    /// key is derived at its DIP-9 path, a post-quantum signing key in the hardened tree (which
+    /// needs a wallet holding its BIP39 seed). Every key type derived here has a 32 byte private
+    /// key: a secp256k1 scalar, or a post-quantum key's seed.
     ///
     /// Returns the bytes wrapped in [`Zeroizing`] so they are automatically
     /// wiped from memory when the value is dropped.
@@ -669,54 +779,43 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         identity_public_key: &IdentityPublicKey,
     ) -> Result<Zeroizing<[u8; 32]>, PlatformWalletError> {
         let key_id = identity_public_key.id();
-        let key_derivation_type = match identity_public_key.key_type() {
-            KeyType::ECDSA_SECP256K1 | KeyType::ECDSA_HASH160 => KeyDerivationType::ECDSA,
-            KeyType::BLS12_381 => KeyDerivationType::BLS,
-            // EdDSA uses the ECDSA derivation path; the raw bytes are
-            // reinterpreted as an Ed25519 seed.
-            KeyType::EDDSA_25519_HASH160 => KeyDerivationType::ECDSA,
-            KeyType::BIP13_SCRIPT_HASH => {
-                return Err(PlatformWalletError::InvalidIdentityData(
-                    "BIP13_SCRIPT_HASH keys are not supported for signing".to_string(),
-                ));
-            }
-            KeyType::ML_DSA_65 => {
-                return Err(PlatformWalletError::InvalidIdentityData(
-                    "ML_DSA_65 keys are not derived from the wallet".to_string(),
-                ));
-            }
-            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => {
-                return Err(PlatformWalletError::InvalidIdentityData(
-                    "ML-KEM keys are not derived from the wallet and cannot sign".to_string(),
-                ));
-            }
-            KeyType::SLH_DSA_SHA2_128S => {
-                return Err(PlatformWalletError::InvalidIdentityData(
-                    "SLH_DSA_SHA2_128S keys are not derived from the wallet".to_string(),
-                ));
-            }
-            KeyType::ML_DSA_65_HASH256 => {
-                return Err(PlatformWalletError::InvalidIdentityData(
-                    "ML_DSA_65_HASH256 keys are not derived from the wallet".to_string(),
-                ));
-            }
-        };
-
-        let path = Self::identity_auth_derivation_path(
-            network,
-            key_derivation_type,
-            identity_index,
-            key_id,
-        )?;
-
-        let secret_key = wallet.derive_private_key(&path).map_err(|e| {
+        let key_type = identity_public_key.key_type();
+        let derive_error = |e: key_wallet::Error| {
             PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to derive private key for identity key {}: {}",
-                key_id, e
+                "Failed to derive private key for identity key {key_id}: {e}"
             ))
-        })?;
-
-        Ok(secret_key.to_bytes())
+        };
+        match identity_key_derivation(key_type) {
+            Some(IdentityKeyDerivation::Secp256k1Bip32) => {
+                let path = Self::identity_auth_derivation_path(
+                    network,
+                    KeyDerivationType::ECDSA,
+                    identity_index,
+                    key_id,
+                )?;
+                let secret_key = wallet.derive_private_key(&path).map_err(derive_error)?;
+                Ok(secret_key.to_bytes())
+            }
+            Some(IdentityKeyDerivation::Hardened(hardened_type)) => {
+                let path =
+                    hardened_identity_key_path(network, hardened_type, identity_index, key_id)?;
+                let seed = wallet
+                    .derive_hardened_private_key(&path)
+                    .map_err(derive_error)?;
+                let mut private_key = Zeroizing::new([0u8; 32]);
+                if seed.len() != private_key.len() {
+                    return Err(PlatformWalletError::InvalidIdentityData(format!(
+                        "The derived {key_type} private key is {} bytes, not 32",
+                        seed.len()
+                    )));
+                }
+                private_key.copy_from_slice(&seed);
+                Ok(private_key)
+            }
+            None => Err(PlatformWalletError::InvalidIdentityData(format!(
+                "{key_type} keys are not derived from the wallet"
+            ))),
+        }
     }
 
     /// Get a read-lock handle to the shared [`WalletManager`].
@@ -792,6 +891,146 @@ mod tests {
         let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid English test mnemonic");
         let seed = mnemonic.to_seed("");
         ExtendedPrivKey::new_master(network, &*seed).expect("master xpriv from test seed")
+    }
+
+    /// `derive_identity_key_bytes` derives a key exactly for the key types the one derivation
+    /// rule names, the post-quantum signing keys included, and refuses every other (ML-KEM, a
+    /// script hash) without deriving an ECDSA scalar in their place.
+    #[test]
+    fn should_derive_identity_key_bytes_only_for_the_key_types_the_wallet_derives() {
+        use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use dpp::identity::{Purpose, SecurityLevel};
+
+        let network = Network::Testnet;
+        let wallet = mnemonic_wallet(network);
+        for key_type in KeyType::all_key_types() {
+            let key: IdentityPublicKey = IdentityPublicKeyV0 {
+                id: 1,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                key_type,
+                data: vec![1; key_type.default_size()].into(),
+                ..Default::default()
+            }
+            .into();
+            let derived = IdentityWallet::<SpvBroadcaster>::derive_identity_key_bytes(
+                &wallet, network, 0, &key,
+            );
+            assert_eq!(
+                derived.is_ok(),
+                identity_key_derivation(key_type).is_some(),
+                "{key_type}"
+            );
+        }
+        for key_type in [
+            KeyType::BLS12_381,
+            KeyType::BIP13_SCRIPT_HASH,
+            KeyType::ML_KEM_768,
+            KeyType::ML_KEM_1024,
+        ] {
+            assert_eq!(identity_key_derivation(key_type), None, "{key_type}");
+        }
+    }
+
+    /// The post-quantum signing keys are derived in key-wallet's hardened tree at the identity
+    /// slot: the private keys equal key-wallet's published vectors for the test mnemonic, the
+    /// wallet and the seed derive the same key, and the public key data is the key's.
+    #[test]
+    fn should_derive_post_quantum_identity_keys_in_the_hardened_tree() {
+        use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use dpp::identity::{Purpose, SecurityLevel};
+
+        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
+            .expect("valid English test mnemonic")
+            .to_seed("");
+        // key-wallet's `derivation_hardened` vectors for this mnemonic.
+        for (network, key_type, identity_index, key_index, private_key) in [
+            (
+                Network::Testnet,
+                KeyType::ML_DSA_65,
+                1,
+                2,
+                "47ec49862f0eff151083bbf7c09bb6dca920fc7050bcbc91120028f58f061fdf",
+            ),
+            (
+                Network::Mainnet,
+                KeyType::SLH_DSA_SHA2_128S,
+                0,
+                0,
+                "cc98baa251f7222545a3dcdc02a463b8b9d67defe1abfb37b9bb57cd2712db41",
+            ),
+            (
+                Network::Mainnet,
+                KeyType::ML_DSA_65_HASH256,
+                0,
+                0,
+                "3f16dc6a80366e55bfa8e21a87c9da00a2954eb05ee2059c5af8884904196f13",
+            ),
+        ] {
+            let derived =
+                derive_identity_key_from_seed(&seed, network, key_type, identity_index, key_index)
+                    .expect("a post-quantum key derives from the seed");
+            assert_eq!(
+                hex::encode(&*derived.private_key),
+                private_key,
+                "{key_type}"
+            );
+            assert_eq!(
+                derived.public_key_data,
+                key_type
+                    .public_key_data_from_private_key_data(
+                        derived.private_key.as_slice().try_into().expect("32 bytes"),
+                        network,
+                    )
+                    .expect("the public key of the seed"),
+                "{key_type}"
+            );
+
+            let key: IdentityPublicKey = IdentityPublicKeyV0 {
+                id: key_index,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                key_type,
+                data: derived.public_key_data.clone().into(),
+                ..Default::default()
+            }
+            .into();
+            let from_wallet = IdentityWallet::<SpvBroadcaster>::derive_identity_key_bytes(
+                &mnemonic_wallet(network),
+                network,
+                identity_index,
+                &key,
+            )
+            .expect("the wallet derives the key");
+            assert_eq!(&from_wallet[..], &derived.private_key[..], "{key_type}");
+        }
+    }
+
+    /// An ECDSA key derived from the seed at a slot is the one the master-key helper derives
+    /// there; BLS and the key types the wallet does not derive are refused.
+    #[test]
+    fn should_derive_an_ecdsa_identity_key_from_the_seed_as_the_master_helper_does() {
+        let network = Network::Testnet;
+        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
+            .expect("valid English test mnemonic")
+            .to_seed("");
+        let derived = derive_identity_key_from_seed(&seed, network, KeyType::ECDSA_SECP256K1, 2, 3)
+            .expect("an ECDSA key derives from the seed");
+        let expected =
+            derive_ecdsa_identity_auth_keypair_from_master(&master_for(network), network, 2, 3)
+                .expect("the master helper derives the key");
+        assert_eq!(&*derived.private_key, &expected.private_key[..]);
+        assert_eq!(derived.public_key_data, expected.public_key.to_vec());
+        for key_type in [
+            KeyType::BLS12_381,
+            KeyType::BIP13_SCRIPT_HASH,
+            KeyType::ML_KEM_768,
+        ] {
+            assert!(
+                derive_identity_key_from_seed(&seed, network, key_type, 0, 0).is_err(),
+                "{key_type}"
+            );
+        }
     }
 
     /// (a) The master-based key-hash helper must produce the SAME 20-byte
@@ -1061,7 +1300,7 @@ mod tests {
         assert_eq!(legacy.len(), 8);
         assert_eq!(rotated.len(), 9);
         assert_eq!(rotated[..8], legacy[..]);
-        assert_eq!(rotated[8], ChildNumber::Hardened { index: 7 });
+        assert_eq!(rotated[8], ChildNumber::Hardened(ChildIndex::new_const(7)));
     }
 
     /// A rotation is a 31-bit hardened index; anything wider is refused

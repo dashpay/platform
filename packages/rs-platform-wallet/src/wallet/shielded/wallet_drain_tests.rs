@@ -13,6 +13,7 @@ use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProo
 use dpp::prelude::AssetLockProof;
 use dpp::version::PlatformVersion;
 use key_wallet::account::StandardAccountType;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::{
     AssetLockFundingAccount, AssetLockFundingType,
@@ -186,7 +187,7 @@ impl PlatformWalletPersistence for RecoveryPersistence {
                 TransactionRecord::new(
                     tx.clone(),
                     key_wallet::account::AccountType::Standard {
-                        index: 0,
+                        index: ChildIndex::ZERO,
                         standard_account_type: StandardAccountType::BIP44Account,
                     },
                     TransactionContext::InstantSend(lock.clone()),
@@ -1609,13 +1610,14 @@ async fn should_keep_best_effort_dispatch_on_a_backend_without_recipient_support
     assert_eq!(seen.len(), 1);
 }
 
-/// A batch no proof can carry (one output and six fillers: seven actions, above the six that
-/// fit `max_state_transition_size`) is refused before anything is funded on every funding path:
-/// no lock reaches the observer or the Core broadcaster, a drain records that nothing was sent,
-/// a resumed lock stays as it was, and the drain preview quotes no fee for it.
+/// A batch no proof can carry (one output and sixteen fillers: seventeen actions, above the
+/// sixteen one shielded transition carries from protocol version 16) is refused before anything
+/// is funded on every funding path: no lock reaches the observer or the Core broadcaster, a
+/// drain records that nothing was sent, a resumed lock stays as it was, and the drain preview
+/// quotes no fee for it.
 #[tokio::test]
 async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
-    let dummy_outputs = 6;
+    let dummy_outputs = 16;
     let (mut lock, keys) = drain_lock_fixture();
     lock.operation_id = None;
     let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
@@ -1638,7 +1640,9 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
         // The sizing refusal runs before the account is resolved, so the
         // account needs no funds.
         AssetLockFunding::DrainAccountBalance {
-            account: AssetLockFundingAccount::CoinJoin { account_index: 0 },
+            account: AssetLockFundingAccount::CoinJoin {
+                account_index: ChildIndex::ZERO,
+            },
             minimum_lock_duffs: None,
         },
         AssetLockFunding::FromExistingAssetLock {
@@ -1674,7 +1678,7 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
             .await
             .expect_err("a batch no proof can carry is refused");
         assert!(
-            matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(m) if m.contains("7 actions")),
+            matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(m) if m.contains("17 actions")),
             "{label}: got {error:?}"
         );
         assert_eq!(error.payment_delivery(), expected_delivery, "{label}");
@@ -1701,11 +1705,11 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
         matches!(preview, Err(PlatformWalletError::ShieldedBuildError(_))),
         "the preview quotes no fee for it: {preview:?}"
     );
-    // Five fillers (six actions) still fit.
+    // Fifteen fillers (sixteen actions) still fit.
     wallet
         .shielded_wallet_drain_preview(0, dummy_outputs - 1)
         .await
-        .expect("six actions fit one transition");
+        .expect("sixteen actions fit one transition");
 }
 
 /// A spend plan only reads the notes, so a failed plan (a zero amount, an

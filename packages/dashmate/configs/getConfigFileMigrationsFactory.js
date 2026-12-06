@@ -2025,6 +2025,9 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
       },
       // Re-render bootstrap peers even for configurations with current stock seeds.
       '5.1.1': (configFile) => configFile,
+      // Re-render the Tenderdash config: the template raises `max-tx-bytes` from
+      // 20480 to 65535, the state transition size of protocol version 16. Also seed
+      // `dashmate.autoUpdate` with the default opt-out mode for existing configs.
       '5.2.0-dev.1': (configFile) => {
         Object.entries(configFile.configs).forEach(([name, options]) => {
           configFile.configs[name] = { ...options, dashmate: { ...options.dashmate, autoUpdate: { mode: 'off' } } };

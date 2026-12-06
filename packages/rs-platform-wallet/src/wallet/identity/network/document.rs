@@ -27,7 +27,6 @@
 //!     post-broadcast GroveDB proof-verification recursion. The owner's
 //!     balance the proof carries (from protocol version 14) is kept.
 
-use super::key_selection::usable_authentication_key_preferring_types;
 use super::signing_key::require_available;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -47,7 +46,7 @@ use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+use dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
 use dpp::platform_value::{BinaryData, Value};
 use dpp::prelude::{DataContract, Identifier};
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
@@ -169,7 +168,8 @@ impl IdentityWallet {
     ///      id this build step assigns is overwritten.
     ///   3. Selects the signing `IdentityPublicKey` with
     ///      [`Self::select_document_create_signing_key`]: the owner's
-    ///      AUTHENTICATION key (ECDSA_SECP256K1, else ECDSA_HASH160) that
+    ///      AUTHENTICATION key of a type in `SIGNING_KEY_TYPES` (ECDSA
+    ///      first, then the post-quantum types) that
     ///      the document type's security level allows, whose contract
     ///      bounds cover the type and every type its create may consume,
     ///      and that `signer` can sign with. Returns a clear error
@@ -360,17 +360,18 @@ impl IdentityWallet {
     /// level `required_level` admits (`SecurityLevel::document_signing_levels`),
     /// whose contract bounds cover every one of `document_type_names` of
     /// `contract_id`, and that `signer` can sign with. See
-    /// [`usable_authentication_key_preferring_types`]: a key bound to another
+    /// [`usable_authentication_key_for_types`]: a key bound to another
     /// contract or document type, a group-bound key (group membership is not
     /// wallet state), a disabled key and an expired key are skipped, and a
     /// key without limits is preferred, so an ineligible key with a lower id
     /// never shadows a usable later one.
     ///
     /// Order: keys without limits first, then limited ones (whose budget may
-    /// be spent, which the wallet cannot see offline); within each tier
-    /// ECDSA_SECP256K1 keys before ECDSA_HASH160 keys, each in key-id order.
-    /// So an unlimited HASH160 key is taken before a limited SECP256K1 one,
-    /// and a HASH160 key never shadows a SECP256K1 key of the same tier.
+    /// be spent, which the wallet cannot see offline); within each tier by
+    /// type in the order of [`SIGNING_KEY_TYPES`] (ECDSA first, smallest
+    /// signature first), each in key-id order. So an unlimited HASH160 key is
+    /// taken before a limited SECP256K1 one, and a HASH160 or post-quantum
+    /// key never shadows a SECP256K1 key of the same tier.
     /// The wallet manager lock is released before `signer` is asked. An
     /// eligible key the signer cannot use keeps the structured
     /// key-unavailable failure; no eligible key at all is refused as
@@ -395,18 +396,18 @@ impl IdentityWallet {
                 .ok_or(PlatformWalletError::IdentityNotFound(*signing_identity_id))?
         };
         let levels = required_level.document_signing_levels();
-        usable_authentication_key_preferring_types(
+        usable_authentication_key_for_types(
             &identity,
             signer,
             contract_id,
             document_type_names,
             &levels,
-            &[KeyType::ECDSA_SECP256K1, KeyType::ECDSA_HASH160],
+            &SIGNING_KEY_TYPES,
         )?
         .cloned()
         .ok_or_else(|| {
             PlatformWalletError::InvalidIdentityData(format!(
-                "No ECDSA (or ECDSA_HASH160) authentication key at a security level satisfying \
+                "No signable authentication key at a security level satisfying \
                  {required_level}, with contract bounds allowing the {} type of contract \
                  {contract_id}, found on identity {signing_identity_id}",
                 document_type_names.join(" + ")
@@ -535,11 +536,11 @@ impl IdentityWallet {
     /// `owner_identity_id` from the in-process wallet manager, for
     /// [`Self::erase_document_with_signer`], which takes an explicit key.
     ///
-    /// The key must exist, be AUTHENTICATION-purpose and be
-    /// ECDSA_SECP256K1, the purpose `create` uses: signing with a
-    /// non-AUTHENTICATION key, e.g. a TRANSFER/CRITICAL key, is rejected
-    /// by consensus with "requires AUTHENTICATION". `signer` must be able
-    /// to sign with it.
+    /// The key must exist, be AUTHENTICATION-purpose (the purpose `create`
+    /// uses: signing with a non-AUTHENTICATION key, e.g. a TRANSFER/CRITICAL
+    /// key, is rejected by consensus with "requires AUTHENTICATION") and be
+    /// of a type in [`SIGNING_KEY_TYPES`]: either ECDSA form or a
+    /// post-quantum signing type. `signer` must be able to sign with it.
     async fn resolve_authentication_signing_key(
         &self,
         owner_identity_id: &Identifier,
@@ -573,10 +574,10 @@ impl IdentityWallet {
                 key.purpose()
             )));
         }
-        if key.key_type() != KeyType::ECDSA_SECP256K1 {
+        if !SIGNING_KEY_TYPES.contains(&key.key_type()) {
             return Err(PlatformWalletError::InvalidIdentityData(format!(
                 "Signing key {signing_key_id} on identity {owner_identity_id} has key type {:?}, \
-                 but a document state transition must be signed with an ECDSA_SECP256K1 key",
+                 which the wallet does not sign a document state transition with",
                 key.key_type()
             )));
         }
@@ -828,8 +829,9 @@ impl IdentityWallet {
     /// revisions; read the document's history to see how many remain and
     /// submit another erase while there are any.
     ///
-    /// Signs with the explicit `signing_key_id` (AUTHENTICATION +
-    /// ECDSA) and broadcasts via `Sdk::document_erase` on the
+    /// Signs with the explicit `signing_key_id` (an AUTHENTICATION key of a
+    /// type in `SIGNING_KEY_TYPES`, which `signer` can sign with) and
+    /// broadcasts via `Sdk::document_erase` on the
     /// platform-wallet 8 MB worker stack. Returns the document's
     /// `Identifier` once Platform has proved it absent from ordinary
     /// reads. That absence predates the erase, so the return is an
@@ -1195,6 +1197,7 @@ mod tests {
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::v0::IdentityV0;
     use dpp::identity::Identity;
+    use dpp::identity::KeyType;
     use dpp::platform_value::platform_value;
     use dpp::version::PlatformVersion;
 
@@ -1498,7 +1501,7 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(error, PlatformWalletError::InvalidIdentityData(ref message)
-                if message.contains("No ECDSA (or ECDSA_HASH160) authentication key")),
+                if message.contains("No signable authentication key")),
             "{error:?}"
         );
     }
