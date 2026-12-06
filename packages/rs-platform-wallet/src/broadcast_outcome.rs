@@ -528,12 +528,16 @@ pub(crate) mod test_sdks {
     }
 
     fn sdk(addresses: AddressList) -> dash_sdk::Sdk {
-        dash_sdk::SdkBuilder::new(addresses)
-            .with_network(Network::Testnet)
+        builder(addresses)
             .with_version(PlatformVersion::latest())
-            .with_context_provider(NoKeys)
             .build()
             .expect("a network SDK")
+    }
+
+    fn builder(addresses: AddressList) -> dash_sdk::SdkBuilder {
+        dash_sdk::SdkBuilder::new(addresses)
+            .with_network(Network::Testnet)
+            .with_context_provider(NoKeys)
     }
 
     /// A network SDK with no address to send to: every dispatch is refused
@@ -563,13 +567,27 @@ pub(crate) mod test_sdks {
     /// that does so while it is held: every dispatch fails in transport, the
     /// way an offline attempt does.
     pub(crate) fn sdk_refusing_connections() -> (dash_sdk::Sdk, RefusingPort) {
+        let (addresses, port) = refusing_port();
+        (sdk(addresses), port)
+    }
+
+    /// [`sdk_refusing_connections`], unpinned and still at its starting protocol version, as an
+    /// SDK is before its first proved read: a query for the network's version fails in
+    /// transport, so no verified answer can show it.
+    pub(crate) fn cold_sdk_refusing_connections() -> (dash_sdk::Sdk, RefusingPort) {
+        let (addresses, port) = refusing_port();
+        (builder(addresses).build().expect("a network SDK"), port)
+    }
+
+    /// The address of a loopback port that refuses every connection, and the port.
+    fn refusing_port() -> (AddressList, RefusingPort) {
         let bound = tokio::net::TcpSocket::new_v4().expect("a socket");
         bound
             .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
             .expect("a loopback port");
         let address = bound.local_addr().expect("its address");
         (
-            sdk(AddressList::from_str(&format!("http://{address}")).expect("an address")),
+            AddressList::from_str(&format!("http://{address}")).expect("an address"),
             RefusingPort { _bound: bound },
         )
     }

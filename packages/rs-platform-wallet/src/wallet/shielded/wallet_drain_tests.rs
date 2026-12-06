@@ -24,6 +24,7 @@ use key_wallet::wallet::ManagedWalletInfo;
 use key_wallet::Wallet;
 use tokio::sync::Notify;
 
+use crate::broadcast_outcome::test_sdks::cold_sdk_refusing_connections;
 use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{
     AssetLockEntry, ClientStartState, ClientWalletStartState, PersistenceCapabilities,
@@ -32,7 +33,7 @@ use crate::changeset::{
 use crate::error::{PaymentDelivery, PlatformWalletError};
 use crate::events::PlatformEventManager;
 use crate::spv::SpvRuntime;
-use crate::test_support::{funded_wallet_manager, WalletSigner};
+use crate::test_support::{cold_mock_sdk_on_network_at, funded_wallet_manager, WalletSigner};
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::asset_lock::{
     AssetLockFunding, AssetLockOperationContext, AssetLockOperationState,
@@ -358,6 +359,27 @@ async fn signed_wallet_fixture_at(
     TestDirectory,
     WalletSigner,
 ) {
+    let sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
+        .with_version(platform_version)
+        .build()
+        .unwrap();
+    signed_wallet_fixture_on(lock, keys, instant_send, Arc::new(sdk)).await
+}
+
+/// [`signed_wallet_fixture_with`], on `sdk`.
+async fn signed_wallet_fixture_on(
+    lock: &TrackedAssetLock,
+    keys: BTreeMap<u32, AccountViewingKeys>,
+    instant_send: bool,
+    sdk: Arc<dash_sdk::Sdk>,
+) -> (
+    PlatformWallet,
+    Arc<RecoveryPersistence>,
+    NetworkShieldedCoordinator,
+    TestDirectory,
+    WalletSigner,
+) {
     let (manager, id, generation, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
     let (stored_wallet, info) = {
@@ -381,13 +403,6 @@ async fn signed_wallet_fixture_at(
         records_recipients: AtomicBool::new(true),
         instant_locked: Mutex::new(BTreeMap::new()),
     });
-    let sdk = Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .with_version(platform_version)
-            .build()
-            .unwrap(),
-    );
     let broadcaster = if instant_send {
         SpvBroadcaster::from_channel(Arc::new(InstantSendingSpv {
             persistence: persistence.clone(),
@@ -1112,16 +1127,18 @@ async fn should_report_a_fresh_shield_lock_to_the_caller() {
         .any(|tracked| tracked.out_point == seen[0]));
 }
 
+/// The P2PKH surplus address of [`shield_with_surplus_output_on`]'s tests.
+const P2PKH_SURPLUS_OUTPUT: PlatformAddress = PlatformAddress::P2pkh([0x44; 20]);
+
 /// Shields a fresh lock of the wallet balance to the fixture's own Orchard
-/// address, its surplus paid to a P2PKH address, with the SDK pinned to
-/// `platform_version`. Returns the call's error, the surplus address, the
-/// outpoints the lock builder reported, and the outpoints tracked before and
-/// after the call.
-async fn shield_with_p2pkh_surplus_output_at(
-    platform_version: &'static PlatformVersion,
+/// address, its surplus paid to `surplus_output`, on `sdk`. Returns the call's
+/// error, the outpoints the lock builder reported, and the outpoints tracked
+/// before and after the call.
+async fn shield_with_surplus_output_on(
+    sdk: dash_sdk::Sdk,
+    surplus_output: PlatformAddress,
 ) -> (
     PlatformWalletError,
-    PlatformAddress,
     Vec<OutPoint>,
     Vec<OutPoint>,
     Vec<OutPoint>,
@@ -1130,10 +1147,9 @@ async fn shield_with_p2pkh_surplus_output_at(
     lock.operation_id = None;
     let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
     let (wallet, _persistence, coordinator, _dir, signer) =
-        signed_wallet_fixture_at(&lock, keys, false, platform_version).await;
+        signed_wallet_fixture_on(&lock, keys, false, Arc::new(sdk)).await;
     let coordinator = Arc::new(coordinator);
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
-    let surplus_output = PlatformAddress::P2pkh([0x44; 20]);
     let tracked = |locks: Vec<TrackedAssetLock>| {
         locks
             .iter()
@@ -1166,22 +1182,21 @@ async fn shield_with_p2pkh_surplus_output_at(
     let tracked_after = tracked(wallet.asset_locks.list_tracked_locks().await);
     (
         error,
-        surplus_output,
         seen.into_inner().unwrap(),
         tracked_before,
         tracked_after,
     )
 }
 
-/// At the latest protocol version a P2PKH address may not be credited, so a
-/// shield whose surplus would be paid to one is refused before any lock is
-/// built or broadcast. The refusal is the consensus error the SDK's structure
-/// check gives, and nothing was sent.
-#[tokio::test]
-async fn should_refuse_a_p2pkh_surplus_output_before_building_a_shield_lock() {
-    let (error, surplus_output, seen, tracked_before, tracked_after) =
-        shield_with_p2pkh_surplus_output_at(PlatformVersion::latest()).await;
-
+/// `error` is the consensus refusal of [`P2PKH_SURPLUS_OUTPUT`] the SDK's
+/// structure check gives, and it came before any lock was built, tracked or
+/// sent.
+fn assert_surplus_refused_as_deprecated_before_any_lock(
+    error: &PlatformWalletError,
+    seen: &[OutPoint],
+    tracked_before: &[OutPoint],
+    tracked_after: &[OutPoint],
+) {
     assert!(seen.is_empty(), "no lock may be built: {seen:?}");
     assert_eq!(tracked_after, tracked_before, "no lock may be tracked");
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
@@ -1193,21 +1208,20 @@ async fn should_refuse_a_p2pkh_surplus_output_before_building_a_shield_lock() {
             source.consensus_error(),
             Some(ConsensusError::BasicError(
                 BasicError::DeprecatedPlatformAddressTypeError(refused)
-            )) if refused.address() == &surplus_output
+            )) if refused.address() == &P2PKH_SURPLUS_OUTPUT
         ),
         "{error:?}"
     );
 }
 
-/// At protocol version 15 the same shield is admitted as before: the lock is
-/// built, and the call fails only when the never-started SPV client refuses to
-/// send it.
-#[tokio::test]
-async fn should_build_the_shield_lock_for_a_p2pkh_surplus_output_at_protocol_version_15() {
-    let version_15 = PlatformVersion::get(15).expect("protocol version 15");
-    let (error, _surplus_output, seen, _tracked_before, tracked_after) =
-        shield_with_p2pkh_surplus_output_at(version_15).await;
-
+/// `error` ended a call that built a lock: the lock builder reported one, the
+/// never-started SPV client refused to send it so it is untracked again, and no
+/// consensus rule refused the request.
+fn assert_shield_lock_built(
+    error: &PlatformWalletError,
+    seen: &[OutPoint],
+    tracked_after: &[OutPoint],
+) {
     assert_eq!(seen.len(), 1, "one lock is built: {error:?}");
     assert!(
         !tracked_after.contains(&seen[0]),
@@ -1220,6 +1234,95 @@ async fn should_build_the_shield_lock_for_a_p2pkh_surplus_output_at_protocol_ver
         ),
         "the request is not refused by a consensus rule: {error:?}"
     );
+}
+
+/// At the latest protocol version a P2PKH address may not be credited, so a
+/// shield whose surplus would be paid to one is refused before any lock is
+/// built or broadcast. The refusal is the consensus error the SDK's structure
+/// check gives, and nothing was sent.
+#[tokio::test]
+async fn should_refuse_a_p2pkh_surplus_output_before_building_a_shield_lock() {
+    let sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
+        .with_version(PlatformVersion::latest())
+        .build()
+        .unwrap();
+    let (error, seen, tracked_before, tracked_after) =
+        shield_with_surplus_output_on(sdk, P2PKH_SURPLUS_OUTPUT).await;
+
+    assert_surplus_refused_as_deprecated_before_any_lock(
+        &error,
+        &seen,
+        &tracked_before,
+        &tracked_after,
+    );
+}
+
+/// A cold SDK, unpinned and still at its starting protocol version (14),
+/// admits a P2PKH surplus address by its own version. A verified answer showing
+/// the network at protocol version 16 refuses it all the same, before any lock
+/// is built.
+#[tokio::test]
+async fn should_refuse_a_p2pkh_surplus_output_before_building_a_shield_lock_on_a_network_proven_at_protocol_version_16(
+) {
+    let (error, seen, tracked_before, tracked_after) =
+        shield_with_surplus_output_on(cold_mock_sdk_on_network_at(16), P2PKH_SURPLUS_OUTPUT).await;
+
+    assert_surplus_refused_as_deprecated_before_any_lock(
+        &error,
+        &seen,
+        &tracked_before,
+        &tracked_after,
+    );
+}
+
+/// On a network a verified answer shows at protocol version 15 the same shield
+/// from a cold SDK is admitted as before: the lock is built, and the call fails
+/// only when the never-started SPV client refuses to send it.
+#[tokio::test]
+async fn should_build_the_shield_lock_for_a_p2pkh_surplus_output_on_a_network_proven_at_protocol_version_15(
+) {
+    let (error, seen, _tracked_before, tracked_after) =
+        shield_with_surplus_output_on(cold_mock_sdk_on_network_at(15), P2PKH_SURPLUS_OUTPUT).await;
+
+    assert_shield_lock_built(&error, &seen, &tracked_after);
+}
+
+/// A cold SDK whose query for the network's protocol version fails (its only
+/// node refuses the connection) has no evidence the network still credits a
+/// P2PKH surplus address, so the shield is refused before any lock is built,
+/// and nothing was sent.
+#[tokio::test]
+async fn should_refuse_a_p2pkh_surplus_output_before_building_a_shield_lock_when_the_network_version_cannot_be_verified(
+) {
+    let (sdk, _port) = cold_sdk_refusing_connections();
+    let (error, seen, tracked_before, tracked_after) =
+        shield_with_surplus_output_on(sdk, P2PKH_SURPLUS_OUTPUT).await;
+
+    assert!(seen.is_empty(), "no lock may be built: {seen:?}");
+    assert_eq!(tracked_after, tracked_before, "no lock may be tracked");
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(
+        matches!(
+            error.dispatched_source(),
+            PlatformWalletError::AssetLockTransaction(reason)
+                if reason.contains("could not be verified")
+        ),
+        "{error:?}"
+    );
+}
+
+/// dpp's rule credits a post-quantum address at every protocol version, so a
+/// shield whose surplus is paid to one needs no word from the network: a cold
+/// SDK whose every query would fail builds the lock.
+#[tokio::test]
+async fn should_build_the_shield_lock_for_a_post_quantum_surplus_output_without_asking_the_network()
+{
+    let (sdk, _port) = cold_sdk_refusing_connections();
+    let (error, seen, _tracked_before, tracked_after) =
+        shield_with_surplus_output_on(sdk, PlatformAddress::P2pqkh([0x45; 32])).await;
+
+    assert_shield_lock_built(&error, &seen, &tracked_after);
 }
 
 /// A fresh lock whose first Orchard proof fails is held: the call built
@@ -1738,13 +1841,14 @@ async fn should_keep_best_effort_dispatch_on_a_backend_without_recipient_support
     assert_eq!(seen.len(), 1);
 }
 
-/// A batch no proof can carry (one output and six fillers: seven actions, above the six that
-/// fit `max_state_transition_size`) is refused before anything is funded on every funding path:
-/// no lock reaches the observer or the Core broadcaster, a drain records that nothing was sent,
-/// a resumed lock stays as it was, and the drain preview quotes no fee for it.
+/// A batch no proof can carry (one output and sixteen fillers: seventeen actions, above the
+/// sixteen one shielded transition carries from protocol version 16) is refused before anything
+/// is funded on every funding path: no lock reaches the observer or the Core broadcaster, a
+/// drain records that nothing was sent, a resumed lock stays as it was, and the drain preview
+/// quotes no fee for it.
 #[tokio::test]
 async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
-    let dummy_outputs = 6;
+    let dummy_outputs = 16;
     let (mut lock, keys) = drain_lock_fixture();
     lock.operation_id = None;
     let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
@@ -1803,7 +1907,7 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
             .await
             .expect_err("a batch no proof can carry is refused");
         assert!(
-            matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(m) if m.contains("7 actions")),
+            matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(m) if m.contains("17 actions")),
             "{label}: got {error:?}"
         );
         assert_eq!(error.payment_delivery(), expected_delivery, "{label}");
@@ -1830,11 +1934,11 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
         matches!(preview, Err(PlatformWalletError::ShieldedBuildError(_))),
         "the preview quotes no fee for it: {preview:?}"
     );
-    // Five fillers (six actions) still fit.
+    // Fifteen fillers (sixteen actions) still fit.
     wallet
         .shielded_wallet_drain_preview(0, dummy_outputs - 1)
         .await
-        .expect("six actions fit one transition");
+        .expect("sixteen actions fit one transition");
 }
 
 /// A spend plan only reads the notes, so a failed plan (a zero amount, an

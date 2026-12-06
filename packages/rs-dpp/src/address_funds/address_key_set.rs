@@ -19,13 +19,16 @@
 //!   each scheme with a threshold of one is a key with a backup of another scheme;
 //! - it holds no key twice. A key listed twice would sign twice, so one signer would meet a
 //!   threshold of two;
-//! - its smallest witness fits in a state transition (`max_state_transition_size`): credits
-//!   sent to a set whose cheapest spend is larger could never be spent. The smallest witness is
-//!   the one in which the `threshold` keys with the smallest public key and signature sign and
-//!   the others are given by their hashes, and its size is computed exactly from the sizes of
-//!   the schemes and the encoding of the witness. The check is on the witness alone: a set that
-//!   passes it can still be too large to spend once the rest of a transfer (its inputs, its
-//!   outputs, the witnesses of its other inputs) is added, so a wallet leaves room for those.
+//! - its largest witness fits in a state transition (`max_state_transition_size`): a threshold
+//!   promises that any `threshold` keys of the set can spend, and credits sent to a set some
+//!   `threshold` of whose keys sign a witness larger than that could never be spent by them.
+//!   The largest witness is the one in which the `threshold` keys with the largest public key
+//!   and signature sign and the others are given by their hashes, and its size is computed
+//!   exactly from the sizes of the schemes and the encoding of the witness. The limit is read
+//!   from the version tables, so the sets the check takes follow it. The check is on the
+//!   witness alone: a set that passes it can still be too large to spend once the rest of a
+//!   transfer (its inputs, its outputs, the witnesses of its other inputs) is added, so a
+//!   wallet leaves room for those.
 //!
 //! A key of a set signs the signable bytes of its transition under a context string of its
 //! scheme that names the set: [`P2PQSH_SIGNING_CONTEXT`] followed by the 32 byte hash of the
@@ -183,7 +186,7 @@ pub struct AddressKeySetKey {
 
 /// The key set of a `P2pqsh` platform address: a threshold and the keys, in the order the
 /// address commits to them. Holding one means the set is one an address can be spent from:
-/// its size, its threshold, its key types and its smallest witness are within the rules, and
+/// its size, its threshold, its key types and its largest witness are within the rules, and
 /// it holds no key twice.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AddressKeySet {
@@ -220,9 +223,10 @@ impl AddressKeySet {
     /// - the threshold is zero or more than the number of keys;
     /// - a key is of a type a set may not hold;
     /// - it holds a key, the same key type and key hash, more than once;
-    /// - its smallest witness, encoded, is larger than `max_state_transition_size`, so its
-    ///   credits could never be spent. A set that passes this can still be too large to spend
-    ///   once the rest of a transfer is added: a wallet leaves room for that.
+    /// - its largest witness, encoded, is larger than `max_state_transition_size`, so some
+    ///   `threshold` of its keys could never spend its credits. A set that passes this can
+    ///   still be too large to spend once the rest of a transfer is added: a wallet leaves room
+    ///   for that.
     ///
     /// `AddressWitnessError` too when `platform_version` has no `max_p2pqsh_keys`: the address
     /// type does not exist at that version.
@@ -238,8 +242,8 @@ impl AddressKeySet {
                 keys.len()
             )));
         }
-        // The key types first: they give the sizes the smallest witness is made of.
-        let witness_size = Self::smallest_witness_size(threshold, &keys)?;
+        // The key types first: they give the sizes the largest witness is made of.
+        let witness_size = Self::largest_witness_size(threshold, &keys)?;
         let mut seen = BTreeSet::new();
         if let Some(key) = keys.iter().find(|key| !seen.insert(*key)) {
             return Err(ProtocolError::AddressWitnessError(format!(
@@ -254,7 +258,7 @@ impl AddressKeySet {
             .unwrap_or(usize::MAX);
         if witness_size > max_size {
             return Err(ProtocolError::AddressWitnessError(format!(
-                "a P2PQSH key set of threshold {threshold} has a smallest witness of {witness_size} bytes, more than a state transition holds ({max_size} bytes): its credits could never be spent"
+                "a P2PQSH key set of threshold {threshold} has a largest witness of {witness_size} bytes, more than a state transition holds ({max_size} bytes): some {threshold} of its keys could never spend its credits"
             )));
         }
         Ok(Self { threshold, keys })
@@ -285,13 +289,15 @@ impl AddressKeySet {
         Ok(())
     }
 
-    /// The encoded size of the smallest witness of the set of `threshold` and `keys`, as a
-    /// state transition encodes it: the one in which the `threshold` keys with the smallest
-    /// public key and signature sign and the others are given by their hashes.
+    /// The encoded size of the largest witness of the set of `threshold` and `keys`, as a
+    /// state transition encodes it: the one in which the `threshold` keys with the largest
+    /// public key and signature sign and the others are given by their hashes. A threshold
+    /// promises that any `threshold` keys of the set can spend, and these are the keys whose
+    /// witness is the largest.
     ///
     /// ```text
     /// 2 + length_size(key_count)
-    ///   + the sum of the threshold smallest signing_size(key) of the keys
+    ///   + the sum of the threshold largest signing_size(key) of the keys
     ///   + (key_count - threshold) * 34
     ///
     /// signing_size(key) = 2 + length_size(public_key_size) + public_key_size
@@ -299,13 +305,15 @@ impl AddressKeySet {
     /// length_size(n)    = 1 below 251, 3 to 65,535, 5 to 2^32 - 1, else 9
     /// ```
     ///
-    /// Exact, never more than the size of any witness of the set that verifies: the public key
-    /// and the signature of each scheme have one size, and so does every other part of the
-    /// witness. `threshold` is taken at most at the number of keys.
+    /// Exact: it is the size of the witness those keys sign, so it is never more than the size
+    /// of a witness of the set that verifies, and no witness of the set that verifies is
+    /// larger: a witness that verifies has exactly `threshold` keys that sign, the public key
+    /// and the signature of each scheme have one size, and every other part of the witness has
+    /// one size too. `threshold` is taken at most at the number of keys.
     ///
     /// # Errors
     /// `AddressWitnessError` when a key is of a type a set may not hold, which has no size.
-    fn smallest_witness_size(
+    fn largest_witness_size(
         threshold: u8,
         keys: &[AddressKeySetKey],
     ) -> Result<usize, ProtocolError> {
@@ -317,7 +325,8 @@ impl AddressKeySet {
                     .ok_or_else(|| key_type_not_allowed(key.key_type))
             })
             .collect::<Result<Vec<usize>, ProtocolError>>()?;
-        signing_sizes.sort_unstable();
+        // The largest first.
+        signing_sizes.sort_unstable_by(|a, b| b.cmp(a));
         let signers = usize::from(threshold).min(keys.len());
         // A set holds at most `max_p2pqsh_keys` keys, a byte, of under 8,000 bytes each, so
         // no sum here comes near overflowing.
@@ -523,7 +532,7 @@ mod tests {
     };
     use crate::util::hash::hash_single;
     use platform_serialization::PLATFORM_BINCODE_CONFIG;
-    use platform_value::BinaryData;
+    use platform_value::{BinaryData, Bytes32};
 
     const SEED: [u8; 32] = [7; 32];
 
@@ -691,7 +700,7 @@ mod tests {
         };
         assert!(set(1, vec![]).is_err());
         assert!(set(1, keys(1)).is_ok());
-        // As many keys as a set holds, with a threshold whose smallest witness fits.
+        // As many keys as a set holds, with a threshold whose largest witness fits.
         assert!(set(1, keys(max)).is_ok());
         assert!(set(1, keys(max + 1)).is_err());
         assert!(set(0, keys(3)).is_err());
@@ -756,100 +765,196 @@ mod tests {
         assert_eq!(key_set.keys(), [other, twice]);
     }
 
-    /// The largest threshold whose smallest witness fits in a state transition, and the first
-    /// that does not, for a set of as many keys of each scheme, both derived from the limit of
-    /// the version tables and the sizes of the scheme: the witness is encoded as a state
-    /// transition encodes it. A set with fewer signers than keys only adds the hash of each
-    /// key that does not sign.
-    #[test]
-    fn should_refuse_a_set_whose_smallest_witness_does_not_fit_in_a_state_transition() {
-        let platform_version = PlatformVersion::latest();
-        let max_size = usize::try_from(platform_version.system_limits.max_state_transition_size)
+    /// The largest serialized state transition, and the most keys a set holds, at the latest
+    /// version.
+    fn latest_limits() -> (usize, u8) {
+        let system_limits = &PlatformVersion::latest().system_limits;
+        let max_size = usize::try_from(system_limits.max_state_transition_size)
             .expect("expected the limit to fit in a usize");
-        let max_keys = platform_version
-            .system_limits
+        let max_keys = system_limits
             .max_p2pqsh_keys
             .expect("expected a limit at the latest version");
-        for (key_type, public_key_size, signature_size) in [
-            (
-                KeyType::ML_DSA_65,
-                ml_dsa_65::PUBLIC_KEY_SIZE,
-                ml_dsa_65::SIGNATURE_SIZE,
-            ),
-            (
-                KeyType::SLH_DSA_SHA2_128S,
+        (max_size, max_keys)
+    }
+
+    /// The sizes of an encoded public key and of a signature of `key_type`, from its scheme.
+    fn scheme_sizes(key_type: KeyType) -> (usize, usize) {
+        match key_type {
+            KeyType::ML_DSA_65 => (ml_dsa_65::PUBLIC_KEY_SIZE, ml_dsa_65::SIGNATURE_SIZE),
+            KeyType::SLH_DSA_SHA2_128S => (
                 slh_dsa_sha2_128s::PUBLIC_KEY_SIZE,
                 slh_dsa_sha2_128s::SIGNATURE_SIZE,
             ),
-        ] {
-            // The encoded size of a witness of `threshold` keys that all sign.
-            let all_signing_witness_size = |threshold: u8| {
-                let witness = AddressWitness::P2pqsh {
-                    threshold,
-                    keys: (0..threshold)
-                        .map(|_| P2pqshKeyWitness::Signature {
-                            key_type,
-                            public_key: BinaryData::new(vec![0; public_key_size]),
-                            signature: BinaryData::new(vec![0; signature_size]),
-                        })
-                        .collect(),
-                };
-                bincode::encode_to_vec(&witness, PLATFORM_BINCODE_CONFIG)
-                    .expect("expected to encode the witness")
-                    .len()
-            };
-            let largest = (1..=max_keys)
-                .take_while(|threshold| all_signing_witness_size(*threshold) <= max_size)
-                .last()
-                .expect("expected one key to fit");
-            let first_refused = largest + 1;
-            assert!(
-                first_refused <= max_keys,
-                "every threshold of {key_type} fits: the boundary is the key count limit"
-            );
-            let keys = |count: u8| -> Vec<AddressKeySetKey> {
-                (0..count).map(|index| hashed(key_type, index)).collect()
-            };
-            assert!(
-                set(largest, keys(largest)).is_ok(),
-                "{largest} of {largest} {key_type}"
-            );
-            let error = set(first_refused, keys(first_refused))
-                .expect_err("expected the set to be refused");
-            assert!(
-                matches!(
-                    &error,
-                    ProtocolError::AddressWitnessError(message)
-                        if message.contains("smallest witness")
-                ),
-                "{error}"
-            );
-            // The same keys with one signer fewer fit.
-            assert!(set(largest, keys(first_refused)).is_ok());
-            // As many keys as a set holds, with one signer: only one key and signature.
-            assert!(set(1, keys(max_keys)).is_ok(), "1 of {max_keys} {key_type}");
+            other => panic!("a set does not hold a key of type {other}"),
         }
     }
 
-    /// The size the rule computes is the size of a real witness, signed by the keys of the
-    /// smallest public key and signature, encoded as a state transition encodes it.
+    /// The size of the witness of `threshold` in which keys of the types `signers` sign and
+    /// keys of the types `hashes` are given by their hashes, encoded as a state transition
+    /// encodes it. Its bytes are zeros: the size of a witness does not depend on them.
+    fn encoded_witness_size(threshold: u8, signers: &[KeyType], hashes: &[KeyType]) -> usize {
+        let keys = signers
+            .iter()
+            .map(|key_type| {
+                let (public_key_size, signature_size) = scheme_sizes(*key_type);
+                P2pqshKeyWitness::Signature {
+                    key_type: *key_type,
+                    public_key: BinaryData::new(vec![0; public_key_size]),
+                    signature: BinaryData::new(vec![0; signature_size]),
+                }
+            })
+            .chain(hashes.iter().map(|key_type| P2pqshKeyWitness::Hash {
+                key_type: *key_type,
+                key_hash: Bytes32::new([0; 32]),
+            }))
+            .collect();
+        let witness = AddressWitness::P2pqsh { threshold, keys };
+        bincode::encode_to_vec(&witness, PLATFORM_BINCODE_CONFIG)
+            .expect("expected to encode the witness")
+            .len()
+    }
+
+    /// Asserts that `result`, the set `name` describes, was built when every witness of the
+    /// set fits in a state transition, and refused for its largest witness when one does not.
+    fn assert_built_exactly_when_every_witness_fits(
+        result: Result<AddressKeySet, ProtocolError>,
+        every_witness_fits: bool,
+        name: &str,
+    ) {
+        match result {
+            Ok(_) => assert!(
+                every_witness_fits,
+                "{name} was built, though a witness of it does not fit"
+            ),
+            Err(error) => {
+                assert!(
+                    !every_witness_fits,
+                    "{name} was refused, though every witness of it fits: {error}"
+                );
+                assert!(
+                    matches!(
+                        &error,
+                        ProtocolError::AddressWitnessError(message)
+                            if message.contains("largest witness")
+                    ),
+                    "{name}: {error}"
+                );
+            }
+        }
+    }
+
+    /// A set of keys of one scheme, of each number of keys a set may hold and each threshold,
+    /// is built exactly when its witness fits in a state transition. Every witness of such a
+    /// set has one size: `threshold` keys of the scheme sign and the others are given by their
+    /// hashes. The witness is encoded as a state transition encodes it, and the limits are read
+    /// from the version tables, so this holds whichever limit a set reaches first, the size or
+    /// the number of keys.
     #[test]
-    fn should_compute_the_encoded_size_of_the_smallest_witness_exactly() {
+    fn should_refuse_a_set_of_one_scheme_exactly_when_its_witness_does_not_fit() {
+        let (max_size, max_keys) = latest_limits();
+        for key_type in [KeyType::ML_DSA_65, KeyType::SLH_DSA_SHA2_128S] {
+            for key_count in 1..=max_keys {
+                let keys: Vec<AddressKeySetKey> = (0..key_count)
+                    .map(|index| hashed(key_type, index))
+                    .collect();
+                for threshold in 1..=key_count {
+                    let witness_size = encoded_witness_size(
+                        threshold,
+                        &vec![key_type; usize::from(threshold)],
+                        &vec![key_type; usize::from(key_count - threshold)],
+                    );
+                    assert_built_exactly_when_every_witness_fits(
+                        set(threshold, keys.clone()),
+                        witness_size <= max_size,
+                        &format!("{threshold} of {key_count} {key_type}"),
+                    );
+                }
+            }
+        }
+    }
+
+    /// A threshold promises that any `threshold` keys of a set can spend. A set of keys of
+    /// both schemes, of each number of keys of each scheme a set may hold and each threshold,
+    /// is built exactly when the witness of every choice of `threshold` signers fits in a state
+    /// transition, from as many ML-DSA-65 keys as can sign to as many SLH-DSA-SHA2-128s keys.
+    /// Some of these sets fit when the cheapest of their keys sign and not when the costliest
+    /// do, as 3 of 4 with two keys of each scheme would at 20,480 bytes: they are refused, and
+    /// the limit of the latest version, read from the version tables, has at least one.
+    #[test]
+    fn should_refuse_a_set_of_both_schemes_unless_every_witness_of_it_fits() {
         const ML_DSA: KeyType = KeyType::ML_DSA_65;
         const SLH_DSA: KeyType = KeyType::SLH_DSA_SHA2_128S;
-        let max_keys = PlatformVersion::latest()
-            .system_limits
-            .max_p2pqsh_keys
-            .expect("expected a limit at the latest version");
+        let (max_size, max_keys) = latest_limits();
+        let mut refused_though_a_witness_fits = Vec::new();
+        for ml_dsa_count in 1..max_keys {
+            for slh_dsa_count in 1..=max_keys - ml_dsa_count {
+                let key_count = ml_dsa_count + slh_dsa_count;
+                let keys: Vec<AddressKeySetKey> = (0..ml_dsa_count)
+                    .map(|index| hashed(ML_DSA, index))
+                    .chain((0..slh_dsa_count).map(|index| hashed(SLH_DSA, index)))
+                    .collect();
+                for threshold in 1..=key_count {
+                    // The size of the witness each number of SLH-DSA keys that can sign
+                    // signs, with as many ML-DSA keys as the threshold needs besides.
+                    let witness_sizes: Vec<usize> = (threshold.saturating_sub(ml_dsa_count)
+                        ..=threshold.min(slh_dsa_count))
+                        .map(|slh_dsa_signers| {
+                            let ml_dsa_signers = threshold - slh_dsa_signers;
+                            let signers = [
+                                vec![SLH_DSA; usize::from(slh_dsa_signers)],
+                                vec![ML_DSA; usize::from(ml_dsa_signers)],
+                            ]
+                            .concat();
+                            let hashes = [
+                                vec![SLH_DSA; usize::from(slh_dsa_count - slh_dsa_signers)],
+                                vec![ML_DSA; usize::from(ml_dsa_count - ml_dsa_signers)],
+                            ]
+                            .concat();
+                            encoded_witness_size(threshold, &signers, &hashes)
+                        })
+                        .collect();
+                    let every_witness_fits = witness_sizes.iter().all(|size| *size <= max_size);
+                    let name = format!(
+                        "{threshold} of {ml_dsa_count} {ML_DSA} and {slh_dsa_count} {SLH_DSA} keys"
+                    );
+                    assert_built_exactly_when_every_witness_fits(
+                        set(threshold, keys.clone()),
+                        every_witness_fits,
+                        &name,
+                    );
+                    if !every_witness_fits && witness_sizes.iter().any(|size| *size <= max_size) {
+                        refused_though_a_witness_fits.push(name);
+                    }
+                }
+            }
+        }
+        assert!(
+            !refused_though_a_witness_fits.is_empty(),
+            "expected a set of both schemes that its cheapest keys can spend and its costliest cannot, at {max_size} bytes"
+        );
+    }
+
+    /// The size the rule computes is the size of a real witness, signed by the keys of the
+    /// largest public key and signature, encoded as a state transition encodes it.
+    #[test]
+    fn should_compute_the_encoded_size_of_the_largest_witness_exactly() {
+        const ML_DSA: KeyType = KeyType::ML_DSA_65;
+        const SLH_DSA: KeyType = KeyType::SLH_DSA_SHA2_128S;
+        let (_, max_keys) = latest_limits();
         let many: Vec<(KeyType, u8)> = (1..=max_keys).map(|seed| (ML_DSA, seed)).collect();
         /// A threshold, the keys of a set by type and seed, and the positions of the keys
-        /// that sign its smallest witness.
+        /// that sign its largest witness.
         type Case = (u8, Vec<(KeyType, u8)>, Vec<usize>);
         let cases: Vec<Case> = vec![
             (1, vec![(ML_DSA, 1)], vec![0]),
             (2, vec![(ML_DSA, 1), (ML_DSA, 2), (ML_DSA, 3)], vec![0, 1]),
-            (1, vec![(SLH_DSA, 1), (ML_DSA, 2)], vec![1]),
-            (2, vec![(SLH_DSA, 1), (ML_DSA, 2), (SLH_DSA, 3)], vec![0, 1]),
+            (1, vec![(ML_DSA, 1), (SLH_DSA, 2)], vec![1]),
+            // Two keys of each scheme, three signing: both SLH-DSA keys and an ML-DSA key.
+            (
+                3,
+                vec![(ML_DSA, 1), (SLH_DSA, 2), (ML_DSA, 3), (SLH_DSA, 4)],
+                vec![0, 1, 3],
+            ),
             (1, many, vec![usize::from(max_keys) - 1]),
         ];
         for (threshold, keys, signers) in cases {
@@ -884,8 +989,7 @@ mod tests {
                 .map(|(key_type, seed)| key(*key_type, *seed))
                 .collect();
             assert_eq!(
-                AddressKeySet::smallest_witness_size(threshold, &set_keys)
-                    .expect("expected a size"),
+                AddressKeySet::largest_witness_size(threshold, &set_keys).expect("expected a size"),
                 encoded_size,
                 "{threshold} of {keys:?}"
             );
@@ -893,12 +997,24 @@ mod tests {
         }
         // The formula, for one key of each scheme that signs alone.
         assert_eq!(
-            AddressKeySet::smallest_witness_size(1, &[hashed(ML_DSA, 1)]).unwrap(),
+            AddressKeySet::largest_witness_size(1, &[hashed(ML_DSA, 1)]).unwrap(),
             2 + 1 + (2 + 3 + 1952 + 3 + 3309)
         );
         assert_eq!(
-            AddressKeySet::smallest_witness_size(1, &[hashed(SLH_DSA, 1)]).unwrap(),
+            AddressKeySet::largest_witness_size(1, &[hashed(SLH_DSA, 1)]).unwrap(),
             2 + 1 + (2 + 1 + 32 + 3 + 7856)
+        );
+        // Signed by its two ML-DSA keys and one SLH-DSA key, the set of two keys of each
+        // scheme with a threshold of three has a smaller witness than its largest.
+        let two_of_each = [
+            hashed(ML_DSA, 1),
+            hashed(SLH_DSA, 2),
+            hashed(ML_DSA, 3),
+            hashed(SLH_DSA, 4),
+        ];
+        assert!(
+            encoded_witness_size(3, &[ML_DSA, ML_DSA, SLH_DSA], &[SLH_DSA])
+                < AddressKeySet::largest_witness_size(3, &two_of_each).unwrap()
         );
     }
 

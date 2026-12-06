@@ -24,8 +24,8 @@ use crate::data_contract::document_type::definition::v0::property::referred_defi
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::schema::validation_schema::ValidationSchema;
 use crate::data_contract::document_type::schema::{
-    validate_definition_max_depth, validate_max_depth, written_difference, DefinitionsRoot,
-    MemberPositionOrder,
+    definition_walks, first_definition_max_depth_error, validate_definition_max_depth,
+    validate_max_depth, written_difference, DefinitionsRoot, MemberPositionOrder,
 };
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
 use crate::data_contract::document_type::ContractSchemaDefinitions;
@@ -8026,6 +8026,33 @@ fn depth_walk_refusal(errors: &[ConsensusError]) -> &'static str {
     }
 }
 
+/// A protocol version whose generation of the walk walks no definition refuses the document
+/// types of a contract with the error it refuses one definition with.
+#[test]
+fn should_refuse_a_contract_as_one_definition_where_no_generation_walks_a_definition() {
+    let definition = DocumentTypeDefinition::try_from_schema(
+        &Value::from(json!({
+            "type": "object",
+            "properties": { "a": { "type": "integer", "position": 0 } },
+            "additionalProperties": false,
+        })),
+        PlatformVersion::latest(),
+    )
+    .expect("expected the schema to read as a definition");
+    let DocumentTypeDefinition::V0(definition) = &definition;
+    let before_definitions = PlatformVersion::get(14).expect("expected protocol version 14");
+    let of_one = validate_definition_max_depth(Some(definition), None, before_definitions)
+        .expect_err("expected no generation to walk a definition");
+    let of_a_contract =
+        first_definition_max_depth_error(std::iter::once(definition), None, before_definitions)
+            .expect_err("expected no generation to walk a definition");
+    assert!(matches!(
+        of_one,
+        ProtocolError::UnknownVersionMismatch { .. }
+    ));
+    assert_eq!(of_a_contract.to_string(), of_one.to_string());
+}
+
 /// The depth, `$ref` cycle and reference walk of a definition, read off its typed fields, gives
 /// what the walk of the schema it writes back to gives, with the base schema and the `$defs` the
 /// contract's definitions write back to: the same depth, size and first error. The shape it reads
@@ -8043,6 +8070,7 @@ fn walk_every_definition_as_the_schema_it_writes_back_to() {
     let mut verdicts: BTreeMap<&str, usize> = BTreeMap::new();
     let mut walked = 0;
     let mut walked_without_document_types = 0;
+    let mut read_once = 0;
     for case in &cases {
         let Some((definition, definitions)) = read_as_definitions(case) else {
             continue;
@@ -8095,6 +8123,33 @@ fn walk_every_definition_as_the_schema_it_writes_back_to() {
                 case.origin, typed.data, typed.errors, written.data, written.errors
             ));
         }
+        // As a document type of a contract, whose definitions are read once for all its
+        // document types: the error the walk gives, from the walk, and no walk where the
+        // definitions read show it accepts
+        let walks = definition_walks();
+        let first = first_definition_max_depth_error(
+            std::iter::once(definition_v0),
+            definitions_v0,
+            platform_version,
+        )
+        .expect("expected the walk to run");
+        let walked_for_it = definition_walks() - walks;
+        if format!("{first:?}") != format!("{:?}", typed.errors.first()) {
+            differences.push(format!(
+                "{}: refused as one of a contract with {first:?}, where the walk gives {:?}",
+                case.origin, typed.errors
+            ));
+        }
+        let answered_without_a_walk = definitions_v0.is_some() && typed.errors.is_empty();
+        if answered_without_a_walk {
+            read_once += 1;
+        }
+        if walked_for_it != usize::from(!answered_without_a_walk) {
+            differences.push(format!(
+                "{}: walked {walked_for_it} times as one of a contract, the walk giving {:?}",
+                case.origin, typed.errors
+            ));
+        }
         // The schema a contract of tokens alone with these definitions is walked in
         if let Some(definitions) = &definitions {
             let enriched = definitions
@@ -8139,6 +8194,10 @@ fn walk_every_definition_as_the_schema_it_writes_back_to() {
     assert!(
         walked_without_document_types > 20,
         "{walked_without_document_types} walked as a contract of tokens alone"
+    );
+    assert!(
+        read_once > 20,
+        "{read_once} accepted from the contract's definitions read once"
     );
     for verdict in [
         "accepted",

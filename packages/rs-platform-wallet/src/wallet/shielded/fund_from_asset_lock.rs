@@ -95,8 +95,10 @@ pub(crate) fn shield_from_asset_lock_num_actions(dummy_outputs: usize) -> usize 
 
 /// Refuse a `ShieldFromAssetLock` batch of `num_actions` that no proof can carry: above
 /// [`max_shielded_actions_per_transition`] even the ChainLock proof's transition exceeds
-/// `max_state_transition_size`. The batch is never shrunk to fit (that would change the fee and
-/// the payout); it is refused before any Core funds are committed or any proof is awaited.
+/// `max_state_transition_size`, or, from protocol version 16, the bundle exceeds
+/// `max_shielded_transition_actions`. The batch is never shrunk to fit (that would change the
+/// fee and the payout); it is refused before any Core funds are committed or any proof is
+/// awaited.
 pub(crate) fn ensure_shield_batch_fits(
     num_actions: usize,
     platform_version: &dpp::version::PlatformVersion,
@@ -218,11 +220,16 @@ impl PlatformWallet {
     ///   the surplus destination cannot desync the in-flight operation
     ///   even though each attempt re-signs the bundle with fresh randomness.
     ///
-    ///   It must be an address the SDK's protocol version may credit (dpp's
+    ///   It must be an address Platform may credit (dpp's
     ///   `validate_credited_address_types`; from protocol version 16 not a
     ///   P2PKH or a P2SH address). Another is refused before any funding is
     ///   resolved, with the consensus error the SDK's structure check gives,
-    ///   classed as the batch refusal below is.
+    ///   classed as the batch refusal below is. The rule is asked at the
+    ///   SDK's version, and, before a fresh lock whose surplus address a
+    ///   later version refuses (a P2PKH one while the SDK is below 16), at
+    ///   the version a verified answer shows the network runs, which may cost
+    ///   one proved query. Without such an answer the fresh lock is refused
+    ///   as well, with [`PlatformWalletError::AssetLockTransaction`].
     /// * `settings` — Optional `PutSettings`; `user_fee_increase` is
     ///   bumped by the CL-height retry wrapper on consensus 10506.
     /// * `cl_wait` — ChainLock-fallback wait policy (`Option<Duration>`).
@@ -353,14 +360,14 @@ impl PlatformWallet {
         // by an earlier attempt, so its refusal keeps the conservative class.
         ensure_shield_batch_fits(num_actions, self.sdk.version())
             .map_err(|error| funding.refused_before_funding(error))?;
-        // So is a surplus output the SDK's protocol version may not credit (from protocol
-        // version 16 a P2PKH or a P2SH address), with dpp's rule and the same class: the SDK's
-        // own structure check runs only after the asset lock is broadcast.
-        refuse_uncreditable_addresses_before_funding(
-            &funding,
-            surplus_output.as_ref(),
-            self.sdk.version(),
-        )?;
+        // So is a surplus output Platform may not credit (from protocol version 16 a P2PKH or
+        // a P2SH address), with dpp's rule and the same class: the SDK's own structure check
+        // runs only after the asset lock is broadcast. The rule is asked at the SDK's version
+        // and, before a fresh lock for an address a later version refuses, at the version a
+        // verified answer shows the network runs. Before the fee below is priced, which an
+        // unpinned SDK then prices at the version it learned.
+        refuse_uncreditable_addresses_before_funding(&self.sdk, &funding, surplus_output.as_ref())
+            .await?;
         // `pool_fee = compute_minimum_shielded_fee(num_actions) + asset_lock_base_cost` — the
         // SAME flat fee consensus charges (`transform_into_action` Step 3b).
         // The initial protocol-version snapshot sizes a fresh lock and prices
@@ -997,10 +1004,10 @@ impl PlatformWallet {
     ///
     /// `num_actions` is the on-wire Orchard action count of the bundle
     /// (`shield_from_asset_lock_num_actions(dummy_outputs)` — `2` for the
-    /// classic single-output bundle, up to `6` for a pool-seeding batch
-    /// (the 20 KiB `max_state_transition_size` cap, see
-    /// `max_shielded_actions_per_transition` in dpp; not the 16-action
-    /// consensus cap)).
+    /// classic single-output bundle, up to `max_shielded_actions_per_transition`
+    /// (in dpp) for a pool-seeding batch: the 16 of the consensus cap from
+    /// protocol version 16, and the `6` that fit the 20 KiB
+    /// `max_state_transition_size` before it).
     /// `asset_lock_base_cost` (`albc`) is the same constant Type 14 (address
     /// funding) uses, read from `dpp.state_transitions.identities.asset_locks`
     /// and converted duffs→credits.
@@ -1575,7 +1582,9 @@ mod tests {
         };
         use dpp::version::PlatformVersion;
 
-        let version = PlatformVersion::latest();
+        // Protocol version 15, where the 20,480 bytes of a transition bind: six actions
+        // are a full batch and a large InstantSend proof takes room from them.
+        let version = PlatformVersion::get(15).expect("expected protocol version 15");
         let full_batch = 5;
         let instant = |inputs: u32| {
             let mut transaction =
@@ -1622,6 +1631,14 @@ mod tests {
         );
         // The fee is priced from the requested batch alone, whichever proof carries it.
         assert_eq!(shield_from_asset_lock_num_actions(full_batch), 6);
+
+        // From protocol version 16 a transition is up to 65,535 bytes: the InstantSend proof
+        // with the most inputs a lock may have carries the full batch of 16 actions.
+        assert!(!instant_proof_cannot_carry_batch(
+            15,
+            &instant(100),
+            PlatformVersion::latest()
+        ));
     }
 
     // The preflight is a pure length/cardinality check; the

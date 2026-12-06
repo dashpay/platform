@@ -38,6 +38,8 @@ use key_wallet_manager::WalletManager;
 use tokio::sync::RwLock;
 
 #[cfg(test)]
+use dash_sdk::sdk::min_protocol_version;
+#[cfg(test)]
 use dash_sdk::SdkBuilder;
 #[cfg(test)]
 use tokio::sync::Notify;
@@ -1287,6 +1289,25 @@ pub(crate) fn platform_address_wallet_in(
         persister.clone(),
     ));
     PlatformAddressWallet::new(sdk, wallet_manager, wallet_id, asset_locks, persister)
+}
+
+/// An unpinned testnet mock SDK still at its starting protocol version (14), as an SDK is
+/// before its first proved read, on a network a verified answer has shown at `network`
+/// (`Sdk::mock_verified_protocol_version`, which leaves the SDK's own version where it is).
+#[cfg(test)]
+pub(crate) fn cold_mock_sdk_on_network_at(network: u32) -> dash_sdk::Sdk {
+    let sdk = SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
+        .build()
+        .expect("mock sdk");
+    sdk.mock_verified_protocol_version(network)
+        .expect("a mock SDK takes a verified version");
+    assert_eq!(
+        sdk.protocol_version_number(),
+        min_protocol_version(Network::Testnet),
+        "the SDK has not learned the network's version"
+    );
+    sdk
 }
 
 /// A valid Orchard payment address, deterministic in `seed_byte`, for tests

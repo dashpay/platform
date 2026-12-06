@@ -3460,11 +3460,12 @@ unsafe fn platform_wallet_manager_shielded_resume_fund_from_asset_lock_inner(
 
 /// Seed the shielded pool's anonymity set up to `target_total_notes` by
 /// submitting a series of `ShieldFromAssetLock` (Type 18) batches, each
-/// adding up to 6 notes (1 real note to the wallet's own default
-/// shielded address + up to 5 zero-value anonymity-set fillers). 6 is
-/// `MAX_ACTIONS_PER_BATCH` in rs-platform-wallet's `seed_pool.rs` — the
-/// most that fits the 20 KiB `max_state_transition_size`, NOT the
-/// 16-action consensus cap.
+/// adding as many notes as one shielded transition carries at the
+/// network's protocol version (1 real note to the wallet's own default
+/// shielded address, the others zero-value anonymity-set fillers): 16,
+/// the consensus action cap, from protocol version 16, and before it the
+/// 6 that fit the 20 KiB `max_state_transition_size`. The bound is
+/// `max_actions_per_batch` in rs-platform-wallet's `seed_pool.rs`.
 ///
 /// Devnet/testnet ONLY — the Rust side hard-errors on `Network::Mainnet`
 /// (the mainnet pool is seeded at genesis via `DRIVE_SHIELDED_SNAPSHOT`).
@@ -3475,8 +3476,8 @@ unsafe fn platform_wallet_manager_shielded_resume_fund_from_asset_lock_inner(
 /// `MnemonicResolverHandle` — the raw key never crosses the FFI boundary.
 ///
 /// Batches run serially; each waits for proven execution before the next
-/// starts (so a 250-note seed is roughly 42 batches and can take an hour
-/// or more).
+/// starts (so a 250-note seed from an empty pool is 16 batches from
+/// protocol version 16, about 42 before it, and can take a long time).
 /// `progress_fn`, when non-null, is invoked before and after each batch
 /// with the live counters so the host can render a progress UI. It is
 /// called from a background worker thread — the host trampoline is

@@ -36,6 +36,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::changeset::ShieldedRecipientRaw;
+use dash_sdk::Sdk;
 use dashcore::OutPoint;
 use dpp::address_funds::{validate_credited_address_types, PlatformAddress};
 use dpp::prelude::AssetLockProof;
@@ -320,25 +321,116 @@ pub(crate) fn out_point_from_proof(proof: &AssetLockProof) -> OutPoint {
 }
 
 /// Refuses, before `funding` is resolved, an asset-lock-funded request whose transition would
-/// credit a platform address `platform_version` may not credit: dpp's
-/// [`validate_credited_address_types`] decides, from protocol version 16 refusing a `P2pkh` or a
-/// `P2sh` address. Platform refuses such a transition in its structure validation, which the
-/// SDK runs only once the asset lock exists; found there, a fresh lock's coins would already be
-/// locked with nothing to credit them to.
+/// credit a platform address Platform may not credit: dpp's [`validate_credited_address_types`]
+/// decides, from protocol version 16 refusing a `P2pkh` or a `P2sh` address. Platform refuses
+/// such a transition in its structure validation, which the SDK runs only once the asset lock
+/// exists; found there, a fresh lock's coins would already be locked with nothing to credit
+/// them to.
 ///
-/// `platform_version` is the SDK's, the version the transition would be built and checked at.
-/// The refusal is the consensus error the SDK's structure check gives, as
-/// [`PlatformWalletError::Sdk`], classed by [`AssetLockFunding::refused_before_funding`].
-pub(crate) fn refuse_uncreditable_addresses_before_funding<'a>(
+/// The rule is asked first at the SDK's version, the one the transition would be built and
+/// checked at, with no round trip. That version need not be the network's: an unpinned SDK
+/// starts at its network's floor and moves only when a verified answer shows a newer version,
+/// and a pinned one never moves. So when `funding` would build a lock (every variant but
+/// [`AssetLockFunding::FromExistingAssetLock`], whose lock exists already) and the rule refuses
+/// one of the addresses from a later protocol version than the SDK's, the rule is asked again
+/// at the version a verified answer shows the network runs ([`Sdk::network_proven_below`]: the
+/// SDK's probe hold while the epoch it proved can still run, otherwise one proved query). With
+/// no such answer the request is refused ([`network_version_for_credited_addresses`]). A request
+/// crediting only addresses every later version accepts (the post-quantum types) makes no round
+/// trip.
+///
+/// A refusal by the rule is the consensus error the SDK's structure check gives, as
+/// [`PlatformWalletError::Sdk`]. Every refusal is classed by
+/// [`AssetLockFunding::refused_before_funding`]: for a fresh lock nothing was built or sent.
+pub(crate) async fn refuse_uncreditable_addresses_before_funding<'a>(
+    sdk: &Sdk,
     funding: &AssetLockFunding,
     credited_addresses: impl IntoIterator<Item = &'a PlatformAddress>,
-    platform_version: &PlatformVersion,
 ) -> Result<(), PlatformWalletError> {
-    let result = validate_credited_address_types(credited_addresses, platform_version);
-    if result.is_valid() {
-        return Ok(());
-    }
-    Err(funding.refused_before_funding(PlatformWalletError::Sdk(result.into())))
+    let credited: Vec<&PlatformAddress> = credited_addresses.into_iter().collect();
+    let refuse_at = |platform_version: &PlatformVersion| {
+        let result = validate_credited_address_types(credited.iter().copied(), platform_version);
+        if result.is_valid() {
+            Ok(())
+        } else {
+            Err(PlatformWalletError::Sdk(result.into()))
+        }
+    };
+    let checked = async {
+        let sdk_version = sdk.version();
+        refuse_at(sdk_version)?;
+        if matches!(funding, AssetLockFunding::FromExistingAssetLock { .. }) {
+            return Ok(());
+        }
+        let Some(refused_from) = first_version_refusing(&credited, sdk_version.protocol_version)
+        else {
+            return Ok(());
+        };
+        let proven_below = sdk.network_proven_below(refused_from).await;
+        let network_version = network_version_for_credited_addresses(
+            proven_below,
+            sdk.protocol_version_info().verified_version,
+            refused_from,
+        )?;
+        refuse_at(network_version)
+    };
+    checked
+        .await
+        .map_err(|error| funding.refused_before_funding(error))
+}
+
+/// The first protocol version above `after`, of those this build knows, at which dpp's
+/// [`validate_credited_address_types`] refuses one of `credited`; `None` when each of those
+/// versions accepts them all.
+fn first_version_refusing(credited: &[&PlatformAddress], after: u32) -> Option<u32> {
+    (after.saturating_add(1)..=PlatformVersion::latest().protocol_version)
+        .filter_map(|protocol_version| PlatformVersion::get(protocol_version).ok())
+        .find(|platform_version| {
+            !validate_credited_address_types(credited.iter().copied(), platform_version).is_valid()
+        })
+        .map(|platform_version| platform_version.protocol_version)
+}
+
+/// The protocol version to ask dpp's [`validate_credited_address_types`] at for a request
+/// crediting an address the rule refuses from `refused_from`, read from verified evidence only:
+/// `proven_below` is the SDK's answer to whether a verified answer shows the network below
+/// `refused_from` ([`Sdk::network_proven_below`]), and `verified` the newest protocol version a
+/// verified answer was signed at ([`Sdk::protocol_version_info`]).
+///
+/// That version is `verified` when the network is shown below `refused_from`, or when `verified`
+/// is at or above it (the network's version never goes down). Anything else is no evidence of
+/// what the network runs: a failed query for it, or no verified answer to read it from (an SDK
+/// that cannot ask, such as a mock no test taught a version). The request is then refused with
+/// [`PlatformWalletError::AssetLockTransaction`], no lock having been built; it may be run again
+/// once Platform answers. A version this build has no tables for is
+/// [`PlatformWalletError::NetworkProtocolVersionUnsupported`]: the rule cannot be asked at it.
+fn network_version_for_credited_addresses(
+    proven_below: Result<bool, dash_sdk::Error>,
+    verified: Option<u32>,
+    refused_from: u32,
+) -> Result<&'static PlatformVersion, PlatformWalletError> {
+    let proven_below = proven_below.map_err(|error| {
+        PlatformWalletError::AssetLockTransaction(format!(
+            "not built, as this request credits an address type Platform refuses from protocol \
+             version {refused_from} and the network's protocol version could not be verified: \
+             {error}"
+        ))
+    })?;
+    let network = verified
+        .filter(|network| proven_below || *network >= refused_from)
+        .ok_or_else(|| {
+            PlatformWalletError::AssetLockTransaction(format!(
+                "not built, as this request credits an address type Platform refuses from \
+                 protocol version {refused_from} and no verified answer shows the network below \
+                 that version"
+            ))
+        })?;
+    PlatformVersion::get(network).map_err(|_| {
+        PlatformWalletError::NetworkProtocolVersionUnsupported {
+            network,
+            latest_supported: PlatformVersion::latest().protocol_version,
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1155,6 +1247,109 @@ mod tests {
             }
         ));
         assert!(!refuses_resume(&PlatformWalletError::WalletLocked));
+    }
+
+    /// dpp's rule refuses a P2PKH or P2SH address from protocol version 16 and the
+    /// post-quantum types at no version, so only a request crediting the first needs the
+    /// network's version, and only while the SDK's own is below 16.
+    #[test]
+    fn should_find_the_first_later_version_that_refuses_a_credited_address() {
+        let p2pkh = PlatformAddress::P2pkh([1; 20]);
+        let p2sh = PlatformAddress::P2sh([2; 20]);
+        let p2pqkh = PlatformAddress::P2pqkh([3; 32]);
+        let latest = PlatformVersion::latest().protocol_version;
+
+        assert_eq!(first_version_refusing(&[&p2pkh], 14), Some(16));
+        assert_eq!(first_version_refusing(&[&p2pqkh, &p2sh], 15), Some(16));
+        assert_eq!(first_version_refusing(&[&p2pqkh], 14), None);
+        assert_eq!(first_version_refusing(&[], 14), None);
+        assert_eq!(first_version_refusing(&[&p2pkh], latest), None);
+    }
+
+    /// The version the rule is asked at comes from verified evidence only: the version a
+    /// verified answer was signed at, when the network is shown below the refusing version or
+    /// at or above it. A failed query, or no verified answer to read, refuses the request
+    /// before any lock is built, and so does a version this build has no tables for.
+    #[test]
+    fn should_read_the_network_version_for_credited_addresses_from_verified_evidence_only() {
+        let refused_from = 16;
+        let latest = PlatformVersion::latest().protocol_version;
+        let version_of = |result: Result<&'static PlatformVersion, PlatformWalletError>| {
+            result.map(|platform_version| platform_version.protocol_version)
+        };
+
+        assert_eq!(
+            version_of(network_version_for_credited_addresses(
+                Ok(true),
+                Some(15),
+                refused_from
+            ))
+            .expect("shown below"),
+            15
+        );
+        assert_eq!(
+            version_of(network_version_for_credited_addresses(
+                Ok(false),
+                Some(16),
+                refused_from
+            ))
+            .expect("shown at the refusing version"),
+            16
+        );
+
+        let probe_failed = network_version_for_credited_addresses(
+            Err(dash_sdk::Error::Generic("connection refused".into())),
+            Some(15),
+            refused_from,
+        )
+        .expect_err("a failed query is no evidence");
+        assert!(
+            matches!(
+                &probe_failed,
+                PlatformWalletError::AssetLockTransaction(reason)
+                    if reason.contains("could not be verified")
+                        && reason.contains("connection refused")
+            ),
+            "{probe_failed:?}"
+        );
+        for (proven_below, verified) in [(false, None), (false, Some(15)), (true, None)] {
+            let unproven =
+                network_version_for_credited_addresses(Ok(proven_below), verified, refused_from)
+                    .expect_err("no verified answer shows the network's version");
+            assert!(
+                matches!(
+                    &unproven,
+                    PlatformWalletError::AssetLockTransaction(reason)
+                        if reason.contains("no verified answer")
+                ),
+                "{proven_below} {verified:?}: {unproven:?}"
+            );
+        }
+
+        assert!(matches!(
+            network_version_for_credited_addresses(Ok(false), Some(latest + 1), refused_from),
+            Err(PlatformWalletError::NetworkProtocolVersionUnsupported { network, .. })
+                if network == latest + 1
+        ));
+    }
+
+    /// Every refusal before a fresh lock is built is `NotSent`, whatever its own class.
+    #[test]
+    fn should_class_the_unverified_network_refusal_of_a_fresh_lock_as_never_sent() {
+        let funding = AssetLockFunding::FromWalletBalance {
+            amount_duffs: 1,
+            account_index: 0,
+        };
+        let refusal = network_version_for_credited_addresses(Ok(false), None, 16)
+            .expect_err("no verified answer");
+
+        let refused = funding.refused_before_funding(refusal);
+
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+        assert!(matches!(
+            refused.dispatched_source(),
+            PlatformWalletError::AssetLockTransaction(_)
+        ));
     }
 
     #[test]
