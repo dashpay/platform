@@ -218,11 +218,12 @@ impl DataContract {
     /// refuses it for what it finds first, its serialized size at protocol version 16. A block
     /// refuses it for its serialized size.
     ///
-    /// A pattern of a contested index is compiled on its first match, not as the contract is
-    /// built, so an invalid one is not refused here: a caller that must refuse it checks the
-    /// contract's patterns first, as `check_tx` does
-    /// ([`DataContractInSerializationFormat::first_schema_depth_error_for_mempool`] and the
-    /// pattern check before it).
+    /// For a contract carried as typed definitions, a pattern of a contested index is compiled
+    /// on its first match, not as the contract is built, so an invalid one is not refused here.
+    /// The schema parser compiles them as it builds the indexes, so for a contract carried as
+    /// schemas an invalid one is. A caller that must refuse patterns before either format is
+    /// built calls [`DataContractInSerializationFormat::validate_schema_patterns_for_mempool`]
+    /// first, as `check_tx` does.
     ///
     /// Compiled with the `validation` feature, as the check of a block it stands in for is.
     #[cfg(feature = "validation")]
