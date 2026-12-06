@@ -166,8 +166,10 @@ pub fn is_unique_key_type(
 /// (`IdentityPublicKeyInCreation::validate_identity_public_keys_structure`), so a caller can
 /// refuse keys before it pays for anything.
 ///
-/// The keys are given serialized, as `IdentityPublicKey#toBuffer()` gives them, and decoded
-/// here, so a key object of another wasm module cannot be mistaken for one of this module.
+/// The keys are given serialized, as `IdentityPublicKey#toBuffer()` gives them, one key per
+/// element, and decoded here with dpp's exact decoder, which refuses bytes left over after the
+/// key, so a key object of another wasm module cannot be mistaken for one of this module and
+/// every byte given is checked.
 ///
 /// @param publicKeys - The serialized keys, each a `Uint8Array`
 /// @param inCreateIdentity - Whether the keys are those of a new identity
@@ -190,7 +192,7 @@ pub fn validate_identity_public_keys_structure(
                     "public key {index} is not serialized key bytes (IdentityPublicKey#toBuffer())"
                 ))
             })?;
-            let key = IdentityPublicKey::deserialize_from_bytes_untrusted(&bytes.to_vec())
+            let key = IdentityPublicKey::deserialize_from_bytes_untrusted_exact(&bytes.to_vec())
                 .map_err(|e| JsError::new(&format!("public key {index} cannot be decoded: {e}")))?;
             Ok(IdentityPublicKeyInCreation::from(key))
         })

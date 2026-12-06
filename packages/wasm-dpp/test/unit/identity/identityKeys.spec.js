@@ -184,6 +184,19 @@ describe('identity keys', () => {
       )).to.throw('public key 0 cannot be decoded');
     });
 
+    it('should refuse an element holding bytes after its key', () => {
+      const [first, second] = keysOfType(TYPES.ML_DSA_65, [
+        SECURITY_LEVELS.MASTER, SECURITY_LEVELS.HIGH,
+      ]).map((key) => key.toBuffer());
+
+      // Two serialized keys in one element: the second is not silently ignored
+      expect(() => validateIdentityPublicKeysStructure(
+        [Buffer.concat([first, second])],
+        true,
+        getLatestProtocolVersion(),
+      )).to.throw('public key 0 cannot be decoded');
+    });
+
     it('should refuse the keys of a new identity without a master key', () => {
       const keys = keysOfType(TYPES.ML_DSA_65, [SECURITY_LEVELS.HIGH, SECURITY_LEVELS.CRITICAL]);
 
