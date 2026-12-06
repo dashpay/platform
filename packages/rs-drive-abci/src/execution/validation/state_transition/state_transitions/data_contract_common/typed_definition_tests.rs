@@ -1149,6 +1149,100 @@ async fn should_refuse_an_index_listing_too_many_properties_in_check_tx_as_in_a_
     assert!(refused_index(&error), "{error:?}");
 }
 
+/// A create whose document types each refer to one definition of 100 properties expands, every
+/// reference written out, to more than `max_expanded_definitions_size` with 400 of them, a few
+/// kilobytes carried: it is refused before any document type is built, in `check_tx` with the
+/// error the block refuses it with and charges for. 50 of them register. The owner holds enough
+/// to pay for registering 400 document types, so the cap is what refuses them.
+#[tokio::test]
+async fn should_refuse_definitions_expanding_past_the_cap_in_check_tx_as_in_a_block() {
+    let create_referring = |types: u64| {
+        create_with_balance_at(
+            DEFINITIONS_VERSION,
+            dash_to_credits!(100.0),
+            |owner_id| fixture_contract(owner_id, DEFINITIONS_VERSION),
+            vec![],
+            move |carried| {
+                edit_carried_schemas(
+                    carried,
+                    |schemas, schema_defs| {
+                        let properties = Value::Map(
+                            (0..100u64)
+                                .map(|position| {
+                                    (
+                                        Value::Text(format!("p{position}")),
+                                        platform_value!({ "type": "integer", "position": position }),
+                                    )
+                                })
+                                .collect(),
+                        );
+                        schema_defs.get_or_insert_with(BTreeMap::new).insert(
+                            "wide".to_string(),
+                            platform_value!({
+                                "type": "object",
+                                "properties": properties,
+                                "additionalProperties": false,
+                            }),
+                        );
+                        for index in 0..types {
+                            schemas.insert(
+                                format!("referring{index}"),
+                                platform_value!({
+                                    "type": "object",
+                                    "properties": {
+                                        "v": { "$ref": "#/$defs/wide", "position": 0 },
+                                    },
+                                    "additionalProperties": false,
+                                }),
+                            );
+                        }
+                    },
+                    platform_version(DEFINITIONS_VERSION),
+                )
+            },
+        )
+    };
+
+    let within = create_referring(50).await;
+    assert!(carries_definitions(&within.carried));
+    assert_matches!(
+        within.outcome.check_tx.as_deref(),
+        Ok([]),
+        "check_tx: {:?}",
+        within.outcome.check_tx
+    );
+    assert_matches!(
+        within.outcome.block,
+        StateTransitionExecutionResult::SuccessfulExecution { .. }
+    );
+
+    let past = create_referring(400).await;
+    assert!(carries_definitions(&past.carried));
+    let max_expanded_size = platform_version(DEFINITIONS_VERSION)
+        .system_limits
+        .max_expanded_definitions_size
+        .expect("expected protocol version 16 to cap expanded definitions");
+    let expanded_past_the_cap = |error: &ConsensusError| {
+        matches!(
+            error,
+            ConsensusError::BasicError(
+                BasicError::DataContractExpandedDefinitionsSizeExceededError(error)
+            ) if error.max_expanded_size() == max_expanded_size
+                && error.expanded_size() > u64::from(max_expanded_size)
+        )
+    };
+    assert_matches!(
+        past.outcome.check_tx.as_deref(),
+        Ok([error]) if expanded_past_the_cap(error),
+        "check_tx: {:?}",
+        past.outcome.check_tx
+    );
+    // The block refuses it with the same error, and charges for it
+    let (paid, error) = refusal_of(&past.outcome);
+    assert!(paid);
+    assert!(expanded_past_the_cap(&error), "{error:?}");
+}
+
 /// The stack the deep contracts below are checked on: a test thread's 2 MiB is less than an
 /// unoptimized build takes to read, write and check a definition nested this deep, where a
 /// node's workers have 8 MiB and an optimized build.

@@ -15,6 +15,8 @@ use crate::data_contract::document_type::action_fees::DocumentActionFees;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::class_methods::first_index_listing_too_many_properties;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::definition::first_expanded_definitions_size_error;
 use crate::data_contract::document_type::definition::{
     ensure_read_from_its_own_bytes, DocumentTypeDefinition, SchemaDefinitions,
 };
@@ -807,8 +809,11 @@ impl DataContractInSerializationFormat {
     /// refuses is left as sent. A contract of typed definitions (format version 3) is walked
     /// from them ([`Self::first_definition_depth_error`]).
     ///
-    /// A contract of typed definitions the walk accepts is then held to the number of
-    /// properties an index may list, with the refusal a block gives that index
+    /// A contract of typed definitions is first held to the size its document types expand
+    /// to, every reference to a definition written out (`max_expanded_definitions_size`,
+    /// `first_expanded_definitions_size_error`), as a block holds it before anything else of
+    /// the definitions. One the walk accepts is then held to the number of properties an
+    /// index may list, with the refusal a block gives that index
     /// (`first_index_listing_too_many_properties`), in the order of the document types' names:
     /// the index structure of a document type is as deep as its longest index, and the parse
     /// that follows in a mempool builds it without that rule. A block may refuse such a
@@ -835,6 +840,15 @@ impl DataContractInSerializationFormat {
             return Ok(None);
         }
         if let Some(document_definitions) = self.document_definitions() {
+            // What the document types are built from, every reference to a definition written
+            // out, before the walk, as a block holds it before it builds anything
+            if let Some(error) = first_expanded_definitions_size_error(
+                document_definitions,
+                self.definitions(),
+                platform_version,
+            )? {
+                return Ok(Some(error));
+            }
             if let Some(error) = self.first_definition_depth_error(platform_version)? {
                 return Ok(Some(error));
             }
