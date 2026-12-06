@@ -1,30 +1,54 @@
-#[cfg(feature = "json-schema-validation")]
+//! What an error of the `jsonschema` crate became: the consensus error each protocol version
+//! through 14 reported for it.
+
+use crate::consensus::basic::json_schema_error::JsonSchemaError;
+use crate::consensus::basic::BasicError;
+use crate::consensus::ConsensusError;
 use jsonschema::error::{TypeKind, ValidationErrorKind};
-#[cfg(feature = "json-schema-validation")]
 use jsonschema::paths::PathChunk;
-#[cfg(feature = "json-schema-validation")]
 use jsonschema::ValidationError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-#[cfg(feature = "json-schema-validation")]
 use std::fmt::Write;
-#[cfg(feature = "json-schema-validation")]
 use std::ops::Deref;
 
+/// What a [`JsonSchemaError`] holds of an error of the crate.
 #[derive(Debug, Serialize, Default, Deserialize)]
 pub struct JsonSchemaErrorData {
-    /*
-
-    DO NOT CHANGE ORDER OF FIELDS WITHOUT INTRODUCING OF NEW VERSION
-
-    */
     pub keyword: String,
     pub params: serde_json::Map<String, Value>,
     pub property_name: String,
     pub error_message: String,
 }
 
-#[cfg(feature = "json-schema-validation")]
+impl<'a> From<ValidationError<'a>> for JsonSchemaError {
+    fn from(validation_error: ValidationError<'a>) -> Self {
+        let JsonSchemaErrorData {
+            keyword,
+            params,
+            property_name,
+            error_message,
+        } = JsonSchemaErrorData::from(&validation_error);
+
+        JsonSchemaError::new(
+            error_message,
+            keyword,
+            validation_error.instance_path.to_string(),
+            validation_error.schema_path.to_string(),
+            Value::Object(params).into(),
+            property_name,
+        )
+    }
+}
+
+impl<'a> From<ValidationError<'a>> for ConsensusError {
+    fn from(validation_error: ValidationError<'a>) -> Self {
+        Self::BasicError(BasicError::JsonSchemaError(JsonSchemaError::from(
+            validation_error,
+        )))
+    }
+}
+
 impl<'a> From<&ValidationError<'a>> for JsonSchemaErrorData {
     fn from(validation_error: &ValidationError<'a>) -> Self {
         let mut error_message = String::new();
@@ -193,12 +217,10 @@ impl<'a> From<&ValidationError<'a>> for JsonSchemaErrorData {
     }
 }
 
-#[cfg(feature = "json-schema-validation")]
 struct DataBuilder {
     data: JsonSchemaErrorData,
 }
 
-#[cfg(feature = "json-schema-validation")]
 impl DataBuilder {
     fn new() -> Self {
         Self {

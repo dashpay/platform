@@ -55,9 +55,6 @@ getrandom = { version = "0.2", features = ["js"] }
 hex = { version = "0.4" }
 integer-encoding = { version = "4.0.0" }
 itertools = { version = "0.15" }
-jsonschema = { git = "https://github.com/dashpay/jsonschema-rs", rev = "aacc1ab5140daac30eb65d376852f01f5381979d", default-features = false, features = [
-  "draft202012",
-], optional = true }
 lazy_static = { version = "1.4" }
 # Consensus-critical exact pin: DistributionFunction::evaluate (protocol 14+) pins the output
 # bits of libm::{log, exp, pow} in a golden test. Feature unification via num-traits/fpe may
@@ -109,6 +106,12 @@ tracing = { version = "0.1.41" }
 grovedb-commitment-tree = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The JSON Schema validator protocol versions 1 to 14 checked schemas and documents with. No
+# build of the library links it: the tests run a check through it and through Platform's own
+# code, and require the same outcome (src/validation/crate_reference).
+jsonschema = { git = "https://github.com/dashpay/jsonschema-rs", rev = "aacc1ab5140daac30eb65d376852f01f5381979d", default-features = false, features = [
+  "draft202012",
+] }
 secp256k1 = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 pretty_assertions = { version = "1.4.1" }
@@ -251,7 +254,6 @@ json-conversion = ["value-conversion", "platform-value/json", "json-object"]
 platform-value-json = ["platform-value/json", "json-conversion"]
 platform-value-cbor = ["platform-value/cbor"]
 json-schema-validation = [
-  "jsonschema",
   "platform-value-json",
   "dep:json-schema-compatibility-validator",
 ]

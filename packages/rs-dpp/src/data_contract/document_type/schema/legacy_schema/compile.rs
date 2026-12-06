@@ -1,31 +1,30 @@
-//! What compiling a document schema refused at registration, under
-//! `check_document_type_schema` 0, once the meta-schema check had passed: the `jsonschema`
-//! crate compiled the enriched schema as draft 2020-12, with format checks on and an unknown
-//! format refused, every `pattern` and `patternProperties` name compiled under
-//! [`PATTERN_SIZE_LIMIT`], and `byteArray` a keyword of its own admitting any value.
+//! What compiling a schema refused, through protocol version 14: the JSON Schema validator
+//! of those versions compiled a schema as draft 2020-12 before it checked anything against it,
+//! with format checks on and an unknown format refused, every `pattern` and
+//! `patternProperties` name compiled under the regex size limit it was given, and `byteArray`
+//! a keyword of its own admitting any value.
 //!
-//! [`refuse_what_compiling_refuses`] repeats each refusal of that compile:
+//! [`Compile::schema`] repeats each refusal of that compile:
 //! - an `$id` at the root must be an absolute URL, which becomes the base URI of the schema
-//!   (`json-schema:///` without one);
+//!   ([`ROOT_URL`] without one);
 //! - every object of the schema with an `$id`, outside an `enum` or a `const`, is named by that
 //!   `$id` joined to the base URI of the object holding it, which must make a URL;
 //! - every schema the compile reaches, from the root down the keywords holding schemas, is an
 //!   object or a boolean, and each draft 2020-12 keyword it holds has a value the compile
 //!   builds ([`Compile::keyword`] states each);
 //! - an `unevaluatedProperties` other than `true` also compiles what its object's other
-//!   keywords hold, and follows that object's `$ref`, resolved as the crate resolved one
-//!   ([`Compile::resolve`]): within the schema or a schema it names, or within one of the
-//!   meta-schemas the crate held ([`STORED_META_SCHEMAS`]); a reference followed back to a
+//!   keywords hold, and follows that object's `$ref`, resolved as the validator resolved one
+//!   ([`View::resolve`]): within the schema or a schema it names, or within one of the
+//!   meta-schemas the validator held ([`STORED_META_SCHEMAS`]); a reference followed back to a
 //!   place it is already compiling with the same schemas is refused.
 //!
-//! Any other `$ref` was compiled when a document first reached it, so here it is only read as
-//! a URL. The draft 2020-12 meta-schema check the crate ran before compiling read the root's
-//! own keywords alone (the crate follows no `$dynamicRef`, through which that meta-schema
-//! reaches the schemas below the root), and meta-schema v3 holds each key of a document
-//! schema's root to at least as much, so it refuses nothing more.
+//! Any other `$ref` was compiled when a value first reached it, so here it is only read as a
+//! URL.
 
-use super::*;
+use super::patterns::Patterns;
+use super::unique::unique_as_the_meta_schema_check_compared;
 use percent_encoding::percent_decode_str;
+use serde_json::{Map as JsonMap, Value as JsonValue};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::OnceLock;
@@ -33,14 +32,14 @@ use url::Url;
 
 /// The base URI of a schema without an `$id` at its root, and the URL a reference reaches the
 /// root by.
-const ROOT_URL: &str = "json-schema:///";
+pub(super) const ROOT_URL: &str = "json-schema:///";
 
 /// The scheme of [`ROOT_URL`]. A schema whose base URI has it is compiled under [`ROOT_URL`]
 /// itself ([`compilation_base`]).
 const ROOT_SCHEME: &str = "json-schema";
 
-/// The formats the crate checked under draft 2020-12, the only ones a schema may name.
-const KNOWN_FORMATS: [&str; 10] = [
+/// The formats the validator checked under draft 2020-12, the only ones a schema may name.
+pub(super) const KNOWN_FORMATS: [&str; 10] = [
     "date",
     "date-time",
     "email",
@@ -58,53 +57,51 @@ const JSON_TYPES: [&str; 7] = [
     "array", "boolean", "integer", "null", "number", "object", "string",
 ];
 
-/// The meta-schemas the compile held, by the URL a reference resolves them by.
+/// The meta-schemas the validator held, by the URL a reference resolves them by.
 const STORED_META_SCHEMAS: [(&str, &str); 11] = [
     (
         "http://json-schema.org/draft-04/schema",
-        include_str!("../../../../../../schema/meta_schemas/draft4.json"),
+        include_str!("../../../../../schema/meta_schemas/draft4.json"),
     ),
     (
         "http://json-schema.org/draft-06/schema",
-        include_str!("../../../../../../schema/meta_schemas/draft6.json"),
+        include_str!("../../../../../schema/meta_schemas/draft6.json"),
     ),
     (
         "http://json-schema.org/draft-07/schema",
-        include_str!("../../../../../../schema/meta_schemas/draft7.json"),
+        include_str!("../../../../../schema/meta_schemas/draft7.json"),
     ),
     (
         "https://json-schema.org/draft/2020-12/schema",
-        include_str!("../../../../../../schema/meta_schemas/draft2020-12/schema.json"),
+        include_str!("../../../../../schema/meta_schemas/draft2020-12/schema.json"),
     ),
     (
         "https://json-schema.org/draft/2020-12/meta/core",
-        include_str!("../../../../../../schema/meta_schemas/draft2020-12/meta/core.json"),
+        include_str!("../../../../../schema/meta_schemas/draft2020-12/meta/core.json"),
     ),
     (
         "https://json-schema.org/draft/2020-12/meta/applicator",
-        include_str!("../../../../../../schema/meta_schemas/draft2020-12/meta/applicator.json"),
+        include_str!("../../../../../schema/meta_schemas/draft2020-12/meta/applicator.json"),
     ),
     (
         "https://json-schema.org/draft/2020-12/meta/unevaluated",
-        include_str!("../../../../../../schema/meta_schemas/draft2020-12/meta/unevaluated.json"),
+        include_str!("../../../../../schema/meta_schemas/draft2020-12/meta/unevaluated.json"),
     ),
     (
         "https://json-schema.org/draft/2020-12/meta/validation",
-        include_str!("../../../../../../schema/meta_schemas/draft2020-12/meta/validation.json"),
+        include_str!("../../../../../schema/meta_schemas/draft2020-12/meta/validation.json"),
     ),
     (
         "https://json-schema.org/draft/2020-12/meta/meta-data",
-        include_str!("../../../../../../schema/meta_schemas/draft2020-12/meta/meta-data.json"),
+        include_str!("../../../../../schema/meta_schemas/draft2020-12/meta/meta-data.json"),
     ),
     (
         "https://json-schema.org/draft/2020-12/meta/format-annotation",
-        include_str!(
-            "../../../../../../schema/meta_schemas/draft2020-12/meta/format-annotation.json"
-        ),
+        include_str!("../../../../../schema/meta_schemas/draft2020-12/meta/format-annotation.json"),
     ),
     (
         "https://json-schema.org/draft/2020-12/meta/content",
-        include_str!("../../../../../../schema/meta_schemas/draft2020-12/meta/content.json"),
+        include_str!("../../../../../schema/meta_schemas/draft2020-12/meta/content.json"),
     ),
 ];
 
@@ -123,20 +120,16 @@ fn stored_meta_schema(url: &str) -> Option<&'static JsonValue> {
         .map(|(_, schema)| schema)
 }
 
-/// Refuses `root`, an enriched document schema the meta-schema check passed, where compiling
-/// it refused it, with a [`JsonSchemaError`] as the compile's refusal was.
-pub(super) fn refuse_what_compiling_refuses(root: &JsonValue) -> Checked {
-    compile(root).map_err(Refusal::into_error)
-}
-
 /// Why the compile refused a schema.
-struct Refusal {
-    keyword: &'static str,
-    message: String,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Refusal {
+    /// The keyword the refusal is reported under.
+    pub(crate) keyword: &'static str,
+    pub(crate) message: String,
 }
 
 impl Refusal {
-    fn new(keyword: &'static str, message: impl Into<String>) -> Self {
+    pub(super) fn new(keyword: &'static str, message: impl Into<String>) -> Self {
         Self {
             keyword,
             message: message.into(),
@@ -146,54 +139,110 @@ impl Refusal {
     fn url(reference: &str, error: impl fmt::Display) -> Self {
         Self::new("$ref", format!("\"{reference}\" is not a URL: {error}"))
     }
-
-    fn into_error(self) -> ProtocolError {
-        ProtocolError::ConsensusError(Box::new(ConsensusError::BasicError(
-            BasicError::JsonSchemaError(JsonSchemaError::new(
-                self.message,
-                self.keyword.to_string(),
-                String::new(),
-                String::new(),
-                json!({}).into(),
-                String::new(),
-            )),
-        )))
-    }
 }
 
-type Compiled = Result<(), Refusal>;
+pub(super) type Compiled = Result<(), Refusal>;
 
 /// The base URI a schema whose base URI is `url` is compiled under, which a reference made in it
 /// is read against: `url`, or [`ROOT_URL`] where `url` has the root's scheme, as a relative `$id`
 /// beneath the root gives it. Naming a schema by its `$id` keeps the URL as joined.
-fn compilation_base(url: Url) -> Result<Url, Refusal> {
+pub(super) fn compilation_base(url: Url) -> Result<Url, Refusal> {
     if url.scheme() == ROOT_SCHEME {
-        Url::parse(ROOT_URL).map_err(|error| Refusal::url(ROOT_URL, error))
+        root_url()
     } else {
         Ok(url)
     }
 }
 
+fn root_url() -> Result<Url, Refusal> {
+    Url::parse(ROOT_URL).map_err(|error| Refusal::url(ROOT_URL, error))
+}
+
 /// The `$id` of `value`, when it is an object naming one as a string.
-fn id_of(value: &JsonValue) -> Option<&str> {
+pub(super) fn id_of(value: &JsonValue) -> Option<&str> {
     value.as_object()?.get("$id")?.as_str()
 }
 
-fn compile(root: &JsonValue) -> Compiled {
-    let scope = match id_of(root) {
-        Some(id) => Url::parse(id).map_err(|error| Refusal::url(id, error))?,
-        None => Url::parse(ROOT_URL).map_err(|error| Refusal::url(ROOT_URL, error))?,
-    };
-    let mut named = HashMap::new();
-    name_objects(root, &scope, &mut named)?;
-    Compile {
-        root,
-        named,
-        following: Vec::new(),
-        compiled: HashSet::new(),
-        compiled_unevaluated: HashSet::new(),
+/// The base URI of the schema `value` held under `base`: `base`, or the `$id` of `value`
+/// joined to it, as a schema naming one is compiled.
+pub(super) fn base_of(value: &JsonValue, base: &Url) -> Result<Option<Url>, Refusal> {
+    match id_of(value) {
+        Some(id) => {
+            compilation_base(base.join(id).map_err(|error| Refusal::url(id, error))?).map(Some)
+        }
+        None => Ok(None),
     }
-    .schema(root, &compilation_base(scope)?)
+}
+
+/// A schema with the objects it names, as a reference made in it is resolved.
+pub(super) struct View<'a> {
+    pub(super) root: &'a JsonValue,
+    /// The base URI of the root: its `$id`, or [`ROOT_URL`].
+    scope: Url,
+    /// Every object of the schema named by an `$id`, by the URL it is named by.
+    named: HashMap<String, &'a JsonValue>,
+}
+
+impl<'a> View<'a> {
+    /// The view of `root`: refuses an `$id` that makes no URL.
+    pub(super) fn new(root: &'a JsonValue) -> Result<Self, Refusal> {
+        let scope = match id_of(root) {
+            Some(id) => Url::parse(id).map_err(|error| Refusal::url(id, error))?,
+            None => root_url()?,
+        };
+        let mut named = HashMap::new();
+        name_objects(root, &scope, &mut named)?;
+        Ok(Self { root, scope, named })
+    }
+
+    /// The base URI the root is compiled under.
+    pub(super) fn root_base(&self) -> Result<Url, Refusal> {
+        compilation_base(self.scope.clone())
+    }
+
+    /// The schema `url` names, and its base URI: the object named by the whole URL, or the
+    /// value its fragment, a JSON pointer, reaches in the document the URL without its
+    /// fragment names (the root, an object of the schema named by it, or a stored
+    /// meta-schema), whose base URI joins the `$id`s the pointer passes after the document's
+    /// own.
+    pub(super) fn resolve(
+        &self,
+        url: &Url,
+        reference: &str,
+    ) -> Result<(Url, &'a JsonValue), Refusal> {
+        let mut resource = url.clone();
+        resource.set_fragment(None);
+        let fragment = percent_decode_str(url.fragment().unwrap_or(""))
+            .decode_utf8()
+            .map_err(|error| Refusal::url(reference, error))?;
+        if let Some(&named) = self.named.get(url.as_str()) {
+            return Ok((resource, named));
+        }
+        let document = if resource.as_str() == ROOT_URL {
+            self.root
+        } else if let Some(&named) = self.named.get(resource.as_str()) {
+            named
+        } else if let Some(stored) = stored_meta_schema(resource.as_str()) {
+            stored
+        } else {
+            return Err(Refusal::new(
+                "$ref",
+                format!("\"{reference}\" names no schema"),
+            ));
+        };
+        if fragment.is_empty() {
+            return Ok((resource, document));
+        }
+        let (folders, target) = follow_pointer(document, &fragment)
+            .ok_or_else(|| Refusal::new("$ref", format!("\"{reference}\" reaches no value")))?;
+        let mut scope = resource;
+        for folder in folders.iter().skip(1) {
+            scope = scope
+                .join(folder)
+                .map_err(|error| Refusal::url(folder, error))?;
+        }
+        Ok((scope, target))
+    }
 }
 
 /// Names each object of `value` holding an `$id`, outside an `enum` or a `const`, by that
@@ -233,11 +282,11 @@ fn name_objects<'a>(
     }
 }
 
-/// The compile of a document schema.
-struct Compile<'a> {
-    root: &'a JsonValue,
-    /// Every object of the schema named by an `$id`, by the URL it is named by.
-    named: HashMap<String, &'a JsonValue>,
+/// The compile of a schema, or of a schema a reference in it reaches.
+pub(super) struct Compile<'v, 'a> {
+    view: &'v View<'a>,
+    /// The patterns compiled, kept for the values that reach them.
+    patterns: &'v Patterns,
     /// The places an `unevaluatedProperties` is being compiled at through a followed
     /// reference: the object, the schema of its unevaluated properties and its base URI.
     following: Vec<(*const JsonValue, *const JsonValue, String)>,
@@ -249,9 +298,19 @@ struct Compile<'a> {
     compiled_unevaluated: HashSet<(*const JsonValue, *const JsonValue, String)>,
 }
 
-impl<'a> Compile<'a> {
+impl<'v, 'a> Compile<'v, 'a> {
+    pub(super) fn new(view: &'v View<'a>, patterns: &'v Patterns) -> Self {
+        Self {
+            view,
+            patterns,
+            following: Vec::new(),
+            compiled: HashSet::new(),
+            compiled_unevaluated: HashSet::new(),
+        }
+    }
+
     /// A schema, under the base URI `base` of the object holding it.
-    fn schema(&mut self, value: &'a JsonValue, base: &Url) -> Compiled {
+    pub(super) fn schema(&mut self, value: &'a JsonValue, base: &Url) -> Compiled {
         match value {
             JsonValue::Bool(_) => Ok(()),
             JsonValue::Object(map) => {
@@ -259,16 +318,8 @@ impl<'a> Compile<'a> {
                 if self.compiled.contains(&place) {
                     return Ok(());
                 }
-                let joined;
-                let base = match id_of(value) {
-                    Some(id) => {
-                        joined = compilation_base(
-                            base.join(id).map_err(|error| Refusal::url(id, error))?,
-                        )?;
-                        &joined
-                    }
-                    None => base,
-                };
+                let joined = base_of(value, base)?;
+                let base = joined.as_ref().unwrap_or(base);
                 for (keyword, member) in map {
                     self.keyword(map, keyword, member, base)?;
                 }
@@ -411,7 +462,7 @@ impl<'a> Compile<'a> {
             "not" => self.schema(value, base),
             "pattern" => {
                 let pattern = string(keyword, value)?;
-                if validator_regex_within(pattern, Some(PATTERN_SIZE_LIMIT)).is_some() {
+                if self.patterns.converted(pattern).is_some() {
                     Ok(())
                 } else {
                     Err(Refusal::new(
@@ -464,14 +515,10 @@ impl<'a> Compile<'a> {
     }
 
     /// `patternProperties`: a map of schemas, each named by a pattern compiling as written
-    /// under [`PATTERN_SIZE_LIMIT`].
+    /// under the regex size limit.
     fn pattern_properties(&mut self, value: &'a JsonValue, base: &Url) -> Compiled {
         for (pattern, member) in object("patternProperties", value)? {
-            let compiles = regex::RegexBuilder::new(pattern)
-                .size_limit(PATTERN_SIZE_LIMIT)
-                .build()
-                .is_ok();
-            if !compiles {
+            if self.patterns.as_written(pattern).is_none() {
                 return Err(Refusal::new(
                     "format",
                     format!("\"{pattern}\" is not a \"regex\""),
@@ -535,7 +582,7 @@ impl<'a> Compile<'a> {
             let url = base
                 .join(reference)
                 .map_err(|error| Refusal::url(reference, error))?;
-            let (scope, resolved) = self.resolve(&url, reference)?;
+            let (scope, resolved) = self.view.resolve(&url, reference)?;
             let scope = compilation_base(scope)?;
             if let Some(target) = resolved.as_object() {
                 let target_unevaluated = of_unevaluated(target, unevaluated);
@@ -572,51 +619,21 @@ impl<'a> Compile<'a> {
         self.compiled_unevaluated.insert(place);
         Ok(())
     }
+}
 
-    /// The schema `url` names, and its base URI: the object named by the whole URL, or the
-    /// value its fragment, a JSON pointer, reaches in the document the URL without its
-    /// fragment names (the root, an object of the schema named by it, or a stored
-    /// meta-schema), whose base URI joins the `$id`s the pointer passes after the document's
-    /// own.
-    fn resolve(&self, url: &Url, reference: &str) -> Result<(Url, &'a JsonValue), Refusal> {
-        let mut resource = url.clone();
-        resource.set_fragment(None);
-        let fragment = percent_decode_str(url.fragment().unwrap_or(""))
-            .decode_utf8()
-            .map_err(|error| Refusal::url(reference, error))?;
-        if let Some(&named) = self.named.get(url.as_str()) {
-            return Ok((resource, named));
-        }
-        let document = if resource.as_str() == ROOT_URL {
-            self.root
-        } else if let Some(&named) = self.named.get(resource.as_str()) {
-            named
-        } else if let Some(stored) = stored_meta_schema(resource.as_str()) {
-            stored
-        } else {
-            return Err(Refusal::new(
-                "$ref",
-                format!("\"{reference}\" names no schema"),
-            ));
-        };
-        if fragment.is_empty() {
-            return Ok((resource, document));
-        }
-        let (folders, target) = follow_pointer(document, &fragment)
-            .ok_or_else(|| Refusal::new("$ref", format!("\"{reference}\" reaches no value")))?;
-        let mut scope = resource;
-        for folder in folders.iter().skip(1) {
-            scope = scope
-                .join(folder)
-                .map_err(|error| Refusal::url(folder, error))?;
-        }
-        Ok((scope, target))
-    }
+/// Whether the `additionalProperties` of `parent` stands for its `properties` and
+/// `patternProperties` too: when it is `false` or a schema object, the validator checked all
+/// three as one keyword, and built nothing for the other two.
+pub(super) fn stands_for_its_properties(parent: &JsonMap<String, JsonValue>) -> bool {
+    matches!(
+        parent.get("additionalProperties"),
+        Some(JsonValue::Bool(false) | JsonValue::Object(_))
+    )
 }
 
 /// The schema of the unevaluated properties of `member`: its own, or `unevaluated`, that of
 /// the object holding it.
-fn of_unevaluated<'a>(
+pub(super) fn of_unevaluated<'a>(
     member: &'a JsonMap<String, JsonValue>,
     unevaluated: &'a JsonValue,
 ) -> &'a JsonValue {

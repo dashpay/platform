@@ -1,7 +1,8 @@
 use crate::consensus::ConsensusError;
 use crate::data_contract::JsonValue;
-use crate::validation::byte_array_keyword::ByteArrayKeyword;
-use crate::validation::{JsonSchemaValidator, SimpleConsensusValidationResult};
+use crate::validation::crate_reference::byte_array_keyword::ByteArrayKeyword;
+use crate::validation::crate_reference::JsonSchemaValidator;
+use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
 use jsonschema::{JSONSchema, RegexEngine, RegexOptions};
 

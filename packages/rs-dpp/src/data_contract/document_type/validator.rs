@@ -1,16 +1,20 @@
+use crate::consensus::ConsensusError;
+use crate::data_contract::document_type::schema::legacy_schema::{LegacySchema, Refusal};
 #[cfg(feature = "validation-schema")]
 use crate::data_contract::document_type::schema::validation_schema::DocumentSchemaValidator;
 #[cfg(feature = "validation-schema")]
 use crate::data_contract::document_type::serialized_version::v0::EncodedValidationSchema;
 #[cfg(feature = "validation-schema")]
 use crate::data_contract::errors::DataContractError;
-use crate::validation::JsonSchemaValidator;
+use crate::validation::SimpleConsensusValidationResult;
+use crate::ProtocolError;
 #[cfg(feature = "validation-schema")]
 use platform_version::version::FeatureVersion;
+use serde_json::Value as JsonValue;
 use std::fmt;
-use std::ops::Deref;
 #[cfg(feature = "validation-schema")]
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+use std::sync::OnceLock;
 
 /// DocumentType requires all fields to implement PartialEq and Clone
 /// JsonSchemaLazyValidator builds on demand with schema from DocumentType
@@ -37,7 +41,7 @@ use std::sync::{Arc, OnceLock};
 /// would delete its documents again. To compare how two types check their documents, compare
 /// their `loaded_validation_schema()` as well.
 pub struct StatelessJsonSchemaLazyValidator(
-    JsonSchemaValidator,
+    LegacySchemaSlot,
     #[cfg(feature = "validation-schema")] [NativeValidatorSlot; 1],
     #[cfg(feature = "validation-schema")] Option<Arc<LoadedValidationSchema>>,
 );
@@ -69,6 +73,11 @@ pub(crate) enum LoadedValidationSchema {
 #[cfg(feature = "validation-schema")]
 pub(crate) type NativeValidatorSlot = OnceLock<Result<DocumentSchemaValidator, DataContractError>>;
 
+/// A document type's schema compiled as protocol versions 1 to 14 compile it to check a
+/// document ([`LegacySchema`]), or its refusal: built by the first document that reaches the
+/// type and kept.
+pub(crate) type LegacySchemaSlot = OnceLock<Result<LegacySchema, Refusal>>;
+
 impl Default for StatelessJsonSchemaLazyValidator {
     fn default() -> Self {
         Self::new()
@@ -78,7 +87,7 @@ impl Default for StatelessJsonSchemaLazyValidator {
 impl StatelessJsonSchemaLazyValidator {
     pub fn new() -> Self {
         Self(
-            JsonSchemaValidator::new(),
+            OnceLock::new(),
             #[cfg(feature = "validation-schema")]
             [OnceLock::new()],
             #[cfg(feature = "validation-schema")]
@@ -90,11 +99,7 @@ impl StatelessJsonSchemaLazyValidator {
     /// was stored with to check its documents.
     #[cfg(feature = "validation-schema")]
     pub(crate) fn with_loaded_validation_schema(loaded: LoadedValidationSchema) -> Self {
-        Self(
-            JsonSchemaValidator::new(),
-            [OnceLock::new()],
-            Some(Arc::new(loaded)),
-        )
+        Self(OnceLock::new(), [OnceLock::new()], Some(Arc::new(loaded)))
     }
 
     /// What the document type was read back with from its stored form to check its documents,
@@ -111,6 +116,37 @@ impl StatelessJsonSchemaLazyValidator {
     pub(crate) fn native(&self, generation: FeatureVersion) -> Option<&NativeValidatorSlot> {
         self.1.get(usize::from(generation))
     }
+
+    /// Holds `document`, the validating JSON of a document's properties, to the type's schema
+    /// as `validate_document` 0 and 1 (protocol versions 1 to 14) hold it: to the enriched
+    /// schema `root` gives, compiled as a contract read back from state is, with patterns
+    /// under the `regex` crate's default size limit, by the first document that reaches the
+    /// type, and kept. A document that breaks the schema gets a [`JsonSchemaError`]
+    /// in the result; a schema that does not compile is an error, as it was, each time.
+    ///
+    /// [`JsonSchemaError`]: crate::consensus::basic::json_schema_error::JsonSchemaError
+    pub(crate) fn check_against_legacy_schema(
+        &self,
+        root: impl FnOnce() -> Result<JsonValue, ProtocolError>,
+        document: &JsonValue,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
+        let compiled = match self.0.get() {
+            Some(compiled) => compiled,
+            None => {
+                let compiled = LegacySchema::compile(root()?, None);
+                self.0.get_or_init(|| compiled)
+            }
+        };
+        match compiled {
+            Ok(schema) => Ok(match schema.validate(document) {
+                Ok(()) => SimpleConsensusValidationResult::new(),
+                Err(violation) => SimpleConsensusValidationResult::new_with_error(violation.into()),
+            }),
+            Err(refusal) => Err(ProtocolError::ConsensusError(Box::new(
+                ConsensusError::from(refusal.clone()),
+            ))),
+        }
+    }
 }
 
 /// Prints the `jsonschema` validator alone, as before the native one was added: the native
@@ -121,14 +157,6 @@ impl fmt::Debug for StatelessJsonSchemaLazyValidator {
         f.debug_tuple("StatelessJsonSchemaLazyValidator")
             .field(&self.0)
             .finish()
-    }
-}
-
-impl Deref for StatelessJsonSchemaLazyValidator {
-    type Target = JsonSchemaValidator;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
     }
 }
 
@@ -149,7 +177,7 @@ impl PartialEq for StatelessJsonSchemaLazyValidator {
 impl Clone for StatelessJsonSchemaLazyValidator {
     fn clone(&self) -> Self {
         Self(
-            JsonSchemaValidator::new(),
+            OnceLock::new(),
             #[cfg(feature = "validation-schema")]
             self.1.clone(),
             #[cfg(feature = "validation-schema")]

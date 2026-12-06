@@ -1,5 +1,6 @@
 use crate::data_contract::JsonValue;
-use crate::validation::{JsonSchemaValidator, SimpleConsensusValidationResult};
+use crate::validation::crate_reference::JsonSchemaValidator;
+use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 

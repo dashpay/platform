@@ -116,7 +116,6 @@ impl DocumentTypeV0 {
                 &root_schema,
                 document_type_schema_version,
                 "DocumentTypeV0::try_from_schema (document_type_schema)",
-                &json_schema_validator,
                 platform_version,
             )?;
         }

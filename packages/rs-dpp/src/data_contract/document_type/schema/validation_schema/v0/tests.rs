@@ -9,7 +9,7 @@ use crate::data_contract::schema::DataContractSchemaMethodsV0;
 #[cfg(feature = "validation")]
 use crate::tests::fixtures::get_data_contract_fixture;
 #[cfg(feature = "validation")]
-use crate::validation::JsonSchemaValidator;
+use crate::validation::crate_reference::JsonSchemaValidator;
 #[cfg(feature = "validation")]
 use crate::ProtocolError;
 use platform_value::platform_value;

@@ -17,12 +17,13 @@ use crate::consensus::ConsensusError;
 use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::DataContract;
 use crate::document::{Document, DocumentV0Getters};
+#[cfg(test)]
+use crate::validation::crate_reference;
 use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
 use platform_value::Value;
 use platform_version::version::PlatformVersion;
 use serde_json::Value as JsonValue;
-use std::ops::Deref;
 
 impl DataContract {
     #[inline(always)]
@@ -46,20 +47,18 @@ impl DataContract {
             platform_version.system_limits.max_field_value_size,
             platform_version,
             |json_value| {
-                let validator = document_type.json_schema_validator_ref().deref();
-                // Compile json schema validator if it's not yet compiled
-                if !validator.is_compiled(platform_version)? {
-                    // It is normal that we get a protocol error here, since the document type
-                    // is coming from the state
+                // The type's schema as its documents are held to it. It is normal that we get
+                // a protocol error here, since the document type is coming from the state
+                let root_json_schema = || {
                     let root_schema = DocumentType::enrich_with_base_schema(
                         document_type.schema().clone(),
                         self.schema_defs().map(|defs| Value::from(defs.clone())),
                         platform_version,
                     )?;
                     // The schema is held as the contract was sent; JSON Schema knows no
-                    // `identifier` or `bytes` type, so the validator compiles the long
-                    // form a shorthand stands for, as the parse compiled it. The
-                    // contract passed the expansion when it was registered.
+                    // `identifier` or `bytes` type, so the long form a shorthand stands for
+                    // is what a document is held to, as the parse checked it. The contract
+                    // passed the expansion when it was registered.
                     let root_schema = DocumentType::expand_property_type_shorthands(
                         &root_schema,
                         false,
@@ -67,26 +66,29 @@ impl DataContract {
                     )?
                     .unwrap_or(root_schema);
 
-                    let root_json_schema = root_schema
+                    root_schema
                         .try_to_validating_json()
-                        .map_err(ProtocolError::ValueError)?;
+                        .map_err(ProtocolError::ValueError)
+                };
 
-                    validator.compile_and_validate(&root_json_schema, json_value, platform_version)
-                } else {
-                    validator.validate(json_value, platform_version)
+                // At protocol version 14 the `jsonschema` crate checked the document against
+                // the schema; Platform's own code decides the same. A test of this crate can
+                // still select the crate to compare the two.
+                #[cfg(test)]
+                if crate_reference::selected() {
+                    return crate_reference::validate_document(
+                        &root_json_schema()?,
+                        json_value,
+                        platform_version,
+                    );
                 }
+                document_type
+                    .json_schema_validator_ref()
+                    .check_against_legacy_schema(root_json_schema, json_value)
             },
         )
     }
 
-    /// Generation 1's checks of a document's properties `value` as a `document_type`, with
-    /// `schema_check` checking the JSON they convert to against the type's schema: the
-    /// depth, repeated keys and field sizes first, each value held to `max_field_value_size`
-    /// bytes; `maxBytes`, `generatedFrom` and the property constraints computed before the
-    /// conversion consumes the value and reported only once the schema check passes.
-    /// Generation 2 runs them with its own schema check, and generation 3 with the size of
-    /// the document type. Generations 1 and 2 pass `max_field_value_size` of the system
-    /// limits, the number these checks read for themselves before the size was passed in.
     #[inline(always)]
     pub(super) fn validate_document_properties_v1_checks(
         document_type: DocumentTypeRef,

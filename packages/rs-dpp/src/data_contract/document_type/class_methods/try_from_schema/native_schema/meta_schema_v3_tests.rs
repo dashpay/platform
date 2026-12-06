@@ -1,25 +1,29 @@
-//! `check_document_type_schema` 2 against 0 at protocol version 14: the schema check in
-//! Platform's own code against the `jsonschema` crate's (meta-schema v3, then the compile), on
-//! the enriched schema alone and on registration, over written, corpus and generated document
-//! types, and over schemas generated for the compile, each to the same verdict and the same
-//! error code.
+//! The schema check of registration through protocol version 14 in Platform's own code
+//! against the `jsonschema` crate's (the document meta-schema, then the compile), on the
+//! enriched schema alone and on registration, over written, corpus and generated document
+//! types, and over schemas generated for the compile, each to the same verdict, the same
+//! error code and the same cost of the validation operations billed. Most of it runs at
+//! protocol version 14, whose meta-schema is v3; the tests that say so run at each protocol
+//! version from 1.
 
-use super::super::common::validate_against_meta_schema_and_compile;
 use super::tests::{
     corpus_cases, definition_cases, generated_values, mutated_with_keys, written_cases, Case,
     GENERATED_KEYS,
 };
-use super::{
-    check_document_type_schema_as_meta_schema_v3, same_json_form,
-    unique_as_the_meta_schema_check_compared,
-};
+use super::{check_document_type_schema_as_meta_schema, validating_json};
 use crate::consensus::codes::ErrorWithCode;
+use crate::data_contract::document_type::schema::legacy_schema::{
+    refuse_what_compiling_refuses, same_json_form, unique_as_the_meta_schema_check_compared,
+    LegacySchema, REGISTRATION_PATTERN_SIZE_LIMIT,
+};
 use crate::data_contract::document_type::schema::validate_max_depth;
-use crate::data_contract::document_type::validator::StatelessJsonSchemaLazyValidator;
 use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::data_contract::DataContract;
+use crate::fee::Credits;
+use crate::validation::crate_reference;
+use crate::validation::operations::ProtocolValidationOperation;
 use crate::ProtocolError;
 use platform_value::{Identifier, Value};
 use platform_version::version::PlatformVersion;
@@ -27,6 +31,7 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 /// What a check or a registration came to: the verdict and the error code, which a block's
 /// results hold, or an error that is not a consensus error.
@@ -49,46 +54,105 @@ fn protocol_14() -> &'static PlatformVersion {
     PlatformVersion::get(14).expect("expected protocol version 14")
 }
 
-/// Protocol version 14 with `check_document_type_schema` `generation`.
-fn protocol_14_with(generation: u16) -> PlatformVersion {
-    let mut version = protocol_14().clone();
-    version
+/// The document meta-schema `platform_version` holds a schema to.
+fn meta_schema_of(platform_version: &PlatformVersion) -> u16 {
+    platform_version
         .dpp
         .contract_versions
         .document_type_versions
         .schema
-        .check_document_type_schema = generation;
-    version
+        .document_type_schema
 }
 
-/// The schema check alone of `root`, an enriched document schema, through the crate and
-/// natively.
-fn checks(root: &Value) -> (Outcome, Outcome) {
-    let platform_version = protocol_14();
-    let through_the_crate = outcome(validate_against_meta_schema_and_compile(
+/// `root` held to document meta-schema v3 as the JSON Schema it is written in, then to what
+/// compiling it refuses: a second way to what the rules written out for v3 decide.
+fn held_to_meta_schema_v3_as_written(root: &Value) -> Result<(), ProtocolError> {
+    static META_SCHEMA: OnceLock<LegacySchema> = OnceLock::new();
+    let meta_schema = META_SCHEMA.get_or_init(|| {
+        let written = serde_json::from_str(include_str!(
+            "../../../../../../schema/meta_schemas/document/v3/document-meta.json"
+        ))
+        .expect("expected meta-schema v3 to be JSON");
+        LegacySchema::compile(written, Some(REGISTRATION_PATTERN_SIZE_LIMIT))
+            .expect("expected meta-schema v3 to compile")
+    });
+    let root = validating_json(root)?;
+    meta_schema
+        .validate(&root)
+        .map_err(|violation| ProtocolError::ConsensusError(Box::new(violation.into())))?;
+    refuse_what_compiling_refuses(&root, Some(REGISTRATION_PATTERN_SIZE_LIMIT))
+        .map_err(|refusal| ProtocolError::ConsensusError(Box::new(refusal.into())))
+}
+
+/// The schema check alone of `root`, an enriched document schema, at `platform_version`:
+/// through the crate, and in Platform's own code. For meta-schema v3 the second also holds
+/// what the meta-schema gives as the JSON Schema it is written in, where that differs from
+/// the rules written out for it.
+fn checks_at(root: &Value, platform_version: &PlatformVersion) -> (Outcome, Outcome) {
+    let meta_schema = meta_schema_of(platform_version);
+    let through_the_crate = outcome(crate_reference::check_document_type_schema(
         root,
-        3,
-        "check_document_type_schema 0",
-        &StatelessJsonSchemaLazyValidator::new(),
+        meta_schema,
+        "the schema check through the crate",
         platform_version,
     ));
-    let native = outcome(check_document_type_schema_as_meta_schema_v3(
+    let native = outcome(check_document_type_schema_as_meta_schema(
         root,
+        meta_schema,
+        "the schema check",
         platform_version,
     ));
+    if meta_schema == 3 {
+        let as_written = outcome(held_to_meta_schema_v3_as_written(root));
+        if as_written != native {
+            return (
+                through_the_crate,
+                Outcome::Failed(format!(
+                    "the rules of meta-schema v3 give {native:?}, the meta-schema as written \
+                     {as_written:?}"
+                )),
+            );
+        }
+    }
     (through_the_crate, native)
 }
 
-/// Whether registration runs the schema check on `root` at protocol version 14: the depth
-/// check before it passes.
-fn reaches_the_schema_check(root: &Value) -> bool {
-    validate_max_depth(root, protocol_14()).is_ok_and(|result| result.is_valid())
+fn checks(root: &Value) -> (Outcome, Outcome) {
+    checks_at(root, protocol_14())
 }
 
-/// The registration of `case` under `platform_version`.
-fn registration(case: &Case, platform_version: &PlatformVersion) -> Option<Outcome> {
+/// Whether registration runs the schema check on `root` at `platform_version`: the depth
+/// check before it passes.
+fn reaches_the_schema_check_at(root: &Value, platform_version: &PlatformVersion) -> bool {
+    validate_max_depth(root, platform_version).is_ok_and(|result| result.is_valid())
+}
+
+fn reaches_the_schema_check(root: &Value) -> bool {
+    reaches_the_schema_check_at(root, protocol_14())
+}
+
+/// What a registration came to, and the processing cost of the validation operations it
+/// billed.
+type Registered = (Outcome, Credits);
+
+/// The cost of `operations` under the fee schedule of `platform_version`.
+fn cost(operations: &[ProtocolValidationOperation], platform_version: &PlatformVersion) -> Credits {
+    operations.iter().fold(0, |total: Credits, operation| {
+        total.saturating_add(operation.processing_cost(platform_version))
+    })
+}
+
+/// The registration of `case` at `platform_version`, through the crate or in Platform's own
+/// code.
+fn registration(
+    case: &Case,
+    through_the_crate: bool,
+    platform_version: &PlatformVersion,
+) -> Option<Registered> {
     let schema_defs = case.schema_defs()?;
-    Some(outcome(DocumentType::try_from_schema(
+    let _crate = through_the_crate.then(crate_reference::select);
+    let mut operations = vec![];
+    let registered = outcome(DocumentType::try_from_schema(
         case.contract_id,
         1,
         case.config.version(),
@@ -98,9 +162,10 @@ fn registration(case: &Case, platform_version: &PlatformVersion) -> Option<Outco
         &case.tokens,
         &case.config,
         true,
-        &mut vec![],
+        &mut operations,
         platform_version,
-    )))
+    ));
+    Some((registered, cost(&operations, platform_version)))
 }
 
 #[derive(Default, Debug)]
@@ -112,17 +177,24 @@ struct Tally {
     registration_refused: usize,
 }
 
-/// Every difference of `cases` between the crate and the native check, alone and in
-/// registration.
+/// Every difference of `cases` between the crate and Platform's own check at protocol version
+/// 14, alone and in registration.
 fn differences(cases: &[Case], tally: &mut Tally) -> Vec<String> {
-    let through_the_crate = protocol_14_with(0);
-    let native = protocol_14_with(2);
+    differences_at(cases, tally, protocol_14())
+}
+
+/// [`differences`] at `platform_version`.
+fn differences_at(
+    cases: &[Case],
+    tally: &mut Tally,
+    platform_version: &PlatformVersion,
+) -> Vec<String> {
     let mut found = Vec::new();
     for case in cases {
-        if let Some(root) = case.root(protocol_14()) {
-            if reaches_the_schema_check(&root) {
+        if let Some(root) = case.root(platform_version) {
+            if reaches_the_schema_check_at(&root, platform_version) {
                 tally.checked += 1;
-                let (expected, actual) = checks(&root);
+                let (expected, actual) = checks_at(&root, platform_version);
                 match &expected {
                     Outcome::Admitted => tally.admitted += 1,
                     _ => tally.refused += 1,
@@ -137,12 +209,12 @@ fn differences(cases: &[Case], tally: &mut Tally) -> Vec<String> {
             }
         }
         let (Some(expected), Some(actual)) = (
-            registration(case, &through_the_crate),
-            registration(case, &native),
+            registration(case, true, platform_version),
+            registration(case, false, platform_version),
         ) else {
             continue;
         };
-        match &expected {
+        match &expected.0 {
             Outcome::Admitted => tally.registered += 1,
             _ => tally.registration_refused += 1,
         }
@@ -359,13 +431,13 @@ fn checked_alike(case: &Case) -> Outcome {
     let (expected, actual) = checks(&root);
     assert_eq!(actual, expected, "{}", case.origin);
     let (Some(expected), Some(actual)) = (
-        registration(case, &protocol_14_with(0)),
-        registration(case, &protocol_14_with(2)),
+        registration(case, true, protocol_14()),
+        registration(case, false, protocol_14()),
     ) else {
         panic!("{}: expected definitions", case.origin);
     };
     assert_eq!(actual, expected, "{}: registration", case.origin);
-    expected
+    expected.0
 }
 
 /// The first property of the written case's schema.
@@ -899,8 +971,14 @@ fn should_refuse_generated_schemas_as_compiling_them_did() {
 
 /// The registration of a contract holding `case`'s document type alone, from its serialized
 /// form with full validation, as a node registers one.
-fn contract_registration(case: &Case, platform_version: &PlatformVersion) -> Option<Outcome> {
+fn contract_registration(
+    case: &Case,
+    through_the_crate: bool,
+    platform_version: &PlatformVersion,
+) -> Option<Registered> {
     let schema_defs = case.schema_defs()?;
+    let _crate = through_the_crate.then(crate_reference::select);
+    let mut operations = vec![];
     let format = DataContractInSerializationFormat::V1(DataContractInSerializationFormatV1 {
         id: case.contract_id,
         config: case.config.clone(),
@@ -919,17 +997,18 @@ fn contract_registration(case: &Case, platform_version: &PlatformVersion) -> Opt
         keywords: Vec::new(),
         description: None,
     });
-    Some(outcome(DataContract::try_from_platform_versioned(
+    let registered = outcome(DataContract::try_from_platform_versioned(
         format,
         true,
-        &mut vec![],
+        &mut operations,
         platform_version,
-    )))
+    ));
+    Some((registered, cost(&operations, platform_version)))
 }
 
-/// What the crate (`check_document_type_schema` 0) gave `case` at protocol version 14: its
-/// schema check alone, the document type's registration and the contract's, after asserting
-/// the native check (2) gives each of them too.
+/// What the crate gave `case` at protocol version 14: its schema check alone, the document
+/// type's registration and the contract's, after asserting Platform's own check gives each of
+/// them too.
 fn pinned(case: &Case) -> [Outcome; 3] {
     let root = case
         .root(protocol_14())
@@ -950,18 +1029,18 @@ fn pinned(case: &Case) -> [Outcome; 3] {
     for (slot, register) in [
         (
             1,
-            registration as fn(&Case, &PlatformVersion) -> Option<Outcome>,
+            registration as fn(&Case, bool, &PlatformVersion) -> Option<Registered>,
         ),
         (2, contract_registration),
     ] {
         let (Some(expected), Some(actual)) = (
-            register(case, &protocol_14_with(0)),
-            register(case, &protocol_14_with(2)),
+            register(case, true, protocol_14()),
+            register(case, false, protocol_14()),
         ) else {
             panic!("{}: expected definitions", case.origin);
         };
         assert_eq!(actual, expected, "{}: registration {slot}", case.origin);
-        found[slot] = expected;
+        found[slot] = expected.0;
     }
     found
 }

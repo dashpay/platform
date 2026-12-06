@@ -1,4 +1,5 @@
-use crate::validation::{JsonSchemaValidator, SimpleConsensusValidationResult};
+use crate::validation::crate_reference::JsonSchemaValidator;
+use crate::validation::SimpleConsensusValidationResult;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
 use serde_json::Value as JsonValue;
