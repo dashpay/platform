@@ -324,7 +324,7 @@ impl BatchTransition {
                 }
                 // The token marketplace arms, like the pool arms above, are reached only from
                 // the version that admits them: the batch's `is_allowed` gate refuses every order
-                // kind before protocol version 16.
+                // kind before protocol version 17.
                 TokenTransition::PlaceAsk(place_ask_transition) => {
                     place_ask_transition.validate_structure(platform_version)?
                 }

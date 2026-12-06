@@ -17,7 +17,7 @@ pub struct DriveTokenMethodVersions {
 }
 
 /// The escrow methods of the token marketplace: `None` in every table before protocol version
-/// 16, whose transitions are refused there, so a call before 16 is an error rather than a
+/// 17, whose transitions are refused there, so a call before 17 is an error rather than a
 /// silent write.
 #[derive(Clone, Debug, Default)]
 pub struct DriveTokenOrderEscrowMethodVersions {
