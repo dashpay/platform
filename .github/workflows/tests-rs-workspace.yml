@@ -232,6 +232,12 @@ jobs:
       - name: Verify wallet reverse-dependency closure
         run: python3 .github/scripts/check-wallet-closure.py
 
+      # Fails the PR that makes any crate depend on ml-dsa, ml-kem, slh-dsa
+      # or p384 other than through dashcore-crypto: Platform verifies those
+      # signature schemes with the library's code only.
+      - name: Verify post-quantum primitives come from dashcore-crypto
+        run: python3 .github/scripts/check-crypto-wrappers.py
+
       # `--all-targets` keeps test/bench/example code in scope. Without it
       # clippy only sees the lib/bin targets, so lints in `#[cfg(test)]` code
       # merge unnoticed and only surface for whoever runs clippy locally.

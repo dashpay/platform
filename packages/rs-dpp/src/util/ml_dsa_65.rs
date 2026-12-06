@@ -21,12 +21,19 @@
 //! context a signature made for one form could be handed in under the other, with that key's
 //! purpose, security level, budget and expiry. With it, a signature verifies for the form it
 //! was made for and for no other.
+//!
+//! The scheme itself comes from `dashcore-crypto` (`dashcore_crypto::ml_dsa`), the crypto
+//! library Dash Core's Rust crates share, so a wallet signs with the code a node verifies with.
+//! What is Platform's stays here: the sizes key data must have, the hashed key form and its
+//! context string, and the errors a consensus error is built from. Which signatures verify
+//! decides consensus from protocol version 16, so the tests below pin keys, signatures and
+//! refusals at this level: a release of the library that behaved otherwise fails them.
 
 use crate::util::hash::hash_single;
 use crate::ProtocolError;
-use ml_dsa::{
-    EncodedSignature, EncodedVerifyingKey, Keypair, MlDsa65, Seed, Signature, Signer, SigningKey,
-    Verifier, VerifyingKey,
+use dashcore_crypto::ml_dsa::{
+    MlDsa65Error as LibraryError, MlDsa65PublicKey, MlDsa65SecretKey, ML_DSA_65_PK_LEN,
+    ML_DSA_65_SEED_LEN, ML_DSA_65_SIG_LEN,
 };
 use thiserror::Error;
 
@@ -47,6 +54,16 @@ pub const SIGNATURE_WITH_PUBLIC_KEY_SIZE: usize = PUBLIC_KEY_SIZE + SIGNATURE_SI
 /// verified under: the name of the key type. A signature by an ML_DSA_65 key is made under the
 /// empty context string, so neither verifies as the other.
 pub const PUBLIC_KEY_HASH_SIGNING_CONTEXT: &[u8] = b"ML_DSA_65_HASH256";
+
+/// The size of an ML-DSA-65 private key: the seed its key pair is expanded from.
+pub const SEED_SIZE: usize = 32;
+
+// The sizes above are Platform's: key data of any other size is refused before a signature is
+// read. They are written out here rather than taken from `dashcore-crypto`, so a release of it
+// with other sizes fails to build instead of changing what Platform accepts.
+const _: () = assert!(PUBLIC_KEY_SIZE == ML_DSA_65_PK_LEN);
+const _: () = assert!(SIGNATURE_SIZE == ML_DSA_65_SIG_LEN);
+const _: () = assert!(SEED_SIZE == ML_DSA_65_SEED_LEN);
 
 /// Why an ML-DSA-65 signature was not made or did not verify.
 #[derive(Error, Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,8 +100,25 @@ pub enum MlDsa65Error {
     PublicKeyHashMismatch,
 }
 
-/// The size of an ML-DSA-65 private key: the seed its key pair is expanded from.
-pub const SEED_SIZE: usize = 32;
+impl MlDsa65Error {
+    /// The error dpp reports for an error of `dashcore-crypto`, so a consensus error built from
+    /// one has the text it had before the scheme moved there.
+    ///
+    /// The library refuses a context string over 255 bytes as `InvalidContextLength`, where
+    /// the scheme dpp called before reported it as a failure to sign or to verify:
+    /// `refused_context` is that failure. Every context string dpp signs or verifies under is
+    /// a constant far shorter than 255 bytes, so no transition reaches it.
+    fn from_library(error: LibraryError, refused_context: MlDsa65Error) -> Self {
+        match error {
+            LibraryError::InvalidPublicKeyLength(size) => MlDsa65Error::InvalidPublicKeySize(size),
+            LibraryError::InvalidSignatureLength(size) => MlDsa65Error::InvalidSignatureSize(size),
+            LibraryError::InvalidContextLength(_) => refused_context,
+            LibraryError::MalformedSignature => MlDsa65Error::MalformedSignature,
+            LibraryError::VerificationFailed => MlDsa65Error::VerifyFailed,
+            LibraryError::SigningFailed => MlDsa65Error::SigningFailed,
+        }
+    }
+}
 
 /// Reads `private_key` as the seed of an ML_DSA_65 key. The one place that decides what size
 /// a private key of the type has, for every caller that is handed one as a slice.
@@ -98,33 +132,53 @@ pub fn seed_from_private_key(private_key: &[u8]) -> Result<&[u8; SEED_SIZE], Pro
 
 /// The encoded public key of the key pair `seed` expands into.
 pub fn public_key_from_seed(seed: &[u8; SEED_SIZE]) -> Vec<u8> {
-    SigningKey::<MlDsa65>::from_seed(&Seed::from(*seed))
-        .verifying_key()
-        .encode()
+    MlDsa65SecretKey::from_seed(seed)
+        .public_key()
+        .to_bytes()
         .to_vec()
+}
+
+/// Signs `data` under `context` with `secret_key`: the deterministic variant.
+fn sign_under_context(
+    secret_key: &MlDsa65SecretKey,
+    data: &[u8],
+    context: &[u8],
+) -> Result<[u8; SIGNATURE_SIZE], MlDsa65Error> {
+    secret_key
+        .sign(data, context)
+        .map_err(|error| MlDsa65Error::from_library(error, MlDsa65Error::SigningFailed))
 }
 
 /// Signs `data` with the key pair `seed` expands into.
 pub fn sign(data: &[u8], seed: &[u8; SEED_SIZE]) -> Result<Vec<u8>, MlDsa65Error> {
-    SigningKey::<MlDsa65>::from_seed(&Seed::from(*seed))
-        .try_sign(data)
-        .map(|signature| signature.encode().to_vec())
-        .map_err(|_| MlDsa65Error::SigningFailed)
+    sign_under_context(&MlDsa65SecretKey::from_seed(seed), data, &[])
+        .map(|signature| signature.to_vec())
 }
 
-/// Reads an encoded public key and an encoded signature: the sizes of both, and that the
-/// signature is one `sigDecode` accepts. Every verification starts here.
-fn decode_public_key_and_signature(
-    public_key: &[u8],
+/// Verifies that `signature` is a signature over `data` made by the owner of `public_key` under
+/// `context`. The sizes of the key and of the signature are checked first, in that order, then
+/// that the signature is one `sigDecode` accepts, then the signature itself.
+fn verify_under_context(
+    data: &[u8],
     signature: &[u8],
-) -> Result<(VerifyingKey<MlDsa65>, Signature<MlDsa65>), MlDsa65Error> {
-    let public_key = EncodedVerifyingKey::<MlDsa65>::try_from(public_key)
-        .map_err(|_| MlDsa65Error::InvalidPublicKeySize(public_key.len()))?;
-    let signature = EncodedSignature::<MlDsa65>::try_from(signature)
-        .map_err(|_| MlDsa65Error::InvalidSignatureSize(signature.len()))?;
-    let signature =
-        Signature::<MlDsa65>::decode(&signature).ok_or(MlDsa65Error::MalformedSignature)?;
-    Ok((VerifyingKey::<MlDsa65>::decode(&public_key), signature))
+    public_key: &[u8],
+    context: &[u8],
+) -> Result<(), MlDsa65Error> {
+    // Both sizes are checked here, before the library reads the key: reading it expands the
+    // key's matrix, which bytes of the wrong size must not cost. This is also the order dpp has
+    // always reported in, where the library would check the context string before the size of
+    // the signature.
+    if public_key.len() != PUBLIC_KEY_SIZE {
+        return Err(MlDsa65Error::InvalidPublicKeySize(public_key.len()));
+    }
+    if signature.len() != SIGNATURE_SIZE {
+        return Err(MlDsa65Error::InvalidSignatureSize(signature.len()));
+    }
+    let public_key = MlDsa65PublicKey::from_bytes(public_key)
+        .map_err(|error| MlDsa65Error::from_library(error, MlDsa65Error::VerifyFailed))?;
+    public_key
+        .verify(data, context, signature)
+        .map_err(|error| MlDsa65Error::from_library(error, MlDsa65Error::VerifyFailed))
 }
 
 /// Verifies that `signature` is a signature over `data` made by the owner of `public_key`.
@@ -133,10 +187,7 @@ pub fn verify_data_signature(
     signature: &[u8],
     public_key: &[u8],
 ) -> Result<(), MlDsa65Error> {
-    let (public_key, signature) = decode_public_key_and_signature(public_key, signature)?;
-    public_key
-        .verify(data, &signature)
-        .map_err(|_| MlDsa65Error::VerifyFailed)
+    verify_under_context(data, signature, public_key, &[])
 }
 
 /// The hash an ML_DSA_65_HASH256 identity key stores for `public_key`, the 1,952 bytes of an
@@ -166,14 +217,11 @@ pub fn public_key_hash_from_seed(seed: &[u8; SEED_SIZE]) -> [u8; PUBLIC_KEY_HASH
 /// [`PUBLIC_KEY_HASH_SIGNING_CONTEXT`], and puts the public key in front of the signature: the
 /// form an ML_DSA_65_HASH256 key signs in.
 pub fn sign_with_public_key(data: &[u8], seed: &[u8; SEED_SIZE]) -> Result<Vec<u8>, MlDsa65Error> {
-    let signing_key = SigningKey::<MlDsa65>::from_seed(&Seed::from(*seed));
-    let signature = signing_key
-        .expanded_key()
-        .sign_deterministic(data, PUBLIC_KEY_HASH_SIGNING_CONTEXT)
-        .map_err(|_| MlDsa65Error::SigningFailed)?;
+    let secret_key = MlDsa65SecretKey::from_seed(seed);
+    let signature = sign_under_context(&secret_key, data, PUBLIC_KEY_HASH_SIGNING_CONTEXT)?;
     let mut signature_with_public_key = Vec::with_capacity(SIGNATURE_WITH_PUBLIC_KEY_SIZE);
-    signature_with_public_key.extend_from_slice(&signing_key.verifying_key().encode());
-    signature_with_public_key.extend_from_slice(&signature.encode());
+    signature_with_public_key.extend_from_slice(&secret_key.public_key().to_bytes());
+    signature_with_public_key.extend_from_slice(signature.as_slice());
     Ok(signature_with_public_key)
 }
 
@@ -207,12 +255,7 @@ pub fn verify_data_signature_with_public_key(
     if hash_single(public_key).as_slice() != expected_public_key_hash {
         return Err(MlDsa65Error::PublicKeyHashMismatch);
     }
-    let (public_key, signature) = decode_public_key_and_signature(public_key, signature)?;
-    if public_key.verify_with_context(data, PUBLIC_KEY_HASH_SIGNING_CONTEXT, &signature) {
-        Ok(())
-    } else {
-        Err(MlDsa65Error::VerifyFailed)
-    }
+    verify_under_context(data, signature, public_key, PUBLIC_KEY_HASH_SIGNING_CONTEXT)
 }
 
 #[cfg(test)]
@@ -315,9 +358,9 @@ mod tests {
     /// Pins the key pair and the signature of a seed to the values OpenSSL 4.1.0 gives for it
     /// (`openssl genpkey -algorithm ML-DSA-65 -pkeyopt hexseed:0707…07`, then
     /// `openssl pkeyutl -sign -rawin -pkeyopt deterministic:1` over `message`), each as its
-    /// double SHA-256. A release of `ml-dsa` that derived or signed differently would make
-    /// wallets disagree with each other and with other implementations of FIPS 204, and one
-    /// that verified differently would fork the chain.
+    /// double SHA-256. A release of `dashcore-crypto`, or of the `ml-dsa` crate under it, that
+    /// derived or signed differently would make wallets disagree with each other and with other
+    /// implementations of FIPS 204, and one that verified differently would fork the chain.
     #[test]
     fn should_keep_the_public_key_and_the_signature_openssl_gives_for_a_seed() {
         use crate::util::hash::hash_double;
@@ -571,5 +614,153 @@ mod tests {
             hex::encode(hash_double(&signature_with_public_key)),
             "9cc28f2922349c385e0443d4feb09737961d8a00f2845efc70e90b71204b1638"
         );
+    }
+
+    /// The signature is `c~` (48 bytes), then `z` (3,200 bytes), then the hints (61 bytes).
+    /// Every value of `c~` and `z` decodes, so a bit changed in either leaves a well formed
+    /// signature that does not verify.
+    #[test]
+    fn should_refuse_a_signature_with_a_bit_changed_in_its_commitment_or_its_response() {
+        let public_key = public_key_from_seed(&SEED);
+        let signature = sign(b"message", &SEED).expect("expected to sign");
+        for position in [0, 47, 48, 1_600, 3_247] {
+            let mut altered = signature.clone();
+            altered[position] ^= 0x01;
+            assert_eq!(
+                verify_data_signature(b"message", &altered, &public_key),
+                Err(MlDsa65Error::VerifyFailed),
+                "byte {position}"
+            );
+        }
+    }
+
+    /// Every string of 1,952 bytes decodes as a public key, so a key with a bit changed is a
+    /// key, and the signature does not verify under it.
+    #[test]
+    fn should_refuse_a_signature_under_a_public_key_with_a_bit_changed() {
+        let signature = sign(b"message", &SEED).expect("expected to sign");
+        for position in [0, 31, 32, PUBLIC_KEY_SIZE - 1] {
+            let mut altered = public_key_from_seed(&SEED);
+            altered[position] ^= 0x01;
+            assert_eq!(
+                verify_data_signature(b"message", &signature, &altered),
+                Err(MlDsa65Error::VerifyFailed),
+                "byte {position}"
+            );
+        }
+    }
+
+    /// Verification meets arbitrary bytes from a state transition. Each is answered with an
+    /// error and none panics. Neither all zeros nor all ones is an encoding `sigDecode`
+    /// accepts.
+    #[test]
+    fn should_refuse_arbitrary_keys_and_signatures_without_panicking() {
+        use rand::rngs::StdRng;
+        use rand::{Rng, SeedableRng};
+
+        let mut rng = StdRng::seed_from_u64(204);
+        let public_key = public_key_from_seed(&SEED);
+        let signature = sign(b"message", &SEED).expect("expected to sign");
+        for _ in 0..16 {
+            let mut arbitrary_key = vec![0u8; PUBLIC_KEY_SIZE];
+            rng.fill(&mut arbitrary_key[..]);
+            let mut arbitrary_signature = vec![0u8; SIGNATURE_SIZE];
+            rng.fill(&mut arbitrary_signature[..]);
+            assert_eq!(
+                verify_data_signature(b"message", &signature, &arbitrary_key),
+                Err(MlDsa65Error::VerifyFailed)
+            );
+            assert!(matches!(
+                verify_data_signature(b"message", &arbitrary_signature, &public_key),
+                Err(MlDsa65Error::MalformedSignature | MlDsa65Error::VerifyFailed)
+            ));
+        }
+        assert_eq!(
+            verify_data_signature(b"message", &[0; SIGNATURE_SIZE], &public_key),
+            Err(MlDsa65Error::MalformedSignature)
+        );
+        assert_eq!(
+            verify_data_signature(b"message", &[0xff; SIGNATURE_SIZE], &public_key),
+            Err(MlDsa65Error::MalformedSignature)
+        );
+    }
+
+    /// The size of the key is checked before the size of the signature, and both before the
+    /// signature is decoded, so a transition that is wrong in several ways is refused with the
+    /// same error it always was.
+    #[test]
+    fn should_check_the_key_size_then_the_signature_size_then_the_encoding() {
+        let public_key = public_key_from_seed(&SEED);
+        assert_eq!(
+            verify_data_signature(b"message", &[0xff; 10], &public_key[1..]),
+            Err(MlDsa65Error::InvalidPublicKeySize(PUBLIC_KEY_SIZE - 1))
+        );
+        assert_eq!(
+            verify_data_signature(b"message", &[0xff; 10], &public_key),
+            Err(MlDsa65Error::InvalidSignatureSize(10))
+        );
+    }
+
+    /// The library refuses a context string over 255 bytes with an error of its own. dpp
+    /// reports it as the failed signing or verification it reported before, and still checks
+    /// the sizes first. No caller passes such a context string: every one is a constant.
+    #[test]
+    fn should_report_a_context_string_over_255_bytes_as_a_failed_signing_or_verification() {
+        let secret_key = MlDsa65SecretKey::from_seed(&SEED);
+        let public_key = public_key_from_seed(&SEED);
+        let signature = sign(b"message", &SEED).expect("expected to sign");
+        assert_eq!(
+            sign_under_context(&secret_key, b"message", &[0; 256]),
+            Err(MlDsa65Error::SigningFailed)
+        );
+        assert_eq!(
+            verify_under_context(b"message", &signature, &public_key, &[0; 256]),
+            Err(MlDsa65Error::VerifyFailed)
+        );
+        assert_eq!(
+            verify_under_context(b"message", &signature[1..], &public_key, &[0; 256]),
+            Err(MlDsa65Error::InvalidSignatureSize(SIGNATURE_SIZE - 1))
+        );
+        let under_255_bytes = sign_under_context(&secret_key, b"message", &[0; 255])
+            .expect("expected to sign under a context string of 255 bytes");
+        assert_eq!(
+            verify_under_context(b"message", &under_255_bytes, &public_key, &[0; 255]),
+            Ok(())
+        );
+    }
+
+    /// Each error of the library becomes the dpp error a consensus error is built from.
+    #[test]
+    fn should_read_each_library_error_as_the_error_dpp_reports() {
+        for (error, expected) in [
+            (
+                LibraryError::InvalidPublicKeyLength(5),
+                MlDsa65Error::InvalidPublicKeySize(5),
+            ),
+            (
+                LibraryError::InvalidSignatureLength(6),
+                MlDsa65Error::InvalidSignatureSize(6),
+            ),
+            (
+                LibraryError::MalformedSignature,
+                MlDsa65Error::MalformedSignature,
+            ),
+            (LibraryError::VerificationFailed, MlDsa65Error::VerifyFailed),
+            (LibraryError::SigningFailed, MlDsa65Error::SigningFailed),
+        ] {
+            assert_eq!(
+                MlDsa65Error::from_library(error, MlDsa65Error::VerifyFailed),
+                expected
+            );
+        }
+        for refused_context in [MlDsa65Error::SigningFailed, MlDsa65Error::VerifyFailed] {
+            assert_eq!(
+                MlDsa65Error::from_library(
+                    LibraryError::InvalidContextLength(256),
+                    refused_context
+                ),
+                refused_context
+            );
+        }
     }
 }

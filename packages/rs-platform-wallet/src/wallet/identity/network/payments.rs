@@ -204,7 +204,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 (
                     Identifier::from(k.user_identity_id),
                     Identifier::from(k.friend_identity_id),
-                    k.index,
+                    k.index.get(),
                 )
             })
             .collect();
@@ -1645,7 +1645,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         use crate::wallet::core::core_transaction_builder;
         use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
 
-        let account_index = CONTACT_ACCOUNT_INDEX;
+        let account_index = CONTACT_ACCOUNT_INDEX.get();
 
         // Complete any deferred contact-crypto build before resolving the
         // external account. The signerless sweep enqueues the original
@@ -2131,6 +2131,7 @@ mod tests {
     //!    entry for the same txid.
 
     use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
@@ -2730,7 +2731,7 @@ mod tests {
         let mut wm = iw.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
         let key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: owner.to_buffer(),
             friend_identity_id: contact.to_buffer(),
         };
@@ -2795,7 +2796,7 @@ mod tests {
             .expect("wallet and info");
 
         let account_type = AccountType::DashpayExternalAccount {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: owner.to_buffer(),
             friend_identity_id: contact.to_buffer(),
         };
@@ -2819,7 +2820,7 @@ mod tests {
             .expect("add managed external account");
 
         let key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: owner.to_buffer(),
             friend_identity_id: contact.to_buffer(),
         };
@@ -2855,7 +2856,7 @@ mod tests {
         info.core_wallet
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("bip44 account 0")
             .managed_account_type()
             .address_pools()
@@ -2913,7 +2914,7 @@ mod tests {
         TransactionRecord::new(
             tx,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             context,
@@ -5257,7 +5258,7 @@ mod tests {
                 let mut wm = restarted.wallet_manager.write().await;
                 let (wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).unwrap();
                 let key = DashpayAccountKey {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     user_identity_id: owner.to_buffer(),
                     friend_identity_id: contact.to_buffer(),
                 };
@@ -5515,7 +5516,7 @@ mod tests {
             ManagedAccountOperations::add_managed_account_from_xpub(
                 info,
                 AccountType::Standard {
-                    index: 9,
+                    index: ChildIndex::new_const(9),
                     standard_account_type: StandardAccountType::BIP44Account,
                 },
                 test_receiving_xpub(&owner, &Identifier::from([0xEE; 32])),
@@ -6187,7 +6188,7 @@ mod tests {
             .wallet
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("bip44 account")
             .account_xpub;
         assert_ne!(xpub_a, xpub_b);
@@ -6586,7 +6587,7 @@ mod tests {
             }
         };
         let key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: owner.to_buffer(),
             friend_identity_id: contact.to_buffer(),
         };
@@ -6851,7 +6852,7 @@ mod tests {
         establish(8, payload_new.clone()).await;
         {
             let key = DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: owner.to_buffer(),
                 friend_identity_id: contact.to_buffer(),
             };
@@ -6986,7 +6987,7 @@ mod tests {
         set_request(8).await;
         {
             let key = DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: owner.to_buffer(),
                 friend_identity_id: contact.to_buffer(),
             };
@@ -7241,7 +7242,7 @@ mod tests {
             .note_external_account_registered(&owner, &contact, &encrypted)
             .await;
         let key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: owner.to_buffer(),
             friend_identity_id: contact.to_buffer(),
         };
@@ -7735,7 +7736,7 @@ mod tests {
                 .accounts
                 .dashpay_receival_accounts
                 .remove(&DashpayAccountKey {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     user_identity_id: owner.to_buffer(),
                     friend_identity_id: contact.to_buffer(),
                 });
@@ -8801,7 +8802,7 @@ mod tests {
         let confirmed = TransactionRecord::new(
             tx,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::InBlock(BlockInfo::new(1_499_050, BlockHash::all_zeros(), 0)),
@@ -8923,7 +8924,7 @@ mod tests {
         let matured_record = TransactionRecord::new(
             matured_tx,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::InChainLockedBlock(BlockInfo::new(
@@ -9085,7 +9086,7 @@ mod tests {
         let record = TransactionRecord::new(
             tx,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::InstantSend(InstantLock::default()),
@@ -9155,7 +9156,7 @@ mod tests {
             let mut record = TransactionRecord::new(
                 tx,
                 AccountType::Standard {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     standard_account_type: StandardAccountType::BIP44Account,
                 },
                 context,
@@ -9901,7 +9902,7 @@ mod tests {
             let mut wm = iw.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             let key = DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: owner.to_buffer(),
                 friend_identity_id: contact.to_buffer(),
             };
@@ -10369,7 +10370,7 @@ mod tests {
             let wm = iw.wallet_manager.read().await;
             let info = wm.get_wallet_info(&wallet_id).expect("info");
             let key = DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: owner.to_buffer(),
                 friend_identity_id: contact.to_buffer(),
             };
@@ -10683,7 +10684,7 @@ mod tests {
         );
         use key_wallet::account::account_collection::DashpayAccountKey;
         let key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: owner_id.to_buffer(),
             friend_identity_id: contact_id.to_buffer(),
         };
@@ -10778,7 +10779,7 @@ mod tests {
                 .expect("apply contact rotation");
             assert!(rekeyed, "established contact must be re-keyed");
             let key = DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: owner_id.to_buffer(),
                 friend_identity_id: contact_id.to_buffer(),
             };
@@ -11294,7 +11295,7 @@ mod tests {
                 .accounts
                 .dashpay_external_accounts
                 .contains_key(&DashpayAccountKey {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     user_identity_id: owner.to_buffer(),
                     friend_identity_id: contact.to_buffer(),
                 }));
@@ -11337,7 +11338,7 @@ mod tests {
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         use key_wallet::account::account_collection::DashpayAccountKey;
         let key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: owner.to_buffer(),
             friend_identity_id: contact.to_buffer(),
         };
@@ -11419,7 +11420,7 @@ mod tests {
         );
         use key_wallet::account::account_collection::DashpayAccountKey;
         let key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: owner.to_buffer(),
             friend_identity_id: contact.to_buffer(),
         };
@@ -12358,7 +12359,7 @@ mod tests {
         let wm = iw.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).unwrap();
         let key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: owner.to_buffer(),
             friend_identity_id: contact.to_buffer(),
         };
@@ -12806,7 +12807,7 @@ mod tests {
         let wm = iw.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         let receiving_key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: owner.to_buffer(),
             friend_identity_id: queued_contact.to_buffer(),
         };
@@ -13113,7 +13114,7 @@ mod tests {
         let wm = iw.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         let key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: owner_id.to_buffer(),
             friend_identity_id: contact_id.to_buffer(),
         };
@@ -13247,7 +13248,7 @@ mod tests {
             let wm = iw.wallet_manager.read().await;
             let info = wm.get_wallet_info(&wallet_id).expect("info");
             let key = DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: owner_id.to_buffer(),
                 friend_identity_id: contact_id.to_buffer(),
             };
@@ -13979,7 +13980,7 @@ mod tests {
             .core_wallet
             .accounts
             .standard_bip44_accounts
-            .get_mut(&0)
+            .get_mut(&ChildIndex::ZERO)
             .expect("BIP-44 managed account 0");
         let address_info = account
             .managed_account_type()
@@ -14241,7 +14242,7 @@ mod tests {
             .accounts
             .dashpay_external_accounts
             .get(&DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: owner_id.to_buffer(),
                 friend_identity_id: contact_id.to_buffer(),
             })
@@ -14365,7 +14366,7 @@ mod tests {
             .accounts
             .dashpay_external_accounts
             .get_mut(&DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: owner_id.to_buffer(),
                 friend_identity_id: contact_id.to_buffer(),
             })
@@ -14761,7 +14762,7 @@ mod tests {
                 .accounts
                 .dashpay_external_accounts
                 .get_mut(&DashpayAccountKey {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     user_identity_id: owner_id.to_buffer(),
                     friend_identity_id: contact_id.to_buffer(),
                 })
@@ -16014,7 +16015,7 @@ mod tests {
             .accounts
             .dashpay_external_accounts
             .get_mut(&DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: owner_id.to_buffer(),
                 friend_identity_id: contact_id.to_buffer(),
             })
@@ -16172,7 +16173,7 @@ mod tests {
             .accounts
             .dashpay_external_accounts
             .get(&DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: owner_id.to_buffer(),
                 friend_identity_id: contact_id.to_buffer(),
             })

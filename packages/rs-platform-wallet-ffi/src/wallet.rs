@@ -429,6 +429,7 @@ pub unsafe extern "C" fn platform_wallet_destroy(handle: Handle) -> PlatformWall
 mod destroy_tests {
     use super::*;
     use crate::core_wallet::signed_payment::SIGNED_PAYMENT_REGISTRY;
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
     use platform_wallet::test_support::test_platform_wallet_manager;
     use platform_wallet::SignedCoreTransaction;
@@ -486,7 +487,7 @@ mod destroy_tests {
                         dummy_tx(),
                         0,
                         vec![AccountTypePreference::BIP44
-                            .account_type(0)
+                            .account_type(ChildIndex::ZERO)
                             .expect("single account")],
                         0,
                         None,

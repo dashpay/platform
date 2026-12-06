@@ -507,6 +507,7 @@ impl LoadCtx {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use key_wallet::bip32::ChildIndex;
 
     #[test]
     #[tracing_test::traced_test]
@@ -522,12 +523,12 @@ mod tests {
         ] {
             for account_type in [
                 AccountType::DashpayReceivingFunds {
-                    index: 7,
+                    index: ChildIndex::new_const(7),
                     user_identity_id,
                     friend_identity_id,
                 },
                 AccountType::DashpayExternalAccount {
-                    index: 8,
+                    index: ChildIndex::new_const(8),
                     user_identity_id,
                     friend_identity_id,
                 },
