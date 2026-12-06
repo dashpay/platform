@@ -13,7 +13,8 @@
 //! `state_transitions/document/batch_transition/methods/v0/mod.rs:133-138`.
 
 use super::super::{
-    has_group_bound_authentication_key, token_authentication_key, SIGNING_KEY_TYPES,
+    has_group_bound_authentication_key, token_key_after_group_fallback,
+    token_key_authorized_outright, token_key_bound_to_a_covering_group, SIGNING_KEY_TYPES,
 };
 use dash_sdk::platform::contract_groups::ContractGroupMembershipsForContract;
 use dash_sdk::platform::Fetch;
@@ -63,36 +64,44 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
         drop(wm);
 
-        let choose = |memberships| {
-            token_authentication_key(
-                &identity,
-                signer,
-                token_contract_id,
-                token_contract_position,
-                memberships,
-                &[SecurityLevel::CRITICAL],
-                &SIGNING_KEY_TYPES,
-            )
-        };
+        let levels = [SecurityLevel::CRITICAL];
         // A key Platform authorizes outright is chosen without asking Platform anything.
-        let chosen = match choose(None) {
+        let outright = token_key_authorized_outright(
+            &identity,
+            signer,
+            token_contract_id,
+            token_contract_position,
+            &levels,
+            &SIGNING_KEY_TYPES,
+        );
+        let chosen = match outright {
             Ok(Some(key)) => Ok(Some(key)),
             // None can sign: a key bound to a contract group may, if its group holds the token
             // or its whole contract. Platform records which, and the wallet reads it, proved,
             // before it offers such a key. A failed read refuses the operation before anything
             // is built or signed.
-            _ if has_group_bound_authentication_key(
-                &identity,
-                &[SecurityLevel::CRITICAL],
-                &SIGNING_KEY_TYPES,
-            ) =>
+            // The signer is asked only about the group-bound keys then; the first step's
+            // answer is kept for when none of them signs either.
+            outright
+                if has_group_bound_authentication_key(&identity, &levels, &SIGNING_KEY_TYPES) =>
             {
                 let memberships =
                     ContractGroupMembershipsForContract::fetch(&self.sdk, token_contract_id)
                         .await
                         .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?
                         .unwrap_or_default();
-                choose(Some(&memberships))
+                token_key_after_group_fallback(
+                    outright,
+                    token_key_bound_to_a_covering_group(
+                        &identity,
+                        signer,
+                        token_contract_id,
+                        token_contract_position,
+                        &memberships,
+                        &levels,
+                        &SIGNING_KEY_TYPES,
+                    ),
+                )
             }
             outright => outright,
         };
@@ -287,8 +296,12 @@ mod signing_tests {
                 .await
                 .unwrap();
             let wallet = wallet_with_group_bound_key(sdk, group).await;
-            // The signer holds only the group-bound key.
-            let signer = KeyFilter(|key: &IdentityPublicKey| key.id() == 3);
+            // The signer holds only the group-bound key, and records what it is asked about.
+            let asked = std::sync::Mutex::new(Vec::new());
+            let signer = KeyFilter(|key: &IdentityPublicKey| {
+                asked.lock().unwrap().push(key.id());
+                key.id() == 3
+            });
             let chosen = wallet
                 .identity()
                 .token_resolve_signing_key(&Identifier::default(), token_contract_id, 0, &signer)
@@ -298,6 +311,11 @@ mod signing_tests {
                 expected.then_some(3),
                 "{memberships:?}: {chosen:?}"
             );
+            // Each key once: the unbound keys 1 and 2, then the group-bound key only when its
+            // group covers the token.
+            let expected_asked: Vec<dpp::identity::KeyID> =
+                if expected { vec![1, 2, 3] } else { vec![1, 2] };
+            assert_eq!(*asked.lock().unwrap(), expected_asked, "{memberships:?}");
         }
     }
 }
