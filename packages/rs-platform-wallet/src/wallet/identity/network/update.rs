@@ -70,7 +70,7 @@ where
 /// key of that slot and keeps it under this key's name. An SLH_DSA_SHA2_128S key is not
 /// either, for the same reason: `derive_identity_key_bytes` refuses the key type. Nor is an
 /// ML_DSA_65_HASH256 or an ECDSA_P384 key, which it refuses as well.
-fn takes_a_derivation_breadcrumb(key: &IdentityPublicKey) -> bool {
+pub(crate) fn takes_a_derivation_breadcrumb(key: &IdentityPublicKey) -> bool {
     key.key_type().ml_kem_parameter_set().is_none()
         && key.key_type() != KeyType::SLH_DSA_SHA2_128S
         && key.key_type() != KeyType::ML_DSA_65_HASH256

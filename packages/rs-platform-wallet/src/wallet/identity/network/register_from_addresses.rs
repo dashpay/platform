@@ -14,6 +14,7 @@ use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::network::key_admission::refuse_keys_the_network_refuses_now;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 
 use super::*;
@@ -94,6 +95,12 @@ impl IdentityWallet {
                 "At least one input address is required".to_string(),
             ));
         }
+
+        // Platform's key structure check at the network's current protocol version, before the
+        // inputs are spent: a registration whose keys it refuses is charged to them. From
+        // protocol version 16 it refuses a lasting classical master key.
+        refuse_keys_the_network_refuses_now(&self.sdk, identity.public_keys().values(), true)
+            .await?;
 
         // Route through the auto-fetching SDK variant so the caller
         // doesn't need to maintain its own nonce cache — Platform is

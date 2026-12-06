@@ -9,6 +9,7 @@
 use super::{IdentityLocation, IdentityManager};
 use crate::changeset::{IdentityChangeSet, IdentityEntry, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::network::takes_a_derivation_breadcrumb;
 use crate::wallet::identity::state::managed_identity::ManagedIdentity;
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
@@ -22,9 +23,13 @@ use dpp::prelude::Identifier;
 /// with each of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NewIdentityKeyOrigin {
-    /// Each key was derived from the wallet seed at the identity's own index
-    /// with the key's id as the key index, so it is stored with the
-    /// breadcrumb `(wallet_id, identity_index, key_id)`.
+    /// Each key the wallet derives was derived from the wallet seed at the
+    /// identity's own index with the key's id as the key index, so it is
+    /// stored with the breadcrumb `(wallet_id, identity_index, key_id)`. A key
+    /// of a type the wallet does not derive (an ML-KEM, SLH_DSA_SHA2_128S,
+    /// ML_DSA_65_HASH256 or ECDSA_P384 key, see
+    /// `takes_a_derivation_breadcrumb`) came from outside it and is stored
+    /// without one.
     DerivedAtKeyId,
     /// The flow does not record where the keys came from: they are stored
     /// without a breadcrumb, as [`IdentityManager::add_identity`] stores
@@ -143,7 +148,10 @@ impl IdentityManager {
         };
         let keys: Vec<IdentityPublicKey> =
             managed.identity.public_keys().values().cloned().collect();
-        for key in keys {
+        // A key of a type the wallet does not derive came from outside it: no
+        // slot of the seed gives it back, so it keeps the row the identity's
+        // own store gave it, without a breadcrumb.
+        for key in keys.into_iter().filter(takes_a_derivation_breadcrumb) {
             let key_id = key.id();
             if let Err(e) =
                 managed.add_key(key, Some((wallet_id, identity_index, key_id)), persister)
@@ -553,6 +561,65 @@ mod tests {
             assert!(identities.identities.contains_key(&identity_id));
         }
         assert_breadcrumbs_stored(&stores, identity_id, &[0, 1]);
+    }
+
+    /// A key of a type the wallet does not derive, an ECDSA_P384 key here,
+    /// came from outside it: it is stored with the identity and without a
+    /// breadcrumb, which would name a slot of the seed that does not give it
+    /// back. The wallet's own keys keep theirs.
+    #[test]
+    fn should_give_no_breadcrumb_to_a_key_the_wallet_does_not_derive() {
+        let mut manager = IdentityManager::new();
+        let (backend, recording) = persister(false);
+        let mut identity = identity_with_keys([7u8; 32], &[0, 1]);
+        let p384_key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
+            id: 2,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::MEDIUM,
+            contract_bounds: None,
+            key_type: KeyType::ECDSA_P384,
+            read_only: false,
+            data: BinaryData::new(vec![0x02; 49]),
+            disabled_at: None,
+        });
+        let Identity::V0(identity_v0) = &mut identity;
+        identity_v0.public_keys.insert(2, p384_key);
+        let identity_id = identity.id();
+
+        manager.record_new_identity(
+            identity,
+            IDENTITY_INDEX,
+            WALLET_ID,
+            NewIdentityKeyOrigin::DerivedAtKeyId,
+            "test_flow",
+            &recording,
+        );
+
+        let stores = backend.stores.lock().unwrap();
+        assert_eq!(
+            stores.len(),
+            3,
+            "the identity, then one store per derived key"
+        );
+        assert_breadcrumbs_stored(&stores, identity_id, &[0, 1]);
+        assert!(
+            stores.iter().all(|store| store
+                .identity_keys
+                .as_ref()
+                .and_then(|keys| keys.upserts.get(&(identity_id, 2)))
+                .and_then(|entry| entry.derivation_indices.as_ref())
+                .is_none()),
+            "the P-384 key has no breadcrumb"
+        );
+        assert_eq!(
+            manager
+                .identity(&identity_id)
+                .expect("held")
+                .identity
+                .public_keys()
+                .len(),
+            3
+        );
     }
 
     /// A host whose store fails once and then recovers must not lose the

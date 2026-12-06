@@ -1,6 +1,4 @@
 use async_trait::async_trait;
-use base64::prelude::BASE64_STANDARD;
-use base64::Engine;
 use dpp::address_funds::{AddressWitness, PlatformAddress};
 use dpp::bincode::{Decode, Encode};
 
@@ -41,32 +39,25 @@ pub struct SimpleSigner {
     pub private_keys_of_other_sizes: BTreeMap<IdentityPublicKey, Vec<u8>>,
 }
 
+/// Prints the public keys the signer holds a private key for, never the private keys: a
+/// signer logged or printed inside a strategy would otherwise hand them to whoever reads the
+/// output.
 impl Debug for SimpleSigner {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        fn redacted<'a, K: Ord + 'a, V>(
+            keys: impl Iterator<Item = (&'a K, V)>,
+        ) -> BTreeMap<&'a K, &'static str> {
+            keys.map(|(key, _)| (key, "<private key>")).collect()
+        }
         f.debug_struct("SimpleSigner")
-            .field(
-                "private_keys",
-                &self
-                    .private_keys
-                    .iter()
-                    .map(|(k, v)| (k, format!("sk: {}", BASE64_STANDARD.encode(v))))
-                    .collect::<BTreeMap<_, _>>(),
-            )
+            .field("private_keys", &redacted(self.private_keys.iter()))
             .field(
                 "private_keys_in_creation",
-                &self
-                    .private_keys_in_creation
-                    .iter()
-                    .map(|(k, v)| (k, format!("sk: {}", BASE64_STANDARD.encode(v))))
-                    .collect::<BTreeMap<_, _>>(),
+                &redacted(self.private_keys_in_creation.iter()),
             )
             .field(
                 "private_keys_of_other_sizes",
-                &self
-                    .private_keys_of_other_sizes
-                    .iter()
-                    .map(|(k, v)| (k, format!("sk: {}", BASE64_STANDARD.encode(v))))
-                    .collect::<BTreeMap<_, _>>(),
+                &redacted(self.private_keys_of_other_sizes.iter()),
             )
             .finish()
     }
@@ -378,6 +369,8 @@ impl Signer<PlatformAddress> for SimpleSigner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::prelude::BASE64_STANDARD;
+    use base64::Engine;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use rand::{rngs::StdRng, SeedableRng};
     use secp256k1::rand::{rngs::StdRng as LegacyRng, SeedableRng as _};
@@ -470,6 +463,33 @@ mod tests {
         let mut with_a_short_private_key = SimpleSigner::default();
         with_a_short_private_key.add_identity_public_key(key.clone(), [0x21; 32]);
         assert!(sign_now(&with_a_short_private_key, &key, b"message").is_err());
+    }
+
+    /// Printing a signer shows which public keys it holds and none of their private keys, of
+    /// any size.
+    #[test]
+    fn should_print_no_private_key_in_its_debug_output() {
+        let mut signer = signer_holding_a_private_key();
+        let p384_private_key = [0x21; ecdsa_p384::PRIVATE_KEY_SIZE];
+        signer.add_identity_public_key_with_private_key_bytes(
+            key_of(
+                KeyType::ECDSA_P384,
+                ecdsa_p384::public_key_from_private_key(&p384_private_key)
+                    .expect("expected a public key"),
+            ),
+            p384_private_key.to_vec(),
+        );
+        let printed = format!("{signer:?}");
+        assert!(printed.contains("<private key>"), "{printed}");
+        assert!(
+            !printed.contains(&BASE64_STANDARD.encode([0x5e; 32])),
+            "{printed}"
+        );
+        assert!(
+            !printed.contains(&BASE64_STANDARD.encode(p384_private_key)),
+            "{printed}"
+        );
+        assert!(!printed.contains("sk:"), "{printed}");
     }
 
     /// The error for a key the signer does not hold names that key and prints none of the

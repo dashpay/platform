@@ -58,6 +58,7 @@ pub use document_erase::{
 mod dpns;
 mod dpns_marketplace;
 mod identity_handle;
+mod key_admission;
 mod key_limits;
 mod key_selection;
 mod loading;
@@ -72,6 +73,7 @@ mod transfer;
 mod transfer_to_addresses;
 mod update;
 pub(crate) use key_selection::{usable_authentication_key, usable_authentication_key_for_types};
+pub(crate) use update::takes_a_derivation_breadcrumb;
 mod withdrawal;
 pub(crate) use withdrawal::{select_owner_withdrawal_key, select_transfer_withdrawal_key};
 
