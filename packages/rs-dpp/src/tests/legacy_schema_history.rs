@@ -1,17 +1,17 @@
-//! Replays every check a network's history ran through the `jsonschema` crate, and runs it
-//! again with native code in its place, reporting every input whose outcome differs.
+//! Replays every check a network's history ran through the `jsonschema` crate, through the
+//! crate and through Platform's own code, reporting every input whose outcome differs.
 //!
-//! Protocol versions 14 and earlier check a contract's document schemas at registration, and
-//! each document against its type's schema, through the `jsonschema` crate. Replacing the
-//! crate keeps every block's result only if the native code gives each input the outcome the
-//! crate gave it. This compares what a block's results hash takes from these checks: the
+//! Through protocol version 14 a contract's document schemas were checked at registration,
+//! and each document against its type's schema, by the `jsonschema` crate. Platform's own code
+//! decides both now, and keeps every block's result only if it gives each input the outcome
+//! the crate gave it. This compares what a block's results hash takes from these checks: the
 //! verdict and the first error code, and, for a registration, the processing cost of the
-//! validation operations it bills, under the fee schedule of its block. It replays each contract create and update, and each document a
-//! batch creates, replaces or deletes by value, at the protocol version of its block:
-//! - once with [`crate_reference`], which selects the crate as the shipped protocol versions
-//!   do, whatever the version tables select by then;
-//! - once with native code: [`registration_candidate`] for a registration,
-//!   [`document_candidate`] for a document.
+//! validation operations it bills, under the fee schedule of its block. It replays each
+//! contract create and update, and each document a batch creates, replaces or deletes by
+//! value, at the protocol version of its block:
+//! - once with the crate selected (`crate_reference::select`), which runs the check as those
+//!   protocol versions ran it;
+//! - once without, as every build runs it.
 //!
 //! The inputs are a network's history as the public explorer serves it, fetched by the
 //! repository's `scripts/fetch_platform_history.py` into a directory with a subdirectory per
@@ -21,16 +21,16 @@
 //!
 //! ```text
 //! PLATFORM_HISTORY_CORPUS=/path/to/corpus cargo test -p dpp --features all_features \
-//!     --test legacy_schema_history -- --ignored --nocapture
+//!     --lib legacy_schema_history -- --include-ignored --nocapture
 //! ```
 //!
 //! Each contract a document names is rebuilt from the latest transition that registered or
 //! updated it, without validation and at the protocol version of the document's block, as a
-//! node reads it back from state, so the crate compiles the type's schema on its first
-//! document, as a node's does. From protocol version 12, a contract written earlier has the
-//! top-level keys meta-schema v1 does not know stripped from its document schemas, as the
-//! upgrade to protocol version 12 rewrote it in state. A system contract is loaded at the
-//! protocol version of the document's block.
+//! node reads it back from state, so the type's schema is compiled on its first document, as
+//! a node compiles it. From protocol version 12, a contract written earlier has the top-level
+//! keys meta-schema v1 does not know stripped from its document schemas, as the upgrade to
+//! protocol version 12 rewrote it in state. A system contract is loaded at the protocol
+//! version of the document's block.
 //!
 //! Each document is checked as a node checks it: with the properties a `generatedFrom`
 //! property generates filled in, as the action transformer fills them, and judged as
@@ -44,47 +44,42 @@
 //!
 //! Not replayed: a moderator's change to a document's fields, which the node also checks
 //! against the type's schema; the fetch script collects no moderation transitions.
-#![cfg(all(
-    feature = "validation",
-    feature = "state-transitions",
-    feature = "system_contracts",
-    feature = "json-conversion"
-))]
 
 use base64::Engine;
-use dpp::block::block_info::BlockInfo;
-use dpp::consensus::codes::ErrorWithCode;
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
-use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
-use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
-use dpp::data_contract::document_type::property_constraints::DocumentSystemValues;
-use dpp::data_contract::document_type::schema::allowed_top_level_properties::strip_unknown_properties_from_document_schema;
-use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
-use dpp::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
-use dpp::data_contract::DataContract;
-use dpp::fee::Credits;
-use dpp::identifier::Identifier;
-use dpp::platform_value::Value;
-use dpp::prelude::Revision;
-use dpp::serialization::PlatformDeserializableUntrusted;
-use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
-use dpp::state_transition::batch_transition::batched_transition::document_index_only_delete_transition::v0::v0_methods::DocumentIndexOnlyDeleteTransitionV0Methods;
-use dpp::state_transition::batch_transition::batched_transition::document_transition::{
+use crate::block::block_info::BlockInfo;
+use crate::consensus::codes::ErrorWithCode;
+use crate::data_contract::accessors::v0::DataContractV0Getters;
+use crate::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
+use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use crate::data_contract::document_type::methods::DocumentTypeBasicMethods;
+use crate::data_contract::document_type::property_constraints::DocumentSystemValues;
+use crate::data_contract::document_type::schema::allowed_top_level_properties::strip_unknown_properties_from_document_schema;
+use crate::data_contract::serialized_version::DataContractInSerializationFormat;
+use crate::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
+use crate::data_contract::DataContract;
+use crate::fee::Credits;
+use crate::identifier::Identifier;
+use crate::platform_value::Value;
+use crate::prelude::Revision;
+use crate::serialization::PlatformDeserializableUntrusted;
+use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+use crate::state_transition::batch_transition::batched_transition::document_index_only_delete_transition::v0::v0_methods::DocumentIndexOnlyDeleteTransitionV0Methods;
+use crate::state_transition::batch_transition::batched_transition::document_transition::{
     DocumentTransition, DocumentTransitionV0Methods,
 };
-use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
-use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
-use dpp::state_transition::batch_transition::document_create_transition::v0::v0_methods::DocumentCreateTransitionV0Methods;
-use dpp::state_transition::batch_transition::document_replace_transition::v0::v0_methods::DocumentReplaceTransitionV0Methods;
-use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
-use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
-use dpp::state_transition::{StateTransition, StateTransitionOwned};
-use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
-use dpp::validation::operations::ProtocolValidationOperation;
-use dpp::validation::SimpleConsensusValidationResult;
-use dpp::version::PlatformVersion;
-use dpp::ProtocolError;
+use crate::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
+use crate::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
+use crate::state_transition::batch_transition::document_create_transition::v0::v0_methods::DocumentCreateTransitionV0Methods;
+use crate::state_transition::batch_transition::document_replace_transition::v0::v0_methods::DocumentReplaceTransitionV0Methods;
+use crate::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
+use crate::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
+use crate::state_transition::{StateTransition, StateTransitionOwned};
+use crate::system_data_contracts::{load_system_data_contract, SystemDataContract};
+use crate::validation::crate_reference;
+use crate::validation::operations::ProtocolValidationOperation;
+use crate::validation::SimpleConsensusValidationResult;
+use crate::version::PlatformVersion;
+use crate::ProtocolError;
 use serde::Deserialize;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -105,82 +100,14 @@ const SYSTEM_CONTRACTS: [SystemDataContract; 10] = [
     SystemDataContract::ModerationCharters,
 ];
 
-/// The last protocol version that checks schemas and documents through the `jsonschema` crate.
+/// The last protocol version that checked schemas and documents through the `jsonschema`
+/// crate.
 const LAST_CRATE_PROTOCOL_VERSION: u32 = 14;
 
 /// The protocol version whose upgrade rewrote every contract stored in format version 0 or 1
 /// without the top-level document schema keys meta-schema v1 does not know
 /// (`transition_to_version_12`).
 const SCHEMA_STRIP_PROTOCOL_VERSION: u32 = 12;
-
-/// `platform_version`, one of the protocol versions that check through the `jsonschema` crate,
-/// with the choices that select the crate pinned as those shipped versions select them, so
-/// that it stays the crate's reference when the version tables come to select native code.
-fn crate_reference(platform_version: &PlatformVersion) -> PlatformVersion {
-    let mut reference = platform_version.clone();
-    let schema = &mut reference
-        .dpp
-        .contract_versions
-        .document_type_versions
-        .schema;
-    schema.check_document_type_schema = 0;
-    schema.validation_schema = None;
-    reference.dpp.contract_versions.methods.validate_document =
-        if platform_version.protocol_version < LAST_CRATE_PROTOCOL_VERSION {
-            0
-        } else {
-            1
-        };
-    reference
-}
-
-/// The platform version that checks a document `platform_version` checks through the
-/// `jsonschema` crate with native code instead. Today the native code of protocol version 15:
-/// its document check, and its schema check at registration, which builds what that document
-/// check reads.
-fn document_candidate(platform_version: &PlatformVersion) -> PlatformVersion {
-    let mut candidate = platform_version.clone();
-    let schema = &mut candidate
-        .dpp
-        .contract_versions
-        .document_type_versions
-        .schema;
-    schema.check_document_type_schema = 1;
-    schema.validation_schema = Some(0);
-    candidate.dpp.contract_versions.methods.validate_document = 2;
-    candidate
-}
-
-/// The platform version that checks a schema at registration as `platform_version` does
-/// through the `jsonschema` crate, with native code: `check_document_type_schema` 2.
-fn registration_candidate(platform_version: &PlatformVersion) -> PlatformVersion {
-    let mut candidate = platform_version.clone();
-    candidate
-        .dpp
-        .contract_versions
-        .document_type_versions
-        .schema
-        .check_document_type_schema = 2;
-    candidate
-}
-
-/// Why [`registration_candidate`] does not check a schema at registration as `platform_version` does, when
-/// it does not. Generation 0 of `try_from_schema` (protocol versions 1 to 8) calls the crate
-/// itself rather than through `check_document_type_schema`, and the native check knows no
-/// meta-schema before v3 (protocol version 14).
-fn registration_not_compared(platform_version: &PlatformVersion) -> Option<&'static str> {
-    let document_type_versions = &platform_version
-        .dpp
-        .contract_versions
-        .document_type_versions;
-    if document_type_versions.class_method_versions.try_from_schema == 0 {
-        Some("no candidate yet")
-    } else if document_type_versions.schema.document_type_schema < 3 {
-        Some("no native meta-schema yet")
-    } else {
-        None
-    }
-}
 
 /// What a check decided.
 #[derive(Clone, PartialEq, Eq)]
@@ -221,14 +148,15 @@ impl fmt::Debug for Outcome {
     }
 }
 
-/// A registration of `format` with full validation at `platform_version`, its validation
-/// operations costed under the fee schedule of `block_version`, the protocol version of its
-/// block.
+/// A registration of `format` with full validation at `platform_version`, the protocol version
+/// of its block, through the crate or through Platform's own code, its validation operations
+/// costed under that version's fee schedule.
 fn registration_outcome(
     format: &DataContractInSerializationFormat,
+    through_the_crate: bool,
     platform_version: &PlatformVersion,
-    block_version: &PlatformVersion,
 ) -> Outcome {
+    let _crate = through_the_crate.then(crate_reference::select);
     let mut operations: Vec<ProtocolValidationOperation> = vec![];
     let result = DataContract::try_from_platform_versioned(
         format.clone(),
@@ -242,7 +170,7 @@ fn registration_outcome(
         Err(error) => Verdict::Failed(error.to_string()),
     };
     let validation_cost = operations.iter().fold(0, |total: Credits, operation| {
-        total.saturating_add(operation.processing_cost(block_version))
+        total.saturating_add(operation.processing_cost(platform_version))
     });
     Outcome {
         verdict,
@@ -697,20 +625,21 @@ fn replay(network: &Network, report: &mut Report) {
                         }
                     };
                     let properties = Value::from(data);
-                    let crate_outcome = document_outcome(&contract.validate_document_properties(
-                        &type_name,
-                        properties.clone(),
-                        &system,
-                        &crate_reference(platform_version),
-                    ));
-                    // A fresh contract, so that the crate's compiled validator is not shared
-                    let candidate_contract = contract.clone();
+                    let crate_outcome = {
+                        let _crate = crate_reference::select();
+                        document_outcome(&contract.validate_document_properties(
+                            &type_name,
+                            properties.clone(),
+                            &system,
+                            platform_version,
+                        ))
+                    };
                     let candidate_outcome =
-                        document_outcome(&candidate_contract.validate_document_properties(
+                        document_outcome(&contract.validate_document_properties(
                             &type_name,
                             properties,
                             &system,
-                            &document_candidate(platform_version),
+                            platform_version,
                         ));
                     let compared = report.record(Check {
                         network: network.name.clone(),
@@ -786,30 +715,15 @@ fn registration(
 ) {
     let protocol_version = platform_version.protocol_version;
     if protocol_version <= LAST_CRATE_PROTOCOL_VERSION {
-        if let Some(reason) = registration_not_compared(platform_version) {
-            report.skip(
-                &network.name,
-                format!("registration at protocol version {protocol_version}: {reason}"),
-            );
-        } else {
-            report.record(Check {
-                network: network.name.clone(),
-                transaction: transaction.hash.clone(),
-                protocol_version,
-                kind: "registration",
-                what: format!("contract {}", format.id()),
-                crate_outcome: registration_outcome(
-                    format,
-                    &crate_reference(platform_version),
-                    platform_version,
-                ),
-                candidate_outcome: registration_outcome(
-                    format,
-                    &registration_candidate(platform_version),
-                    platform_version,
-                ),
-            });
-        }
+        report.record(Check {
+            network: network.name.clone(),
+            transaction: transaction.hash.clone(),
+            protocol_version,
+            kind: "registration",
+            what: format!("contract {}", format.id()),
+            crate_outcome: registration_outcome(format, true, platform_version),
+            candidate_outcome: registration_outcome(format, false, platform_version),
+        });
     }
     // The contract the documents naming it read
     if succeeded {
@@ -890,31 +804,6 @@ fn should_give_every_historical_input_the_outcome_the_jsonschema_crate_gave_it()
         "{} inputs diverged",
         report.divergences.len()
     );
-}
-
-/// [`crate_reference`] selects what the shipped protocol versions select today: until those
-/// tables select native code, a difference here is a mistake in the pins.
-#[test]
-fn should_pin_the_crate_reference_to_what_the_shipped_protocol_versions_select() {
-    for protocol_version in 1..=LAST_CRATE_PROTOCOL_VERSION {
-        let Ok(platform_version) = PlatformVersion::get(protocol_version) else {
-            continue;
-        };
-        let reference = crate_reference(platform_version);
-        let pinned = |version: &PlatformVersion| {
-            let schema = &version.dpp.contract_versions.document_type_versions.schema;
-            (
-                schema.check_document_type_schema,
-                schema.validation_schema,
-                version.dpp.contract_versions.methods.validate_document,
-            )
-        };
-        assert_eq!(
-            pinned(&reference),
-            pinned(platform_version),
-            "protocol version {protocol_version}"
-        );
-    }
 }
 
 /// A replace the replay judges as a client is judged with what its transition tells: its own
