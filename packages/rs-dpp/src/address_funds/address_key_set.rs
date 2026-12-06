@@ -878,14 +878,13 @@ mod tests {
     /// is built exactly when the witness of every choice of `threshold` signers fits in a state
     /// transition, from as many ML-DSA-65 keys as can sign to as many SLH-DSA-SHA2-128s keys.
     /// Some of these sets fit when the cheapest of their keys sign and not when the costliest
-    /// do, as 3 of 4 with two keys of each scheme would at 20,480 bytes: they are refused, and
-    /// the limit of the latest version, read from the version tables, has at least one.
+    /// do, as 3 of 4 with two keys of each scheme would at 20,480 bytes: they are refused. Whether
+    /// the latest limit has such a set depends on the table; the next test makes one at any limit.
     #[test]
     fn should_refuse_a_set_of_both_schemes_unless_every_witness_of_it_fits() {
         const ML_DSA: KeyType = KeyType::ML_DSA_65;
         const SLH_DSA: KeyType = KeyType::SLH_DSA_SHA2_128S;
         let (max_size, max_keys) = latest_limits();
-        let mut refused_though_a_witness_fits = Vec::new();
         for ml_dsa_count in 1..max_keys {
             for slh_dsa_count in 1..=max_keys - ml_dsa_count {
                 let key_count = ml_dsa_count + slh_dsa_count;
@@ -922,15 +921,45 @@ mod tests {
                         every_witness_fits,
                         &name,
                     );
-                    if !every_witness_fits && witness_sizes.iter().any(|size| *size <= max_size) {
-                        refused_though_a_witness_fits.push(name);
-                    }
                 }
             }
         }
+    }
+
+    /// The set of the review that found the rule: 3 of 4, two ML-DSA-65 and two SLH-DSA keys.
+    /// At a limit its cheapest witness fits and its costliest does not, it is refused, so that
+    /// losing one ML-DSA key cannot strand its credits; at a limit its costliest witness fits,
+    /// it is built. The limits are the two witness sizes, so the test holds whatever the table.
+    #[test]
+    fn should_refuse_a_set_whose_cheapest_witness_fits_and_costliest_does_not() {
+        const ML_DSA: KeyType = KeyType::ML_DSA_65;
+        const SLH_DSA: KeyType = KeyType::SLH_DSA_SHA2_128S;
+        let keys = vec![
+            hashed(ML_DSA, 0),
+            hashed(ML_DSA, 1),
+            hashed(SLH_DSA, 0),
+            hashed(SLH_DSA, 1),
+        ];
+        let cheapest = encoded_witness_size(3, &[ML_DSA, ML_DSA, SLH_DSA], &[SLH_DSA]);
+        let costliest = encoded_witness_size(3, &[SLH_DSA, SLH_DSA, ML_DSA], &[ML_DSA]);
+        assert!(cheapest < costliest);
+        let at_limit = |limit: usize| {
+            let mut platform_version = PlatformVersion::latest().clone();
+            platform_version.system_limits.max_state_transition_size =
+                u64::try_from(limit).expect("expected the size to fit in a u64");
+            AddressKeySet::new(3, keys.clone(), &platform_version)
+        };
         assert!(
-            !refused_though_a_witness_fits.is_empty(),
-            "expected a set of both schemes that its cheapest keys can spend and its costliest cannot, at {max_size} bytes"
+            at_limit(cheapest).is_err(),
+            "built though one witness cannot fit"
+        );
+        assert!(
+            at_limit(costliest - 1).is_err(),
+            "built though one witness cannot fit"
+        );
+        assert!(
+            at_limit(costliest).is_ok(),
+            "refused though every witness fits"
         );
     }
 
