@@ -2231,6 +2231,179 @@ class PlatformWalletPersistenceHandlerTest {
     }
 
     /**
+     * A repair that lands while a round is open must not be undone when the
+     * round ends. The round staged a record for the key (its derive failed
+     * again) before the repair stored the key and cleared the published map;
+     * on commit that record would bring the repaired key back as pending,
+     * while the row names the stored key. On rollback the record is
+     * discarded with the round. Either way the published map ends as the
+     * store does: the key is not pending.
+     */
+    @Test
+    fun repairDuringAnOpenRoundStaysClearedWhenTheRoundCommits() = runTest {
+        repairWhileARoundHoldsAFailedDerive(roundSucceeds = true)
+    }
+
+    @Test
+    fun repairDuringAnOpenRoundStaysClearedWhenTheRoundRollsBack() = runTest {
+        repairWhileARoundHoldsAFailedDerive(roundSucceeds = false)
+    }
+
+    private suspend fun repairWhileARoundHoldsAFailedDerive(roundSucceeds: Boolean) {
+        val deriver = VerifyingRepairDeriver()
+        handler = newHandler(deriver)
+        val identityId = ByteArray(32) { 63 }
+        seedIdentity(identityId)
+        val pubkey = VerifyingRepairDeriver.fakePubkeyFor(3, 5)
+        upsertIdentityKey(pubkey, identityId) // the derive fails: watch-only + pending
+        assertNotNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+
+        handler.onChangesetBegin(walletId)
+        handler.onPersistIdentityKeyUpsert(
+            walletId, identityId, 0, 0, 0, 0, false, false, 0,
+            pubkey, ByteArray(20), true, walletId,
+            true, 3, 5, 0, ByteArray(32), null,
+        ) // fails again: a record is staged with the open round
+        handler.repairIdentityKeyDurably(
+            walletId = walletId,
+            publicKeyData = pubkey,
+            verifyRecoverable = { true },
+        )
+        assertNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+
+        handler.onChangesetEnd(walletId, success = roundSucceeds)
+
+        assertNull(
+            "the repaired key is pending again after the round (success=$roundSucceeds)",
+            handler.pendingIdentityKeys.value[pubkey.toHex()],
+        )
+        val row = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)
+        assertEquals("privkey." + pubkey.toHex(), row!!.privateKeyKeychainIdentifier)
+    }
+
+    /**
+     * The verdict of a refused stored key survives a restart. An older build
+     * left an entry for the key that holds another key's private key, and
+     * the row names it. The upsert's derive gives no key, Rust refuses the
+     * stored private key, and the key is pending; the row keeps naming the
+     * ciphertext, which is kept. After a restart (a fresh handler and a fresh
+     * WalletStorage over the same DataStore) the reconstruction must find
+     * the key pending again, and the signer's capability probe must say it
+     * cannot sign: the blob's shape and fingerprint alone would call it
+     * usable, while signing refuses it.
+     */
+    @Test
+    fun refusedStoredKeyIsPendingAgainAfterRestartAndCannotSign() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val keystore = RoundTripKeystore()
+        val storage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
+        storage.deleteAll()
+        val identityId = ByteArray(32) { 64 }
+        val pubkey = ByteArray(33) { 65 }
+        val pubkeyHex = pubkey.toHex()
+        val wrongPrivateKey = ByteArray(32) { 0x44 }
+        storage.storePrivateKey(pubkeyHex, wrongPrivateKey, ownerWalletId = walletId)
+        assertTrue(storage.isPrivateKeyDecryptable(pubkeyHex)) // fooled by shape + fingerprint
+
+        // The row an older build committed: it names the stored entry.
+        handler = newHandler(FakeDeriver(id = "privkey.$pubkeyHex"))
+        seedIdentity(identityId)
+        upsertIdentityKey(pubkey, identityId)
+
+        val native = object : org.dashfoundation.dashsdk.security.IdentityKeyNative {
+            override fun deriveIdentityKeyOfType(
+                networkOrd: Int,
+                walletId: ByteArray,
+                resolverHandle: Long,
+                keyType: Int,
+                identityIndex: Int,
+                keyIndex: Int,
+                expectedPublicKeyData: ByteArray?,
+            ): Array<ByteArray> = throw org.dashfoundation.dashsdk.ffi.DashSDKException(
+                org.dashfoundation.dashsdk.ffi.DashSDKException.CODE_PLATFORM_WALLET_NOT_FOUND,
+                "the key the wallet derives at the slot is not the expected key",
+            )
+
+            override fun identityPrivateKeyMatch(
+                keyType: Int,
+                publicKey: ByteArray,
+                privateKey: ByteArray,
+                networkOrd: Int,
+            ) = org.dashfoundation.dashsdk.ffi.IdentityPrivateKeyMatch.DOES_NOT_MATCH
+        }
+        handler = newHandler(
+            org.dashfoundation.dashsdk.security.IdentityKeyPrivateKeyDeriver(
+                Network.TESTNET, 7L, storage, native,
+            ),
+        )
+        upsertIdentityKey(pubkey, identityId)
+
+        assertNotNull(handler.pendingIdentityKeys.value[pubkeyHex])
+        val row = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)
+        assertEquals("privkey.$pubkeyHex", row!!.privateKeyKeychainIdentifier)
+        assertTrue("the ciphertext is kept", storage.hasPrivateKey(pubkeyHex))
+
+        // Restart.
+        val restartedStorage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
+        val restarted = newHandler()
+        assertTrue(restarted.pendingIdentityKeys.value.isEmpty())
+        restarted.reconstructPendingIdentityKeysFromPersistence(
+            isPrivateKeyDecryptable = { restartedStorage.isPrivateKeyDecryptable(it) },
+        )
+
+        assertNotNull(
+            "the refused key must be pending repair after restart",
+            restarted.pendingIdentityKeys.value[pubkeyHex],
+        )
+        assertFalse(
+            "KeystoreSigner.canSignWith's probe must say it cannot sign",
+            restartedStorage.isPrivateKeyDecryptable(pubkeyHex),
+        )
+        assertFalse(restartedStorage.probeIdentityKeyRecoverability(pubkeyHex))
+        assertTrue(restartedStorage.hasPrivateKey(pubkeyHex))
+    }
+
+    /**
+     * Identity-key "encryption" that round-trips: an RSA-shaped (256-byte,
+     * empty-IV) blob holding the plaintext, under the auth-gated policy alias
+     * with a fixed fingerprint, so [org.dashfoundation.dashsdk.security.WalletStorage]
+     * reads take the fingerprint fast path and the cheap capability probe
+     * accepts the blob on its shape and fingerprint.
+     */
+    private class RoundTripKeystore :
+        org.dashfoundation.dashsdk.security.KeystoreManager(
+            org.dashfoundation.dashsdk.security.KeySecurityPolicy.AUTH_GATED,
+        ) {
+        override val keysAlias: String get() = KEYS_ALIAS_AUTH_GATED
+
+        override fun effectiveKeySecurityPolicy() = keySecurityPolicy
+
+        override fun keysAliasFingerprintOrNull(alias: String): String? =
+            if (alias == KEYS_ALIAS_AUTH_GATED) FINGERPRINT else null
+
+        override fun hasIdentityKeysKey(alias: String): Boolean = alias == KEYS_ALIAS_AUTH_GATED
+
+        override fun encryptForIdentityKeys(plaintext: ByteArray): KeysAliasEncryptedBlob {
+            val ciphertext = ByteArray(BLOB_BYTES)
+            ciphertext[0] = plaintext.size.toByte()
+            plaintext.copyInto(ciphertext, 1)
+            return KeysAliasEncryptedBlob(
+                EncryptedBlob(iv = ByteArray(0), ciphertext = ciphertext),
+                keyFingerprint = FINGERPRINT,
+                alias = KEYS_ALIAS_AUTH_GATED,
+            )
+        }
+
+        override fun decrypt(blob: EncryptedBlob, alias: String): ByteArray =
+            blob.ciphertext.copyOfRange(1, 1 + (blob.ciphertext[0].toInt() and 0xFF))
+
+        private companion object {
+            const val FINGERPRINT = "round-trip-test"
+            const val BLOB_BYTES = 2048 / 8
+        }
+    }
+
+    /**
      * A key upsert's alias counts as in flight from its callback until its
      * round ends (committed or rolled back), so a pending identity-key delete
      * for it is not settled in between.

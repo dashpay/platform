@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.security
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import org.dashfoundation.dashsdk.ffi.IdentityPrivateKeyMatch
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -106,21 +107,32 @@ class WalletStorageOwnershipTest {
 
         assertEquals(
             WalletStorage.StoredPrivateKeyCheck.REFUSED,
-            deviceBound.checkStoredPrivateKey("racealias", walletA) { false },
+            deviceBound.checkStoredPrivateKey("racealias", walletA) {
+                IdentityPrivateKeyMatch.DOES_NOT_MATCH
+            },
         )
         assertFalse(deviceBound.ownedPrivateKeyAliases(walletA).contains("racealias"))
+        assertTrue(deviceBound.isPrivateKeyRejected("racealias"))
+        assertFalse(deviceBound.isPrivateKeyDecryptable("racealias"))
 
         assertEquals(
             WalletStorage.StoredPrivateKeyCheck.USABLE,
-            deviceBound.checkStoredPrivateKey("racealias", walletA) { it.contentEquals(stored) },
+            deviceBound.checkStoredPrivateKey("racealias", walletA) {
+                if (it.contentEquals(stored)) {
+                    IdentityPrivateKeyMatch.MATCHES
+                } else {
+                    IdentityPrivateKeyMatch.DOES_NOT_MATCH
+                }
+            },
         )
         assertTrue(deviceBound.ownedPrivateKeyAliases(walletA).contains("racealias"))
         assertTrue(deviceBound.ownedPrivateKeyAliases(walletB).contains("racealias"))
+        assertFalse("a match clears the marker", deviceBound.isPrivateKeyRejected("racealias"))
         assertArrayEquals("the entry is never rewritten", stored, deviceBound.retrievePrivateKey("racealias"))
 
         assertEquals(
             WalletStorage.StoredPrivateKeyCheck.ABSENT,
-            deviceBound.checkStoredPrivateKey("neverstored", walletA) { true },
+            deviceBound.checkStoredPrivateKey("neverstored", walletA) { IdentityPrivateKeyMatch.MATCHES },
         )
     }
 
@@ -174,7 +186,7 @@ class WalletStorageOwnershipTest {
         var keyChecks = 0
         val check = storage.checkStoredPrivateKey("d15ca4d3", ownerWalletId = walletA) {
             keyChecks++
-            true
+            IdentityPrivateKeyMatch.MATCHES
         }
         assertEquals(WalletStorage.StoredPrivateKeyCheck.UNREADABLE, check)
         assertEquals("nothing decrypted, nothing to check", 0, keyChecks)
@@ -282,7 +294,7 @@ class WalletStorageOwnershipTest {
             }
             assertThrows(WalletTombstonedException::class.java) {
                 runBlocking {
-                    storage.checkStoredPrivateKey("11223344", walletB) { true }
+                    storage.checkStoredPrivateKey("11223344", walletB) { IdentityPrivateKeyMatch.MATCHES }
                 }
             }
             assertFalse(storage.hasPrivateKey("11223344"))

@@ -425,7 +425,7 @@ enum WalletKeyHealthChecker {
         // expected walletId-namespaced account.
         //
         // We intentionally DON'T fall back to the metadata-scan lookup
-        // (`retrieveIdentityPrivateKey(publicKeyHex:)`) here — that path also
+        // (`retrieveIdentityPrivateKey(publicKeyHex:)`) here: that path also
         // finds legacy (non-namespaced) entries, which would mask migration
         // debt. Reporting legacy-only keys as "needsRederive" surfaces them in
         // the sheet so the user can migrate them explicitly.

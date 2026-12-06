@@ -55,9 +55,10 @@ impl From<IdentityPrivateKeyMatch> for IdentityPrivateKeyMatchFFI {
 ///   (`IdentityPublicKey::check_private_key`), so a key that matches here
 ///   signs: an `ECDSA_SECP256K1` key matches by its point, held compressed
 ///   (33 bytes) or uncompressed (65 bytes).
-/// - Every other key type (`EDDSA_25519_HASH160`, `BLS12_381`, the ML-KEM
-///   types, whose private key is a 64 byte seed) is checked by computing its
-///   key from the private key (`IdentityPublicKey::validate_private_key_slice`).
+/// - Every other key type (`EDDSA_25519_HASH160`, `BLS12_381`, `ECDSA_P384`,
+///   whose private key is a 48 byte scalar, and the ML-KEM types, whose
+///   private key is a 64 byte seed) is checked by computing its key from the
+///   private key (`IdentityPublicKey::validate_private_key_slice`).
 ///
 /// A private key of another key, or of the wrong size for the type, is
 /// [`IdentityPrivateKeyMatchFFI::DoesNotMatch`]. A type dpp cannot compute a
@@ -110,6 +111,10 @@ mod tests {
     /// An ML-KEM private key: the 64 byte seed its key pair is expanded from.
     const ML_KEM_SEED: [u8; 64] = [0x21; 64];
     const OTHER_ML_KEM_SEED: [u8; 64] = [0x22; 64];
+    /// An `ECDSA_P384` private key: a 48 byte scalar (below the curve's
+    /// order).
+    const P384_PRIVATE_KEY: [u8; 48] = [0x21; 48];
+    const OTHER_P384_PRIVATE_KEY: [u8; 48] = [0x22; 48];
 
     /// Runs the export over borrowed slices.
     fn check(
@@ -140,7 +145,8 @@ mod tests {
     /// key matches, another private key does not, and a private key of the
     /// wrong size does not: the signing types (ECDSA, HASH160, the
     /// post-quantum signature types) and the others (EdDSA, BLS, ML-KEM, whose
-    /// private key is a 64 byte seed, so a 32 byte one is of the wrong size)
+    /// private key is a 64 byte seed, and ECDSA P-384, whose private key is a
+    /// 48 byte scalar, so a 32 byte one is of the wrong size for either)
     /// alike.
     #[test]
     fn should_match_a_private_key_only_against_its_own_key_for_every_key_type() {
@@ -189,6 +195,20 @@ mod tests {
                 "{key_type} with a private key of 32 bytes"
             );
         }
+
+        let p384_data = key_data(KeyType::ECDSA_P384, &P384_PRIVATE_KEY);
+        let p384 = KeyType::ECDSA_P384 as u8;
+        assert_eq!(check(p384, &p384_data, &P384_PRIVATE_KEY), Matches);
+        assert_eq!(
+            check(p384, &p384_data, &OTHER_P384_PRIVATE_KEY),
+            DoesNotMatch,
+            "ECDSA_P384 with another scalar"
+        );
+        assert_eq!(
+            check(p384, &p384_data, &PRIVATE_KEY),
+            DoesNotMatch,
+            "ECDSA_P384 with a private key of 32 bytes"
+        );
     }
 
     /// An `ECDSA_SECP256K1` key matches its private key whether the identity

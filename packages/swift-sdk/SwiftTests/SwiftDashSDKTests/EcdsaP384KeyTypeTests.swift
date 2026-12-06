@@ -243,14 +243,22 @@ final class EcdsaP384KeyTypeTests: XCTestCase {
     func testEcdsaP384RowYieldsNoDeriveSignBreadcrumb() throws {
         let signer = try signerWithStoredEcdsaP384Key(breadcrumb: true)
 
-        XCTAssertNil(signer.resolveIdentityKeyContext(publicKey: p384PublicKey))
+        // No breadcrumb for a request of the row's own type, nor of another.
+        for requested in [KeyType.ecdsaP384, .ecdsaSecp256k1] {
+            XCTAssertNil(
+                signer.resolveIdentityKeyContext(publicKey: p384PublicKey, keyType: requested.rawValue),
+                requested.name
+            )
+        }
 
         // Control: the same row stored as ECDSA secp256k1 does get its
         // breadcrumb, so the nil above comes from the key type alone.
         let ecdsaSigner = try signerWithStoredEcdsaP384Key(keyType: .ecdsaSecp256k1, breadcrumb: true)
-        let resolved = ecdsaSigner.resolveIdentityKeyContext(publicKey: p384PublicKey)
-        XCTAssertEqual(resolved?.walletId, walletId)
-        XCTAssertEqual(resolved?.derivationPath, "m/9'/1'/5'/0'/0'/0'/2'")
+        XCTAssertEqual(
+            ecdsaSigner.resolveIdentityKeyContext(
+                publicKey: p384PublicKey, keyType: KeyType.ecdsaSecp256k1.rawValue),
+            .breadcrumb(walletId: walletId, derivationPath: "m/9'/1'/5'/0'/0'/0'/2'")
+        )
     }
 
     /// Rust's resolver predicate decides; it never derive-signs ECDSA P-384.

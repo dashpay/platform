@@ -464,7 +464,10 @@ class KeystoreSigner(
         } else {
             // Ciphertext presence is not signing capability after Android
             // replaces KEYS_ALIAS: the stale blob remains in DataStore but
-            // can never be decrypted by the replacement private key.
+            // can never be decrypted by the replacement private key. Nor
+            // after Rust refused the stored private key as not this key's:
+            // the probe honors WalletStorage's rejected marker, so a key
+            // signing would refuse is not offered.
             runBlocking { storage.isPrivateKeyDecryptable(storageKeyFor(pubkeyBytes)) }
         }
     } catch (_: Exception) {

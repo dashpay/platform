@@ -44,7 +44,7 @@ private val Context.secretsStore: DataStore<Preferences> by preferencesDataStore
  *   [KeystoreManager.keysAlias]: RSA public-key encrypt / private-key
  *   decrypt that is auth-gated or not per the keystore's
  *   [KeySecurityPolicy])
- * - `privkeyrejected.<pubkeyHex>` — set while the stored private key is one
+ * - `privkeyrejected.<pubkeyHex>`: set while the stored private key is one
  *   Rust answered is not the key's (see [checkStoredPrivateKey]); the
  *   ciphertext is kept, but no usability probe reports it usable
  *

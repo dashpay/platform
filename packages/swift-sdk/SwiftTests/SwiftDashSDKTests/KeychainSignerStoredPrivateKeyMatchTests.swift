@@ -83,9 +83,10 @@ final class KeychainSignerStoredPrivateKeyMatchTests: XCTestCase {
         }
     }
 
-    /// An ML-KEM key's private key is its 64 byte seed: the seed matches, a
-    /// 32 byte private key does not. A script hash key cannot be checked
-    /// against a stored private key, which is never a mismatch.
+    /// An ML-KEM key's private key is its 64 byte seed and an ECDSA P-384
+    /// key's its 48 byte scalar: each matches, and a 32 byte private key does
+    /// not. A script hash key cannot be checked against a stored private key,
+    /// which is never a mismatch.
     func testStoredPrivateKeyMatchChecksAnMlKemSeedAndCannotCheckAScriptHash() throws {
         let container = try DashModelContainer.createInMemory()
         let keychain = makeKeychain()
@@ -105,6 +106,16 @@ final class KeychainSignerStoredPrivateKeyMatchTests: XCTestCase {
         XCTAssertNotNil(keychain.storeKeyData(privateKey, identifier: "identity_privkey.kem"))
         XCTAssertEqual(
             signer.storedPrivateKeyMatch(publicKey: mlKemData, keyType: KeyType.mlKem768.rawValue), .doesNotMatch)
+
+        let p384Scalar = Data(repeating: 0x21, count: 48)
+        let p384Data = try keyData(.ecdsaP384, privateKey: p384Scalar)
+        try insertRow(.ecdsaP384, data: p384Data, keyId: 2, identifier: "identity_privkey.p384", in: container)
+        defer { keychain.deleteKeyData(identifier: "identity_privkey.p384") }
+        XCTAssertNotNil(keychain.storeKeyData(p384Scalar, identifier: "identity_privkey.p384"))
+        XCTAssertEqual(signer.storedPrivateKeyMatch(publicKey: p384Data, keyType: KeyType.ecdsaP384.rawValue), .matches)
+        XCTAssertNotNil(keychain.storeKeyData(privateKey, identifier: "identity_privkey.p384"))
+        XCTAssertEqual(
+            signer.storedPrivateKeyMatch(publicKey: p384Data, keyType: KeyType.ecdsaP384.rawValue), .doesNotMatch)
 
         XCTAssertNotNil(keychain.storeKeyData(privateKey, identifier: "identity_privkey.p2sh"))
         XCTAssertEqual(
