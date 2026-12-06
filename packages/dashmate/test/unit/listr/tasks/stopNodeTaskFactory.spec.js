@@ -88,9 +88,8 @@ describe('stopNodeTaskFactory', () => {
   it('should stop lingering services without attempting DKG RPC when Core is down', async () => {
     dockerCompose.getContainersList = async () => [
       { State: 'exited', Service: 'core' },
-      { State: 'running', Service: 'gateway' },
+      { State: 'restarting', Service: 'gateway' },
       { State: 'running', Service: 'dashmate_helper' },
-      { State: 'exited', Service: 'drive' },
     ];
     core.dkgInfo = { active_dkgs: 1, next_dkg: 12, upcoming_dkgs: [] };
     const state = run({ isSafe: false }, { allowSidecarOnly: true });

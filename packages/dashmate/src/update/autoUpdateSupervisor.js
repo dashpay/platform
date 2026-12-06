@@ -6,6 +6,7 @@ import { AUTO_UPDATE_MODES } from './autoUpdatePolicy.js';
 import { POSIX_USERNAME } from './autoUpdateScheduler.js';
 import withAbort from '../util/withAbort.js';
 import { isUsableAbsolutePath } from './npmRegistry.js';
+import { PACKAGE_LAUNCH_REFUSED } from './upgradePackage.js';
 
 export const DEB_STATE_DIR = '/var/lib/dashmate-auto-update';
 export const DEB_DASHMATE = '/usr/bin/dashmate';
@@ -76,7 +77,8 @@ export function readHomePlan(stdout) {
   const isProjectList = (list) => Array.isArray(list)
     && list.every((project) => typeof project === 'string' && /^dashmate_[A-Za-z0-9_.-]{1,90}$/.test(project));
   if (!AUTO_UPDATE_MODES.includes(plan?.mode) || typeof plan.veto !== 'boolean'
-    || typeof plan.unknown !== 'boolean' || !isProjectList(plan.projects) || !isProjectList(plan.foreign)) {
+    || typeof plan.unknown !== 'boolean' || !isProjectList(plan.projects) || !isProjectList(plan.foreign)
+    || (plan.homeAbsent !== undefined && (plan.homeAbsent !== true || plan.mode !== 'off' || plan.projects.length))) {
     throw new Error('Invalid auto-update plan output.');
   }
   return plan;
@@ -240,11 +242,28 @@ export async function startStatusRecorder(invocation, { env } = {}) {
   return (status) => finish(status ? JSON.stringify(status) : undefined);
 }
 
-export async function startLeaseHolder(invocation, signal) {
+export function assertHomeStillAbsent(homePath) {
+  if (fs.lstatSync(homePath, { throwIfNoEntry: false })) {
+    throw Object.assign(new Error('A previously absent Dashmate home reappeared before package launch.'), {
+      code: PACKAGE_LAUNCH_REFUSED,
+    });
+  }
+}
+
+export async function startLeaseHolder(invocation, { signal, homePath } = {}) {
   const { reply: plan, finish, assertHeld } = await startControlPhase(invocation, {
     env: SUPERVISOR_ENV, signal, readReply: readHomePlan,
   });
-  return { plan, release: () => finish(), assertHeld };
+  return {
+    plan,
+    release: () => finish(),
+    assertHeld: () => {
+      assertHeld();
+      if (plan.homeAbsent) {
+        assertHomeStillAbsent(homePath);
+      }
+    },
+  };
 }
 
 export function spawnPhase({ file, args }, { env, capture = false, signal }) {

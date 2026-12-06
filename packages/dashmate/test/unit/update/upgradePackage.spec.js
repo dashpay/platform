@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
+import { startLeaseHolder } from '../../../src/update/autoUpdateSupervisor.js';
 import { INSTALL_METHODS } from '../../../src/update/detectInstallMethod.js';
 import upgradePackage, {
   assertArgv,
@@ -240,9 +241,12 @@ describe('upgradePackage', () => {
       const authorizeBeforeLaunch = async () => {
         expect(runCommand.getCalls().map(({ args }) => args[0])).to.deep.equal([DPKG, DPKG_QUERY]);
         held = true;
-        return () => {
-          held = false;
-          order.push('release');
+        return {
+          assertHeld: () => expect(held).to.equal(true),
+          release: () => {
+            held = false;
+            order.push('release');
+          },
         };
       };
       runCommand.withArgs(APT_GET).callsFake(async () => {
@@ -261,6 +265,43 @@ describe('upgradePackage', () => {
         authorizeBeforeLaunch,
       });
       expect(order).to.deep.equal(['install', 'release', 'exit']);
+    });
+
+    it('should refuse apt launch if a previously absent Debian peer home is restored', async () => {
+      stubHealthyDebHost();
+      const dir = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'dashmate-upgrade-'));
+      const home = path.join(dir, '.dashmate');
+      const plan = {
+        mode: 'off', veto: false, unknown: false, projects: [], foreign: [], homeAbsent: true,
+      };
+      const lease = await startLeaseHolder({
+        file: process.execPath,
+        args: ['--eval', `
+          console.log(JSON.stringify(${JSON.stringify(plan)}));
+          process.stdin.resume();
+        `],
+      }, { homePath: home });
+      try {
+        expect(() => lease.assertHeld()).not.to.throw();
+        const authorizeBeforeLaunch = async () => {
+          await fsPromises.mkdir(home);
+          await fsPromises.writeFile(path.join(home, 'config.json'), JSON.stringify({
+            configs: { testnet: { dashmate: { autoUpdate: { mode: 'patch' } } } },
+          }));
+          return lease;
+        };
+        await expect(upgrade({
+          euid: 0,
+          rootAccess: {
+            elevation: ROOT_ACCESS.ALREADY_ROOT, euid: 0, authenticated: true, warnings: [],
+          },
+          authorizeBeforeLaunch,
+        })).to.be.rejectedWith('previously absent Dashmate home');
+        expect(runCommand.calledWith(APT_GET)).to.equal(false);
+      } finally {
+        await lease.release();
+        await fsPromises.rm(dir, { recursive: true, force: true });
+      }
     });
 
     it('should invoke apt with exactly the argv this design calls for and nothing else', async () => {
@@ -523,7 +564,10 @@ describe('upgradePackage', () => {
       const authorizeBeforeLaunch = async () => {
         expect(pathExists.calledWith(NPM_PATH)).to.equal(true);
         held = true;
-        return () => { held = false; };
+        return {
+          assertHeld: () => expect(held).to.equal(true),
+          release: () => { held = false; },
+        };
       };
       runCommand.withArgs(NPM_PATH).callsFake(() => {
         expect(held).to.equal(true);

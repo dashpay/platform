@@ -108,12 +108,11 @@ export default function stopNodeTaskFactory(
           && !ctx.platformOnly && !isLocalNetworkHalted(config, ctx),
         task: async (ctx) => {
           if (allowSidecarOnly) {
-            const containers = await dockerCompose.getContainersList(config);
-            const running = containers.filter(({ State }) => State === 'running').map(({ Service }) => Service);
-            if (!running.includes('core')) {
-              // Core can come up after the snapshot. Only target the services selected here.
-              sidecarServices = [...new Set(running.filter((name) => (
-                typeof name === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name)
+            const containers = await dockerCompose.getContainersList(config, { all: true });
+            if (!containers.some(({ State, Service }) => State === 'running' && Service === 'core')) {
+              // Core can come up after the snapshot. Only target the sidecars selected here.
+              sidecarServices = [...new Set(containers.map(({ Service }) => Service).filter((name) => (
+                name !== 'core' && typeof name === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name)
               )))];
               return;
             }

@@ -67,6 +67,17 @@ describe('ensureFileMountExistsFactory', () => {
     }
   });
 
+  it('should allow a rotated log under a private directory inside a sticky directory', function it() {
+    this.sinon.stub(process, 'geteuid').returns(1000);
+    const stat = this.sinon.stub(fs, 'lstatSync').returns(undefined);
+    stat.withArgs('/').returns({ isDirectory: () => true, uid: 0, mode: 0o755 });
+    stat.withArgs('/sticky').returns({ isDirectory: () => true, uid: 0, mode: 0o1777 });
+    stat.withArgs('/sticky/private').returns({ isDirectory: () => true, uid: 1000, mode: 0o700 });
+    const check = (filePath) => assertTrustedConfiguredLogs('/home/user/.dashmate', { core: { log: { filePath } } });
+    expect(() => check('/sticky/private/rotated.log')).not.to.throw();
+    expect(() => check('/sticky/rotated.log')).to.throw('requires a trusted regular file');
+  });
+
   it('should refuse an external log with an ancestor owned by a different user', function it() {
     const stat = this.sinon.stub(fs, 'lstatSync').returns({ isDirectory: () => true, uid: 0, mode: 0o755 });
     stat.withArgs('/external/other').returns({ isDirectory: () => true, uid: 1000, mode: 0o755 });

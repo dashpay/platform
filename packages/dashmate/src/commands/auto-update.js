@@ -19,7 +19,7 @@ import {
   AUTO_UPDATE_STATE, INTERRUPTED_RESTART, recordDeferredTick, recordPackageFailure,
 } from '../update/autoUpdateState.js';
 import {
-  asUser, DEB_DASHMATE, DEB_STATE_DIR, enabledTimerUsers, lookupUser, prepareDebStateDirectory,
+  asUser, assertHomeStillAbsent, DEB_DASHMATE, DEB_STATE_DIR, enabledTimerUsers, lookupUser, prepareDebStateDirectory,
   runPlan, spawnPhase, startStatusRecorder, startLeaseHolder, SUPERVISOR_ENV, watchPhaseAbort,
 } from '../update/autoUpdateSupervisor.js';
 import { isUpdateWithinPolicy } from '../update/autoUpdatePolicy.js';
@@ -176,12 +176,22 @@ export default class AutoUpdateCommand extends BaseCommand {
     return result;
   }
 
-  async holdHomePlan({ home = this.homeDir, hostWide, signal }) {
+  async holdHomePlan({
+    home = this.homeDir, absentHomePath, hostWide, signal,
+  }) {
     signal?.throwIfAborted();
-    if (!home || !fs.statSync(home.getPath(), { throwIfNoEntry: false })) {
-      // An absent config covers no projects. Docker still has to account for any running ones.
+    const homePath = home?.getPath() ?? absentHomePath;
+    if (!home || !fs.lstatSync(homePath, { throwIfNoEntry: false })) {
+      // An absent home covers no projects. Docker still has to account for any running ones.
       const plan = await this.homePlan({ home: null, hostWide, signal });
-      return { plan, release() {}, assertHeld: () => signal?.throwIfAborted() };
+      return {
+        plan: { ...plan, homeAbsent: true },
+        release() {},
+        assertHeld: () => {
+          signal?.throwIfAborted();
+          assertHomeStillAbsent(homePath);
+        },
+      };
     }
     const container = await this.createContainer(this.environment, { signal });
     signal?.throwIfAborted();
@@ -212,17 +222,19 @@ export default class AutoUpdateCommand extends BaseCommand {
     const args = ['auto-update', '--phase', leases ? 'authorize' : 'plan'];
     const environment = { DASHMATE_AUTO_UPDATE_DEADLINE: String(deadline) };
     const options = { hostWide: this.deb === true, signal };
-    const readPlan = async (invocation, homeOptions) => {
+    const readPlan = async (invocation, homeOptions, homePath) => {
       if (!leases) {
         return invocation ? runPlan(invocation, { signal }) : this.homePlan(homeOptions);
       }
-      const lease = await (invocation ? startLeaseHolder(invocation, signal) : this.holdHomePlan(homeOptions));
+      const lease = await (invocation
+        ? startLeaseHolder(invocation, { signal, homePath }) : this.holdHomePlan(homeOptions));
       leases.push(lease);
       return lease.plan;
     };
 
     const ownerInvocation = this.account && this.invocation(args, { ...this.environment, ...environment });
-    const owner = await readPlan(ownerInvocation, options);
+    const ownerHome = this.account && (this.environment.DASHMATE_HOME_DIR ?? path.join(this.account.home, '.dashmate'));
+    const owner = await readPlan(ownerInvocation, options, ownerHome);
     if (!this.deb || owner.mode === 'off' || owner.veto) {
       return combineHomePlans([owner]);
     }
@@ -236,10 +248,12 @@ export default class AutoUpdateCommand extends BaseCommand {
       try {
         if (name === 'root') {
           const { home, exists } = rootApplyHome({ create: false, override: path.join(os.userInfo().homedir, '.dashmate') });
-          peers.push(await readPlan(null, { ...options, home: exists ? new HomeDir(home, true) : null }));
+          peers.push(await readPlan(null, exists
+            ? { ...options, home: new HomeDir(home, true) }
+            : { ...options, home: null, absentHomePath: home }));
         } else {
           const account = await withAbort(signal, () => lookupUser(name));
-          peers.push(await readPlan(asUser(account, args, environment)));
+          peers.push(await readPlan(asUser(account, args, environment), options, path.join(account.home, '.dashmate')));
         }
       } catch (error) {
         signal?.throwIfAborted();
@@ -264,14 +278,19 @@ export default class AutoUpdateCommand extends BaseCommand {
     };
     try {
       const { mode } = await this.sharedPlan({ deadline: planDeadline, signal: budget.signal, leases });
-      leases.forEach((lease) => lease.assertHeld());
       if (isUpdateWithinPolicy(
         DASHMATE_VERSION,
         candidate.installableVersion,
         mode,
         candidate.reason === 'package-rebuild-available',
       )) {
-        return release;
+        return {
+          release,
+          assertHeld: () => {
+            budget.signal.throwIfAborted();
+            leases.forEach((lease) => lease.assertHeld());
+          },
+        };
       }
     } catch (error) {
       await release();
@@ -329,7 +348,10 @@ export default class AutoUpdateCommand extends BaseCommand {
       if (error.code !== AUTO_UPDATE_DEADLINE_EXCEEDED) {
         throw error;
       }
-      await this.deferTick(packageResult);
+      await this.deferTick({
+        message: error.message,
+        packageResult: packageResult.outcome === 'off' ? undefined : packageResult,
+      });
       return;
     } finally {
       budget.dispose();
@@ -387,19 +409,20 @@ export default class AutoUpdateCommand extends BaseCommand {
     this.cancellation.signal.throwIfAborted();
   }
 
-  async deferTick(packageResult) {
+  async deferTick({ message, packageResult }) {
     this.assertLock();
+    const deferred = { outcome: 'deferred', message, packageResult };
     if (!this.dryRun) {
       if (this.account) {
         const record = await startStatusRecorder(this.invocation(['auto-update', '--phase', 'record']), { env: SUPERVISOR_ENV });
-        await record(this.cancellation.signal.aborted ? null : { outcome: 'deferred', packageResult });
+        await record(this.cancellation.signal.aborted ? null : deferred);
       } else if (!this.homeAbsent && fs.existsSync(this.homeDir.getPath())) {
-        recordDeferredTick(this.stateFile, packageResult);
+        recordDeferredTick(this.stateFile, deferred);
       }
     }
     this.assertLock();
     this.report({
-      mode: 'off', outcome: 'deferred', package: packageResult, configs: {},
+      mode: 'off', outcome: 'deferred', package: packageResult ?? { outcome: 'deferred', message }, configs: {},
     });
   }
 
@@ -414,11 +437,11 @@ export default class AutoUpdateCommand extends BaseCommand {
       }
     }
     if (input && !this.dryRun && !this.homeAbsent && fs.existsSync(this.homeDir.getPath())) {
-      const { mode, outcome, packageResult } = JSON.parse(input);
-      if (outcome === 'deferred') {
-        recordDeferredTick(this.stateFile, packageResult);
+      const status = JSON.parse(input);
+      if (status.outcome === 'deferred') {
+        recordDeferredTick(this.stateFile, status);
       } else {
-        recordPackageFailure(this.stateFile, mode, packageResult);
+        recordPackageFailure(this.stateFile, status.mode, status.packageResult);
       }
     }
   }
@@ -436,10 +459,7 @@ export default class AutoUpdateCommand extends BaseCommand {
       if (error.code !== AUTO_UPDATE_DEADLINE_EXCEEDED) {
         throw error;
       }
-      await this.deferTick({
-        outcome: 'deferred',
-        message: 'Could not check running nodes before the automatic update planning deadline.',
-      });
+      await this.deferTick({ message: 'Could not check running nodes before the automatic update planning deadline.' });
       return;
     } finally {
       budget.dispose();

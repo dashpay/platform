@@ -100,14 +100,17 @@ export function recordRestart(file, name, { targetVersion = DASHMATE_VERSION, ex
   });
 }
 
-export function recordDeferredTick(file, packageResult) {
+export function recordDeferredTick(file, { message, packageResult }) {
   writeState(file, {
     ...readState(file),
     lastTickAt: new Date().toISOString(),
     outcome: 'deferred',
     deferredBeforeConfigChecks: true,
-    newerOutsidePolicy: packageResult.newerOutsidePolicy ?? null,
-    package: packageResult,
+    message,
+    ...(packageResult ? {
+      newerOutsidePolicy: packageResult.newerOutsidePolicy ?? null,
+      package: packageResult,
+    } : {}),
   });
 }
 
@@ -118,6 +121,7 @@ export function recordPackageFailure(file, mode, packageResult) {
     mode,
     outcome: 'failed',
     deferredBeforeConfigChecks: false,
+    message: undefined,
     installedVersion: null,
     newerOutsidePolicy: packageResult.newerOutsidePolicy ?? null,
     package: { ...packageResult, outcome: 'failed' },

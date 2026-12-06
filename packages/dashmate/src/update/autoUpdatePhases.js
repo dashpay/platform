@@ -287,7 +287,9 @@ export async function applyUpdates(configs, {
 
   signal?.throwIfAborted();
   if (!dryRun) {
-    writeState(stateFile, { ...readState(stateFile), ...status, deferredBeforeConfigChecks: false });
+    writeState(stateFile, {
+      ...readState(stateFile), ...status, deferredBeforeConfigChecks: false, message: undefined,
+    });
   }
   return status;
 }

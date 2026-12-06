@@ -961,8 +961,8 @@ async function runStep(context, step, {
 
 async function runInstall(context, step, invocation) {
   return runStep(context, step, invocation, async (file, args, options) => {
-    const release = await context.authorizeBeforeLaunch?.();
-    if (context.authorizeBeforeLaunch && !release) {
+    const authorization = await context.authorizeBeforeLaunch?.();
+    if (context.authorizeBeforeLaunch && !authorization) {
       throw new PackageUpgradeError({
         step,
         summary: 'The saved automatic update policy no longer authorizes this package.',
@@ -974,15 +974,16 @@ async function runInstall(context, step, invocation) {
 
     let releasing;
     const onSpawn = () => {
-      if (release && !releasing) {
+      if (authorization && !releasing) {
         // Start releasing immediately, but still wait for the installer and verify the package.
-        releasing = (async () => release())().catch(() => {
+        releasing = (async () => authorization.release())().catch(() => {
           context.warnings.push('Could not release an automatic update config lease cleanly.');
         });
       }
     };
 
     try {
+      authorization?.assertHeld();
       context.packageManagerRan = true;
       return await context.runTransaction(file, args, options, onSpawn);
     } finally {

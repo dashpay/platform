@@ -227,6 +227,11 @@ parsedFlags: { format: 'json' },
       const owner = { mode: 'patch', veto: false, unknown: false, projects: ['dashmate_live'], foreign: [] };
       const retired = await command.holdHomePlan({ hostWide: true });
       expect(combineHomePlans([owner, retired.plan]).mode).to.equal('patch');
+      expect(retired.plan.homeAbsent).to.equal(true);
+      expect(retired.assertHeld).not.to.throw();
+      fs.mkdirSync(command.homeDir.getPath());
+      expect(retired.assertHeld).to.throw('previously absent Dashmate home');
+      fs.rmdirSync(command.homeDir.getPath());
       await retired.release();
 
       listContainers.resolves([{ Labels: { 'com.docker.compose.project': 'dashmate_retired' } }]);
@@ -249,6 +254,7 @@ parsedFlags: { format: 'json' },
         mode: 'patch',
         seen: { seenKey: { firstSeenAt: 10, lastSeenAt: 20 } },
         nextConfig: 'other',
+        package: { outcome: 'failed', packageState: 'unapproved' },
         configs: { node: { outcome: 'up-to-date' }, other: { outcome: 'interrupted-restart' } },
       };
       writeState(stateFile, state);
@@ -261,11 +267,17 @@ parsedFlags: { format: 'json' },
       expect(saved.configs).to.deep.equal(state.configs);
       expect(saved.seen).to.deep.equal(state.seen);
       expect(saved.nextConfig).to.equal(state.nextConfig);
+      expect(saved.package).to.deep.equal(state.package);
+      expect(saved.message).to.contain('planning deadline');
       const config = (name) => ({ get: () => 'patch', getName: () => name });
-      expect(getAutoUpdateStatus(config('node'), homeDir).outcome).to.equal('deferred');
+      const status = getAutoUpdateStatus(config('node'), homeDir);
+      expect(status).to.include({ outcome: 'deferred', packageOutcome: 'failed' });
+      expect(describeAutoUpdate(status)).to.include('package failed (unapproved)');
       expect(getAutoUpdateStatus(config('other'), homeDir).outcome).to.equal('interrupted-restart');
 
       this.sinon.stub(command, 'readConfigs').rejects(createDeadlineError());
+      await command.apply({ deadline: Date.now() + 60000, packageResult: { outcome: 'off' } });
+      expect(readState(stateFile).package).to.deep.equal(state.package);
       await command.apply({ deadline: Date.now() + 60000, packageResult: { outcome: 'upgraded' } });
       const applyStatus = getAutoUpdateStatus(config('node'), homeDir);
       expect(applyStatus).to.include({ outcome: 'deferred', packageOutcome: 'upgraded' });
@@ -288,7 +300,8 @@ parsedFlags: { format: 'json' },
       expect((await command.homePlan()).mode).to.equal('major');
       const deadline = Date.now() + 60000;
       const candidate = { installableVersion: '1000.0.0' };
-      const release = await command.authorizePackage(candidate, deadline);
+      const { assertHeld, release } = await command.authorizePackage(candidate, deadline);
+      expect(assertHeld).not.to.throw();
       const lock = homeDir.joinPath('.config.json.lock');
       expect(fs.existsSync(lock)).to.equal(true);
       const container = await createDIContainer(command.environment);
