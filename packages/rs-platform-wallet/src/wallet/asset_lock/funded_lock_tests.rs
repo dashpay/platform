@@ -224,9 +224,9 @@ async fn should_hold_the_lock_when_a_resumed_registration_fails_at_platform() {
     assert_holds(&error, out_point);
 }
 
-/// A resumed lock that was only built, never broadcast, is checked before resolving it would
-/// broadcast it: the mock SDK proves no protocol version, so the registration is refused with
-/// the lock still built and named as held for a later resume.
+/// A resumed lock still recorded as `Built` is checked before resolving it could broadcast it:
+/// the mock SDK proves no protocol version, so the registration is refused with the lock still
+/// `Built` and named as held for a later resume.
 #[tokio::test]
 async fn should_check_the_keys_before_broadcasting_a_resumed_built_lock() {
     let (_manager, wallet, signer) = wallet().await;
