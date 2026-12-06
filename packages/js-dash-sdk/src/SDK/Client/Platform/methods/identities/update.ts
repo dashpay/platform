@@ -10,7 +10,10 @@ import broadcastStateTransition from '../../broadcastStateTransition';
  * @param {Platform} this - bound instance class
  * @param {Identity} identity - identity to update
  * @param {{add: IdentityPublicKey[]; disable: IdentityPublicKey[]}} publicKeys - public keys to add
- * @param {Object<string, any>} privateKeys - public keys to add
+ * @param {Object<string, any>} privateKeys - the private key of each key to add, by key id: a
+ *  `PrivateKey` of a secp256k1 key, or the bytes dpp signs with for any key type (for a
+ *  post-quantum key, its 32 byte seed, as `Identities#getIdentityPrivateKeyById` gives it). Each
+ *  key proves possession of its private key in the scheme of its own type.
  *
  * @returns {boolean}
  */
@@ -60,7 +63,9 @@ export async function update(
 
         identityUpdateTransition.setSignaturePublicKeyId(signerKey.getId());
 
-        await identityUpdateTransition.signByPrivateKey(privateKey.toBuffer(), publicKey.getType());
+        const privateKeyBytes = privateKey instanceof Uint8Array ? privateKey : privateKey.toBuffer();
+
+        await identityUpdateTransition.signByPrivateKey(privateKeyBytes, publicKey.getType());
 
         publicKey.setSignature(identityUpdateTransition.getSignature());
         updatedPublicKeys.push(publicKey);
