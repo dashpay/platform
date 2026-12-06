@@ -82,12 +82,14 @@ impl<C> Platform<C> {
                 .into_iter()
                 .map(|address| AddressPublicKeyEntry {
                     address: address.to_bytes(),
-                    public_key: stored
-                        .remove(&address)
-                        .map(|public_key| AddressPublicKeyProto {
-                            key_type: public_key.key_type() as u32,
-                            data: public_key.data().to_vec(),
-                        }),
+                    public_key: stored.remove(&address).map(|public_key| {
+                        // The key is no longer needed, so its bytes move into the answer.
+                        let (key_type, data) = public_key.into_parts();
+                        AddressPublicKeyProto {
+                            key_type: key_type as u32,
+                            data: data.0,
+                        }
+                    }),
                 })
                 .collect();
 
