@@ -56,9 +56,9 @@ struct WalletKeyHealth: Identifiable {
         /// wallet. No repair, no deletion.
         case unverified(reason: String)
         /// The key's type (or an unreadable stored type) is one the
-        /// wallet does not derive (Rust refuses it: BLS, ML-KEM, a
-        /// script hash), so the diagnostic can neither confirm nor rule
-        /// out that the key belongs to this wallet. No repair, no
+        /// wallet does not derive (Rust refuses it: BLS, ML-KEM, ECDSA
+        /// P-384, a script hash), so the diagnostic can neither confirm
+        /// nor rule out that the key belongs to this wallet. No repair, no
         /// deletion. The ECDSA, EdDSA and post-quantum signature types are
         /// derived by type and compared.
         case notSupported(reason: String)

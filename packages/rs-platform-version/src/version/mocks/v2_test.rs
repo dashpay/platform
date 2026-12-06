@@ -585,6 +585,11 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
                     max_version: 0,
                     default_current_version: 0,
                 },
+                addresses_public_keys: FeatureVersionBounds {
+                    min_version: 0,
+                    max_version: 0,
+                    default_current_version: 0,
+                },
                 recent_address_balance_changes_max_blocks: 100,
                 recent_compacted_address_balance_changes_max_ranges: 25,
             },

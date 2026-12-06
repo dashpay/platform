@@ -298,6 +298,24 @@ describe('IdentityPublicKey', () => {
       expect(pubKey.keyType).to.equal('ML_DSA_65_HASH256');
     });
 
+    it('should read ECDSA_P384 from its name and from the number 10', () => {
+      const pubKey = new wasm.IdentityPublicKey({
+        keyId,
+        purpose,
+        securityLevel,
+        keyType,
+        isReadOnly: false,
+        data: binaryData,
+      });
+
+      pubKey.keyType = 10;
+      expect(pubKey.keyType).to.equal('ECDSA_P384');
+
+      pubKey.keyType = keyTypeSet;
+      pubKey.keyType = 'ecdsa_p384';
+      expect(pubKey.keyType).to.equal('ECDSA_P384');
+    });
+
     it('should refuse a number that is not a key type value', () => {
       const pubKey = new wasm.IdentityPublicKey({
         keyId,

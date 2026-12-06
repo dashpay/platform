@@ -136,6 +136,7 @@ The `KeyType` enum determines the cryptographic algorithm and key size:
 | `ML_KEM_1024` | 7 | 1,568 bytes | No | ML-KEM-1024 (FIPS 203) encapsulation key, to encrypt to. Signs nothing. From protocol version 16. |
 | `SLH_DSA_SHA2_128S` | 8 | 32 bytes | Yes | SLH-DSA-SHA2-128s (FIPS 205), hash-based and secure against a quantum computer. From protocol version 16. |
 | `ML_DSA_65_HASH256` | 9 | 32 bytes | No | SHA-256 of an ML-DSA-65 public key. From protocol version 16. |
+| `ECDSA_P384` | 10 | 49 bytes | Yes | ECDSA on the NIST P-384 curve with SHA-384. Classical. `AUTHENTICATION` only, at `MEDIUM` or with an expiry. From protocol version 16. |
 
 An `ML_DSA_65` key trades size for security against a quantum computer: its public key is
 1,952 bytes and each of its signatures is 3,309 bytes, against 33 and 65 bytes for
@@ -234,11 +235,69 @@ signed with the full key, which counts against the 65,535 byte limit of a state 
 An identity update signed either way still has room for the six `ML_DSA_65` keys one update
 may add.
 
+An `ECDSA_P384` key is a classical key on a larger curve than `ECDSA_SECP256K1`: ECDSA on the
+NIST P-384 curve (secp384r1) with SHA-384, as FIPS 186-5 pairs them. A quantum computer
+breaks it as it breaks every elliptic curve key, so it is no post-quantum key; it is a small
+key (49 bytes, a 96 byte signature) for uses where a post-quantum signature is too large. Its
+public key is the compressed point, `0x02` or `0x03` and the 48 byte x coordinate; any other
+encoding, and 49 bytes that are no point of the curve, are refused with
+`InvalidIdentityPublicKeyDataError` (10511). Its private key is the 48 byte scalar, so it does
+not fit the 32 byte private key of the other types. A signature is `r || s`, 48 bytes each,
+over the SHA-384 of the signable bytes with nothing added, so any P-384 signer, a hardware one
+included, gives it; signing is deterministic (RFC 6979). `s` must be in the lower half of its
+range, as for an `ECDSA_HASH160` signature from protocol version 15, so a signature has one
+encoding: the other form is refused with `InvalidStateTransitionSignatureError` (20002), and as
+a proof of possession with `BasicECDSAP384Error` (20021).
+
+By itself an `ECDSA_P384` key is allowed in two places, both for `AUTHENTICATION`:
+
+- at the `MEDIUM` security level, with or without limits;
+- as a temporary key above `MEDIUM`: a key with an expiry (`expires_at`), at `HIGH` or
+  `CRITICAL`. A `MASTER` key may not have an expiry, so a P-384 master key is never allowed.
+  A budget alone does not make a key temporary, as it does not bound how long the key can be
+  attacked.
+
+A key at `HIGH` or `CRITICAL` without an expiry, or at `MASTER`, is refused with
+`ClassicalIdentityPublicKeyNotAllowedError` (10541); one registered for any purpose but
+`AUTHENTICATION` with `IdentityPublicKeyTypeNotAllowedForPurposeError` (10540). Like the other
+keys that sign, it is unique to an identity, is found by `RIPEMD160(SHA256(pubkey))`, and is
+added with a proof of possession. Checking one signature costs 400,000 credits: on the machine
+that measured it a check took about 390 microseconds, against 16 for `ECDSA_SECP256K1` and 97
+for `ML_DSA_65`. The key type has its own emergency switch, `KeyTypeEcdsaP384`.
+
+### No new classical keys from protocol version 16
+
+From protocol version 16 a key of a classical type, one a quantum computer breaks
+(`ECDSA_SECP256K1`, `BLS12_381`, `ECDSA_HASH160`, `BIP13_SCRIPT_HASH`, `EDDSA_25519_HASH160`
+and `ECDSA_P384`), can no longer be added to an identity, and a new identity cannot be
+registered with one. Keys already registered keep working: they sign and are read as before.
+Every transition that carries keys in creation is held to the rule: identity create, identity
+create from addresses, identity create from the shielded pool, and identity update. A refused
+key is `ClassicalIdentityPublicKeyNotAllowedError` (10541). It is unpaid in an identity update
+and in an identity create from the shielded pool, which is refused before any note is spent, and
+charged to the asset lock or the input addresses in the other two kinds of identity create, as
+every key structure failure there is.
+
+Three kinds of classical key may still be added:
+
+- a temporary key: an `ECDSA_SECP256K1` or `ECDSA_P384` key with an expiry, which only an
+  `AUTHENTICATION` key below `MASTER` may carry. An identity created from the shielded pool
+  cannot register a key with limits at all, so it cannot register a temporary key either;
+- an `ECDSA_P384` key at the `MEDIUM` security level;
+- an `ECDSA_SECP256K1` key for `ENCRYPTION` or `DECRYPTION`, which DashPay contact requests use
+  for their key exchange until a post-quantum one replaces it.
+
+A new identity's master key is therefore an `ML_DSA_65`, `SLH_DSA_SHA2_128S` or
+`ML_DSA_65_HASH256` key. Its transfer keys are post-quantum too, so a withdrawal names its output
+script: one without takes its address from an `ECDSA_HASH160` or `BIP13_SCRIPT_HASH` transfer
+key, which a new identity cannot have. Keys the system writes are not in a transition and are
+not held to the rule: the keys of masternode identities follow Core's masternode list.
+
 ### Unique vs Non-Unique Keys
 
 This distinction is critical for understanding how keys are stored and enforced:
 
-- **Unique key types** (ECDSA_SECP256K1, BLS12_381, ML_DSA_65, SLH_DSA_SHA2_128S): The full public key is stored, and
+- **Unique key types** (ECDSA_SECP256K1, BLS12_381, ML_DSA_65, SLH_DSA_SHA2_128S, ECDSA_P384): The full public key is stored, and
   Platform enforces that no two identities can register the same public key. This is
   checked in both the unique and non-unique hash tables during insertion. If identity A
   registers an ECDSA key, identity B cannot register the same key bytes.
@@ -418,6 +477,7 @@ All key types are hashed to 20 bytes for storage in the hash tables:
 - **ML_DSA_65** (1,952 bytes): `RIPEMD160(SHA256(pubkey))`
 - **ML_KEM_768** (1,184 bytes) and **ML_KEM_1024** (1,568 bytes): `RIPEMD160(SHA256(pubkey))`
 - **SLH_DSA_SHA2_128S** (32 bytes): `RIPEMD160(SHA256(pubkey))`
+- **ECDSA_P384** (49 bytes): `RIPEMD160(SHA256(pubkey))`
 - **ECDSA_HASH160** (20 bytes): stored as-is (already a hash)
 - **BIP13_SCRIPT_HASH** (20 bytes): stored as-is
 - **EDDSA_25519_HASH160** (20 bytes): stored as-is

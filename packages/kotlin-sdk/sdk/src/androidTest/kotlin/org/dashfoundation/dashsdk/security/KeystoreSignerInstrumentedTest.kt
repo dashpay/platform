@@ -74,8 +74,8 @@ class KeystoreSignerInstrumentedTest {
      * Rust decides which key types a stored private key signs
      * ([SignerNative.identityPrivateKeySignsKeyType]). An entry stored under
      * a key of a type it does not sign (BLS, BIP13 script hash, EdDSA,
-     * ML-KEM) is neither reported signable nor signed, before it is
-     * decrypted. Under a post-quantum signing type (ML-DSA-65,
+     * ML-KEM, ECDSA P-384) is neither reported signable nor signed, before
+     * it is decrypted. Under a post-quantum signing type (ML-DSA-65,
      * SLH-DSA-SHA2-128s, ML-DSA-65 Hash256) the entry is reported signable,
      * but the stored bytes are not the private key of this 32-byte key, so
      * Rust refuses to sign and the request completes as key unavailable
@@ -108,8 +108,8 @@ class KeystoreSignerInstrumentedTest {
             platformAddressDao = database.platformAddressDao(),
         ).use { signer ->
             // BLS12_381, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160, ML_KEM_768,
-            // ML_KEM_1024.
-            for (keyType in listOf(1, 3, 4, 6, 7)) {
+            // ML_KEM_1024, ECDSA_P384.
+            for (keyType in listOf(1, 3, 4, 6, 7, 10)) {
                 assertFalse("key type $keyType", signer.canSignWith(publicKey, keyType))
                 val refused = signer.signWithStoredKeyForTesting(publicKey, keyType, payload)
                 assertNull("key type $keyType", refused.signature)

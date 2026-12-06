@@ -23,7 +23,8 @@ pub enum IdentityKeyDerivation {
 /// as an Ed25519 seed. `ML_DSA_65`, `SLH_DSA_SHA2_128S` and `ML_DSA_65_HASH256` keys are
 /// derived in the hardened tree, each under its own number. The wallet derives no BLS identity
 /// key (BIP32 on the BLS curve is a different derivation from the secp256k1 one), no ML-KEM key
-/// yet (key-wallet has no ML-KEM leaf at this pin) and no script hash key. The match is
+/// yet (key-wallet has no ML-KEM leaf at this pin), no ECDSA_P384 key and no script hash key.
+/// The match is
 /// exhaustive on purpose: a key type added later does not compile until it is placed.
 pub fn identity_key_derivation(key_type: KeyType) -> Option<IdentityKeyDerivation> {
     match key_type {
@@ -40,7 +41,8 @@ pub fn identity_key_derivation(key_type: KeyType) -> Option<IdentityKeyDerivatio
         KeyType::BLS12_381
         | KeyType::BIP13_SCRIPT_HASH
         | KeyType::ML_KEM_768
-        | KeyType::ML_KEM_1024 => None,
+        | KeyType::ML_KEM_1024
+        | KeyType::ECDSA_P384 => None,
     }
 }
 
@@ -54,7 +56,8 @@ pub fn identity_key_derivation(key_type: KeyType) -> Option<IdentityKeyDerivatio
 /// at the slot and compared it with the key (`IdentityPublicKey::validate_private_key_slice`):
 /// discovery and loading. A breadcrumb stamped on an unchecked post-quantum key would let a host
 /// report a key it cannot sign with as signable, and select it over one that can. A key of a
-/// type the wallet does not derive (BLS, ML-KEM, a script hash) takes none on any path.
+/// type the wallet does not derive (BLS, ML-KEM, ECDSA_P384, a script hash) takes none on any
+/// path.
 pub(crate) fn takes_a_derivation_breadcrumb(key_type: KeyType) -> bool {
     identity_key_derivation(key_type) == Some(IdentityKeyDerivation::Secp256k1Bip32)
 }
