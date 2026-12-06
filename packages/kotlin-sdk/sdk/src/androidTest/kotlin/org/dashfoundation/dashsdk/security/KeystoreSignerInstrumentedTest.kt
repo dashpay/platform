@@ -82,15 +82,27 @@ class KeystoreSignerInstrumentedTest {
      * rather than with a signature of any scheme. The entry itself is stored
      * and decryptable throughout.
      */
+    /**
+     * Storage whose identity keys decrypt without the device-unlock window. CI unlocks the
+     * emulator once for the whole run, and auth-gated keys decrypt only within 30 s of that, so a
+     * test that checks what the signer does with a stored key must not depend on the window.
+     */
+    private fun deviceBoundStorage(): WalletStorage =
+        WalletStorage(
+            InstrumentationRegistry.getInstrumentation().targetContext,
+            KeySecurityPolicy.DEVICE_BOUND,
+        )
+
     @Test
     fun signsAStoredKeyOnlyForATypeRustSignsAndOnlyWhenItIsTheKeys() = runBlocking {
+        val deviceBound = deviceBoundStorage()
         val publicKey = ByteArray(32) { index -> (index + 1).toByte() }
         val publicKeyHex = publicKey.joinToString("") { "%02x".format(it) }
-        storage.storePrivateKey(publicKeyHex, ByteArray(32) { 7 })
+        deviceBound.storePrivateKey(publicKeyHex, ByteArray(32) { 7 })
         val payload = ByteArray(40) { 3 }
 
         KeystoreSigner(
-            storage = storage,
+            storage = deviceBound,
             network = Network.TESTNET,
             biometricGate = null,
             platformAddressDao = database.platformAddressDao(),
@@ -129,9 +141,9 @@ class KeystoreSignerInstrumentedTest {
             }
 
             // Not for want of an entry: the stored key is there and decrypts.
-            assertTrue(storage.isPrivateKeyDecryptable(publicKeyHex))
+            assertTrue(deviceBound.isPrivateKeyDecryptable(publicKeyHex))
         }
-        storage.deletePrivateKey(publicKeyHex)
+        deviceBound.deletePrivateKey(publicKeyHex)
     }
 
     /**
@@ -145,17 +157,18 @@ class KeystoreSignerInstrumentedTest {
      */
     @Test
     fun signsAStoredMlDsa65Hash256SeedWithThePublicKeyInFront() = runBlocking {
+        val deviceBound = deviceBoundStorage()
         val seed = ByteArray(32) { 0x2a }
         // `KeyType::ML_DSA_65_HASH256.public_key_data_from_private_key_data(&[0x2a; 32])`.
         val publicKeyHex = "b7acce2ddb11f8cc1aa46e2bafac6eacfa2b732ef192bd636ad8d3a56d649c66"
         val publicKey = ByteArray(32) { index ->
             publicKeyHex.substring(index * 2, index * 2 + 2).toInt(16).toByte()
         }
-        storage.storePrivateKey(publicKeyHex, seed)
+        deviceBound.storePrivateKey(publicKeyHex, seed)
         val payload = ByteArray(40) { 3 }
 
         KeystoreSigner(
-            storage = storage,
+            storage = deviceBound,
             network = Network.TESTNET,
             biometricGate = null,
             platformAddressDao = database.platformAddressDao(),
@@ -170,6 +183,6 @@ class KeystoreSignerInstrumentedTest {
                 MessageDigest.getInstance("SHA-256").digest(signature.copyOfRange(0, 1952)),
             )
         }
-        storage.deletePrivateKey(publicKeyHex)
+        deviceBound.deletePrivateKey(publicKeyHex)
     }
 }
