@@ -91,7 +91,13 @@ class MasternodeVotingKeySigningTest {
         storage.storePrivateKey(walletPublicKeyHex, ByteArray(32) { 7 })
 
         sdk = Sdk.create(SdkConfig(network = Network.TESTNET))
-        val expected = SignerNative.signWithPrivateKey(keyOne, Network.TESTNET.ffiValue, payload)
+        val expected = SignerNative.signWithIdentityPrivateKey(
+            ecdsaHash160,
+            votingAddress,
+            keyOne,
+            Network.TESTNET.ffiValue,
+            payload,
+        )
         assertNotNull(expected)
         var escaped: MasternodeVotingSigner? = null
         PlatformWalletManager(sdk, Network.TESTNET, database, storage).use { manager ->

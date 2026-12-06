@@ -283,6 +283,7 @@ impl ErrorWithCode for BasicError {
             Self::ShieldedInvalidDenominationError(_) => 10827,
             Self::InvalidTokenDistributionEpochIntervalTooShortError(_) => 10828,
             Self::InvalidTokenOncePerIdentityDistributionAmountError(_) => 10829,
+            Self::DeprecatedPlatformAddressTypeError(_) => 10830,
 
             // Contract Moderation Errors: 10900-10949
             Self::InvalidContractModerationConfigError(_) => 10900,

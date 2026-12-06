@@ -247,4 +247,7 @@ pub struct DriveVerifyAddressFundsMethodVersions {
     pub verify_address_funds_branch_query: FeatureVersion,
     pub verify_recent_address_balance_changes: FeatureVersion,
     pub verify_compacted_address_balance_changes: FeatureVersion,
+    /// Verifies a proof of the stored public keys of addresses. `None` before protocol
+    /// version 16, where no address has a stored key.
+    pub verify_address_public_keys: OptionalFeatureVersion,
 }

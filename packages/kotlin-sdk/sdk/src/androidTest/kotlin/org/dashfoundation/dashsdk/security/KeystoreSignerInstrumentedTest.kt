@@ -8,6 +8,7 @@ import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.junit.After
 import org.dashfoundation.dashsdk.ffi.SignerNative
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -17,6 +18,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.security.KeyStore
+import java.security.MessageDigest
 
 /**
  * Native/device coverage for [KeystoreSigner]'s synchronous capability
@@ -69,30 +71,45 @@ class KeystoreSignerInstrumentedTest {
     }
 
     /**
-     * The stored-key path signs ECDSA whatever it is handed, so an entry
-     * stored under a key of another type (here the 32-byte public key of an
-     * SLH_DSA_SHA2_128S key, type 8) is neither reported signable nor
-     * signed: it would come back as a 65-byte ECDSA signature Platform
-     * refuses. The entry itself is stored and decryptable, so the refusal is
-     * about the key type alone, and it is Rust's
-     * ([SignerNative.storedKeySignerSupportsKeyType]).
+     * Rust decides which key types a stored private key signs
+     * ([SignerNative.identityPrivateKeySignsKeyType]). An entry stored under
+     * a key of a type it does not sign (BLS, BIP13 script hash, EdDSA,
+     * ML-KEM) is neither reported signable nor signed, before it is
+     * decrypted. Under a post-quantum signing type (ML-DSA-65,
+     * SLH-DSA-SHA2-128s, ML-DSA-65 Hash256) the entry is reported signable,
+     * but the stored bytes are not the private key of this 32-byte key, so
+     * Rust refuses to sign and the request completes as key unavailable
+     * rather than with a signature of any scheme. The entry itself is stored
+     * and decryptable throughout.
      */
+    /**
+     * Storage whose identity keys decrypt without the device-unlock window. CI unlocks the
+     * emulator once for the whole run, and auth-gated keys decrypt only within 30 s of that, so a
+     * test that checks what the signer does with a stored key must not depend on the window.
+     */
+    private fun deviceBoundStorage(): WalletStorage =
+        WalletStorage(
+            InstrumentationRegistry.getInstrumentation().targetContext,
+            KeySecurityPolicy.DEVICE_BOUND,
+        )
+
     @Test
-    fun refusesAStoredKeyOfATypeTheEcdsaHelperDoesNotSignFor() = runBlocking {
+    fun signsAStoredKeyOnlyForATypeRustSignsAndOnlyWhenItIsTheKeys() = runBlocking {
+        val deviceBound = deviceBoundStorage()
         val publicKey = ByteArray(32) { index -> (index + 1).toByte() }
         val publicKeyHex = publicKey.joinToString("") { "%02x".format(it) }
-        storage.storePrivateKey(publicKeyHex, ByteArray(32) { 7 })
+        deviceBound.storePrivateKey(publicKeyHex, ByteArray(32) { 7 })
         val payload = ByteArray(40) { 3 }
 
         KeystoreSigner(
-            storage = storage,
+            storage = deviceBound,
             network = Network.TESTNET,
             biometricGate = null,
             platformAddressDao = database.platformAddressDao(),
         ).use { signer ->
-            // BLS12_381, ML_DSA_65, ML_KEM_768, ML_KEM_1024, SLH_DSA_SHA2_128S,
-            // ML_DSA_65_HASH256.
-            for (keyType in listOf(1, 5, 6, 7, 8, 9)) {
+            // BLS12_381, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160, ML_KEM_768,
+            // ML_KEM_1024.
+            for (keyType in listOf(1, 3, 4, 6, 7)) {
                 assertFalse("key type $keyType", signer.canSignWith(publicKey, keyType))
                 val refused = signer.signWithStoredKeyForTesting(publicKey, keyType, payload)
                 assertNull("key type $keyType", refused.signature)
@@ -104,9 +121,68 @@ class KeystoreSignerInstrumentedTest {
                 assertNotNull("key type $keyType", refused.message)
             }
 
+            // ML_DSA_65, SLH_DSA_SHA2_128S, ML_DSA_65_HASH256.
+            for (keyType in listOf(5, 8, 9)) {
+                assertTrue("key type $keyType", signer.canSignWith(publicKey, keyType))
+            }
+            // Signing decrypts the auth-gated entry, which the CI emulator allows only within
+            // KeystoreManager.AUTH_VALIDITY_SECONDS (30 s) of its single unlock, for every
+            // Keystore test after this one too. Rust's check of an SLH_DSA_SHA2_128S seed
+            // generates its key pair, which takes seconds in a debug build, so the refusal is
+            // exercised with the two ML-DSA-65 forms only; it is the same Rust check.
+            for (keyType in listOf(5, 9)) {
+                val refused = signer.signWithStoredKeyForTesting(publicKey, keyType, payload)
+                assertNull("key type $keyType", refused.signature)
+                assertEquals(
+                    "key type $keyType",
+                    SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE,
+                    refused.code,
+                )
+            }
+
             // Not for want of an entry: the stored key is there and decrypts.
-            assertTrue(storage.isPrivateKeyDecryptable(publicKeyHex))
+            assertTrue(deviceBound.isPrivateKeyDecryptable(publicKeyHex))
         }
-        storage.deletePrivateKey(publicKeyHex)
+        deviceBound.deletePrivateKey(publicKeyHex)
+    }
+
+    /**
+     * A post-quantum key whose seed is stored signs through the ordinary
+     * signer path: an ML-DSA-65 Hash256 key (type 9), whose data is the
+     * SHA-256 of the 1,952-byte ML-DSA-65 public key of the seed, signs with
+     * that public key in front of the 3,309-byte signature, 5,261 bytes in
+     * all. The public key Rust puts in front hashes to the key's data.
+     * ML-DSA-65 keeps the test inside the CI emulator's 30 s Keystore auth
+     * window (see the test above); SLH-DSA-SHA2-128s would not.
+     */
+    @Test
+    fun signsAStoredMlDsa65Hash256SeedWithThePublicKeyInFront() = runBlocking {
+        val deviceBound = deviceBoundStorage()
+        val seed = ByteArray(32) { 0x2a }
+        // `KeyType::ML_DSA_65_HASH256.public_key_data_from_private_key_data(&[0x2a; 32])`.
+        val publicKeyHex = "b7acce2ddb11f8cc1aa46e2bafac6eacfa2b732ef192bd636ad8d3a56d649c66"
+        val publicKey = ByteArray(32) { index ->
+            publicKeyHex.substring(index * 2, index * 2 + 2).toInt(16).toByte()
+        }
+        deviceBound.storePrivateKey(publicKeyHex, seed)
+        val payload = ByteArray(40) { 3 }
+
+        KeystoreSigner(
+            storage = deviceBound,
+            network = Network.TESTNET,
+            biometricGate = null,
+            platformAddressDao = database.platformAddressDao(),
+        ).use { signer ->
+            val signed = signer.signWithStoredKeyForTesting(publicKey, keyType = 9, payload)
+            assertEquals(SignerNative.SIGNER_ERROR_CODE_GENERIC, signed.code)
+            val signature = signed.signature
+            assertNotNull("no signature: ${signed.message}", signature)
+            assertEquals(5261, signature!!.size)
+            assertArrayEquals(
+                publicKey,
+                MessageDigest.getInstance("SHA-256").digest(signature.copyOfRange(0, 1952)),
+            )
+        }
+        deviceBound.deletePrivateKey(publicKeyHex)
     }
 }

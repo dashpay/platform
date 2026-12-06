@@ -2931,9 +2931,13 @@ extension PlatformWalletManager {
     /// row. This wrapper only marshals it across the FFI.
     ///
     /// `sendToAddressOnCreationFailure` is the REQUIRED fallback
-    /// platform address as raw `PlatformAddress` storage bytes (21
-    /// bytes: 1-byte variant tag + 20-byte hash, the encoding
-    /// `PlatformAddress.toBytes()` produces). If creation fails a
+    /// platform address as raw `PlatformAddress` storage bytes (the
+    /// variant tag and the hash, as `PlatformAddress.toBytes()` writes
+    /// them: 21 bytes for a P2PKH or P2SH address, 33 for a P2PQKH or
+    /// P2PQSH one; see `PlatformAddressDestination`). They go to Rust with
+    /// their length, which decodes them and refuses a malformed address;
+    /// from protocol version 16 the protocol refuses a P2PKH or P2SH
+    /// fallback. If creation fails a
     /// stateful check (a public-key hash already registered to another
     /// identity) the spend is still finalized and the value is credited
     /// to this address minus a penalty. It is bound into the transition
@@ -2967,11 +2971,6 @@ extension PlatformWalletManager {
         guard !identityPubkeys.isEmpty else {
             throw PlatformWalletError.invalidParameter(
                 "identityPubkeys is empty"
-            )
-        }
-        guard sendToAddressOnCreationFailure.count == 21 else {
-            throw PlatformWalletError.invalidParameter(
-                "sendToAddressOnCreationFailure must be exactly 21 PlatformAddress bytes"
             )
         }
         guard resolver.handle != nil else {
@@ -3023,17 +3022,11 @@ extension PlatformWalletManager {
                     else {
                         throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
                     }
-                    // Pin the 21-byte fallback `PlatformAddress` bytes for the whole FFI call so the
-                    // pointer handed to Rust stays valid (validated `== 21` above).
-                    return try fallbackAddressBytes.withUnsafeBytes {
-                        fallbackRaw -> PlatformWalletFFIResult in
-                        guard let fallbackPtr = fallbackRaw.baseAddress?.assumingMemoryBound(
-                            to: UInt8.self
-                        ) else {
-                            throw PlatformWalletError.invalidParameter(
-                                "sendToAddressOnCreationFailure baseAddress is nil"
-                            )
-                        }
+                    // Pin the fallback `PlatformAddress` storage bytes for the whole FFI call so
+                    // the pointer handed to Rust stays valid; Rust reads them with their length.
+                    return PlatformAddressDestinationMarshalling.withBytes(
+                        PlatformAddressDestination(storageBytes: fallbackAddressBytes)
+                    ) { fallbackPtr, fallbackLen -> PlatformWalletFFIResult in
                         return ManagedPlatformWallet.withPubkeyFFIArray(
                             identityPubkeys,
                             buffers: pubkeyBuffers
@@ -3048,6 +3041,7 @@ extension PlatformWalletManager {
                                 UInt(ffiRowsCount),
                                 denomination,
                                 fallbackPtr,
+                                fallbackLen,
                                 identitySignerHandle,
                                 &outIdentityId
                             )

@@ -517,6 +517,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V10: DriveAbciValidationVersions =
             // they do not change the metered charge or the pool-paid fee formula.
             shielded_identity_action_write_storage_bytes: 400,
             shielded_identity_balance_write_storage_bytes: 500,
+            shielded_unshield_address_storage_bytes: 222,
             shielded_implicit_fee_cap: 20_000_000_000,
             // 0.1, 0.3, 0.5, 1.0 DASH in credits (1 DASH = 10^8 duffs, CREDITS_PER_DUFF = 1000).
             // v13 revises the v8 set: adds 0.03 and 0.25 DASH, retires 0.3 DASH.

@@ -310,7 +310,13 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
 
     // MARK: - Transfer
 
-    /// One recipient row for `transfer(...)`.
+    /// One recipient row for `transfer(accountIndex:outputs:signer:)`.
+    ///
+    /// The 20-byte hash names a P2PKH address only, and from protocol version
+    /// 16 no P2PKH or P2SH address may be credited, so a transfer to these
+    /// outputs is then refused. Pay through
+    /// `transfer(accountIndex:destinations:signer:)`, whose
+    /// `PlatformAddressDestinationCredit` names an address of any type.
     public struct TransferOutput: Sendable {
         /// Must be `0` (P2PKH). The platform-address transfer surface
         /// supports P2PKH only: the Rust `TryFrom<PlatformAddressFFI>`
@@ -452,6 +458,61 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
             let result = withExtendedLifetime(signer) {
                 outRows.withUnsafeBufferPointer { outBp -> PlatformWalletFFIResult in
                     platform_address_wallet_transfer(
+                        handle,
+                        accountIndex,
+                        INPUT_SELECTION_TYPE_AUTO,
+                        nil,
+                        0,
+                        nil,
+                        0,
+                        outBp.baseAddress,
+                        UInt(outBp.count),
+                        nil,
+                        0,
+                        signerHandle,
+                        &changeset
+                    )
+                }
+            }
+            try result.check()
+
+            defer { platform_address_wallet_free_changeset(&changeset) }
+            return Self.decodeChangeset(&changeset)
+        }.value
+    }
+
+    /// Transfer credits between platform addresses, paying destinations of
+    /// any address type.
+    ///
+    /// The typed sibling of `transfer(accountIndex:outputs:signer:)`: each
+    /// destination is a `PlatformAddressDestination` (the address's storage
+    /// bytes, 21 or 33), so a P2PQKH or P2PQSH address can be paid. A
+    /// `TransferOutput` holds a 20-byte hash and so a P2PKH address only,
+    /// which protocol version 16 no longer credits. Bridges
+    /// `platform_address_wallet_transfer_typed` with AUTO input selection and
+    /// the default fee strategy, as the fixed-size overload does.
+    ///
+    /// Pure marshalling: Rust decodes every destination and refuses a
+    /// malformed or repeated one before anything is selected or signed, and
+    /// the wallet and the protocol decide which address types may be
+    /// credited. Inputs are chosen and signed as for the fixed-size overload.
+    @discardableResult
+    public func transfer(
+        accountIndex: UInt32,
+        destinations: [PlatformAddressDestinationCredit],
+        signer: KeychainSigner
+    ) async throws -> [UpdatedBalance] {
+        let handle = self.handle
+        let signerHandle = signer.handle
+        let rows = destinations
+
+        return try await Task.detached(priority: .userInitiated) { () -> [UpdatedBalance] in
+            var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
+            // `withExtendedLifetime((self, signer))` pins the wallet, whose handle the call
+            // uses, and the resolver-backed signer for the entire FFI call.
+            let result = withExtendedLifetime((self, signer)) {
+                PlatformAddressDestinationMarshalling.withCreditRows(rows) { outBp in
+                    platform_address_wallet_transfer_typed(
                         handle,
                         accountIndex,
                         INPUT_SELECTION_TYPE_AUTO,
@@ -989,6 +1050,11 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// funding surface, and it keeps "am I allowed to pay a stranger?"
     /// a single, auditable decision at the call site rather than a
     /// property buried in one element of an array.
+    ///
+    /// The 20-byte hash names a P2PKH address only, and from protocol version
+    /// 16 no P2PKH or P2SH address may be credited. Fund through the
+    /// `destinations:` overloads, whose `PlatformAddressDestinationFunding`
+    /// names an address of any type.
     public struct FundFromAssetLockRecipient: Sendable {
         /// Must be `0` (P2PKH). Funding recipients flow through the same
         /// P2PKH-only Rust `TryFrom<PlatformAddressFFI>` as transfer
@@ -1325,6 +1391,240 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
                         // recipient map; these parameters are ignored.
                         nil,
                         0,
+                        signerHandle,
+                        coreSigner.handle,
+                        &changeset
+                    )
+                }
+            }
+            try result.check()
+
+            defer { platform_address_wallet_free_changeset(&changeset) }
+            return Self.decodeChangeset(&changeset)
+        }.value
+    }
+
+    // MARK: - Fund destinations of any address type from a Core asset lock
+
+    /// Fund this wallet's platform addresses, of any address type, from a
+    /// Core L1 asset lock.
+    ///
+    /// The typed sibling of
+    /// `fundFromAssetLock(amountDuffs:fundingAccountIndex:platformAccountIndex:recipients:signer:onAssetLockBuilt:)`:
+    /// each recipient is a `PlatformAddressDestinationFunding`, whose
+    /// destination (storage bytes, 21 or 33) can name a P2PQKH or P2PQSH
+    /// address. A `FundFromAssetLockRecipient` holds a 20-byte hash and so a
+    /// P2PKH address only, which protocol version 16 no longer credits.
+    /// Bridges `platform_address_wallet_fund_from_asset_lock_signer_typed`.
+    ///
+    /// Pure marshalling, with no Swift pre-flight: Rust decodes every
+    /// destination and refuses a malformed or repeated one, and
+    /// `platform-wallet` applies the recipient rules (exactly one `nil`
+    /// remainder, membership of `platformAccountIndex`, the address types it
+    /// and the protocol accept) before any lock is built. Today its address
+    /// funding accepts P2PKH recipients only, which protocol version 16
+    /// refuses: funding a P2PQKH or P2PQSH address waits on the wallet work
+    /// tracked in dashpay/platform#6394.
+    @discardableResult
+    public func fundFromAssetLock(
+        amountDuffs: UInt64,
+        fundingAccountIndex: UInt32,
+        platformAccountIndex: UInt32,
+        destinations: [PlatformAddressDestinationFunding],
+        signer: KeychainSigner,
+        onAssetLockBuilt: AssetLockBuiltHandler? = nil
+    ) async throws -> [UpdatedBalance] {
+        let handle = self.handle
+        let signerHandle = signer.handle
+        let rows = destinations
+        // Constructed on the calling actor so it lives for the entire
+        // detached Task; see the fixed-size overload.
+        let coreSigner = MnemonicResolver()
+
+        return try await Task.detached(priority: .userInitiated) {
+            () -> [UpdatedBalance] in
+            var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
+            let result = withExtendedLifetime((self, signer, coreSigner)) {
+                withAssetLockBuiltCallback(onAssetLockBuilt) { builtFn, builtContext in
+                    PlatformAddressDestinationMarshalling.withFundingRows(rows) { addrBp in
+                        platform_address_wallet_fund_from_asset_lock_signer_typed(
+                            handle,
+                            amountDuffs,
+                            fundingAccountIndex,
+                            platformAccountIndex,
+                            addrBp.baseAddress,
+                            UInt(addrBp.count),
+                            signerHandle,
+                            coreSigner.handle,
+                            &changeset,
+                            builtFn,
+                            builtContext
+                        )
+                    }
+                }
+            }
+            try result.check()
+
+            defer { platform_address_wallet_free_changeset(&changeset) }
+            return Self.decodeChangeset(&changeset)
+        }.value
+    }
+
+    /// Resume a stuck platform-address funding flow from an already-tracked
+    /// asset lock, to destinations of any address type. The typed sibling of
+    /// `resumeFundFromAssetLock(outPointTxid:outPointVout:platformAccountIndex:recipients:signer:)`;
+    /// bridges `platform_address_wallet_resume_fund_from_asset_lock_signer_typed`.
+    /// Recipients are marshalled as in
+    /// `fundFromAssetLock(amountDuffs:fundingAccountIndex:platformAccountIndex:destinations:signer:onAssetLockBuilt:)`.
+    ///
+    /// - Parameters:
+    ///   - outPointTxid: 32-byte raw txid (little-endian wire order).
+    ///   - outPointVout: Funding output index.
+    @discardableResult
+    public func resumeFundFromAssetLock(
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        platformAccountIndex: UInt32,
+        destinations: [PlatformAddressDestinationFunding],
+        signer: KeychainSigner
+    ) async throws -> [UpdatedBalance] {
+        guard outPointTxid.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "outPointTxid must be exactly 32 bytes (was \(outPointTxid.count))"
+            )
+        }
+        let handle = self.handle
+        let signerHandle = signer.handle
+        let rows = destinations
+        let coreSigner = MnemonicResolver()
+
+        return try await Task.detached(priority: .userInitiated) {
+            () -> [UpdatedBalance] in
+            var outPoint = OutPointFFI(
+                txid: Self.txidTuple(from: outPointTxid),
+                vout: outPointVout
+            )
+            var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
+            let result = withExtendedLifetime((self, signer, coreSigner)) {
+                PlatformAddressDestinationMarshalling.withFundingRows(rows) { addrBp in
+                    platform_address_wallet_resume_fund_from_asset_lock_signer_typed(
+                        handle,
+                        &outPoint,
+                        platformAccountIndex,
+                        addrBp.baseAddress,
+                        UInt(addrBp.count),
+                        signerHandle,
+                        coreSigner.handle,
+                        &changeset
+                    )
+                }
+            }
+            try result.check()
+
+            defer { platform_address_wallet_free_changeset(&changeset) }
+            return Self.decodeChangeset(&changeset)
+        }.value
+    }
+
+    /// Pay a THIRD PARTY's platform address, of any address type, from a
+    /// Core L1 asset lock, keeping the remainder on one of this wallet's own
+    /// addresses. The typed sibling of
+    /// `fundFromAssetLockExternal(amountDuffs:fundingAccountIndex:platformAccountIndex:recipients:signer:onAssetLockBuilt:)`;
+    /// bridges `platform_address_wallet_fund_from_asset_lock_external_signer_typed`.
+    ///
+    /// Same contract as the fixed-size overload (bind the persisted
+    /// recipients to the outpoint `onAssetLockBuilt` reports, and resume
+    /// with exactly that list through
+    /// `resumeFundFromAssetLockExternal(outPointTxid:outPointVout:platformAccountIndex:destinations:signer:)`),
+    /// except that the recipients are marshalled as in
+    /// `fundFromAssetLock(amountDuffs:fundingAccountIndex:platformAccountIndex:destinations:signer:onAssetLockBuilt:)`
+    /// with no Swift pre-flight: `platform-wallet` owns the recipient rules.
+    @discardableResult
+    public func fundFromAssetLockExternal(
+        amountDuffs: UInt64,
+        fundingAccountIndex: UInt32,
+        platformAccountIndex: UInt32,
+        destinations: [PlatformAddressDestinationFunding],
+        signer: KeychainSigner,
+        onAssetLockBuilt: AssetLockBuiltHandler? = nil
+    ) async throws -> [UpdatedBalance] {
+        let handle = self.handle
+        let signerHandle = signer.handle
+        let rows = destinations
+        let coreSigner = MnemonicResolver()
+
+        return try await Task.detached(priority: .userInitiated) {
+            () -> [UpdatedBalance] in
+            var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
+            let result = withExtendedLifetime((self, signer, coreSigner)) {
+                withAssetLockBuiltCallback(onAssetLockBuilt) { builtFn, builtContext in
+                    PlatformAddressDestinationMarshalling.withFundingRows(rows) { addrBp in
+                        platform_address_wallet_fund_from_asset_lock_external_signer_typed(
+                            handle,
+                            amountDuffs,
+                            fundingAccountIndex,
+                            platformAccountIndex,
+                            addrBp.baseAddress,
+                            UInt(addrBp.count),
+                            signerHandle,
+                            coreSigner.handle,
+                            &changeset,
+                            builtFn,
+                            builtContext
+                        )
+                    }
+                }
+            }
+            try result.check()
+
+            defer { platform_address_wallet_free_changeset(&changeset) }
+            return Self.decodeChangeset(&changeset)
+        }.value
+    }
+
+    /// Resume a stuck external-recipient funding flow from an already-tracked
+    /// asset lock, to destinations of any address type. The typed sibling of
+    /// `resumeFundFromAssetLockExternal(outPointTxid:outPointVout:platformAccountIndex:recipients:signer:)`;
+    /// bridges
+    /// `platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed`.
+    /// Pass exactly the list persisted before the original call.
+    ///
+    /// - Parameters:
+    ///   - outPointTxid: 32-byte raw txid (little-endian wire order).
+    ///   - outPointVout: Funding output index.
+    @discardableResult
+    public func resumeFundFromAssetLockExternal(
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        platformAccountIndex: UInt32,
+        destinations: [PlatformAddressDestinationFunding],
+        signer: KeychainSigner
+    ) async throws -> [UpdatedBalance] {
+        guard outPointTxid.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "outPointTxid must be exactly 32 bytes (was \(outPointTxid.count))"
+            )
+        }
+        let handle = self.handle
+        let signerHandle = signer.handle
+        let rows = destinations
+        let coreSigner = MnemonicResolver()
+
+        return try await Task.detached(priority: .userInitiated) {
+            () -> [UpdatedBalance] in
+            var outPoint = OutPointFFI(
+                txid: Self.txidTuple(from: outPointTxid),
+                vout: outPointVout
+            )
+            var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
+            let result = withExtendedLifetime((self, signer, coreSigner)) {
+                PlatformAddressDestinationMarshalling.withFundingRows(rows) { addrBp in
+                    platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed(
+                        handle,
+                        &outPoint,
+                        platformAccountIndex,
+                        addrBp.baseAddress,
+                        UInt(addrBp.count),
                         signerHandle,
                         coreSigner.handle,
                         &changeset
