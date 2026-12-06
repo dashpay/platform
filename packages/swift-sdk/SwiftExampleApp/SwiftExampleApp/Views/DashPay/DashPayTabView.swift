@@ -374,7 +374,7 @@ struct DashPayTabView: View {
         .environmentObject(contactMeta)
         .onAppear { tabVisible = true; refreshSyncCadence() }
         .onChange(of: profileSaveHolds.releases) { _, _ in
-            // A held profile save was settled by a sync: the next edit
+            // A profile save ended with its outcome known: the next edit
             // starts from the profile as the wallet holds it now.
             loadOwnProfileFromCache()
         }

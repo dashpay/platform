@@ -42,7 +42,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -126,11 +128,12 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
     var saveError by remember { mutableStateOf<String?>(null) }
     // A save of this identity's profile that is running or may have gone
     // through ([ProfileSaveHolds]): Edit and Save stay off, with this
-    // message, until a DashPay sync pass settles it and the profile was read
-    // again, so the next edit starts from what Platform holds. Process-wide,
-    // so leaving the screen does not drop it.
+    // message. Process-wide, so leaving the screen does not drop it.
     val saveHolds by ProfileSaveHolds.holds.collectAsStateWithLifecycle()
     val heldMessage = saveHolds[identityIdHex]?.message
+    // Set while a hold is seen, cleared once the profile was read after its
+    // release: Edit stays off until then.
+    var reloadAfterHold by remember { mutableStateOf(false) }
     // A fresh editor model per edit session, over the profile as it was
     // when Edit was tapped (Swift's `DashPayPaymentAddressEditorModel`).
     var addressEditor by remember { mutableStateOf<DashPayPaymentAddressEditorModel?>(null) }
@@ -237,16 +240,16 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
         }
     }
 
-    // Settled only while no save of this screen runs: a save left running
-    // when the screen closed (its coroutine cancelled, the write maybe sent)
-    // is settled here on the next visit.
-    LaunchedEffect(heldMessage != null, isSaving, manager) {
-        if (heldMessage == null || isSaving) return@LaunchedEffect
-        val m = manager ?: return@LaunchedEffect
-        val held = ProfileSaveHolds.current(identityIdHex) ?: return@LaunchedEffect
-        awaitSyncPassAfter(readLastSync = { runCatching { m.dashPayLastSyncUnixSeconds() }.getOrNull() })
-        loadProfile { !isEditing }
-        ProfileSaveHolds.release(identityIdHex, held)
+    // A save released its hold (it succeeded or sent nothing), maybe one
+    // started by a screen closed since: read the profile again before Edit
+    // comes back, so the next edit starts from it.
+    LaunchedEffect(heldMessage != null) {
+        if (heldMessage != null) {
+            reloadAfterHold = true
+        } else if (reloadAfterHold) {
+            loadProfile { !isEditing }
+            reloadAfterHold = false
+        }
     }
 
     // What the screen shows: the wallet's profile, or the last known one
@@ -307,7 +310,7 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                         },
                         // Editing waits for the wallet's check: until then
                         // it is unknown whether Save creates or updates.
-                        enabled = isEditing || (profileChecked && heldMessage == null),
+                        enabled = isEditing || (profileChecked && heldMessage == null && !reloadAfterHold),
                         modifier = Modifier.testTag("dashpay.profile.edit"),
                     ) { Text(if (isEditing) "Cancel" else "Edit") }
                 },
@@ -413,12 +416,20 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                         val displayNameUpdate = profileTextFieldUpdate(displayNameField, snapshot, snapshot?.displayName)
                         val publicMessageUpdate = profileTextFieldUpdate(publicMessageField, snapshot, snapshot?.publicMessage)
                         val avatarUrlUpdate = profileTextFieldUpdate(avatarUrlField, snapshot, snapshot?.avatarUrl)
+                        // Reserved before the first suspension, so no other
+                        // save of this identity can start meanwhile.
+                        val running = ProfileSaveHolds.reserve(identityIdHex) ?: return@SubmitButton
                         isSaving = true
                         saveError = null
                         // The wallet this save writes to: answers read for it
                         // are dropped once another wallet is shown.
                         val issuing = checker
-                        scope.launch {
+                        // Atomic start: a screen closed before the body runs
+                        // still reaches `finally`, which releases the reservation.
+                        scope.launch(start = CoroutineStart.ATOMIC) {
+                            // Set at the paid call; any end before it sent
+                            // nothing and releases the reservation.
+                            var dispatched = false
                             try {
                                 // Before a create, ask the wallet again: a sync
                                 // pass may have found the profile while the form
@@ -457,26 +468,35 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                                         return@launch
                                     }
                                 }
-                                // Held before the paid call: if the screen
-                                // closes meanwhile, the write may still land.
-                                val running = ProfileSaveHolds.hold(identityIdHex, PROFILE_SAVE_RUNNING_MESSAGE)
+                                dispatched = true
                                 try {
-                                    w.dashpay.createOrUpdateProfile(
-                                        identityId = idBytes,
-                                        displayName = displayNameUpdate,
-                                        publicMessage = publicMessageUpdate,
-                                        avatarUrl = avatarUrlUpdate,
-                                        doCreate = !profileExists,
-                                        signerHandle = m.signerHandle,
-                                        corePaymentAddress = updates.getValue(DashPayPaymentAddressKind.CORE),
-                                        platformPaymentAddress = updates.getValue(DashPayPaymentAddressKind.PLATFORM),
-                                        shieldedAddress = updates.getValue(DashPayPaymentAddressKind.SHIELDED),
-                                    )
+                                    // Not cancelled by leaving the screen, so
+                                    // the hold follows the call's real outcome.
+                                    withContext(NonCancellable) {
+                                        w.dashpay.createOrUpdateProfile(
+                                            identityId = idBytes,
+                                            displayName = displayNameUpdate,
+                                            publicMessage = publicMessageUpdate,
+                                            avatarUrl = avatarUrlUpdate,
+                                            doCreate = !profileExists,
+                                            signerHandle = m.signerHandle,
+                                            corePaymentAddress = updates.getValue(DashPayPaymentAddressKind.CORE),
+                                            platformPaymentAddress = updates.getValue(DashPayPaymentAddressKind.PLATFORM),
+                                            shieldedAddress = updates.getValue(DashPayPaymentAddressKind.SHIELDED),
+                                        )
+                                    }
                                 } catch (e: CancellationException) {
+                                    // Not this screen leaving (the call is
+                                    // non-cancellable): the outcome is unknown.
+                                    ProfileSaveHolds.holdUntilRestart(
+                                        identityIdHex,
+                                        running,
+                                        "The profile save stopped before its result arrived. It may have gone through.",
+                                    )
                                     throw e
                                 } catch (e: Exception) {
                                     if (paymentMayHaveGoneThrough(e)) {
-                                        ProfileSaveHolds.replace(identityIdHex, running, mayHaveGoneThroughMessage(e))
+                                        ProfileSaveHolds.holdUntilRestart(identityIdHex, running, mayHaveGoneThroughMessage(e))
                                     } else {
                                         ProfileSaveHolds.release(identityIdHex, running)
                                     }
@@ -497,9 +517,8 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                                 if (currentChecker !== issuing) return@launch
                                 if (paymentMayHaveGoneThrough(e)) {
                                     // The write may be on Platform and is
-                                    // held (above). The draft is dropped; the
-                                    // next edit starts from the profile read
-                                    // after the hold.
+                                    // held until the app restarts (above).
+                                    // The draft is dropped.
                                     addressEditor = null
                                     editSnapshot = null
                                     isEditing = false
@@ -507,6 +526,7 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                                     saveError = e.message ?: "Save failed"
                                 }
                             } finally {
+                                if (!dispatched) ProfileSaveHolds.release(identityIdHex, running)
                                 isSaving = false
                             }
                         }
@@ -753,18 +773,24 @@ internal class OwnProfileChecker(
     }
 }
 
-/** What Your Profile shows while a save of the profile runs, or ran when the screen closed. */
+/** What Your Profile shows while a save of the profile runs, also after the screen that started it closed. */
 internal const val PROFILE_SAVE_RUNNING_MESSAGE =
-    "A profile save is running or its outcome is unknown. Editing returns after the next DashPay sync."
+    "A profile save is running. Wait for its result before editing again."
+
+/** Added to the message of a save that may have gone through: nothing releases that hold (#6187). */
+internal const val PROFILE_SAVE_HELD_UNTIL_RESTART =
+    "Editing this profile stays off until the app restarts."
 
 /**
  * Identities whose profile save is running or may have gone through
  * ([paymentMayHaveGoneThrough]), with the message Your Profile shows: Edit
  * and Save stay off, since another save would pay for a second replacement
- * or create. Held before the paid call, released on success or on a failure
- * that sent nothing, and otherwise kept until [awaitSyncPassAfter] sees a
- * sync settle it. Process-wide, keyed by identity, so leaving the screen
- * does not drop a hold. ← Swift app `DashPayProfileSaveHolds`.
+ * or create. A save reserves its identity before its first suspension and
+ * is refused while any hold exists. The reservation is released when the
+ * paid call succeeded or sent nothing; after one that may have gone through
+ * it stays until the app restarts, since only an identity-scoped wallet
+ * check could settle it (#6187). Process-wide, keyed by identity, so leaving
+ * the screen does not drop a hold. ← Swift app `DashPayProfileSaveHolds`.
  */
 internal object ProfileSaveHolds {
     /** One hold. Compared by identity, so a late release cannot drop a newer hold. */
@@ -775,33 +801,35 @@ internal object ProfileSaveHolds {
 
     fun current(identityIdHex: String): Hold? = state.value[identityIdHex]
 
-    /** Hold [identityIdHex] with [message], replacing any hold it had. */
-    fun hold(identityIdHex: String, message: String): Hold {
-        val hold = Hold(message)
-        state.update { it + (identityIdHex to hold) }
-        return hold
+    /** Reserve [identityIdHex] for a save; null while it holds any hold. */
+    fun reserve(identityIdHex: String): Hold? {
+        var reserved: Hold? = null
+        state.update {
+            if (identityIdHex in it) {
+                reserved = null
+                it
+            } else {
+                val hold = Hold(PROFILE_SAVE_RUNNING_MESSAGE)
+                reserved = hold
+                it + (identityIdHex to hold)
+            }
+        }
+        return reserved
     }
 
-    /** Replace [old] with a hold showing [message]; nothing if [old] is no longer held. */
-    fun replace(identityIdHex: String, old: Hold, message: String) {
-        state.update { if (it[identityIdHex] === old) it + (identityIdHex to Hold(message)) else it }
+    /**
+     * Keep [reservation]'s identity held with [message] until the app
+     * restarts; nothing if [reservation] is no longer held.
+     */
+    fun holdUntilRestart(identityIdHex: String, reservation: Hold, message: String) {
+        val held = Hold("$message\n$PROFILE_SAVE_HELD_UNTIL_RESTART")
+        state.update { if (it[identityIdHex] === reservation) it + (identityIdHex to held) else it }
     }
 
-    /** Drop [hold]; nothing if a newer one replaced it. */
-    fun release(identityIdHex: String, hold: Hold) {
-        state.update { if (it[identityIdHex] === hold) it - identityIdHex else it }
+    /** Drop [reservation]; nothing if it is no longer held. */
+    fun release(identityIdHex: String, reservation: Hold) {
+        state.update { if (it[identityIdHex] === reservation) it - identityIdHex else it }
     }
-}
-
-/**
- * Return once a DashPay sync pass that started after the first read has
- * completed ([OwnProfileCheckGate]), reading the last pass time every
- * [intervalMs]. That pass fetched the published profile, so it settles a
- * held save.
- */
-internal suspend fun awaitSyncPassAfter(intervalMs: Long = 2_000, readLastSync: suspend () -> Long?) {
-    val gate = OwnProfileCheckGate()
-    while (!gate.observe(readLastSync())) delay(intervalMs)
 }
 
 /**

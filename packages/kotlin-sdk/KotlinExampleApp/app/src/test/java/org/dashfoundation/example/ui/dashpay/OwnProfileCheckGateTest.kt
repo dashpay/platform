@@ -118,51 +118,30 @@ class OwnProfileCheckGateTest {
     }
 
     /**
-     * A held save is settled only by a sync pass that started after it:
-     * one completed pass may have started before the save.
+     * A save reserves its identity, and no second reservation is granted
+     * while it holds: not while it runs, and not after it may have gone
+     * through, which nothing but a restart releases. A save that ended with
+     * its outcome known frees the identity; a late release drops no newer hold.
      */
     @Test
-    fun shouldSettleAHeldSaveOnlyAfterASecondPass() = runTest {
-        var lastSync: Long? = 1_000L
-        val job = launch { awaitSyncPassAfter(intervalMs = 2_000) { lastSync } }
-        runCurrent()
-        assertFalse("baseline only", job.isCompleted)
-
-        lastSync = null
-        advanceTimeBy(2_000)
-        runCurrent()
-        lastSync = 1_015
-        advanceTimeBy(2_000)
-        runCurrent()
-        assertFalse("a failed read and the pass running at the save do not settle it", job.isCompleted)
-
-        lastSync = 1_030
-        advanceTimeBy(2_000)
-        runCurrent()
-        assertTrue("a pass that started after the save completed", job.isCompleted)
-    }
-
-    /**
-     * Holds are per identity and outlive the screen. A late release (the
-     * running hold of a save whose failure replaced it) drops nothing newer.
-     */
-    @Test
-    fun shouldKeepAProfileSaveHoldPerIdentityUntilItsOwnRelease() {
+    fun shouldRefuseASecondProfileSaveWhileTheIdentityIsHeld() {
         val id = "aa".repeat(32)
         val other = "bb".repeat(32)
-        val running = ProfileSaveHolds.hold(id, PROFILE_SAVE_RUNNING_MESSAGE)
         try {
+            val first = ProfileSaveHolds.reserve(id)!!
             assertEquals(PROFILE_SAVE_RUNNING_MESSAGE, ProfileSaveHolds.holds.value[id]?.message)
+            assertEquals("a running save refuses a second one", null, ProfileSaveHolds.reserve(id))
             assertEquals(null, ProfileSaveHolds.current(other))
 
-            ProfileSaveHolds.replace(id, running, "may have gone through")
-            ProfileSaveHolds.release(id, running)
-            assertEquals("a stale release keeps the newer hold", "may have gone through", ProfileSaveHolds.current(id)?.message)
+            ProfileSaveHolds.release(id, first)
+            assertEquals("success or nothing sent frees the identity", null, ProfileSaveHolds.current(id))
 
-            ProfileSaveHolds.release(id, ProfileSaveHolds.current(id)!!)
-            assertEquals(null, ProfileSaveHolds.current(id))
-            ProfileSaveHolds.replace(id, running, "late")
-            assertEquals("a replace after the release adds nothing", null, ProfileSaveHolds.current(id))
+            val second = ProfileSaveHolds.reserve(id)!!
+            ProfileSaveHolds.holdUntilRestart(id, second, "may have gone through")
+            assertEquals("may have gone through\n$PROFILE_SAVE_HELD_UNTIL_RESTART", ProfileSaveHolds.current(id)?.message)
+            ProfileSaveHolds.release(id, second)
+            assertEquals("a late release keeps the hold", null, ProfileSaveHolds.reserve(id))
+            assertTrue(ProfileSaveHolds.current(id) != null)
         } finally {
             ProfileSaveHolds.current(id)?.let { ProfileSaveHolds.release(id, it) }
         }

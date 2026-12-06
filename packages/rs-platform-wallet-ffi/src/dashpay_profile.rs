@@ -672,6 +672,8 @@ mod tests {
                 out.public_message.is_null(),
                 "{site}: the NUL field is absent"
             );
+            assert!(!out.display_name.is_null(), "{site}: display name kept");
+            assert!(!out.avatar_url.is_null(), "{site}: avatar URL kept");
             assert_eq!(
                 CStr::from_ptr(out.display_name).to_str().unwrap(),
                 name,
