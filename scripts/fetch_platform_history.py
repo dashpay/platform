@@ -11,8 +11,9 @@ under the output directory:
   found by bisecting the blocks' `appVersion`.
 
 The explorer serves only transitions included in a block, which are the ones a block's
-results hash covers. It serves at most 100 rows a page, so testnet takes several thousand
-requests; the script pauses between them.
+results hash covers. It serves at most 100 rows a page and takes seconds a page, so testnet
+takes hours. Each page is kept under `<network>/pages/` as it arrives, and a run started
+again fetches only the pages it does not hold yet, plus the last, partly filled one.
 
     python3 scripts/fetch_platform_history.py <output directory> mainnet testnet
 """
@@ -82,33 +83,48 @@ def protocol_versions(base):
     return {'latest_height': top, 'latest_version': top_version, 'first_height': first}
 
 
+def fetch_pages(base, network, type_number, name, pages):
+    """Every page of transitions of one type, each written to `pages` as it arrives. Pages
+    in ascending order only grow at the end, so a full page already held is kept."""
+    pages.mkdir(parents=True, exist_ok=True)
+    page = 1
+    while True:
+        path = pages / f'{page:06d}.json'
+        held = json.loads(path.read_text()) if path.exists() else None
+        if held is not None and len(held) == PAGE:
+            page += 1
+            continue
+        url = f'{base}/transactions?page={page}&limit={PAGE}&order=asc&transaction_type={type_number}'
+        body = get(url)
+        batch = [{key: item.get(key) for key in KEEP} for item in body['resultSet']]
+        path.write_text(json.dumps(batch))
+        total = body['pagination']['total']
+        if page % 50 == 0 or len(batch) < PAGE:
+            print(f'  {network} {name} page {page}: total {total}', file=sys.stderr)
+        if len(batch) < PAGE or page * PAGE >= total:
+            return
+        page += 1
+        time.sleep(PAUSE_SECONDS)
+
+
 def fetch(network, out):
     base = NETWORKS[network]
     directory = out / network
-    directory.mkdir(parents=True, exist_ok=True)
+    for type_number, name in TYPES.items():
+        fetch_pages(base, network, type_number, name, directory / 'pages' / name)
+    rows = {}
+    for path in sorted((directory / 'pages').glob('*/*.json')):
+        for row in json.loads(path.read_text()):
+            rows[row['hash']] = row
+    ordered = sorted(rows.values(), key=lambda row: (int(row['blockHeight']), int(row['index'])))
+    with (directory / 'transactions.jsonl').open('w') as handle:
+        for row in ordered:
+            handle.write(json.dumps(row) + '\n')
+    print(network, 'wrote', len(ordered), 'transactions', file=sys.stderr)
+    # Last, so that the protocol versions cover every transition fetched
     versions = protocol_versions(base)
     (directory / 'protocol_versions.json').write_text(json.dumps(versions, indent=2))
     print(network, 'protocol versions', versions, file=sys.stderr)
-    rows = []
-    for type_number, name in TYPES.items():
-        page = 1
-        while True:
-            url = f'{base}/transactions?page={page}&limit={PAGE}&order=asc&transaction_type={type_number}'
-            body = get(url)
-            batch = body['resultSet']
-            rows.extend({key: item.get(key) for key in KEEP} for item in batch)
-            total = body['pagination']['total']
-            if page % 50 == 0 or len(batch) < PAGE:
-                print(f'  {network} {name} page {page}: {len(rows)} rows, total {total}', file=sys.stderr)
-            if len(batch) < PAGE or page * PAGE >= total:
-                break
-            page += 1
-            time.sleep(PAUSE_SECONDS)
-    rows.sort(key=lambda row: (int(row['blockHeight']), int(row['index'])))
-    with (directory / 'transactions.jsonl').open('w') as handle:
-        for row in rows:
-            handle.write(json.dumps(row) + '\n')
-    print(network, 'wrote', len(rows), 'transactions', file=sys.stderr)
 
 
 if __name__ == '__main__':
