@@ -446,6 +446,13 @@ impl IdentityWallet {
                             )
                             .await?;
 
+                        // The candidates above are derived synchronously (an
+                        // SLH-DSA key pair takes milliseconds per key), and the
+                        // write lock below may be taken without yielding. Yield
+                        // here, so a timeout around the scan (the startup budget)
+                        // can stop it before the store begins rather than after.
+                        tokio::task::yield_now().await;
+
                         // Acquire write lock to add/enrich the identity, then emit
                         // every per-key breadcrumb in one batched changeset.
                         let mut wm_guard = self.wallet_manager.write().await;

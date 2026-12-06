@@ -1039,14 +1039,18 @@ impl IdentityEntry {
 /// The wallet slot `(identity_index, key_index)` of an identity key.
 ///
 /// Paired with `wallet_id` on [`IdentityKeyEntry`] and the key's own type and
-/// data, this is everything a client needs to reproduce the signing private
-/// key from the wallet's mnemonic. The slot does not name the derivation: the
-/// key type does (DIP-9's ECDSA identity path for an ECDSA key, the hardened
-/// tree for a post-quantum one), so a client derives by the key's type through
-/// the typed, checked derive (`derive_identity_key_from_seed_for_key`, over FFI
-/// `dash_sdk_derive_identity_key_of_type_at_slot_with_resolver`) with the key's
-/// data as the expected data, never on the ECDSA path whatever the type.
-/// platform-wallet itself never carries or persists the key bytes.
+/// data, this is what a client needs to derive a candidate private key from
+/// the wallet's mnemonic and check it against the key. It is a slot to check,
+/// not a promise of recovery: only a candidate the check accepts is the key's
+/// private key (an identity update can stamp the slot on an ECDSA key the
+/// wallet did not derive, which the check then refuses). The slot does not
+/// name the derivation: the key type does (DIP-9's ECDSA identity path for an
+/// ECDSA key, the hardened tree for a post-quantum one), so a client derives
+/// by the key's type through the typed, checked derive
+/// (`derive_identity_key_from_seed_for_key`, over FFI
+/// `dash_sdk_derive_identity_key_of_type_at_slot_with_resolver`) with the
+/// key's data as the expected data, never on the ECDSA path whatever the
+/// type. platform-wallet itself never carries or persists the key bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct IdentityKeyDerivationIndices {
@@ -1128,7 +1132,11 @@ pub struct IdentityKeyEntry {
     /// holds. A refresh emits such entries for keys a wallet derived, so a
     /// persister that replaced the held breadcrumb with `None` would lose
     /// the key's signing recovery. The SQLite writer, the Swift and the
-    /// Kotlin persisters all keep it, and changeset merges do the same.
+    /// Kotlin persisters all keep it. A changeset merge
+    /// ([`IdentityKeysChangeSet`]) keeps an earlier entry's breadcrumb only
+    /// for the same key (same public key hash, type and data) in the same
+    /// wallet scope (the later entry names the same wallet or none): a row
+    /// id whose key was replaced does not carry the old key's coordinates.
     pub derivation_indices: Option<IdentityKeyDerivationIndices>,
 }
 

@@ -35,7 +35,7 @@ use platform_wallet::changeset::{
 };
 use platform_wallet::wallet::identity::network::{
     derive_ecdsa_identity_auth_keypair_from_master, derive_identity_auth_key_hash_from_master,
-    IdentityDiscoveryOptions,
+    derive_identity_key_from_seed, IdentityDiscoveryOptions,
 };
 use platform_wallet::wallet::platform_wallet::WalletId;
 use platform_wallet::{PlatformEventHandler, PlatformWalletManager};
@@ -479,6 +479,66 @@ fn with_key_from_other_device(identity: &Identity) -> Identity {
     updated.add_public_key(derived_key(MNEMONIC_A, 0, 3, 3, SecurityLevel::MEDIUM));
     updated.set_revision(2);
     updated
+}
+
+/// A post-quantum key of the wallet's identity, of `key_type`, with id `id`, holding the data of
+/// the key the wallet derives at `(0, slot)`.
+fn post_quantum_key(key_type: KeyType, id: KeyID, slot: u32) -> IdentityPublicKey {
+    let derived = derive_identity_key_from_seed(&seed(MNEMONIC_A), NET, key_type, 0, slot)
+        .expect("the wallet derives the key type");
+    IdentityPublicKey::V0(IdentityPublicKeyV0 {
+        id,
+        purpose: Purpose::AUTHENTICATION,
+        security_level: SecurityLevel::HIGH,
+        contract_bounds: None,
+        key_type,
+        read_only: false,
+        data: BinaryData::new(derived.public_key_data),
+        disabled_at: None,
+    })
+}
+
+/// A load at the identity's index stores a post-quantum key the wallet derives at its own
+/// slot with its breadcrumb, and a valid post-quantum key of another slot without one; after
+/// SQLite is reopened both rows are there and only the first carries a breadcrumb.
+#[tokio::test]
+async fn should_store_a_post_quantum_key_a_load_verifies_with_its_breadcrumb() {
+    let tmp = common::secure_tempdir().unwrap();
+    let path = tmp.path().join("wallet.db");
+    let mut identity = registered_identity();
+    let id = identity.id();
+    // Key 3: the ML_DSA_65 key of slot (0, 3). Key 4: the SLH_DSA_SHA2_128S key of slot (0, 9).
+    identity.add_public_key(post_quantum_key(KeyType::ML_DSA_65, 3, 3));
+    identity.add_public_key(post_quantum_key(KeyType::SLH_DSA_SHA2_128S, 4, 9));
+
+    let disk = Disk::open(&path, DiskFull::Never);
+    let (manager, w) = first_launch(
+        platform(MNEMONIC_A, Some(identity.clone()), None).await,
+        disk.clone(),
+        MNEMONIC_A,
+    )
+    .await;
+    manager
+        .get_wallet(&w)
+        .await
+        .unwrap()
+        .identity()
+        .load_identity_by_index_from_seed(0, &seed(MNEMONIC_A))
+        .await
+        .expect("load at index 0")
+        .expect("found");
+    end_process(manager, &disk).await;
+
+    let disk = Disk::open(&path, DiskFull::Never);
+    let rows = disk.key_rows(&w, &id);
+    assert_eq!(
+        rows.keys().copied().collect::<Vec<_>>(),
+        vec![0, 1, 2, 3, 4]
+    );
+    assert_eq!(rows[&3].public_key, identity.public_keys()[&3]);
+    assert_eq!(rows[&4].public_key, identity.public_keys()[&4]);
+    assert_eq!(breadcrumbed(&rows), vec![0, 1, 2, 3]);
+    disk.close();
 }
 
 /// A refresh that finds a key the user's other device added stores its row
