@@ -953,6 +953,45 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
     }
 
+    /// The catch-up of a tracked lock that the host runs, unasked by the user, for every row
+    /// still `Built` or `Broadcast` when a wallet loads (and again on foreground or
+    /// reconnect): [`Self::resume_asset_lock`], except where that resume would broadcast the
+    /// lock's Core transaction for a payment Platform may refuse at the protocol version the
+    /// network runs ([`Self::refuse_uncreditable_catch_up_send`]).
+    ///
+    /// A request names the platform addresses its payment credits and is checked against the
+    /// network's version before it sends ([`Self::refuse_uncreditable_addresses_before_funding`]).
+    /// A catch-up has no request, and a row does not record those addresses, so it asks what
+    /// the lock's flow can credit instead, and only when the resume would broadcast: not for a
+    /// lock that funds an identity, needs no send, or whose record already proves its
+    /// transaction final.
+    ///
+    /// A lock refused that way, or one for which the network's version cannot be read, is left
+    /// exactly as it is: no broadcast, no status or proof written, and no readiness-deferred
+    /// retry. That is `Ok(None)`; the next catch-up asks again, and an explicit resume names
+    /// its addresses and checks them itself.
+    ///
+    /// Every other lock is resumed as [`Self::resume_asset_lock`] resumes it, with its result,
+    /// as `Ok(Some(..))` or its error.
+    pub async fn catch_up_asset_lock(
+        &self,
+        out_point: &OutPoint,
+        timeout: Option<Duration>,
+    ) -> Result<Option<(dpp::prelude::AssetLockProof, DerivationPath)>, PlatformWalletError> {
+        if let Err(refusal) = self.refuse_uncreditable_catch_up_send(out_point).await {
+            tracing::warn!(
+                outpoint = %out_point,
+                %refusal,
+                "catch_up_asset_lock: resuming the lock would broadcast its Core transaction, \
+                 and the network's protocol version, asked afresh, does not show that Platform \
+                 takes what its payment can credit; not sending it, and leaving the row as it \
+                 is for the next catch-up or an explicit resume"
+            );
+            return Ok(None);
+        }
+        self.resume_asset_lock(out_point, timeout).await.map(Some)
+    }
+
     /// One resume attempt, with no readiness-deferred retry: what the
     /// deferred retry itself runs, having just observed readiness.
     async fn resume_asset_lock_attempt(
@@ -1999,13 +2038,15 @@ mod tests {
     use tokio::sync::{Notify, RwLock};
 
     use super::{BROADCAST_TRANSPORT_READY_WAIT, DEFERRED_RESUME_TRANSPORT_WAIT};
+    use crate::broadcast_outcome::test_sdks::cold_sdk_refusing_connections;
     use crate::broadcaster::{BroadcastError, TransactionBroadcaster};
     use crate::changeset::{
         ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
     };
     use crate::error::PlatformWalletError;
     use crate::test_support::{
-        funded_wallet_manager, AlwaysMaybeSentBroadcaster, AlwaysRejectedBroadcaster, WalletSigner,
+        cold_mock_sdk_on_network_at, funded_wallet_manager, AlwaysMaybeSentBroadcaster,
+        AlwaysRejectedBroadcaster, WalletSigner,
     };
     use crate::wallet::asset_lock::manager::AssetLockManager;
     use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
@@ -4369,16 +4410,31 @@ mod tests {
         broadcaster: Arc<dyn TransactionBroadcaster>,
         status: AssetLockStatus,
     ) -> TrackedLockFixture {
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .build()
+            .expect("mock sdk");
+        tracked_lock_with(
+            sdk,
+            broadcaster,
+            AssetLockFundingType::AssetLockAddressTopUp,
+            status,
+        )
+        .await
+    }
+
+    /// Builds a tracked lock of `funding_type` at `status` on a funded
+    /// wallet, resumable through `broadcaster` by a manager on `sdk`.
+    async fn tracked_lock_with(
+        sdk: dash_sdk::Sdk,
+        broadcaster: Arc<dyn TransactionBroadcaster>,
+        funding_type: AssetLockFundingType,
+        status: AssetLockStatus,
+    ) -> TrackedLockFixture {
         let (wallet_manager, wallet_id, _balance, signer) =
             funded_wallet_manager(StandardAccountType::BIP44Account).await;
-        let sdk = Arc::new(
-            dash_sdk::SdkBuilder::new_mock()
-                .with_network(Network::Testnet)
-                .build()
-                .expect("mock sdk"),
-        );
         let manager = AssetLockManager::new(
-            sdk,
+            Arc::new(sdk),
             Arc::clone(&wallet_manager),
             wallet_id,
             Arc::new(Notify::new()),
@@ -4386,13 +4442,7 @@ mod tests {
             WalletPersister::new(wallet_id, Arc::new(RecordingPersistence::default())),
         );
         let (transaction, _path) = manager
-            .build_asset_lock_transaction(
-                1_000_000,
-                0,
-                AssetLockFundingType::AssetLockAddressTopUp,
-                4,
-                &signer,
-            )
+            .build_asset_lock_transaction(1_000_000, 0, funding_type, 4, &signer)
             .await
             .expect("build asset lock");
         let out_point = OutPoint::new(transaction.txid(), 0);
@@ -4409,7 +4459,7 @@ mod tests {
                         out_point,
                         transaction,
                         account_index: 0,
-                        funding_type: AssetLockFundingType::AssetLockAddressTopUp,
+                        funding_type,
                         identity_index: 4,
                         amount: 1_000_000,
                         status,
@@ -4422,6 +4472,277 @@ mod tests {
             wallet_manager,
             wallet_id,
             out_point,
+        }
+    }
+
+    /// The catch-up of a lock of `funding_type` at `status`, by a manager on
+    /// `sdk`, through a broadcaster that accepts every send and records it.
+    /// With `locally_final`, the wallet's record of the lock's transaction
+    /// already holds an InstantSend lock, as when the proof arrived while
+    /// nothing waited for it. Returns the call's result, the transactions
+    /// sent, the row's status and proof afterwards, and whether a
+    /// readiness-deferred retry waits.
+    async fn catch_up_lock_with(
+        sdk: dash_sdk::Sdk,
+        funding_type: AssetLockFundingType,
+        status: AssetLockStatus,
+        locally_final: bool,
+    ) -> CaughtUp {
+        use dashcore::ephemerealdata::instant_lock::InstantLock;
+
+        let broadcaster = Arc::new(RecordingBroadcaster::default());
+        let fixture = tracked_lock_with(sdk, broadcaster.clone(), funding_type, status).await;
+        if locally_final {
+            let mut wm = fixture.wallet_manager.write().await;
+            let info = wm
+                .get_wallet_info_mut(&fixture.wallet_id)
+                .expect("wallet must remain registered");
+            let transaction = info.tracked_asset_locks[&fixture.out_point]
+                .transaction
+                .clone();
+            insert_record(
+                info,
+                TransactionRecord::new(
+                    transaction,
+                    AccountType::Standard {
+                        index: 0,
+                        standard_account_type: StandardAccountType::BIP44Account,
+                    },
+                    TransactionContext::InstantSend(InstantLock::default()),
+                    TransactionType::Standard,
+                    TransactionDirection::Outgoing,
+                    Vec::new(),
+                    Vec::new(),
+                    0,
+                ),
+            );
+        }
+        let result = fixture
+            .manager
+            .catch_up_asset_lock(&fixture.out_point, Some(Duration::from_millis(10)))
+            .await;
+        let sent = broadcaster
+            .transactions
+            .lock()
+            .expect("recording broadcaster mutex")
+            .clone();
+        CaughtUp {
+            result,
+            sent,
+            status: fixture.status().await,
+            proof: fixture.proof().await,
+            retry_deferred: fixture.retry_deferred(),
+        }
+    }
+
+    /// What [`catch_up_lock_with`] observed.
+    struct CaughtUp {
+        result: Result<
+            Option<(
+                dpp::prelude::AssetLockProof,
+                key_wallet::bip32::DerivationPath,
+            )>,
+            PlatformWalletError,
+        >,
+        sent: Vec<Transaction>,
+        status: Option<AssetLockStatus>,
+        proof: Option<dpp::prelude::AssetLockProof>,
+        retry_deferred: bool,
+    }
+
+    /// `caught_up` sent the lock's Core transaction once and went on to the
+    /// proof wait, which ends at its bound.
+    fn assert_sent(caught_up: &CaughtUp, context: &str) {
+        let Err(error) = &caught_up.result else {
+            panic!("{context}: no proof arrives: {:?}", caught_up.result);
+        };
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::FinalityTimeout(_)
+            ),
+            "{context}: the resume reached the proof wait: {error:?}"
+        );
+        assert_eq!(caught_up.sent.len(), 1, "{context}: the lock is sent");
+        assert_eq!(
+            caught_up.status,
+            Some(AssetLockStatus::Broadcast),
+            "{context}"
+        );
+    }
+
+    /// `caught_up` left a row that was at `status` exactly as it was: nothing
+    /// sent, nothing written, no retry deferred.
+    fn assert_left(caught_up: &CaughtUp, status: AssetLockStatus, context: &str) {
+        assert!(
+            matches!(caught_up.result, Ok(None)),
+            "{context}: left as it is: {:?}",
+            caught_up.result
+        );
+        assert!(caught_up.sent.is_empty(), "{context}: nothing sent");
+        assert_eq!(
+            caught_up.status,
+            Some(status),
+            "{context}: the row is as it was"
+        );
+        assert!(caught_up.proof.is_none(), "{context}: no proof written");
+        assert!(!caught_up.retry_deferred, "{context}: no retry deferred");
+    }
+
+    /// A platform-address funding's row does not record its recipients, and
+    /// its flow credits P2PKH addresses only. When resuming it would
+    /// broadcast its Core transaction, the catch-up asks the network's
+    /// version afresh: on a network proven at 15, where Platform credits a
+    /// P2PKH address, the lock is sent as before; at 16, where it no longer
+    /// does, the lock is left exactly as it is.
+    #[tokio::test]
+    async fn should_send_a_platform_address_lock_on_catch_up_only_while_the_network_credits_its_recipient_type(
+    ) {
+        let funding_type = AssetLockFundingType::AssetLockAddressTopUp;
+        let at_15 = catch_up_lock_with(
+            cold_mock_sdk_on_network_at(15),
+            funding_type,
+            AssetLockStatus::Built,
+            false,
+        )
+        .await;
+        assert_sent(&at_15, "Built on 15");
+
+        for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+            let at_16 = catch_up_lock_with(
+                cold_mock_sdk_on_network_at(16),
+                funding_type,
+                status.clone(),
+                false,
+            )
+            .await;
+            assert_left(&at_16, status.clone(), &format!("{status:?} on 16"));
+        }
+    }
+
+    /// A shielded funding's row does not record its surplus output, which
+    /// its flow lets be of any type, so a catch-up that would broadcast its
+    /// Core transaction sends it only when the network's version, asked
+    /// afresh, credits every address type: below 16, not from 16.
+    #[tokio::test]
+    async fn should_send_a_shielded_lock_on_catch_up_only_while_the_network_credits_every_address_type(
+    ) {
+        let funding_type = AssetLockFundingType::AssetLockShieldedAddressTopUp;
+        let at_15 = catch_up_lock_with(
+            cold_mock_sdk_on_network_at(15),
+            funding_type,
+            AssetLockStatus::Built,
+            false,
+        )
+        .await;
+        assert_sent(&at_15, "Built on 15");
+
+        let at_16 = catch_up_lock_with(
+            cold_mock_sdk_on_network_at(16),
+            funding_type,
+            AssetLockStatus::Built,
+            false,
+        )
+        .await;
+        assert_left(&at_16, AssetLockStatus::Built, "Built on 16");
+    }
+
+    /// A lock whose transaction the wallet's record already proves final
+    /// needs no broadcast: the resume completes from that proof and locks
+    /// nothing new. The catch-up completes it as before, on a network proven
+    /// at 16 too, with nothing sent.
+    #[tokio::test]
+    async fn should_complete_an_already_final_lock_on_catch_up_without_a_broadcast() {
+        for funding_type in [
+            AssetLockFundingType::AssetLockAddressTopUp,
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+        ] {
+            for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+                let context = format!("{funding_type:?} at {status:?} on 16");
+                let caught_up =
+                    catch_up_lock_with(cold_mock_sdk_on_network_at(16), funding_type, status, true)
+                        .await;
+
+                let (proof, _path) = caught_up
+                    .result
+                    .unwrap_or_else(|error| panic!("{context}: {error:?}"))
+                    .unwrap_or_else(|| panic!("{context}: completed, not left"));
+                assert!(
+                    matches!(proof, dpp::prelude::AssetLockProof::Instant(_)),
+                    "{context}: the proof comes from the record: {proof:?}"
+                );
+                assert!(caught_up.sent.is_empty(), "{context}: nothing sent");
+                assert_eq!(
+                    caught_up.status,
+                    Some(AssetLockStatus::InstantSendLocked),
+                    "{context}"
+                );
+            }
+        }
+    }
+
+    /// When the network's version cannot be read (its only node refuses the
+    /// connection), a catch-up that would broadcast leaves the row exactly as
+    /// it is and sends nothing; the next catch-up asks again.
+    #[tokio::test]
+    async fn should_leave_the_lock_unsent_on_catch_up_when_the_network_cannot_be_asked() {
+        for funding_type in [
+            AssetLockFundingType::AssetLockAddressTopUp,
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+        ] {
+            let (sdk, _port) = cold_sdk_refusing_connections();
+            let caught_up =
+                catch_up_lock_with(sdk, funding_type, AssetLockStatus::Built, false).await;
+
+            assert_left(
+                &caught_up,
+                AssetLockStatus::Built,
+                &format!("{funding_type:?}"),
+            );
+        }
+    }
+
+    /// A platform-address funding's lock whose resume sends no Core
+    /// transaction is resumed by the catch-up as before: a consumed one is
+    /// reported consumed, with nothing sent.
+    #[tokio::test]
+    async fn should_resume_an_address_crediting_lock_on_catch_up_once_it_needs_no_send() {
+        let caught_up = catch_up_lock_with(
+            cold_mock_sdk_on_network_at(16),
+            AssetLockFundingType::AssetLockAddressTopUp,
+            AssetLockStatus::Consumed,
+            false,
+        )
+        .await;
+
+        let error = caught_up.result.expect_err("the resume ran");
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::AssetLockAlreadyConsumed(_)
+            ),
+            "{error:?}"
+        );
+        assert!(caught_up.sent.is_empty());
+        assert_eq!(caught_up.status, Some(AssetLockStatus::Consumed));
+    }
+
+    /// A lock funding an identity credits no platform address, so no
+    /// protocol version can refuse its payment for one, and the catch-up of
+    /// a `Built` one sends it as before, with no round trip: here through an
+    /// SDK whose every query fails in transport. The row moves to
+    /// `Broadcast`, and the call ends at the proof wait's bound.
+    #[tokio::test]
+    async fn should_send_a_built_identity_lock_on_catch_up_without_asking_the_network() {
+        for funding_type in [
+            AssetLockFundingType::IdentityRegistration,
+            AssetLockFundingType::IdentityTopUp,
+        ] {
+            let (sdk, _port) = cold_sdk_refusing_connections();
+            let caught_up =
+                catch_up_lock_with(sdk, funding_type, AssetLockStatus::Built, false).await;
+
+            assert_sent(&caught_up, &format!("{funding_type:?}"));
         }
     }
 

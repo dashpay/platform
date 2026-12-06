@@ -33,7 +33,9 @@ use crate::changeset::{
 use crate::error::{PaymentDelivery, PlatformWalletError};
 use crate::events::PlatformEventManager;
 use crate::spv::SpvRuntime;
-use crate::test_support::{cold_mock_sdk_on_network_at, funded_wallet_manager, WalletSigner};
+use crate::test_support::{
+    cold_mock_sdk_on_network_at, funded_wallet_manager, pinned_mock_sdk_on_network_at, WalletSigner,
+};
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::asset_lock::{
     AssetLockFunding, AssetLockOperationContext, AssetLockOperationState,
@@ -1357,6 +1359,54 @@ async fn should_build_the_shield_lock_for_a_post_quantum_surplus_output_on_a_net
     let (error, seen, _tracked_before, tracked_after) =
         shield_with_surplus_output_on(cold_mock_sdk_on_network_at(16), POST_QUANTUM_SURPLUS_OUTPUT)
             .await;
+
+    assert_shield_lock_built(&error, &seen, &tracked_after);
+}
+
+/// An SDK pinned at the latest protocol version admits a post-quantum surplus
+/// address by its own version, but the network it faces is what decodes the
+/// transition. On one a verified answer shows at protocol version 15 the shield
+/// is refused before the lock builder runs, with the consensus error Platform
+/// gives, and nothing was sent.
+#[tokio::test]
+async fn should_refuse_a_post_quantum_surplus_output_from_an_sdk_pinned_at_the_latest_version_on_a_network_proven_at_protocol_version_15(
+) {
+    let (error, seen, tracked_before, tracked_after) = shield_with_surplus_output_on(
+        pinned_mock_sdk_on_network_at(15),
+        POST_QUANTUM_SURPLUS_OUTPUT,
+    )
+    .await;
+
+    assert!(seen.is_empty(), "no lock may be built: {seen:?}");
+    assert_eq!(tracked_after, tracked_before, "no lock may be tracked");
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    let PlatformWalletError::Sdk(source) = error.dispatched_source() else {
+        panic!("expected the consensus refusal, got {error:?}");
+    };
+    match source.consensus_error() {
+        Some(ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(refused))) => {
+            assert_eq!(refused.state_transition_type(), "ShieldFromAssetLock");
+            assert_eq!(refused.current_protocol_version(), 15);
+            assert_eq!(
+                refused.required_protocol_version(),
+                POST_QUANTUM_SURPLUS_OUTPUT.initial_protocol_version()
+            );
+        }
+        other => panic!("expected the not-active refusal, got {other:?}"),
+    }
+}
+
+/// On a network a verified answer shows at protocol version 16 the same shield
+/// from the pinned SDK builds its lock: the call fails only when the
+/// never-started SPV client refuses to send it.
+#[tokio::test]
+async fn should_build_the_shield_lock_for_a_post_quantum_surplus_output_from_an_sdk_pinned_at_the_latest_version_on_a_network_proven_at_protocol_version_16(
+) {
+    let (error, seen, _tracked_before, tracked_after) = shield_with_surplus_output_on(
+        pinned_mock_sdk_on_network_at(16),
+        POST_QUANTUM_SURPLUS_OUTPUT,
+    )
+    .await;
 
     assert_shield_lock_built(&error, &seen, &tracked_after);
 }

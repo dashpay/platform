@@ -12,7 +12,7 @@
 //!    be one Platform may credit (of a type the network's version has, and
 //!    accepted by dpp's `validate_credited_address_types`: at the SDK's
 //!    protocol version and, when the call may put a Core lock on the network
-//!    and the answer depends on the network's version, at the version a
+//!    and the network's version can decide the answer, at the version a
 //!    verified answer obtained for the call shows), all before any Core funds
 //!    are locked.
 //! 2. **Resolve funding** — delegate to the shared
@@ -91,12 +91,14 @@ impl PlatformAddressWallet {
     ///   fresh lock, never `NotSent` for a resume, which an earlier attempt
     ///   may have sent. The rule is asked at the SDK's version, and, when
     ///   the call may put a Core lock on the network (a fresh lock, or a
-    ///   resume of one still `Built` or `Broadcast`) and the answer depends
-    ///   on the network's version (a P2PKH address while the SDK is below
-    ///   16), both are asked at the version a verified answer obtained for
-    ///   this call shows the network runs, at the cost of one proved query.
-    ///   When that query fails the request is refused as well, with the
-    ///   SDK's error as [`PlatformWalletError::Sdk`], classed the same way.
+    ///   resume of one still `Built` or `Broadcast`) and the network's
+    ///   version can decide the answer (any address of a type this build
+    ///   has: a P2PKH or P2SH address is refused from 16, a post-quantum one
+    ///   exists only from 16), both are asked at the version a verified
+    ///   answer obtained for this call shows the network runs, whatever the
+    ///   SDK's own version, at the cost of one proved query. When that query
+    ///   fails the request is refused as well, with the SDK's error as
+    ///   [`PlatformWalletError::Sdk`], classed the same way.
     /// * `_fee_strategy` — **IGNORED.** Retained so the pre-derivation
     ///   signature still compiles for out-of-tree callers; pass
     ///   whatever you passed before (`vec![]` is fine). The strategy
@@ -328,8 +330,8 @@ impl PlatformAddressWallet {
         // dpp's rule accepts (from 16 no P2PKH or P2SH address). Checked
         // before any funding is resolved, at the SDK's version and, when this
         // call may put a Core lock on the network (a fresh lock, or a resume
-        // of one still `Built` or `Broadcast`) and the answer depends on the
-        // network's version, at the version a verified answer obtained now
+        // of one still `Built` or `Broadcast`) and the network's version can
+        // decide the answer, at the version a verified answer obtained now
         // shows: Platform's own checks run only after the asset lock is
         // broadcast, when its coins are already locked. Before the floor
         // below, which an unpinned SDK then prices at the version it learned.
@@ -786,7 +788,7 @@ fn validate_recipient_shape(
     }
 
     for addr in addresses.keys() {
-        if !matches!(addr, PlatformAddress::P2pkh(_)) {
+        if !funds_address_type(addr) {
             return Err(PlatformWalletError::AddressOperation(
                 "Only P2PKH addresses are supported".to_string(),
             ));
@@ -794,6 +796,14 @@ fn validate_recipient_shape(
     }
 
     Ok(())
+}
+
+/// Whether this flow may credit an address of `address`'s type: the type rule
+/// [`validate_recipient_shape`] holds every recipient to, P2PKH only today. A
+/// catch-up reads it to learn which address types a tracked platform-address
+/// funding can credit, as the lock's row does not record its recipients.
+pub(crate) fn funds_address_type(address: &PlatformAddress) -> bool {
+    matches!(address, PlatformAddress::P2pkh(_))
 }
 
 /// Pure recipient-map pre-flight, generic over the ownership oracle so
