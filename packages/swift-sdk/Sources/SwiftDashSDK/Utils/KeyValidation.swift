@@ -33,6 +33,8 @@ public enum KeyValidation {
             ffiKeyType = 8
         case .mlDsa65Hash256:
             ffiKeyType = 9
+        case .ecdsaP384:
+            ffiKeyType = 10
         }
 
         let result = privateKeyHex.withCString { privateKeyCStr in
