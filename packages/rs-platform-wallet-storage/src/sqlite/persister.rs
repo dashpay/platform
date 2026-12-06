@@ -425,7 +425,9 @@ impl SqlitePersister {
         &self,
         operation: &'static str,
     ) -> Result<(), WalletStorageError> {
-        if self.config.load_policy == LoadPolicy::Recovery {
+        // One predicate for enforcement and for the capability the manager
+        // reads before its own housekeeping writes.
+        if self.refuses_writes() {
             return Err(WalletStorageError::ReadOnlyRecoveryMode { operation });
         }
         Ok(())
@@ -1410,6 +1412,22 @@ impl PlatformWalletPersistence for SqlitePersister {
         Some(self.buffer.dropped(&wallet_id))
     }
 
+    /// Every `store` writes the record in the same transaction as the cursor
+    /// it travels with (`core_sync_state` and `account_registrations`
+    /// columns, see `schema::dashpay_backfill`), and an empty record clears
+    /// the stored one. Durable coverage additionally needs inline rounds, so
+    /// in [`FlushMode::Manual`] `persists_backfill_coverage` still reads
+    /// `false` through [`store_commits_inline`](Self::store_commits_inline).
+    fn stores_dashpay_backfill(&self) -> bool {
+        true
+    }
+
+    /// [`LoadPolicy::Recovery`] serves a degraded projection and refuses
+    /// every write ([`ensure_writable`](Self::ensure_writable)).
+    fn refuses_writes(&self) -> bool {
+        self.config.load_policy == LoadPolicy::Recovery
+    }
+
     fn persistence_capabilities(&self) -> PersistenceCapabilities {
         // Every `flush_inner` applies the complete changeset in one SQLite
         // transaction. The current schema also has lossless token balances,
@@ -2029,6 +2047,8 @@ fn load_wallet_snapshot(
         ctx,
     )
     .map_err(PersistenceError::from)?;
+    let dashpay_backfill = schema::dashpay_backfill::load_for_wallet(conn, &wallet_id)
+        .map_err(PersistenceError::from)?;
     Ok(platform_wallet::changeset::ClientWalletStartState {
         wallet,
         wallet_info,
@@ -2039,10 +2059,7 @@ fn load_wallet_snapshot(
         // replay inert here, which is the behaviour this path had before the
         // field existed.
         unconfirmed_outgoing_txs: Vec::new(),
-        // Not persisted by this backend yet: the backfill record rides the
-        // FFI hosts' wallet row only. Empty keeps the rescan sweep on its
-        // pre-record behaviour here (a rewind per launch, never lossy).
-        dashpay_backfill: Default::default(),
+        dashpay_backfill,
         // `core_pool::restore_pools` fails the wallet on unreachable used or
         // reserved one-time funding rows, so no issuance floor is needed.
         funding_issuance_floors: Default::default(),
@@ -2421,6 +2438,9 @@ fn apply_changeset_to_tx(
     }
     if let Some(scan_state) = cs.identity_scan_state.as_ref() {
         schema::identity_scan_states::apply(tx, wallet_id, scan_state)?;
+    }
+    if let Some(record) = cs.dashpay_backfill.as_ref() {
+        schema::dashpay_backfill::apply(tx, wallet_id, record)?;
     }
     if let Some(balances) = cs.token_balances.as_ref() {
         schema::token_balances::apply(tx, wallet_id, balances)?;
