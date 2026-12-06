@@ -43,7 +43,7 @@ fn network_from_name(network: &str) -> Result<Network, JsValue> {
 
 /// The level of key-wallet's hardened tree a key type is derived under. A key type that is
 /// not derived there (the secp256k1 and BLS keys, which BIP32 derives, and the ML-KEM and
-/// script hash keys) has none.
+/// script hash keys, and the ECDSA_P384 keys no wallet derives) has none.
 fn hardened_key_type(key_type: KeyType) -> Option<HardenedKeyType> {
     match key_type {
         KeyType::ML_DSA_65 => Some(HardenedKeyType::MlDsa65),
@@ -55,7 +55,8 @@ fn hardened_key_type(key_type: KeyType) -> Option<HardenedKeyType> {
         | KeyType::BIP13_SCRIPT_HASH
         | KeyType::EDDSA_25519_HASH160
         | KeyType::ML_KEM_768
-        | KeyType::ML_KEM_1024 => None,
+        | KeyType::ML_KEM_1024
+        | KeyType::ECDSA_P384 => None,
     }
 }
 
