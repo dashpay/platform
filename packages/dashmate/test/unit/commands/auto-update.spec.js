@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import childProcess from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import dotenv from 'dotenv';
 import lockfile from 'proper-lockfile';
 import BaseCommand from '../../../src/oclif/command/BaseCommand.js';
@@ -258,7 +260,7 @@ parsedFlags: { format: 'json' },
       ]);
       readdir.withArgs('/run/systemd/system/timers.target.wants').returns([]);
       const exec = this.sinon.stub();
-      const systemctl = exec.withArgs('/usr/bin/systemctl').resolves({ stdout: `"DASHMATE_HOME_DIR=${custom}"\n` });
+      const systemctl = exec.withArgs('/usr/bin/systemctl').resolves({ stdout: `Environment="DASHMATE_HOME_DIR=${custom}"\n` });
       exec.withArgs('/usr/bin/getent').resolves({ stdout: `peer:x:1000:1000::${parent.getPath()}:/bin/sh\n` });
       const sharedPlan = command.sharedPlan.bind(command);
       this.sinon.stub(command, 'sharedPlan').callsFake((options) => sharedPlan({ ...options, execute: exec }));
@@ -293,6 +295,59 @@ parsedFlags: { format: 'json' },
       expect(runuser.callCount).to.equal(2);
     } finally {
       parent.remove();
+    }
+  });
+
+  it('should skip shared package replacement and apply for the owner when a peer lookup fails during planning', async function it() {
+    const homeDir = HomeDir.createTemp();
+    const { exitCode } = process;
+    try {
+      const command = new AutoUpdateCommand();
+      const stateFile = homeDir.joinPath('.auto-update.json');
+      Object.assign(command, {
+        deb: true,
+        homeDir,
+        stateFile,
+        environment: { DASHMATE_AUTO_UPDATE_ALLOW_SHARED_PACKAGE: '1' },
+        parsedFlags: { format: 'json' },
+      });
+      this.sinon.stub(command, 'homePlan').resolves({
+        mode: 'patch', veto: false, unknown: false, projects: [], foreign: [],
+      });
+      const readdir = this.sinon.stub(fs, 'readdirSync').callThrough();
+      readdir.withArgs('/etc/systemd/system/timers.target.wants').returns([
+        { name: 'dashmate-auto-update@peer.timer', isSymbolicLink: () => true },
+      ]);
+      readdir.withArgs('/run/systemd/system/timers.target.wants').returns([]);
+      const execute = this.sinon.stub().rejects(new Error('systemd unavailable'));
+      const sharedPlan = command.sharedPlan.bind(command);
+      this.sinon.stub(command, 'sharedPlan').callsFake((options) => sharedPlan({ ...options, execute }));
+      const replace = this.sinon.stub(command, 'packagePhase');
+      const config = { getName: () => 'owner', get: (key) => (key === 'network' ? 'testnet' : 'patch') };
+      this.sinon.stub(command, 'readConfigs').resolves({ configs: [config], listContainers: async () => [] });
+      this.sinon.stub(command, 'log');
+      const launch = this.sinon.stub(childProcess, 'spawn').callsFake((_file, _args, { env }) => {
+        const child = new EventEmitter();
+        child.stdin = new PassThrough();
+        command.apply({
+          packageResult: JSON.parse(env.DASHMATE_AUTO_UPDATE_PACKAGE),
+          deadline: Number(env.DASHMATE_AUTO_UPDATE_DEADLINE),
+        }).then(() => child.emit('close', 0), (error) => child.emit('error', error));
+        return child;
+      });
+      writeState(stateFile, { lastTickAt: '2020-01-01T00:00:00.000Z' });
+
+      await command.tick();
+
+      expect(replace.called).to.equal(false);
+      expect(launch.firstCall.args[1]).to.include('apply');
+      const saved = readState(stateFile);
+      expect(saved.lastTickAt).not.to.equal('2020-01-01T00:00:00.000Z');
+      expect(saved.outcome).to.equal('package-skipped');
+      expect(saved.configs.owner.outcome).to.equal('not-running');
+    } finally {
+      process.exitCode = exitCode;
+      homeDir.remove();
     }
   });
 

@@ -241,12 +241,15 @@ export default class AutoUpdateCommand extends BaseCommand {
 
     // Each home holds its own config lease under its owner's UID.
     const peers = [];
+    let allowSharedPackage = this.environment.DASHMATE_AUTO_UPDATE_ALLOW_SHARED_PACKAGE === '1';
     for (const name of enabledTimerUsers()) {
       if (name === (this.account?.name ?? 'root')) {
         continue;
       }
-      const override = await readTimerHomeOverride(name, { execute, signal });
+      let environmentRead = false;
       try {
+        const override = await readTimerHomeOverride(name, { execute, signal });
+        environmentRead = true;
         if (name === 'root') {
           const { home, exists } = rootApplyHome({
             create: false, override: override ?? path.join(os.userInfo().homedir, '.dashmate'),
@@ -265,12 +268,14 @@ export default class AutoUpdateCommand extends BaseCommand {
         if (leases || error.code === AUTO_UPDATE_DEADLINE_EXCEEDED) {
           throw error;
         }
+        // A timer whose environment is unknown cannot authorize a shared replacement.
+        allowSharedPackage &&= environmentRead;
         peers.push({
           mode: 'off', veto: false, unknown: true, projects: [], foreign: [],
         });
       }
     }
-    return combineHomePlans([owner, ...peers], this.environment.DASHMATE_AUTO_UPDATE_ALLOW_SHARED_PACKAGE === '1');
+    return combineHomePlans([owner, ...peers], allowSharedPackage);
   }
 
   async authorizePackage(candidate, deadline) {
