@@ -74,6 +74,7 @@ serde_repr = { version = "0.1.7" }
 sha2 = { version = "0.10" }
 thiserror = { version = "2.0.17" }
 url = { version = "2.5", optional = true }
+percent-encoding = { version = "2.3", optional = true }
 # Consensus-critical exact pin: ICU 2.4 (Unicode 18) changes `format: "uri"` validity via `url` host parsing; see test should_refuse_a_format_uri_value_whose_host_holds_a_code_point_unassigned_in_unicode_17.
 icu_normalizer = { version = "=2.2.0", default-features = false, optional = true }
 icu_normalizer_data = { version = "=2.2.0", default-features = false, optional = true }
@@ -260,6 +261,7 @@ json-schema-validation = [
 validation-schema = [
   "platform-value-json",
   "dep:url",
+  "dep:percent-encoding",
   "dep:icu_normalizer",
   "dep:icu_normalizer_data",
   "dep:icu_properties",

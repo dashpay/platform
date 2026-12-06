@@ -10,7 +10,8 @@
 //! batch creates, replaces or deletes by value, at the protocol version of its block:
 //! - once with [`crate_reference`], which selects the crate as the shipped protocol versions
 //!   do, whatever the version tables select by then;
-//! - once with [`candidate`], which selects native code.
+//! - once with native code: [`registration_candidate`] for a registration,
+//!   [`document_candidate`] for a document.
 //!
 //! The inputs are a network's history as the public explorer serves it, fetched by the
 //! repository's `scripts/fetch_platform_history.py` into a directory with a subdirectory per
@@ -133,10 +134,11 @@ fn crate_reference(platform_version: &PlatformVersion) -> PlatformVersion {
     reference
 }
 
-/// The platform version that checks what `platform_version` checks through the `jsonschema`
-/// crate with native code instead. Today the native code of protocol version 15: its schema
-/// check at registration and its document check.
-fn candidate(platform_version: &PlatformVersion) -> PlatformVersion {
+/// The platform version that checks a document `platform_version` checks through the
+/// `jsonschema` crate with native code instead. Today the native code of protocol version 15:
+/// its document check, and its schema check at registration, which builds what that document
+/// check reads.
+fn document_candidate(platform_version: &PlatformVersion) -> PlatformVersion {
     let mut candidate = platform_version.clone();
     let schema = &mut candidate
         .dpp
@@ -149,7 +151,20 @@ fn candidate(platform_version: &PlatformVersion) -> PlatformVersion {
     candidate
 }
 
-/// Why [`candidate`] does not check a schema at registration as `platform_version` does, when
+/// The platform version that checks a schema at registration as `platform_version` does
+/// through the `jsonschema` crate, with native code: `check_document_type_schema` 2.
+fn registration_candidate(platform_version: &PlatformVersion) -> PlatformVersion {
+    let mut candidate = platform_version.clone();
+    candidate
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .check_document_type_schema = 2;
+    candidate
+}
+
+/// Why [`registration_candidate`] does not check a schema at registration as `platform_version` does, when
 /// it does not. Generation 0 of `try_from_schema` (protocol versions 1 to 8) calls the crate
 /// itself rather than through `check_document_type_schema`, and the native check knows no
 /// meta-schema before v3 (protocol version 14).
@@ -695,7 +710,7 @@ fn replay(network: &Network, report: &mut Report) {
                             &type_name,
                             properties,
                             &system,
-                            &candidate(platform_version),
+                            &document_candidate(platform_version),
                         ));
                     let compared = report.record(Check {
                         network: network.name.clone(),
@@ -790,7 +805,7 @@ fn registration(
                 ),
                 candidate_outcome: registration_outcome(
                     format,
-                    &candidate(platform_version),
+                    &registration_candidate(platform_version),
                     platform_version,
                 ),
             });

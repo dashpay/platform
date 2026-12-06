@@ -2365,6 +2365,7 @@ dependencies = [
  "num-cmp",
  "num_enum",
  "once_cell",
+ "percent-encoding",
  "platform-serialization",
  "platform-serialization-derive",
  "platform-value",
