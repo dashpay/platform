@@ -5,7 +5,8 @@ on:
 # proof transport, the browser timers, and `WasmVerifiedContext` going through
 # them. The workspace job builds natively and never reaches them, so their
 # `wasm-bindgen-test` tests run here, under Node.js. Relays are stubbed
-# through the global `fetch`; no test leaves loopback.
+# through the global `fetch`; no test leaves loopback. The job also builds
+# wasm-drive-verify's bindings for wasm32.
 jobs:
   wasm-tests:
     name: Rust wasm32 tests
@@ -60,3 +61,16 @@ jobs:
 
       - name: Test wasm-sdk on wasm32
         run: cargo test --locked -p wasm-sdk --target wasm32-unknown-unknown --lib
+
+      # The npm package's bindings, built as its release builds them up to the JS bundle: the
+      # crate, with the features of drive and dpp it selects, which no other crate here selects
+      # alone, linked into a wasm module, and that module through wasm-bindgen with the release's
+      # flags (packages/scripts/build-wasm.sh). Its JS tests run only where `yarn build`
+      # compiles it, which a change to drive or dpp alone does not start; the bundle they test
+      # changes with the package's own sources alone.
+      - name: Build the wasm-drive-verify bindings on wasm32
+        run: |
+          cargo build --locked -p wasm-drive-verify --target wasm32-unknown-unknown --lib
+          wasm-bindgen --typescript --target web --omit-default-module-path \
+            --out-dir "$RUNNER_TEMP/wasm-drive-verify" \
+            target/wasm32-unknown-unknown/debug/wasm_drive_verify.wasm

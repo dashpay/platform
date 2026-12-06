@@ -1,14 +1,19 @@
+import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Flags } from '@oclif/core';
+import readline from 'node:readline';
+import { Errors, Flags } from '@oclif/core';
+import { asValue } from 'awilix';
 import chalk from 'chalk';
 import { Listr } from 'listr2';
+import graceful from 'node-graceful';
 import semver from 'semver';
 
 import {
-  DASHMATE_VERSION, NETWORK_MAINNET, NETWORK_TESTNET, OUTPUT_FORMATS,
+  DASHMATE_VERSION, NETWORK_LOCAL, NETWORK_MAINNET, NETWORK_TESTNET, OUTPUT_FORMATS,
 } from '../constants.js';
 import ConfigBaseCommand from '../oclif/command/ConfigBaseCommand.js';
 import MuteOneLineError from '../oclif/errors/MuteOneLineError.js';
@@ -23,7 +28,51 @@ import {
 } from '../ssl/certificateReporting.js';
 import isEnvironmentFlagSet from '../util/isEnvironmentFlagSet.js';
 import isInteractiveSession from '../util/isInteractiveSession.js';
-import restartUpdatedNode from '../update/restartUpdatedNode.js';
+import quoteShellArgument from '../util/quoteShellArgument.js';
+import { INSTALL_METHODS } from '../update/detectInstallMethod.js';
+import restartUpdatedNode, { probeUpdatedNode } from '../update/restartUpdatedNode.js';
+import { CANDIDATE_STATE } from '../update/resolveUpdateCandidate.js';
+
+const APPLY_COMMAND = 'dashmate update --apply';
+
+/**
+ * @param {string|undefined} configName
+ * @return {string}
+ */
+function formatApplyCommand(configName) {
+  return configName ? `${APPLY_COMMAND} --config ${quoteShellArgument(configName)}` : APPLY_COMMAND;
+}
+
+/**
+ * @param {string} question
+ * @return {Promise<boolean>}
+ */
+function confirm(question) {
+  const output = process.stderr.isTTY ? process.stderr : process.stdout;
+  const prompt = readline.createInterface({ input: process.stdin, output });
+
+  return new Promise((resolve, reject) => {
+    prompt.once('SIGINT', () => {
+      reject(new Errors.ExitError(130));
+      prompt.close();
+    });
+    prompt.once('close', () => resolve(false));
+    prompt.question(`${question} [y/N] `, (answer) => {
+      resolve(/^y(es)?$/i.test(answer.trim()));
+      prompt.close();
+    });
+  });
+}
+
+/**
+ * @param {string} message
+ * @return {Promise<void>}
+ */
+function writeBeforeExit(message) {
+  return new Promise((resolve) => {
+    process.stderr.write(`${message}\n`, resolve);
+  });
+}
 
 /**
  * Networks whose certificate has to be publicly trusted. Local and devnet nodes
@@ -31,7 +80,123 @@ import restartUpdatedNode from '../update/restartUpdatedNode.js';
  */
 const GATED_NETWORKS = [NETWORK_MAINNET, NETWORK_TESTNET];
 
-function assertTrustedHomeContents(directory) {
+const RESERVED_HOME_ENTRIES = new Set([
+  'config.json',
+  '.config.json.lock',
+  '.update-restart.lock',
+  '.env',
+  'service-configs',
+]);
+
+const RESERVED_CONFIG_FILES = new Set([
+  'dynamic-compose.yml',
+  'service.env',
+  'core/dash.conf',
+  'core/insight/dashcore-node.json',
+  'core/tor/torrc',
+  'platform/drive/abci/logger.env',
+  'platform/drive/tenderdash/config.toml',
+  'platform/drive/tenderdash/genesis.json',
+  'platform/drive/tenderdash/node_key.json',
+  'platform/gateway/_zerossl_validation.yaml',
+  'platform/gateway/envoy.yaml',
+  'platform/gateway/rate_limiter/rate_limiter.yaml',
+  'platform/gateway/rate_limiter/statsd_exporter.yaml',
+]);
+
+const RESERVED_CONFIG_PREFIXES = [
+  'platform/gateway/ssl/',
+  'platform/gateway/lego/',
+];
+
+/**
+ * Collect configured service log file paths inside the Dashmate home so root
+ * apply can permit mode 0666 log outputs created by node startup without
+ * loosening checks on configuration, locks, or rendered service templates.
+ *
+ * @param {string} home
+ * @return {Set<string>}
+ */
+function collectAllowedWritableLogPaths(home) {
+  const allowed = new Set();
+  const configFilePath = path.join(home, 'config.json');
+  const configStats = fs.lstatSync(configFilePath, { throwIfNoEntry: false });
+  // eslint-disable-next-line no-bitwise
+  if (!configStats?.isFile?.() || configStats.uid !== 0 || (configStats.mode & 0o022)) {
+    return allowed;
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(configFilePath, 'utf8'));
+  } catch {
+    return allowed;
+  }
+
+  const configs = parsed?.configs;
+  if (!configs || typeof configs !== 'object') {
+    return allowed;
+  }
+
+  const configNames = new Set(Object.keys(configs));
+  const addCandidate = (rawPath) => {
+    if (typeof rawPath !== 'string' || rawPath.trim() === '') {
+      return;
+    }
+    const resolved = path.isAbsolute(rawPath)
+      ? path.resolve(rawPath)
+      : path.resolve(home, rawPath);
+    const relative = path.relative(home, resolved);
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+      return;
+    }
+    const segments = relative.split(path.sep);
+    const [topLevel, ...rest] = segments;
+    if (RESERVED_HOME_ENTRIES.has(topLevel)) {
+      return;
+    }
+    if (configNames.has(topLevel)) {
+      const configRelative = rest.join('/');
+      if (!configRelative
+        || RESERVED_CONFIG_FILES.has(configRelative)
+        || RESERVED_CONFIG_PREFIXES.some((prefix) => configRelative.startsWith(prefix))) {
+        return;
+      }
+    }
+    allowed.add(resolved);
+  };
+
+  for (const cfg of Object.values(configs)) {
+    if (!cfg || typeof cfg !== 'object') {
+      continue;
+    }
+    addCandidate(cfg.core?.log?.filePath);
+    if (cfg.platform?.enable) {
+      const abciLogs = cfg.platform.drive?.abci?.logs;
+      if (abciLogs && typeof abciLogs === 'object') {
+        for (const logger of Object.values(abciLogs)) {
+          if (logger?.destination !== 'stdout' && logger?.destination !== 'stderr') {
+            addCandidate(logger?.destination);
+          }
+        }
+      }
+      const gatewayLogs = cfg.platform.gateway?.log?.accessLogs;
+      if (Array.isArray(gatewayLogs)) {
+        for (const log of gatewayLogs) {
+          if (log?.type === 'file') {
+            addCandidate(log?.path);
+          }
+        }
+      }
+      addCandidate(cfg.platform.drive?.tenderdash?.log?.path);
+      addCandidate(cfg.platform.dapi?.rsDapi?.logs?.accessLogPath);
+    }
+  }
+
+  return allowed;
+}
+
+function assertTrustedHomeContents(directory, allowedWritableLogPaths) {
   for (const name of fs.readdirSync(directory)) {
     const entry = path.join(directory, name);
     const stats = fs.lstatSync(entry, { throwIfNoEntry: false });
@@ -46,11 +211,11 @@ function assertTrustedHomeContents(directory) {
       throw new Error(`Dashmate home entry ${entry} belongs to uid ${stats.uid}. Run dashmate as that user.`);
     }
     // eslint-disable-next-line no-bitwise
-    if (stats.mode & 0o022) {
+    if ((stats.mode & 0o022) && !(stats.isFile() && allowedWritableLogPaths.has(entry))) {
       throw new Error(`Dashmate home entry ${entry} allows writes by other users.`);
     }
     if (stats.isDirectory()) {
-      assertTrustedHomeContents(entry);
+      assertTrustedHomeContents(entry, allowedWritableLogPaths);
     }
   }
 }
@@ -95,7 +260,7 @@ function rootApplyHome() {
 
   // Initialization may migrate every config, so check the existing service
   // files and legacy data as well as the top-level config and lock directories.
-  assertTrustedHomeContents(home);
+  assertTrustedHomeContents(home, collectAllowedWritableLogPaths(home));
 
   return home;
 }
@@ -115,6 +280,12 @@ export default class UpdateCommand extends ConfigBaseCommand {
     ...ConfigBaseCommand.flags,
     apply: Flags.boolean({
       description: 'apply the installed dashmate version with a DKG-safe restart if needed',
+      exclusive: ['upgrade'],
+      default: false,
+    }),
+    upgrade: Flags.boolean({
+      description: 'upgrade dashmate within its current major version, then apply it',
+      exclusive: ['apply'],
       default: false,
     }),
     format: Flags.string({
@@ -135,17 +306,24 @@ export default class UpdateCommand extends ConfigBaseCommand {
   };
 
   async init() {
-    // Keep the ordinary update on the base command's initialization path.
-    if (this.argv?.some((arg) => arg === '--apply' || arg.startsWith('--apply='))) {
+    this.handoffEnvironment = { ...process.env };
+    const packageFlag = this.argv?.some((arg) => /^--(?:apply|upgrade)(?:=|$)/.test(arg));
+    const terminal = process.stdin.isTTY === true && process.stdout.isTTY === true;
+    if (packageFlag || terminal) {
       const { flags } = await this.parse(this.constructor);
       this.parsedFlags = flags;
 
-      if (flags.apply && process.geteuid?.() === 0) {
-        const home = rootApplyHome();
-        await super.init({
-          loadDotenv: false,
-          environment: { ...process.env, DASHMATE_HOME_DIR: home },
-        });
+      const expectedVersion = process.env.DASHMATE_EXPECTED_VERSION;
+      if (flags.apply && expectedVersion && expectedVersion !== DASHMATE_VERSION) {
+        throw new Error(
+          `Expected dashmate ${expectedVersion} after package upgrade, but ${DASHMATE_VERSION} started instead.`,
+        );
+      }
+
+      if ((flags.apply || flags.upgrade || isInteractiveSession({ flags }))
+        && (process.geteuid?.() ?? process.getuid?.()) === 0) {
+        this.handoffEnvironment.DASHMATE_HOME_DIR = rootApplyHome();
+        await super.init({ loadDotenv: false, environment: this.handoffEnvironment });
         return;
       }
     }
@@ -153,14 +331,18 @@ export default class UpdateCommand extends ConfigBaseCommand {
     await super.init();
   }
 
+  get isApplying() {
+    return this.parsedFlags?.apply || this.parsedFlags?.upgrade || this.applyRequested;
+  }
+
   async catch(error) {
-    if (!this.parsedFlags?.apply) {
+    if (!this.isApplying) {
       await super.catch(error);
     }
   }
 
   async finally(error) {
-    if (!this.parsedFlags?.apply) {
+    if (!this.isApplying) {
       return super.finally(error);
     }
 
@@ -187,16 +369,20 @@ export default class UpdateCommand extends ConfigBaseCommand {
       process.stderr.write(`${failure.message}\n`);
     }
     if (this.parsedFlags.format === OUTPUT_FORMATS.JSON) {
-      const versionHint = semver.valid(process.env.DASHMATE_UPDATED_FROM);
+      const versionHint = this.parsedFlags.apply
+        ? semver.valid(process.env.DASHMATE_UPDATED_FROM)
+        : null;
       const previousVersion = versionHint && !semver.eq(versionHint, DASHMATE_VERSION)
         ? versionHint
         : null;
+      const packageUpgraded = this.parsedFlags.apply
+        && (Boolean(previousVersion) || isEnvironmentFlagSet(process.env.DASHMATE_PACKAGE_UPGRADED));
       this.log(JSON.stringify({
         ok,
         dashmate: {
           version: DASHMATE_VERSION,
           previousVersion,
-          package: previousVersion ? 'upgraded' : 'not-requested',
+          package: this.packageOutcome ?? (packageUpgraded ? 'upgraded' : 'not-requested'),
         },
         images: this.appliedImages ?? [],
         node,
@@ -250,8 +436,10 @@ export default class UpdateCommand extends ConfigBaseCommand {
         checkConfigBeforeStop: () => {
           // The lease covers the stop and start only. A writer holding it at
           // this point must not make the restart wait past the safe window.
-          repository.acquire({ wait: false });
-          holdsRestartConfigLock = true;
+          if (!holdsRestartConfigLock) {
+            repository.acquire({ wait: false });
+            holdsRestartConfigLock = true;
+          }
           let currentDigest;
           try {
             currentDigest = configDigest(repository);
@@ -276,6 +464,206 @@ export default class UpdateCommand extends ConfigBaseCommand {
     }
   }
 
+  async offerUpdate(config, { docker, dockerCompose, candidate, isDeb }) {
+    const serviceList = config.get('network') === NETWORK_LOCAL
+      ? []
+      : this.container.resolve('getServiceList')(config);
+    let status;
+    try {
+      status = await probeUpdatedNode(config, docker, dockerCompose, serviceList);
+    } catch (e) {
+      process.stderr.write(`Could not check the running helper. ${e.message}\n`);
+    }
+
+    const restart = `restart ${config.getName()}? The restart waits for a DKG-safe window.`;
+    if (candidate.state === CANDIDATE_STATE.UPDATE_AVAILABLE) {
+      const version = candidate.installableVersion;
+      const major = semver.major(version);
+      const offered = isDeb ? `the newest ${major}.x, currently ${version}` : version;
+      const warning = major === semver.major(DASHMATE_VERSION)
+        ? ''
+        : 'Warning: This upgrades dashmate to a new major version.\n';
+      return confirm(`dashmate ${DASHMATE_VERSION} → ${offered} from ${isDeb ? 'apt' : 'npm'}.\n`
+        + `${warning}Upgrade dashmate, then ${restart}`);
+    }
+
+    if (isDeb && candidate.state === CANDIDATE_STATE.UP_TO_DATE) {
+      process.stderr.write('The current apt lists show no newer dashmate. Run dashmate update --upgrade to refresh them.\n');
+    }
+
+    if (status?.state === 'skipped') {
+      process.stderr.write(`${status.message}\n`);
+    }
+    if (status === null) {
+      this.applyRequested = await confirm(`Apply dashmate ${DASHMATE_VERSION} and ${restart}`);
+    }
+    return false;
+  }
+
+  async handOff(version, flags) {
+    const argv = [process.argv[1], 'update', '--apply', '--config', this.applyConfigName];
+    if (flags.format) {
+      argv.push('--format', flags.format);
+    }
+    for (const name of ['verbose', 'non-interactive', 'skip-certificate-check']) {
+      if (flags[name]) {
+        argv.push(`--${name}`);
+      }
+    }
+
+    let exitCode;
+    try {
+      exitCode = await new Promise((resolve, reject) => {
+        const child = childProcess.spawn(process.execPath, argv, {
+          stdio: 'inherit',
+          env: {
+            ...this.handoffEnvironment,
+            DASHMATE_HOME_DIR: path.resolve(this.container.resolve('homeDir').getPath()),
+            DASHMATE_UPDATED_FROM: DASHMATE_VERSION,
+            DASHMATE_EXPECTED_VERSION: version,
+            DASHMATE_PACKAGE_UPGRADED: '1',
+          },
+        });
+        this.applyChild = child;
+        child.once('error', reject);
+        child.once('exit', resolve);
+      });
+    } catch {
+      await writeBeforeExit(`dashmate is now ${version}; run ${formatApplyCommand(this.applyConfigName)}`);
+    }
+
+    this.applyChild = undefined;
+    process.exit(exitCode ?? 1);
+  }
+
+  reportCandidate(candidate, approvedMajor, configName) {
+    if (candidate.state === CANDIDATE_STATE.UNKNOWN) {
+      process.stderr.write(`${candidate.message}.\n${candidate.updateInstructions}\nRun ${formatApplyCommand(configName)} after upgrading manually.\n`);
+      return 'unknown';
+    }
+    if (candidate.state === CANDIDATE_STATE.UP_TO_DATE) {
+      return 'up-to-date';
+    }
+    if (semver.major(candidate.installableVersion) !== approvedMajor) {
+      process.stderr.write(`Dashmate ${candidate.installableVersion} is available. Install this new major version from a terminal with dashmate update.\n`);
+      return 'failed';
+    }
+
+    return null;
+  }
+
+  async prepareUpdate(config, {
+    docker, dockerCompose, explicit, flags, interactive,
+  }) {
+    const {
+      detectInstallMethod, resolveUpdateCandidate, ensureRootAccess, refreshAptLists, upgradePackage,
+    } = this.container.resolve('packageUpdater');
+    const installMethod = await detectInstallMethod();
+    const isDeb = installMethod.method === INSTALL_METHODS.DEB;
+    // Only the terminal offer uses cached apt lists. An explicit deb upgrade can refresh first.
+    let candidate = explicit && isDeb ? null : await resolveUpdateCandidate({ installMethod });
+
+    if (!explicit && !await this.offerUpdate(config, {
+      docker, dockerCompose, candidate, isDeb,
+    })) {
+      return true;
+    }
+
+    this.applyRequested = explicit;
+    process.exitCode = 1;
+    const approvedMajor = explicit
+      ? semver.major(DASHMATE_VERSION)
+      : semver.major(candidate.installableVersion);
+    const recoveryCommand = formatApplyCommand(config.getName());
+    if (!isDeb) {
+      this.packageOutcome = this.reportCandidate(candidate, approvedMajor, config.getName());
+      if (this.packageOutcome) {
+        return explicit;
+      }
+    }
+
+    assert(!this.container.resolve('configFile').isChanged(), 'Config changed before the package upgrade');
+    this.container.resolve('configFileRepository').release();
+    this.holdsConfigLock = false;
+
+    let rootAccess = null;
+    if (isDeb) {
+      try {
+        rootAccess = await ensureRootAccess({ interactive });
+      } catch (e) {
+        process.stderr.write(`${e.message}\nRun ${recoveryCommand} after upgrading manually.\n`);
+        this.packageOutcome = 'failed';
+        return explicit;
+      }
+    }
+
+    if (isDeb) {
+      const refresh = await refreshAptLists({ rootAccess });
+      if (refresh.state !== 'refreshed') {
+        const details = ['apt-update (package unchanged)', refresh.message, refresh.output,
+          ...refresh.instructions].filter(Boolean).join('\n');
+        process.stderr.write(`${details}\n`);
+        this.packageOutcome = 'unknown';
+        return explicit;
+      }
+      candidate = await resolveUpdateCandidate({ installMethod });
+      this.packageOutcome = this.reportCandidate(candidate, approvedMajor, config.getName());
+      if (this.packageOutcome) {
+        return explicit;
+      }
+      try {
+        rootAccess = await ensureRootAccess({
+          interactive,
+          expectedDebVersion: candidate.packageVersion,
+        });
+      } catch (e) {
+        process.stderr.write(`${e.message}\nRun ${recoveryCommand} after upgrading manually.\n`);
+        this.packageOutcome = 'failed';
+        return explicit;
+      }
+    }
+
+    // Wait for replacement to finish. Once the apply child exists it owns cancellation.
+    graceful.clear();
+    ['SIGINT', 'SIGTERM', 'SIGHUP'].forEach((signal) => {
+      process.on(signal, () => {
+        this.applyChild?.kill(signal);
+      });
+    });
+    let installed;
+    try {
+      installed = await upgradePackage({
+        installMethod: installMethod.method,
+        version: candidate.installableVersion,
+        expectedDebVersion: isDeb ? candidate.packageVersion : null,
+        binPath: installMethod.binPath,
+        npmGlobalPrefix: installMethod.evidence?.npmGlobalPrefix,
+        registryUrl: candidate.details?.registryUrl,
+        rootAccess,
+      });
+    } catch (e) {
+      await writeBeforeExit(`${e.step ?? 'package upgrade'} (package ${e.packageState ?? 'uncertain'})\n`
+        + `${e.message}\nRun ${recoveryCommand} after recovering the installation.`);
+      process.exit(1);
+      return false;
+    }
+
+    await this.handOff(installed.version, flags);
+    return false;
+  }
+
+  reloadConfigForApply(name) {
+    const repository = this.container.resolve('configFileRepository');
+    repository.acquire();
+    this.holdsConfigLock = true;
+    const { configFile } = repository.readAndMigrate({}, (migratedConfigs) => {
+      migratedConfigs.forEach(this.container.resolve('writeConfigTemplates'));
+    });
+    const config = configFile.getConfig(name);
+    this.container.register({ configFile: asValue(configFile), config: asValue(config) });
+    return config;
+  }
+
   /**
    * @param {Object} args
    * @param {Object} flags
@@ -283,7 +671,6 @@ export default class UpdateCommand extends ConfigBaseCommand {
    * @param {Config} config
    * @param {updateNode} updateNode
    * @param {checkGatewayCertificate} checkGatewayCertificate
-   * @param {gatewayCertificateTask} gatewayCertificateTask
    * @param {DockerCompose} dockerCompose
    * @param {RenewalRecordRepository} renewalRecordRepository
    * @param {assertPlatformCanStart} assertPlatformCanStart
@@ -296,17 +683,45 @@ export default class UpdateCommand extends ConfigBaseCommand {
     config,
     updateNode,
     checkGatewayCertificate,
-    gatewayCertificateTask,
     dockerCompose,
     renewalRecordRepository,
     assertPlatformCanStart,
   ) {
-    const {
-      apply,
-      format,
-      verbose: isVerbose,
-    } = flags;
+    const interactive = isInteractiveSession({ flags });
+    if (flags.upgrade || (!flags.apply && interactive)) {
+      this.applyConfigName = config.getName();
+      if (!await this.prepareUpdate(config, {
+        docker, dockerCompose, explicit: flags.upgrade, flags, interactive,
+      })) {
+        return;
+      }
+    }
 
+    // Another command could have written config while the package step held no lock.
+    const selectedConfig = !this.holdsConfigLock && this.applyRequested
+      ? this.reloadConfigForApply(config.getName())
+      : config;
+
+    await this.updateNodeSoftware(selectedConfig, {
+      flags,
+      docker,
+      updateNode,
+      checkGatewayCertificate,
+      // The task captures the config file when it is resolved.
+      gatewayCertificateTask: this.container.resolve('gatewayCertificateTask'),
+      dockerCompose,
+      renewalRecordRepository,
+      assertPlatformCanStart,
+      interactive,
+    });
+  }
+
+  async updateNodeSoftware(config, {
+    flags, docker, updateNode, checkGatewayCertificate, gatewayCertificateTask, dockerCompose,
+    renewalRecordRepository, assertPlatformCanStart, interactive,
+  }) {
+    const { format, verbose: isVerbose } = flags;
+    const apply = flags.apply || this.applyRequested;
     if (apply) {
       this.applyConfigName = config.getName();
     }
@@ -316,8 +731,6 @@ export default class UpdateCommand extends ConfigBaseCommand {
 
     const isGated = config.get('platform.enable') === true
       && GATED_NETWORKS.includes(config.get('network'));
-
-    const interactive = isInteractiveSession({ flags });
 
     // A node whose Platform part is not set up (after `reset --platform
     // --hard`) is set up before it is updated, and setup obtains the
@@ -560,7 +973,8 @@ export default class UpdateCommand extends ConfigBaseCommand {
       const certificateFailed = preStopCertificate
         ? preStopCertificate.status === CERTIFICATE_STATUS.INVALID
         : unresolved !== undefined;
-      process.exitCode = certificateFailed ? 1 : 0;
+      const packageFailed = this.packageOutcome === 'unknown' || this.packageOutcome === 'failed';
+      process.exitCode = certificateFailed || packageFailed ? 1 : 0;
 
       return;
     }
