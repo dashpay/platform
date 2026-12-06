@@ -175,9 +175,10 @@ impl IdentityWallet {
         // now, before a lock is broadcast: a registration whose keys it refuses is charged to
         // the lock. From protocol version 16 it refuses a lasting classical master key.
         // - A new lock is checked here, before it is funded.
-        // - A resumed lock that is only built, never broadcast, is checked here too, as
-        //   resolving it broadcasts it. The refusal names the lock as held: it stays tracked
-        //   for a resume.
+        // - A resumed lock still recorded as `Built`, with no broadcast recorded, is checked
+        //   here too, as resolving it may broadcast it. `Built` does not prove the lock never
+        //   reached the network (recovery can find a proof for one), so the refusal names the
+        //   lock as held: it stays tracked for a resume.
         // - A resumed lock already broadcast is checked below, inside the funded-lock phase,
         //   where a refusal leaves the lock held as well.
         match &funding {
