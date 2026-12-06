@@ -479,6 +479,38 @@ describe('Dash - Client', function suite() {
       expect(transportMock.sendTransaction).to.not.have.been.called();
     });
 
+    it('should join the discovery pass a running sync started', async function it() {
+      const worker = account.getWorker('IdentitySyncWorker');
+      const lookups = transportMock.getIdentityByPublicKeyHash;
+
+      // The lookups of one pass on their own
+      lookups.resetHistory();
+      await worker.execute();
+      const onePass = lookups.callCount;
+      expect(onePass).to.be.greaterThan(0);
+
+      // A background sync whose lookups wait until the registration has asked for its slot
+      lookups.resetHistory();
+      let release: () => void = () => {};
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      lookups.callsFake(async () => {
+        await gate;
+        const error: any = new Error('Identity not found');
+        error.code = 5;
+        throw error;
+      });
+      const discover = this.sinon.spy(worker, 'discover');
+
+      const background = worker.execWorker();
+      const registration = client.platform.identities.register(200000);
+      setTimeout(release, 200);
+      await Promise.all([background, registration]);
+
+      // One pass served both
+      expect(discover).to.have.been.calledOnce();
+      expect(lookups.callCount).to.equal(onePass);
+    });
+
     it('should give concurrent registrations of one account their own identity indexes', async () => {
       const accountIdentitiesCountBeforeTest = account.identities.getIdentityIds().length;
 

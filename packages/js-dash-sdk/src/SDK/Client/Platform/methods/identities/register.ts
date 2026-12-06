@@ -99,6 +99,12 @@ function withAssetLock(error: unknown, assetLock: RegistrationAssetLock): unknow
  * registration. The identity index is chosen only after a discovery pass completed: a failed
  * identity lookup refuses the registration before anything is funded.
  *
+ * Discovery looks the master keys of each identity index up through DAPI without proofs. A faulty
+ * node's false "not found" can put the new ML_DSA_65 identity on an index that already holds a
+ * secp256k1 one; both identities stay controlled by the mnemonic. The next honest sync finds both
+ * and reports the index as in conflict, after which identity sync and `getUnusedIdentityIndex`
+ * refuse until the conflict is resolved by hand.
+ *
  * Once the asset lock is broadcast, its funds can only be spent with the one-time private key
  * made for it, which is not persisted. Errors fall into two kinds:
  *

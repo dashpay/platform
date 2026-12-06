@@ -13,6 +13,8 @@ Parameters:
 
 **Before funding**: registration is refused, before the asset lock is created, without a `platformProofVerifier` (the identity create's broadcast needs it), and on a network whose protocol version this SDK does not know. That version is the `driveProtocolVersion` option when given; otherwise it is what the network reports through `getStatus`, which no proof backs. Pin `driveProtocolVersion` to register with keys for a version you trust.
 
+**How the identity index is chosen**: the index is the lowest one no identity of the wallet is known at, after an identity discovery pass has completed (a failed pass refuses the registration before anything is funded). Discovery looks each index's master keys up through DAPI, without proofs. A faulty node that falsely answers "not found" can therefore put the new `ML_DSA_65` identity on an index that already holds a `secp256k1` one. Both identities stay controlled by the mnemonic. The next honest sync then finds both and reports the index as in conflict, and from then on identity sync and `getUnusedIdentityIndex` (so registration too) refuse until the conflict is resolved by hand.
+
 **Errors after the asset lock is broadcast**: the lock's funds can only be spent with the one-time private key made for it, which is not persisted.
 
 - An error before the network confirms the identity create (broadcasting the asset lock, proving it, building or broadcasting the identity create, or waiting for its result) carries the lock as `error.assetLock`: `{ transaction, privateKey, outputIndex, identityId }`. The property is not enumerable, so a logged error does not print the key. A thrown value that cannot carry it is wrapped in an `Error` whose `cause` it is.
