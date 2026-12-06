@@ -247,6 +247,22 @@ describe('Identities#getIdentityPrivateKeyByIndex', function suite() {
     expect(restored.wallet.walletId).to.equal(walletId);
   });
 
+  it('should keep a mainnet wallet\'s keys when it is initialized again without a network', async () => {
+    const identities = identitiesOf({ mnemonic: MNEMONIC, network: 'mainnet' });
+    const classicalMasterKey = () => identities.getIdentityHDKeyByIndex(0, 0).privateKey.toString();
+    const mlDsaKey = () => identities.getIdentityPrivateKeyByIndex(0, 0, KeyType.ML_DSA_65);
+    const expectedClassical = classicalMasterKey();
+    const expectedMlDsa = await mlDsaKey();
+
+    identities.wallet.fromSeed(new Mnemonic(MNEMONIC).toSeed('').toString('hex'));
+    expect(classicalMasterKey()).to.equal(expectedClassical);
+    expect(await mlDsaKey()).to.deep.equal(expectedMlDsa);
+
+    identities.wallet.fromMnemonic(MNEMONIC);
+    expect(classicalMasterKey()).to.equal(expectedClassical);
+    expect(await mlDsaKey()).to.deep.equal(expectedMlDsa);
+  });
+
   it('should build a generated testnet wallet as before', () => {
     const { wallet } = identitiesOf({ network: 'testnet' });
     const root = mnemonicToHDPrivateKey(wallet.mnemonic, 'testnet', '');

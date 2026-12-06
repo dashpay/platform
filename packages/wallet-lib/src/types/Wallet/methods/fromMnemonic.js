@@ -21,7 +21,10 @@ module.exports = function fromMnemonic(mnemonic, network, passphrase = '') {
   // As we do not require the mnemonic except in this.exportWallet
   // users of wallet-lib are free to clear this prop at anytime.
   this.mnemonic = trimmedMnemonic;
-  this.HDPrivateKey = mnemonicToHDPrivateKey(trimmedMnemonic, network, passphrase);
+  // Without a network, the wallet's own: an initialization again with the mnemonic alone keeps
+  // the root's network label, which decides the identity key path and the wallet id
+  const rootNetwork = network === undefined ? this.network : network;
+  this.HDPrivateKey = mnemonicToHDPrivateKey(trimmedMnemonic, rootNetwork, passphrase);
   // The seed the root above is made from (`Mnemonic#toHDPrivateKey` is
   // `HDPrivateKey.fromSeed(this.toSeed(passphrase))`), from the same mnemonic and passphrase.
   setBIP39Seed(this, new Mnemonic(trimmedMnemonic).toSeed(passphrase));
