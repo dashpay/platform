@@ -369,6 +369,7 @@ impl PlatformWallet {
                     }
                     None => requested_recipient,
                 }
+>>>>>>> 0da01da676 (fix(platform-wallet): restore current base compatibility)
             }
             _ => requested_recipient,
         };
