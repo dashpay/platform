@@ -2,8 +2,10 @@
 //!
 //! A `P2pqsh` address is the tagged hash, as BIP-340 defines one and as a `P2pqkh` address is,
 //! of a threshold, the number of keys, and for each key its key type and the hash of its public
-//! key, under the tag [`P2PQSH_HASH_DOMAIN_TAG`]. The hash of a key is a tagged hash too, under
-//! [`P2PQSH_KEY_HASH_DOMAIN_TAG`]. A spend is authorized by the signatures of exactly
+//! key, under the tag `DASH_PLATFORM_P2PQSH`. The hash of a key is a tagged hash too, under
+//! `DASH_PLATFORM_P2PQSH_KEY`. Both come from `dashcore-crypto`
+//! (`dashcore_crypto::platform_address`), so a wallet computes an address with the code a node
+//! checks it with; the tests below pin them at this level. A spend is authorized by the signatures of exactly
 //! `threshold` keys of the set. It is what replaces `P2sh`, which on Platform only ever means a
 //! multisig: there is no script.
 //!
@@ -43,36 +45,12 @@ use crate::address_funds::PlatformAddress;
 use crate::identity::KeyType;
 use crate::util::{ml_dsa_65, slh_dsa_sha2_128s};
 use crate::ProtocolError;
-use dashcore::hashes::{sha256, sha256t, HashEngine};
+use dashcore_crypto::platform_address::{P2pqshHash, P2pqshKeyHash};
 use platform_version::version::PlatformVersion;
 use std::collections::BTreeSet;
 
 /// The size of the hash of a `P2pqsh` address, and of the hash of each key of its set.
 pub const P2PQSH_HASH_SIZE: usize = 32;
-
-/// The tag of the tagged hash a `P2pqsh` address is.
-pub const P2PQSH_HASH_DOMAIN_TAG: &[u8] = b"DASH_PLATFORM_P2PQSH";
-
-/// The tag of the tagged hash of a key of a set.
-pub const P2PQSH_KEY_HASH_DOMAIN_TAG: &[u8] = b"DASH_PLATFORM_P2PQSH_KEY";
-
-/// The tagged hash engine of a `P2pqsh` address: SHA-256 started on the hash of
-/// [`P2PQSH_HASH_DOMAIN_TAG`], twice, a block computed when this is compiled.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct P2pqshHashTag;
-
-impl sha256t::Tag for P2pqshHashTag {
-    const MIDSTATE: sha256::Midstate = sha256::Midstate::hash_tag(P2PQSH_HASH_DOMAIN_TAG);
-}
-
-/// The tagged hash engine of a key of a set: SHA-256 started on the hash of
-/// [`P2PQSH_KEY_HASH_DOMAIN_TAG`], twice, a block computed when this is compiled.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct P2pqshKeyHashTag;
-
-impl sha256t::Tag for P2pqshKeyHashTag {
-    const MIDSTATE: sha256::Midstate = sha256::Midstate::hash_tag(P2PQSH_KEY_HASH_DOMAIN_TAG);
-}
 
 /// The start of the context string a key of a set signs under. The context string is this
 /// followed by the hash of the address of the set ([`AddressKeySet::sign`]), so that it names
@@ -192,19 +170,10 @@ pub struct AddressKeySetKey {
 pub struct AddressKeySet {
     threshold: u8,
     keys: Vec<AddressKeySetKey>,
-}
-
-/// The tagged hash, under [`P2PQSH_HASH_DOMAIN_TAG`], of `threshold` and `key_count` as one
-/// byte each, and for each of `keys` the number of its key type as one byte followed by its key
-/// hash.
-fn set_hash(threshold: u8, key_count: u8, keys: &[AddressKeySetKey]) -> [u8; P2PQSH_HASH_SIZE] {
-    let mut engine = sha256t::Hash::<P2pqshHashTag>::engine();
-    engine.input(&[threshold, key_count]);
-    for key in keys {
-        engine.input(&[key.key_type as u8]);
-        engine.input(&key.key_hash);
-    }
-    sha256t::Hash::from_engine(engine).to_byte_array()
+    /// The hash of the address, computed by [`Self::new`]: the library refuses a set of more
+    /// keys than a byte counts, so the hash is taken where an error can be returned, and
+    /// [`Self::hash`] is a read.
+    hash: [u8; P2PQSH_HASH_SIZE],
 }
 
 impl AddressKeySet {
@@ -261,7 +230,12 @@ impl AddressKeySet {
                 "a P2PQSH key set of threshold {threshold} has a largest witness of {witness_size} bytes, more than a state transition holds ({max_size} bytes): some {threshold} of its keys could never spend its credits"
             )));
         }
-        Ok(Self { threshold, keys })
+        let hash = Self::hash_of_keys(threshold, &keys)?;
+        Ok(Self {
+            threshold,
+            keys,
+            hash,
+        })
     }
 
     /// Holds a set of `key_count` keys to the size a set may have, from one key to
@@ -348,8 +322,8 @@ impl AddressKeySet {
     }
 
     /// The hash a set commits to for `public_key` of `key_type`: the tagged hash, under
-    /// [`P2PQSH_KEY_HASH_DOMAIN_TAG`], of the number of the key type as one byte followed by
-    /// the encoded public key.
+    /// `DASH_PLATFORM_P2PQSH_KEY`, of the number of the key type as one byte followed by the
+    /// encoded public key.
     ///
     /// # Errors
     /// `AddressWitnessError` when a set may not hold the key type, or when `public_key` does
@@ -367,10 +341,7 @@ impl AddressKeySet {
                 public_key.len()
             )));
         }
-        let mut engine = sha256t::Hash::<P2pqshKeyHashTag>::engine();
-        engine.input(&[key_type as u8]);
-        engine.input(public_key);
-        Ok(sha256t::Hash::from_engine(engine).to_byte_array())
+        Ok(P2pqshKeyHash::from_public_key(key_type as u8, public_key).to_byte_array())
     }
 
     /// The number of bytes a node hashes for the key hash of a public key of
@@ -387,12 +358,11 @@ impl AddressKeySet {
         2 + self.keys.len() * (1 + P2PQSH_HASH_SIZE)
     }
 
-    /// The hash of the address of this set: the tagged hash, under
-    /// [`P2PQSH_HASH_DOMAIN_TAG`], of the threshold as one byte, the number of keys as one
-    /// byte, and for each key the number of its key type as one byte followed by its key hash.
+    /// The hash of the address of this set: the tagged hash, under `DASH_PLATFORM_P2PQSH`, of
+    /// the threshold as one byte, the number of keys as one byte, and for each key the number
+    /// of its key type as one byte followed by its key hash.
     pub fn hash(&self) -> [u8; P2PQSH_HASH_SIZE] {
-        // `new` holds the number of keys to `max_p2pqsh_keys`, a byte.
-        set_hash(self.threshold, self.keys.len() as u8, &self.keys)
+        self.hash
     }
 
     /// The hash of the address of the set of `threshold` and `keys`, as [`Self::hash`] gives
@@ -406,13 +376,23 @@ impl AddressKeySet {
         threshold: u8,
         keys: &[AddressKeySetKey],
     ) -> Result<[u8; P2PQSH_HASH_SIZE], ProtocolError> {
-        let key_count = u8::try_from(keys.len()).map_err(|_| {
-            ProtocolError::AddressWitnessError(format!(
-                "a P2PQSH key set of {} keys has no address: its number of keys is hashed as one byte",
-                keys.len()
-            ))
-        })?;
-        Ok(set_hash(threshold, key_count, keys))
+        let keys: Vec<(u8, P2pqshKeyHash)> = keys
+            .iter()
+            .map(|key| {
+                (
+                    key.key_type as u8,
+                    P2pqshKeyHash::from_byte_array(key.key_hash),
+                )
+            })
+            .collect();
+        P2pqshHash::from_key_hashes(threshold, &keys)
+            .map(|hash| hash.to_byte_array())
+            .map_err(|error| {
+                ProtocolError::AddressWitnessError(format!(
+                    "a P2PQSH key set of {} keys has no address: its number of keys is hashed as one byte ({error})",
+                    error.0
+                ))
+            })
     }
 
     /// The `P2pqsh` address of this set.
