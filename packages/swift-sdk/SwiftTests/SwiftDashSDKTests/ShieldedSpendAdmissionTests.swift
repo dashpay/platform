@@ -211,7 +211,7 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
             withdrawWithPlan: { h, w, _, _, _, _, _, _ in
                 r.enter("withdrawWithPlan", handle: h, walletId: w)
             },
-            identityCreateFromPool: { h, w, _, _, _, _, _, _, _, _, outIdentityId in
+            identityCreateFromPool: { h, w, _, _, _, _, _, _, _, _, _, outIdentityId in
                 let result = r.enter("identityCreateFromPool", handle: h, walletId: w)
                 if let outIdentityId {
                     UnsafeMutableRawBufferPointer(start: outIdentityId, count: 32)

@@ -144,6 +144,7 @@ unsafe fn dash_sdk_identity_transfer_credits_to_addresses_inner(
         }
 
         let address_bytes = std::slice::from_raw_parts(output.address, output.address_len);
+        // Exact: a recipient is paid, so bytes past the address are refused, not dropped.
         let address = match PlatformAddress::from_bytes_exact(address_bytes) {
             Ok(addr) => addr,
             Err(e) => {

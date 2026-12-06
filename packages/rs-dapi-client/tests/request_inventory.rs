@@ -55,6 +55,7 @@ const ADDITIONS: &[(&str, Verdict)] = &[
     // Added in 5.2: a 5.1 node does not know the methods.
     ("rpc getEmergencySwitches GetEmergencySwitchesRequest", Verdict::Gate(16)),
     ("rpc getEmergencySwitchFlips GetEmergencySwitchFlipsRequest", Verdict::Gate(16)),
+    ("rpc getAddressesPublicKeys GetAddressesPublicKeysRequest", Verdict::Gate(16)),
     ("rpc getPrivateDocumentEntries GetPrivateDocumentEntriesRequest", Verdict::Gate(15)),
     (
         "rpc getRecentStateTransitionStatus GetRecentStateTransitionStatusRequest",
@@ -220,6 +221,7 @@ requests!(
     GetGroupActionSignersRequest,
     GetAddressInfoRequest,
     GetAddressesInfosRequest,
+    GetAddressesPublicKeysRequest,
     GetAddressesTrunkStateRequest,
     GetAddressesBranchStateRequest,
     GetRecentAddressBalanceChangesRequest,

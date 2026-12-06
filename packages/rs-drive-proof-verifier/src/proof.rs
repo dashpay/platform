@@ -1,3 +1,5 @@
+/// The public keys platform addresses have stored, or that they have none
+pub mod address_public_keys;
 /// Blocks and the transactions in them, verified against Tenderdash block proofs
 pub mod blocks;
 /// Verified chained-document (provable semi-join) result: two grovedb
@@ -7486,6 +7488,21 @@ mod tests {
                     get_addresses_infos_response_v0,
                     GetAddressesInfosResponseV0,
                     GetAddressesInfosResponse
+                )
+            );
+            assert_rejects_legacy_envelope!(
+                AddressPublicKeys,
+                platform::GetAddressesPublicKeysRequest,
+                request!(
+                    get_addresses_public_keys_request,
+                    GetAddressesPublicKeysRequestV0,
+                    GetAddressesPublicKeysRequest { prove: true }
+                ),
+                legacy_response!(
+                    get_addresses_public_keys_response,
+                    get_addresses_public_keys_response_v0,
+                    GetAddressesPublicKeysResponseV0,
+                    GetAddressesPublicKeysResponse
                 )
             );
             assert_rejects_legacy_envelope!(

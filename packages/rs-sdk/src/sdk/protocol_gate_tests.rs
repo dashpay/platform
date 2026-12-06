@@ -12,6 +12,7 @@ use super::protocol_gate::{
 };
 use super::Sdk;
 use crate::error::{Error, StaleNodeError};
+use crate::platform::address_public_keys::AddressPublicKey;
 use crate::platform::contract_fee_pots::ContractFeePots;
 use crate::platform::contract_groups::{
     ContractGroupInfo, ContractGroupMembersPage, ContractGroupMembershipsForContract,
@@ -45,6 +46,7 @@ use crate::platform::{
 };
 use crate::SdkBuilder;
 use dapi_grpc::mock::Mockable;
+use dapi_grpc::platform::v0::get_addresses_public_keys_request::GetAddressesPublicKeysRequestV0;
 use dapi_grpc::platform::v0::get_contested_resources_response::{
     get_contested_resources_response_v0, GetContestedResourcesResponseV0,
 };
@@ -55,6 +57,7 @@ use dapi_grpc::platform::v0::get_data_contracts_latest_versions_response::{
     GetDataContractsLatestVersionsResponseV0,
 };
 use dapi_grpc::platform::v0::get_documents_request::WhereClause;
+use dapi_grpc::platform::v0::GetAddressesPublicKeysRequest;
 use dapi_grpc::platform::v0::{
     get_contested_resources_response, GetContestedResourcesRequest, GetContestedResourcesResponse,
 };
@@ -130,6 +133,7 @@ use rs_dapi_client::CanRetry;
 use rs_dapi_client::{
     Address, DapiClientError, ExecutionError, ExecutionResponse, RequestSettings,
 };
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -4049,4 +4053,69 @@ async fn should_start_a_live_subscription_after_the_block_a_proved_read_shows() 
         let at_the_next_block = subscribe_request(&filters, Some(11)).unwrap();
         assert_eq!(sent(&sdk, &at_the_next_block).await, 1, "proofs {proofs}");
     }
+}
+
+/// Fetches the public key `address` has stored, in one attempt.
+async fn fetch_stored_public_keys(sdk: &Sdk, address: PlatformAddress) -> Result<(), Error> {
+    AddressPublicKey::fetch_many_with_metadata(sdk, BTreeSet::from([address]), Some(once()))
+        .await
+        .map(drop)
+}
+
+/// A 5.1 node does not know `getAddressesPublicKeys`, and answers it UNIMPLEMENTED, which
+/// bans it. An SDK at protocol version 16, seeded or pinned, on a network a verified answer
+/// shows below it sends no such request; once the network is verified at 16 it does.
+#[tokio::test]
+async fn should_ask_for_stored_address_public_keys_only_once_16_is_verified() {
+    let address = PlatformAddress::P2pqkh([3; 32]);
+    let request: GetAddressesPublicKeysRequest = GetAddressesPublicKeysRequestV0 {
+        addresses: vec![address.to_bytes()],
+        prove: true,
+    }
+    .into();
+
+    for pinned in [false, true] {
+        let sdk = mock_sdk(PROTOCOL_VERSION_16, pinned, V14);
+        answer_probe(&sdk, "pv14").await;
+        match fetch_stored_public_keys(&sdk, address).await {
+            Err(Error::ProtocolVersionNotActive {
+                method: "get_addresses_public_keys",
+                required: PROTOCOL_VERSION_16,
+                network: V14,
+                pinned: false,
+                cause: None,
+                ..
+            }) => {}
+            other => panic!("pinned {pinned}: expected a local refusal, got {other:?}"),
+        }
+        assert_eq!(probes(&sdk).await, 1, "pinned {pinned}");
+        assert_eq!(sent(&sdk, &request).await, 0, "pinned {pinned}");
+        assert!(!sdk.address_list().is_banned(&node()), "pinned {pinned}");
+    }
+
+    let sdk = mock_sdk(PROTOCOL_VERSION_16, false, PROTOCOL_VERSION_16);
+    answer(&sdk, &request, Err(Status::unimplemented("unknown method"))).await;
+    let result = fetch_stored_public_keys(&sdk, address).await;
+    assert!(
+        matches!(&result, Err(Error::DapiClientError(_))),
+        "the node's own answer surfaces, got {result:?}"
+    );
+    assert_eq!(probes(&sdk).await, 0);
+    assert_eq!(sent(&sdk, &request).await, 1);
+
+    // A request built by hand without a proof reaches the node as the proved one.
+    let unproved: GetAddressesPublicKeysRequest = GetAddressesPublicKeysRequestV0 {
+        addresses: vec![address.to_bytes()],
+        prove: false,
+    }
+    .into();
+    let result = AddressPublicKey::fetch_many_with_metadata(&sdk, unproved.clone(), Some(once()))
+        .await
+        .map(drop);
+    assert!(
+        matches!(&result, Err(Error::DapiClientError(_))),
+        "the node's own answer surfaces, got {result:?}"
+    );
+    assert_eq!(sent(&sdk, &unproved).await, 0);
+    assert_eq!(sent(&sdk, &request).await, 2);
 }

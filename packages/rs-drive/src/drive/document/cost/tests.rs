@@ -476,6 +476,39 @@ fn note_document(contract: &DataContract) -> Document {
     document
 }
 
+/// A key type that does not exist at the version priced signs nothing there, so its signature
+/// is not quoted: an ECDSA_P384 key at protocol version 15 is refused, and priced at 16.
+#[test]
+fn should_refuse_a_signing_key_type_that_does_not_exist_at_the_version_priced() {
+    let contract = contract_with(platform_value!({ "note": note_schema() }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let document = note_document(&contract);
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    let latest = PlatformVersion::latest();
+
+    let mut assumptions = CostAssumptions::new(version_15);
+    assumptions.signature_key_type = KeyType::ECDSA_P384;
+    assert!(matches!(
+        document_create_cost(&contract, note, &document, &assumptions, version_15),
+        Err(Error::Drive(DriveError::InvalidInput(message))) if message.contains("ECDSA_P384")
+    ));
+
+    let mut assumptions = CostAssumptions::new(latest);
+    assumptions.signature_key_type = KeyType::ECDSA_P384;
+    document_create_cost(&contract, note, &document, &assumptions, latest)
+        .expect("an ECDSA_P384 signature is priced from protocol version 16");
+
+    // A key type every version has is priced at 15 as before.
+    document_create_cost(
+        &contract,
+        note,
+        &document,
+        &CostAssumptions::new(version_15),
+        version_15,
+    )
+    .expect("an ECDSA_SECP256K1 signature is priced at 15");
+}
+
 #[test]
 fn should_price_fresh_creates_with_the_lifecycle_insert_generation() {
     let version = PlatformVersion::latest();

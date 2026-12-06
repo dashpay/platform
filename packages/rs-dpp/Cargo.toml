@@ -17,10 +17,12 @@ authors = [
 # Consensus-critical: from protocol version 16 its `ml-dsa` and `slh-dsa` modules decide which
 # ML_DSA_65, ML_DSA_65_HASH256 and SLH_DSA_SHA2_128S signatures verify, its `ml-kem` module decides
 # which ML_KEM_768 and ML_KEM_1024 key data is an encapsulation key (the FIPS 203 section 7.2
-# check), and each derives the key pair of a seed. It pins the scheme crates exactly; see the
-# pinned vectors in src/util/ml_dsa_65.rs, src/util/slh_dsa_sha2_128s.rs and src/util/ml_kem.rs.
+# check), its `ecdsa-p384` module decides which ECDSA_P384 keys are points of the curve and which
+# of their signatures verify, and each derives the key pair of a seed or a private key. It pins
+# the scheme crates exactly; see the pinned vectors in src/util/ml_dsa_65.rs,
+# src/util/slh_dsa_sha2_128s.rs, src/util/ml_kem.rs and src/util/ecdsa_p384.rs.
 # `dashcore` depends on it in every build, so it is not optional.
-dashcore-crypto = { workspace = true, features = ["ml-dsa", "slh-dsa", "ml-kem"] }
+dashcore-crypto = { workspace = true, features = ["ml-dsa", "slh-dsa", "ml-kem", "ecdsa-p384"] }
 # Keep downstream lockfiles from retaining blst versions without WASM aggregate verification.
 # TODO: Remove this constraint once the pinned rust-dashcore dependency graph enforces a compatible blst minimum.
 blst = { version = "0.3.17", default-features = false, optional = true }
@@ -74,6 +76,7 @@ serde_repr = { version = "0.1.7" }
 sha2 = { version = "0.10" }
 thiserror = { version = "2.0.17" }
 url = { version = "2.5", optional = true }
+percent-encoding = { version = "2.3", optional = true }
 # Consensus-critical exact pin: ICU 2.4 (Unicode 18) changes `format: "uri"` validity via `url` host parsing; see test should_refuse_a_format_uri_value_whose_host_holds_a_code_point_unassigned_in_unicode_17.
 icu_normalizer = { version = "=2.2.0", default-features = false, optional = true }
 icu_normalizer_data = { version = "=2.2.0", default-features = false, optional = true }
@@ -260,6 +263,7 @@ json-schema-validation = [
 validation-schema = [
   "platform-value-json",
   "dep:url",
+  "dep:percent-encoding",
   "dep:icu_normalizer",
   "dep:icu_normalizer_data",
   "dep:icu_properties",

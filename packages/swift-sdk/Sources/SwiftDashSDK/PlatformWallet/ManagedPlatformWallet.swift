@@ -235,6 +235,11 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
     }
 
     /// Optional refund output paired with the address inputs.
+    ///
+    /// The 20-byte hash names a P2PKH or P2SH address only, and from
+    /// protocol version 16 neither may be credited. Pass a change output
+    /// through the `outputDestination:` overloads, whose
+    /// `PlatformAddressDestinationCredit` names an address of any type.
     public struct IdentityAddressOutput: Sendable {
         public let addressType: UInt8
         public let hash: Data
@@ -668,7 +673,83 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
                 "output hash must be 20 bytes, got \(output.hash.count)"
             )
         }
+        return try await registerIdentityFromAddresses(
+            inputs: inputs,
+            changeOutput: .fixed(output),
+            identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys,
+            identitySigner: identitySigner,
+            addressSigner: addressSigner
+        )
+    }
 
+    /// Register a new identity funded by Platform-address balances, with a
+    /// change output of any address type.
+    ///
+    /// The typed sibling of
+    /// `registerIdentityFromAddresses(inputs:output:identityIndex:identityPubkeys:identitySigner:addressSigner:)`:
+    /// the change output, when there is one, is a
+    /// `PlatformAddressDestinationCredit` whose destination (storage bytes,
+    /// 21 or 33) can name a P2PQKH or P2PQSH address. An
+    /// `IdentityAddressOutput` holds a 20-byte hash and so a P2PKH or P2SH
+    /// address only, which protocol version 16 no longer credits. Bridges
+    /// `platform_wallet_register_identity_with_signer_typed`; Rust decodes
+    /// the destination and refuses a malformed one, and the protocol decides
+    /// which address types may be credited. Inputs, keys and signers as for
+    /// the fixed-size overload.
+    public func registerIdentityFromAddresses(
+        inputs: [IdentityAddressInput],
+        outputDestination: PlatformAddressDestinationCredit?,
+        identityIndex: UInt32,
+        identityPubkeys: [IdentityPubkey],
+        identitySigner: KeychainSigner,
+        addressSigner: KeychainSigner
+    ) async throws -> CreatedIdentity {
+        guard !inputs.isEmpty else {
+            throw PlatformWalletError.invalidParameter("inputs is empty")
+        }
+        guard !identityPubkeys.isEmpty else {
+            throw PlatformWalletError.invalidParameter("identityPubkeys is empty")
+        }
+        // The inputs are fixed-size rows: a hash of another length would be
+        // truncated or zero-padded into the 20-byte field (see the
+        // fixed-size overload).
+        for input in inputs {
+            guard input.hash.count == 20 else {
+                throw PlatformWalletError.invalidParameter(
+                    "input hash must be 20 bytes, got \(input.hash.count)"
+                )
+            }
+        }
+        return try await registerIdentityFromAddresses(
+            inputs: inputs,
+            changeOutput: .typed(outputDestination),
+            identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys,
+            identitySigner: identitySigner,
+            addressSigner: addressSigner
+        )
+    }
+
+    /// The change output of an address-funded registration, by the entry
+    /// point that takes it.
+    private enum RegistrationChangeOutput: Sendable {
+        /// A 20-byte hash: `platform_wallet_register_identity_with_signer`.
+        case fixed(IdentityAddressOutput?)
+        /// A typed destination:
+        /// `platform_wallet_register_identity_with_signer_typed`.
+        case typed(PlatformAddressDestinationCredit?)
+    }
+
+    /// Shared body of the registration wrappers, after their validation.
+    private func registerIdentityFromAddresses(
+        inputs: [IdentityAddressInput],
+        changeOutput: RegistrationChangeOutput,
+        identityIndex: UInt32,
+        identityPubkeys: [IdentityPubkey],
+        identitySigner: KeychainSigner,
+        addressSigner: KeychainSigner
+    ) async throws -> CreatedIdentity {
         let handle = self.handle
         let identitySignerHandle = identitySigner.handle
         let addressSignerHandle = addressSigner.handle
@@ -676,15 +757,6 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
         let (idData, identityHandle): (Data, Handle) = try await Task.detached(
             priority: .userInitiated
         ) { () -> (Data, Handle) in
-            // Keepalive — KeychainSigner now uses
-            // `passUnretained`, so the Rust ctx pointer dangles
-            // unless we keep the Swift owners alive across this
-            // detached work. Implicit-capturing `identitySigner`
-            // and `addressSigner` here forces strong references
-            // for the duration of the task; the trampoline can
-            // safely deref the ctx until this closure returns.
-            _ = identitySigner
-            _ = addressSigner
             let ffiInputs = inputs.map { input -> IdentityFundingInputFFI in
                 var hashTuple = hashTupleInit()
                 withUnsafeMutableBytes(of: &hashTuple) { raw in
@@ -701,7 +773,7 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
             }
 
             var outputFFI: IdentityFundingOutputFFI = {
-                if let output {
+                if case .fixed(let output?) = changeOutput {
                     var hashTuple = hashTupleInit()
                     withUnsafeMutableBytes(of: &hashTuple) { raw in
                         let src = output.hash.prefix(20)
@@ -748,32 +820,62 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
             // matches the Rust side's borrow-for-the-call contract.
             let pubkeyBuffers: [Data] = identityPubkeys.map { $0.pubkeyBytes }
 
-            let result = ffiInputs.withUnsafeBufferPointer { inputsBuf in
-                withUnsafePointer(to: &outputFFI) { outputPtr in
-                    pubkeyBuffers.withUnsafeBufferPointer { _ -> PlatformWalletFFIResult in
-                        // For each row, withUnsafeBytes pins ONE Data
-                        // at a time, so we have to assemble the FFI
-                        // row array under nested pinning. We use a
-                        // recursive helper-via-fold by building the
-                        // array of FFI rows lazily through nested
-                        // `withUnsafeBytes` calls.
-                        return Self.withPubkeyFFIArray(
-                            identityPubkeys,
-                            buffers: pubkeyBuffers
-                        ) { ffiRowsPtr, ffiRowsCount in
-                            platform_wallet_register_identity_with_signer(
-                                handle,
-                                identityIndex,
-                                ffiRowsPtr,
-                                UInt(ffiRowsCount),
-                                identitySignerHandle,
-                                addressSignerHandle,
-                                inputsBuf.baseAddress,
-                                UInt(inputsBuf.count),
-                                outputPtr,
-                                &outIdentityId,
-                                &outIdentityHandle
-                            )
+            // `KeychainSigner` registers itself with the Rust signer as a
+            // `passUnretained` ctx and destroys the handle in `deinit`, and
+            // Swift lifetimes end at last use, not at scope end: capturing
+            // the signers, or a bare `_ = identitySigner`, is no fence.
+            // `withExtendedLifetime` pins both signers across the whole
+            // synchronous FFI call (either entry point, signing, broadcast
+            // and wait), and the wallet with them: its `deinit` destroys
+            // `handle`.
+            let result = withExtendedLifetime((self, identitySigner, addressSigner)) {
+                ffiInputs.withUnsafeBufferPointer { inputsBuf in
+                    withUnsafePointer(to: &outputFFI) { outputPtr in
+                        pubkeyBuffers.withUnsafeBufferPointer { _ -> PlatformWalletFFIResult in
+                            // For each row, withUnsafeBytes pins ONE Data
+                            // at a time, so we have to assemble the FFI
+                            // row array under nested pinning. We use a
+                            // recursive helper-via-fold by building the
+                            // array of FFI rows lazily through nested
+                            // `withUnsafeBytes` calls.
+                            return Self.withPubkeyFFIArray(
+                                identityPubkeys,
+                                buffers: pubkeyBuffers
+                            ) { ffiRowsPtr, ffiRowsCount in
+                                switch changeOutput {
+                                case .fixed:
+                                    return platform_wallet_register_identity_with_signer(
+                                        handle,
+                                        identityIndex,
+                                        ffiRowsPtr,
+                                        UInt(ffiRowsCount),
+                                        identitySignerHandle,
+                                        addressSignerHandle,
+                                        inputsBuf.baseAddress,
+                                        UInt(inputsBuf.count),
+                                        outputPtr,
+                                        &outIdentityId,
+                                        &outIdentityHandle
+                                    )
+                                case .typed(let destination):
+                                    return PlatformAddressDestinationMarshalling
+                                        .withOptionalCreditRow(destination) { destinationPtr in
+                                            platform_wallet_register_identity_with_signer_typed(
+                                                handle,
+                                                identityIndex,
+                                                ffiRowsPtr,
+                                                UInt(ffiRowsCount),
+                                                identitySignerHandle,
+                                                addressSignerHandle,
+                                                inputsBuf.baseAddress,
+                                                UInt(inputsBuf.count),
+                                                destinationPtr,
+                                                &outIdentityId,
+                                                &outIdentityHandle
+                                            )
+                                        }
+                                }
+                            }
                         }
                     }
                 }
@@ -797,7 +899,7 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
     /// Convenience overload — uses the same `KeychainSigner` for both
     /// the identity-key role and the platform-address role. The
     /// trampoline dispatches by `key_type` byte (KeyType discriminants
-    /// 0–9 → `PersistentPublicKey` lookup; `0xFF` → 20-byte address
+    /// 0–10 → `PersistentPublicKey` lookup; `0xFF` → 20-byte address
     /// hash lookup), so a single Swift signer can serve both. This
     /// matches today's iOS wallet shape; the two-signer overload
     /// above is the building block for future watch-only / hardware
@@ -812,6 +914,25 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
         try await registerIdentityFromAddresses(
             inputs: inputs,
             output: output,
+            identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys,
+            identitySigner: signer,
+            addressSigner: signer
+        )
+    }
+
+    /// Convenience overload of the typed registration: one `KeychainSigner`
+    /// for both signing roles, as the fixed-size convenience overload does.
+    public func registerIdentityFromAddresses(
+        inputs: [IdentityAddressInput],
+        outputDestination: PlatformAddressDestinationCredit?,
+        identityIndex: UInt32,
+        identityPubkeys: [IdentityPubkey],
+        signer: KeychainSigner
+    ) async throws -> CreatedIdentity {
+        try await registerIdentityFromAddresses(
+            inputs: inputs,
+            outputDestination: outputDestination,
             identityIndex: identityIndex,
             identityPubkeys: identityPubkeys,
             identitySigner: signer,
@@ -4062,7 +4183,13 @@ private func invokeWithOptionalCStrings<R>(
 
 // MARK: - Identity transfer / withdraw / update — external-signer wrappers
 
-/// One recipient row for `transferCreditsToAddresses(...)`.
+/// One recipient row for
+/// `transferCreditsToAddresses(fromIdentityId:recipients:signer:)`.
+///
+/// The 20-byte hash names a P2PKH or P2SH address only, and from protocol
+/// version 16 neither may be credited. Pay through
+/// `transferCreditsToAddresses(fromIdentityId:destinations:signer:)`, whose
+/// `PlatformAddressDestinationCredit` names an address of any type.
 public struct PlatformAddressCreditOutput: Sendable {
     /// Discriminant: `0 = P2PKH`, `1 = P2SH`. Mirrors the Rust-side
     /// `PlatformAddress` enum variant tag.
@@ -4179,6 +4306,58 @@ extension ManagedPlatformWallet {
                         signerHandle,
                         &newBalance
                     )
+                }
+            }
+            try result.check()
+            return newBalance
+        }.value
+    }
+
+    /// Transfer credits from `fromIdentityId` to one or more platform
+    /// addresses of any address type, using the supplied `KeychainSigner`.
+    ///
+    /// The typed sibling of
+    /// `transferCreditsToAddresses(fromIdentityId:recipients:signer:)`: each
+    /// recipient is a `PlatformAddressDestinationCredit` whose destination
+    /// (storage bytes, 21 or 33) can name a P2PQKH or P2PQSH address. A
+    /// `PlatformAddressCreditOutput` holds a 20-byte hash and so a P2PKH or
+    /// P2SH address only, which protocol version 16 no longer credits.
+    /// Bridges `platform_wallet_transfer_credits_to_addresses_with_signer_typed`;
+    /// Rust decodes every destination and refuses a malformed or repeated
+    /// one, and the protocol decides which address types may be credited.
+    /// How many recipients a transfer needs is Rust's rule too: an empty
+    /// list goes over as it is and the payment API refuses it.
+    ///
+    /// Returns the sender's remaining balance after the transfer.
+    @discardableResult
+    public func transferCreditsToAddresses(
+        fromIdentityId: Identifier,
+        destinations: [PlatformAddressDestinationCredit],
+        signer: KeychainSigner
+    ) async throws -> UInt64 {
+        let handle = self.handle
+        let signerHandle = signer.handle
+        let fromBytes: [UInt8] = fromIdentityId.withFFIBytes { ptr in
+            Array(UnsafeBufferPointer(start: ptr, count: 32))
+        }
+        let rows = destinations
+        return try await Task.detached(priority: .userInitiated) { () -> UInt64 in
+            var newBalance: UInt64 = 0
+            // Pins the signer (a `passUnretained` ctx, destroyed in its
+            // `deinit`) and the wallet (whose `deinit` destroys `handle`)
+            // across the whole synchronous FFI call.
+            let result = withExtendedLifetime((self, signer)) {
+                fromBytes.withUnsafeBufferPointer { fromBp -> PlatformWalletFFIResult in
+                    PlatformAddressDestinationMarshalling.withCreditRows(rows) { rowsBp in
+                        platform_wallet_transfer_credits_to_addresses_with_signer_typed(
+                            handle,
+                            fromBp.baseAddress,
+                            rowsBp.baseAddress,
+                            UInt(rowsBp.count),
+                            signerHandle,
+                            &newBalance
+                        )
+                    }
                 }
             }
             try result.check()
