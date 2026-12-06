@@ -617,6 +617,109 @@ async fn should_authorize_an_update_with_a_master_key_added_elsewhere() {
     assert_eq!(signed, signable_update(3, &[], &[1]));
 }
 
+/// One signature a [`PrivateKeySigner`] made: the key id, the bytes signed and
+/// the signature.
+type MadeSignature = (u32, Vec<u8>, Vec<u8>);
+
+/// Signs, through dpp, with the private keys it holds for the listed key ids,
+/// and records each signature with the bytes it signed.
+#[derive(Debug, Default)]
+struct PrivateKeySigner {
+    private_keys: Vec<(u32, [u8; 32])>,
+    signed: Mutex<Vec<MadeSignature>>,
+}
+
+#[async_trait]
+impl Signer<IdentityPublicKey> for PrivateKeySigner {
+    async fn sign(
+        &self,
+        key: &IdentityPublicKey,
+        data: &[u8],
+    ) -> Result<BinaryData, ProtocolError> {
+        let (_, private_key) = self
+            .private_keys
+            .iter()
+            .find(|(id, _)| *id == key.id())
+            .expect("asked only for a key it holds");
+        let signature = key.sign_with_private_key(private_key, data, Network::Testnet)?;
+        self.signed
+            .lock()
+            .unwrap()
+            .push((key.id(), data.to_vec(), signature.to_vec()));
+        Ok(signature)
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _: &IdentityPublicKey,
+        _: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        panic!("an identity update creates no witness")
+    }
+
+    fn can_sign_with(&self, key: &IdentityPublicKey) -> bool {
+        self.private_keys.iter().any(|(id, _)| *id == key.id())
+    }
+}
+
+/// The identity replaced its ECDSA MASTER key 0 with an ML_DSA_65 MASTER key
+/// 4 and disabled key 0; the signer still holds both. The next update is
+/// authorized with the ML_DSA_65 key, not the disabled one, and its
+/// signature is an ML-DSA-65 signature over the update's signable bytes
+/// that verifies against key 4.
+#[tokio::test]
+async fn should_authorize_an_update_with_a_post_quantum_master_key_that_replaced_ecdsa() {
+    use dpp::util::ml_dsa_65;
+
+    let ml_dsa_seed = [0x44u8; 32];
+    let ml_dsa_master: IdentityPublicKey = IdentityPublicKeyV0 {
+        id: 4,
+        purpose: Purpose::AUTHENTICATION,
+        security_level: SecurityLevel::MASTER,
+        key_type: KeyType::ML_DSA_65,
+        data: ml_dsa_65::public_key_from_seed(&ml_dsa_seed).into(),
+        ..Default::default()
+    }
+    .into();
+    let mut chain = identity_at_revision_1();
+    let mut old_master = chain.public_keys()[&0].clone();
+    old_master.set_disabled_at(1_700_000_000_000);
+    chain.add_public_key(old_master);
+    chain.add_public_key(ml_dsa_master.clone());
+    chain.set_revision(2);
+    let wallet = wallet_on(sdk_for_update(Some(chain), true).await).await;
+    let wallet = wallet.identity();
+
+    let signer = PrivateKeySigner {
+        // Key 0's private key is no longer the key's concern: it is disabled.
+        private_keys: vec![(0, [0x11; 32]), (4, ml_dsa_seed)],
+        ..Default::default()
+    };
+    let error = wallet
+        .update_identity_with_external_signer(
+            &Identifier::default(),
+            vec![],
+            vec![1],
+            &signer,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, PlatformWalletError::InvalidIdentityData(text)
+            if text.starts_with("Failed to broadcast identity update")),
+        "{error:?}"
+    );
+
+    let signed = signer.signed.lock().unwrap().clone();
+    let (signing_key, signed_bytes, signature) = signed.last().expect("the update was signed");
+    assert_eq!(*signing_key, 4);
+    assert_eq!(*signed_bytes, signable_update(3, &[], &[1]));
+    assert_eq!(signature.len(), ml_dsa_65::SIGNATURE_SIZE);
+    ml_dsa_65::verify_data_signature(signed_bytes, signature, ml_dsa_master.data().as_slice())
+        .expect("expected the update's signature to verify against the ML_DSA_65 master key");
+}
+
 /// The cache already holds an update at revision 2 and the node answering
 /// the refresh lags at revision 1: the fetch takes nothing back, and the next
 /// update is built at the cache's revision + 1, which is the chain's.

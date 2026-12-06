@@ -25,6 +25,7 @@
 
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
+use key_wallet::bip32::ChildIndex;
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
@@ -197,15 +198,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             let wallet = guard
                 .get_wallet(&self.wallet_id)
                 .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
-            let account = wallet.get_bip44_account(0).ok_or_else(|| {
+            let account = wallet.get_bip44_account(ChildIndex::ZERO).ok_or_else(|| {
                 PlatformWalletError::InvalidIdentityData(
                     "wallet has no BIP44 account 0 to verify the seed against".to_string(),
                 )
             })?;
-            let path = account
-                .account_type
-                .derivation_path(wallet.network)
-                .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))?;
+            let path = account.account_type.derivation_path(wallet.network);
             (path, account.account_xpub)
         };
 
@@ -614,6 +612,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::mnemonic::Mnemonic;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::Network;
@@ -761,7 +760,7 @@ mod tests {
             .state()
             .await
             .wallet()
-            .get_bip44_account(0)
+            .get_bip44_account(ChildIndex::ZERO)
             .expect("account 0")
             .account_xpub
             .to_string();
@@ -795,7 +794,7 @@ mod tests {
             .state()
             .await
             .wallet()
-            .get_bip44_account(0)
+            .get_bip44_account(ChildIndex::ZERO)
             .expect("account 0")
             .account_xpub
             .to_string();
@@ -838,7 +837,7 @@ mod tests {
             .state()
             .await
             .wallet()
-            .get_bip44_account(0)
+            .get_bip44_account(ChildIndex::ZERO)
             .expect("account 0")
             .account_xpub
             .to_string();
@@ -893,7 +892,7 @@ mod tests {
             .state()
             .await
             .wallet()
-            .get_bip44_account(0)
+            .get_bip44_account(ChildIndex::ZERO)
             .expect("account 0")
             .account_xpub
             .to_string();
@@ -933,7 +932,7 @@ mod tests {
             .state()
             .await
             .wallet()
-            .get_bip44_account(0)
+            .get_bip44_account(ChildIndex::ZERO)
             .expect("account 0")
             .account_xpub
             .to_string();
@@ -986,7 +985,12 @@ mod tests {
             .await
             .expect("wallet creation");
         assert!(
-            wallet.state().await.wallet().get_bip44_account(0).is_none(),
+            wallet
+                .state()
+                .await
+                .wallet()
+                .get_bip44_account(ChildIndex::ZERO)
+                .is_none(),
             "precondition: wallet has no BIP44 account 0"
         );
 

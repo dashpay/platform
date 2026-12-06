@@ -10,12 +10,11 @@ use crate::rpc::core::MockCoreRPCLike;
 use crate::test::helpers::setup::TempPlatform;
 use assert_matches::assert_matches;
 use dpp::address_funds::{
-    AddressFundsFeeStrategyStep, AddressKeySet, AddressWitness, P2pqshHashTag, P2pqshKeyWitness,
-    PlatformAddress,
+    AddressFundsFeeStrategyStep, AddressKeySet, AddressWitness, P2pqshKeyWitness, PlatformAddress,
 };
 use dpp::consensus::signature::SignatureError;
 use dpp::consensus::ConsensusError;
-use dpp::dashcore::hashes::{sha256t, Hash, HashEngine};
+use dpp::dashcore::hashes::{sha256, Hash};
 use dpp::fee::fee_result::FeeResult;
 use dpp::fee::Credits;
 use dpp::identity::KeyType;
@@ -85,15 +84,17 @@ fn transfer_with_witness(
 }
 
 /// The hash of the address of the set of `threshold` and `keys`, each a key type and a key
-/// hash, hashed by hand: `AddressKeySet::new` does not build a set that breaks its rules.
+/// hash, hashed by hand as a BIP-340 tagged hash under `DASH_PLATFORM_P2PQSH`:
+/// `AddressKeySet::new` does not build a set that breaks its rules.
 fn set_hash_by_hand(threshold: u8, keys: &[(KeyType, [u8; 32])]) -> [u8; 32] {
-    let mut engine = sha256t::Hash::<P2pqshHashTag>::engine();
-    engine.input(&[threshold, keys.len() as u8]);
+    let tag_hash = sha256::Hash::hash(b"DASH_PLATFORM_P2PQSH").to_byte_array();
+    let mut preimage = [tag_hash, tag_hash].concat();
+    preimage.extend_from_slice(&[threshold, keys.len() as u8]);
     for (key_type, key_hash) in keys {
-        engine.input(&[*key_type as u8]);
-        engine.input(key_hash);
+        preimage.push(*key_type as u8);
+        preimage.extend_from_slice(key_hash);
     }
-    sha256t::Hash::<P2pqshHashTag>::from_engine(engine).to_byte_array()
+    sha256::Hash::hash(&preimage).to_byte_array()
 }
 
 /// The witness of `address`, an input of `transition`.
