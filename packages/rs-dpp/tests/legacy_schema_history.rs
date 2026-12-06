@@ -113,17 +113,6 @@ const LAST_CRATE_PROTOCOL_VERSION: u32 = 14;
 /// (`transition_to_version_12`).
 const SCHEMA_STRIP_PROTOCOL_VERSION: u32 = 12;
 
-/// The kinds of document check: a protocol version holding documents is expected to report one
-/// at least.
-const DOCUMENT_KINDS: [&str; 6] = [
-    "document create",
-    "document replace",
-    "create, rules",
-    "replace, rules",
-    "delete by value",
-    "refused delete",
-];
-
 /// `platform_version`, one of the protocol versions that check through the `jsonschema` crate,
 /// with the choices that select the crate pinned as those shipped versions select them, so
 /// that it stays the crate's reference when the version tables come to select native code.
@@ -434,15 +423,18 @@ struct Report {
     /// after them would be checked against a contract the node no longer held.
     unreadable_contract_writes: Vec<String>,
     /// The networks and protocol versions (through the crate's last) whose history holds a
-    /// document to check.
+    /// document written by a batch that succeeded, which the node is known to have checked.
     documents_held: BTreeSet<(String, u32)>,
+    /// Those of them with such a document compared both ways.
+    documents_compared: BTreeSet<(String, u32)>,
 }
 
 impl Report {
-    fn record(&mut self, check: Check) {
+    /// Records `check`, and returns whether it compared two verdicts.
+    fn record(&mut self, check: Check) -> bool {
         if check.crate_outcome.failed() || check.candidate_outcome.failed() {
             self.failures.push(check);
-            return;
+            return false;
         }
         let tally = self
             .tallies
@@ -453,6 +445,7 @@ impl Report {
             tally.diverged += 1;
             self.divergences.push(check);
         }
+        true
     }
 
     fn skip(&mut self, network: &str, reason: impl Into<String>) {
@@ -471,16 +464,12 @@ impl Report {
         }
     }
 
-    /// The networks and protocol versions holding documents of which no check was reported.
+    /// The networks and protocol versions holding documents of batches that succeeded, none of
+    /// which was compared: a comparison of a refused batch's document does not stand in for
+    /// one, as the node may not have checked it.
     fn documents_unchecked(&self) -> Vec<&(String, u32)> {
         self.documents_held
-            .iter()
-            .filter(|(network, version)| {
-                !DOCUMENT_KINDS.iter().any(|kind| {
-                    self.tallies
-                        .contains_key(&(network.clone(), *version, *kind))
-                })
-            })
+            .difference(&self.documents_compared)
             .collect()
     }
 }
@@ -639,9 +628,11 @@ fn replay(network: &Network, report: &mut Report) {
                         }
                         _ => continue,
                     };
-                    report
-                        .documents_held
-                        .insert((network.name.clone(), protocol_version));
+                    if succeeded {
+                        report
+                            .documents_held
+                            .insert((network.name.clone(), protocol_version));
+                    }
                     let base = document_transition.base();
                     let type_name = base.document_type_name().clone();
                     let contract = match contracts.get(base.data_contract_id(), platform_version) {
@@ -721,7 +712,7 @@ fn replay(network: &Network, report: &mut Report) {
                             &system,
                             &document_candidate(platform_version),
                         ));
-                    report.record(Check {
+                    let compared = report.record(Check {
                         network: network.name.clone(),
                         transaction: transaction.hash.clone(),
                         protocol_version,
@@ -730,6 +721,11 @@ fn replay(network: &Network, report: &mut Report) {
                         crate_outcome,
                         candidate_outcome,
                     });
+                    if compared && succeeded {
+                        report
+                            .documents_compared
+                            .insert((network.name.clone(), protocol_version));
+                    }
                 }
             }
             _ => {}
@@ -881,8 +877,8 @@ fn should_give_every_historical_input_the_outcome_the_jsonschema_crate_gave_it()
     );
     assert!(
         report.documents_unchecked().is_empty(),
-        "the history holds documents at these networks and protocol versions, and none was \
-         checked: {:?}",
+        "the history holds documents of batches that succeeded at these networks and protocol \
+         versions, and none was compared: {:?}",
         report.documents_unchecked()
     );
     assert!(
