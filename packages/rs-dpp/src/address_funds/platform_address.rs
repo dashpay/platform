@@ -596,6 +596,29 @@ impl PlatformAddress {
         1 + self.hash().len()
     }
 
+    /// An address of each type this software knows, each with an all-zero hash, in the order of
+    /// their storage type bytes ([`Self::to_bytes`]): for asking a question of every type, such
+    /// as when it starts ([`Self::initial_protocol_version`]) or whether a rule refuses to credit
+    /// it.
+    pub fn one_of_each_type() -> Vec<Self> {
+        let each = vec![
+            PlatformAddress::P2pkh([0; 20]),
+            PlatformAddress::P2sh([0; 20]),
+            PlatformAddress::P2pqkh([0; 32]),
+            PlatformAddress::P2pqsh([0; 32]),
+        ];
+        // Names every variant, so a type added later does not compile until it is listed above.
+        for address in &each {
+            match address {
+                PlatformAddress::P2pkh(_)
+                | PlatformAddress::P2sh(_)
+                | PlatformAddress::P2pqkh(_)
+                | PlatformAddress::P2pqsh(_) => {}
+            }
+        }
+        each
+    }
+
     /// The name of the address type: "P2PKH", "P2SH", "P2PQKH" or "P2PQSH".
     pub fn type_name(&self) -> &'static str {
         match self {
@@ -2275,6 +2298,26 @@ mod tests {
                 PlatformAddress::P2pqkh([0x00; 32]),
             ]
         );
+    }
+
+    /// One address of each type, in type-byte order, each with an all-zero hash: every type
+    /// this software has, and nothing else.
+    #[test]
+    fn should_give_one_address_of_each_type_in_type_byte_order() {
+        let each = PlatformAddress::one_of_each_type();
+
+        assert_eq!(
+            each,
+            [
+                PlatformAddress::P2pkh([0; 20]),
+                PlatformAddress::P2sh([0; 20]),
+                PlatformAddress::P2pqkh([0; 32]),
+                PlatformAddress::P2pqsh([0; 32]),
+            ]
+        );
+        for (type_byte, address) in each.iter().enumerate() {
+            assert_eq!(address.to_bytes()[0] as usize, type_byte, "{address}");
+        }
     }
 
     // ========================
