@@ -213,6 +213,53 @@ extension PlatformWalletManager {
         memo: String? = nil,
         resolver: MnemonicResolver
     ) async throws {
+        try await sendShieldedTipBody(
+            walletId: walletId, source: source, username: username,
+            expectedRecipient: expectedRecipient, contactIdentityId: contactIdentityId,
+            amount: amount, memo: memo, resolver: resolver, plan: nil)
+    }
+
+    /// `sendShieldedTip` against `plan`, a `.transfer` plan of the paying
+    /// account from `shieldedPlanSpend` whose amount and fee the user
+    /// confirmed; pass the plan's `amount` as `amount`. Rust spends exactly
+    /// the plan's notes for its fee, or throws `shieldedPlanChanged` with
+    /// nothing reserved or sent when the plan no longer holds (the notes, the
+    /// fee or the network's protocol version moved, or the plan is for
+    /// another account, amount or kind): plan again and have the user confirm
+    /// the new fee. That refusal leaves the recipient on file for the name as
+    /// it was. Every other error is the one `sendShieldedTip` throws for the
+    /// same call. A digest that is not 32 bytes throws `invalidParameter`
+    /// before any FFI call.
+    public func sendShieldedTip(
+        walletId: Data,
+        source: ShieldedTipSource,
+        username: String,
+        expectedRecipient: ShieldedTipRecipient,
+        contactIdentityId: Data? = nil,
+        amount: UInt64,
+        memo: String? = nil,
+        resolver: MnemonicResolver,
+        plan: ShieldedSpendPlan
+    ) async throws {
+        try await sendShieldedTipBody(
+            walletId: walletId, source: source, username: username,
+            expectedRecipient: expectedRecipient, contactIdentityId: contactIdentityId,
+            amount: amount, memo: memo, resolver: resolver, plan: plan)
+    }
+
+    /// The send behind both `sendShieldedTip` overloads: the export with the
+    /// plan's digest when there is a plan, the tip's own export otherwise.
+    private func sendShieldedTipBody(
+        walletId: Data,
+        source: ShieldedTipSource,
+        username: String,
+        expectedRecipient: ShieldedTipRecipient,
+        contactIdentityId: Data?,
+        amount: UInt64,
+        memo: String?,
+        resolver: MnemonicResolver,
+        plan: ShieldedSpendPlan?
+    ) async throws {
         try ensureConfigured()
         guard walletId.count == 32 else {
             throw PlatformWalletError.invalidParameter("walletId must be exactly 32 bytes")
@@ -253,6 +300,7 @@ extension PlatformWalletManager {
         try admitNativeOp("sendShieldedTip")
         defer { finishNativeOp() }
         let handle = self.handle
+        let calls = nativeShieldedTipCalls
         try await Task.detached(priority: .userInitiated) {
             // Guaranteed keepalive of the resolver across the FFI call, whose
             // vtable callback fires during it: same rationale as
@@ -265,11 +313,21 @@ extension PlatformWalletManager {
                                 try PlatformWalletManager.withBytes(contactIdentityId) { contactPtr in
                                     try username.withCString { usernamePtr in
                                         let send: (UnsafePointer<CChar>?) throws -> Void = { memoPtr in
-                                            try platform_wallet_manager_send_shielded_tip(
-                                                handle, widPtr, resolverHandle, sourcePtr,
-                                                sourceAccount, usernamePtr, expectedIdPtr,
-                                                expectedAddressPtr, contactPtr, amount, memoPtr
-                                            ).check()
+                                            try withPlanDigest(plan) { digestPtr in
+                                                let result = if let digestPtr {
+                                                    calls.sendTipWithPlan(
+                                                        handle, widPtr, resolverHandle, sourcePtr,
+                                                        sourceAccount, usernamePtr, expectedIdPtr,
+                                                        expectedAddressPtr, contactPtr, amount, memoPtr,
+                                                        digestPtr)
+                                                } else {
+                                                    calls.sendTip(
+                                                        handle, widPtr, resolverHandle, sourcePtr,
+                                                        sourceAccount, usernamePtr, expectedIdPtr,
+                                                        expectedAddressPtr, contactPtr, amount, memoPtr)
+                                                }
+                                                try result.check()
+                                            }
                                         }
                                         if let memo {
                                             try memo.withCString { try send($0) }

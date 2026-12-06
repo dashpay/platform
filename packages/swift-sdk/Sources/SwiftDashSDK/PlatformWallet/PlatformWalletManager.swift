@@ -767,6 +767,10 @@ public class PlatformWalletManager: ObservableObject {
     /// [`nativeTeardownCalls`].
     internal var nativeShieldedSpendCalls = PlatformWalletNativeShieldedSpendCalls.live
 
+    /// Test seam for the native calls of `sendShieldedTip`, with and without
+    /// a plan; same contract as [`nativeTeardownCalls`].
+    internal var nativeShieldedTipCalls = PlatformWalletNativeShieldedTipCalls.live
+
     /// Native snapshot reads and their paired allocation release. Kept
     /// injectable so ownership and shutdown admission are tested together.
     internal var nativeShieldedLocalBalanceCalls = PlatformWalletNativeShieldedLocalBalanceCalls.live

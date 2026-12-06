@@ -33,6 +33,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::OwnedMutexGuard;
+use tracing::warn;
 
 use dash_sdk::platform::dpns_usernames::normalize_dpns_label;
 use dpp::balances::credits::CREDITS_PER_DUFF;
@@ -52,7 +53,7 @@ use super::store::ShieldedStore;
 use super::tips::{is_shielded_identity_account, SHIELDED_IDENTITY_ACCOUNT_BASE};
 use super::NetworkShieldedCoordinator;
 use crate::wallet::platform_wallet::{PlatformWallet, WalletId};
-use crate::PlatformWalletError;
+use crate::{PaymentDelivery, PlatformWalletError};
 
 /// Whom a tip to a username pays: the identity the name resolves to and the
 /// shielded address that identity's profile publishes. A review returns it
@@ -223,6 +224,17 @@ pub(super) fn recipient_change(
         Some(previous) if previous == *current => ShieldedTipRecipientChange::Unchanged,
         Some(previous) => ShieldedTipRecipientChange::Changed { previous },
     }
+}
+
+/// Whether `error` is «the plan no longer holds»
+/// ([`PlatformWalletError::ShieldedPlanChanged`]) with nothing sent: bare
+/// or wrapped as refused before the dispatch, never wrapped with evidence
+/// that the payment may have left the wallet.
+pub(super) fn is_plan_refusal(error: &PlatformWalletError) -> bool {
+    matches!(
+        error.dispatched_source(),
+        PlatformWalletError::ShieldedPlanChanged { .. }
+    ) && error.payment_delivery() == PaymentDelivery::NotSent
 }
 
 /// The recipient `wallet_id` last confirmed for `label`, if any.
@@ -600,6 +612,87 @@ impl PlatformWallet {
         memo: [u8; 36],
         prover: P,
     ) -> Result<(), PlatformWalletError> {
+        self.send_shielded_tip_body(
+            admission,
+            coordinator,
+            seed,
+            source,
+            username,
+            expected_recipient,
+            expected_identity,
+            amount,
+            memo,
+            prover,
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::send_shielded_tip`] against `expected_plan`, the digest of a
+    /// transfer plan of the paying account
+    /// ([`Self::shielded_plan_spend`]) that the user confirmed: the tip
+    /// spends exactly that plan's notes for its fee, or is refused with
+    /// [`PlatformWalletError::ShieldedPlanChanged`] with nothing reserved or
+    /// sent. The plan no longer holds when the notes the account
+    /// would select now differ from the plan's (a note spent, held by another
+    /// spend or arrived since, notes that no longer cover the amount and its
+    /// fee), when the fee or the network's protocol version changed, or when
+    /// it was made for another account, amount or kind of spend. The amount
+    /// is `amount`, never read from the plan.
+    ///
+    /// Every check of the tip runs as for [`Self::send_shielded_tip`], in the
+    /// same order and with the same refusals; the plan is checked last, when
+    /// the notes are claimed. A plan refusal leaves the recipient on file
+    /// for the name as it was before the call.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_shielded_tip_with_plan<P: OrchardProver>(
+        &self,
+        admission: ShieldedTipAdmission,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        seed: &[u8],
+        source: ShieldedTipSource,
+        username: &str,
+        expected_recipient: &ShieldedTipRecipient,
+        expected_identity: Option<&Identifier>,
+        amount: u64,
+        memo: [u8; 36],
+        prover: P,
+        expected_plan: &[u8; 32],
+    ) -> Result<(), PlatformWalletError> {
+        self.send_shielded_tip_body(
+            admission,
+            coordinator,
+            seed,
+            source,
+            username,
+            expected_recipient,
+            expected_identity,
+            amount,
+            memo,
+            prover,
+            Some(expected_plan),
+        )
+        .await
+    }
+
+    /// The tip behind [`Self::send_shielded_tip`] and
+    /// [`Self::send_shielded_tip_with_plan`], with `expected_plan` when the
+    /// tip is bound to a plan.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_shielded_tip_body<P: OrchardProver>(
+        &self,
+        admission: ShieldedTipAdmission,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        seed: &[u8],
+        source: ShieldedTipSource,
+        username: &str,
+        expected_recipient: &ShieldedTipRecipient,
+        expected_identity: Option<&Identifier>,
+        amount: u64,
+        memo: [u8; 36],
+        prover: P,
+        expected_plan: Option<&[u8; 32]>,
+    ) -> Result<(), PlatformWalletError> {
         // Everything up to the transfer below only checks and looks up:
         // nothing is built or sent, so every refusal here (a changed
         // recipient, a name or profile lookup that failed) is proven before
@@ -661,6 +754,7 @@ impl PlatformWallet {
             amount,
             memo,
             prover,
+            expected_plan,
         )
         .await
     }
@@ -669,7 +763,7 @@ impl PlatformWallet {
     /// of the recipient, under the locks it holds: refuse the tip while an
     /// earlier payment to `recipient` is unresolved, record `recipient` as
     /// the one confirmed for `label`, and send the transfer from `account`,
-    /// the account `source` selected.
+    /// the account `source` selected, against `expected_plan` when given.
     ///
     /// `source` is checked again once the transfer has claimed its notes,
     /// before anything is built or sent. Claiming them waits for the store,
@@ -690,11 +784,12 @@ impl PlatformWallet {
         amount: u64,
         memo: [u8; 36],
         prover: P,
+        expected_plan: Option<&[u8; 32]>,
     ) -> Result<(), PlatformWalletError> {
         // Everything up to the transfer only checks and records what the
         // user confirmed: nothing is built or sent, so each refusal here is
         // proven before the dispatch. The transfer classes its own.
-        let keyset = async {
+        let (keyset, previous) = async {
             // Refused before the recipient is recorded as confirmed: the
             // transfer would refuse it only afterwards.
             if amount == 0 {
@@ -719,7 +814,7 @@ impl PlatformWallet {
                         .to_string(),
                 ));
             }
-            {
+            let previous = {
                 let mut store = coordinator.store().write().await;
                 let previous = confirmed_recipient(&store, self.wallet_id(), label)?;
                 let unresolved = unresolved_transfer_recipients(&store, self.wallet_id(), &keys)?;
@@ -727,29 +822,78 @@ impl PlatformWallet {
                     return Err(PlatformWalletError::ShieldedTipPending);
                 }
                 // What the user confirmed becomes the recipient on file for the
-                // name, whatever happens to the payment.
+                // name, whatever happens to the payment, except a refusal of its
+                // plan, which puts `previous` back (`undo_plan_refusal`).
                 store.confirm_tip_recipient(
                     self.wallet_id(),
                     label,
                     &(recipient.identity_id.to_buffer(), recipient.address),
                 )?;
-            }
-            Ok(keyset)
+                previous
+            };
+            Ok((keyset, previous))
         }
         .await
         .map_err(PlatformWalletError::before_dispatch)?;
-        self.shielded_transfer_once_claimed(
-            coordinator,
-            &keyset,
-            account,
-            &recipient.address,
-            amount,
-            memo,
-            prover,
-            None,
-            || self.ensure_tip_source_selects(seed, source, account),
-        )
-        .await
+        let result = self
+            .shielded_transfer_once_claimed(
+                coordinator,
+                &keyset,
+                account,
+                &recipient.address,
+                amount,
+                memo,
+                prover,
+                expected_plan,
+                || self.ensure_tip_source_selects(seed, source, account),
+            )
+            .await;
+        match result {
+            Err(refusal) if expected_plan.is_some() && is_plan_refusal(&refusal) => {
+                self.undo_plan_refusal(coordinator, seed, source, account, label, previous, refusal)
+                    .await
+            }
+            other => other,
+        }
+    }
+
+    /// End a plan-bound tip that `refusal`, «the plan no longer holds»,
+    /// refused after its recipient was recorded. The paying account is
+    /// checked first, as the tip checks it once its notes are claimed: when
+    /// `source` no longer selects `account`, that refusal is returned and the
+    /// recipient stays recorded, as for the tip without a plan. Otherwise the
+    /// recipient on file for `label` is put back to `previous`, what it was
+    /// before the call, and `refusal` is returned. A put-back that fails is
+    /// logged and leaves the confirmed recipient on file; `refusal` is still
+    /// the result.
+    #[allow(clippy::too_many_arguments)]
+    async fn undo_plan_refusal(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        seed: &[u8],
+        source: ShieldedTipSource,
+        account: u32,
+        label: &str,
+        previous: Option<ShieldedTipRecipient>,
+        refusal: PlatformWalletError,
+    ) -> Result<(), PlatformWalletError> {
+        self.ensure_tip_source_selects(seed, source, account)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let previous = previous.map(|r| (r.identity_id.to_buffer(), r.address));
+        let restored = coordinator.store().write().await.restore_tip_recipient(
+            self.wallet_id(),
+            label,
+            previous.as_ref(),
+        );
+        if let Err(error) = restored {
+            warn!(
+                operation = "shielded tip",
+                error = %error,
+                "could not put back the recipient on file after a plan refusal"
+            );
+        }
+        Err(refusal)
     }
 
     /// Refuse unless `source` still selects `account`
