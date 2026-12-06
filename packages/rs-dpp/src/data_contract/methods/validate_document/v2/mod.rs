@@ -33,12 +33,20 @@ impl DataContract {
     /// written, is left to the schema check. A document type whose schema has no validation
     /// schema has its documents refused (`InvalidContractStructure`) before any other check:
     /// the `jsonschema` crate checks no document at this generation.
+    ///
+    /// Every value is held to `max_field_value_size` bytes: `max_field_value_size` of the
+    /// system limits for this generation, whatever the document type, and the size of the
+    /// document type for generation 3, which runs these checks with it. The size is passed
+    /// in, not read here, so that generation 3 can reuse the rest; the dispatcher and
+    /// [`Self::validate_document_v2`] pass the number this generation always read, so no
+    /// verdict of protocol version 15 changes.
     #[inline(always)]
     pub(super) fn validate_document_properties_v2(
         &self,
         name: &str,
         value: Value,
         system: &DocumentSystemValues,
+        max_field_value_size: u32,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
         let Some(document_type) = self.document_type_optional_for_name(name) else {
@@ -84,6 +92,7 @@ impl DataContract {
             document_type,
             value,
             system,
+            max_field_value_size,
             platform_version,
             |json_value| {
                 Ok(
@@ -110,6 +119,7 @@ impl DataContract {
             name,
             document.properties().into(),
             &DocumentSystemValues::of_document(document),
+            platform_version.system_limits.max_field_value_size,
             platform_version,
         )
     }
