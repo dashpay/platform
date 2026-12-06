@@ -157,7 +157,8 @@ private const val SHIELDED_SEND_ACCOUNT = 0
  * - **Shielded → Platform** (Type 17, SH-06) —
  *   `PlatformWalletManager.shieldedUnshield` (bech32m string parsed Rust-side).
  * - **Shielded → Core** (Type 19, SH-08) —
- *   `PlatformWalletManager.shieldedWithdraw` (`coreFeePerByte = 1`).
+ *   `PlatformWalletManager.shieldedWithdraw` at the SDK's default Core fee
+ *   rate (`WithdrawalFees.defaultCoreFeePerByte`).
  * - **Identity → Shielded** (Type 21, SH-21):
  *   `PlatformWalletManager.shieldedShieldFromIdentity`, signed with the
  *   identity's TRANSFER key, into this wallet's own shielded address. Rust
@@ -953,7 +954,6 @@ fun SendTransactionScreen(
                                     walletId = walletId,
                                     toCoreAddress = trimmedRecipient,
                                     amount = credits,
-                                    coreFeePerByte = 1,
                                     account = SHIELDED_SEND_ACCOUNT,
                                 )
                                 successMessage = "Withdrawal submitted"

@@ -5,6 +5,7 @@ use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::str::FromStr;
 
+use dash_sdk::platform::transition::withdraw_from_identity::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 use dashcore::Address as DashAddress;
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
 
@@ -14,6 +15,17 @@ use crate::handle::*;
 use crate::runtime::block_on_worker;
 use crate::types::*;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+
+/// Returns the Core fee rate, in duffs per byte, a credit withdrawal pays
+/// when its caller does not choose one: the rate identity withdrawals pay, and
+/// the one hosts should pass to Platform address and shielded withdrawals (and
+/// their preflights) unless the user picks another. Platform accepts only a
+/// non-zero Fibonacci rate, so this is not the wallet's own Core fee rate
+/// (`core_wallet_default_fee_rate_sat_per_kb`).
+#[no_mangle]
+pub extern "C" fn platform_wallet_default_withdrawal_core_fee_per_byte() -> u32 {
+    DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE
+}
 
 /// Withdraw `amount` credits from `identity_id` to a Dash address.
 #[no_mangle]

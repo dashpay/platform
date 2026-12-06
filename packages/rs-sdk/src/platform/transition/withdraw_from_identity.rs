@@ -17,11 +17,23 @@ use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCredit
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::withdrawal::Pooling;
 
+/// The Core fee rate, in duffs per byte, a credit withdrawal pays when its
+/// caller does not choose one. It applies to identity, Platform address and
+/// shielded withdrawals alike: each becomes a Core asset unlock transaction
+/// whose fee is carved out of the withdrawn amount at this rate.
+///
+/// Platform accepts only a non-zero Fibonacci rate no higher than the active
+/// protocol version's `max_core_fee_per_byte`, so this cannot simply follow
+/// the wallet's 100 duffs/byte rate for its own Core transactions: 144 is the
+/// smallest accepted rate at or above it.
+pub const DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE: u32 = 144;
+
 #[async_trait::async_trait]
 pub trait WithdrawFromIdentity {
     /// Function to withdraw credits from an identity. Returns the final identity balance.
     /// If signing_withdrawal_key_to_use is not set, we will try to use one in the signer that is
-    /// available for withdrawal
+    /// available for withdrawal. A `core_fee_per_byte` of `None` pays
+    /// [`DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`].
     #[allow(clippy::too_many_arguments)]
     async fn withdraw<S: Signer<IdentityPublicKey> + Send>(
         &self,
@@ -99,7 +111,7 @@ impl WithdrawFromIdentityWithMetadata for Identity {
             script,
             amount,
             Pooling::Never,
-            core_fee_per_byte.unwrap_or(1),
+            core_fee_per_byte.unwrap_or(DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE),
             user_fee_increase.unwrap_or_default(),
             signer,
             signing_withdrawal_key_to_use,
@@ -123,6 +135,26 @@ impl WithdrawFromIdentityWithMetadata for Identity {
                 ))
                 .map(|balance| (balance, metadata)),
             _ => Err(Error::Generic("proved a non identity".to_string())),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
+    use dpp::util::is_non_zero_fibonacci_number::is_non_zero_fibonacci_number;
+    use dpp::version::PlatformVersion;
+
+    #[test]
+    fn should_default_to_a_core_fee_rate_platform_accepts() {
+        assert!(is_non_zero_fibonacci_number(
+            DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE as u64
+        ));
+        if let Some(max) = PlatformVersion::latest()
+            .system_limits
+            .max_core_fee_per_byte
+        {
+            assert!(DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE <= max);
         }
     }
 }

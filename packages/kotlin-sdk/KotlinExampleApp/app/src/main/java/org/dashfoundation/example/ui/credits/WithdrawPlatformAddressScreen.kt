@@ -39,6 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.WithdrawalFees
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
@@ -89,7 +90,7 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
         if (sourceAccountIndex == null) sourceAccountIndex = sourceAccounts.firstOrNull()?.first
     }
 
-    var coreFeePerByte by remember { mutableStateOf(1) }
+    var coreFeePerByte by remember { mutableStateOf(WithdrawalFees.defaultCoreFeePerByte) }
     var toAddress by rememberSaveable { mutableStateOf("") }
     var preflight by remember { mutableStateOf<ManagedPlatformWallet.WithdrawalPreflight?>(null) }
     var preflightReason by remember { mutableStateOf<String?>(null) }
@@ -284,8 +285,11 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
     ErrorAlertDialog(message = error, onDismiss = { error = null })
 }
 
-/** App-side ceiling for the offered Fibonacci fee rates (← Swift `maxFeePerByte`). */
-private const val MAX_FEE_PER_BYTE = 89
+/**
+ * App-side ceiling for the offered Fibonacci fee rates (← Swift `maxFeePerByte`).
+ * It must reach the SDK's default rate, which the picker starts at.
+ */
+private const val MAX_FEE_PER_BYTE = 144
 
 /**
  * The non-zero Fibonacci fee rates up to [ceiling] — port of Swift's

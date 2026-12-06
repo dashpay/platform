@@ -102,7 +102,7 @@ impl IdentityWallet {
                 &self.sdk,
                 Some(to_address.clone()),
                 amount,
-                None, // core_fee_per_byte
+                None, // core_fee_per_byte: the SDK's DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE
                 Some(credit_signing_key(&identity, None, signer, true)?),
                 SignerRef(signer),
                 settings,
@@ -187,7 +187,7 @@ impl IdentityWallet {
                 &self.sdk,
                 to_address,
                 amount,
-                Some(1), // core_fee_per_byte
+                None, // core_fee_per_byte: the SDK's DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE
                 Some(signing_key),
                 signer,
                 settings,
