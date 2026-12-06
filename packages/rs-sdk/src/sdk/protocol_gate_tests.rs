@@ -4102,4 +4102,20 @@ async fn should_ask_for_stored_address_public_keys_only_once_16_is_verified() {
     );
     assert_eq!(probes(&sdk).await, 0);
     assert_eq!(sent(&sdk, &request).await, 1);
+
+    // A request built by hand without a proof reaches the node as the proved one.
+    let unproved: GetAddressesPublicKeysRequest = GetAddressesPublicKeysRequestV0 {
+        addresses: vec![address.to_bytes()],
+        prove: false,
+    }
+    .into();
+    let result = AddressPublicKey::fetch_many_with_metadata(&sdk, unproved.clone(), Some(once()))
+        .await
+        .map(drop);
+    assert!(
+        matches!(&result, Err(Error::DapiClientError(_))),
+        "the node's own answer surfaces, got {result:?}"
+    );
+    assert_eq!(sent(&sdk, &unproved).await, 0);
+    assert_eq!(sent(&sdk, &request).await, 2);
 }

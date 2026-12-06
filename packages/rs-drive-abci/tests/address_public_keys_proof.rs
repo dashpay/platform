@@ -180,6 +180,39 @@ fn should_refuse_an_answer_whose_stored_key_was_changed() {
     verify(request(&addresses), response).expect_err("expected the answer to be refused");
 }
 
+/// The quorum signature covers the answer: with the GroveDB proof unchanged, an answer whose
+/// signed metadata or signature was changed after signing is refused.
+#[test]
+fn should_refuse_an_answer_the_quorum_did_not_sign() {
+    let addresses = mixed_addresses();
+    for changed in ["height", "signature"] {
+        let mut response = signed_answer(&addresses);
+        let Some(Version::V0(v0)) = response.version.as_mut() else {
+            panic!("expected the V0 response");
+        };
+        match changed {
+            "height" => {
+                let metadata = v0.metadata.as_mut().expect("expected the metadata");
+                metadata.height += 1;
+            }
+            _ => {
+                let Some(get_addresses_public_keys_response_v0::Result::Proof(proof)) =
+                    v0.result.as_mut()
+                else {
+                    panic!("expected a proof");
+                };
+                proof.signature = signed(vec![], &ResponseMetadata::default(), [0; 32]).signature;
+            }
+        }
+        let error =
+            verify(request(&addresses), response).expect_err("expected the answer to be refused");
+        assert!(
+            matches!(*error, Error::InvalidSignature { .. }),
+            "changed {changed}: {error:?}"
+        );
+    }
+}
+
 /// An answer that carries entries instead of a proof cannot be verified.
 #[test]
 fn should_refuse_an_answer_without_a_proof() {

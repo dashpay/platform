@@ -57,9 +57,20 @@ impl Query<GetAddressesPublicKeysRequest> for BTreeSet<PlatformAddress> {
 /// ## Supported query types
 ///
 /// * `BTreeSet<PlatformAddress>` - the addresses to read the stored key of
+/// * `GetAddressesPublicKeysRequest` - a request built by hand, sent with a proof whatever
+///   its `prove` says
 impl FetchMany<PlatformAddress, AddressPublicKeys> for AddressPublicKey {
     type Query = GetAddressesPublicKeysRequest;
     type Request = GetAddressesPublicKeysRequest;
+
+    /// Asks for a proof, as the set of addresses does: an answer without one could only be
+    /// refused, after a node that answered correctly was counted as failed.
+    fn prepare_query(mut query: Self::Query) -> Self::Query {
+        if let Some(get_addresses_public_keys_request::Version::V0(v0)) = query.version.as_mut() {
+            v0.prove = true;
+        }
+        query
+    }
 }
 
 #[cfg(all(test, feature = "mocks"))]
@@ -104,6 +115,28 @@ mod tests {
                     .iter()
                     .map(PlatformAddress::to_bytes)
                     .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    /// A request built by hand without a proof is sent with one, so the node that answers it
+    /// is not counted as failed when its unproved answer cannot be verified.
+    #[test]
+    fn should_ask_a_proof_for_a_request_built_without_one() {
+        let request = |prove| -> GetAddressesPublicKeysRequest {
+            GetAddressesPublicKeysRequestV0 {
+                addresses: vec![PlatformAddress::P2pqkh([9; 32]).to_bytes()],
+                prove,
+            }
+            .into()
+        };
+        for prove in [false, true] {
+            assert_eq!(
+                <AddressPublicKey as FetchMany<PlatformAddress, AddressPublicKeys>>::prepare_query(
+                    request(prove)
+                ),
+                request(true),
+                "prove={prove}"
             );
         }
     }
