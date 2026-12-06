@@ -4507,7 +4507,7 @@ mod tests {
                 TransactionRecord::new(
                     transaction,
                     AccountType::Standard {
-                        index: 0,
+                        index: ChildIndex::ZERO,
                         standard_account_type: StandardAccountType::BIP44Account,
                     },
                     TransactionContext::InstantSend(InstantLock::default()),

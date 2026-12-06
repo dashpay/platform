@@ -1625,8 +1625,8 @@ mod tests {
         let address = wallet
             .platform()
             .next_unused_receive_address(PlatformPaymentAccountKey {
-                account: 0,
-                key_class: 0,
+                account: ChildIndex::ZERO,
+                key_class: ChildIndex::ZERO,
             })
             .await
             .expect("owned platform payment address");
