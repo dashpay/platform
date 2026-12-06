@@ -62,6 +62,20 @@ def stale_allowances(metadata):
     return sorted(pair for pair in ALLOWED if pair not in present)
 
 
+def duplicated_wrappers(metadata):
+    """Return the sorted package ids of each wrapper the graph holds more than once.
+
+    Two revisions of dashcore-crypto would let a wallet and a node verify with
+    different code while each passes the rule above, so the graph may hold one.
+    """
+    resolved = {node["id"] for node in metadata["resolve"]["nodes"]}
+    by_name = {}
+    for package in metadata["packages"]:
+        if package["name"] in WRAPPERS and package["id"] in resolved:
+            by_name.setdefault(package["name"], []).append(package["id"])
+    return sorted(id for ids in by_name.values() if len(ids) > 1 for id in ids)
+
+
 def main() -> int:
     # Every feature on, so a dependency only an optional feature enables is in the graph too.
     metadata = json.loads(
@@ -71,6 +85,7 @@ def main() -> int:
     )
     found = violations(metadata)
     stale = stale_allowances(metadata)
+    duplicated = duplicated_wrappers(metadata)
     for dependent, primitive in found:
         print(
             f"{dependent} depends on {primitive} directly: call it through "
@@ -81,7 +96,12 @@ def main() -> int:
             f"ALLOWED lists {dependent} -> {primitive}, which the graph no longer has: "
             f"remove it from .github/scripts/check-crypto-wrappers.py"
         )
-    if found or stale:
+    for package_id in duplicated:
+        print(
+            f"{package_id} is one of several revisions of a wrapper in the graph: "
+            f"every crate must use the same dashcore-crypto"
+        )
+    if found or stale or duplicated:
         return 1
     print(f"Only {sorted(WRAPPERS)} depends on {sorted(PRIMITIVES)}")
     return 0

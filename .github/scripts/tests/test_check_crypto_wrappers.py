@@ -71,6 +71,17 @@ class CheckCryptoWrappersTest(unittest.TestCase):
         graph = metadata([("dpp", "sha2"), ("dpp", "hkdf"), ("dpp", "secp256k1")])
         self.assertEqual(check.violations(graph), [])
 
+    def test_should_refuse_two_revisions_of_dashcore_crypto(self):
+        graph = metadata([("dpp", "dashcore-crypto"), ("dashcore-crypto", "ml-dsa")])
+        self.assertEqual(check.duplicated_wrappers(graph), [])
+        second = {"id": "dashcore-crypto 0.2.0", "name": "dashcore-crypto"}
+        graph["packages"].append(second)
+        graph["resolve"]["nodes"].append({"id": second["id"], "deps": []})
+        self.assertEqual(
+            check.duplicated_wrappers(graph),
+            ["dashcore-crypto 0.1.0", "dashcore-crypto 0.2.0"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
