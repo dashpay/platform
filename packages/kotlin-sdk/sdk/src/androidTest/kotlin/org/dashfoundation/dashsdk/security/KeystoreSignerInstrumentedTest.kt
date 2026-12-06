@@ -140,8 +140,17 @@ class KeystoreSignerInstrumentedTest {
                 )
             }
 
-            // Not for want of an entry: the stored key is there and decrypts.
-            assertTrue(deviceBound.isPrivateKeyDecryptable(publicKeyHex))
+            // Not for want of an entry: the stored key is kept. Rust's refusal
+            // is recorded for each refused type, against the blob that was
+            // decrypted, so the signer no longer offers the key as those
+            // types; a type that was not refused is still offered.
+            assertTrue(deviceBound.hasPrivateKey(publicKeyHex))
+            for (keyType in listOf(5, 9)) {
+                assertTrue("key type $keyType", deviceBound.isPrivateKeyRejected(publicKeyHex, keyType))
+                assertFalse("key type $keyType", signer.canSignWith(publicKey, keyType))
+            }
+            assertFalse(deviceBound.isPrivateKeyRejected(publicKeyHex, 8))
+            assertTrue(signer.canSignWith(publicKey, 8))
         }
         deviceBound.deletePrivateKey(publicKeyHex)
     }

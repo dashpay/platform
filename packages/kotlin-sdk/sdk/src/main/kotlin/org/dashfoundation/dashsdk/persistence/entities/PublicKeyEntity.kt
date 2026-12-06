@@ -79,7 +79,9 @@ data class PublicKeyEntity(
      * row. A pointer, not a verdict: whether the stored private key can sign
      * is `WalletStorage.isPrivateKeyDecryptable`'s answer for the row's
      * [keyType], which also refuses an entry Rust found is not the private
-     * key of this type's key.
+     * key of this type's key. An update that could not read or check the
+     * stored copy (a locked device, an authentication needed) keeps the
+     * identifier the row had, or none.
      */
     val privateKeyKeychainIdentifier: String? = null,
     /**
@@ -97,7 +99,9 @@ data class PublicKeyEntity(
      * pending repair" state reconstructible after process restart: a row
      * with breadcrumbs whose private half is missing or undecryptable
      * re-seeds `PlatformWalletPersistenceHandler.pendingIdentityKeys`
-     * (dashpay/platform#4060 finding 5). Null for rows persisted without
+     * (dashpay/platform#4060 finding 5), unless the persist path left its
+     * stored copy unchecked (see
+     * `PlatformWalletPersistenceHandler.reconstructPendingIdentityKeysFromPersistence`). Null for rows persisted without
      * derivation indices (keys the wallet holds no slot for).
      */
     val derivationIdentityIndex: Int? = null,

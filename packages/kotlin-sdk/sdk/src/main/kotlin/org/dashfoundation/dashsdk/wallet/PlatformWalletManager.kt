@@ -563,9 +563,11 @@ class PlatformWalletManager(
                 // runs on later sign attempts, never during this block.
                 onSigningKeyInvalidated = { pubkeyHex ->
                     try {
-                        persistenceHandler.recordSigningKeyInvalidated(pubkeyHex) { hex, keyType ->
-                            walletStorage.isPrivateKeyDecryptableAndResolved(hex, keyType)
-                        }
+                        persistenceHandler.recordSigningKeyInvalidated(
+                            pubkeyHex,
+                            isStoredPrivateKeyUsable = ::isStoredPrivateKeyUsable,
+                            isStoredPrivateKeyLeftUnchecked = walletStorage::isPrivateKeyLeftUnchecked,
+                        )
                     } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
                         // NEVER swallow structured-concurrency cancellation —
                         // rethrow so a teardown of the signer's IO scope
@@ -1530,6 +1532,19 @@ class PlatformWalletManager(
     // ── Watch-only restore ────────────────────────────────────────────
 
     /**
+     * The restart reconstruction's usability test for a stored entry a row
+     * names: [WalletStorage.isPrivateKeyDecryptable] for the row's key type
+     * (a Rust refusal recorded for another type with the same data does not
+     * count), or for every type when the row's type does not read back.
+     */
+    private suspend fun isStoredPrivateKeyUsable(pubkeyHex: String, keyType: Int?): Boolean =
+        if (keyType != null) {
+            walletStorage.isPrivateKeyDecryptable(pubkeyHex, keyType)
+        } else {
+            walletStorage.isPrivateKeyDecryptable(pubkeyHex)
+        }
+
+    /**
      * Rehydrate wallets from Room on app launch — port of Swift
      * `loadFromPersistor()`.
      *
@@ -1554,9 +1569,8 @@ class PlatformWalletManager(
         // Keystore keypair replacement) resurfaces on every launch.
         try {
             persistenceHandler.reconstructPendingIdentityKeysFromPersistence(
-                isStoredPrivateKeyUsable = { pubkeyHex, keyType ->
-                    walletStorage.isPrivateKeyDecryptableAndResolved(pubkeyHex, keyType)
-                },
+                isStoredPrivateKeyUsable = ::isStoredPrivateKeyUsable,
+                isStoredPrivateKeyLeftUnchecked = walletStorage::isPrivateKeyLeftUnchecked,
             )
         } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
             // NEVER swallow structured-concurrency cancellation from the

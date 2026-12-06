@@ -33,7 +33,10 @@ import org.dashfoundation.dashsdk.persistence.dao.PlatformAddressDao
  * public-key hex. Rust signs the stored key in the scheme of the key's type
  * (ECDSA secp256k1, ML-DSA-65 or SLH-DSA-SHA2-128s), given the key type and
  * the requested public-key bytes, and first checks the private key is that
- * key's: a stored key that is not completes as key unavailable. A key of a
+ * key's: a stored key that is not completes as key unavailable, and the
+ * refusal is recorded next to the stored entry for the key's type
+ * ([WalletStorage.recordSignTimeRefusal]), so [canSignWith] and the restart
+ * reconstruction treat the key as needing a repair from then on. A key of a
  * type Rust does not sign with a stored private key (BLS, EdDSA, BIP13 script
  * hash, ML-KEM, ECDSA P-384, ML-DSA-65 ECDSA P-384) is refused in
  * [canSignWith] and in signing, on Rust's verdict
@@ -226,10 +229,10 @@ class KeystoreSigner(
         data: ByteArray,
         complete: (ByteArray?, Int, String?) -> Unit,
     ) {
-        var key: ByteArray? = null
+        var decrypted: WalletStorage.PrivateKeyForSigning? = null
         try {
             val storageKey = storageKeyFor(pubkeyBytes)
-            key = try {
+            decrypted = try {
                 retrieveKeyWithAuth(storageKey)
             } catch (e: KeyPermanentlyInvalidatedException) {
                 // The Keystore key that wraps this blob was permanently
@@ -246,8 +249,19 @@ class KeystoreSigner(
                         "${e.message ?: "re-enrollment"})"
                 // Record the invalidation durably first (finding 3) —
                 // best-effort: bookkeeping failure must not eat the typed
-                // completion.
+                // completion. A check the persist path left unfinished is
+                // moot now: the key needs a repair, so its unchecked record,
+                // which would keep the reconstruction from asking for one,
+                // goes first.
                 try {
+                    try {
+                        storage.clearPrivateKeyUnchecked(storageKey)
+                    } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
+                        throw cancellation
+                    } catch (_: Throwable) {
+                        // Best-effort, like the bookkeeping below, which runs
+                        // either way.
+                    }
                     onSigningKeyInvalidated?.invoke(storageKey)
                 } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
                     // The invalidation callback is suspend; runCatching would
@@ -278,7 +292,7 @@ class KeystoreSigner(
                 )
                 return
             }
-            if (key == null) {
+            if (decrypted == null) {
                 // The typed SIGNER_ERROR_CODE_KEY_UNAVAILABLE rides the
                 // completion ABI and comes back as platform-wallet code 31 →
                 // DashSdkError.PlatformWallet.SigningKeyUnavailable
@@ -301,7 +315,7 @@ class KeystoreSigner(
                 SignerNative.signWithIdentityPrivateKey(
                     keyType,
                     pubkeyBytes,
-                    key,
+                    decrypted.privateKey,
                     network.ffiValue,
                     data,
                 )
@@ -312,6 +326,9 @@ class KeystoreSigner(
                 // selection moves on; a failed signature (`CryptoError`) and
                 // anything else stay a generic failure.
                 val code = storedKeySignErrorCodeFor(e)
+                if (code == SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE) {
+                    recordRefusal(storageKey, keyType, decrypted.sourceBlob, complete, e)
+                }
                 complete(
                     null,
                     code,
@@ -338,7 +355,37 @@ class KeystoreSigner(
                 )
             }
         } finally {
-            key?.fill(0)
+            decrypted?.privateKey?.fill(0)
+        }
+    }
+
+    /**
+     * Records Rust's refusal [refusal] of the private key decrypted from
+     * [sourceBlob] for the key of [keyType] next to the stored entry
+     * [storageKey] ([WalletStorage.recordSignTimeRefusal]), only while the
+     * entry still holds that blob. Best-effort: a failed record must not eat
+     * the key-unavailable completion. A cancellation completes the sign with
+     * that result first, then propagates.
+     */
+    private suspend fun recordRefusal(
+        storageKey: String,
+        keyType: Int,
+        sourceBlob: String,
+        complete: (ByteArray?, Int, String?) -> Unit,
+        refusal: DashSDKException,
+    ) {
+        try {
+            storage.recordSignTimeRefusal(storageKey, keyType, sourceBlob)
+        } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
+            complete(
+                null,
+                SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE,
+                "${DashSdkError.PlatformWallet.SigningKeyUnavailable.MESSAGE_MARKER} " +
+                    "${storageKey.take(16)}… that signs for it (${refusal.message})",
+            )
+            throw cancellation
+        } catch (_: Throwable) {
+            // Best-effort: the next sign or check reads the entry again.
         }
     }
 
@@ -467,12 +514,13 @@ class KeystoreSigner(
             // replaces KEYS_ALIAS: the stale blob remains in DataStore but
             // can never be decrypted by the replacement private key. Nor
             // after Rust refused the stored private key as not the private
-            // key of a key of this type: the probe honors WalletStorage's
-            // rejected marker for [keyType], so a key signing would refuse is
-            // not offered. A refusal recorded for another key type with the
-            // same data (an EdDSA key sharing an ECDSA_HASH160 key's 20
-            // bytes) does not hide this one, and an entry whose check did not
-            // finish is still offered: Rust checks it at sign time.
+            // key of a key of this type, when the persist path checked it or
+            // when signing with it: the probe honors WalletStorage's rejected
+            // marker for [keyType], so a key signing would refuse is not
+            // offered. A refusal recorded for another key type with the same
+            // data (an EdDSA key sharing an ECDSA_HASH160 key's 20 bytes)
+            // does not hide this one, and an entry the persist path could not
+            // read or check is still offered: Rust checks it at sign time.
             runBlocking { storage.isPrivateKeyDecryptable(storageKeyFor(pubkeyBytes), keyType) }
         }
     } catch (_: Exception) {
@@ -504,13 +552,13 @@ class KeystoreSigner(
      * exception escape completes the sign with its own explicit message
      * (which alias, and what `KeyguardManager` said at the time) instead.
      */
-    private suspend fun retrieveKeyWithAuth(storageKey: String): ByteArray? =
+    private suspend fun retrieveKeyWithAuth(storageKey: String): WalletStorage.PrivateKeyForSigning? =
         try {
-            storage.retrievePrivateKey(storageKey)
+            storage.retrievePrivateKeyForSigning(storageKey)
         } catch (e: UserNotAuthenticatedException) {
             val gate = biometricGate ?: throw e
             when (gate.authenticate(title = "Authorize signing")) {
-                BiometricGate.AuthOutcome.AUTHORIZED -> storage.retrievePrivateKey(storageKey)
+                BiometricGate.AuthOutcome.AUTHORIZED -> storage.retrievePrivateKeyForSigning(storageKey)
                 else -> throw e
             }
         }

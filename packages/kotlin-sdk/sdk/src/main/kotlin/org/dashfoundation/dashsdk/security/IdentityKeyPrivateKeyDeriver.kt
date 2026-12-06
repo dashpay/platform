@@ -47,14 +47,15 @@ import kotlin.coroutines.cancellation.CancellationException
  * [SignerNative.identityPrivateKeyMatch], which signs nothing): a valid
  * imported key the recovery phrase cannot recreate is kept that way. An
  * entry Rust refuses is kept, marked rejected for the key's type so no
- * usability probe asking for that type reports it usable; one Rust cannot
- * check, or one that cannot be read now, is kept as it is, marked
- * unverified for the key's type so the key is still pending repair after a
- * restart. None of them is reported usable
- * ([IdentityKeyStoredEntryUnresolvedException]). With no entry stored, Rust
- * deriving another key throws [IdentityKeyDerivationMismatchException], and
- * any other derive failure, or a failed write of the verified key,
- * propagates.
+ * usability probe asking for that type reports it usable, and the key is
+ * reported as needing a repair ([IdentityKeyStoredEntryRefusedException]).
+ * One Rust cannot check, or one that cannot be read now (the device is
+ * locked, a user authentication is needed), is left unresolved: the key
+ * keeps whatever state it had, neither newly usable nor newly needing a
+ * repair ([IdentityKeyStoredEntryUnresolvedException]), and the next update
+ * or sign that reads the entry decides. With no entry stored, Rust deriving
+ * another key throws [IdentityKeyDerivationMismatchException], and any other
+ * derive failure, or a failed write of the verified key, propagates.
  *
  * The store is a public-key encrypt and never prompts. The mnemonic read the
  * derive needs is a decrypt under the master alias, which carries no
@@ -104,13 +105,17 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
      * [IdentityKeyDerivationMismatchException] when the key Rust derives at
      * the slot is not the key whose data is [publicKeyData] and no entry is
      * stored for it (on the repair path, [force], whatever is stored);
-     * nothing is stored then. Throws
-     * [IdentityKeyStoredEntryUnresolvedException] when the derive gave no
-     * key and the stored entry is not shown usable. When writing the derived
-     * key fails, the stored entry is checked the same way and kept when Rust
-     * matches it; otherwise the write's failure is thrown. The persistence
-     * callback records any of these as a watch-only key with a pending repair
-     * entry naming the reason, as it does for any failed derive.
+     * nothing is stored then. When the derive gave no key, throws
+     * [IdentityKeyStoredEntryRefusedException] if Rust refuses the stored
+     * entry, and [IdentityKeyStoredEntryUnresolvedException] if Rust cannot
+     * check it or it cannot be read now. When writing the derived key fails,
+     * the stored entry is checked the same way: kept when Rust matches it,
+     * [IdentityKeyStoredEntryUnresolvedException] when it cannot be checked
+     * or read, and the write's failure otherwise. The persistence callback
+     * records a watch-only key with a pending repair entry naming the reason
+     * for any of these but [IdentityKeyStoredEntryUnresolvedException], on
+     * which it keeps the key's previous state (its row's identifier, and any
+     * pending entry or none).
      */
     override fun deriveAndStore(
         walletId: ByteArray,
@@ -192,9 +197,12 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
      * entry already stored for the key is still usable when Rust matches its
      * private key to the key's type and data, as on [adoptStoredEntry]'s
      * path, and is then reported as it was (not newly created, so a
-     * rolled-back round never deletes it). Anything else (no entry, an entry
-     * Rust refuses or cannot check, one that cannot be read now, a check
-     * that fails) throws [writeFailure], the reason nothing usable is stored.
+     * rolled-back round never deletes it). An entry Rust cannot check, or
+     * one that cannot be read now, leaves the key unresolved
+     * ([IdentityKeyStoredEntryUnresolvedException], with [writeFailure] as
+     * its cause), as on [adoptStoredEntry]'s path. Anything else (no entry,
+     * an entry Rust refuses, a check that fails) throws [writeFailure], the
+     * reason nothing usable is stored.
      */
     private fun keepStoredEntryAfterWriteFailure(
         walletId: ByteArray,
@@ -215,11 +223,32 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
             writeFailure.addSuppressed(checkFailure)
             throw writeFailure
         }
-        if (check == WalletStorage.StoredPrivateKeyCheck.USABLE) {
-            return DerivedKeyStoreResult(identifier, wasNewlyCreated = false)
+        return when (check) {
+            WalletStorage.StoredPrivateKeyCheck.USABLE ->
+                DerivedKeyStoreResult(identifier, wasNewlyCreated = false)
+            WalletStorage.StoredPrivateKeyCheck.UNCHECKED,
+            WalletStorage.StoredPrivateKeyCheck.UNREADABLE,
+            ->
+                throw IdentityKeyStoredEntryUnresolvedException(
+                    "writing the key type $keyType key $pubkeyHex failed " +
+                        "(${writeFailure.message}), and the private key stored for it " +
+                        unresolvedReason(check),
+                    writeFailure,
+                )
+            WalletStorage.StoredPrivateKeyCheck.ABSENT,
+            WalletStorage.StoredPrivateKeyCheck.REFUSED,
+            -> throw writeFailure
         }
-        throw writeFailure
     }
+
+    /** Why [check], an unresolved outcome, left the stored entry unresolved. */
+    private fun unresolvedReason(check: WalletStorage.StoredPrivateKeyCheck): String =
+        if (check == WalletStorage.StoredPrivateKeyCheck.UNCHECKED) {
+            "cannot be checked against this key; the key is left as it was"
+        } else {
+            "cannot be read now (device locked, authentication needed, or its Keystore " +
+                "key is gone); the key is left as it was"
+        }
 
     /**
      * [WalletStorage.checkStoredPrivateKey] for the key of [keyType] whose
@@ -245,9 +274,13 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
     /**
      * The derive gave no key ([deriveFailure]): an entry already stored for
      * the key counts only when Rust matches its private key to the key's
-     * type and data. With no entry stored, the derive's failure is the
-     * outcome, as before ([IdentityKeyDerivationMismatchException] for Rust
-     * deriving another key at the slot).
+     * type and data. Rust refusing it is
+     * [IdentityKeyStoredEntryRefusedException], and an entry Rust cannot
+     * check, one that cannot be read now, or a check that fails is
+     * [IdentityKeyStoredEntryUnresolvedException]. With no entry stored, the
+     * derive's failure is the outcome, as before
+     * ([IdentityKeyDerivationMismatchException] for Rust deriving another key
+     * at the slot).
      */
     private fun adoptStoredEntry(
         walletId: ByteArray,
@@ -269,8 +302,7 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
             throw IdentityKeyStoredEntryUnresolvedException(
                 "the key type $keyType key $pubkeyHex was not derived at slot " +
                     "$identityIndex/$keyIndex (${deriveFailure.message}) and checking the " +
-                    "private key stored for it failed (${e.message}); the stored entry is " +
-                    "left as it is",
+                    "private key stored for it failed (${e.message}); the key is left as it was",
                 e,
             )
         }
@@ -280,28 +312,20 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
             WalletStorage.StoredPrivateKeyCheck.ABSENT ->
                 throw mismatchOrSelf(deriveFailure, keyType, identityIndex, keyIndex, pubkeyHex)
             WalletStorage.StoredPrivateKeyCheck.REFUSED ->
-                throw IdentityKeyStoredEntryUnresolvedException(
+                throw IdentityKeyStoredEntryRefusedException(
                     "the key type $keyType key $pubkeyHex was not derived at slot " +
                         "$identityIndex/$keyIndex (${deriveFailure.message}), and Rust refuses " +
                         "the private key stored for it as not this key's; the stored entry is " +
                         "kept, marked rejected",
                     deriveFailure,
                 )
-            WalletStorage.StoredPrivateKeyCheck.UNCHECKED ->
-                throw IdentityKeyStoredEntryUnresolvedException(
-                    "the key type $keyType key $pubkeyHex was not derived at slot " +
-                        "$identityIndex/$keyIndex (${deriveFailure.message}), and Rust cannot " +
-                        "check whether the private key stored for it is this key's; the stored " +
-                        "entry is left as it is, marked unverified",
-                    deriveFailure,
-                )
-            WalletStorage.StoredPrivateKeyCheck.UNREADABLE ->
+            WalletStorage.StoredPrivateKeyCheck.UNCHECKED,
+            WalletStorage.StoredPrivateKeyCheck.UNREADABLE,
+            ->
                 throw IdentityKeyStoredEntryUnresolvedException(
                     "the key type $keyType key $pubkeyHex was not derived at slot " +
                         "$identityIndex/$keyIndex (${deriveFailure.message}), and the private " +
-                        "key stored for it cannot be read now (device locked, authentication " +
-                        "needed, or its Keystore key is gone); the stored entry is left as it is, " +
-                        "marked unverified",
+                        "key stored for it " + unresolvedReason(check),
                     deriveFailure,
                 )
         }
@@ -480,18 +504,32 @@ class IdentityKeyDerivationMismatchException(
 }
 
 /**
- * The store path derived no key for an identity key (Rust derives another key
- * at its slot, or the derive failed), and the entry already stored for it is
- * not shown usable: Rust refuses its private key for the key's type and data
+ * The store path found the entry already stored for an identity key refused
+ * by Rust: its private key is not the private key of the key's type and data
  * (the entry is then marked rejected for that type, see
- * [WalletStorage.StoredPrivateKeyCheck.REFUSED]), Rust cannot check it, or it
- * cannot be read now (a locked device, a closed authentication window, a lost
- * Keystore key; the entry is then marked unverified for that type, see
- * [WalletStorage.StoredPrivateKeyCheck.UNCHECKED] and
- * [WalletStorage.StoredPrivateKeyCheck.UNREADABLE]). The entry is neither
- * reported usable nor replaced nor deleted; the persistence callback records
- * the key with a pending repair entry naming this, as for any failed derive,
- * and the marker keeps it pending after a restart.
+ * [WalletStorage.StoredPrivateKeyCheck.REFUSED]), while the derive gave no
+ * key (Rust derives another key at its slot, or the derive failed). The entry
+ * is neither reported usable nor replaced nor deleted; the persistence
+ * callback records the key with a pending repair entry naming this, as for
+ * any failed derive, and the marker keeps it needing a repair after a
+ * restart.
+ */
+internal class IdentityKeyStoredEntryRefusedException(
+    message: String,
+    cause: Throwable? = null,
+) : RuntimeException(message, cause)
+
+/**
+ * The store path could not resolve the entry already stored for an identity
+ * key: Rust cannot check its private key against the key's type and data, or
+ * it cannot be read now (a locked device, a closed authentication window, a
+ * lost Keystore key), or the check failed, while the derive gave no key or
+ * writing the derived key failed. Not a verdict on the key: the persistence
+ * callback keeps the key's previous state (its row's identifier as it was,
+ * and its pending repair entry, or none, as it was), so the key is neither
+ * newly reported usable nor newly asked to be repaired. The entry is neither
+ * replaced nor deleted, and a rejected marker on it stays. The next update or
+ * sign that reads the entry decides.
  */
 internal class IdentityKeyStoredEntryUnresolvedException(
     message: String,

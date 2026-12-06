@@ -2140,7 +2140,7 @@ class PlatformWalletPersistenceHandlerTest {
         assertTrue(handler.pendingIdentityKeys.value.isEmpty())
 
         // Legacy-alias KPIE: the cheap check KEEPS reporting usable (true).
-        handler.recordSigningKeyInvalidated(pubkey.toHex()) { _, _ -> true }
+        handler.recordSigningKeyInvalidated(pubkey.toHex(), isStoredPrivateKeyUsable = { _, _ -> true })
 
         // Durable: the Room identifier is nulled…
         val row = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)!!
@@ -2282,14 +2282,14 @@ class PlatformWalletPersistenceHandlerTest {
     }
 
     /**
-     * The verdict of a refused stored key survives a restart. An older build
-     * left an entry for the key that holds another key's private key, and
-     * the row names it. The upsert's derive gives no key, Rust refuses the
-     * stored private key, and the key is pending; the row keeps naming the
-     * ciphertext, which is kept. After a restart (a fresh handler and a fresh
-     * WalletStorage over the same DataStore) the reconstruction must find
-     * the key pending again, and the signer's capability probe must say it
-     * cannot sign: the blob's shape and fingerprint alone would call it
+     * (b) The verdict of a refused stored key survives a restart. An older
+     * build left an entry for the key that holds another key's private key,
+     * and the row names it. The upsert's derive gives no key, Rust refuses
+     * the stored private key, and the key is pending; the row keeps naming
+     * the ciphertext, which is kept. After a restart (a fresh handler and a
+     * fresh WalletStorage over the same DataStore) the reconstruction must
+     * find the key pending again, and the signer's capability probe must say
+     * it cannot sign: the blob's shape and fingerprint alone would call it
      * usable, while signing refuses it.
      */
     @Test
@@ -2310,32 +2310,7 @@ class PlatformWalletPersistenceHandlerTest {
         seedIdentity(identityId)
         upsertIdentityKey(pubkey, identityId)
 
-        val native = object : org.dashfoundation.dashsdk.security.IdentityKeyNative {
-            override fun deriveIdentityKeyOfType(
-                networkOrd: Int,
-                walletId: ByteArray,
-                resolverHandle: Long,
-                keyType: Int,
-                identityIndex: Int,
-                keyIndex: Int,
-                expectedPublicKeyData: ByteArray?,
-            ): Array<ByteArray> = throw org.dashfoundation.dashsdk.ffi.DashSDKException(
-                org.dashfoundation.dashsdk.ffi.DashSDKException.CODE_PLATFORM_WALLET_NOT_FOUND,
-                "the key the wallet derives at the slot is not the expected key",
-            )
-
-            override fun identityPrivateKeyMatch(
-                keyType: Int,
-                publicKey: ByteArray,
-                privateKey: ByteArray,
-                networkOrd: Int,
-            ) = org.dashfoundation.dashsdk.ffi.IdentityPrivateKeyMatch.DOES_NOT_MATCH
-        }
-        handler = newHandler(
-            org.dashfoundation.dashsdk.security.IdentityKeyPrivateKeyDeriver(
-                Network.TESTNET, 7L, storage, native,
-            ),
-        )
+        handler = newHandler(storedCopyDeriver(storage, MATCH_REFUSED))
         upsertIdentityKey(pubkey, identityId)
 
         assertNotNull(handler.pendingIdentityKeys.value[pubkeyHex])
@@ -2345,17 +2320,9 @@ class PlatformWalletPersistenceHandlerTest {
 
         // Restart.
         val restartedStorage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
-        val restarted = newHandler()
-        assertTrue(restarted.pendingIdentityKeys.value.isEmpty())
-        restarted.reconstructPendingIdentityKeysFromPersistence(
-            isStoredPrivateKeyUsable = { hex, keyType ->
-                restartedStorage.isPrivateKeyDecryptableAndResolved(hex, keyType)
-            },
-        )
-
         assertNotNull(
             "the refused key must be pending repair after restart",
-            restarted.pendingIdentityKeys.value[pubkeyHex],
+            restartAndReconstruct(restartedStorage).pendingIdentityKeys.value[pubkeyHex],
         )
         assertFalse(
             "KeystoreSigner.canSignWith's probe must say it cannot sign",
@@ -2366,27 +2333,25 @@ class PlatformWalletPersistenceHandlerTest {
     }
 
     /**
-     * A key whose stored entry the upsert could not check survives a restart
-     * as pending repair. An older build left an entry the row names; the
-     * upsert's derive gives no key, and Rust cannot check the stored private
-     * key, or it cannot be read now (a closed authentication window). The key
-     * is pending in this process. After a restart (a fresh handler and a
-     * fresh WalletStorage over the same DataStore) the reconstruction must
-     * find it pending again, although the blob's shape and fingerprint call it
-     * usable; the signer's capability probe still offers it, as Rust checks
-     * the key at sign time. A typed match then resolves it.
+     * (a) An update that cannot read the stored copy (a closed
+     * authentication window; a locked device reads alike), or one Rust
+     * cannot check, keeps the row's previous state. The row an older build
+     * committed names the entry and nothing is pending; the upsert's derive
+     * gives no key, and the copy cannot be read or checked. The identifier
+     * stays as it was, no pending entry is added, and the same holds after a
+     * restart.
      */
     @Test
-    fun uncheckedStoredKeyIsPendingAgainAfterRestartAndStillOfferedForSigning() = runTest {
-        unresolvedStoredKeyIsPendingAgainAfterRestart(unreadable = false)
+    fun anUnreadableStoredCopyKeepsTheRowsPreviousState() = runTest {
+        storedCopyKeepsTheRowsPreviousState(unreadable = true)
     }
 
     @Test
-    fun unreadableStoredKeyIsPendingAgainAfterRestartAndStillOfferedForSigning() = runTest {
-        unresolvedStoredKeyIsPendingAgainAfterRestart(unreadable = true)
+    fun anUncheckableStoredCopyKeepsTheRowsPreviousState() = runTest {
+        storedCopyKeepsTheRowsPreviousState(unreadable = false)
     }
 
-    private suspend fun unresolvedStoredKeyIsPendingAgainAfterRestart(unreadable: Boolean) {
+    private suspend fun storedCopyKeepsTheRowsPreviousState(unreadable: Boolean) {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val keystore = RoundTripKeystore()
         val storage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
@@ -2395,57 +2360,201 @@ class PlatformWalletPersistenceHandlerTest {
         val pubkey = ByteArray(33) { 68 }
         val pubkeyHex = pubkey.toHex()
         storage.storePrivateKey(pubkeyHex, ByteArray(32) { 0x45 }, ownerWalletId = walletId)
-
-        // The row an older build committed: it names the stored entry.
         handler = newHandler(FakeDeriver(id = "privkey.$pubkeyHex"))
         seedIdentity(identityId)
         upsertIdentityKey(pubkey, identityId)
+        assertTrue(handler.pendingIdentityKeys.value.isEmpty())
 
         keystore.throwAuthOnDecrypt = unreadable
-        handler = newHandler(
-            org.dashfoundation.dashsdk.security.IdentityKeyPrivateKeyDeriver(
-                Network.TESTNET, 7L, storage,
-                slotDerivesAnotherKeyNative(org.dashfoundation.dashsdk.ffi.IdentityPrivateKeyMatch.CANNOT_CHECK),
-            ),
-        )
+        handler = newHandler(storedCopyDeriver(storage, MATCH_CANNOT_CHECK))
         upsertIdentityKey(pubkey, identityId)
 
-        assertNotNull(handler.pendingIdentityKeys.value[pubkeyHex])
+        assertNull(
+            "no repair is asked for (unreadable=$unreadable)",
+            handler.pendingIdentityKeys.value[pubkeyHex],
+        )
         val row = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)
-        assertEquals("privkey.$pubkeyHex", row!!.privateKeyKeychainIdentifier)
+        assertEquals("the identifier is kept", "privkey.$pubkeyHex", row!!.privateKeyKeychainIdentifier)
+        assertFalse(storage.isPrivateKeyRejected(pubkeyHex, ECDSA_SECP256K1))
 
-        // Restart.
         val restartedStorage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
-        val restarted = newHandler()
-        restarted.reconstructPendingIdentityKeysFromPersistence(
-            isStoredPrivateKeyUsable = { hex, keyType ->
-                restartedStorage.isPrivateKeyDecryptableAndResolved(hex, keyType)
-            },
+        assertNull(
+            "nor after a restart (unreadable=$unreadable)",
+            restartAndReconstruct(restartedStorage).pendingIdentityKeys.value[pubkeyHex],
         )
-        assertNotNull(
-            "the key the upsert left pending must be pending after restart (unreadable=$unreadable)",
-            restarted.pendingIdentityKeys.value[pubkeyHex],
-        )
+        assertTrue(restartedStorage.isPrivateKeyDecryptable(pubkeyHex, ECDSA_SECP256K1))
+    }
+
+    /**
+     * (c) A key already flagged stays flagged when a later update finds its
+     * copy unreadable. Rust refused the stored copy (rejected marker, pending
+     * entry); the next update cannot read the copy, removes no pending entry
+     * and leaves the marker, and the key is still pending after a restart.
+     */
+    @Test
+    fun aRefusedKeyStaysFlaggedWhenALaterUpdateCannotReadItsCopy() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val keystore = RoundTripKeystore()
+        val storage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
+        storage.deleteAll()
+        val identityId = ByteArray(32) { 73 }
+        val pubkey = ByteArray(33) { 74 }
+        val pubkeyHex = pubkey.toHex()
+        storage.storePrivateKey(pubkeyHex, ByteArray(32) { 0x47 }, ownerWalletId = walletId)
+        handler = newHandler(FakeDeriver(id = "privkey.$pubkeyHex"))
+        seedIdentity(identityId)
+        upsertIdentityKey(pubkey, identityId)
+        handler = newHandler(storedCopyDeriver(storage, MATCH_REFUSED))
+        upsertIdentityKey(pubkey, identityId)
+        val flagged = handler.pendingIdentityKeys.value[pubkeyHex]
+        assertNotNull(flagged)
+
+        keystore.throwAuthOnDecrypt = true
+        upsertIdentityKey(pubkey, identityId)
+
         assertTrue(
-            "KeystoreSigner.canSignWith's probe still offers it: Rust checks it at sign time",
-            restartedStorage.isPrivateKeyDecryptable(pubkeyHex, ECDSA_SECP256K1),
+            "the pending entry stays",
+            handler.pendingIdentityKeys.value[pubkeyHex] === flagged,
+        )
+        assertTrue(storage.isPrivateKeyRejected(pubkeyHex, ECDSA_SECP256K1))
+        val restartedStorage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
+        assertNotNull(restartAndReconstruct(restartedStorage).pendingIdentityKeys.value[pubkeyHex])
+    }
+
+    /**
+     * (c) The same for a key pending repair without a refusal: the slot
+     * derived another key while nothing was stored for it. A copy stored
+     * since, which a later update cannot read, leaves the pending entry in
+     * place, and the row keeps having no identifier.
+     */
+    @Test
+    fun aPendingKeyStaysPendingWhenALaterUpdateCannotReadItsCopy() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val keystore = RoundTripKeystore()
+        val storage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
+        storage.deleteAll()
+        val identityId = ByteArray(32) { 75 }
+        val pubkey = ByteArray(33) { 76 }
+        val pubkeyHex = pubkey.toHex()
+        handler = newHandler(storedCopyDeriver(storage, MATCH_CANNOT_CHECK))
+        seedIdentity(identityId)
+        upsertIdentityKey(pubkey, identityId) // nothing stored: the mismatch flags it
+        val flagged = handler.pendingIdentityKeys.value[pubkeyHex]
+        assertNotNull(flagged)
+
+        storage.storePrivateKey(pubkeyHex, ByteArray(32) { 0x48 }, ownerWalletId = walletId)
+        keystore.throwAuthOnDecrypt = true
+        upsertIdentityKey(pubkey, identityId)
+
+        assertTrue(
+            "the pending entry stays",
+            handler.pendingIdentityKeys.value[pubkeyHex] === flagged,
+        )
+        val row = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)
+        assertNull(row!!.privateKeyKeychainIdentifier)
+    }
+
+    /**
+     * (d) A key with no previous state whose stored copy cannot be read (an
+     * app stored its private key before Rust persisted the key, and the
+     * device was locked at the persist callback), or cannot be checked,
+     * stays unresolved: its row gets no identifier and no repair is asked
+     * for, before or after a restart. It is decided at the next update that
+     * reads the copy.
+     */
+    @Test
+    fun anUnreadableCopyOfANewKeyGetsNoIdentifierAndNoRepairPrompt() = runTest {
+        newKeyWithAnUnresolvedCopy(unreadable = true)
+    }
+
+    @Test
+    fun anUncheckableCopyOfANewKeyGetsNoIdentifierAndNoRepairPrompt() = runTest {
+        newKeyWithAnUnresolvedCopy(unreadable = false)
+    }
+
+    private suspend fun newKeyWithAnUnresolvedCopy(unreadable: Boolean) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val keystore = RoundTripKeystore()
+        val storage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
+        storage.deleteAll()
+        val identityId = ByteArray(32) { 77 }
+        val pubkey = ByteArray(33) { 78 }
+        val pubkeyHex = pubkey.toHex()
+        storage.storePrivateKey(pubkeyHex, ByteArray(32) { 0x49 }, ownerWalletId = walletId)
+        keystore.throwAuthOnDecrypt = unreadable
+        handler = newHandler(storedCopyDeriver(storage, MATCH_CANNOT_CHECK))
+        seedIdentity(identityId)
+        upsertIdentityKey(pubkey, identityId)
+
+        assertNull(handler.pendingIdentityKeys.value[pubkeyHex])
+        val row = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)
+        assertNull("no identifier (unreadable=$unreadable)", row!!.privateKeyKeychainIdentifier)
+        assertEquals("the slot is recorded", 3, row.derivationIdentityIndex)
+
+        val restartedStorage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
+        assertNull(
+            "no repair prompt after a restart (unreadable=$unreadable)",
+            restartAndReconstruct(restartedStorage).pendingIdentityKeys.value[pubkeyHex],
         )
 
-        // A typed match resolves it: the next restart finds nothing pending.
+        // The next update that reads the copy decides: here Rust matches it.
         keystore.throwAuthOnDecrypt = false
-        assertEquals(
-            org.dashfoundation.dashsdk.security.WalletStorage.StoredPrivateKeyCheck.USABLE,
-            restartedStorage.checkStoredPrivateKey(pubkeyHex, ECDSA_SECP256K1, walletId) {
-                org.dashfoundation.dashsdk.ffi.IdentityPrivateKeyMatch.MATCHES
-            },
+        handler = newHandler(storedCopyDeriver(storage, MATCH_ACCEPTED))
+        upsertIdentityKey(pubkey, identityId)
+        val decided = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)
+        assertEquals("privkey.$pubkeyHex", decided!!.privateKeyKeychainIdentifier)
+        assertNull(handler.pendingIdentityKeys.value[pubkeyHex])
+    }
+
+    /**
+     * (e) A refusal at sign time flags a key the persist path left
+     * unresolved. Until then no repair is asked for, even after a restart.
+     * The signer decrypts the stored copy and Rust refuses to sign with it;
+     * the refusal is recorded against the blob that was decrypted (here
+     * through the same WalletStorage calls the signer makes, which the JVM
+     * can run without the native signer). From then on the signer's probe
+     * refuses the key, and the reconstruction after a restart asks for a
+     * repair. A refusal for a blob replaced since is not recorded.
+     */
+    @Test
+    fun aSignTimeRefusalFlagsAnUnresolvedKeyAcrossARestart() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val keystore = RoundTripKeystore()
+        val storage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
+        storage.deleteAll()
+        val identityId = ByteArray(32) { 79 }
+        val pubkey = ByteArray(33) { 80 }
+        val pubkeyHex = pubkey.toHex()
+        storage.storePrivateKey(pubkeyHex, ByteArray(32) { 0x4A }, ownerWalletId = walletId)
+        keystore.throwAuthOnDecrypt = true
+        handler = newHandler(storedCopyDeriver(storage, MATCH_CANNOT_CHECK))
+        seedIdentity(identityId)
+        upsertIdentityKey(pubkey, identityId)
+        assertNull(handler.pendingIdentityKeys.value[pubkeyHex])
+        keystore.throwAuthOnDecrypt = false
+        suspend fun pendingAfterRestart(): Boolean {
+            val restartedStorage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
+            return restartAndReconstruct(restartedStorage).pendingIdentityKeys.value.containsKey(pubkeyHex)
+        }
+        assertFalse("unresolved: no repair prompt yet", pendingAfterRestart())
+
+        // The sign decrypts the stored copy, and Rust refuses to sign with it.
+        val signed = requireNotNull(storage.retrievePrivateKeyForSigning(pubkeyHex))
+        assertTrue(storage.recordSignTimeRefusal(pubkeyHex, ECDSA_SECP256K1, signed.sourceBlob))
+
+        assertFalse(
+            "KeystoreSigner.canSignWith's probe now refuses it",
+            storage.isPrivateKeyDecryptable(pubkeyHex, ECDSA_SECP256K1),
         )
-        val again = newHandler()
-        again.reconstructPendingIdentityKeysFromPersistence(
-            isStoredPrivateKeyUsable = { hex, keyType ->
-                restartedStorage.isPrivateKeyDecryptableAndResolved(hex, keyType)
-            },
-        )
-        assertNull(again.pendingIdentityKeys.value[pubkeyHex])
+        assertTrue("the refused key asks for a repair after a restart", pendingAfterRestart())
+
+        // A sign whose blob was replaced before its refusal is recorded marks
+        // nothing: the replacement is not the copy Rust refused.
+        val stale = requireNotNull(storage.retrievePrivateKeyForSigning(pubkeyHex))
+        storage.storePrivateKey(pubkeyHex, ByteArray(32) { 0x4B }, ownerWalletId = walletId)
+        assertFalse(storage.recordSignTimeRefusal(pubkeyHex, ECDSA_SECP256K1, stale.sourceBlob))
+        assertFalse(storage.isPrivateKeyRejected(pubkeyHex, ECDSA_SECP256K1))
+        assertTrue(storage.isPrivateKeyDecryptable(pubkeyHex, ECDSA_SECP256K1))
     }
 
     /**
@@ -2477,13 +2586,7 @@ class PlatformWalletPersistenceHandlerTest {
         val match = org.dashfoundation.dashsdk.ffi.IdentityPrivateKeyMatch.DOES_NOT_MATCH
         suspend fun pendingAfterRestart(): Boolean {
             val restartedStorage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
-            val restarted = newHandler()
-            restarted.reconstructPendingIdentityKeysFromPersistence(
-                isStoredPrivateKeyUsable = { hex, keyType ->
-                    restartedStorage.isPrivateKeyDecryptableAndResolved(hex, keyType)
-                },
-            )
-            return restarted.pendingIdentityKeys.value.containsKey(keyHex)
+            return restartAndReconstruct(restartedStorage).pendingIdentityKeys.value.containsKey(keyHex)
         }
 
         storage.checkStoredPrivateKey(keyHex, EDDSA_25519_HASH160, walletId) { match }
@@ -2494,6 +2597,41 @@ class PlatformWalletPersistenceHandlerTest {
         storage.checkStoredPrivateKey(keyHex, ECDSA_HASH160, walletId) { match }
         assertTrue(pendingAfterRestart())
     }
+
+    /**
+     * A fresh handler over the same database, its pending repairs rebuilt as
+     * `PlatformWalletManager.loadPersistedWallets` rebuilds them, with
+     * [storage] (a fresh WalletStorage over the same DataStore) answering.
+     */
+    private suspend fun restartAndReconstruct(
+        storage: org.dashfoundation.dashsdk.security.WalletStorage,
+    ): PlatformWalletPersistenceHandler {
+        val restarted = newHandler()
+        assertTrue(restarted.pendingIdentityKeys.value.isEmpty())
+        restarted.reconstructPendingIdentityKeysFromPersistence(
+            isStoredPrivateKeyUsable = { hex, keyType ->
+                if (keyType != null) {
+                    storage.isPrivateKeyDecryptable(hex, keyType)
+                } else {
+                    storage.isPrivateKeyDecryptable(hex)
+                }
+            },
+            isStoredPrivateKeyLeftUnchecked = { hex, keyType -> storage.isPrivateKeyLeftUnchecked(hex, keyType) },
+        )
+        return restarted
+    }
+
+    /**
+     * The production deriver over [storage], for a key the wallet does not
+     * derive at its slot (Rust's `NotFound`), Rust answering [verdict] for
+     * the stored copy.
+     */
+    private fun storedCopyDeriver(
+        storage: org.dashfoundation.dashsdk.security.WalletStorage,
+        verdict: org.dashfoundation.dashsdk.ffi.IdentityPrivateKeyMatch,
+    ) = org.dashfoundation.dashsdk.security.IdentityKeyPrivateKeyDeriver(
+        Network.TESTNET, 7L, storage, slotDerivesAnotherKeyNative(verdict),
+    )
 
     /**
      * The repair clears only failures recorded before it verified the stored
@@ -2543,7 +2681,11 @@ class PlatformWalletPersistenceHandlerTest {
     /**
      * The same when the newer failure is already published before the
      * repair's clear runs: a round that stages it after the verification and
-     * commits before the clear keeps the key pending.
+     * commits before the clear keeps the key pending. The newer record often
+     * equals the older one (the same reason, recorded in the same
+     * millisecond), and the state flow keeps the map it holds when the new
+     * one is equal; the record's place in the staging order must still move
+     * past the verification point.
      */
     @Test
     fun aFailurePublishedAfterTheRepairVerifiedSurvivesTheRepairsClear() = runTest {
@@ -2554,6 +2696,7 @@ class PlatformWalletPersistenceHandlerTest {
         upsertIdentityKey(pubkey, identityId) // the derive fails: watch-only + pending
         val before = handler.pendingIdentityKeys.value[pubkey.toHex()]
         assertNotNull(before)
+        val recordedBefore = before!!.recordedAtSequence
 
         handler.repairIdentityKeyDurably(
             walletId = walletId,
@@ -2567,13 +2710,47 @@ class PlatformWalletPersistenceHandlerTest {
 
         val after = handler.pendingIdentityKeys.value[pubkey.toHex()]
         assertNotNull("the failure published after the verification stands", after)
-        assertFalse("it is the newer record", after === before)
+        assertTrue("it is the newer record", after!!.recordedAtSequence > recordedBefore)
+    }
+
+    /**
+     * A failure recorded again with the same content as the entry already
+     * published (the same reason in the same millisecond) moves that entry's
+     * place in the staging order forward, though the state flow keeps the
+     * map instance it holds: a repair verified in between does not clear it.
+     */
+    @Test
+    fun anEqualFailureRecordedAfterTheRepairVerifiedSurvivesTheClear() = runTest {
+        handler = newHandler(VerifyingRepairDeriver())
+        val identityId = ByteArray(32) { 81 }
+        seedIdentity(identityId)
+        val pubkey = VerifyingRepairDeriver.fakePubkeyFor(3, 5)
+        upsertIdentityKey(pubkey, identityId)
+        val published = handler.pendingIdentityKeys.value.getValue(pubkey.toHex())
+        val verifiedAt = published.recordedAtSequence
+
+        // The same record again, staged and published after the point.
+        handler.withCallbackExclusion {
+            handler.recordPendingKeyForTesting(published.copy())
+        }
+        assertTrue(
+            "the state flow kept the equal entry it holds",
+            handler.pendingIdentityKeys.value.getValue(pubkey.toHex()) === published,
+        )
+        handler.withCallbackExclusion { handler.markIdentityKeyRepaired(pubkey.toHex(), verifiedAt) }
+
+        assertNotNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
     }
 
     /** Identity key type numbers (dpp's `KeyType`) the stored-key tests use. */
     private val ECDSA_SECP256K1 = 0
     private val ECDSA_HASH160 = 2
     private val EDDSA_25519_HASH160 = 4
+
+    /** Rust's verdicts on a stored copy, for [storedCopyDeriver]. */
+    private val MATCH_ACCEPTED = org.dashfoundation.dashsdk.ffi.IdentityPrivateKeyMatch.MATCHES
+    private val MATCH_REFUSED = org.dashfoundation.dashsdk.ffi.IdentityPrivateKeyMatch.DOES_NOT_MATCH
+    private val MATCH_CANNOT_CHECK = org.dashfoundation.dashsdk.ffi.IdentityPrivateKeyMatch.CANNOT_CHECK
 
     /** The production durable write of a repair: every row names [storageIdentifier]. */
     private suspend fun recordIdentifier(publicKeyData: ByteArray, storageIdentifier: String) {

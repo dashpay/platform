@@ -30,11 +30,11 @@ import org.robolectric.RobolectricTestRunner
  * (never reported usable on its blob's shape and fingerprint); a valid
  * imported entry is kept when the slot derives another key, or when writing
  * the derived key fails; an entry Rust refuses is kept but marked rejected
- * for the key's type; an entry Rust cannot check, or one that cannot be read
- * now, is left unresolved (not usable, not replaced, not deleted, not marked
- * rejected) and marked unverified for the key's type, so the key stays
- * pending repair after a restart. Plus the rollback signal: a replaced entry
- * is never "newly created".
+ * for the key's type, and the key reported refused; an entry Rust cannot
+ * check, or one that cannot be read now, is left unresolved (not usable, not
+ * replaced, not deleted, not marked rejected, the key left as it was), with
+ * the unfinished check recorded for the key's type. Plus the rollback
+ * signal: a replaced entry is never "newly created".
  */
 @RunWith(RobolectricTestRunner::class)
 class IdentityKeyPrivateKeyDeriverStoreTest {
@@ -151,19 +151,21 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
 
     /**
      * A stored entry Rust refuses (not this key's private key) while the slot
-     * derives another key is not reported usable. Its ciphertext is kept (not
-     * replaced, not deleted), and the refusal is recorded next to it, so the
-     * signer's capability probe and the key-health probe refuse it too.
+     * derives another key is not reported usable, and the key is reported
+     * refused, which the persist path records as needing a repair. Its
+     * ciphertext is kept (not replaced, not deleted), and the refusal is
+     * recorded next to it, so the signer's capability probe and the
+     * key-health probe refuse it too.
      */
     @Test
-    fun refusedEntryIsLeftUnresolved() = runBlocking {
+    fun refusedEntryIsReportedRefused() = runBlocking {
         val wrongKey = ByteArray(32) { 0x44 }
         storage.storePrivateKey(pubkeyHex, wrongKey)
         assertTrue(storage.isPrivateKeyDecryptable(pubkeyHex))
         native.derive = { throw notFound() }
         native.acceptedPrivateKey = null
 
-        assertThrows(IdentityKeyStoredEntryUnresolvedException::class.java) { store() }
+        assertThrows(IdentityKeyStoredEntryRefusedException::class.java) { store() }
 
         assertArrayEquals(wrongKey, stored())
         assertEquals(1, native.matchChecks)
@@ -171,17 +173,17 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
         assertTrue(storage.isPrivateKeyRejected(pubkeyHex, keyType))
         assertFalse("the signer cannot sign with it", storage.isPrivateKeyDecryptable(pubkeyHex, keyType))
         assertFalse(storage.probeIdentityKeyRecoverability(pubkeyHex, keyType))
-        assertFalse(storage.isPrivateKeyDecryptableAndResolved(pubkeyHex, keyType))
+        assertFalse(storage.isPrivateKeyLeftUnchecked(pubkeyHex, keyType))
     }
 
     /**
      * A stored entry Rust cannot check is not reported usable either, but it
-     * is not a mismatch: no rejected marker is recorded and the entry does
-     * not change. It is marked unverified for the key's type, so the restart
-     * reconstruction keeps the key pending, while the signer still offers it.
+     * is not a mismatch: the key is left unresolved, no rejected marker is
+     * recorded and the entry does not change. The unfinished check is
+     * recorded for the key's type, and the signer still offers the entry.
      */
     @Test
-    fun uncheckableEntryIsLeftUnresolvedAndMarkedUnverified() = runBlocking {
+    fun uncheckableEntryIsLeftUnresolved() = runBlocking {
         val storedKey = ByteArray(32) { 0x45 }
         storage.storePrivateKey(pubkeyHex, storedKey)
         native.derive = { throw notFound() }
@@ -193,9 +195,8 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
         assertEquals(1, native.matchChecks)
         assertEquals("the entry is not rewritten", writesBefore, keystore.writes)
         assertFalse(storage.isPrivateKeyRejected(pubkeyHex, keyType))
-        assertTrue(storage.isPrivateKeyUnverified(pubkeyHex, keyType))
+        assertTrue(storage.isPrivateKeyLeftUnchecked(pubkeyHex, keyType))
         assertTrue(storage.isPrivateKeyDecryptable(pubkeyHex, keyType))
-        assertFalse(storage.isPrivateKeyDecryptableAndResolved(pubkeyHex, keyType))
         assertFalse(storage.ownedPrivateKeyAliases(walletId).contains(pubkeyHex))
         assertArrayEquals(storedKey, stored())
     }
@@ -204,7 +205,8 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
      * An entry that cannot be read now (an auth-gated key with its
      * authentication window closed; a locked device reads alike) is left
      * unresolved: not reported usable, not replaced, not deleted, and its
-     * private key never reaches Rust. It is marked unverified, not rejected.
+     * private key never reaches Rust. The unfinished check is recorded; no
+     * rejected marker is.
      */
     @Test
     fun unreadableEntryIsLeftUnresolved() = runBlocking {
@@ -222,7 +224,7 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
         assertTrue(storage.hasPrivateKey(pubkeyHex))
         assertFalse(storage.ownedPrivateKeyAliases(walletId).contains(pubkeyHex))
         assertFalse("an unreadable entry is not marked rejected", storage.isPrivateKeyRejected(pubkeyHex, keyType))
-        assertTrue(storage.isPrivateKeyUnverified(pubkeyHex, keyType))
+        assertTrue(storage.isPrivateKeyLeftUnchecked(pubkeyHex, keyType))
         keystore.throwAuthOnDecrypt = false
         assertArrayEquals("the entry is unchanged", storedKey, stored())
     }
@@ -268,8 +270,10 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
 
     /**
      * Writing the verified key fails and the stored entry is not shown
-     * usable (Rust refuses it, cannot check it, it cannot be read, or there
-     * is none): the write's failure is what the caller sees.
+     * usable. With no entry, or one Rust refuses, the write's failure is what
+     * the caller sees (the key needs a repair). With one Rust cannot check,
+     * or one that cannot be read now, the key is left unresolved, the write's
+     * failure as the cause.
      */
     @Test
     fun writeFailureStandsWhenTheStoredEntryIsNotUsable() = runBlocking {
@@ -296,14 +300,20 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
         storage.storePrivateKey(pubkeyHex, ByteArray(32) { 0x47 })
         keystore.failEncryptWith = writeFailure
         native.cannotCheck = true
-        assertEquals(writeFailure, assertThrows(IllegalStateException::class.java) { store() })
+        assertEquals(
+            writeFailure,
+            assertThrows(IdentityKeyStoredEntryUnresolvedException::class.java) { store() }.cause,
+        )
         assertEquals(2, native.matchChecks)
         assertFalse(storage.isPrivateKeyRejected(pubkeyHex, keyType))
-        assertTrue(storage.isPrivateKeyUnverified(pubkeyHex, keyType))
+        assertTrue(storage.isPrivateKeyLeftUnchecked(pubkeyHex, keyType))
 
         // An entry that cannot be read now.
         keystore.throwAuthOnDecrypt = true
-        assertEquals(writeFailure, assertThrows(IllegalStateException::class.java) { store() })
+        assertEquals(
+            writeFailure,
+            assertThrows(IdentityKeyStoredEntryUnresolvedException::class.java) { store() }.cause,
+        )
         assertEquals("nothing decrypted, nothing checked", 2, native.matchChecks)
         assertFalse(storage.ownedPrivateKeyAliases(walletId).contains(pubkeyHex))
     }

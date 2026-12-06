@@ -483,8 +483,11 @@ class PlatformWalletPersistenceHandler(
          * ([pendingKeyRecordSequence]), taken when its failure was staged (or
          * the entry reconstructed), whenever a round later publishes it. A
          * repair clears only entries recorded before its verification point
-         * (see [repairIdentityKeyDurably]). Not part of equality.
+         * (see [repairIdentityKeyDurably]). Not part of equality: an equal
+         * record staged later moves the published entry's place forward
+         * instead of replacing it ([recordPendingKeyDelta]).
          */
+        @Volatile
         internal var recordedAtSequence: Long = 0L
     }
 
@@ -3473,6 +3476,8 @@ class PlatformWalletPersistenceHandler(
                     )
                 }
                 val id = outcome.getOrNull()
+                val unresolved = outcome.exceptionOrNull()
+                    as? org.dashfoundation.dashsdk.security.IdentityKeyStoredEntryUnresolvedException
                 if (id != null) {
                     // Stored — clear any earlier failure for this pubkey.
                     // Staged with the round (when one is open): if this
@@ -3480,6 +3485,21 @@ class PlatformWalletPersistenceHandler(
                     // stored scalar, so the old watch-only row must keep
                     // its repair signal (finding de3cf44a71fc).
                     stagePendingKeyDelta(roundKey, clearPendingKeyDelta(publicKeyData.toHex()))
+                } else if (unresolved != null) {
+                    // The private key stored for the key could not be read
+                    // now (the device is locked, a user authentication is
+                    // needed) or Rust cannot check it: no verdict on the key.
+                    // Keep its previous state: no pending entry is added and
+                    // none is removed (a key already asking for a repair keeps
+                    // asking), and the row below keeps the identifier it had,
+                    // so nothing newly reports the key usable either. The
+                    // next update or sign that reads the copy decides.
+                    Log.i(
+                        TAG,
+                        "identity private key ${publicKeyData.toHex()} (identity " +
+                            "${identityId.toBase58String()}, keyId $keyId) left as it was: " +
+                            "${unresolved.message}",
+                    )
                 } else {
                     // NOT silent (dashpay/platform#4053): the key is being
                     // persisted watch-only, so every signature with it will
@@ -3564,24 +3584,26 @@ class PlatformWalletPersistenceHandler(
                 // watch-only wallets / no-deriver builds.
                 //
                 // The identifier names where the ciphertext is, not whether it
-                // signs. A failed derive keeps it, including when the stored
-                // private key was not shown to be this key's
-                // (IdentityKeyStoredEntryUnresolvedException): the ciphertext
-                // is kept, and WalletStorage records the outcome next to it,
-                // for this key's type: Rust's refusal
-                // (`privkeyrejectedtypes.`), or a check that did not finish
-                // (`privkeyunverifiedtypes.`: Rust could not check it, or it
-                // could not be read). The restart reconstruction asks
-                // isPrivateKeyDecryptableAndResolved for the row's type, which
-                // counts both, so the key this upsert leaves pending is
-                // pending again after a restart. The signer's canSignWith asks
-                // isPrivateKeyDecryptable for the type it signs as, which
-                // counts a refusal only: Rust checks an unverified key at sign
-                // time. The other readers of the identifier only need the
-                // pointer: rollback scrubbing (scrubAliases) keeps an alias a
-                // committed row names, invalidation bookkeeping clears it, and
-                // a repair rewrites it after storing a new entry, which clears
-                // the markers.
+                // signs. A failed derive keeps the identifier the row had (or
+                // none). When Rust refused the stored private key as not this
+                // key's (IdentityKeyStoredEntryRefusedException) the
+                // ciphertext is kept, the key is pending, and WalletStorage
+                // records the refusal next to it for this key's type
+                // (`privkeyrejectedtypes.`), which the restart reconstruction
+                // and the signer's canSignWith consult through
+                // isPrivateKeyDecryptable for the type they ask about. When
+                // the stored copy could not be read or checked
+                // (IdentityKeyStoredEntryUnresolvedException) the key keeps
+                // its previous state: this identifier as it was, and no pending
+                // change. A row left that way with no identifier asks for no
+                // repair after a restart either: WalletStorage records the
+                // unfinished check (`privkeyuncheckedtypes.`), which the
+                // reconstruction reads for rows with no identifier only. The
+                // other readers of the identifier only need the pointer:
+                // rollback scrubbing (scrubAliases) keeps an alias a committed
+                // row names, invalidation bookkeeping clears it, and a repair
+                // rewrites it after storing a new entry, which clears the
+                // markers.
                 privateKeyKeychainIdentifier =
                     derivedKeychainId ?: existing?.privateKeyKeychainIdentifier,
                 // Derivation breadcrumbs are recorded whenever Rust supplied
@@ -5507,7 +5529,32 @@ class PlatformWalletPersistenceHandler(
         entry: PendingIdentityKey,
     ): (Map<String, PendingIdentityKey>) -> Map<String, PendingIdentityKey> {
         entry.recordedAtSequence = pendingKeyRecordSequence.incrementAndGet()
-        return { it + (entry.publicKeyHex to entry) }
+        return { map ->
+            val current = map[entry.publicKeyHex]
+            if (current == entry) {
+                // The same record again (the same reason in the same
+                // millisecond). A state flow keeps the map it holds when the
+                // new one is equal, so the held entry stays published: it
+                // takes this record's place in the staging order, or a
+                // repair verified in between would clear a failure recorded
+                // after it ([clearPendingKeyRecordedUpToDelta]). Monotonic,
+                // so a retried update applies it alike.
+                current.recordedAtSequence = maxOf(current.recordedAtSequence, entry.recordedAtSequence)
+                map
+            } else {
+                map + (entry.publicKeyHex to entry)
+            }
+        }
+    }
+
+    /**
+     * Test seam: records [entry] as [onPersistIdentityKeyUpsert] records a
+     * failed derive, with the round open for its wallet or published at once.
+     * Caller holds [callbackExclusion].
+     */
+    @VisibleForTesting
+    internal fun recordPendingKeyForTesting(entry: PendingIdentityKey) {
+        stagePendingKeyDelta(entry.walletIdHex, recordPendingKeyDelta(entry))
     }
 
     private fun clearPendingKeyDelta(
@@ -5831,12 +5878,17 @@ class PlatformWalletPersistenceHandler(
      * the identifier null-out still lands, so they seed as soon as the next
      * persist round back-fills the breadcrumbs.
      *
-     * [isStoredPrivateKeyUsable] is the reconstruction's usability test (see
-     * [reconstructPendingIdentityKeysFromPersistence]).
+     * [isStoredPrivateKeyUsable] and [isStoredPrivateKeyLeftUnchecked] are
+     * the reconstruction's tests (see
+     * [reconstructPendingIdentityKeysFromPersistence]). The signer drops the
+     * invalidated entry's unchecked record before this runs, so a row it
+     * names with no identifier asks for a repair here too.
      */
     internal suspend fun recordSigningKeyInvalidated(
         pubkeyHex: String,
         isStoredPrivateKeyUsable: suspend (pubkeyHex: String, keyType: Int?) -> Boolean,
+        isStoredPrivateKeyLeftUnchecked: suspend (pubkeyHex: String, keyType: Int?) -> Boolean =
+            { _, _ -> false },
     ) {
         val publicKeyData = pubkeyHex.hexToByteArray()
         for (row in database.publicKeyDao().getByPublicKeyData(publicKeyData)) {
@@ -5846,6 +5898,7 @@ class PlatformWalletPersistenceHandler(
         }
         reconstructPendingIdentityKeysFromPersistence(
             isStoredPrivateKeyUsable = isStoredPrivateKeyUsable,
+            isStoredPrivateKeyLeftUnchecked = isStoredPrivateKeyLeftUnchecked,
             reason = "signing key permanently invalidated",
         )
     }
@@ -5855,21 +5908,29 @@ class PlatformWalletPersistenceHandler(
      * (dashpay/platform#4060 finding 5) — the in-memory map is process-
      * lifetime only, but the durable `public_keys` rows carry the derivation
      * breadcrumbs. A row is (re-)seeded when it has breadcrumbs AND its
-     * private half is unusable: either no keychain identifier was ever
-     * recorded (the derive failed at persist time), or the identifier exists
-     * but [isStoredPrivateKeyUsable] rejects the stored entry for the row's
-     * key type (production:
-     * `WalletStorage.isPrivateKeyDecryptableAndResolved`, the CHEAP
-     * capability check with no decrypt, no prompt and no key generation,
-     * plus WalletStorage's record of a check that did not finish). The
-     * second disjunct resurrects the repair slot for blobs stranded by a
-     * Keystore keypair replacement, for an entry Rust refused as not the
-     * private key of the row's key type (WalletStorage's rejected marker,
-     * which a refusal for another key type with the same data does not
-     * set), and for an entry whose check at persist time did not finish
-     * (Rust could not check it, or it could not be read: WalletStorage's
-     * unverified marker), so a key the persist path left pending repair is
-     * pending again after a restart, not just never-derived ones. The row's
+     * private half is unusable:
+     *  - the row names a stored entry (a keychain identifier) that
+     *    [isStoredPrivateKeyUsable] rejects for the row's key type
+     *    (production: `WalletStorage.isPrivateKeyDecryptable` for that type,
+     *    the CHEAP capability check with no decrypt, no prompt and no key
+     *    generation). This resurrects the repair slot for blobs stranded by a
+     *    Keystore keypair replacement, and for an entry Rust refused as not
+     *    the private key of the row's key type, at persist time or at sign
+     *    time (WalletStorage's rejected marker, which a refusal for another
+     *    key type with the same data does not set);
+     *  - or the row names none (the derive failed at persist time, or the
+     *    signer's invalidation bookkeeping cleared it), unless
+     *    [isStoredPrivateKeyLeftUnchecked] says the persist path left a
+     *    stored copy for the key unchecked (production:
+     *    `WalletStorage.isPrivateKeyLeftUnchecked`: Rust could not check it,
+     *    or the device was locked or wanted a user authentication). The
+     *    persist path keeps such a key as it was, neither usable nor needing
+     *    a repair, and so does the reconstruction; the next update or sign
+     *    that reads the copy decides.
+     *
+     * A row that names an entry whose copy could not be read keeps the state
+     * it had too: the reconstruction asks only the cheap check about it, so
+     * it is usable unless Rust refused it or its blob is stranded. The row's
      * key type is passed as stored; a type that does not read back is null,
      * and then every key type's markers count. A key's
      * on-chain `readOnly` flag does not exclude it: a read-only key still
@@ -5888,6 +5949,8 @@ class PlatformWalletPersistenceHandler(
      */
     internal suspend fun reconstructPendingIdentityKeysFromPersistence(
         isStoredPrivateKeyUsable: suspend (pubkeyHex: String, keyType: Int?) -> Boolean,
+        isStoredPrivateKeyLeftUnchecked: suspend (pubkeyHex: String, keyType: Int?) -> Boolean =
+            { _, _ -> false },
         nowMs: Long = System.currentTimeMillis(),
         reason: String = "reconstructed from persistence after restart",
     ) {
@@ -5903,21 +5966,27 @@ class PlatformWalletPersistenceHandler(
             if (networkRaw != null && identity.networkRaw != networkRaw) continue
             val walletId = identity.walletId ?: continue
             val pubkeyHex = row.publicKeyData.toHex()
-            val usable = row.privateKeyKeychainIdentifier != null &&
-                try {
-                    isStoredPrivateKeyUsable(pubkeyHex, row.keyType.toIntOrNull())
-                } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
-                    // The probe is suspend; runCatching turned its cancellation
-                    // into `false`, marking the row pending and returning
-                    // normally so callers (loadPersistedWallets, invalidation
-                    // bookkeeping) never observed the cancellation. Rethrow to
-                    // preserve structured concurrency; only genuine probe
-                    // failures become an unusable result (dashpay/platform#4183).
-                    throw cancellation
-                } catch (_: Throwable) {
-                    false
+            val keyType = row.keyType.toIntOrNull()
+            val needsNoRepair = try {
+                if (row.privateKeyKeychainIdentifier != null) {
+                    isStoredPrivateKeyUsable(pubkeyHex, keyType)
+                } else {
+                    // Not usable, but not asking for a repair either: the
+                    // persist path left the stored copy unchecked.
+                    isStoredPrivateKeyLeftUnchecked(pubkeyHex, keyType)
                 }
-            if (usable) continue
+            } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
+                // The probe is suspend; runCatching turned its cancellation
+                // into `false`, marking the row pending and returning
+                // normally so callers (loadPersistedWallets, invalidation
+                // bookkeeping) never observed the cancellation. Rethrow to
+                // preserve structured concurrency; only genuine probe
+                // failures become an unusable result (dashpay/platform#4183).
+                throw cancellation
+            } catch (_: Throwable) {
+                false
+            }
+            if (needsNoRepair) continue
             entries += PendingIdentityKey(
                 walletIdHex = walletId.toHex(),
                 identityIdBase58 = row.identityId,
@@ -6230,16 +6299,22 @@ interface PrivateKeyDeriver {
      * replacing any entry. When Rust derives another key there (or the
      * derive fails), an entry already stored is reported usable only when
      * Rust accepts its private key for the key's type and data; an entry
-     * Rust refuses, or one that cannot be read now, is left as it is and
-     * NOT reported usable (this throws). "Did an entry already exist" is
+     * Rust refuses, or one that cannot be read or checked now, is left as it
+     * is and NOT reported usable (this throws). On the production deriver's
+     * [org.dashfoundation.dashsdk.security.IdentityKeyStoredEntryUnresolvedException]
+     * (the entry could not be read or checked: no verdict) the persist
+     * callback keeps the key's previous state, its row's identifier and its
+     * pending repair entry or none; on any other failure it records the key
+     * as pending repair. "Did an entry already exist" is
      * decided ATOMICALLY with the store
      * ([DerivedKeyStoreResult.wasNewlyCreated]), so a sibling wallet's
      * concurrent store of the same alias can't land between a separate
      * check and this store and be mis-classified, and a replaced entry is
      * never reported newly created.
      * Returns `null` if the key could not be derived/stored (leaving it
-     * watch-only), or throws: the persist callback treats both alike, and
-     * the repair path propagates the throw. A key Rust derives at the slot
+     * watch-only), or throws: the persist callback treats both alike (but
+     * for the unresolved signal above), and the repair path propagates the
+     * throw. A key Rust derives at the slot
      * that is not the key whose data is [publicKeyData] is never stored; the
      * production deriver throws
      * [org.dashfoundation.dashsdk.security.IdentityKeyDerivationMismatchException]

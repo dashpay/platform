@@ -630,13 +630,16 @@ class WalletStorageUpgradeMatrixTest {
     }
 
     /**
-     * A key Rust cannot check, or one that cannot be read now, is not marked
-     * rejected: the signer's capability probe still offers it (Rust checks it
-     * at sign time). It is marked unverified for the checked type, so the
-     * restart reconstruction keeps the key pending repair.
+     * A key Rust cannot check, or one that cannot be read now for a passing
+     * reason (a closed authentication window), is not marked rejected: the
+     * signer's capability probe still offers it (Rust checks it at sign time).
+     * The unfinished check is recorded for the checked type, which keeps the
+     * restart reconstruction from asking for a repair of a row with no
+     * identifier ([WalletStorage.isPrivateKeyLeftUnchecked]). A match for the
+     * type resolves it, and a refusal takes over from it.
      */
     @Test
-    fun uncheckableOrUnreadableStoredKeyIsMarkedUnverifiedNotRejected() = runBlocking {
+    fun uncheckableOrUnreadableStoredKeyIsRecordedUncheckedNotRejected() = runBlocking {
         fake.scheme = FakeKeystoreManager.Scheme.CURRENT
         storage.storePrivateKey(pub, secret)
 
@@ -645,10 +648,9 @@ class WalletStorageUpgradeMatrixTest {
             storage.checkStoredPrivateKey(pub, KEY_TYPE, checker) { IdentityPrivateKeyMatch.CANNOT_CHECK },
         )
         assertFalse(storage.isPrivateKeyRejected(pub, KEY_TYPE))
-        assertTrue(storage.isPrivateKeyUnverified(pub, KEY_TYPE))
+        assertTrue(storage.isPrivateKeyLeftUnchecked(pub, KEY_TYPE))
         assertTrue(storage.isPrivateKeyDecryptable(pub))
         assertTrue(storage.isPrivateKeyDecryptable(pub, KEY_TYPE))
-        assertFalse(storage.isPrivateKeyDecryptableAndResolved(pub, KEY_TYPE))
         assertFalse(storage.ownedPrivateKeyAliases(checker).contains(pub))
 
         // A match for the type resolves it.
@@ -656,8 +658,8 @@ class WalletStorageUpgradeMatrixTest {
             WalletStorage.StoredPrivateKeyCheck.USABLE,
             storage.checkStoredPrivateKey(pub, KEY_TYPE, checker) { IdentityPrivateKeyMatch.MATCHES },
         )
-        assertFalse(storage.isPrivateKeyUnverified(pub, KEY_TYPE))
-        assertTrue(storage.isPrivateKeyDecryptableAndResolved(pub, KEY_TYPE))
+        assertFalse(storage.isPrivateKeyLeftUnchecked(pub, KEY_TYPE))
+        assertNull(storage.privateKeyEntryForTesting(pub)[4])
 
         fake.throwAuthOnPolicyDecrypt = true
         var matches = 0
@@ -670,64 +672,109 @@ class WalletStorageUpgradeMatrixTest {
         )
         assertEquals("nothing decrypted, nothing checked", 0, matches)
         assertFalse(storage.isPrivateKeyRejected(pub, KEY_TYPE))
-        assertTrue(storage.isPrivateKeyUnverified(pub, KEY_TYPE))
-        assertTrue(storage.isPrivateKeyDecryptable(pub))
+        assertTrue(storage.isPrivateKeyLeftUnchecked(pub, KEY_TYPE))
         assertTrue(storage.isPrivateKeyDecryptable(pub, KEY_TYPE))
-        assertFalse(storage.isPrivateKeyDecryptableAndResolved(pub, KEY_TYPE))
         fake.throwAuthOnPolicyDecrypt = false
 
-        // A refusal takes over from the unverified marker.
+        // A refusal takes over from the unfinished check.
         assertEquals(WalletStorage.StoredPrivateKeyCheck.REFUSED, refuse())
-        assertFalse(storage.isPrivateKeyUnverified(pub, KEY_TYPE))
+        assertFalse(storage.isPrivateKeyLeftUnchecked(pub, KEY_TYPE))
+        assertNull(storage.privateKeyEntryForTesting(pub)[4])
         assertTrue(storage.isPrivateKeyRejected(pub, KEY_TYPE))
     }
 
     /**
-     * Every write of a new entry (a verified store, the repair's forced
-     * replacement, any store) and every delete clears the unverified marker,
-     * as it clears the rejected one.
+     * An entry no present key opens is unreadable for good, not for now: it
+     * is reported UNREADABLE with nothing recorded, so a row that names no
+     * entry still asks for a repair after a restart.
      */
     @Test
-    fun newEntryOrDeleteClearsTheUnverifiedMarker() = runBlocking {
+    fun aPermanentlyUnreadableStoredKeyIsNotRecordedUnchecked() = runBlocking {
+        fake.scheme = FakeKeystoreManager.Scheme.CURRENT
+        storage.storePrivateKey(pub, secret)
+        fake.throwBadPaddingOnPolicyDecrypt = true
+
+        assertEquals(
+            WalletStorage.StoredPrivateKeyCheck.UNREADABLE,
+            storage.checkStoredPrivateKey(pub, KEY_TYPE, checker) { IdentityPrivateKeyMatch.MATCHES },
+        )
+        assertNull(storage.privateKeyEntryForTesting(pub)[4])
+        assertFalse(storage.isPrivateKeyLeftUnchecked(pub, KEY_TYPE))
+    }
+
+    /**
+     * A key already refused stays refused when a later check cannot read its
+     * entry: the unreadable outcome leaves the rejected marker as it is.
+     */
+    @Test
+    fun aRefusedStoredKeyStaysRefusedWhenItsEntryIsLaterUnreadable() = runBlocking {
+        fake.scheme = FakeKeystoreManager.Scheme.CURRENT
+        storage.storePrivateKey(pub, secret)
+        assertEquals(WalletStorage.StoredPrivateKeyCheck.REFUSED, refuse())
+
+        fake.throwAuthOnPolicyDecrypt = true
+        assertEquals(
+            WalletStorage.StoredPrivateKeyCheck.UNREADABLE,
+            storage.checkStoredPrivateKey(pub, KEY_TYPE, checker) { IdentityPrivateKeyMatch.MATCHES },
+        )
+
+        assertTrue(storage.isPrivateKeyRejected(pub, KEY_TYPE))
+        assertFalse(storage.isPrivateKeyDecryptable(pub, KEY_TYPE))
+        assertFalse("a refused key is no unchecked one", storage.isPrivateKeyLeftUnchecked(pub, KEY_TYPE))
+    }
+
+    /**
+     * Every write of a new entry (a verified store, the repair's forced
+     * replacement, any store), every delete, and a permanent invalidation at
+     * sign time clear the unchecked record, as new entries and deletes clear
+     * the rejected one.
+     */
+    @Test
+    fun newEntryDeleteOrInvalidationClearsTheUncheckedRecord() = runBlocking {
         fake.scheme = FakeKeystoreManager.Scheme.CURRENT
         val other = ByteArray(32) { 51 }
         suspend fun leaveUnchecked() = assertEquals(
             WalletStorage.StoredPrivateKeyCheck.UNCHECKED,
             storage.checkStoredPrivateKey(pub, KEY_TYPE, checker) { IdentityPrivateKeyMatch.CANNOT_CHECK },
         )
+        suspend fun uncheckedTypes() = storage.privateKeyEntryForTesting(pub)[4]
         storage.storePrivateKey(pub, secret)
 
         leaveUnchecked()
         assertTrue(storage.storeVerifiedPrivateKey(pub, checker, other))
-        assertFalse(storage.isPrivateKeyUnverified(pub, KEY_TYPE))
-        assertTrue(storage.isPrivateKeyDecryptableAndResolved(pub, KEY_TYPE))
+        assertNull(uncheckedTypes())
 
         leaveUnchecked()
         storage.replacePrivateKey(pub, checker) { other }
-        assertFalse(storage.isPrivateKeyUnverified(pub, KEY_TYPE))
+        assertNull(uncheckedTypes())
 
         leaveUnchecked()
         storage.storePrivateKey(pub, other)
-        assertFalse(storage.isPrivateKeyUnverified(pub, KEY_TYPE))
+        assertNull(uncheckedTypes())
+
+        leaveUnchecked()
+        storage.clearPrivateKeyUnchecked(pub)
+        assertNull(uncheckedTypes())
+        assertTrue("the entry itself stays", storage.hasPrivateKey(pub))
 
         leaveUnchecked()
         storage.deletePrivateKey(pub)
-        assertFalse(storage.isPrivateKeyUnverified(pub, KEY_TYPE))
+        assertNull(uncheckedTypes())
 
         storage.storePrivateKey(pub, secret)
         leaveUnchecked()
         storage.deletePrivateKeys(listOf(pub))
-        assertFalse(storage.isPrivateKeyUnverified(pub, KEY_TYPE))
+        assertNull(uncheckedTypes())
     }
 
     /**
      * Keys of different types can hold the same data (an EdDSA key and an
      * ECDSA_HASH160 key with the same 20 bytes) and so share one entry. A
      * refusal of the stored private key for one type does not hide the entry
-     * from the other, in either direction: the signer's probe, the
-     * reconstruction's test and the key-health probe each answer for the
-     * type they ask about. Only the form that names no type counts every
-     * type's refusal.
+     * from the other, in either direction: the signer's probe (which the
+     * restart reconstruction asks too) and the key-health probe each answer
+     * for the type they ask about. Only the forms that name no type count
+     * every type's refusal.
      */
     @Test
     fun aRefusalForOneKeyTypeDoesNotHideTheEntryForAnother() = runBlocking {
@@ -743,19 +790,15 @@ class WalletStorageUpgradeMatrixTest {
 
             assertTrue(storage.isPrivateKeyRejected(pub, refused))
             assertFalse(storage.isPrivateKeyDecryptable(pub, refused))
-            assertFalse(storage.isPrivateKeyDecryptableAndResolved(pub, refused))
             assertFalse(storage.probeIdentityKeyRecoverability(pub, refused))
 
             assertFalse("refused as $refused, not as $other", storage.isPrivateKeyRejected(pub, other))
             assertTrue(storage.isPrivateKeyDecryptable(pub, other))
-            assertTrue(storage.isPrivateKeyDecryptableAndResolved(pub, other))
             assertTrue(storage.probeIdentityKeyRecoverability(pub, other))
 
-            // The forms that name no type, and a row whose type does not read
-            // back, count every type's refusal.
+            // The forms that name no type count every type's refusal.
             assertFalse(storage.isPrivateKeyDecryptable(pub))
             assertFalse(storage.probeIdentityKeyRecoverability(pub))
-            assertFalse(storage.isPrivateKeyDecryptableAndResolved(pub, null))
         }
     }
 
@@ -788,10 +831,9 @@ class WalletStorageUpgradeMatrixTest {
 
         assertTrue("the EdDSA refusal stands", storage.isPrivateKeyRejected(pub, EDDSA_25519_HASH160))
         assertFalse(storage.isPrivateKeyDecryptable(pub, EDDSA_25519_HASH160))
-        assertTrue(storage.isPrivateKeyUnverified(pub, BIP13_SCRIPT_HASH))
-        assertFalse(storage.isPrivateKeyDecryptableAndResolved(pub, BIP13_SCRIPT_HASH))
+        assertTrue(storage.isPrivateKeyLeftUnchecked(pub, BIP13_SCRIPT_HASH))
+        assertFalse(storage.isPrivateKeyLeftUnchecked(pub, ECDSA_HASH160))
         assertTrue(storage.isPrivateKeyDecryptable(pub, ECDSA_HASH160))
-        assertTrue(storage.isPrivateKeyDecryptableAndResolved(pub, ECDSA_HASH160))
         assertEquals(
             setOf(EDDSA_25519_HASH160.toString()),
             storage.privateKeyEntryForTesting(pub)[3],
@@ -800,6 +842,63 @@ class WalletStorageUpgradeMatrixTest {
             setOf(BIP13_SCRIPT_HASH.toString()),
             storage.privateKeyEntryForTesting(pub)[4],
         )
+    }
+
+    /**
+     * A refusal at sign time is recorded for the signed key's type against
+     * the blob that was decrypted, and only while the entry still holds it:
+     * the signer's probe then refuses the key for that type, and another type
+     * with the same data is not affected. An entry replaced since the read is
+     * not marked.
+     */
+    @Test
+    fun aSignTimeRefusalIsRecordedOnlyForTheBlobThatWasDecrypted() = runBlocking {
+        fake.scheme = FakeKeystoreManager.Scheme.CURRENT
+        storage.storePrivateKey(pub, secret)
+
+        val decrypted = requireNotNull(storage.retrievePrivateKeyForSigning(pub))
+        assertArrayEquals(secret, decrypted.privateKey)
+        assertEquals(
+            WalletStorage.StoredPrivateKeyCheck.UNCHECKED,
+            storage.checkStoredPrivateKey(pub, KEY_TYPE, checker) { IdentityPrivateKeyMatch.CANNOT_CHECK },
+        )
+
+        assertTrue(storage.recordSignTimeRefusal(pub, KEY_TYPE, decrypted.sourceBlob))
+        assertTrue(storage.isPrivateKeyRejected(pub, KEY_TYPE))
+        assertFalse(storage.isPrivateKeyDecryptable(pub, KEY_TYPE))
+        assertFalse("the refusal takes over", storage.isPrivateKeyLeftUnchecked(pub, KEY_TYPE))
+        assertTrue(storage.isPrivateKeyDecryptable(pub, ECDSA_HASH160))
+        assertArrayEquals("the ciphertext is kept", secret, storage.retrievePrivateKey(pub))
+
+        // A blob replaced after the read is not the one Rust refused.
+        storage.storePrivateKey(pub, ByteArray(32) { 52 })
+        val replaced = requireNotNull(storage.retrievePrivateKeyForSigning(pub))
+        storage.storePrivateKey(pub, ByteArray(32) { 53 })
+        assertFalse(storage.recordSignTimeRefusal(pub, KEY_TYPE, replaced.sourceBlob))
+        assertFalse(storage.isPrivateKeyRejected(pub, KEY_TYPE))
+        assertTrue(storage.isPrivateKeyDecryptable(pub, KEY_TYPE))
+    }
+
+    /**
+     * A signing read that migrates a legacy blob forward rewrites the entry,
+     * so a refusal of the key it decrypted is not recorded against the
+     * rewritten one; the next sign reads the migrated blob and records it.
+     */
+    @Test
+    fun aSignTimeRefusalOfAMigratedLegacyBlobIsRecordedAtTheNextSign() = runBlocking {
+        fake.keysAliasKind = FakeKeystoreManager.KeysAliasKind.AES
+        fake.scheme = FakeKeystoreManager.Scheme.LEGACY_AES
+        storage.storePrivateKey(pub, secret)
+        fake.scheme = FakeKeystoreManager.Scheme.CURRENT
+
+        val legacy = requireNotNull(storage.retrievePrivateKeyForSigning(pub))
+        assertFalse(storage.recordSignTimeRefusal(pub, KEY_TYPE, legacy.sourceBlob))
+        assertFalse(storage.isPrivateKeyRejected(pub, KEY_TYPE))
+
+        val migrated = requireNotNull(storage.retrievePrivateKeyForSigning(pub))
+        assertNotEquals(legacy.sourceBlob, migrated.sourceBlob)
+        assertTrue(storage.recordSignTimeRefusal(pub, KEY_TYPE, migrated.sourceBlob))
+        assertTrue(storage.isPrivateKeyRejected(pub, KEY_TYPE))
     }
 
     /** Every write of a new entry, and every delete, clears the marker. */
