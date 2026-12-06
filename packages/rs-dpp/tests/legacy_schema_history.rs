@@ -4,18 +4,19 @@
 //! Protocol versions 14 and earlier check a contract's document schemas at registration, and
 //! each document against its type's schema, through the `jsonschema` crate. Replacing the
 //! crate keeps every block's result only if the native code gives each input the outcome the
-//! crate gave it: the same verdict and the same first error code, which is what a block's
-//! results hash holds (the fee does not depend on how a schema is checked). This replays each
-//! contract create and update, and each document a batch creates or replaces, at the protocol
-//! version of its block:
-//! - once at that protocol version, which selects the crate;
-//! - once with [`candidate`] in place of the version's choices, which selects native code.
+//! crate gave it. This compares what a block's results hash takes from these checks: the
+//! verdict and the first error code, and, for a registration, the processing cost of the
+//! validation operations it bills, under the fee schedule of its block. It replays each contract create and update, and each document a
+//! batch creates, replaces or deletes by value, at the protocol version of its block:
+//! - once with [`crate_reference`], which selects the crate as the shipped protocol versions
+//!   do, whatever the version tables select by then;
+//! - once with [`candidate`], which selects native code.
 //!
 //! The inputs are a network's history as the public explorer serves it, fetched by the
 //! repository's `scripts/fetch_platform_history.py` into a directory with a subdirectory per
-//! network
-//! (`transactions.jsonl`, `protocol_versions.json`). The test is ignored, and reads the
-//! directory `PLATFORM_HISTORY_CORPUS` names:
+//! network (`transactions.jsonl`, `protocol_versions.json`), every transition up to one block
+//! height, which `protocol_versions.json` records. The test is ignored, and reads the directory
+//! `PLATFORM_HISTORY_CORPUS` names:
 //!
 //! ```text
 //! PLATFORM_HISTORY_CORPUS=/path/to/corpus cargo test -p dpp --features all_features \
@@ -25,14 +26,21 @@
 //! Each contract a document names is rebuilt from the latest transition that registered or
 //! updated it, without validation and at the protocol version of the document's block, as a
 //! node reads it back from state, so the crate compiles the type's schema on its first
-//! document, as a node's does. A system contract is loaded at that protocol version too.
+//! document, as a node's does. From protocol version 12, a contract written earlier has the
+//! top-level keys meta-schema v1 does not know stripped from its document schemas, as the
+//! upgrade to protocol version 12 rewrote it in state. A system contract is loaded at the
+//! protocol version of the document's block.
 //!
 //! Each document is checked as a node checks it: with the properties a `generatedFrom`
 //! property generates filled in, as the action transformer fills them, and judged as
 //! consensus judges it. The rules of a type with `propertyConstraints` read totals and the
 //! stored document from state, which the history does not hold, so such a type's documents
 //! are judged as a client judges them, which skips a rule reading what it does not know, and
-//! are tallied apart (`create, rules`, `replace, rules`).
+//! are tallied apart (`create, rules`, `replace, rules`). A delete by value (of an `indexOnly`
+//! type) is judged on its values without `$createdAt`, as the node judges it.
+//!
+//! Not replayed: a moderator's change to a document's fields, which the node also checks
+//! against the type's schema; the fetch script collects no moderation transitions.
 #![cfg(all(
     feature = "validation",
     feature = "state-transitions",
@@ -48,14 +56,17 @@ use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
 use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use dpp::data_contract::document_type::property_constraints::DocumentSystemValues;
+use dpp::data_contract::document_type::schema::allowed_top_level_properties::strip_unknown_properties_from_document_schema;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
 use dpp::data_contract::DataContract;
+use dpp::fee::Credits;
 use dpp::identifier::Identifier;
 use dpp::platform_value::Value;
 use dpp::prelude::Revision;
 use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+use dpp::state_transition::batch_transition::batched_transition::document_index_only_delete_transition::v0::v0_methods::DocumentIndexOnlyDeleteTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::{
     DocumentTransition, DocumentTransitionV0Methods,
 };
@@ -67,12 +78,13 @@ use dpp::state_transition::data_contract_create_transition::accessors::DataContr
 use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
 use dpp::state_transition::{StateTransition, StateTransitionOwned};
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
+use dpp::validation::operations::ProtocolValidationOperation;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use serde::Deserialize;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -90,6 +102,45 @@ const SYSTEM_CONTRACTS: [SystemDataContract; 10] = [
     SystemDataContract::ModerationCharters,
 ];
 
+/// The last protocol version that checks schemas and documents through the `jsonschema` crate.
+const LAST_CRATE_PROTOCOL_VERSION: u32 = 14;
+
+/// The protocol version whose upgrade rewrote every contract stored in format version 0 or 1
+/// without the top-level document schema keys meta-schema v1 does not know
+/// (`transition_to_version_12`).
+const SCHEMA_STRIP_PROTOCOL_VERSION: u32 = 12;
+
+/// The kinds of document check, every one of which a protocol version holding documents is
+/// expected to report.
+const DOCUMENT_KINDS: [&str; 5] = [
+    "document create",
+    "document replace",
+    "create, rules",
+    "replace, rules",
+    "delete by value",
+];
+
+/// `platform_version`, one of the protocol versions that check through the `jsonschema` crate,
+/// with the choices that select the crate pinned as those shipped versions select them, so
+/// that it stays the crate's reference when the version tables come to select native code.
+fn crate_reference(platform_version: &PlatformVersion) -> PlatformVersion {
+    let mut reference = platform_version.clone();
+    let schema = &mut reference
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema;
+    schema.check_document_type_schema = 0;
+    schema.validation_schema = None;
+    reference.dpp.contract_versions.methods.validate_document =
+        if platform_version.protocol_version < LAST_CRATE_PROTOCOL_VERSION {
+            0
+        } else {
+            1
+        };
+    reference
+}
+
 /// The platform version that checks what `platform_version` checks through the `jsonschema`
 /// crate with native code instead. Today the native code of protocol version 15: its schema
 /// check at registration and its document check.
@@ -106,65 +157,104 @@ fn candidate(platform_version: &PlatformVersion) -> PlatformVersion {
     candidate
 }
 
-/// Whether `platform_version` checks anything through the `jsonschema` crate.
-fn uses_the_crate(platform_version: &PlatformVersion) -> bool {
-    platform_version
+/// Why [`candidate`] does not check a schema at registration as `platform_version` does, when
+/// it does not. Generation 0 of `try_from_schema` (protocol versions 1 to 8) calls the crate
+/// itself rather than through `check_document_type_schema`, and the native check knows no
+/// meta-schema before v3 (protocol version 14).
+fn registration_not_compared(platform_version: &PlatformVersion) -> Option<&'static str> {
+    let document_type_versions = &platform_version
         .dpp
         .contract_versions
-        .methods
-        .validate_document
-        < 2
+        .document_type_versions;
+    if document_type_versions.class_method_versions.try_from_schema == 0 {
+        Some("no candidate yet")
+    } else if document_type_versions.schema.document_type_schema < 3 {
+        Some("no native meta-schema yet")
+    } else {
+        None
+    }
 }
 
-/// Whether [`candidate`] changes how `platform_version` checks a schema at registration.
-/// Generation 0 of `try_from_schema` (protocol versions 1 to 8) calls the crate itself rather
-/// than through `check_document_type_schema`, so no candidate replaces it yet.
-fn candidate_checks_registration(platform_version: &PlatformVersion) -> bool {
-    platform_version
-        .dpp
-        .contract_versions
-        .document_type_versions
-        .class_method_versions
-        .try_from_schema
-        > 0
-}
-
-/// What a check gave an input: what a block's results hash holds of it.
+/// What a check decided.
 #[derive(Clone, PartialEq, Eq)]
-enum Outcome {
+enum Verdict {
     Valid,
     /// The code of the first consensus error.
     Refused(u32),
-    /// An error that is not a consensus error.
+    /// An error that is not a consensus error: no verdict.
     Failed(String),
+}
+
+/// What a check gave an input, as far as a block's results hash holds it: the verdict, and the
+/// processing cost of the validation operations a registration bills (0 for a document check,
+/// which bills none). The cost, not the operations' order, is what the fee reads.
+#[derive(Clone, PartialEq, Eq)]
+struct Outcome {
+    verdict: Verdict,
+    validation_cost: Credits,
+}
+
+impl Outcome {
+    fn failed(&self) -> bool {
+        matches!(self.verdict, Verdict::Failed(_))
+    }
 }
 
 impl fmt::Debug for Outcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Outcome::Valid => write!(f, "valid"),
-            Outcome::Refused(code) => write!(f, "refused {code}"),
-            Outcome::Failed(error) => write!(f, "failed: {error}"),
+        match &self.verdict {
+            Verdict::Valid => write!(f, "valid")?,
+            Verdict::Refused(code) => write!(f, "refused {code}")?,
+            Verdict::Failed(error) => write!(f, "failed: {error}")?,
         }
+        if self.validation_cost > 0 {
+            write!(f, ", billing {} credits", self.validation_cost)?;
+        }
+        Ok(())
     }
 }
 
-fn registration_outcome(result: &Result<DataContract, ProtocolError>) -> Outcome {
-    match result {
-        Ok(_) => Outcome::Valid,
-        Err(ProtocolError::ConsensusError(error)) => Outcome::Refused(error.code()),
-        Err(error) => Outcome::Failed(error.to_string()),
+/// A registration of `format` with full validation at `platform_version`, its validation
+/// operations costed under the fee schedule of `block_version`, the protocol version of its
+/// block.
+fn registration_outcome(
+    format: &DataContractInSerializationFormat,
+    platform_version: &PlatformVersion,
+    block_version: &PlatformVersion,
+) -> Outcome {
+    let mut operations: Vec<ProtocolValidationOperation> = vec![];
+    let result = DataContract::try_from_platform_versioned(
+        format.clone(),
+        true,
+        &mut operations,
+        platform_version,
+    );
+    let verdict = match result {
+        Ok(_) => Verdict::Valid,
+        Err(ProtocolError::ConsensusError(error)) => Verdict::Refused(error.code()),
+        Err(error) => Verdict::Failed(error.to_string()),
+    };
+    let validation_cost = operations.iter().fold(0, |total: Credits, operation| {
+        total.saturating_add(operation.processing_cost(block_version))
+    });
+    Outcome {
+        verdict,
+        validation_cost,
     }
 }
 
 fn document_outcome(result: &Result<SimpleConsensusValidationResult, ProtocolError>) -> Outcome {
-    match result {
+    let verdict = match result {
         Ok(result) => match result.errors.first() {
-            None => Outcome::Valid,
-            Some(error) => Outcome::Refused(error.code()),
+            None => Verdict::Valid,
+            Some(error) => Verdict::Refused(error.code()),
         },
-        Err(ProtocolError::ConsensusError(error)) => Outcome::Refused(error.code()),
-        Err(error) => Outcome::Failed(error.to_string()),
+        Err(ProtocolError::ConsensusError(error)) => Verdict::Refused(error.code()),
+        Err(error) => Verdict::Failed(error.to_string()),
+    };
+    Outcome {
+        verdict,
+        validation_cost: 0,
     }
 }
 
@@ -181,8 +271,39 @@ struct Transaction {
     timestamp: Option<String>,
 }
 
+impl Transaction {
+    fn height(&self) -> u64 {
+        match &self.block_height {
+            serde_json::Value::Number(number) => number.as_u64(),
+            serde_json::Value::String(text) => text.parse().ok(),
+            _ => None,
+        }
+        .expect("expected a block height")
+    }
+
+    /// The time of the block, when the explorer serves one that parses.
+    fn block_time_ms(&self) -> Option<u64> {
+        self.timestamp
+            .as_deref()
+            .and_then(|timestamp| chrono::DateTime::parse_from_rfc3339(timestamp).ok())
+            .and_then(|time| u64::try_from(time.timestamp_millis()).ok())
+    }
+
+    /// Whether this is a contract create or update that succeeded, which every later document
+    /// of the contract reads.
+    fn is_contract_written(&self) -> bool {
+        self.status == "SUCCESS"
+            && matches!(
+                self.kind.as_str(),
+                "DATA_CONTRACT_CREATE" | "DATA_CONTRACT_UPDATE"
+            )
+    }
+}
+
 #[derive(Deserialize)]
 struct ProtocolVersions {
+    /// The height the transitions were fetched up to
+    latest_height: u64,
     first_height: BTreeMap<String, u64>,
 }
 
@@ -211,11 +332,26 @@ impl Network {
             .map(|(version, height)| (*height, version.parse().expect("expected a version")))
             .collect();
         first_heights.sort();
-        let transactions = std::fs::read_to_string(directory.join("transactions.jsonl"))
-            .expect("expected transactions.jsonl")
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("expected a transaction"))
-            .collect();
+        let transactions: Vec<Transaction> =
+            std::fs::read_to_string(directory.join("transactions.jsonl"))
+                .expect("expected transactions.jsonl")
+                .lines()
+                .map(|line| serde_json::from_str(line).expect("expected a transaction"))
+                .collect();
+        // Past the height the protocol versions were found up to, a version could have begun
+        // that the map does not hold
+        if let Some(beyond) = transactions
+            .iter()
+            .find(|transaction| transaction.height() > versions.latest_height)
+        {
+            panic!(
+                "{name}: transaction {} at height {} is past the height {} the protocol versions \
+                 were found up to; fetch the history again",
+                beyond.hash,
+                beyond.height(),
+                versions.latest_height
+            );
+        }
         Network {
             name,
             transactions,
@@ -233,7 +369,6 @@ impl Network {
     }
 }
 
-/// An input whose outcome the candidate changes.
 /// One input checked both ways.
 struct Check {
     network: String,
@@ -243,6 +378,22 @@ struct Check {
     what: String,
     crate_outcome: Outcome,
     candidate_outcome: Outcome,
+}
+
+impl fmt::Display for Check {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} {} at {} ({}): {} - crate {:?}, candidate {:?}",
+            self.network,
+            self.transaction,
+            self.protocol_version,
+            self.kind,
+            self.what,
+            self.crate_outcome,
+            self.candidate_outcome
+        )
+    }
 }
 
 #[derive(Default)]
@@ -257,12 +408,24 @@ struct Report {
     tallies: BTreeMap<(String, u32, &'static str), Tally>,
     /// The checks whose outcomes differ.
     divergences: Vec<Check>,
+    /// The checks either way of which gave no verdict, not tallied.
+    failures: Vec<Check>,
     /// Transitions this replay could not read, per network and reason.
     skipped: BTreeMap<(String, String), u64>,
+    /// Contract creates and updates that succeeded and could not be read: the documents
+    /// after them would be checked against a contract the node no longer held.
+    unreadable_contract_writes: Vec<String>,
+    /// The networks and protocol versions (through the crate's last) whose history holds a
+    /// document to check.
+    documents_held: BTreeSet<(String, u32)>,
 }
 
 impl Report {
     fn record(&mut self, check: Check) {
+        if check.crate_outcome.failed() || check.candidate_outcome.failed() {
+            self.failures.push(check);
+            return;
+        }
         let tally = self
             .tallies
             .entry((check.network.clone(), check.protocol_version, check.kind))
@@ -280,6 +443,35 @@ impl Report {
             .entry((network.to_owned(), reason.into()))
             .or_default() += 1;
     }
+
+    /// Skips `transaction`, which could not be read, and remembers it if it wrote a contract.
+    fn unreadable(&mut self, network: &str, transaction: &Transaction, reason: impl Into<String>) {
+        self.skip(network, reason);
+        if transaction.is_contract_written() {
+            self.unreadable_contract_writes
+                .push(format!("{network} {}", transaction.hash));
+        }
+    }
+
+    /// The networks and protocol versions holding documents of which no check was reported.
+    fn documents_unchecked(&self) -> Vec<&(String, u32)> {
+        self.documents_held
+            .iter()
+            .filter(|(network, version)| {
+                !DOCUMENT_KINDS.iter().any(|kind| {
+                    self.tallies
+                        .contains_key(&(network.clone(), *version, *kind))
+                })
+            })
+            .collect()
+    }
+}
+
+/// A contract as its latest create or update that succeeded wrote it.
+struct Registered {
+    format: DataContractInSerializationFormat,
+    /// The protocol version of the block that wrote it.
+    protocol_version: u32,
 }
 
 /// The contracts a document can name: those history registered, as last updated, and the
@@ -287,17 +479,22 @@ impl Report {
 /// reads a contract from state at the protocol version it runs.
 #[derive(Default)]
 struct Contracts {
-    /// The latest create or update of each registered contract that succeeded.
-    registered: HashMap<Identifier, DataContractInSerializationFormat>,
+    registered: HashMap<Identifier, Registered>,
     /// Contracts built, per protocol version.
     built: HashMap<(Identifier, u32), DataContract>,
 }
 
 impl Contracts {
-    fn register(&mut self, format: &DataContractInSerializationFormat) {
+    fn register(&mut self, format: &DataContractInSerializationFormat, protocol_version: u32) {
         let id = format.id();
         self.built.retain(|(built, _), _| *built != id);
-        self.registered.insert(id, format.clone());
+        self.registered.insert(
+            id,
+            Registered {
+                format: format.clone(),
+                protocol_version,
+            },
+        );
     }
 
     /// The contract `id` at `platform_version`, or the reason it has none.
@@ -309,13 +506,21 @@ impl Contracts {
         let key = (id, platform_version.protocol_version);
         if let Entry::Vacant(vacant) = self.built.entry(key) {
             let contract = match self.registered.get(&id) {
-                Some(format) => DataContract::try_from_platform_versioned(
-                    format.clone(),
-                    false,
-                    &mut vec![],
-                    platform_version,
-                )
-                .map_err(|_| "registered contract does not build")?,
+                Some(registered) => {
+                    let mut format = registered.format.clone();
+                    if registered.protocol_version < SCHEMA_STRIP_PROTOCOL_VERSION
+                        && platform_version.protocol_version >= SCHEMA_STRIP_PROTOCOL_VERSION
+                    {
+                        strip_as_the_upgrade_to_12_did(&mut format);
+                    }
+                    DataContract::try_from_platform_versioned(
+                        format,
+                        false,
+                        &mut vec![],
+                        platform_version,
+                    )
+                    .map_err(|_| "registered contract does not build")?
+                }
                 None => {
                     let system = SYSTEM_CONTRACTS
                         .into_iter()
@@ -331,30 +536,49 @@ impl Contracts {
     }
 }
 
+/// The rewrite of the upgrade to protocol version 12 (Drive's
+/// `strip_unknown_document_schema_properties`): a contract in format version 0 or 1 keeps only
+/// the top-level document schema keys meta-schema v1 knows. A later format is left as it is.
+fn strip_as_the_upgrade_to_12_did(format: &mut DataContractInSerializationFormat) {
+    if let Ok(schemas) = format.document_schemas_mut() {
+        for schema in schemas.values_mut() {
+            strip_unknown_properties_from_document_schema(schema);
+        }
+    }
+}
+
+/// What a batch writes of a document, as far as its schema check reads it.
+enum Written {
+    Create,
+    /// A replace, writing this revision.
+    Replace(Revision),
+    /// A delete of an `indexOnly` type's document, named by its values.
+    DeleteByValue,
+}
+
 fn replay(network: &Network, report: &mut Report) {
     let mut contracts = Contracts::default();
     for transaction in &network.transactions {
-        let height = match &transaction.block_height {
-            serde_json::Value::Number(number) => number.as_u64(),
-            serde_json::Value::String(text) => text.parse().ok(),
-            _ => None,
-        }
-        .expect("expected a block height");
+        let height = transaction.height();
         let protocol_version = network.protocol_version_at(height);
         let platform_version =
             PlatformVersion::get(protocol_version).expect("expected a known protocol version");
         let Some(data) = &transaction.data else {
-            report.skip(&network.name, "no bytes served");
+            report.unreadable(&network.name, transaction, "no bytes served");
             continue;
         };
         let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
-            report.skip(&network.name, "bytes not base64");
+            report.unreadable(&network.name, transaction, "bytes not base64");
             continue;
         };
         let state_transition = match StateTransition::deserialize_from_bytes_untrusted(&bytes) {
             Ok(state_transition) => state_transition,
             Err(error) => {
-                report.skip(&network.name, format!("{}: {error}", transaction.kind));
+                report.unreadable(
+                    &network.name,
+                    transaction,
+                    format!("{}: {error}", transaction.kind),
+                );
                 continue;
             }
         };
@@ -378,25 +602,28 @@ fn replay(network: &Network, report: &mut Report) {
                 &mut contracts,
                 report,
             ),
-            StateTransition::Batch(batch) if uses_the_crate(platform_version) => {
+            StateTransition::Batch(batch) if protocol_version <= LAST_CRATE_PROTOCOL_VERSION => {
                 let owner_id = batch.owner_id();
-                let block_info = BlockInfo {
-                    height,
-                    time_ms: block_time_ms(transaction),
-                    ..Default::default()
-                };
+                let block_time_ms = transaction.block_time_ms();
                 for batched in batch.transitions_iter() {
                     let BatchedTransitionRef::Document(document_transition) = batched else {
                         continue;
                     };
-                    // The revision a replace writes; `None` for a create
-                    let (replaced_revision, mut data) = match document_transition {
-                        DocumentTransition::Create(create) => (None, create.data().clone()),
+                    let (written, mut data) = match document_transition {
+                        DocumentTransition::Create(create) => {
+                            (Written::Create, create.data().clone())
+                        }
                         DocumentTransition::Replace(replace) => {
-                            (Some(replace.revision()), replace.data().clone())
+                            (Written::Replace(replace.revision()), replace.data().clone())
+                        }
+                        DocumentTransition::IndexOnlyDelete(delete) => {
+                            (Written::DeleteByValue, delete.data().clone())
                         }
                         _ => continue,
                     };
+                    report
+                        .documents_held
+                        .insert((network.name.clone(), protocol_version));
                     let base = document_transition.base();
                     let type_name = base.document_type_name().clone();
                     let contract = match contracts.get(base.data_contract_id(), platform_version) {
@@ -420,29 +647,45 @@ fn replay(network: &Network, report: &mut Report) {
                             continue;
                         }
                     }
-                    let kind = match (replaced_revision.is_none(), with_rules) {
-                        (true, false) => "document create",
-                        (false, false) => "document replace",
-                        (true, true) => "create, rules",
-                        (false, true) => "replace, rules",
+                    let (kind, system) = match written {
+                        // The node judges the values without `$createdAt`, with no system
+                        // value known, as a client judges a document
+                        Written::DeleteByValue => {
+                            data.remove("$createdAt");
+                            ("delete by value", DocumentSystemValues::default())
+                        }
+                        Written::Create | Written::Replace(_) => {
+                            let replaced_revision = match written {
+                                Written::Replace(revision) => Some(revision),
+                                _ => None,
+                            };
+                            let kind = match (replaced_revision.is_none(), with_rules) {
+                                (true, false) => "document create",
+                                (false, false) => "document replace",
+                                (true, true) => "create, rules",
+                                (false, true) => "replace, rules",
+                            };
+                            // Property constraints read totals and the stored document from
+                            // state, which the history does not hold: a type with them is
+                            // judged as a client judges it, which skips a rule reading what
+                            // it does not know.
+                            let system = document_system_values(
+                                owner_id,
+                                height,
+                                block_time_ms,
+                                replaced_revision,
+                                !with_rules,
+                            );
+                            (kind, system)
+                        }
                     };
-                    // Property constraints read totals and the stored document from state,
-                    // which the history does not hold: a type with them is judged as a client
-                    // judges it, which skips a rule reading what it does not know.
-                    let system = document_system_values(
-                        owner_id,
-                        &block_info,
-                        replaced_revision,
-                        !with_rules,
-                    );
                     let properties = Value::from(data);
                     let crate_outcome = document_outcome(&contract.validate_document_properties(
                         &type_name,
                         properties.clone(),
                         &system,
-                        platform_version,
+                        &crate_reference(platform_version),
                     ));
-                    let candidate_version = candidate(platform_version);
                     // A fresh contract, so that the crate's compiled validator is not shared
                     let candidate_contract = contract.clone();
                     let candidate_outcome =
@@ -450,7 +693,7 @@ fn replay(network: &Network, report: &mut Report) {
                             &type_name,
                             properties,
                             &system,
-                            &candidate_version,
+                            &candidate(platform_version),
                         ));
                     report.record(Check {
                         network: network.name.clone(),
@@ -468,44 +711,46 @@ fn replay(network: &Network, report: &mut Report) {
     }
 }
 
-/// The system values a document written by `owner_id` in the block `block_info` is judged
-/// with, as far as the history tells them: a create's own, or, for a replace writing
-/// `replaced_revision`, that revision and the update's time and height, with the stored
-/// document and the times and heights it keeps unknown. The history holds no Core height.
-/// `consensus` is set as consensus sets it (a replace, and a create from protocol version 14;
-/// no document check before 14 reads it) unless the document is judged as a client judges it.
+/// The system values a document written by `owner_id` at `block_height` is judged with, as far
+/// as the history tells them: a create's own, or, for a replace writing `replaced_revision`,
+/// that revision and the update's time and height, with the stored document and the times and
+/// heights it keeps unknown. A time is unknown when the block's is (`block_time_ms` `None`),
+/// and the history holds no Core height. `consensus` is set as consensus sets it (a replace,
+/// and a create from protocol version 14; no document check before 14 reads it) unless the
+/// document is judged as a client judges it.
 fn document_system_values(
     owner_id: Identifier,
-    block_info: &BlockInfo,
+    block_height: u64,
+    block_time_ms: Option<u64>,
     replaced_revision: Option<Revision>,
     consensus: bool,
 ) -> DocumentSystemValues {
+    let block_info = BlockInfo {
+        height: block_height,
+        time_ms: block_time_ms.unwrap_or_default(),
+        ..Default::default()
+    };
     let known = match replaced_revision {
-        None => DocumentSystemValues::created_in_block(owner_id, block_info),
+        None => DocumentSystemValues::created_in_block(owner_id, &block_info),
         Some(revision) => DocumentSystemValues {
             owner_id: Some(owner_id),
             updated_at: Some(block_info.time_ms),
-            updated_at_block_height: Some(block_info.height),
+            updated_at_block_height: Some(block_height),
             revision: Some(revision),
             ..Default::default()
         },
     };
+    let time = |value: Option<u64>| value.filter(|_| block_time_ms.is_some());
     DocumentSystemValues {
+        created_at: time(known.created_at),
+        updated_at: time(known.updated_at),
+        transferred_at: time(known.transferred_at),
         created_at_core_block_height: None,
         updated_at_core_block_height: None,
         transferred_at_core_block_height: None,
         consensus,
         ..known
     }
-}
-
-fn block_time_ms(transaction: &Transaction) -> u64 {
-    transaction
-        .timestamp
-        .as_deref()
-        .and_then(|timestamp| chrono::DateTime::parse_from_rfc3339(timestamp).ok())
-        .map(|time| time.timestamp_millis() as u64)
-        .unwrap_or_default()
 }
 
 fn registration(
@@ -517,40 +762,36 @@ fn registration(
     contracts: &mut Contracts,
     report: &mut Report,
 ) {
-    if uses_the_crate(platform_version) && !candidate_checks_registration(platform_version) {
-        report.skip(
-            &network.name,
-            format!(
-                "registration at protocol version {}: no candidate yet",
-                platform_version.protocol_version
-            ),
-        );
-    } else if uses_the_crate(platform_version) {
-        let crate_outcome = registration_outcome(&DataContract::try_from_platform_versioned(
-            format.clone(),
-            true,
-            &mut vec![],
-            platform_version,
-        ));
-        let candidate_outcome = registration_outcome(&DataContract::try_from_platform_versioned(
-            format.clone(),
-            true,
-            &mut vec![],
-            &candidate(platform_version),
-        ));
-        report.record(Check {
-            network: network.name.clone(),
-            transaction: transaction.hash.clone(),
-            protocol_version: platform_version.protocol_version,
-            kind: "registration",
-            what: format!("contract {}", format.id()),
-            crate_outcome,
-            candidate_outcome,
-        });
+    let protocol_version = platform_version.protocol_version;
+    if protocol_version <= LAST_CRATE_PROTOCOL_VERSION {
+        if let Some(reason) = registration_not_compared(platform_version) {
+            report.skip(
+                &network.name,
+                format!("registration at protocol version {protocol_version}: {reason}"),
+            );
+        } else {
+            report.record(Check {
+                network: network.name.clone(),
+                transaction: transaction.hash.clone(),
+                protocol_version,
+                kind: "registration",
+                what: format!("contract {}", format.id()),
+                crate_outcome: registration_outcome(
+                    format,
+                    &crate_reference(platform_version),
+                    platform_version,
+                ),
+                candidate_outcome: registration_outcome(
+                    format,
+                    &candidate(platform_version),
+                    platform_version,
+                ),
+            });
+        }
     }
     // The contract the documents naming it read
     if succeeded {
-        contracts.register(format);
+        contracts.register(format, protocol_version);
     }
 }
 
@@ -595,17 +836,29 @@ fn should_give_every_historical_input_the_outcome_the_jsonschema_crate_gave_it()
     for ((network, reason), count) in &report.skipped {
         eprintln!("skipped on {network}: {count} x {reason}");
     }
-    for divergence in report.divergences.iter().take(200) {
-        eprintln!(
-            "DIVERGED {} {} at {}: {} - crate {:?}, candidate {:?}",
-            divergence.network,
-            divergence.transaction,
-            divergence.protocol_version,
-            divergence.what,
-            divergence.crate_outcome,
-            divergence.candidate_outcome
-        );
+    for failure in report.failures.iter().take(200) {
+        eprintln!("NO VERDICT {failure}");
     }
+    for divergence in report.divergences.iter().take(200) {
+        eprintln!("DIVERGED {divergence}");
+    }
+    assert!(
+        report.unreadable_contract_writes.is_empty(),
+        "contract writes that succeeded could not be read, so the documents after them would \
+         be checked against contracts the node no longer held: {:?}",
+        report.unreadable_contract_writes
+    );
+    assert!(
+        report.failures.is_empty(),
+        "{} inputs got no verdict one way or both",
+        report.failures.len()
+    );
+    assert!(
+        report.documents_unchecked().is_empty(),
+        "the history holds documents at these networks and protocol versions, and none was \
+         checked: {:?}",
+        report.documents_unchecked()
+    );
     assert!(
         !report.tallies.is_empty(),
         "expected the history to hold an input both ways check"
@@ -615,6 +868,31 @@ fn should_give_every_historical_input_the_outcome_the_jsonschema_crate_gave_it()
         "{} inputs diverged",
         report.divergences.len()
     );
+}
+
+/// [`crate_reference`] selects what the shipped protocol versions select today: until those
+/// tables select native code, a difference here is a mistake in the pins.
+#[test]
+fn should_pin_the_crate_reference_to_what_the_shipped_protocol_versions_select() {
+    for protocol_version in 1..=LAST_CRATE_PROTOCOL_VERSION {
+        let Ok(platform_version) = PlatformVersion::get(protocol_version) else {
+            continue;
+        };
+        let reference = crate_reference(platform_version);
+        let pinned = |version: &PlatformVersion| {
+            let schema = &version.dpp.contract_versions.document_type_versions.schema;
+            (
+                schema.check_document_type_schema,
+                schema.validation_schema,
+                version.dpp.contract_versions.methods.validate_document,
+            )
+        };
+        assert_eq!(
+            pinned(&reference),
+            pinned(platform_version),
+            "protocol version {protocol_version}"
+        );
+    }
 }
 
 /// A replace the replay judges as a client is judged with what its transition tells: its own
@@ -652,26 +930,38 @@ fn should_judge_a_replace_by_its_own_revision_and_skip_what_reads_the_stored_doc
     )
     .expect("expected the contract to parse at protocol version 14");
     let owner_id = Identifier::from([1; 32]);
-    let block_info = BlockInfo {
-        height: 10,
-        time_ms: 1_000,
-        ..Default::default()
-    };
     let properties = Value::from(BTreeMap::from([("price".to_string(), Value::U64(5))]));
     let judged = |replaced_revision| {
         document_outcome(&contract.validate_document_properties(
             "item",
             properties.clone(),
-            &document_system_values(owner_id, &block_info, replaced_revision, false),
+            &document_system_values(owner_id, 10, Some(1_000), replaced_revision, false),
             platform_version,
         ))
+        .verdict
     };
 
     // The stored price is unknown, so `neverCheaper` is skipped rather than read as absent
-    assert_eq!(judged(Some(2)), Outcome::Valid);
+    assert!(matches!(judged(Some(2)), Verdict::Valid));
     // Revision 3 is the replace's own, which `atMostTwoRevisions` refuses
-    assert!(matches!(judged(Some(3)), Outcome::Refused(_)));
+    assert!(matches!(judged(Some(3)), Verdict::Refused(_)));
     // A create has no stored document, which is known: `neverCheaper` reads 10 in place of the
     // stored price and refuses 5
-    assert!(matches!(judged(None), Outcome::Refused(_)));
+    assert!(matches!(judged(None), Verdict::Refused(_)));
+}
+
+/// A block time the history does not tell is left unknown rather than taken as zero.
+#[test]
+fn should_leave_the_times_unknown_when_the_block_time_is() {
+    let owner_id = Identifier::from([1; 32]);
+    for replaced_revision in [None, Some(2)] {
+        let system = document_system_values(owner_id, 10, None, replaced_revision, false);
+        assert_eq!(
+            (system.created_at, system.updated_at, system.transferred_at),
+            (None, None, None)
+        );
+        assert_eq!(system.updated_at_block_height, Some(10));
+    }
+    let created = document_system_values(owner_id, 10, Some(1_000), None, false);
+    assert_eq!(created.created_at, Some(1_000));
 }
