@@ -291,7 +291,11 @@ impl PlatformWallet {
         // the caller's, as before.
         let recipient = match &funding {
             AssetLockFunding::FromExistingAssetLock { out_point, .. } => {
-                let recorded = self.asset_locks.tracked_shielded_recipient(out_point).await;
+                let recorded = self
+                    .asset_locks
+                    .tracked_resume_metadata(out_point)
+                    .await
+                    .map(|(_, _, _, recipient)| recipient);
                 resume_recipient(*out_point, recorded, requested_recipient)?
             }
             _ => requested_recipient,
