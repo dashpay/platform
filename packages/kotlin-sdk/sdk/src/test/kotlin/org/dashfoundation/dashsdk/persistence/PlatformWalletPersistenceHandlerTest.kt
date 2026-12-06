@@ -1310,6 +1310,9 @@ class PlatformWalletPersistenceHandlerTest {
     private class FakeDeriver(private val id: String? = "privkey.deadbeef") : PrivateKeyDeriver {
         val calls = mutableListOf<Triple<ByteArray, Int, Int>>()
         val keyTypes = mutableListOf<Int>()
+
+        /** Each call's `keyPendingRepair`, in call order. */
+        val keyPendingRepairFlags = mutableListOf<Boolean>()
         var lastPublicKey: ByteArray? = null
         val deletedAliases = mutableListOf<String>()
 
@@ -1326,9 +1329,11 @@ class PlatformWalletPersistenceHandlerTest {
             keyIndex: Int,
             keyType: Int,
             force: Boolean,
+            keyPendingRepair: Boolean,
         ): DerivedKeyStoreResult? {
             calls.add(Triple(walletId, identityIndex, keyIndex))
             keyTypes.add(keyType)
+            keyPendingRepairFlags.add(keyPendingRepair)
             lastPublicKey = publicKeyData
             val pubkeyHex = publicKeyData.toHex()
             return id?.let { DerivedKeyStoreResult(it, wasNewlyCreated = pubkeyHex !in preExisting) }
@@ -1450,6 +1455,7 @@ class PlatformWalletPersistenceHandlerTest {
                 keyIndex: Int,
                 keyType: Int,
                 force: Boolean,
+                keyPendingRepair: Boolean,
             ): DerivedKeyStoreResult =
                 throw org.dashfoundation.dashsdk.security.IdentityKeyDerivationMismatchException(
                     "not the identity key",
@@ -1665,6 +1671,7 @@ class PlatformWalletPersistenceHandlerTest {
             keyIndex: Int,
             keyType: Int,
             force: Boolean,
+            keyPendingRepair: Boolean,
         ): DerivedKeyStoreResult = throw IllegalStateException("keystore unavailable")
 
         override fun deleteUnownedStored(
@@ -1741,6 +1748,7 @@ class PlatformWalletPersistenceHandlerTest {
                 keyIndex: Int,
                 keyType: Int,
                 force: Boolean,
+                keyPendingRepair: Boolean,
             ): DerivedKeyStoreResult =
                 if (boom) {
                     throw IllegalStateException("transient")
@@ -1956,6 +1964,7 @@ class PlatformWalletPersistenceHandlerTest {
                 keyIndex: Int,
                 keyType: Int,
                 force: Boolean,
+                keyPendingRepair: Boolean,
             ): DerivedKeyStoreResult =
                 if (boom) {
                     throw IllegalStateException("transient")
@@ -2199,6 +2208,7 @@ class PlatformWalletPersistenceHandlerTest {
             keyIndex: Int,
             keyType: Int,
             force: Boolean,
+            keyPendingRepair: Boolean,
         ): DerivedKeyStoreResult? {
             if (!force) {
                 // Persist-time failure → the key is recorded watch-only +
@@ -2424,11 +2434,24 @@ class PlatformWalletPersistenceHandlerTest {
     /**
      * (c) The same for a key pending repair without a refusal: the slot
      * derived another key while nothing was stored for it. A copy stored
-     * since, which a later update cannot read, leaves the pending entry in
-     * place, and the row keeps having no identifier.
+     * since, which a later update cannot read (or Rust cannot check), leaves
+     * the pending entry in place, and the row keeps having no identifier.
+     * The flag is durable: the update records nothing that would make the
+     * restart reconstruction leave the key quiet, so a fresh handler asks for
+     * the repair again, and so does the next one after another update that
+     * cannot resolve the copy.
      */
     @Test
     fun aPendingKeyStaysPendingWhenALaterUpdateCannotReadItsCopy() = runTest {
+        pendingKeyStaysPendingWhenALaterUpdateLeavesItsCopyUnresolved(unreadable = true)
+    }
+
+    @Test
+    fun aPendingKeyStaysPendingWhenALaterUpdateCannotCheckItsCopy() = runTest {
+        pendingKeyStaysPendingWhenALaterUpdateLeavesItsCopyUnresolved(unreadable = false)
+    }
+
+    private suspend fun pendingKeyStaysPendingWhenALaterUpdateLeavesItsCopyUnresolved(unreadable: Boolean) {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val keystore = RoundTripKeystore()
         val storage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
@@ -2443,15 +2466,73 @@ class PlatformWalletPersistenceHandlerTest {
         assertNotNull(flagged)
 
         storage.storePrivateKey(pubkeyHex, ByteArray(32) { 0x48 }, ownerWalletId = walletId)
-        keystore.throwAuthOnDecrypt = true
+        keystore.throwAuthOnDecrypt = unreadable
         upsertIdentityKey(pubkey, identityId)
 
         assertTrue(
-            "the pending entry stays",
+            "the pending entry stays (unreadable=$unreadable)",
             handler.pendingIdentityKeys.value[pubkeyHex] === flagged,
         )
         val row = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)
         assertNull(row!!.privateKeyKeychainIdentifier)
+        assertFalse(
+            "no unchecked record for a key pending repair (unreadable=$unreadable)",
+            storage.isPrivateKeyLeftUnchecked(pubkeyHex, ECDSA_SECP256K1),
+        )
+
+        // Restart: the reconstruction asks for the repair again. The
+        // restarted handler's next update cannot resolve the copy either, and
+        // the key is pending after a second restart too.
+        val restartedStorage = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
+        handler = restartAndReconstruct(
+            restartedStorage,
+            deriver = storedCopyDeriver(restartedStorage, MATCH_CANNOT_CHECK),
+        )
+        assertNotNull(
+            "pending after a restart (unreadable=$unreadable)",
+            handler.pendingIdentityKeys.value[pubkeyHex],
+        )
+        upsertIdentityKey(pubkey, identityId)
+        assertNotNull(handler.pendingIdentityKeys.value[pubkeyHex])
+        val again = org.dashfoundation.dashsdk.security.WalletStorage(context, keystore)
+        assertNotNull(
+            "pending after a second restart (unreadable=$unreadable)",
+            restartAndReconstruct(again).pendingIdentityKeys.value[pubkeyHex],
+        )
+        assertTrue("the stored copy is kept", again.hasPrivateKey(pubkeyHex))
+    }
+
+    /**
+     * The deriver is told whether the key already asks for a repair, as the
+     * published map holds it and as the open round staged it: a failure an
+     * earlier upsert of the same round staged for the same key data counts
+     * before the round commits, and the published entry counts in the next
+     * round. A key nothing flagged is not pending.
+     */
+    @Test
+    fun theDeriverIsToldWhetherTheKeyIsPendingRepairAsTheRoundStagedIt() = runTest {
+        val deriver = FakeDeriver(id = null) // no identifier: every upsert flags the key
+        handler = newHandler(deriver)
+        val identityId = ByteArray(32) { 81 }
+        seedIdentity(identityId)
+        val pubkey = ByteArray(33) { 82 }
+        fun upsertInOpenRound(keyId: Int) {
+            handler.onPersistIdentityKeyUpsert(
+                walletId, identityId, keyId, 0, 0, 0, false, false, 0,
+                pubkey, ByteArray(20), true, walletId,
+                true, 3, 5, 0, ByteArray(32), null,
+            )
+        }
+
+        handler.onChangesetBegin(walletId)
+        upsertInOpenRound(keyId = 0)
+        upsertInOpenRound(keyId = 1) // the same key data, staged pending above
+        assertTrue("nothing is published before the commit", handler.pendingIdentityKeys.value.isEmpty())
+        handler.onChangesetEnd(walletId, success = true)
+        assertEquals(listOf(false, true), deriver.keyPendingRepairFlags)
+
+        upsertIdentityKey(pubkey, identityId)
+        assertEquals(listOf(false, true, true), deriver.keyPendingRepairFlags)
     }
 
     /**
@@ -2540,7 +2621,7 @@ class PlatformWalletPersistenceHandlerTest {
 
         // The sign decrypts the stored copy, and Rust refuses to sign with it.
         val signed = requireNotNull(storage.retrievePrivateKeyForSigning(pubkeyHex))
-        assertTrue(storage.recordSignTimeRefusal(pubkeyHex, ECDSA_SECP256K1, signed.sourceBlob))
+        assertTrue(storage.recordSignTimeRefusal(pubkeyHex, ECDSA_SECP256K1, signed.storedBlob))
 
         assertFalse(
             "KeystoreSigner.canSignWith's probe now refuses it",
@@ -2552,7 +2633,7 @@ class PlatformWalletPersistenceHandlerTest {
         // nothing: the replacement is not the copy Rust refused.
         val stale = requireNotNull(storage.retrievePrivateKeyForSigning(pubkeyHex))
         storage.storePrivateKey(pubkeyHex, ByteArray(32) { 0x4B }, ownerWalletId = walletId)
-        assertFalse(storage.recordSignTimeRefusal(pubkeyHex, ECDSA_SECP256K1, stale.sourceBlob))
+        assertFalse(storage.recordSignTimeRefusal(pubkeyHex, ECDSA_SECP256K1, stale.storedBlob))
         assertFalse(storage.isPrivateKeyRejected(pubkeyHex, ECDSA_SECP256K1))
         assertTrue(storage.isPrivateKeyDecryptable(pubkeyHex, ECDSA_SECP256K1))
     }
@@ -2601,12 +2682,14 @@ class PlatformWalletPersistenceHandlerTest {
     /**
      * A fresh handler over the same database, its pending repairs rebuilt as
      * `PlatformWalletManager.loadPersistedWallets` rebuilds them, with
-     * [storage] (a fresh WalletStorage over the same DataStore) answering.
+     * [storage] (a fresh WalletStorage over the same DataStore) answering,
+     * and [deriver] as its deriver.
      */
     private suspend fun restartAndReconstruct(
         storage: org.dashfoundation.dashsdk.security.WalletStorage,
+        deriver: PrivateKeyDeriver? = null,
     ): PlatformWalletPersistenceHandler {
-        val restarted = newHandler()
+        val restarted = newHandler(deriver)
         assertTrue(restarted.pendingIdentityKeys.value.isEmpty())
         restarted.reconstructPendingIdentityKeysFromPersistence(
             isStoredPrivateKeyUsable = { hex, keyType ->
@@ -2911,6 +2994,7 @@ class PlatformWalletPersistenceHandlerTest {
                 keyIndex: Int,
                 keyType: Int,
                 force: Boolean,
+                keyPendingRepair: Boolean,
             ): DerivedKeyStoreResult? {
                 if (!force) return null
                 // The removal lands between the slot read and the store.

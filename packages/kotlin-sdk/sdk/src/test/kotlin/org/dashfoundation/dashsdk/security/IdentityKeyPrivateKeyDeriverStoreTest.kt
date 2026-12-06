@@ -230,6 +230,37 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
     }
 
     /**
+     * For a key that already asks for a repair (`keyPendingRepair`), an entry
+     * that cannot be read or checked leaves it unresolved just the same, but
+     * records no unfinished check: that record would let the restart
+     * reconstruction drop the repair request. Nothing else changes.
+     */
+    @Test
+    fun anUnresolvedEntryOfAKeyPendingRepairRecordsNoUncheckedMarker() = runBlocking {
+        val storedKey = ByteArray(32) { 0x56 }
+        native.derive = { throw notFound() }
+        for (unreadable in listOf(true, false)) {
+            storage.deleteAll()
+            storage.storePrivateKey(pubkeyHex, storedKey)
+            native.cannotCheck = !unreadable
+            keystore.throwAuthOnDecrypt = unreadable
+
+            assertThrows(IdentityKeyStoredEntryUnresolvedException::class.java) {
+                deriver.deriveAndStore(
+                    walletId, publicKey, identityIndex = 0, keyIndex = 3, keyType = keyType,
+                    keyPendingRepair = true,
+                )
+            }
+
+            assertFalse("unreadable=$unreadable", storage.isPrivateKeyLeftUnchecked(pubkeyHex, keyType))
+            assertFalse("unreadable=$unreadable", storage.isPrivateKeyRejected(pubkeyHex, keyType))
+            assertTrue(storage.hasPrivateKey(pubkeyHex))
+            keystore.throwAuthOnDecrypt = false
+            assertArrayEquals("the entry is unchanged", storedKey, stored())
+        }
+    }
+
+    /**
      * With no entry stored the outcome is the derive's, as before: Rust
      * deriving another key is a mismatch, any other failure propagates.
      */

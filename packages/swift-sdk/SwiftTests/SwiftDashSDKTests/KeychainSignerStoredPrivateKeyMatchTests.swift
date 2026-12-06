@@ -279,6 +279,85 @@ final class KeychainSignerStoredPrivateKeyMatchTests: XCTestCase {
             match(signer, .ecdsaSecp256k1, data, keyId: 2, identity: otherIdentityId), .ownerUnconfirmed)
     }
 
+    /// Key Detail imports a private key with `storePrivateKey` (account
+    /// `privkey_<identity hex>_<key id>`) and sets no Keychain reference on
+    /// the key's row. The check finds that import by its owner, not absent: a
+    /// matching import matches and is kept, another identity's key with the
+    /// same data and key id does not reach it, and a refused import is deleted
+    /// only under the delete's guards (the row's own wallet).
+    func testAnImportWhoseRowHasNoReferenceIsTheKeysOwnCopy() throws {
+        let container = try DashModelContainer.createInMemory()
+        let keychain = makeKeychain()
+        let data = try keyData(.ecdsaSecp256k1, privateKey: privateKey)
+        try insertRow(.ecdsaSecp256k1, data: data, keyId: 2, identifier: nil, wallet: walletId, in: container)
+        let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
+        XCTAssertEqual(match(signer, .ecdsaSecp256k1, data, keyId: 2), .absent)
+
+        let account = try XCTUnwrap(keychain.storePrivateKeyNonisolated(
+            privateKey, identityId: identityId, keyIndex: 2))
+        defer { keychain.deleteKeyData(identifier: account) }
+        XCTAssertEqual(account, "privkey_\(identityId.toHexString())_2")
+        XCTAssertEqual(match(signer, .ecdsaSecp256k1, data, keyId: 2), .matches)
+        XCTAssertEqual(match(signer, .ecdsaSecp256k1, data, keyId: 2, wallet: walletId), .matches)
+        XCTAssertFalse(delete(signer, .ecdsaSecp256k1, data, keyId: 2), "a matching import is kept")
+        XCTAssertTrue(keychain.hasKeyData(identifier: account))
+
+        // Another identity's key 2 with the same data: the import names this
+        // identity, so it is not that key's copy.
+        try insertRow(
+            .ecdsaSecp256k1, data: data, keyId: 2, identity: otherIdentityId, identifier: nil,
+            wallet: walletId, in: container)
+        XCTAssertEqual(match(signer, .ecdsaSecp256k1, data, keyId: 2, identity: otherIdentityId), .absent)
+        XCTAssertFalse(delete(signer, .ecdsaSecp256k1, data, keyId: 2, identity: otherIdentityId))
+
+        // A refused import: kept for another wallet, deleted for the row's.
+        XCTAssertNotNil(keychain.storePrivateKeyNonisolated(otherPrivateKey, identityId: identityId, keyIndex: 2))
+        XCTAssertEqual(match(signer, .ecdsaSecp256k1, data, keyId: 2), .doesNotMatch)
+        XCTAssertFalse(
+            delete(signer, .ecdsaSecp256k1, data, keyId: 2, wallet: otherWalletId),
+            "the key's row is not that wallet's"
+        )
+        XCTAssertTrue(keychain.hasKeyData(identifier: account))
+        XCTAssertTrue(delete(signer, .ecdsaSecp256k1, data, keyId: 2))
+        XCTAssertFalse(keychain.hasKeyData(identifier: account))
+        XCTAssertEqual(match(signer, .ecdsaSecp256k1, data, keyId: 2), .absent)
+    }
+
+    /// With no reference on the row, an import and an identity private key
+    /// item that both name the key are two candidates across the two account
+    /// schemes: neither is chosen, so neither is checked or deleted. A
+    /// Keychain that refuses the read is unreadable for such a key, never
+    /// absent.
+    func testAnImportAndAnIdentityItemNamingTheSameKeyAreAmbiguous() throws {
+        let container = try DashModelContainer.createInMemory()
+        let service = "org.dashfoundation.tests.\(UUID().uuidString)"
+        let keychain = KeychainManager(serviceName: service)
+        let data = try keyData(.ecdsaSecp256k1, privateKey: privateKey)
+        try insertRow(.ecdsaSecp256k1, data: data, keyId: 2, identifier: nil, wallet: walletId, in: container)
+        let importAccount = try XCTUnwrap(keychain.storePrivateKeyNonisolated(
+            otherPrivateKey, identityId: identityId, keyIndex: 2))
+        let itemAccount = try storeItem(otherPrivateKey, keyType: .ecdsaSecp256k1, data: data, keyId: 2, in: keychain)
+        defer {
+            keychain.deleteKeyData(identifier: importAccount)
+            keychain.deleteKeyData(identifier: itemAccount)
+        }
+        let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
+
+        XCTAssertEqual(match(signer, .ecdsaSecp256k1, data, keyId: 2), .ownerUnconfirmed)
+        XCTAssertFalse(delete(signer, .ecdsaSecp256k1, data, keyId: 2))
+        XCTAssertTrue(keychain.hasKeyData(identifier: importAccount))
+        XCTAssertTrue(keychain.hasKeyData(identifier: itemAccount))
+
+        // The import alone, read through a Keychain that refuses every read.
+        keychain.deleteKeyData(identifier: itemAccount)
+        XCTAssertEqual(match(signer, .ecdsaSecp256k1, data, keyId: 2), .doesNotMatch)
+        let locked = KeychainManager(serviceName: service, copyMatching: { _, _ in errSecInteractionNotAllowed })
+        let lockedSigner = KeychainSigner(modelContainer: container, network: .testnet, keychain: locked)
+        XCTAssertEqual(match(lockedSigner, .ecdsaSecp256k1, data, keyId: 2), .unreadable)
+        XCTAssertFalse(delete(lockedSigner, .ecdsaSecp256k1, data, keyId: 2))
+        XCTAssertTrue(keychain.hasKeyData(identifier: importAccount))
+    }
+
     /// Two identities hold the same 20 bytes: identity A as an EdDSA key whose
     /// slot this wallet claimed, identity B as an ECDSA_HASH160 key whose
     /// stored scalar is valid. B's row comes first and B's item carries the

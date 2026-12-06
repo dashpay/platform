@@ -156,6 +156,60 @@ class KeystoreSignerInstrumentedTest {
     }
 
     /**
+     * A request a stale [KeystoreSigner.registerAlias] mapping sends to
+     * another key's entry is refused: Rust compares that entry's private key
+     * with the requested key, which it is not, and the request completes as
+     * key unavailable. The refusal is not kept against the entry it read,
+     * which holds its own key's valid private key: a direct request for that
+     * key, through this signer or one that never registered the alias, is
+     * still offered and signs.
+     */
+    @Test
+    fun aRefusalThroughAStaleAliasLeavesTheAliasDestinationUsable() = runBlocking {
+        val deviceBound = deviceBoundStorage()
+        fun hex(value: String) = ByteArray(value.length / 2) { index ->
+            value.substring(index * 2, index * 2 + 2).toInt(16).toByte()
+        }
+        // The secp256k1 private key 1 and its public key (the generator,
+        // compressed), and the public key of the private key 2.
+        val privateKeyOne = ByteArray(32).also { it[31] = 1 }
+        val keyOneHex = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+        val keyTwoHex = "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+        val keyOne = hex(keyOneHex)
+        val keyTwo = hex(keyTwoHex)
+        val ecdsaSecp256k1 = 0
+        val payload = ByteArray(40) { 3 }
+        // The shared DataStore outlives a run.
+        deviceBound.deletePrivateKeys(listOf(keyOneHex, keyTwoHex))
+        deviceBound.storePrivateKey(keyOneHex, privateKeyOne)
+
+        fun signer() = KeystoreSigner(
+            storage = deviceBound,
+            network = Network.TESTNET,
+            biometricGate = null,
+            platformAddressDao = database.platformAddressDao(),
+        )
+        signer().use { aliased ->
+            aliased.registerAlias(keyTwoHex, keyOneHex)
+            val refused = aliased.signWithStoredKeyForTesting(keyTwo, ecdsaSecp256k1, payload)
+            assertNull(refused.signature)
+            assertEquals(SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE, refused.code)
+
+            assertFalse(
+                "the refusal is not kept against key one's entry",
+                deviceBound.isPrivateKeyRejected(keyOneHex, ecdsaSecp256k1),
+            )
+            assertTrue(aliased.canSignWith(keyOne, ecdsaSecp256k1))
+            val signed = aliased.signWithStoredKeyForTesting(keyOne, ecdsaSecp256k1, payload)
+            assertNotNull("no signature: ${signed.message}", signed.signature)
+        }
+        signer().use { direct ->
+            assertTrue(direct.canSignWith(keyOne, ecdsaSecp256k1))
+        }
+        deviceBound.deletePrivateKey(keyOneHex)
+    }
+
+    /**
      * A post-quantum key whose seed is stored signs through the ordinary
      * signer path: an ML-DSA-65 Hash256 key (type 9), whose data is the
      * SHA-256 of the 1,952-byte ML-DSA-65 public key of the seed, signs with

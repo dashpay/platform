@@ -33,8 +33,9 @@ import org.dashfoundation.dashsdk.persistence.dao.PlatformAddressDao
  * public-key hex. Rust signs the stored key in the scheme of the key's type
  * (ECDSA secp256k1, ML-DSA-65 or SLH-DSA-SHA2-128s), given the key type and
  * the requested public-key bytes, and first checks the private key is that
- * key's: a stored key that is not completes as key unavailable, and the
- * refusal is recorded next to the stored entry for the key's type
+ * key's: a stored key that is not completes as key unavailable, and, when the
+ * entry read is the requested key's own (not one a [registerAlias] mapping
+ * leads to), the refusal is recorded next to it for the key's type
  * ([WalletStorage.recordSignTimeRefusal]), so [canSignWith] and the restart
  * reconstruction treat the key as needing a repair from then on. A key of a
  * type Rust does not sign with a stored private key (BLS, EdDSA, BIP13 script
@@ -324,10 +325,14 @@ class KeystoreSigner(
                 // (or not of its type's size) is Rust's `NotFound`, a key this
                 // signer cannot use, so it completes as key unavailable and key
                 // selection moves on; a failed signature (`CryptoError`) and
-                // anything else stay a generic failure.
+                // anything else stay a generic failure. The refusal is kept
+                // next to the entry only when the entry is the requested key's
+                // own (see [isRequestedKeysOwnEntry]).
                 val code = storedKeySignErrorCodeFor(e)
-                if (code == SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE) {
-                    recordRefusal(storageKey, keyType, decrypted.sourceBlob, complete, e)
+                if (code == SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE &&
+                    isRequestedKeysOwnEntry(pubkeyBytes, storageKey)
+                ) {
+                    recordRefusal(storageKey, keyType, decrypted.storedBlob, complete, e)
                 }
                 complete(
                     null,
@@ -360,8 +365,22 @@ class KeystoreSigner(
     }
 
     /**
-     * Records Rust's refusal [refusal] of the private key decrypted from
-     * [sourceBlob] for the key of [keyType] next to the stored entry
+     * Whether [storageKey], the entry a request for [pubkeyBytes] read, is
+     * that key's own entry, so Rust's verdict on it for the requested key
+     * type is a verdict on the entry: the entry named by the requested bytes
+     * themselves, or a bound signer's entry, which serves exactly its one key
+     * and type ([BoundKey]). An entry reached through [registerAlias] is named
+     * for another key; Rust compared its private key with the requested
+     * bytes, not with that key's, so its refusal says nothing about the entry
+     * and is not kept ([WalletStorage]'s rejected marker would hide that key
+     * from every signer). The request still completes as key unavailable.
+     */
+    private fun isRequestedKeysOwnEntry(pubkeyBytes: ByteArray, storageKey: String): Boolean =
+        boundKey != null || storageKey == pubkeyBytes.joinToString("") { "%02x".format(it) }
+
+    /**
+     * Records Rust's refusal [refusal] of the private key read from the entry
+     * holding [storedBlob] for the key of [keyType] next to the stored entry
      * [storageKey] ([WalletStorage.recordSignTimeRefusal]), only while the
      * entry still holds that blob. Best-effort: a failed record must not eat
      * the key-unavailable completion. A cancellation completes the sign with
@@ -370,12 +389,12 @@ class KeystoreSigner(
     private suspend fun recordRefusal(
         storageKey: String,
         keyType: Int,
-        sourceBlob: String,
+        storedBlob: String,
         complete: (ByteArray?, Int, String?) -> Unit,
         refusal: DashSDKException,
     ) {
         try {
-            storage.recordSignTimeRefusal(storageKey, keyType, sourceBlob)
+            storage.recordSignTimeRefusal(storageKey, keyType, storedBlob)
         } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
             complete(
                 null,

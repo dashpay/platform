@@ -3466,6 +3466,10 @@ class PlatformWalletPersistenceHandler(
         val deriveResult: DerivedKeyStoreResult? =
             if (derivationIndicesIsSome && deriver != null && walletStillPersisted) {
                 val keyOwnerWalletId = if (walletIdIsSome) keyWalletId else walletId
+                // A key already asking for a repair keeps asking, across a
+                // restart too, when this update cannot read or check its
+                // stored copy (the deriver then records no unchecked marker).
+                val keyPendingRepair = isPendingRepairAsStaged(roundKey, publicKeyData.toHex())
                 val outcome = runCatching {
                     deriver.deriveAndStore(
                         walletId = keyOwnerWalletId,
@@ -3473,6 +3477,7 @@ class PlatformWalletPersistenceHandler(
                         identityIndex = identityIndex,
                         keyIndex = keyIndex,
                         keyType = keyType.toInt() and 0xFF,
+                        keyPendingRepair = keyPendingRepair,
                     )
                 }
                 val id = outcome.getOrNull()
@@ -3598,7 +3603,10 @@ class PlatformWalletPersistenceHandler(
                 // change. A row left that way with no identifier asks for no
                 // repair after a restart either: WalletStorage records the
                 // unfinished check (`privkeyuncheckedtypes.`), which the
-                // reconstruction reads for rows with no identifier only. The
+                // reconstruction reads for rows with no identifier only. A key
+                // that already asked for a repair gets no such record
+                // (keyPendingRepair above), so it keeps asking after a
+                // restart. The
                 // other readers of the identifier only need the pointer:
                 // rollback scrubbing (scrubAliases) keeps an alias a committed
                 // row names, invalidation bookkeeping clears it, and a repair
@@ -5643,6 +5651,26 @@ class PlatformWalletPersistenceHandler(
         }
     }
 
+    /**
+     * Whether [publicKeyHex] asks for a repair as of now: in
+     * [pendingIdentityKeys] as [walletIdHex]'s open round, if any, leaves it
+     * (its staged deltas applied after the published map), so a failure an
+     * earlier upsert of the round staged counts. Read-only: the deltas run
+     * over copies of the published entries, since applying a record may move
+     * an equal entry's place in the staging order ([recordPendingKeyDelta]),
+     * which only the round's commit may do. Caller holds [callbackExclusion],
+     * which guards [buffers].
+     */
+    private fun isPendingRepairAsStaged(walletIdHex: String, publicKeyHex: String): Boolean {
+        val published = _pendingIdentityKeys.value
+        val staged = buffers[walletIdHex]?.pendingKeyDeltas
+        if (staged.isNullOrEmpty()) return publicKeyHex in published
+        val copies = published.mapValues { (_, entry) ->
+            entry.copy().also { it.recordedAtSequence = entry.recordedAtSequence }
+        }
+        return publicKeyHex in staged.fold(copies) { acc, delta -> delta(acc) }
+    }
+
     /** Publish a committed round's staged deltas in ONE atomic map update. */
     private fun publishPendingKeyDeltas(buffer: ChangesetBuffer) {
         if (buffer.pendingKeyDeltas.isEmpty()) return
@@ -5926,7 +5954,11 @@ class PlatformWalletPersistenceHandler(
      *    or the device was locked or wanted a user authentication). The
      *    persist path keeps such a key as it was, neither usable nor needing
      *    a repair, and so does the reconstruction; the next update or sign
-     *    that reads the copy decides.
+     *    that reads the copy decides. The persist path leaves that record
+     *    only for a key that asked for no repair
+     *    ([PrivateKeyDeriver.deriveAndStore]'s `keyPendingRepair`), so a key
+     *    pending repair is pending again here, however many updates could
+     *    not read its copy meanwhile.
      *
      * A row that names an entry whose copy could not be read keeps the state
      * it had too: the reconstruction asks only the cheap check about it, so
@@ -6334,6 +6366,13 @@ interface PrivateKeyDeriver {
      *   re-derive. The persistence-callback call site keeps the default
      *   `false`, where an entry Rust accepts (an imported key the slot does
      *   not derive) is kept.
+     * @param keyPendingRepair whether the key already asks for a repair (it is
+     *   in [PlatformWalletPersistenceHandler.pendingIdentityKeys], as the open
+     *   round leaves it). Then a stored entry that cannot be read or checked
+     *   records nothing that would keep the restart reconstruction from
+     *   asking for the repair again (the production deriver checks it with
+     *   [WalletStorage.checkStoredPrivateKey]'s `recordUnchecked` false): only
+     *   a verified replacement or a repair ends a repair request.
      */
     fun deriveAndStore(
         walletId: ByteArray,
@@ -6342,6 +6381,7 @@ interface PrivateKeyDeriver {
         keyIndex: Int,
         keyType: Int,
         force: Boolean = false,
+        keyPendingRepair: Boolean = false,
     ): DerivedKeyStoreResult?
 
     /**

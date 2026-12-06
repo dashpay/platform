@@ -115,7 +115,10 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
      * records a watch-only key with a pending repair entry naming the reason
      * for any of these but [IdentityKeyStoredEntryUnresolvedException], on
      * which it keeps the key's previous state (its row's identifier, and any
-     * pending entry or none).
+     * pending entry or none). With [keyPendingRepair] the stored entry is
+     * checked without recording an unchecked marker
+     * ([WalletStorage.checkStoredPrivateKey]'s `recordUnchecked`), so a key
+     * already asking for a repair keeps asking after a restart.
      */
     override fun deriveAndStore(
         walletId: ByteArray,
@@ -124,6 +127,7 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
         keyIndex: Int,
         keyType: Int,
         force: Boolean,
+        keyPendingRepair: Boolean,
     ): DerivedKeyStoreResult {
         val pubkeyHex = publicKeyData.toHex()
         // Recorded identifier on the persisted row: it mirrors the
@@ -166,7 +170,7 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
         } catch (deriveFailure: Exception) {
             return adoptStoredEntry(
                 walletId, publicKeyData, pubkeyHex, identifier,
-                identityIndex, keyIndex, keyType, deriveFailure,
+                identityIndex, keyIndex, keyType, keyPendingRepair, deriveFailure,
             )
         }
         val existed = try {
@@ -184,7 +188,7 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
             // The verified key is not needed for the check below.
             privateKey.fill(0)
             return keepStoredEntryAfterWriteFailure(
-                walletId, publicKeyData, pubkeyHex, identifier, keyType, writeFailure,
+                walletId, publicKeyData, pubkeyHex, identifier, keyType, keyPendingRepair, writeFailure,
             )
         } finally {
             privateKey.fill(0)
@@ -210,10 +214,11 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
         pubkeyHex: String,
         identifier: String,
         keyType: Int,
+        keyPendingRepair: Boolean,
         writeFailure: Exception,
     ): DerivedKeyStoreResult {
         val check = try {
-            checkStoredEntry(walletId, publicKeyData, pubkeyHex, keyType)
+            checkStoredEntry(walletId, publicKeyData, pubkeyHex, keyType, keyPendingRepair)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (tombstoned: WalletTombstonedException) {
@@ -253,15 +258,22 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
     /**
      * [WalletStorage.checkStoredPrivateKey] for the key of [keyType] whose
      * data is [publicKeyData], Rust deciding whether the stored private key
-     * is the key's.
+     * is the key's. A key already pending repair ([keyPendingRepair]) gets no
+     * unchecked marker from a check that does not finish.
      */
     private fun checkStoredEntry(
         walletId: ByteArray,
         publicKeyData: ByteArray,
         pubkeyHex: String,
         keyType: Int,
+        keyPendingRepair: Boolean,
     ): WalletStorage.StoredPrivateKeyCheck = runBlocking {
-        walletStorage.checkStoredPrivateKey(pubkeyHex, keyType, walletId) { storedPrivateKey ->
+        walletStorage.checkStoredPrivateKey(
+            pubkeyHex,
+            keyType,
+            walletId,
+            recordUnchecked = !keyPendingRepair,
+        ) { storedPrivateKey ->
             native.identityPrivateKeyMatch(
                 keyType = keyType,
                 publicKey = publicKeyData,
@@ -290,10 +302,11 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
         identityIndex: Int,
         keyIndex: Int,
         keyType: Int,
+        keyPendingRepair: Boolean,
         deriveFailure: Exception,
     ): DerivedKeyStoreResult {
         val check = try {
-            checkStoredEntry(walletId, publicKeyData, pubkeyHex, keyType)
+            checkStoredEntry(walletId, publicKeyData, pubkeyHex, keyType, keyPendingRepair)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (tombstoned: WalletTombstonedException) {

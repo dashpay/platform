@@ -863,7 +863,7 @@ class WalletStorageUpgradeMatrixTest {
             storage.checkStoredPrivateKey(pub, KEY_TYPE, checker) { IdentityPrivateKeyMatch.CANNOT_CHECK },
         )
 
-        assertTrue(storage.recordSignTimeRefusal(pub, KEY_TYPE, decrypted.sourceBlob))
+        assertTrue(storage.recordSignTimeRefusal(pub, KEY_TYPE, decrypted.storedBlob))
         assertTrue(storage.isPrivateKeyRejected(pub, KEY_TYPE))
         assertFalse(storage.isPrivateKeyDecryptable(pub, KEY_TYPE))
         assertFalse("the refusal takes over", storage.isPrivateKeyLeftUnchecked(pub, KEY_TYPE))
@@ -874,31 +874,55 @@ class WalletStorageUpgradeMatrixTest {
         storage.storePrivateKey(pub, ByteArray(32) { 52 })
         val replaced = requireNotNull(storage.retrievePrivateKeyForSigning(pub))
         storage.storePrivateKey(pub, ByteArray(32) { 53 })
-        assertFalse(storage.recordSignTimeRefusal(pub, KEY_TYPE, replaced.sourceBlob))
+        assertFalse(storage.recordSignTimeRefusal(pub, KEY_TYPE, replaced.storedBlob))
         assertFalse(storage.isPrivateKeyRejected(pub, KEY_TYPE))
         assertTrue(storage.isPrivateKeyDecryptable(pub, KEY_TYPE))
     }
 
     /**
-     * A signing read that migrates a legacy blob forward rewrites the entry,
-     * so a refusal of the key it decrypted is not recorded against the
-     * rewritten one; the next sign reads the migrated blob and records it.
+     * A signing read that migrates a legacy blob forward (a legacy AES blob,
+     * or a pre-alias-split RSA blob the former keypair opens) rewrites the
+     * entry with a re-encryption of the same private key, and hands on that
+     * blob, the one it left: the first refusal of the key it decrypted is
+     * recorded. A key stored in the entry after that read is another copy,
+     * and a refusal of the read's key is not recorded against it.
      */
     @Test
-    fun aSignTimeRefusalOfAMigratedLegacyBlobIsRecordedAtTheNextSign() = runBlocking {
-        fake.keysAliasKind = FakeKeystoreManager.KeysAliasKind.AES
-        fake.scheme = FakeKeystoreManager.Scheme.LEGACY_AES
-        storage.storePrivateKey(pub, secret)
-        fake.scheme = FakeKeystoreManager.Scheme.CURRENT
+    fun aSignTimeRefusalOfALegacyBlobTheReadMigratedIsRecordedAtTheFirstSign() = runBlocking {
+        for ((kind, scheme) in listOf(
+            FakeKeystoreManager.KeysAliasKind.AES to FakeKeystoreManager.Scheme.LEGACY_AES,
+            FakeKeystoreManager.KeysAliasKind.RSA to FakeKeystoreManager.Scheme.FORMER_RSA,
+        )) {
+            fake = FakeKeystoreManager()
+            storage = WalletStorage(ApplicationProvider.getApplicationContext(), fake)
+            storage.deleteAll()
+            fake.keysAliasKind = kind
+            suspend fun storeLegacy(privateKey: ByteArray) {
+                fake.scheme = scheme
+                storage.storePrivateKey(pub, privateKey)
+                fake.scheme = FakeKeystoreManager.Scheme.CURRENT
+            }
 
-        val legacy = requireNotNull(storage.retrievePrivateKeyForSigning(pub))
-        assertFalse(storage.recordSignTimeRefusal(pub, KEY_TYPE, legacy.sourceBlob))
-        assertFalse(storage.isPrivateKeyRejected(pub, KEY_TYPE))
+            storeLegacy(secret)
+            val legacyBlob = storage.privateKeyEntryForTesting(pub)[0]
+            val signed = requireNotNull(storage.retrievePrivateKeyForSigning(pub))
+            assertArrayEquals("$scheme", secret, signed.privateKey)
+            val migratedBlob = storage.privateKeyEntryForTesting(pub)[0]
+            assertNotEquals("$scheme: the read migrated the entry", legacyBlob, migratedBlob)
+            assertEquals("$scheme: the read hands on the blob it left", migratedBlob, signed.storedBlob)
+            assertTrue("$scheme", storage.recordSignTimeRefusal(pub, KEY_TYPE, signed.storedBlob))
+            assertTrue("$scheme", storage.isPrivateKeyRejected(pub, KEY_TYPE))
+            assertFalse("$scheme", storage.isPrivateKeyDecryptable(pub, KEY_TYPE))
 
-        val migrated = requireNotNull(storage.retrievePrivateKeyForSigning(pub))
-        assertNotEquals(legacy.sourceBlob, migrated.sourceBlob)
-        assertTrue(storage.recordSignTimeRefusal(pub, KEY_TYPE, migrated.sourceBlob))
-        assertTrue(storage.isPrivateKeyRejected(pub, KEY_TYPE))
+            // A replacement stored after a migrating read keeps its own state.
+            storage.deleteAll()
+            storeLegacy(secret)
+            val stale = requireNotNull(storage.retrievePrivateKeyForSigning(pub))
+            storage.storePrivateKey(pub, ByteArray(32) { 54 })
+            assertFalse("$scheme", storage.recordSignTimeRefusal(pub, KEY_TYPE, stale.storedBlob))
+            assertFalse("$scheme", storage.isPrivateKeyRejected(pub, KEY_TYPE))
+            assertTrue("$scheme", storage.isPrivateKeyDecryptable(pub, KEY_TYPE))
+        }
     }
 
     /** Every write of a new entry, and every delete, clears the marker. */

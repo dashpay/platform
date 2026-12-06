@@ -1280,8 +1280,10 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// found for the private key stored on this device for one identity key.
     public enum StoredPrivateKeyMatch: Equatable, Sendable {
         /// No private key is stored for the key: its row names no Keychain
-        /// item that exists, and no identity private key item names the key.
-        /// The Keychain answered, so this is known, not assumed.
+        /// item that exists, and no item names the key, neither an identity
+        /// private key item nor the key's import account
+        /// (`privkey_<identity hex>_<key id>`). The Keychain answered, so this
+        /// is known, not assumed.
         case absent
         /// The key's own stored copy is its private key, Rust finds.
         case matches
@@ -1315,8 +1317,11 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// holds it as key `keyId`, of the DPP `keyType`, with data `publicKey`,
     /// the values the caller saw. The stored copy is that row's own Keychain
     /// item: the item the row's Keychain reference names, else (no reference,
-    /// or nothing stored under it) the one identity private key item that
-    /// names this key. An item is the key's own only by its metadata
+    /// or nothing stored under it) the one item that names this key, an
+    /// identity private key item or the key's import account
+    /// (`privkey_<identity hex>_<key id>`, where Key Detail stores an imported
+    /// key without setting the reference); two such items are ambiguous and
+    /// neither is checked. An item is the key's own only by its metadata
     /// (``storedKeyItem(_:belongsTo:identityId:among:walletId:)``), never by
     /// the bytes it holds, and the signing lookup (the first row, or the first
     /// item labelled with these bytes) never chooses it. With `walletId`, an
@@ -1503,9 +1508,14 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                 }
             }
         }
-        // No reference, or nothing stored under it: the one identity private
-        // key item that names this key, found by owner, not by its bytes.
-        switch keychain.storedIdentityPrivateKeyItems() {
+        // No reference, or nothing stored under it: the one item that names
+        // this key, found by owner, not by its bytes, in both account schemes
+        // a private key is stored under: an identity private key item, or the
+        // key's import account (`privkey_<identity hex>_<key id>`, which Key
+        // Detail's import writes without setting the row's reference). One
+        // read: a refused one is unreadable, and two candidates in either or
+        // both schemes are ambiguous, kept.
+        switch keychain.storedIdentityKeyItems(identityId: identityId, keyIndex: row.keyId) {
         case .failure:
             return .verdict(.unreadable)
         case .success(let items):
@@ -1564,7 +1574,7 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
             }
             return PlatformWalletPersistenceHandler.backfillRow(for: named, among: rows) === row
         }
-        if item.account == "privkey_\(identityId.toHexString())_\(row.keyId)" {
+        if item.account == KeychainManager.privateKeyAccount(identityId: identityId, keyIndex: row.keyId) {
             guard
                 let fields = (try? JSONSerialization.jsonObject(with: metadata)) as? [String: Any],
                 let namedIdentityHex = fields["identityId"] as? String,

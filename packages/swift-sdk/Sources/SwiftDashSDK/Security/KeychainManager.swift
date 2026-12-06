@@ -75,7 +75,7 @@ public final class KeychainManager: Sendable {
 
     /// The `SecItemCopyMatching` the stored-key reads that keep their status
     /// go through (`storedKeyItems(account:)`,
-    /// `storedIdentityPrivateKeyItems()`, `readStoredKeyItem(_:)`). Always
+    /// `storedIdentityKeyItems(identityId:keyIndex:)`, `readStoredKeyItem(_:)`). Always
     /// `SecItemCopyMatching` outside tests; a test injects a failing one to
     /// show a read the Keychain refused is never taken for a missing item.
     let copyMatching: @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
@@ -729,7 +729,15 @@ public final class KeychainManager: Sendable {
     /// shared between the `@MainActor` wrapper methods and the
     /// off-actor `storePrivateKeyNonisolated` path.
     private nonisolated func generateKeyIdentifier(identityId: Data, keyIndex: Int32) -> String {
-        return "privkey_\(identityId.toHexString())_\(keyIndex)"
+        return Self.privateKeyAccount(identityId: identityId, keyIndex: keyIndex)
+    }
+
+    /// The account `storePrivateKey(_:identityId:keyIndex:)` writes key
+    /// `keyIndex` of identity `identityId` under,
+    /// `privkey_<identity hex>_<key index>`: where a private key imported on
+    /// Key Detail or stored by Load Identity is.
+    nonisolated static func privateKeyAccount(identityId: Data, keyIndex: Int32) -> String {
+        "privkey_\(identityId.toHexString())_\(keyIndex)"
     }
 
     /// Nonisolated for the same reason as `generateKeyIdentifier`: it is
@@ -1503,11 +1511,21 @@ extension KeychainManager {
         storedKeyItems(matching: [kSecAttrAccount as String: account])
     }
 
-    /// Every `identity_privkey.*` item of this service, attributes only,
-    /// keeping the status as `storedKeyItems(account:)` does.
-    nonisolated func storedIdentityPrivateKeyItems() -> Result<[StoredKeyItem], KeychainError> {
-        storedKeyItems(matching: [:]).map { items in
-            items.filter { $0.account.hasPrefix("identity_privkey.") }
+    /// The items that may hold the private key of key `keyIndex` of identity
+    /// `identityId`, in both account schemes an identity key's private key is
+    /// stored under: every `identity_privkey.*` item of this service, and the
+    /// item(s) under that key's `privateKeyAccount(identityId:keyIndex:)`
+    /// (an import from Key Detail or Load Identity). Attributes only, in one
+    /// read that keeps the status as `storedKeyItems(account:)` does. Which of
+    /// them, if any, is the key's own is the caller's decision, from each
+    /// item's metadata.
+    nonisolated func storedIdentityKeyItems(
+        identityId: Data,
+        keyIndex: Int32
+    ) -> Result<[StoredKeyItem], KeychainError> {
+        let importAccount = Self.privateKeyAccount(identityId: identityId, keyIndex: keyIndex)
+        return storedKeyItems(matching: [:]).map { items in
+            items.filter { $0.account.hasPrefix("identity_privkey.") || $0.account == importAccount }
         }
     }
 
