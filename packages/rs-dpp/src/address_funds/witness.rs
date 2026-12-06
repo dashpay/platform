@@ -20,6 +20,7 @@ use platform_version::version::feature_initial_protocol_versions::{
 use platform_version::version::ProtocolVersion;
 #[cfg(feature = "serde-conversion")]
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 /// Maximum number of entries in a P2SH signatures vector.
 /// This is 16 (max keys from OP_PUSHNUM_16) + 1 (CHECKMULTISIG dummy byte).
@@ -667,17 +668,19 @@ impl AddressWitness {
         keys: &[(KeyType, P2pqshSigningKey<'_>)],
         signable_bytes: &[u8],
     ) -> Result<Self, ProtocolError> {
-        // The public key of each key, derived for one that signs, and the hash the set
-        // commits to it by.
+        // The public key of each key, and the hash the set commits to it by. The public key of
+        // a key that signs is derived from its private key and goes into the witness; the one
+        // given for a key that does not sign is only hashed, so it is borrowed, not copied.
         let public_keys = keys
             .iter()
             .map(|(key_type, key)| match key {
                 P2pqshSigningKey::PrivateKey(private_key) => {
                     AddressKeySet::public_key_from_private_key(*key_type, private_key)
+                        .map(Cow::Owned)
                 }
-                P2pqshSigningKey::PublicKey(public_key) => Ok(public_key.to_vec()),
+                P2pqshSigningKey::PublicKey(public_key) => Ok(Cow::Borrowed(*public_key)),
             })
-            .collect::<Result<Vec<_>, ProtocolError>>()?;
+            .collect::<Result<Vec<Cow<'_, [u8]>>, ProtocolError>>()?;
         let set_keys = keys
             .iter()
             .zip(&public_keys)
@@ -694,9 +697,10 @@ impl AddressWitness {
             .zip(public_keys)
             .zip(&set_keys)
             .map(|(((key_type, key), public_key), set_key)| match key {
+                // The public key was derived, so it is owned and moves into the witness.
                 P2pqshSigningKey::PrivateKey(private_key) => Ok(P2pqshKeyWitness::Signature {
                     key_type: *key_type,
-                    public_key: public_key.into(),
+                    public_key: public_key.into_owned().into(),
                     signature: AddressKeySet::sign(
                         *key_type,
                         private_key,

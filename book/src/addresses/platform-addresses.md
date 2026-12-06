@@ -195,7 +195,7 @@ The address commits to the hash of each key and not to the key, so a spend revea
 - from 1 to `max_p2pqsh_keys` keys (16, in `SystemLimits`), and a threshold from 1 to the number of keys;
 - key types `ML_DSA_65` and `SLH_DSA_SHA2_128S` only, so every key that signs is post-quantum;
 - no key twice: the same key type and key hash listed twice would sign twice, so one signer would meet a threshold of two. The keys are not reordered to find one, since their order is part of the address;
-- a smallest witness that fits in a state transition (`max_state_transition_size`), so that credits sent to the set can be spent at all.
+- a largest witness that fits in a state transition (`max_state_transition_size`), so that any `threshold` of its keys can spend the credits sent to the set.
 
 | Set | Allowed | Why |
 |-----|---------|-----|
@@ -204,9 +204,21 @@ The address commits to the hash of each key and not to the key, so a spend revea
 | 2 of 2: an ML-DSA-65 key and an SLH-DSA key | yes | both schemes are required |
 | any set with an `ECDSA_SECP256K1` key | no | a set holds post-quantum keys only |
 | 2 of 2: the same key twice | no | a key counts once |
-| a set whose smallest witness is larger than `max_state_transition_size` | no | its credits could never be spent |
+| a set whose largest witness is larger than `max_state_transition_size` | no | some `threshold` of its keys could never spend its credits |
 
-The smallest witness of a set is the one in which the `threshold` keys with the smallest public key and signature sign and the others are given by their hashes. Its size is computed exactly from the sizes of the schemes and the encoding of the witness: a key that signs takes 5,269 bytes for ML-DSA-65 and 7,894 for SLH-DSA-SHA2-128s (its variant and its key type, a byte each, then its public key and its signature, each behind its length), a key that does not sign takes 34 (its variant, its key type and its hash), and the witness adds 2 bytes (its kind and its threshold) and the length of its key list. A public key and a signature of each scheme have one size, so no witness of the set that verifies is smaller, and the check never refuses a set whose witness would fit. With a limit of 20,480 bytes, 3 of 3 ML-DSA-65 keys (15,810 bytes) fit and 4 of 4 (21,079 bytes) do not; 2 of 2 SLH-DSA-SHA2-128s keys (15,791 bytes) fit and 3 of 3 (23,685 bytes) do not.
+The largest witness of a set is the one in which the `threshold` keys with the largest public key and signature sign and the others are given by their hashes. A threshold promises that any `threshold` keys of the set can spend, so the check is on the costliest of them: a set whose cheapest signers fit and whose costliest do not would strand its credits once one of the cheaper keys is lost. Its size is computed exactly from the sizes of the schemes and the encoding of the witness: a key that signs takes 5,269 bytes for ML-DSA-65 and 7,894 for SLH-DSA-SHA2-128s (its variant and its key type, a byte each, then its public key and its signature, each behind its length), a key that does not sign takes 34 (its variant, its key type and its hash), and the witness adds 2 bytes (its kind and its threshold) and the length of its key list. A witness that verifies has exactly `threshold` keys that sign, and a public key and a signature of each scheme have one size, so no witness of the set that verifies is larger, and the check never refuses a set every witness of which would fit.
+
+The sets the check takes follow `max_state_transition_size`. At 65,535 bytes, its value from protocol version 16:
+
+| Set | Largest witness | Allowed |
+|---|---|---|
+| 12 of 12 ML-DSA-65 keys | 63,231 bytes | yes |
+| 13 of 13 ML-DSA-65 keys | 68,500 bytes | no |
+| 8 of 8 SLH-DSA-SHA2-128s keys | 63,155 bytes | yes |
+| 9 of 9 SLH-DSA-SHA2-128s keys | 71,049 bytes | no |
+| 12 of 13: twelve ML-DSA-65 keys and an SLH-DSA-SHA2-128s key | 65,890 bytes | no |
+
+A threshold of up to 12 ML-DSA-65 keys, or up to 8 SLH-DSA-SHA2-128s keys, fits with as many keys as a set holds: 12 of 16 ML-DSA-65 keys is 63,367 bytes and 8 of 16 SLH-DSA-SHA2-128s keys 63,427. The last set fits when its twelve ML-DSA-65 keys sign (63,265 bytes), but not when one of them is lost and the SLH-DSA-SHA2-128s key signs with the other eleven, so it is refused.
 
 The check is on the witness alone. A set that passes it can still be too large to spend once the rest of a transfer is added, its inputs, its outputs and the witnesses of its other inputs, so a wallet that builds a set leaves room for those.
 

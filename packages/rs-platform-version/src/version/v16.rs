@@ -341,9 +341,11 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      holds from 1 to `max_p2pqsh_keys` keys (16, `SYSTEM_LIMITS_V6`, `None` before) of
 ///      type `ML_DSA_65` or `SLH_DSA_SHA2_128S`, no key twice, and a threshold from 1 to its
 ///      number of keys. No other key type is taken: a key of a set is post-quantum. Its
-///      smallest witness, the `threshold` keys with the smallest key and signature signing
+///      largest witness, the `threshold` keys with the largest key and signature signing
 ///      and the others given by their hashes, encoded exactly, is at most
-///      `max_state_transition_size`, so that credits sent to it can be spent.
+///      `max_state_transition_size` (note 9), so that any `threshold` of its keys can spend
+///      the credits sent to it: at 65,535 bytes a threshold of up to 12 ML-DSA-65 keys or
+///      8 SLH-DSA-SHA2-128s keys.
 ///    - `AddressWitness::P2pqsh` lists every key of the set in order, each with its public
 ///      key and signature when it signs or the hash of its public key when it does not. It
 ///      verifies when the set is within those rules, hashes to the address, and exactly
