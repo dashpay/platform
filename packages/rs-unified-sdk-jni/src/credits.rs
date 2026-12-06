@@ -347,7 +347,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_transfe
 /// `platform_wallet_transfer_credits_to_addresses_with_signer_typed`, which
 /// refuses a malformed address or one named twice; which address types may
 /// be credited is the protocol's decision (from protocol version 16 not a
-/// P2PKH or P2SH one). Returns the sender's post-transfer balance.
+/// P2PKH or P2SH one), and an empty list is the payment API's to refuse.
+/// Returns the sender's post-transfer balance.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_transferCreditsToAddressesTyped(
     mut env: JNIEnv,
@@ -369,10 +370,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_transfe
         ) else {
             return 0;
         };
-        if rows.is_empty() {
-            throw_sdk_exception(env, 1, "outputsBlob contained no recipients");
-            return 0;
-        }
+        // An empty list goes on as it is: the payment API refuses it.
         // Borrows `rows`, which outlive the blocking call below.
         let outputs = credit_destinations(&rows);
 

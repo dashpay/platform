@@ -91,6 +91,29 @@ final class PlatformAddressDestinationMarshallingTests: XCTestCase {
         }
     }
 
+    /// How many recipients an identity's transfer needs is the Rust payment
+    /// API's rule: an empty list is not refused in Swift but reaches the
+    /// export, which resolves the wallet handle first (an unknown one here,
+    /// so the registry's `notFound`).
+    func testShouldHandAnEmptyIdentityTransferToRust() async throws {
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: Data())
+        let signer = KeychainSigner(
+            modelContainer: try DashModelContainer.createInMemory(),
+            network: .testnet
+        )
+        do {
+            _ = try await wallet.transferCreditsToAddresses(
+                fromIdentityId: Data(repeating: 7, count: 32),
+                destinations: [],
+                signer: signer
+            )
+            XCTFail("a null wallet handle must not report a balance")
+        } catch PlatformWalletError.notFound {
+        } catch {
+            XCTFail("expected notFound from the export, got \(error)")
+        }
+    }
+
     /// The Rust structs (whose own test pins these sizes on 64-bit targets)
     /// and the imported C structs must agree, or the arrays would be read
     /// misaligned.

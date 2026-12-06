@@ -675,9 +675,10 @@ class ManagedPlatformWallet internal constructor(
      *
      * A 20-byte hash names a P2PKH or P2SH address only, and from protocol
      * version 16 neither may be credited, so a funding to these recipients is
-     * then refused. Fund through [fundFromAssetLockToDestinations] and its
-     * siblings, whose [PlatformAddressDestinationFunding] names an address of
-     * any type.
+     * then refused. [fundFromAssetLockToDestinations] and its siblings take a
+     * [PlatformAddressDestinationFunding], which can name an address of any
+     * type; the wallet itself still funds P2PKH recipients only (see
+     * [fundFromAssetLockToDestinations]).
      */
     data class FundRecipient(
         val addressType: Int,
@@ -986,18 +987,34 @@ class ManagedPlatformWallet internal constructor(
     // ── Asset-lock funding to typed destinations ──────────────────────
 
     /**
-     * [fundFromAssetLock] to recipients of any Platform address type: each
+     * [fundFromAssetLock] with recipients carried as typed destinations: each
      * names its address as a [PlatformAddressDestination] (storage bytes, 21
-     * or 33 long), so a P2PQKH or P2PQSH address can be funded. [FundRecipient]
-     * holds a 20-byte hash and so a P2PKH address only, which protocol version
-     * 16 no longer credits. Port of Swift's
+     * or 33 long), the representation that can name an address of any type,
+     * where [FundRecipient] holds a 20-byte hash. Port of Swift's
      * `ManagedPlatformAddressWallet.fundFromAssetLock(destinations:)`.
+     *
+     * Which recipients can be funded is `platform-wallet`'s decision, and
+     * today its address funding accepts P2PKH recipients only: a P2PQKH or
+     * P2PQSH destination is refused by its pre-flight before any lock is
+     * built, and protocol version 16 refuses P2PKH recipients, so funding a
+     * post-quantum address waits on the wallet work tracked in
+     * dashpay/platform#6394. Until then these methods fund what
+     * [fundFromAssetLock] funds.
      *
      * Rust decodes every destination and refuses a malformed or repeated one
      * before anything is built; the recipient rules (exactly one `null`
      * remainder, membership of [platformAccountIndex], the address types the
      * wallet and the protocol accept) are `platform-wallet`'s, and its error
      * surfaces as a [org.dashfoundation.dashsdk.errors.DashSdkError].
+     *
+     * Cancellation: the native call cannot observe it, so a funding can
+     * finish after the caller was cancelled. Its changeset is then still
+     * returned to the immediate caller (see
+     * `TeardownGate.opReturningCompletedResult`), but the calling coroutine
+     * stays cancelled: record the result before the next cancellable
+     * suspension. Cancellation alone does not mean no lock was built or
+     * nothing was credited: resume a tracked lock rather than start a fresh
+     * funding.
      */
     suspend fun fundFromAssetLockToDestinations(
         amountDuffs: Long,
@@ -1006,7 +1023,7 @@ class ManagedPlatformWallet internal constructor(
         destinations: List<PlatformAddressDestinationFunding>,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): List<UpdatedBalance> = gate.op {
+    ): List<UpdatedBalance> = gate.opReturningCompletedResult {
         require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
         require(fundingAccountIndex >= 0) {
             "fundingAccountIndex must be non-negative, got $fundingAccountIndex"
@@ -1029,9 +1046,11 @@ class ManagedPlatformWallet internal constructor(
     }
 
     /**
-     * [resumeFundFromAssetLock] to recipients of any Platform address type
-     * (see [fundFromAssetLockToDestinations]). Port of Swift's
+     * [resumeFundFromAssetLock] with recipients carried as typed destinations
+     * (see [fundFromAssetLockToDestinations], including which recipients the
+     * wallet funds today). Port of Swift's
      * `ManagedPlatformAddressWallet.resumeFundFromAssetLock(destinations:)`.
+     * Cancellation as for [fundFromAssetLockToDestinations].
      *
      * @param outPointTxid 32-byte raw txid (little-endian wire order).
      */
@@ -1042,7 +1061,7 @@ class ManagedPlatformWallet internal constructor(
         destinations: List<PlatformAddressDestinationFunding>,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): List<UpdatedBalance> = gate.op {
+    ): List<UpdatedBalance> = gate.opReturningCompletedResult {
         require(outPointTxid.size == 32) {
             "outPointTxid must be exactly 32 bytes, got ${outPointTxid.size}"
         }
@@ -1065,13 +1084,15 @@ class ManagedPlatformWallet internal constructor(
     }
 
     /**
-     * [fundFromAssetLockExternal] to recipients of any Platform address type
-     * (see [fundFromAssetLockToDestinations]): the explicit-amount payees may
-     * be third parties, the `null` remainder must be this wallet's. The
-     * binding of persisted recipients to the reported outpoint is as on
+     * [fundFromAssetLockExternal] with recipients carried as typed
+     * destinations (see [fundFromAssetLockToDestinations], including which
+     * recipients the wallet funds today): the explicit-amount payees may be
+     * third parties, the `null` remainder must be this wallet's. The binding
+     * of persisted recipients to the reported outpoint is as on
      * [fundFromAssetLockExternal]; resume with
      * [resumeFundFromAssetLockExternalToDestinations]. Port of Swift's
      * `ManagedPlatformAddressWallet.fundFromAssetLockExternal(destinations:)`.
+     * Cancellation as for [fundFromAssetLockToDestinations].
      */
     suspend fun fundFromAssetLockExternalToDestinations(
         amountDuffs: Long,
@@ -1081,7 +1102,7 @@ class ManagedPlatformWallet internal constructor(
         signerHandle: Long,
         coreSignerHandle: Long,
         onAssetLockBuilt: (AssetLockBuiltOutPoint) -> Unit,
-    ): List<UpdatedBalance> = gate.op {
+    ): List<UpdatedBalance> = gate.opReturningCompletedResult {
         require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
         require(fundingAccountIndex >= 0) {
             "fundingAccountIndex must be non-negative, got $fundingAccountIndex"
@@ -1106,10 +1127,11 @@ class ManagedPlatformWallet internal constructor(
     }
 
     /**
-     * [resumeFundFromAssetLockExternal] to recipients of any Platform address
-     * type (see [fundFromAssetLockExternalToDestinations]). Pass exactly the
-     * list persisted before the original call. Port of Swift's
+     * [resumeFundFromAssetLockExternal] with recipients carried as typed
+     * destinations (see [fundFromAssetLockExternalToDestinations]). Pass
+     * exactly the list persisted before the original call. Port of Swift's
      * `ManagedPlatformAddressWallet.resumeFundFromAssetLockExternal(destinations:)`.
+     * Cancellation as for [fundFromAssetLockToDestinations].
      *
      * @param outPointTxid 32-byte raw txid (little-endian wire order).
      */
@@ -1120,7 +1142,7 @@ class ManagedPlatformWallet internal constructor(
         destinations: List<PlatformAddressDestinationFunding>,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): List<UpdatedBalance> = gate.op {
+    ): List<UpdatedBalance> = gate.opReturningCompletedResult {
         require(outPointTxid.size == 32) {
             "outPointTxid must be exactly 32 bytes, got ${outPointTxid.size}"
         }

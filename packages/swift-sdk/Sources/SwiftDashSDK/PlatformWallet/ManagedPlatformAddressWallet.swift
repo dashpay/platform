@@ -1421,7 +1421,10 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// destination and refuses a malformed or repeated one, and
     /// `platform-wallet` applies the recipient rules (exactly one `nil`
     /// remainder, membership of `platformAccountIndex`, the address types it
-    /// and the protocol accept) before any lock is built.
+    /// and the protocol accept) before any lock is built. Today its address
+    /// funding accepts P2PKH recipients only, which protocol version 16
+    /// refuses: funding a P2PQKH or P2PQSH address waits on the wallet work
+    /// tracked in dashpay/platform#6394.
     @discardableResult
     public func fundFromAssetLock(
         amountDuffs: UInt64,

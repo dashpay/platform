@@ -26,6 +26,15 @@ pub(crate) type DestinationCreditRow = (Vec<u8>, u64);
 /// or `None` for the remainder recipient.
 pub(crate) type DestinationFundingRow = (Vec<u8>, Option<u64>);
 
+/// The fewest bytes a destination-credit row takes: its address-length byte
+/// and its `u64` credits, around an address of any length (even none). A
+/// framing bound only: which lengths form an address is the FFI's to judge.
+const MIN_CREDIT_ROW_BYTES: usize = 1 + 8;
+
+/// The fewest bytes a destination-funding row takes: a credit row's, and
+/// its `hasCredits` byte.
+const MIN_FUNDING_ROW_BYTES: usize = MIN_CREDIT_ROW_BYTES + 1;
+
 /// Reads a big-endian BLOB front to back; every read names `field` and the
 /// row in its error.
 struct Cursor<'a> {
@@ -43,12 +52,13 @@ impl<'a> Cursor<'a> {
         Ok(head)
     }
 
-    fn row_count(&mut self) -> Result<usize, String> {
+    /// Read the row count, refusing one the remaining bytes cannot hold when
+    /// every row takes at least `min_row_bytes`, so a malformed count never
+    /// sizes an allocation past what the frame supports.
+    fn row_count(&mut self, min_row_bytes: usize) -> Result<usize, String> {
         let count = self.take(4, "the row count")?;
         let count = u32::from_be_bytes([count[0], count[1], count[2], count[3]]) as usize;
-        // Every row takes at least its length byte, so a count larger than
-        // the remaining bytes is malformed: refused before allocating.
-        if count > self.bytes.len() {
+        if count > self.bytes.len() / min_row_bytes {
             return Err(format!(
                 "{} claims {count} rows but body is too short",
                 self.field
@@ -88,7 +98,7 @@ pub(crate) fn parse_destination_credit_rows(
     field: &str,
 ) -> Result<Vec<DestinationCreditRow>, String> {
     let mut cursor = Cursor { bytes, field };
-    let count = cursor.row_count()?;
+    let count = cursor.row_count(MIN_CREDIT_ROW_BYTES)?;
     let mut rows = Vec::with_capacity(count);
     for row in 0..count {
         let address = cursor.address(row)?;
@@ -107,7 +117,7 @@ pub(crate) fn parse_destination_funding_rows(
     field: &str,
 ) -> Result<Vec<DestinationFundingRow>, String> {
     let mut cursor = Cursor { bytes, field };
-    let count = cursor.row_count()?;
+    let count = cursor.row_count(MIN_FUNDING_ROW_BYTES)?;
     let mut rows = Vec::with_capacity(count);
     for row in 0..count {
         let address = cursor.address(row)?;
@@ -276,6 +286,43 @@ mod tests {
         let error = parse_destination_credit_rows(&claims_too_many, "outputsBlob")
             .expect_err("count over the body");
         assert!(error.contains("too short"), "{error}");
+    }
+
+    /// A row count the body could hold at one byte per row, but not at the
+    /// fewest bytes a row takes (9 for a credit row, 10 for a funding row),
+    /// is refused before any row is reserved; a count the body can hold at
+    /// that width is framed, row by row.
+    #[test]
+    fn should_bound_the_row_count_by_the_smallest_row() {
+        let claims = |count: u32, body: usize| {
+            let mut blob = count.to_be_bytes().to_vec();
+            blob.extend(std::iter::repeat_n(0u8, body));
+            blob
+        };
+
+        // 20 body bytes hold at most two 9-byte credit rows.
+        let error = parse_destination_credit_rows(&claims(3, 20), "outputsBlob")
+            .expect_err("three rows cannot fit 20 bytes");
+        assert!(error.contains("too short"), "{error}");
+        // Two empty-address credit rows fit 18 bytes exactly.
+        let rows =
+            parse_destination_credit_rows(&claims(2, 18), "outputsBlob").expect("two minimal rows");
+        assert_eq!(rows, vec![(Vec::new(), 0), (Vec::new(), 0)]);
+
+        // 19 body bytes hold one 10-byte funding row, not two.
+        let error = parse_destination_funding_rows(&claims(2, 19), "recipientsBlob")
+            .expect_err("two funding rows cannot fit 19 bytes");
+        assert!(error.contains("too short"), "{error}");
+        let rows = parse_destination_funding_rows(&claims(1, 10), "recipientsBlob")
+            .expect("one minimal row");
+        assert_eq!(rows, vec![(Vec::new(), None)]);
+
+        // No rows frame as an empty list, which goes on to Rust's payment
+        // API to judge.
+        assert_eq!(
+            parse_destination_credit_rows(&claims(0, 0), "outputsBlob"),
+            Ok(Vec::new())
+        );
     }
 
     #[test]

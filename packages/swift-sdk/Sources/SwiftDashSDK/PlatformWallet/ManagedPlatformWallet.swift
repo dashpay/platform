@@ -757,15 +757,6 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
         let (idData, identityHandle): (Data, Handle) = try await Task.detached(
             priority: .userInitiated
         ) { () -> (Data, Handle) in
-            // Keepalive — KeychainSigner now uses
-            // `passUnretained`, so the Rust ctx pointer dangles
-            // unless we keep the Swift owners alive across this
-            // detached work. Implicit-capturing `identitySigner`
-            // and `addressSigner` here forces strong references
-            // for the duration of the task; the trampoline can
-            // safely deref the ctx until this closure returns.
-            _ = identitySigner
-            _ = addressSigner
             let ffiInputs = inputs.map { input -> IdentityFundingInputFFI in
                 var hashTuple = hashTupleInit()
                 withUnsafeMutableBytes(of: &hashTuple) { raw in
@@ -829,51 +820,61 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
             // matches the Rust side's borrow-for-the-call contract.
             let pubkeyBuffers: [Data] = identityPubkeys.map { $0.pubkeyBytes }
 
-            let result = ffiInputs.withUnsafeBufferPointer { inputsBuf in
-                withUnsafePointer(to: &outputFFI) { outputPtr in
-                    pubkeyBuffers.withUnsafeBufferPointer { _ -> PlatformWalletFFIResult in
-                        // For each row, withUnsafeBytes pins ONE Data
-                        // at a time, so we have to assemble the FFI
-                        // row array under nested pinning. We use a
-                        // recursive helper-via-fold by building the
-                        // array of FFI rows lazily through nested
-                        // `withUnsafeBytes` calls.
-                        return Self.withPubkeyFFIArray(
-                            identityPubkeys,
-                            buffers: pubkeyBuffers
-                        ) { ffiRowsPtr, ffiRowsCount in
-                            switch changeOutput {
-                            case .fixed:
-                                return platform_wallet_register_identity_with_signer(
-                                    handle,
-                                    identityIndex,
-                                    ffiRowsPtr,
-                                    UInt(ffiRowsCount),
-                                    identitySignerHandle,
-                                    addressSignerHandle,
-                                    inputsBuf.baseAddress,
-                                    UInt(inputsBuf.count),
-                                    outputPtr,
-                                    &outIdentityId,
-                                    &outIdentityHandle
-                                )
-                            case .typed(let destination):
-                                return PlatformAddressDestinationMarshalling
-                                    .withOptionalCreditRow(destination) { destinationPtr in
-                                        platform_wallet_register_identity_with_signer_typed(
-                                            handle,
-                                            identityIndex,
-                                            ffiRowsPtr,
-                                            UInt(ffiRowsCount),
-                                            identitySignerHandle,
-                                            addressSignerHandle,
-                                            inputsBuf.baseAddress,
-                                            UInt(inputsBuf.count),
-                                            destinationPtr,
-                                            &outIdentityId,
-                                            &outIdentityHandle
-                                        )
-                                    }
+            // `KeychainSigner` registers itself with the Rust signer as a
+            // `passUnretained` ctx and destroys the handle in `deinit`, and
+            // Swift lifetimes end at last use, not at scope end: capturing
+            // the signers, or a bare `_ = identitySigner`, is no fence.
+            // `withExtendedLifetime` pins both signers across the whole
+            // synchronous FFI call (either entry point, signing, broadcast
+            // and wait), and the wallet with them: its `deinit` destroys
+            // `handle`.
+            let result = withExtendedLifetime((self, identitySigner, addressSigner)) {
+                ffiInputs.withUnsafeBufferPointer { inputsBuf in
+                    withUnsafePointer(to: &outputFFI) { outputPtr in
+                        pubkeyBuffers.withUnsafeBufferPointer { _ -> PlatformWalletFFIResult in
+                            // For each row, withUnsafeBytes pins ONE Data
+                            // at a time, so we have to assemble the FFI
+                            // row array under nested pinning. We use a
+                            // recursive helper-via-fold by building the
+                            // array of FFI rows lazily through nested
+                            // `withUnsafeBytes` calls.
+                            return Self.withPubkeyFFIArray(
+                                identityPubkeys,
+                                buffers: pubkeyBuffers
+                            ) { ffiRowsPtr, ffiRowsCount in
+                                switch changeOutput {
+                                case .fixed:
+                                    return platform_wallet_register_identity_with_signer(
+                                        handle,
+                                        identityIndex,
+                                        ffiRowsPtr,
+                                        UInt(ffiRowsCount),
+                                        identitySignerHandle,
+                                        addressSignerHandle,
+                                        inputsBuf.baseAddress,
+                                        UInt(inputsBuf.count),
+                                        outputPtr,
+                                        &outIdentityId,
+                                        &outIdentityHandle
+                                    )
+                                case .typed(let destination):
+                                    return PlatformAddressDestinationMarshalling
+                                        .withOptionalCreditRow(destination) { destinationPtr in
+                                            platform_wallet_register_identity_with_signer_typed(
+                                                handle,
+                                                identityIndex,
+                                                ffiRowsPtr,
+                                                UInt(ffiRowsCount),
+                                                identitySignerHandle,
+                                                addressSignerHandle,
+                                                inputsBuf.baseAddress,
+                                                UInt(inputsBuf.count),
+                                                destinationPtr,
+                                                &outIdentityId,
+                                                &outIdentityHandle
+                                            )
+                                        }
+                                }
                             }
                         }
                     }
@@ -4324,6 +4325,8 @@ extension ManagedPlatformWallet {
     /// Bridges `platform_wallet_transfer_credits_to_addresses_with_signer_typed`;
     /// Rust decodes every destination and refuses a malformed or repeated
     /// one, and the protocol decides which address types may be credited.
+    /// How many recipients a transfer needs is Rust's rule too: an empty
+    /// list goes over as it is and the payment API refuses it.
     ///
     /// Returns the sender's remaining balance after the transfer.
     @discardableResult
@@ -4332,9 +4335,6 @@ extension ManagedPlatformWallet {
         destinations: [PlatformAddressDestinationCredit],
         signer: KeychainSigner
     ) async throws -> UInt64 {
-        guard !destinations.isEmpty else {
-            throw PlatformWalletError.invalidParameter("destinations is empty")
-        }
         let handle = self.handle
         let signerHandle = signer.handle
         let fromBytes: [UInt8] = fromIdentityId.withFFIBytes { ptr in
@@ -4343,7 +4343,10 @@ extension ManagedPlatformWallet {
         let rows = destinations
         return try await Task.detached(priority: .userInitiated) { () -> UInt64 in
             var newBalance: UInt64 = 0
-            let result = withExtendedLifetime(signer) {
+            // Pins the signer (a `passUnretained` ctx, destroyed in its
+            // `deinit`) and the wallet (whose `deinit` destroys `handle`)
+            // across the whole synchronous FFI call.
+            let result = withExtendedLifetime((self, signer)) {
                 fromBytes.withUnsafeBufferPointer { fromBp -> PlatformWalletFFIResult in
                     PlatformAddressDestinationMarshalling.withCreditRows(rows) { rowsBp in
                         platform_wallet_transfer_credits_to_addresses_with_signer_typed(

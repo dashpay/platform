@@ -13,7 +13,7 @@ use crate::{unwrap_option_or_return, unwrap_result_or_return};
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
 
 use super::parse_input_selection;
-use crate::runtime::block_on_worker;
+use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 
 /// Transfer credits between platform addresses.
 ///
@@ -148,6 +148,13 @@ unsafe fn transfer(
     // `PlatformAddressChangeSetFFI::empty` for the double-free rationale.
     *out_changeset = PlatformAddressChangeSetFFI::empty();
     check_ptr!(signer_address_handle);
+
+    // Blocking on the runtime panics inside a Tokio context (a wallet
+    // callback runs on it), and the panic cannot unwind through `extern "C"`:
+    // refused before anything is decoded or signed, the changeset left empty.
+    if let Err(result) = ensure_not_on_runtime("platform address transfer") {
+        return result;
+    }
 
     let output_map = unwrap_result_or_return!(decode_outputs());
 
@@ -288,5 +295,71 @@ mod tests {
             "{}",
             message(&result)
         );
+    }
+
+    /// Called from inside the runtime the transfer blocks on (as from a
+    /// wallet callback, or a Tokio task of the host's), both transfer exports
+    /// refuse with `ErrorWalletOperation` instead of panicking there, and
+    /// leave the changeset as the empty sentinel. Nothing is decoded first,
+    /// so no handle or output needs to be valid.
+    #[test]
+    fn should_refuse_a_transfer_called_from_inside_the_runtime() {
+        let signer = std::ptr::NonNull::<SignerHandle>::dangling().as_ptr();
+        let dirty = || PlatformAddressChangeSetFFI {
+            updated: std::ptr::NonNull::dangling().as_ptr(),
+            updated_count: 7,
+        };
+        let (typed, typed_changeset, fixed, fixed_changeset) = runtime().block_on(async {
+            let mut typed_changeset = dirty();
+            let typed = unsafe {
+                platform_address_wallet_transfer_typed(
+                    Handle::MAX,
+                    0,
+                    InputSelectionType::Auto,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    signer,
+                    &mut typed_changeset,
+                )
+            };
+            let mut fixed_changeset = dirty();
+            let fixed = unsafe {
+                platform_address_wallet_transfer(
+                    Handle::MAX,
+                    0,
+                    InputSelectionType::Auto,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    signer,
+                    &mut fixed_changeset,
+                )
+            };
+            (typed, typed_changeset, fixed, fixed_changeset)
+        });
+        for (result, changeset) in [(typed, typed_changeset), (fixed, fixed_changeset)] {
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            );
+            assert!(
+                message(&result).contains("cannot block inside a Tokio runtime"),
+                "{}",
+                message(&result)
+            );
+            assert!(changeset.updated.is_null());
+            assert_eq!(changeset.updated_count, 0);
+        }
     }
 }

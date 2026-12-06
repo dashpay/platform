@@ -77,7 +77,7 @@ use crate::identity_key_preview::IdentityKeyPreviewFFI;
 use crate::identity_keys_from_mnemonic::zeroize_and_free_row;
 use crate::identity_registration::{IdentityFundingInputFFI, IdentityFundingOutputFFI};
 use crate::platform_address_types::PlatformAddressDestinationCreditFFI;
-use crate::runtime::block_on_worker;
+use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 
 /// One identity authentication public key the caller has already
@@ -651,6 +651,13 @@ unsafe fn register_from_addresses(
     out_identity_id: *mut [u8; 32],
     out_identity_handle: *mut Handle,
 ) -> PlatformWalletFFIResult {
+    // Blocking on the runtime panics inside a Tokio context (a wallet
+    // callback runs on it), and the panic cannot unwind through `extern "C"`:
+    // refused before anything is signed, the outputs left unwritten.
+    if let Err(result) = ensure_not_on_runtime("address-funded identity registration") {
+        return result;
+    }
+
     let signer_identity_addr = signer_identity_handle as usize;
     let signer_address_addr = signer_address_handle as usize;
 
@@ -1369,5 +1376,84 @@ mod tests {
         );
 
         unsafe { rs_sdk_ffi::dash_sdk_signer_destroy(signer) };
+    }
+
+    /// Called from inside the runtime the registration blocks on, both
+    /// registration exports refuse with `ErrorWalletOperation` instead of
+    /// panicking there, and leave the identity outputs unwritten.
+    #[test]
+    fn should_refuse_a_registration_called_from_inside_the_runtime() {
+        // The secp256k1 generator, a valid compressed public key.
+        let pubkey: [u8; 33] = [
+            0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce,
+            0x87, 0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81,
+            0x5b, 0x16, 0xf8, 0x17, 0x98,
+        ];
+        let rows = [ffi_row(0, &pubkey)];
+        let inputs = [IdentityFundingInputFFI {
+            address_type: 0,
+            hash: [0x11; 20],
+            credits: 1_000_000,
+        }];
+        let fixed_output = IdentityFundingOutputFFI {
+            has_output: false,
+            address_type: 0,
+            hash: [0; 20],
+            credits: 0,
+        };
+        let signer = std::ptr::NonNull::<SignerHandle>::dangling().as_ptr();
+        let results = crate::runtime::runtime().block_on(async {
+            let mut typed_id = [0xEEu8; 32];
+            let mut typed_handle: Handle = 77;
+            let typed = unsafe {
+                platform_wallet_register_identity_with_signer_typed(
+                    Handle::MAX,
+                    0,
+                    rows.as_ptr(),
+                    rows.len(),
+                    signer,
+                    signer,
+                    inputs.as_ptr(),
+                    inputs.len(),
+                    std::ptr::null(),
+                    &mut typed_id,
+                    &mut typed_handle,
+                )
+            };
+            let mut fixed_id = [0xEEu8; 32];
+            let mut fixed_handle: Handle = 77;
+            let fixed = unsafe {
+                platform_wallet_register_identity_with_signer(
+                    Handle::MAX,
+                    0,
+                    rows.as_ptr(),
+                    rows.len(),
+                    signer,
+                    signer,
+                    inputs.as_ptr(),
+                    inputs.len(),
+                    &fixed_output,
+                    &mut fixed_id,
+                    &mut fixed_handle,
+                )
+            };
+            [
+                (typed, typed_id, typed_handle),
+                (fixed, fixed_id, fixed_handle),
+            ]
+        });
+        for (result, id, handle) in results {
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            );
+            let message = unsafe { CStr::from_ptr(result.message) }.to_string_lossy();
+            assert!(
+                message.contains("cannot block inside a Tokio runtime"),
+                "{message}"
+            );
+            assert_eq!(id, [0xEE; 32]);
+            assert_eq!(handle, 77);
+        }
     }
 }

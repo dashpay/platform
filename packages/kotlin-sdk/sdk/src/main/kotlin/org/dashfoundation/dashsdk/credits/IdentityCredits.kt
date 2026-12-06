@@ -31,6 +31,16 @@ internal fun interface AddressTopUpNativeCall {
     ): Long
 }
 
+/** The JNI call behind [IdentityCredits.transferToDestinations]. */
+internal fun interface DestinationTransferNativeCall {
+    fun call(
+        walletHandle: Long,
+        fromIdentityId: ByteArray,
+        outputsBlob: ByteArray,
+        signerHandle: Long,
+    ): Long
+}
+
 /**
  * One Platform-address funding input for an identity top-up — port of the
  * `IdentityAddressInput` tuple the Swift `TopUpIdentityView` packs. Encodes
@@ -104,6 +114,8 @@ class IdentityCredits internal constructor(
     @Suppress("DEPRECATION")
     private val managedAddressTopUpNative: AddressTopUpNativeCall =
         AddressTopUpNativeCall(CreditsNative::topUpFromAddresses),
+    private val destinationTransferNative: DestinationTransferNativeCall =
+        DestinationTransferNativeCall(CreditsNative::transferCreditsToAddressesTyped),
 ) {
 
     /**
@@ -361,17 +373,25 @@ class IdentityCredits internal constructor(
      *
      * Rust decodes every recipient and refuses a malformed or repeated one
      * before anything is signed; which address types may be credited is the
-     * protocol's decision. Returns the sender's post-transfer credit balance.
+     * protocol's decision, and how many recipients a transfer needs is the
+     * payment API's (an empty list goes to Rust, which refuses it). Returns
+     * the sender's post-transfer credit balance.
+     *
+     * Cancellation: the native call cannot observe it, so a transfer can
+     * finish after the caller was cancelled. Its balance is then still
+     * returned to the immediate caller (see
+     * `TeardownGate.opReturningCompletedResult`), but the calling coroutine
+     * stays cancelled: record the result before the next cancellable
+     * suspension. Cancellation alone does not mean nothing was sent.
      */
     suspend fun transferToDestinations(
         walletHandle: Long,
         fromIdentityId: ByteArray,
         destinations: List<PlatformAddressDestinationCredit>,
         signerHandle: Long,
-    ): Long = gate.op {
-        require(destinations.isNotEmpty()) { "destinations must not be empty" }
+    ): Long = gate.opReturningCompletedResult {
         mapNativeErrors {
-            CreditsNative.transferCreditsToAddressesTyped(
+            destinationTransferNative.call(
                 walletHandle,
                 fromIdentityId,
                 encodeDestinationCredits(destinations),

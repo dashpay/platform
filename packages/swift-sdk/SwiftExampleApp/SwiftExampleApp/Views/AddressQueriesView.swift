@@ -2006,6 +2006,15 @@ struct WithdrawAddressFundsView: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
             }
+
+            VStack(alignment: .leading, spacing: 4) {
+              Text("Change Amount (credits)")
+                .font(.subheadline)
+                .fontWeight(.medium)
+              TextField("Credits kept on the change address", text: $viewModel.changeAmount)
+                .textFieldStyle(RoundedBorderTextFieldStyle())
+                .keyboardType(.numberPad)
+            }
           }
         }
         .padding()
