@@ -6,7 +6,7 @@
 |---|---|
 | **Where** | A string property, at the top level or inside an object; or the `items` of a typed array of strings, where it bounds every element |
 | **Value** | An integer from 1 to 65535, no lower than the property's `minLength` |
-| **Default** | Absent: only `maxLength` and the 5120-byte cap on every value apply |
+| **Default** | Absent: only `maxLength` and the cap on every value apply: 5120 bytes, or 64,000 from protocol version 16 on a type an elected moderation team can clear |
 | **Since** | protocol version 14 |
 | **On update** | May be raised or removed; adding it or lowering it is refused (`IncompatibleDocumentTypeSchemaError`, 10246) |
 | **Errors** | `DocumentPropertyMaxBytesExceededError` (10421) on a document; at registration `JsonSchemaError` (10101) or `InvalidContractStructure` (10231) |

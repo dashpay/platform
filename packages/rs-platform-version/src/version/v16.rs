@@ -292,11 +292,17 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     document holds it to 5,120 (`max_field_value_size`), on a document type an elected
 ///     moderation team can clear: `validate_document` 3 (`CONTRACT_VERSIONS_V8`).
 ///    - The type qualifies when the contract's moderators are elected, the declaration lists
-///      the type among its moderated types with `DeleteDocuments`, and the interim is not
-///      `NoModeration`, so somebody moderates the type whenever it can be used: the interim
-///      moderators until a team is seated, then the team. A declaration is fixed at the
-///      contract's creation, so a type that qualifies always does, and no stored document is
-///      ever held to a smaller size than it was written under.
+///      the type among its moderated types with `DeleteDocuments`, the interim is not
+///      `NoModeration`, so somebody moderates the type whenever it can be used (the interim
+///      moderators until a team is seated, then the team), the declaration does not protect
+///      the contract owner from the team (`ownerProtected`), and the type lets its moderators
+///      delete a document however long ago it last changed (no `deleteWithin`). A declaration
+///      and a type's moderator abilities are fixed at creation, so a type that qualifies
+///      always does, and no stored document is ever held to a smaller size than it was
+///      written under.
+///    - The values a moderator's deletion keeps public in its removal record
+///      (`deleteKeepsFields`) stay at 5,120 bytes on a qualifying type, a kept object's
+///      members included: a deletion removes the document, and what it keeps stays readable.
 ///    - A larger value is refused with `DocumentFieldMaxSizeExceededError` (10417), naming
 ///      the cap of its type, in check tx and with a fee in a block, as before. The same cap
 ///      holds a moderator's `changeFields`.

@@ -27,25 +27,30 @@ const DEFAULT_CAP: usize = 5_120;
 /// A contract whose `post` type holds a `body` string and a `blob` byte array, neither of
 /// them bounded by the schema, and whose moderation is `moderators` when given.
 fn post_contract(moderators: Option<ContractModerators>) -> DataContract {
+    post_contract_with(None, moderators)
+}
+
+/// A contract whose `post` type holds a `body` string, a `blob` byte array, a `tag` string and
+/// a `meta` object holding a `note` string, none of them bounded by the schema, gives its
+/// moderators `abilities` when given (`moderatorAbilities`), and whose moderation is
+/// `moderators` when given.
+fn post_contract_with(
+    abilities: Option<Value>,
+    moderators: Option<ContractModerators>,
+) -> DataContract {
+    post_contract_with_documents(abilities, moderators, true)
+}
+
+/// The same, its documents mutable or not (`documentsMutable`).
+fn post_contract_with_documents(
+    abilities: Option<Value>,
+    moderators: Option<ContractModerators>,
+    documents_mutable: bool,
+) -> DataContract {
     let platform_version = PlatformVersion::latest();
     let mut contract =
         get_data_contract_fixture(None, 0, platform_version.protocol_version).data_contract_owned();
-    contract
-        .set_document_schema(
-            "post",
-            platform_value!({
-                "type": "object",
-                "properties": {
-                    "body": { "type": "string", "position": 0 },
-                    "blob": { "type": "array", "byteArray": true, "position": 1 },
-                },
-                "additionalProperties": false,
-            }),
-            true,
-            &mut Vec::new(),
-            platform_version,
-        )
-        .expect("expected the document type to register");
+    // Before the type: a type moderators act on needs the declaration.
     if let Some(moderators) = moderators {
         contract.set_config(contract.config().clone().with_moderation(Some(
             ContractModerationConfig {
@@ -56,6 +61,40 @@ fn post_contract(moderators: Option<ContractModerators>) -> DataContract {
             },
         )));
     }
+    let mut schema = platform_value!({
+        "type": "object",
+        "properties": {
+            "body": { "type": "string", "position": 0 },
+            "blob": { "type": "array", "byteArray": true, "position": 1 },
+            "tag": { "type": "string", "position": 2 },
+            "meta": {
+                "type": "object",
+                "properties": { "note": { "type": "string", "position": 0 } },
+                "additionalProperties": false,
+                "position": 3,
+            },
+        },
+        "additionalProperties": false,
+    });
+    if let Some(abilities) = abilities {
+        schema
+            .set_value("moderatorAbilities", abilities)
+            .expect("expected to set the moderator abilities");
+    }
+    if !documents_mutable {
+        schema
+            .set_value("documentsMutable", Value::Bool(false))
+            .expect("expected to make the documents immutable");
+        schema
+            .set_value(
+                "required",
+                Value::Array(vec![Value::Text("$createdAt".to_string())]),
+            )
+            .expect("expected to require the creation time");
+    }
+    contract
+        .set_document_schema("post", schema, true, &mut Vec::new(), platform_version)
+        .expect("expected the document type to register");
     contract
 }
 
@@ -75,6 +114,144 @@ fn elected(interim: InterimModerators, abilities: &[ModerationAbility]) -> Contr
         interim,
         owner_protected: false,
     }))
+}
+
+/// The same declaration, protecting the contract owner from the team or not.
+fn elected_protecting_owner(owner_protected: bool) -> ContractModerators {
+    let ContractModerators::Elected(mut declaration) = elected(
+        InterimModerators::ContractOwner,
+        &[ModerationAbility::DeleteDocuments],
+    ) else {
+        unreachable!("elected gives an elected declaration")
+    };
+    declaration.owner_protected = owner_protected;
+    ContractModerators::Elected(declaration)
+}
+
+/// Document validation's verdict on a `post` holding `properties`, at the latest version.
+fn errors_with(contract: &DataContract, properties: Vec<(&str, Value)>) -> Vec<ConsensusError> {
+    contract
+        .validate_document_properties(
+            "post",
+            Value::Map(
+                properties
+                    .into_iter()
+                    .map(|(name, value)| (Value::Text(name.to_string()), value))
+                    .collect(),
+            ),
+            &DocumentSystemValues::default(),
+            PlatformVersion::latest(),
+        )
+        .expect("expected document validation to run")
+        .errors
+}
+
+/// The field and the cap the size error names, or `None` when the document is valid.
+fn refused_field(errors: &[ConsensusError]) -> Option<(String, u64)> {
+    match errors {
+        [] => None,
+        [ConsensusError::BasicError(BasicError::DocumentFieldMaxSizeExceededError(error))] => {
+            Some((error.field().to_string(), error.max_size_bytes()))
+        }
+        other => panic!("expected the size error or none, got {other:?}"),
+    }
+}
+
+/// A declaration protecting the contract owner from the team keeps the 5,120 byte cap: the
+/// owner's documents would be beyond the team's reach, and an owner can take over a document
+/// by a transfer. The same declaration without the protection lifts it.
+#[test]
+fn should_keep_the_cap_when_the_owner_is_protected_from_the_team() {
+    let latest = PlatformVersion::latest();
+    let protected = post_contract(Some(elected_protecting_owner(true)));
+    assert_eq!(
+        refused_over(&errors_with_a_value_of(
+            &protected,
+            "body",
+            DEFAULT_CAP + 1,
+            latest
+        )),
+        Some(DEFAULT_CAP as u64)
+    );
+    let unprotected = post_contract(Some(elected_protecting_owner(false)));
+    assert_eq!(
+        refused_over(&errors_with_a_value_of(
+            &unprotected,
+            "body",
+            ELECTED_CAP,
+            latest
+        )),
+        None
+    );
+}
+
+/// A type whose moderators may delete a document only within a window after its last change
+/// (`deleteWithin`) keeps the 5,120 byte cap: past the window only a settled deletion removes
+/// a document, which the interim cannot make. The same type without a window lifts it.
+#[test]
+fn should_keep_the_cap_of_a_type_with_a_deletion_window() {
+    let moderators = || {
+        Some(elected(
+            InterimModerators::ContractOwner,
+            &[ModerationAbility::DeleteDocuments],
+        ))
+    };
+    let body = |size: usize| vec![("body", Value::Text("x".repeat(size)))];
+    // A window is measured from the last change, so a type whose documents can be replaced
+    // has to keep `$updatedAt`; these are immutable instead.
+    let windowed = post_contract_with_documents(
+        Some(platform_value!({ "delete": true, "deleteWithin": 86_400 })),
+        moderators(),
+        false,
+    );
+    assert_eq!(
+        refused_field(&errors_with(&windowed, body(DEFAULT_CAP + 1))),
+        Some(("body".to_string(), DEFAULT_CAP as u64))
+    );
+    let unwindowed = post_contract_with(Some(platform_value!({ "delete": true })), moderators());
+    assert_eq!(
+        refused_field(&errors_with(&unwindowed, body(ELECTED_CAP))),
+        None
+    );
+}
+
+/// The fields a moderator's deletion keeps in its public removal record
+/// (`deleteKeepsFields`) stay at 5,120 bytes on a type whose other values take 64,000: a
+/// kept string, and a string inside a kept object, of 5,121 bytes are refused naming the kept
+/// path and 5,120, beside a body of 64,000 bytes, which alone passes.
+#[test]
+fn should_hold_the_fields_a_deletion_keeps_to_the_ordinary_cap() {
+    let contract = post_contract_with(
+        Some(platform_value!({ "delete": true, "deleteKeepsFields": ["tag", "meta"] })),
+        Some(elected(
+            InterimModerators::ContractOwner,
+            &[ModerationAbility::DeleteDocuments],
+        )),
+    );
+    let body = || ("body", Value::Text("x".repeat(ELECTED_CAP)));
+    assert_eq!(refused_field(&errors_with(&contract, vec![body()])), None);
+    assert_eq!(
+        refused_field(&errors_with(
+            &contract,
+            vec![body(), ("tag", Value::Text("t".repeat(DEFAULT_CAP)))]
+        )),
+        None
+    );
+    assert_eq!(
+        refused_field(&errors_with(
+            &contract,
+            vec![body(), ("tag", Value::Text("t".repeat(DEFAULT_CAP + 1)))]
+        )),
+        Some(("tag".to_string(), DEFAULT_CAP as u64))
+    );
+    let meta = Value::Map(vec![(
+        Value::Text("note".to_string()),
+        Value::Text("n".repeat(DEFAULT_CAP + 1)),
+    )]);
+    assert_eq!(
+        refused_field(&errors_with(&contract, vec![body(), ("meta", meta)])),
+        Some(("meta".to_string(), DEFAULT_CAP as u64))
+    );
 }
 
 /// A contract whose elected team deletes `post` documents, moderated by its owner until a team

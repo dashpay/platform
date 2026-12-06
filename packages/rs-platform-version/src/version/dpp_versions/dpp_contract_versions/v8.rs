@@ -56,9 +56,11 @@ use crate::version::dpp_versions::dpp_contract_versions::{
 ///   as definitions has the `required` lists of what it gains read from them.
 /// - `methods.validate_document`, 3 rather than 2: a value of a document takes at most
 ///   `max_elected_moderated_field_value_size` bytes (64,000) on a document type an elected
-///   moderation team moderates with the ability to delete its documents, on a contract whose
-///   interim moderators moderate it until a team is seated, and `max_field_value_size` (5,120)
-///   on any other, as before. The rest of the checks are generation 2's.
+///   moderation team can delete any document of at any time (the team holds
+///   `DeleteDocuments`, the interim is not `NoModeration`, the owner is not protected from
+///   the team, and the type sets no `deleteWithin`), except the values a deletion keeps
+///   public, and `max_field_value_size` (5,120) on any other, as before. The rest of the
+///   checks are generation 2's.
 ///
 /// v7 remains unchanged for `PROTOCOL_VERSION_15`.
 pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {

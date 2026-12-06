@@ -429,7 +429,13 @@ impl_transport_request_grpc!(
     platform_proto::GetDocumentsRequest,
     platform_proto::GetDocumentsResponse,
     PlatformGrpcClient,
-    RequestSettings::default(),
+    RequestSettings {
+        // A page holds up to 100 documents, and from protocol version 16 a document can take
+        // close to the 65,535 bytes of the transition that wrote it: about 6.5 MB before the
+        // proof, past tonic's default of 4 MiB. 16 MiB leaves room for the proof.
+        max_decoding_message_size: Some(16 * 1024 * 1024),
+        ..RequestSettings::default()
+    },
     get_documents
 );
 

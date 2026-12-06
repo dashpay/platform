@@ -433,16 +433,21 @@ impl ElectedModerators {
             .any(|abilities| abilities.contains(&ability))
     }
 
-    /// Whether a value of a document of the document type may take
+    /// The declaration's side of whether a value of a document of the document type may take
     /// `SystemLimits::max_elected_moderated_field_value_size` bytes rather than
     /// `max_field_value_size` (`validate_document` 3, protocol version 16): the team deletes
-    /// the type's documents (`DeleteDocuments`), and somebody moderates the type whenever it
-    /// can be used, the interim moderators until a team is seated. An interim of
-    /// `NoModeration` leaves the type used and unmoderated until then, so it does not
-    /// qualify; one of `NotYetUsable` blocks the type until a team is seated, so it does.
-    /// The declaration is fixed at the contract's creation, and so is the answer.
+    /// the type's documents (`DeleteDocuments`), somebody moderates the type whenever it can
+    /// be used, the interim moderators until a team is seated, and the contract owner's
+    /// documents are not protected from the team (`owner_protected` false), so no document
+    /// of the type is beyond the team's reach for who wrote it. An interim of `NoModeration`
+    /// leaves the type used and unmoderated until then, so it does not qualify; one of
+    /// `NotYetUsable` blocks the type until a team is seated, so it does. The document type
+    /// has a say too (`validate_document` 3 reads its deletion window and the fields a
+    /// deletion keeps). The declaration is fixed at the contract's creation, and so is this
+    /// answer.
     pub fn moderates_large_document_values(&self, document_type_name: &str) -> bool {
         !matches!(self.interim, InterimModerators::NoModeration)
+            && !self.owner_protected
             && self.allows(document_type_name, ModerationAbility::DeleteDocuments)
     }
 

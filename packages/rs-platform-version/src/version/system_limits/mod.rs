@@ -40,9 +40,10 @@ pub struct SystemLimits {
     pub estimated_contract_max_serialized_size: u16,
     pub max_field_value_size: u32,
     /// The most bytes one value of a document may take, in place of `max_field_value_size`,
-    /// on a document type an elected moderation team moderates with the ability to delete
-    /// its documents, on a contract whose interim moderators moderate it until a team is
-    /// seated (`ElectedModerators::moderates_large_document_values`): 64,000 from
+    /// on a document type an elected moderation team can delete any document of at any time
+    /// (`ElectedModerators::moderates_large_document_values` and the type's own moderator
+    /// abilities, read by `validate_document` 3), except a value a deletion keeps public,
+    /// which stays at `max_field_value_size`: 64,000 from
     /// `SYSTEM_LIMITS_V6` (protocol version 16), `None` in the earlier tables. Read by
     /// `validate_document` 3, which no earlier version selects.
     pub max_elected_moderated_field_value_size: Option<u32>,
