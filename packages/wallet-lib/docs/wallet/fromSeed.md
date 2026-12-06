@@ -2,6 +2,7 @@
 **Description**: Initialize a Wallet from a seed.  
 **Notes**: This is an internal method, in the future, when TC39 proposal pass, we will use the private markup.   
 **Notes 2**: This actually transform seed in HDPrivateKey and uses `wallet.fromHDPrivateKey()`.  
+**Notes 3**: A 64 byte BIP39 seed is also kept (privately) to derive the wallet's post-quantum identity keys. Back such a wallet up with `wallet.exportWallet('seed')`: its default export, the HDPrivateKey, does not restore those keys.  
 
 Parameters: 
 

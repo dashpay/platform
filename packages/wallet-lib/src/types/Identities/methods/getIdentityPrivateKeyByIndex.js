@@ -1,3 +1,4 @@
+const { Networks } = require('@dashevo/dashcore-lib');
 const { default: loadDpp } = require('@dashevo/wasm-dpp');
 const { bip39SeedOf } = require('../../Wallet/bip39Seed');
 
@@ -33,9 +34,11 @@ async function getIdentityPrivateKeyByIndex(identityIndex, keyIndex, keyType) {
     );
   }
 
-  // The coin type of the path follows the network as the secp256k1 identity path does
-  // (`getHardenedDIP9FeatureHDKey`).
-  const network = this.keyChain.network.toString() === 'testnet' ? 'testnet' : 'mainnet';
+  // The coin type of the path follows the network the wallet is configured for, so a wallet
+  // and the same mnemonic imported on the same network derive the same keys. (The secp256k1
+  // path follows its HD root's network instead, which a generated mnemonic leaves at testnet;
+  // that path is kept as it is, so existing keys and addresses do not move.)
+  const network = Networks.get(this.wallet.network) === Networks.livenet ? 'mainnet' : 'testnet';
 
   return Buffer.from(dpp.deriveHardenedIdentityPrivateKey(
     seed,

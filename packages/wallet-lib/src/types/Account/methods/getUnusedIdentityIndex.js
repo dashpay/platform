@@ -6,11 +6,9 @@ async function getUnusedIdentityIndex() {
   // Force identities sync before return unused index
   await this.getWorker('IdentitySyncWorker').execWorker();
 
-  const identityIds = this.storage.getWalletStore(this.walletId).getIndexedIdentityIds();
-
-  const firstMissingIndex = identityIds.findIndex((identityId) => !identityId);
-
-  return firstMissingIndex > -1 ? firstMissingIndex : identityIds.length;
+  // The lowest slot no identity is stored at: the stored ids' positions are not their slots
+  // when a slot below them is unused
+  return this.storage.getWalletStore(this.walletId).getFirstUnusedIdentityIndex();
 }
 
 module.exports = getUnusedIdentityIndex;

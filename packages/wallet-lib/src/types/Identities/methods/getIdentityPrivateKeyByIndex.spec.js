@@ -212,6 +212,39 @@ describe('Identities#getIdentityPrivateKeyByIndex', function suite() {
     expect(privateKey).to.not.deep.equal(deriveFrom('TREZOR'));
   });
 
+  it('should derive the same keys for a generated mainnet wallet and its mnemonic imported on mainnet', async () => {
+    // A generated mnemonic's HD root is made for testnet whatever the wallet's network; the
+    // post-quantum keys follow the network the wallet is configured for
+    const generated = identitiesOf({ network: 'mainnet' });
+    const imported = identitiesOf({ mnemonic: generated.wallet.mnemonic, network: 'mainnet' });
+
+    const generatedKey = await generated.getIdentityPrivateKeyByIndex(0, 0, KeyType.ML_DSA_65);
+    expect(generatedKey).to.deep.equal(
+      await imported.getIdentityPrivateKeyByIndex(0, 0, KeyType.ML_DSA_65),
+    );
+    expect(generatedKey).to.deep.equal(Buffer.from(deriveHardenedIdentityPrivateKey(
+      new Mnemonic(generated.wallet.mnemonic).toSeed(''),
+      'mainnet',
+      KeyType.ML_DSA_65,
+      0,
+      0,
+    )));
+  });
+
+  it('should derive the keys of an identity stored after an unused slot at its own slot', async () => {
+    const identities = identitiesOf({ mnemonic: MNEMONIC, network: 'testnet' });
+    // Slot 0 unused, the identity at slot 1
+    if (!identities.storage.getWalletStore(identities.walletId)) {
+      identities.storage.createWalletStore(identities.walletId);
+    }
+    identities.storage.getWalletStore(identities.walletId).insertIdentityIdAtIndex('atSlotOne', 1);
+
+    expect(await identities.getIdentityPrivateKeyById('atSlotOne', 2, KeyType.ML_DSA_65))
+      .to.deep.equal(await identities.getIdentityPrivateKeyByIndex(1, 2, KeyType.ML_DSA_65));
+    expect(identities.getIdentityHDKeyById('atSlotOne', 2).toString())
+      .to.equal(identities.getIdentityHDKeyByIndex(1, 2).toString());
+  });
+
   it('should refuse a key type the wallet does not derive', async () => {
     const identities = identitiesOf({ mnemonic: MNEMONIC, network: 'testnet' });
 

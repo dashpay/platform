@@ -2,8 +2,8 @@
 **Description**: This method will export the wallet to the default outputType (depending on initialized params : mnemonic. HDPubKey,...). 
 
 This method varies depending from which type of wallet is this. 
-- When init from a mnemonic, by default return mnemonic but support 'HDPrivateKey'
-- When init from a seed, by default returns and only support HDPrivateKey
+- When init from a mnemonic, by default return mnemonic but support 'HDPrivateKey' and 'seed'
+- When init from a seed, by default returns HDPrivateKey but support 'seed'
 - When init from a private key, by default returns and only support PrivateKey.
 
 Parameters: 
@@ -12,4 +12,6 @@ Parameters:
 |------------------------|-----------|----------------| ----------------------------------------------------------  |
 | **outputType**         | String    | no             | The required output type of the exported wallet             |
 
-Returns : {Mnemonic|HDPrivateKey|HDPublicKey|PrivateKey}
+Returns : {Mnemonic|HDPrivateKey|HDPublicKey|PrivateKey|string}
+
+**Post-quantum identity keys**: identity keys of the post-quantum types (`ML_DSA_65`, from protocol version 16) are derived from the wallet's 64 byte BIP39 seed, not from its extended private key. An `HDPrivateKey` export, which is the default export of a wallet made from a seed, restores the wallet's Core keys and secp256k1 identity keys but **not** its post-quantum identity keys. To back those up, export the mnemonic, or `'seed'` (the BIP39 seed as hex) and restore it with `new Wallet({ seed })`. A wallet made from an HD private key has no BIP39 seed, and `'seed'` is refused for it.

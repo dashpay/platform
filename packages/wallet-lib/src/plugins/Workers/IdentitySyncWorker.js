@@ -112,6 +112,9 @@ class IdentitySyncWorker extends Worker {
    * ML_DSA_65 key derived from the wallet's BIP39 seed. A wallet without a BIP39 seed looks for the
    * secp256k1 key only.
    *
+   * Both hashes are looked up. When they find two different identities, the slot is in
+   * conflict and an error naming it is thrown, rather than keeping whichever was found first.
+   *
    * @param {number} identityIndex
    * @return {Promise<Buffer|undefined>} the identity, or undefined when none is found
    */
@@ -128,9 +131,11 @@ class IdentitySyncWorker extends Worker {
       const mlDsaMasterKey = new IdentityPublicKey(1);
       mlDsaMasterKey.setType(KeyType.ML_DSA_65);
       mlDsaMasterKey.setData(publicKeyDataFromPrivateKey(KeyType.ML_DSA_65, mlDsaPrivateKey));
-      publicKeyHashes.push(mlDsaMasterKey.hash());
+      // A Buffer, as the transport's lookup takes it (`Transport#getIdentityByPublicKeyHash`)
+      publicKeyHashes.push(Buffer.from(mlDsaMasterKey.hash()));
     }
 
+    const found = [];
     for (const publicKeyHash of publicKeyHashes) {
       let identityBuffer;
       try {
@@ -142,11 +147,26 @@ class IdentitySyncWorker extends Worker {
       }
 
       if (identityBuffer !== undefined) {
-        return identityBuffer;
+        found.push(identityBuffer);
       }
     }
 
-    return undefined;
+    if (found.length < 2) {
+      return found[0];
+    }
+
+    const identityId = (identityBuffer) => (Buffer.isBuffer(identityBuffer)
+      ? Identity.fromBuffer(identityBuffer).getId().toString()
+      : String(identityBuffer));
+    const [first, second] = found.map(identityId);
+    if (first !== second) {
+      throw new Error(
+        `Identity index ${identityIndex} is in conflict: its secp256k1 master key belongs to `
+        + `identity ${first} and its ML_DSA_65 master key to identity ${second}`,
+      );
+    }
+
+    return found[0];
   }
 }
 

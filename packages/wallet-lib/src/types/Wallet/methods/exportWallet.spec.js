@@ -49,11 +49,11 @@ describe('Wallet - exportWallet - integration', function suite() {
       mnemonic: knifeMnemonic.mnemonic,
     });
     it('should work as expected', () => {
-      const exceptedException = 'Tried to export to invalid output : seed';
       expect(wallet.exportWallet()).to.equal(knifeMnemonic.mnemonic);
       expect(wallet.exportWallet('mnemonic')).to.equal(knifeMnemonic.mnemonic);
       expect(wallet.exportWallet('HDPrivateKey')).to.equal(knifeMnemonic.HDRootPrivateKeyTestnet);
-      expect(() => wallet.exportWallet('seed')).to.throw(exceptedException);
+      // The BIP39 seed of the mnemonic, which post-quantum identity keys are derived from
+      expect(wallet.exportWallet('seed')).to.equal(knifeMnemonic.seed);
     });
     after(() => {
       wallet.disconnect();
@@ -66,12 +66,24 @@ describe('Wallet - exportWallet - integration', function suite() {
     });
     it('should work as expected', () => {
       const exceptedException = "Wallet was not initiated with a mnemonic, can't export it.";
-      const exceptedException2 = 'Tried to export to invalid output : seed';
 
+      // The default export stays the extended key, which restores the Core keys only
       expect(wallet.exportWallet()).to.equal(knifeMnemonic.HDRootPrivateKeyTestnet);
       expect(() => wallet.exportWallet('mnemonic')).to.throw(exceptedException);
-      expect(() => wallet.exportWallet('seed')).to.throw(exceptedException2);
+      expect(wallet.exportWallet('seed')).to.equal(knifeMnemonic.seed);
       expect(wallet.exportWallet('HDPrivateKey')).to.equal(knifeMnemonic.HDRootPrivateKeyTestnet);
+    });
+    it('should restore the post-quantum identity keys from the seed export only', async () => {
+      const { KeyType } = require('@dashevo/wasm-dpp');
+      const fromSeedExport = new Wallet({ offlineMode: true, seed: wallet.exportWallet('seed') });
+      const fromKeyExport = new Wallet({ offlineMode: true, HDPrivateKey: wallet.exportWallet() });
+
+      expect(await fromSeedExport.identities.getIdentityPrivateKeyByIndex(0, 0, KeyType.ML_DSA_65))
+        .to.deep.equal(await wallet.identities.getIdentityPrivateKeyByIndex(0, 0, KeyType.ML_DSA_65));
+      expect(fromKeyExport.identities.hasBIP39Seed()).to.equal(false);
+
+      fromSeedExport.disconnect();
+      fromKeyExport.disconnect();
     });
     after(() => {
       wallet.disconnect();
@@ -84,7 +96,7 @@ describe('Wallet - exportWallet - integration', function suite() {
     });
     it('should work as expected', () => {
       const exceptedException = "Wallet was not initiated with a mnemonic, can't export it.";
-      const exceptedException2 = 'Tried to export to invalid output : seed';
+      const exceptedException2 = 'Wallet has no BIP39 seed: it was not made from a mnemonic or a seed';
 
       expect(wallet.exportWallet()).to.equal(knifeMnemonic.HDRootPrivateKeyTestnet);
       expect(() => wallet.exportWallet('mnemonic')).to.throw(exceptedException);

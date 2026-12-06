@@ -1,4 +1,5 @@
 const { WALLET_TYPES } = require('../../../CONSTANTS');
+const { bip39SeedOf } = require('../bip39Seed');
 
 function exportMnemonic(mnemonic) {
   if (!mnemonic) throw new Error('Wallet was not initiated with a mnemonic, can\'t export it');
@@ -48,8 +49,17 @@ function exportHDWallet(outputType) {
       if (!this.mnemonic) throw new Error('Wallet was not initiated with a mnemonic, can\'t export it.');
       return exportMnemonic(this.mnemonic);
     case 'HDPrivateKey':
+      // The extended key restores the wallet's Core keys and its secp256k1 identity keys, not
+      // its post-quantum identity keys, which are derived from the BIP39 seed ('seed')
       if (!this.HDPrivateKey) throw new Error('No PrivateKey to export');
       return this.HDPrivateKey.toString();
+    case 'seed': {
+      // The 64 byte BIP39 seed the HD root was made from, as hex: a wallet made from it
+      // (`new Wallet({ seed })`) restores the post-quantum identity keys too
+      const seed = bip39SeedOf(this);
+      if (!seed) throw new Error('Wallet has no BIP39 seed: it was not made from a mnemonic or a seed');
+      return seed.toString('hex');
+    }
     default:
       throw new Error(`Tried to export to invalid output : ${outputType}`);
   }
@@ -68,7 +78,9 @@ function exportHDPublicWallet(outputType = 'HDPublicKey') {
 /**
  * Allow to export the wallet (mnemonic).
  * The default output differs from the wallet type.
- * For an HDWallet, it will be it's mnemonic.
+ * For an HDWallet, it will be it's mnemonic, or its HDPrivateKey when it has none (a wallet made
+ * from a seed, or whose mnemonic was cleared). The HDPrivateKey does not restore the wallet's
+ * post-quantum identity keys, which are derived from the BIP39 seed: export 'seed' for that.
  * For an HDPublic wallet (watch), it's will be that HDPubKey.
  * If initiated from a private key, we output that key, similarly
  * if initiated from a public key.
