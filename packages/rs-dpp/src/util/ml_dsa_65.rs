@@ -143,16 +143,16 @@ fn sign_under_context(
     secret_key: &MlDsa65SecretKey,
     data: &[u8],
     context: &[u8],
-) -> Result<Vec<u8>, MlDsa65Error> {
+) -> Result<[u8; SIGNATURE_SIZE], MlDsa65Error> {
     secret_key
         .sign(data, context)
-        .map(|signature| signature.to_vec())
         .map_err(|error| MlDsa65Error::from_library(error, MlDsa65Error::SigningFailed))
 }
 
 /// Signs `data` with the key pair `seed` expands into.
 pub fn sign(data: &[u8], seed: &[u8; SEED_SIZE]) -> Result<Vec<u8>, MlDsa65Error> {
     sign_under_context(&MlDsa65SecretKey::from_seed(seed), data, &[])
+        .map(|signature| signature.to_vec())
 }
 
 /// Verifies that `signature` is a signature over `data` made by the owner of `public_key` under
@@ -164,13 +164,18 @@ fn verify_under_context(
     public_key: &[u8],
     context: &[u8],
 ) -> Result<(), MlDsa65Error> {
-    let public_key = MlDsa65PublicKey::from_bytes(public_key)
-        .map_err(|error| MlDsa65Error::from_library(error, MlDsa65Error::VerifyFailed))?;
-    // The library checks the context string before the size of the signature. Checking the
-    // size here keeps the order dpp has always reported in.
+    // Both sizes are checked here, before the library reads the key: reading it expands the
+    // key's matrix, which bytes of the wrong size must not cost. This is also the order dpp has
+    // always reported in, where the library would check the context string before the size of
+    // the signature.
+    if public_key.len() != PUBLIC_KEY_SIZE {
+        return Err(MlDsa65Error::InvalidPublicKeySize(public_key.len()));
+    }
     if signature.len() != SIGNATURE_SIZE {
         return Err(MlDsa65Error::InvalidSignatureSize(signature.len()));
     }
+    let public_key = MlDsa65PublicKey::from_bytes(public_key)
+        .map_err(|error| MlDsa65Error::from_library(error, MlDsa65Error::VerifyFailed))?;
     public_key
         .verify(data, context, signature)
         .map_err(|error| MlDsa65Error::from_library(error, MlDsa65Error::VerifyFailed))
@@ -216,7 +221,7 @@ pub fn sign_with_public_key(data: &[u8], seed: &[u8; SEED_SIZE]) -> Result<Vec<u
     let signature = sign_under_context(&secret_key, data, PUBLIC_KEY_HASH_SIGNING_CONTEXT)?;
     let mut signature_with_public_key = Vec::with_capacity(SIGNATURE_WITH_PUBLIC_KEY_SIZE);
     signature_with_public_key.extend_from_slice(&secret_key.public_key().to_bytes());
-    signature_with_public_key.extend_from_slice(&signature);
+    signature_with_public_key.extend_from_slice(signature.as_slice());
     Ok(signature_with_public_key)
 }
 
