@@ -139,6 +139,37 @@ async function assertLiveCoreIsFullnode(config, dockerCompose) {
 }
 
 /**
+ * Check whether a running node needs to apply the installed release.
+ *
+ * @param {Config} config
+ * @param {Docker} docker
+ * @param {DockerCompose} dockerCompose
+ * @param {Object[]} serviceList
+ * @return {Promise<Object|null>}
+ */
+export async function probeUpdatedNode(config, docker, dockerCompose, serviceList) {
+  if (config.get('network') === NETWORK_LOCAL) {
+    return {
+      state: 'skipped',
+      message: 'Local network. Follow Local Network Updates in the Dashmate update guide (docs/update.md).',
+    };
+  }
+
+  const initial = await probeNode(config, docker, dockerCompose);
+  if (initial.status) {
+    if (initial.status.state === 'up-to-date') {
+      const expected = await dockerCompose.getServiceReplicas(config);
+      assertRunningReplicas(initial.running, expected);
+    }
+    return initial.status;
+  }
+  if (serviceList.some(({ name, isBuiltLocally }) => name === 'dashmate_helper' && isBuiltLocally)) {
+    return { state: 'skipped', message: 'This config builds its helper locally. Skipping the restart.' };
+  }
+  return null;
+}
+
+/**
  * Apply a Dashmate version after the images and service files are ready.
  *
  * @param {Config} config
