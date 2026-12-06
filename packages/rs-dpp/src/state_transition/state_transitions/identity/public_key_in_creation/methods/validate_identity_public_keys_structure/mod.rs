@@ -9,14 +9,17 @@ pub mod v1;
 pub mod v2;
 
 impl IdentityPublicKeyInCreation {
-    /// Whether the structure check of `platform_version` lets a transition add a key of
-    /// `key_type`, for `purpose` at `security_level`, with or without an expiry, as far as its
-    /// key type goes. Before protocol version 16 every key type may be added wherever the other
-    /// rules allow; from 16 a classical key type only in the exceptions of generation 2 (a
-    /// temporary ECDSA_SECP256K1 or ECDSA_P384 key, an ECDSA_P384 key at MEDIUM, an
-    /// ECDSA_SECP256K1 ENCRYPTION or DECRYPTION key). The other rules of the check (purposes a
-    /// type serves, security levels, limits) still apply. For a wallet or a test that chooses
-    /// the type of a key before it registers one.
+    /// Whether a transition at `platform_version` may add a key of `key_type`, for `purpose` at
+    /// `security_level`, with or without an expiry, as far as its key type goes. The type must
+    /// exist at that version ([`KeyType::initial_protocol_version`], the same definition the
+    /// transitions' activation check uses: 16 for the post-quantum types and ECDSA_P384). Then,
+    /// before protocol version 16, every key type may be added wherever the other rules allow;
+    /// from 16 a classical key type only in the exceptions of generation 2 (a temporary
+    /// ECDSA_SECP256K1 or ECDSA_P384 key, an ECDSA_P384 key at MEDIUM, an ECDSA_SECP256K1
+    /// ENCRYPTION or DECRYPTION key). The other rules of the structure check (purposes a type
+    /// serves, security levels, limits) still apply, and so does an emergency switch that turns
+    /// a key type off, which is chain state this function does not read. For a wallet or a test
+    /// that chooses the type of a key before it registers one.
     pub fn key_type_may_be_added(
         key_type: KeyType,
         purpose: Purpose,
@@ -24,6 +27,9 @@ impl IdentityPublicKeyInCreation {
         has_expiry: bool,
         platform_version: &PlatformVersion,
     ) -> Result<bool, ProtocolError> {
+        if key_type.initial_protocol_version() > platform_version.protocol_version {
+            return Ok(false);
+        }
         match platform_version
             .dpp
             .state_transition_method_versions

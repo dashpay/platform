@@ -418,8 +418,9 @@ mod tests {
     }
 
     /// The decision is public for wallets and tests that choose a key's type before they
-    /// register it, and follows the version tables: every key type at protocol version 15, the
-    /// rule of this generation at the latest.
+    /// register it, and follows the version tables: at protocol version 15 every key type that
+    /// exists there (not ML_DSA_65, which starts at 16), the rule of this generation at the
+    /// latest.
     #[test]
     fn should_tell_which_key_types_may_be_added_by_the_versions_structure_check() {
         let may_be_added = |key_type, purpose, security_level, has_expiry, version| {
@@ -434,18 +435,20 @@ mod tests {
         };
         let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
         let latest = PlatformVersion::latest();
-        for (key_type, purpose, security_level, has_expiry, at_latest) in [
+        for (key_type, purpose, security_level, has_expiry, at_15, at_latest) in [
             (
                 KeyType::ECDSA_SECP256K1,
                 Purpose::AUTHENTICATION,
                 SecurityLevel::MASTER,
                 false,
+                true,
                 false,
             ),
             (
                 KeyType::ECDSA_SECP256K1,
                 Purpose::AUTHENTICATION,
                 SecurityLevel::HIGH,
+                true,
                 true,
                 true,
             ),
@@ -455,11 +458,13 @@ mod tests {
                 SecurityLevel::MEDIUM,
                 false,
                 true,
+                true,
             ),
             (
                 KeyType::BLS12_381,
                 Purpose::AUTHENTICATION,
                 SecurityLevel::HIGH,
+                true,
                 true,
                 false,
             ),
@@ -468,6 +473,7 @@ mod tests {
                 Purpose::TRANSFER,
                 SecurityLevel::CRITICAL,
                 false,
+                true,
                 false,
             ),
             (
@@ -475,11 +481,13 @@ mod tests {
                 Purpose::AUTHENTICATION,
                 SecurityLevel::MASTER,
                 false,
+                false,
                 true,
             ),
         ] {
-            assert!(
+            assert_eq!(
                 may_be_added(key_type, purpose, security_level, has_expiry, version_15),
+                at_15,
                 "{key_type} at protocol version 15"
             );
             assert_eq!(

@@ -396,15 +396,17 @@ pub fn create_identity_top_up_transition(
     }
 }
 
-/// The key types a test identity may sign a state transition with: every type that signs, the
-/// post-quantum ones included. Strategies pick a signing key by purpose and security level, and
-/// from protocol version 16 the keys of a new identity are post-quantum.
+/// The key types a test identity may sign a state transition with: the types Platform accepts as
+/// the signing key of an identity-signed transition, the post-quantum ones included. Strategies
+/// pick a signing key by purpose and security level, and from protocol version 16 the keys of a
+/// new identity are post-quantum. `EDDSA_25519_HASH160` and `BIP13_SCRIPT_HASH` are left out:
+/// Platform refuses either as a transition's signing key, so picking one would only build a
+/// refused transition, though `SimpleSigner` can sign with an `EDDSA_25519_HASH160` key.
 pub fn signing_key_types() -> HashSet<KeyType> {
     HashSet::from([
         KeyType::ECDSA_SECP256K1,
         KeyType::BLS12_381,
         KeyType::ECDSA_HASH160,
-        KeyType::EDDSA_25519_HASH160,
         KeyType::ML_DSA_65,
         KeyType::SLH_DSA_SHA2_128S,
         KeyType::ML_DSA_65_HASH256,
