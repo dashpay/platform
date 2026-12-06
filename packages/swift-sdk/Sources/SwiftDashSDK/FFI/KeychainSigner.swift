@@ -31,8 +31,8 @@ import SwiftData
 /// Rust also decides which key types a stored private key signs
 /// (`dash_sdk_identity_private_key_signs_key_type`): the two ECDSA
 /// secp256k1 types and the post-quantum signature types. A key of any other
-/// type (BLS, EdDSA, BIP13 script hash, ML-KEM, ECDSA P-384) is refused
-/// before its private key is read.
+/// type (BLS, EdDSA, BIP13 script hash, ML-KEM, ECDSA P-384, ML-DSA-65
+/// ECDSA P-384) is refused before its private key is read.
 ///
 /// # Why Swift holds the key for one sign call
 ///
@@ -205,8 +205,9 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         /// (`dash_sdk_identity_private_key_signs_key_type`): a BLS key, an
         /// EdDSA or BIP13 script hash key (Platform checks no signature by
         /// either), an ML-KEM key, an encryption key that signs nothing, or
-        /// an ECDSA P-384 key, which Rust does not sign from its stored
-        /// scalar yet. Refused before any private key is read.
+        /// an ECDSA P-384 or ML-DSA-65 ECDSA P-384 key, which Rust does not
+        /// sign from its stored private key yet. Refused before any private
+        /// key is read.
         case unsupportedKeyType(keyType: UInt8)
         /// Rust refused to sign with the private key stored for this key
         /// (`dash_sdk_sign_with_identity_private_key` returned `NotFound`):
@@ -477,11 +478,12 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     // The Rust signer FFI sends one of two payload shapes through the
     // trampoline, distinguished by the `key_type` discriminant byte:
     //
-    //   key_type 0…10  → `Signer<IdentityPublicKey>` flow. Rust decides
+    //   key_type 0…11  → `Signer<IdentityPublicKey>` flow. Rust decides
     //                    which types a stored private key signs
     //                    (`dash_sdk_identity_private_key_signs_key_type`);
-    //                    any other type, 10 (ECDSA P-384) among them,
-    //                    is refused up front.
+    //                    any other type, 10 (ECDSA P-384) and 11
+    //                    (ML-DSA-65 ECDSA P-384) among them, is refused
+    //                    up front.
     //                    `pubkey_bytes` are the raw IdentityPublicKey
     //                    `data()` bytes (33-byte compressed secp256k1
     //                    for ECDSA, 20-byte hash for ECDSA_HASH160,
@@ -592,7 +594,8 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
             let row = try? context.fetch(descriptor).first
             // A row whose stored type Rust does not sign with a stored
             // private key (BLS, EdDSA, BIP13 script hash, ML-KEM, ECDSA
-            // P-384) is refused whatever key type byte the caller passed.
+            // P-384, ML-DSA-65 ECDSA P-384) is refused whatever key type
+            // byte the caller passed.
             // Return before the Keychain fallback below, which would find
             // the same bytes.
             if let row, let rowType = Self.storedRowKeyTypeRefused(row) {
@@ -656,7 +659,8 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         // Before every lookup: a key type Rust does not sign with a stored
         // private key is not signable here, whatever is stored for it (Load
         // Identity and the key detail screen store any private key Rust
-        // validates against its public key, an ECDSA P-384 scalar too).
+        // validates against its public key, an ECDSA P-384 scalar or an
+        // ML-DSA-65 ECDSA P-384 seed and scalar too).
         if Self.refusesRequestedKeyType(keyType) {
             return false
         }
@@ -1009,7 +1013,8 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
             // private key, which signs in the key's own scheme, as it would
             // after the resolver refused the type with `UNSUPPORTED_KEY_TYPE`,
             // or is refused with `unsupportedKeyType` for a type Rust does
-            // not sign from a stored private key (ECDSA P-384 among them).
+            // not sign from a stored private key (ECDSA P-384 and ML-DSA-65
+            // ECDSA P-384 among them).
             guard let row = try? context.fetch(descriptor).first,
                 let breadcrumb = Self.resolverBreadcrumb(of: row)
             else {

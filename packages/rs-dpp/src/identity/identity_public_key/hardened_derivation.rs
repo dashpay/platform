@@ -16,8 +16,9 @@ impl KeyType {
     /// The branch of the Dash hardened tree an identity key of this type is derived under:
     /// Platform's number for the key type, for the post-quantum signing keys. `None` for a key
     /// type the tree does not derive: the secp256k1 family, which BIP32 derives, and BLS, the
-    /// script hash, the ML-KEM and the ECDSA_P384 keys, which no wallet derives. The match is
-    /// exhaustive on purpose: a key type added later does not compile until it is placed.
+    /// script hash, the ML-KEM, the ECDSA_P384 and the ML_DSA_65_ECDSA_P384 keys, which no wallet
+    /// derives. The match is exhaustive on purpose: a key type added later does not compile until
+    /// it is placed.
     pub fn hardened_tree_key_type(&self) -> Option<HardenedKeyType> {
         match self {
             KeyType::ML_DSA_65 => Some(HardenedKeyType::MlDsa65),
@@ -30,7 +31,8 @@ impl KeyType {
             | KeyType::EDDSA_25519_HASH160
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
-            | KeyType::ECDSA_P384 => None,
+            | KeyType::ECDSA_P384
+            | KeyType::ML_DSA_65_ECDSA_P384 => None,
         }
     }
 }
@@ -181,6 +183,7 @@ mod tests {
             KeyType::ML_KEM_768,
             KeyType::ML_KEM_1024,
             KeyType::ECDSA_P384,
+            KeyType::ML_DSA_65_ECDSA_P384,
         ] {
             assert_eq!(key_type.hardened_tree_key_type(), None, "{key_type}");
             assert!(

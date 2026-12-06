@@ -25,8 +25,8 @@ pub enum IdentityKeyDerivation {
 /// places it there: today `ML_DSA_65`, `SLH_DSA_SHA2_128S` and `ML_DSA_65_HASH256`, each under
 /// its own number. The wallet derives no BLS identity key (BIP32 on the BLS curve is a
 /// different derivation from the secp256k1 one), no ML-KEM key yet (key-wallet has no ML-KEM
-/// leaf at this pin), no ECDSA_P384 key and no script hash key. The match is exhaustive on
-/// purpose: a key type added later does not compile until it is placed.
+/// leaf at this pin), no ECDSA_P384 or ML_DSA_65_ECDSA_P384 key and no script hash key. The
+/// match is exhaustive on purpose: a key type added later does not compile until it is placed.
 pub fn identity_key_derivation(key_type: KeyType) -> Option<IdentityKeyDerivation> {
     match key_type {
         KeyType::ECDSA_SECP256K1 | KeyType::ECDSA_HASH160 | KeyType::EDDSA_25519_HASH160 => {
@@ -39,7 +39,8 @@ pub fn identity_key_derivation(key_type: KeyType) -> Option<IdentityKeyDerivatio
         | KeyType::BIP13_SCRIPT_HASH
         | KeyType::ML_KEM_768
         | KeyType::ML_KEM_1024
-        | KeyType::ECDSA_P384 => key_type
+        | KeyType::ECDSA_P384
+        | KeyType::ML_DSA_65_ECDSA_P384 => key_type
             .hardened_tree_key_type()
             .map(IdentityKeyDerivation::Hardened),
     }

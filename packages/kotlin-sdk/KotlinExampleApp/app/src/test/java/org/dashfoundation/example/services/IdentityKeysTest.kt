@@ -70,8 +70,16 @@ class IdentityKeysTest {
         assertEquals("ECDSA P-384", IdentityKeys.keyTypeLabel("10"))
         assertEquals("ECDSA P-384", IdentityKeys.keyTypeLabel("ecdsa_p384"))
         assertEquals(10, KeyType.ECDSA_P384.ffiValue)
+    }
+
+    @Test
+    fun `should name the ML-DSA-65 ECDSA P-384 key type by its rs-dpp number`() {
+        assertEquals("ML_DSA_65_ECDSA_P384", IdentityKeys.keyTypeName("11"))
+        assertEquals("ML-DSA-65 ECDSA P-384", IdentityKeys.keyTypeLabel("11"))
+        assertEquals("ML-DSA-65 ECDSA P-384", IdentityKeys.keyTypeLabel("ml_dsa_65_ecdsa_p384"))
+        assertEquals(11, KeyType.ML_DSA_65_ECDSA_P384.ffiValue)
         // The next number names no key type yet.
-        assertEquals("Type 11", IdentityKeys.keyTypeLabel("11"))
+        assertEquals("Type 12", IdentityKeys.keyTypeLabel("12"))
     }
 
     @Test

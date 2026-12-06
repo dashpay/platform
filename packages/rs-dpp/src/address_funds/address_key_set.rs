@@ -107,7 +107,8 @@ const fn key_sizes(key_type: KeyType) -> Option<KeySizes> {
         | KeyType::ML_KEM_768
         | KeyType::ML_KEM_1024
         | KeyType::ML_DSA_65_HASH256
-        | KeyType::ECDSA_P384 => None,
+        | KeyType::ECDSA_P384
+        | KeyType::ML_DSA_65_ECDSA_P384 => None,
     }
 }
 
@@ -426,7 +427,8 @@ impl AddressKeySet {
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
             | KeyType::ML_DSA_65_HASH256
-            | KeyType::ECDSA_P384 => Err(key_type_not_allowed(key_type)),
+            | KeyType::ECDSA_P384
+            | KeyType::ML_DSA_65_ECDSA_P384 => Err(key_type_not_allowed(key_type)),
         }
     }
 
@@ -466,7 +468,8 @@ impl AddressKeySet {
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
             | KeyType::ML_DSA_65_HASH256
-            | KeyType::ECDSA_P384 => Err(key_type_not_allowed(key_type)),
+            | KeyType::ECDSA_P384
+            | KeyType::ML_DSA_65_ECDSA_P384 => Err(key_type_not_allowed(key_type)),
         }
     }
 
@@ -503,7 +506,8 @@ impl AddressKeySet {
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
             | KeyType::ML_DSA_65_HASH256
-            | KeyType::ECDSA_P384 => Err(key_type_not_allowed(key_type)),
+            | KeyType::ECDSA_P384
+            | KeyType::ML_DSA_65_ECDSA_P384 => Err(key_type_not_allowed(key_type)),
         }
     }
 }
