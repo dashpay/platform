@@ -272,6 +272,12 @@ impl Signer<PlatformAddress> for SimpleSigner {
                     "P2SH addresses not supported".to_string(),
                 ));
             }
+            // This signer holds ECDSA address keys only, under their 20 byte hashes.
+            PlatformAddress::P2pqkh(_) => {
+                return Err(ProtocolError::Generic(
+                    "P2PQKH addresses not supported".to_string(),
+                ));
+            }
         };
         let private_key = self
             .address_private_keys
@@ -295,6 +301,9 @@ impl Signer<PlatformAddress> for SimpleSigner {
             PlatformAddress::P2sh(_) => Err(ProtocolError::Generic(
                 "P2SH addresses not supported".to_string(),
             )),
+            PlatformAddress::P2pqkh(_) => Err(ProtocolError::Generic(
+                "P2PQKH addresses not supported".to_string(),
+            )),
         }
     }
 
@@ -305,7 +314,7 @@ impl Signer<PlatformAddress> for SimpleSigner {
                 .get(hash)
                 .or_else(|| self.address_private_keys_in_creation.get(hash))
                 .is_some(),
-            PlatformAddress::P2sh(_) => false,
+            PlatformAddress::P2sh(_) | PlatformAddress::P2pqkh(_) => false,
         }
     }
 }

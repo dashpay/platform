@@ -1,7 +1,8 @@
 //! FFI bindings for the balance change history of a wallet's platform addresses.
 
-use std::ffi::{CString, NulError};
+use std::ffi::CString;
 
+use dpp::address_funds::PlatformAddress;
 use platform_wallet::wallet::platform_addresses::AddressBalanceHistory;
 
 use crate::check_ptr;
@@ -133,8 +134,10 @@ pub unsafe extern "C" fn platform_address_wallet_free_balance_history(
 /// Marshal both sections of `history`, each address as its bech32m string
 /// on `history.network`.
 ///
-/// Every string is built before any entry takes ownership of one, so a
-/// failure leaves nothing to free.
+/// Every address and string is built before any entry takes ownership of
+/// one, so a failure leaves nothing to free. The history lists the wallet's
+/// own addresses, which are never `P2pqkh`; one would fail the call rather
+/// than be dropped from the history.
 fn balance_history_into_ffi(
     history: AddressBalanceHistory,
 ) -> Result<
@@ -142,34 +145,42 @@ fn balance_history_into_ffi(
         Vec<AddressBalanceChangeEntryFFI>,
         Vec<CompactedAddressBalanceChangeEntryFFI>,
     ),
-    NulError,
+    String,
 > {
     let network = history.network;
+    let marshal_address = |address: PlatformAddress| {
+        let ffi = PlatformAddressFFI::try_from(address).map_err(str::to_string)?;
+        let bech32m =
+            CString::new(address.to_bech32m_string(network)).map_err(|e| e.to_string())?;
+        Ok::<_, String>((ffi, bech32m))
+    };
     let recent = history
         .recent
         .into_iter()
         .map(|entry| {
-            let address = CString::new(entry.address.to_bech32m_string(network))?;
-            Ok((entry, address))
+            let (address, bech32m) = marshal_address(entry.address)?;
+            Ok((entry, address, bech32m))
         })
-        .collect::<Result<Vec<_>, NulError>>()?;
+        .collect::<Result<Vec<_>, String>>()?;
     let compacted = history
         .compacted
         .into_iter()
         .map(|entry| {
-            let address = CString::new(entry.address.to_bech32m_string(network))?;
-            Ok((entry, address))
+            let (address, bech32m) = marshal_address(entry.address)?;
+            Ok((entry, address, bech32m))
         })
-        .collect::<Result<Vec<_>, NulError>>()?;
+        .collect::<Result<Vec<_>, String>>()?;
     Ok((
         recent
             .into_iter()
-            .map(|(entry, address)| AddressBalanceChangeEntryFFI::from_entry(entry, address))
+            .map(|(entry, address, bech32m)| {
+                AddressBalanceChangeEntryFFI::from_entry(entry, address, bech32m)
+            })
             .collect(),
         compacted
             .into_iter()
-            .map(|(entry, address)| {
-                CompactedAddressBalanceChangeEntryFFI::from_entry(entry, address)
+            .map(|(entry, address, bech32m)| {
+                CompactedAddressBalanceChangeEntryFFI::from_entry(entry, address, bech32m)
             })
             .collect(),
     ))
@@ -287,6 +298,29 @@ mod tests {
                 compacted_count,
             )
         };
+    }
+
+    #[test]
+    fn should_fail_rather_than_drop_a_p2pqkh_address_from_the_history() {
+        let history = AddressBalanceHistory {
+            network: Network::Testnet,
+            recent: vec![AddressBalanceChangeEntry {
+                block_height: 12,
+                address: PlatformAddress::P2pkh([7; 20]),
+                change: AddressBalanceChange::Added(400),
+            }],
+            compacted: vec![CompactedAddressBalanceChangeEntry {
+                start_block_height: 1,
+                end_block_height: 5,
+                address: PlatformAddress::P2pqkh([9; 32]),
+                change: CompactedAddressBalanceChange::SetFinal(50),
+            }],
+            proved_height: 12,
+        };
+
+        let error =
+            balance_history_into_ffi(history).expect_err("a P2pqkh address cannot be marshalled");
+        assert_eq!(error, P2PQKH_NOT_REPRESENTABLE);
     }
 
     #[test]

@@ -1,18 +1,19 @@
 # Platform Addresses
 
-Dash Platform has its own address system, independent of the legacy Base58Check addresses used on the Core chain. Platform addresses use **Bech32m** encoding (BIP-350), following the specification in **DIP-0018**. There are three address types: two transparent and one shielded.
+Dash Platform has its own address system, independent of the legacy Base58Check addresses used on the Core chain. Platform addresses use **Bech32m** encoding (BIP-350), following the specification in **DIP-0018**. There are four address types: three transparent and one shielded. One of the transparent types, P2PQKH, is post-quantum and exists from protocol version 16.
 
 If you are coming from Bitcoin or Dash Core, the key mental shift is this: platform addresses are not derived from a single private key via a single algorithm. They are typed containers for a hash or a public key, unified under a single encoding scheme with a shared human-readable prefix.
 
-## The Three Address Types
+## The Four Address Types
 
 | Type | Inner Data | Bech32m Type Byte | Prefix (mainnet) | Prefix (testnet) |
 |------|-----------|-------------------|-------------------|-------------------|
 | P2PKH | 20-byte pubkey hash | `0xb0` | `dash1k...` | `tdash1k...` |
 | P2SH | 20-byte script hash | `0x80` | `dash1s...` | `tdash1s...` |
+| P2PQKH | 32-byte hash of a post-quantum key | `0x00` | `dash1q...` | `tdash1q...` |
 | Orchard | 43-byte shielded address | `0x10` | `dash1z...` | `tdash1z...` |
 
-The type byte is the first byte of the Bech32m data payload. It determines how the rest of the payload is interpreted. The type bytes were chosen so that the first character after `dash1` (or `tdash1`) is a memorable letter: **k** for keys (P2PKH), **s** for scripts (P2SH), **z** for zero-knowledge (Orchard).
+The type byte is the first byte of the Bech32m data payload. It determines how the rest of the payload is interpreted, including how long it is. The type bytes were chosen so that the first character after `dash1` (or `tdash1`) is a memorable letter: **k** for keys (P2PKH), **s** for scripts (P2SH), **q** for quantum (P2PQKH), **z** for zero-knowledge (Orchard).
 
 ## PlatformAddress
 
@@ -22,10 +23,13 @@ The transparent address type is defined in `packages/rs-dpp/src/address_funds/pl
 pub enum PlatformAddress {
     P2pkh([u8; 20]),
     P2sh([u8; 20]),
+    P2pqkh([u8; 32]),   // protocol version 16
 }
 ```
 
-Two variants, both wrapping a 20-byte hash. A `P2pkh` address contains a `Hash160(compressed_pubkey)`, just like on Core. A `P2sh` address contains a `Hash160(redeem_script)`, supporting standard multisig scripts.
+A `P2pkh` address contains a `Hash160(compressed_pubkey)`, just like on Core. A `P2sh` address contains a `Hash160(redeem_script)`, supporting standard multisig scripts. Both rest on secp256k1. A `P2pqkh` address contains the SHA-256 of a post-quantum public key and is described in [Post-Quantum Addresses](#post-quantum-addresses) below.
+
+The variants are appended and never reordered: the enum is encoded by the position of its variant, in storage keys and in state transitions alike.
 
 ### Bech32m Encoding
 
@@ -40,22 +44,136 @@ Encoding produces addresses like:
 - `dash1krma5z3ttj75la4m93xcndna9ullamq9y5e9n5rs` (P2PKH, mainnet)
 - `tdash1sppl5xpu70aka8nacc4kj2htflydspzkc8jtru5` (P2SH, testnet)
 
-The wire format is `type_byte || hash` -- 21 bytes total, then Bech32m-encoded with the appropriate HRP.
+The wire format is `type_byte || hash`, then Bech32m-encoded with the appropriate HRP: 21 bytes for P2PKH and P2SH, and 33 bytes for P2PQKH. The type byte says which, and a hash of another size than its type's is refused.
 
 ### Storage vs. Bech32m: Two Byte Schemes
 
 There is an important distinction between how addresses are encoded for users and how they are serialized for storage. The Bech32m type bytes (`0xb0`, `0x80`) are *not* the same as the bincode variant indices (`0x00`, `0x01`) used in GroveDB keys:
 
-| Context | P2PKH byte | P2SH byte |
-|---------|-----------|-----------|
-| Bech32m (user-facing) | `0xb0` | `0x80` |
-| Bincode (storage/wire) | `0x00` | `0x01` |
+| Context | P2PKH byte | P2SH byte | P2PQKH byte |
+|---------|-----------|-----------|-------------|
+| Bech32m (user-facing) | `0xb0` | `0x80` | `0x00` |
+| Bincode (storage/wire) | `0x00` | `0x01` | `0x02` |
 
-This matters when you encounter raw bytes. If the leading byte is `0xb0` or `0x80`, you are looking at a Bech32m payload. If it is `0x00` or `0x01`, it is bincode-serialized. The `to_bytes()` method produces bincode format; `to_bech32m_string()` produces the user-facing string.
+This matters when you encounter raw bytes, because `0x00` means P2PQKH in one scheme and P2PKH in the other: bytes do not say which scheme they are in, so know where they came from. The `to_bytes()` method produces bincode format; `to_bech32m_string()` produces the user-facing string.
+
+`from_bytes()` reads the address its type byte names and ignores whatever follows it. Bytes that come from outside and are meant as one address (an address a client hands in to be paid, a JSON or value form) are read with `from_bytes_exact()`, which refuses any other length than the address's own, so that 33 bytes under type byte `0x00` are not silently read as a P2PKH address of their first 21.
 
 ### Conversion to Core Addresses
 
-`PlatformAddress` can be converted to and from `dashcore::Address`, the type used by the Core chain RPC client. This allows the platform layer to interoperate with Core's address format when needed -- for example, when processing withdrawals that ultimately create Core chain transactions.
+A P2PKH or a P2SH `PlatformAddress` can be converted to and from `dashcore::Address`, the type used by the Core chain RPC client. This allows the platform layer to interoperate with Core's address format when needed -- for example, when processing withdrawals that ultimately create Core chain transactions. Dash Core has no address of a post-quantum key, so `to_address_with_network()` returns `None` for a P2PQKH address.
+
+## Post-Quantum Addresses
+
+A platform address is a reusable account: a balance and a nonce. After its first spend its public key is known, and from then on everything a P2PKH or P2SH address holds or later receives rests on secp256k1 alone. Their 20-byte hash also gives only about 80 bits against a quantum preimage search. From protocol version 16 the `P2pqkh` address type has neither weakness.
+
+### The address
+
+The address is 32 bytes:
+
+```
+tagged_hash("DASH_PLATFORM_P2PQKH", key_type || public_key)
+
+tagged_hash(tag, message) = SHA-256(SHA-256(tag) || SHA-256(tag) || message)
+```
+
+- It is a tagged hash as BIP-340 defines one, the construction the Dash and Bitcoin libraries already carry (`dashcore::hashes::sha256t`), so a wallet or a hardware signer computes an address with a function it has. The tag keeps the hash apart from every other hash of the same key: the data of an `ML_DSA_65_HASH256` identity key is the plain SHA-256 of an ML-DSA-65 public key, and an address is never equal to one. The two hashes of the tag fill one SHA-256 block, which is a constant, so the tag costs nothing to hash.
+- `key_type` is the number of the key type as one byte: 5 for `ML_DSA_65` (FIPS 204) or 8 for `SLH_DSA_SHA2_128S` (FIPS 205). No other key type is taken: a key encapsulation key signs nothing, a classical key is what the address type replaces, and a hash of a key is not a key.
+- `public_key` is the encoded public key, 1,952 bytes for ML-DSA-65 and 32 for SLH-DSA-SHA2-128s.
+
+Because the key type is inside the hash, the one address type covers both schemes and any scheme added later, and the same bytes under two key types are two addresses. A 32-byte hash gives 128 bits against a quantum preimage search and against collisions.
+
+`AddressPublicKey` in `packages/rs-dpp/src/address_funds/address_public_key.rs` is the one place that says which key types an address may use, computes the hash, and signs and verifies witnesses.
+
+Two addresses to check an implementation against:
+
+| Key | Address hash |
+|-----|--------------|
+| `SLH_DSA_SHA2_128S`, a public key of 32 bytes `0x09` | `9177e23c0f743bcd37c0890ff506d49e90387931801752ba4d694fdfcfa9c704` |
+| `ML_DSA_65`, the key of the seed of 32 bytes `0x07` | `242a6c460cd1e07c347582b1882defe9dbaed9ab0497e546dd9fd19799f16eb6` |
+
+### Witnesses
+
+A signature of these schemes does not give the public key back, as an ECDSA signature does, so a witness has two forms:
+
+```rust
+pub enum AddressWitness {
+    // ...
+    P2pqkh {
+        key_type: KeyType,
+        public_key: BinaryData,
+        signature: BinaryData,
+        store_public_key: bool,
+    },
+    P2pqkhStoredKey {
+        key_type: KeyType,
+        signature: BinaryData,
+    },
+}
+```
+
+| Form | Carries | Valid | Size with ML-DSA-65 | Size with SLH-DSA-SHA2-128s |
+|------|---------|-------|---------------------|-----------------------------|
+| `P2pqkh` | key type, public key, signature, flag | always | 5,270 bytes | 7,895 bytes |
+| `P2pqkhStoredKey` | key type, signature | once the key is stored for the address | 3,314 bytes | 7,861 bytes |
+
+`P2pqkh` is verified by hashing the key type and the key to the address, then verifying the signature. `P2pqkhStoredKey` is verified with the key stored for the address; it names the key type so that the size of the signature, the verification fee and the emergency switch of the scheme are known before anything is read, and a witness that names another type than the stored key's is refused. For SLH-DSA-SHA2-128s the short form saves 34 bytes of 7,895, so it is rarely worth storing that key.
+
+### What a witness signs
+
+A witness signs the transition's signable bytes as they are, with nothing hashed beforehand, under a context string (the `ctx` of FIPS 204 and FIPS 205) that names the form of the witness:
+
+| Form | Context string |
+|------|----------------|
+| `P2pqkh`, `store_public_key` false | `DASH_PLATFORM_ADDRESS` |
+| `P2pqkh`, `store_public_key` true | `DASH_PLATFORM_ADDRESS_STORE_KEY` |
+| `P2pqkhStoredKey` | `DASH_PLATFORM_ADDRESS_STORED_KEY` |
+
+The context string does two things. An identity key of the same key pair signs under the empty context string (`ML_DSA_65`, `SLH_DSA_SHA2_128S`) or under `ML_DSA_65_HASH256`, so a signature made for an identity does not verify as a witness, and a witness does not verify as an identity's signature. And it binds the form: the witnesses of a transition are not part of its signable bytes, so whoever relays a transition can rewrite them. Without the binding a relayer could set `store_public_key` on a witness that did not ask and make the spender pay for storage. With it, a witness whose flag was changed, or that was rewritten from one form into another, does not verify.
+
+### The stored key
+
+A spender asks for the key to be stored by setting `store_public_key` on a `P2pqkh` witness. When the transition is applied, the key is written to a tree of its own beside the balances:
+
+```
+AddressBalances /
+    "c" (clear addresses)  -- address -> nonce and balance
+    "k" (public keys)      -- address -> key type (1 byte) || public key
+```
+
+The key is not kept inside the balance element because that element is rewritten on every balance change and travels in every balance proof.
+
+- **Opt-in.** An address that never sets the flag never pays for storage and has no key in state.
+- **Paid once, as part of the fee.** Storing a key is charged as the storage it takes, about 2,000 bytes for ML-DSA-65 (58,320,000 credits). A spend that cannot pay it is refused without a fee, as any spend that cannot pay its fee is. The storage is added to the fee of the transition and taken as its `fee_strategy` says, like every other part of the fee. Only the owner of an address can ask for its key to be stored, since the request is bound by the signature, but a witness is not part of what the other inputs sign. So in a transition whose inputs belong to more than one owner, the one the fee strategy charges pays for a key another owner asked to store: whoever agrees to pay the fee of such a transition budgets one stored key for each `P2pqkh` input that has none.
+- **Written once.** A request for an address that already has a stored key writes nothing and charges no storage. It is not an error, so a wallet that does not know whether its key is stored can ask again. It does have to hold the storage of the key each time it asks: a transition is admitted on an estimate that reads no state and counts the write, and one that cannot cover it is refused without a fee. A wallet that knows its key is stored leaves the request out, or sends the short witness.
+- **Bound to its address.** Drive writes a key only under the address it hashes to, and refuses any other as an internal error. A short witness is verified with the stored key without hashing it again, which is what makes it cheaper, so that write is the one place the binding is checked.
+- **Never removed.** A stored key outlives the credits of its address: an address spent to nothing keeps its key and its nonce, and spends without the key again once it is funded.
+
+`Drive::prove_address_public_keys` proves the stored key of each of a set of addresses, or that it has none, and `Drive::verify_address_public_keys` verifies the proof and holds each key to the address it is stored under. A balance proof is a proof of the other tree and is unchanged.
+
+### How a short witness is checked
+
+A witness that carries its key is checked from the transition alone. One that leaves the key out cannot be: generation 1 of the witness check (`validate_address_witnesses`, protocol version 16) first reads the stored keys of the inputs that need one, at most `max_address_inputs` of them, and then verifies every witness. Check tx does the same. A witness for an address with no stored key, naming another key type, of a key that is not the address's, or that does not verify, is refused without a fee, as every witness that does not verify is. What a node spends before it can refuse such a transition is one stored-key read and one signature verification per input, the same exposure an identity-signed transition has, whose key is also read before its signature is verified.
+
+### Fees
+
+| What | Fee |
+|------|-----|
+| One ML-DSA-65 signature verification | `verify_signature_ml_dsa_65`, 100,000 credits |
+| One SLH-DSA-SHA2-128s signature verification | `verify_signature_slh_dsa_sha2_128s`, 75,000 credits |
+| Hashing a carried key to the address | SHA-256 by its blocks: 31 blocks, 155,100 credits, for ML-DSA-65; 1 block, 5,100 credits, for SLH-DSA-SHA2-128s |
+| Reading a stored key | `fetch_address_public_key_processing_cost`, 10,000 credits |
+| Asking for a key to be stored | the storage it takes, once, and the hash of the key to its address that Drive does before it writes, by its blocks again (155,100 credits for ML-DSA-65), on every request, also when the key is stored already |
+
+A witness that carries an ML-DSA-65 key therefore costs 255,100 credits to check and one that uses the stored key 110,000. These schemes hash the message themselves, so no hash of the signable bytes is charged, as one is for an ECDSA witness.
+
+### Emergency switches
+
+A spend from a `P2pqkh` address is gated by the switch of the key type its witness names (`KeyTypeMlDsa65`, `KeyTypeSlhDsaSha2128s`), the same switch that gates identity keys of that type. `PlatformAddressSpends` gates spends from P2PKH and P2SH addresses alone, so the ECDSA addresses can be stopped while their credits move to post-quantum ones. See [Emergency Switches](../architecture/emergency-switches.md).
+
+### Before protocol version 16
+
+A transition that names a `P2pqkh` address, as an input or as anything it pays to, or that carries one of the two witnesses, is not active before protocol version 16 (`StateTransition::active_version_range`): it is refused while it is decoded, without a fee, as software that predates the address type refuses bytes it cannot decode. That is also what keeps the address type out of state before 16.
 
 ## OrchardAddress
 
@@ -126,6 +244,8 @@ pub enum AddressWitness {
         signatures: Vec<BinaryData>,
         redeem_script: BinaryData,
     },
+    P2pqkh { /* ... */ },          // protocol version 16, see Post-Quantum Addresses
+    P2pqkhStoredKey { /* ... */ }, // protocol version 16
 }
 ```
 
@@ -158,10 +278,12 @@ pub struct AddressWitnessVerificationOperations {
     pub pubkey_hash_verifications: u16,
     pub script_hash_verifications: u16,
     pub signable_bytes_len: usize,
+    pub keyed_signature_verifications: BTreeMap<KeyType, u16>,
+    pub public_key_hash_blocks: u16,
 }
 ```
 
-These counts feed into the fee system. A P2PKH witness costs one ECDSA verification. An M-of-N multisig costs N verifications (all public keys are checked against all signatures, per Bitcoin's CHECKMULTISIG semantics).
+These counts feed into the fee system. A P2PKH witness costs one ECDSA verification. An M-of-N multisig costs N verifications (all public keys are checked against all signatures, per Bitcoin's CHECKMULTISIG semantics). A P2PQKH witness costs one verification of its scheme and, when it carries its key, the SHA-256 blocks of hashing the key to the address.
 
 ## How Addresses Are Used in Shielded Transitions
 
@@ -261,7 +383,7 @@ The three transitions that only create notes bind something for a different reas
 
 Each of these bundles therefore binds a kind tag and its owner, the thing that funds it and that a third party cannot authorize:
 
-- **Shield**: the SHA-256 of its input addresses, each in its 21-byte encoding (`PlatformAddress::to_bytes`), in the order the transition serializes its inputs. The nonces and contributed amounts are not included: the owner says who funds the bundle, not which transition carries it.
+- **Shield**: the SHA-256 of its input addresses, each in its storage encoding (`PlatformAddress::to_bytes`, 21 bytes for a P2PKH or a P2SH address and 33 for a P2PQKH address), in the order the transition serializes its inputs. The nonces and contributed amounts are not included: the owner says who funds the bundle, not which transition carries it.
 - **Shield From Identity**: the identity id.
 - **Shield From Asset Lock**: the asset lock identifier, the double SHA-256 of the locked 36-byte outpoint (the same value an identity created from that lock would get as its id; the tag keeps the two apart). Because a successful shield consumes the whole lock, a bundle bound to it can land at most once, even when its own sender resubmits it. Binding only the transaction id would not do this, and would let the holder of another credit output of the same lock transaction lift the bundle.
 
@@ -328,7 +450,9 @@ The nullifier is stored alongside the note (rather than separately) specifically
 - Always bind transparent fields into the platform sighash. Forgetting to include the output address in an unshield transition would be a critical vulnerability.
 
 **Do not:**
-- Mix up Bech32m type bytes (`0xb0`, `0x80`, `0x10`) with bincode variant bytes (`0x00`, `0x01`). They serve different purposes and are not interchangeable.
+- Mix up Bech32m type bytes (`0xb0`, `0x80`, `0x00`, `0x10`) with bincode variant bytes (`0x00`, `0x01`, `0x02`). They serve different purposes and are not interchangeable, and `0x00` appears in both with a different meaning.
+- Assume an address is 21 bytes. A P2PQKH address is 33. Read bytes from outside with `from_bytes_exact()`.
+- Sign a P2PQKH witness under another context string than its form's, or reuse a signature made for one form in another. It will not verify.
 - Assume Orchard addresses are interoperable with Zcash. The encoding differs (no F4Jumble, no Unified Address wrapper).
 - Use non-standard scripts in P2SH addresses. Only bare multisig (`OP_M ... OP_N OP_CHECKMULTISIG`) is supported.
 - Store or transmit the raw spending key. Use the Incoming Viewing Key for scanning and the Full Viewing Key for read-only wallet recovery.

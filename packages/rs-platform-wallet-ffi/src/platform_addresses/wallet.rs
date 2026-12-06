@@ -137,19 +137,31 @@ pub unsafe extern "C" fn platform_address_wallet_addresses_with_balances(
 
     let option = PLATFORM_ADDRESS_WALLET_STORAGE.with_item(handle, |wallet| {
         let balances = runtime().block_on(wallet.addresses_with_balances());
+        // The wallet's own addresses are all P2pkh; a P2pqkh one fails the
+        // call rather than being dropped from the list.
         balances
             .into_iter()
-            .map(|(address, balance)| AddressBalanceEntryFFI {
-                address: address.into(),
-                balance,
-                nonce: 0,
-                account_index: 0,
-                address_index: 0,
-                as_of_height: 0,
+            .map(|(address, balance)| {
+                Ok(AddressBalanceEntryFFI {
+                    address: PlatformAddressFFI::try_from(address)?,
+                    balance,
+                    nonce: 0,
+                    account_index: 0,
+                    address_index: 0,
+                    as_of_height: 0,
+                })
             })
-            .collect::<Vec<_>>()
+            .collect::<Result<Vec<_>, &'static str>>()
     });
-    let entries = unwrap_option_or_return!(option);
+    let entries = match unwrap_option_or_return!(option) {
+        Ok(entries) => entries,
+        Err(error) => {
+            return PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorSerialization,
+                error,
+            )
+        }
+    };
     *out_count = entries.len();
     if entries.is_empty() {
         *out_entries = std::ptr::null_mut();

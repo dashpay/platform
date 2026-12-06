@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod p2pqkh_tests;
 mod tests;
 mod transform_into_action;
 

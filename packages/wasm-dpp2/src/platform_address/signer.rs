@@ -81,7 +81,7 @@ impl PlatformAddressSignerWasm {
         for (addr, key) in &self.private_keys {
             let entry = js_sys::Object::new();
             let addr_inner: PlatformAddress = (*addr).into();
-            let hash_array = js_sys::Uint8Array::from(addr_inner.hash().as_slice());
+            let hash_array = js_sys::Uint8Array::from(addr_inner.hash());
             let key_bytes = key.to_bytes();
             let key_array = js_sys::Uint8Array::from(key_bytes.as_slice());
             js_sys::Reflect::set(&entry, &JsValue::from_str("addressHash"), &hash_array)
@@ -126,6 +126,10 @@ impl Signer<PlatformAddress> for PlatformAddressSignerWasm {
             PlatformAddress::P2pkh(_) => Ok(AddressWitness::P2pkh { signature }),
             PlatformAddress::P2sh(_) => Err(ProtocolError::Generic(
                 "P2SH addresses not supported for signing".to_string(),
+            )),
+            // This signer holds ECDSA keys, which it derives P2PKH addresses from.
+            PlatformAddress::P2pqkh(_) => Err(ProtocolError::Generic(
+                "P2PQKH addresses not supported for signing".to_string(),
             )),
         }
     }

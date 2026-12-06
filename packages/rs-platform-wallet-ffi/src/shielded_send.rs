@@ -124,7 +124,7 @@ unsafe fn parse_optional_platform_address(
         ));
     }
     let bytes = std::slice::from_raw_parts(ptr, len);
-    match PlatformAddress::from_bytes(bytes) {
+    match PlatformAddress::from_bytes_exact(bytes) {
         Ok(addr) => Ok(Some(addr)),
         Err(e) => Err(PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorInvalidParameter,
