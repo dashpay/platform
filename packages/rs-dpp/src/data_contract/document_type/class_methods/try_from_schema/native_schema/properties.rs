@@ -127,7 +127,13 @@ impl Checker<'_> {
             "items" => self.array_item(value),
             "encryptedFor" => self.encrypted_for(value),
             "refersTo" => self.refers_to(value),
-            "contains" => self.compiled_patterns(value),
+            // Any schema, as the meta-schema admits one: the compile that follows the
+            // meta-schema's rules checks one it reaches (`compile.rs`), which reaches a
+            // definition of the contract's `$defs` only through a reference an
+            // `unevaluatedProperties` follows; protocol version 15's rules hold its patterns
+            // here
+            "contains" if self.admits_protocol_15_grammar() => self.compiled_patterns(value),
+            "contains" => Ok(()),
             "const" => Ok(()),
             "additionalProperties" => {
                 self.boolean(value)?;

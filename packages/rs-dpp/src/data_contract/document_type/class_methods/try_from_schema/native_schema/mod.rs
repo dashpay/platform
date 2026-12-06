@@ -37,7 +37,10 @@
 //! naming its target through the referring document, `documentTypeRequirements`, a contest
 //! decided by a vote among documents, the `sys.tokens.decimals` function, a `countOf` or
 //! `sumOf` filter matching any element of an array (`{ "in": path }`) and the `canBeErased`
-//! key). It then refuses what compiling the schema refused ([`compile`]).
+//! key). Nor does it compile the patterns of a schema the meta-schema leaves unchecked, a
+//! `contains` or a system property's: it then refuses what compiling the schema refused
+//! ([`compile`]), which reaches a definition of the contract's `$defs` only through a
+//! reference an `unevaluatedProperties` follows.
 //!
 //! [`JsonSchemaError`]: crate::consensus::basic::json_schema_error::JsonSchemaError
 
@@ -58,7 +61,9 @@ use num_cmp::NumCmp;
 use platform_value::Value;
 use platform_version::version::PlatformVersion;
 use serde_json::{json, Map as JsonMap, Number as JsonNumber, Value as JsonValue};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::hash::{Hash, Hasher};
 
 mod compile;
 mod constraints;
@@ -917,6 +922,30 @@ fn unexpected_keys<'m>(map: &'m JsonMap<String, JsonValue>, allowed: &[&str]) ->
         .collect()
 }
 
+/// The keys of `first` followed by those of `then`, as one list, for a check that admits the
+/// keys of an earlier list and those a later protocol version adds to it. `N` must be the
+/// length of both together.
+const fn concatenated<const A: usize, const B: usize, const N: usize>(
+    first: [&'static str; A],
+    then: [&'static str; B],
+) -> [&'static str; N] {
+    assert!(
+        A + B == N,
+        "a concatenated list is as long as its parts together"
+    );
+    let mut keys = [""; N];
+    let mut index = 0;
+    while index < A {
+        keys[index] = first[index];
+        index += 1;
+    }
+    while index < N {
+        keys[index] = then[index - A];
+        index += 1;
+    }
+    keys
+}
+
 /// How many items the meta-schema check compared pairwise for `uniqueItems`; it compared a
 /// longer list by each item's JSON value and form.
 const UNIQUE_ITEMS_PAIRWISE_LIMIT: usize = 15;
@@ -929,16 +958,84 @@ const UNIQUE_ITEMS_PAIRWISE_LIMIT: usize = 15;
 pub(in crate::data_contract) fn unique_as_the_meta_schema_check_compared(
     items: &[JsonValue],
 ) -> bool {
-    let pairwise = items.len() <= UNIQUE_ITEMS_PAIRWISE_LIMIT;
-    items.iter().enumerate().all(|(index, item)| {
-        items.iter().skip(index + 1).all(|other| {
-            if pairwise {
-                !equal_json(item, other)
+    if items.len() <= UNIQUE_ITEMS_PAIRWISE_LIMIT {
+        return items.iter().enumerate().all(|(index, item)| {
+            items
+                .iter()
+                .skip(index + 1)
+                .all(|other| !equal_json(item, other))
+        });
+    }
+    // The first repeat ends the check; the value and form, not the hash, decides what repeats
+    let mut seen = HashSet::with_capacity(items.len());
+    items.iter().all(|item| seen.insert(JsonForm(item)))
+}
+
+/// An item of a list [`unique_as_the_meta_schema_check_compared`] holds past
+/// [`UNIQUE_ITEMS_PAIRWISE_LIMIT`]: equal to another as [`same_json_form`] says, hashed as
+/// [`hash_json_form`] hashes it.
+struct JsonForm<'a>(&'a JsonValue);
+
+impl PartialEq for JsonForm<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        same_json_form(self.0, other.0)
+    }
+}
+
+impl Eq for JsonForm<'_> {}
+
+impl Hash for JsonForm<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        hash_json_form(self.0, state);
+    }
+}
+
+/// Hashes `value` so that two values [`same_json_form`] holds alike hash alike: numbers by
+/// their reading and value, floats bit for bit, an object's entries in any order.
+fn hash_json_form<H: Hasher>(value: &JsonValue, state: &mut H) {
+    match value {
+        JsonValue::Null => state.write_u8(0),
+        JsonValue::Bool(value) => {
+            state.write_u8(1);
+            value.hash(state);
+        }
+        JsonValue::Number(number) => {
+            state.write_u8(2);
+            if number.is_f64() {
+                state.write_u8(2);
+                number.as_f64().map(f64::to_bits).hash(state);
+            } else if let Some(number) = number.as_u64() {
+                state.write_u8(0);
+                number.hash(state);
             } else {
-                !same_json_form(item, other)
+                state.write_u8(1);
+                number.as_i64().hash(state);
             }
-        })
-    })
+        }
+        JsonValue::String(value) => {
+            state.write_u8(3);
+            value.hash(state);
+        }
+        JsonValue::Array(items) => {
+            state.write_u8(4);
+            items.len().hash(state);
+            for item in items {
+                hash_json_form(item, state);
+            }
+        }
+        JsonValue::Object(map) => {
+            state.write_u8(5);
+            map.len().hash(state);
+            // Entries in any order: a sum of their own hashes
+            let entries = map.iter().fold(0_u64, |sum, (key, value)| {
+                let mut entry = DefaultHasher::new();
+                key.hash(&mut entry);
+                hash_json_form(value, &mut entry);
+                sum.wrapping_add(entry.finish())
+            });
+            entries.hash(state);
+        }
+    }
 }
 
 /// Whether two values are the same JSON value in the same form: numbers of one reading

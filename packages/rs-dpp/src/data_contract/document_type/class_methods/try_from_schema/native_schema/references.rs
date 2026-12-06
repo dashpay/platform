@@ -60,14 +60,18 @@ const SLOT_CONDITION_KEYS: [&str; 12] = [
     "ifThenElse",
 ];
 
-/// The keys of a `refersTo` declaration.
-const REFERS_TO_KEYS: [&str; 15] = [
+/// The keys of a `refersTo` declaration under protocol version 15's rules: meta-schema v3's,
+/// and the one protocol version 15 adds.
+const REFERS_TO_KEYS: [&str; 15] =
+    concatenated(META_SCHEMA_V3_REFERS_TO_KEYS, ["documentTypeRequirements"]);
+
+/// The keys meta-schema v3 admits in a `refersTo` declaration.
+const META_SCHEMA_V3_REFERS_TO_KEYS: [&str; 14] = [
     "type",
     "anyOf",
     "allOf",
     "contractId",
     "documentType",
-    "documentTypeRequirements",
     "contractRequirements",
     "keyIdProperty",
     "identityProperty",
@@ -86,12 +90,7 @@ impl Checker<'_> {
         if self.admits_protocol_15_grammar() {
             self.closed(map, &REFERS_TO_KEYS)?;
         } else {
-            // `documentTypeRequirements` joined the keys with protocol version 15
-            let meta_schema_keys: Vec<&str> = REFERS_TO_KEYS
-                .into_iter()
-                .filter(|key| *key != "documentTypeRequirements")
-                .collect();
-            self.closed(map, &meta_schema_keys)?;
+            self.closed(map, &META_SCHEMA_V3_REFERS_TO_KEYS)?;
         }
         let has = |key: &str| map.contains_key(key);
         if has("anyOf") || has("allOf") {

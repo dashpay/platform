@@ -35,6 +35,10 @@ use url::Url;
 /// root by.
 const ROOT_URL: &str = "json-schema:///";
 
+/// The scheme of [`ROOT_URL`]. A schema whose base URI has it is compiled under [`ROOT_URL`]
+/// itself ([`compilation_base`]).
+const ROOT_SCHEME: &str = "json-schema";
+
 /// The formats the crate checked under draft 2020-12, the only ones a schema may name.
 const KNOWN_FORMATS: [&str; 10] = [
     "date",
@@ -159,6 +163,17 @@ impl Refusal {
 
 type Compiled = Result<(), Refusal>;
 
+/// The base URI a schema whose base URI is `url` is compiled under, which a reference made in it
+/// is read against: `url`, or [`ROOT_URL`] where `url` has the root's scheme, as a relative `$id`
+/// beneath the root gives it. Naming a schema by its `$id` keeps the URL as joined.
+fn compilation_base(url: Url) -> Result<Url, Refusal> {
+    if url.scheme() == ROOT_SCHEME {
+        Url::parse(ROOT_URL).map_err(|error| Refusal::url(ROOT_URL, error))
+    } else {
+        Ok(url)
+    }
+}
+
 /// The `$id` of `value`, when it is an object naming one as a string.
 fn id_of(value: &JsonValue) -> Option<&str> {
     value.as_object()?.get("$id")?.as_str()
@@ -178,7 +193,7 @@ fn compile(root: &JsonValue) -> Compiled {
         compiled: HashSet::new(),
         compiled_unevaluated: HashSet::new(),
     }
-    .schema(root, &scope)
+    .schema(root, &compilation_base(scope)?)
 }
 
 /// Names each object of `value` holding an `$id`, outside an `enum` or a `const`, by that
@@ -247,7 +262,9 @@ impl<'a> Compile<'a> {
                 let joined;
                 let base = match id_of(value) {
                     Some(id) => {
-                        joined = base.join(id).map_err(|error| Refusal::url(id, error))?;
+                        joined = compilation_base(
+                            base.join(id).map_err(|error| Refusal::url(id, error))?,
+                        )?;
                         &joined
                     }
                     None => base,
@@ -519,6 +536,7 @@ impl<'a> Compile<'a> {
                 .join(reference)
                 .map_err(|error| Refusal::url(reference, error))?;
             let (scope, resolved) = self.resolve(&url, reference)?;
+            let scope = compilation_base(scope)?;
             if let Some(target) = resolved.as_object() {
                 let target_unevaluated = of_unevaluated(target, unevaluated);
                 let place = (

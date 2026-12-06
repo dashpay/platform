@@ -10,18 +10,23 @@ use super::tests::{
     GENERATED_KEYS,
 };
 use super::{
-    check_document_type_schema_as_meta_schema_v3, unique_as_the_meta_schema_check_compared,
+    check_document_type_schema_as_meta_schema_v3, same_json_form,
+    unique_as_the_meta_schema_check_compared,
 };
 use crate::consensus::codes::ErrorWithCode;
 use crate::data_contract::document_type::schema::validate_max_depth;
 use crate::data_contract::document_type::validator::StatelessJsonSchemaLazyValidator;
 use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
+use crate::data_contract::serialized_version::DataContractInSerializationFormat;
+use crate::data_contract::DataContract;
 use crate::ProtocolError;
-use platform_value::Value;
+use platform_value::{Identifier, Value};
 use platform_version::version::PlatformVersion;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
+use std::collections::BTreeMap;
 
 /// What a check or a registration came to: the verdict and the error code, which a block's
 /// results hold, or an error that is not a consensus error.
@@ -743,6 +748,8 @@ fn generated_keyword(rng: &mut StdRng, keyword: &str, depth: usize) -> JsonValue
                 json!("#/$defs"),
                 json!("#/properties/$createdAt"),
                 json!("#/nothing"),
+                json!("#/additionalProperties"),
+                json!("#/$schema"),
             ],
         ),
         "$id" => pick(
@@ -754,6 +761,7 @@ fn generated_keyword(rng: &mut StdRng, keyword: &str, depth: usize) -> JsonValue
                 json!("urn:a:b"),
                 json!("mailto:a"),
                 json!("relative"),
+                json!("sub/"),
             ],
         ),
         "additionalItems"
@@ -885,4 +893,210 @@ fn should_refuse_generated_schemas_as_compiling_them_did() {
     );
     assert!(tally.refused > 1000, "{tally:?}");
     assert!(tally.admitted > 500, "{tally:?}");
+}
+
+// ---- pinned cases: the schema check alone, the document type and the contract ----
+
+/// The registration of a contract holding `case`'s document type alone, from its serialized
+/// form with full validation, as a node registers one.
+fn contract_registration(case: &Case, platform_version: &PlatformVersion) -> Option<Outcome> {
+    let schema_defs = case.schema_defs()?;
+    let format = DataContractInSerializationFormat::V1(DataContractInSerializationFormatV1 {
+        id: case.contract_id,
+        config: case.config.clone(),
+        version: 1,
+        owner_id: Identifier::new([2; 32]),
+        schema_defs,
+        document_schemas: BTreeMap::from([(case.name.clone(), Value::from(case.schema.clone()))]),
+        created_at: None,
+        updated_at: None,
+        created_at_block_height: None,
+        updated_at_block_height: None,
+        created_at_epoch: None,
+        updated_at_epoch: None,
+        groups: BTreeMap::new(),
+        tokens: case.tokens.clone(),
+        keywords: Vec::new(),
+        description: None,
+    });
+    Some(outcome(DataContract::try_from_platform_versioned(
+        format,
+        true,
+        &mut vec![],
+        platform_version,
+    )))
+}
+
+/// What the crate (`check_document_type_schema` 0) gave `case` at protocol version 14: its
+/// schema check alone, the document type's registration and the contract's, after asserting
+/// the native check (2) gives each of them too.
+fn pinned(case: &Case) -> [Outcome; 3] {
+    let root = case
+        .root(protocol_14())
+        .unwrap_or_else(|| panic!("{}: expected a root", case.origin));
+    assert!(
+        reaches_the_schema_check(&root),
+        "{}: {:?}",
+        case.origin,
+        validate_max_depth(&root, protocol_14()).map(|result| result.errors)
+    );
+    let (expected_check, actual_check) = checks(&root);
+    assert_eq!(
+        actual_check, expected_check,
+        "{}: the schema check",
+        case.origin
+    );
+    let mut found = [expected_check, Outcome::Admitted, Outcome::Admitted];
+    for (slot, register) in [
+        (
+            1,
+            registration as fn(&Case, &PlatformVersion) -> Option<Outcome>,
+        ),
+        (2, contract_registration),
+    ] {
+        let (Some(expected), Some(actual)) = (
+            register(case, &protocol_14_with(0)),
+            register(case, &protocol_14_with(2)),
+        ) else {
+            panic!("{}: expected definitions", case.origin);
+        };
+        assert_eq!(actual, expected, "{}: registration {slot}", case.origin);
+        found[slot] = expected;
+    }
+    found
+}
+
+/// A document type of one string property and no definitions, with `change` made to its
+/// schema.
+fn plain_with(what: &str, change: impl FnOnce(&mut JsonValue)) -> Case {
+    let mut case = written_with(what, |schema| {
+        *schema = json!({
+            "type": "object",
+            "properties": { "label": { "type": "string", "maxLength": 10, "position": 0 } },
+            "additionalProperties": false,
+        });
+        change(schema);
+    });
+    case.defs = None;
+    case
+}
+
+#[test]
+fn should_resolve_a_reference_beneath_a_relative_id_from_the_document_root() {
+    // A relative `$id` names the schema holding it, but leaves the base of a reference made
+    // in it at the document's root, where a fragment is read
+    for (id, reference) in [
+        ("relative", "#/additionalProperties"),
+        ("sub/schema", "#/additionalProperties"),
+        ("sub/", "#/$schema"),
+        ("#anchor", "#/additionalProperties"),
+    ] {
+        let case = plain_with(&format!("a reference beneath $id {id}"), |schema| {
+            *first_property(schema) = byte_array_containing(json!({
+                "$id": id,
+                "unevaluatedProperties": false,
+                "$ref": reference,
+            }));
+        });
+        let [check, ..] = pinned(&case);
+        assert_eq!(check, Outcome::Admitted, "{}", case.origin);
+    }
+    // Under an absolute `$id`, the reference is read in the schema it names, as before
+    let case = plain_with("a reference beneath an absolute $id", |schema| {
+        *first_property(schema) = byte_array_containing(json!({
+            "$id": "https://example.com/item",
+            "unevaluatedProperties": false,
+            "$ref": "#/additionalProperties",
+        }));
+    });
+    let [check, ..] = pinned(&case);
+    assert_eq!(check, Outcome::Refused(10101), "{}", case.origin);
+}
+
+#[test]
+fn should_leave_the_patterns_of_a_contains_to_the_compile_that_reaches_them() {
+    let contains_a_broken_pattern = byte_array_containing(json!({ "pattern": "(" }));
+    // In a definition nothing refers to, the compile never reaches it
+    let mut unused = plain_with("a broken pattern in an unused definition", |_| {});
+    let mut definition = contains_a_broken_pattern.clone();
+    if let Some(definition) = definition.as_object_mut() {
+        definition.remove("position");
+    }
+    let mut defs = unused
+        .defs
+        .clone()
+        .and_then(|defs| defs.as_object().cloned())
+        .unwrap_or_default();
+    defs.insert("unused".to_string(), definition);
+    unused.defs = Some(JsonValue::Object(defs));
+    let [check, ..] = pinned(&unused);
+    assert_eq!(check, Outcome::Admitted, "{}", unused.origin);
+    // On a property of the document, and on a system property, it compiles and is refused
+    let used = plain_with("a broken pattern in a property", |schema| {
+        *first_property(schema) = contains_a_broken_pattern.clone();
+    });
+    assert_eq!(pinned(&used)[0], Outcome::Refused(10101), "{}", used.origin);
+    let system = plain_with("a broken pattern in a system property", |schema| {
+        schema["properties"]["$createdAt"] = json!({ "pattern": "(" });
+    });
+    assert_eq!(
+        pinned(&system)[0],
+        Outcome::Refused(10101),
+        "{}",
+        system.origin
+    );
+}
+
+#[test]
+fn should_find_a_repeat_past_15_items_as_a_scan_of_every_pair_does() {
+    let pool = [
+        json!(null),
+        json!(true),
+        json!(0),
+        json!(1),
+        json!(-1),
+        json!(1.0),
+        json!(0.0),
+        json!(-0.0),
+        json!(0.5),
+        json!("a"),
+        json!([0.0]),
+        json!([-0.0]),
+        json!([1, "a"]),
+        json!({ "a": 1, "b": [0.0] }),
+        json!({ "b": [0.0], "a": 1 }),
+        json!({ "a": 1.0, "b": [0.0] }),
+        json!({ "a": { "c": -0.0 } }),
+    ];
+    let mut rng = StdRng::seed_from_u64(1516);
+    let (mut repeats, mut uniques) = (0, 0);
+    for round in 0..20000 {
+        let length = rng.gen_range(16..40);
+        let items: Vec<JsonValue> = (0..length)
+            .map(|index| {
+                if rng.gen_bool(0.9) {
+                    json!([round, index])
+                } else {
+                    pick(&mut rng, &pool)
+                }
+            })
+            .collect();
+        let every_pair_unique = items.iter().enumerate().all(|(index, item)| {
+            items
+                .iter()
+                .skip(index + 1)
+                .all(|other| !same_json_form(item, other))
+        });
+        assert_eq!(
+            unique_as_the_meta_schema_check_compared(&items),
+            every_pair_unique,
+            "{items:?}"
+        );
+        if every_pair_unique {
+            uniques += 1;
+        } else {
+            repeats += 1;
+        }
+    }
+    assert!(repeats > 1000 && uniques > 1000, "{repeats} {uniques}");
 }
