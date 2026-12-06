@@ -159,6 +159,55 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
         XCTAssertNil(slhDsaRow.identityDerivationPath)
     }
 
+    /// Two identities can hold the same non-unique key data. The backfill
+    /// writes the breadcrumb to the row the metadata names (its identity and
+    /// key id), not to the first row holding the bytes, even when that other
+    /// row is of the same type and so would pass the path check. An item that
+    /// names no identity (`pending`) and fits more than one row writes
+    /// nothing.
+    func testBackfillWritesTheRowTheMetadataNamesWhenIdentitiesShareKeyData() throws {
+        let container = try DashModelContainer.createInMemory()
+        let seed = ModelContext(container)
+        let sharedHash = Data(repeating: 0x1A, count: 32)
+        // The other identity's row first, so it is the first row holding the
+        // bytes.
+        seed.insert(makeRow(keyId: 1, publicKeyData: sharedHash, identityId: "idOther",
+                            keychainId: "identity_privkey.other", keyType: .mlDsa65Hash256))
+        try seed.save()
+        seed.insert(makeRow(keyId: 1, publicKeyData: sharedHash, identityId: "id1",
+                            keychainId: "identity_privkey.mine", keyType: .mlDsa65Hash256))
+        try seed.save()
+        let precondition = try ModelContext(container).fetch(FetchDescriptor<PersistentPublicKey>())
+        XCTAssertEqual(precondition.first?.identityId, "idOther", "the other identity's row comes first")
+
+        let path = try KeyDerivation.identityKeyDerivationPath(
+            network: .testnet, keyType: KeyType.mlDsa65Hash256.rawValue, identityIndex: 3, keyIndex: 1)
+        let item = meta(keyId: 1, publicKey: sharedHash, identityIndex: 3, derivationPath: path,
+                        keyType: .mlDsa65Hash256)
+        XCTAssertEqual(item.identityId, "id1")
+
+        let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+        let result = handler.backfillIdentityKeyBreadcrumbs(walletId: walletId, items: [item])
+        XCTAssertEqual(result.written, 1)
+        XCTAssertEqual(result.failed, 0)
+
+        let rows = try ModelContext(container).fetch(FetchDescriptor<PersistentPublicKey>())
+        let mine = try XCTUnwrap(rows.first { $0.identityId == "id1" })
+        let other = try XCTUnwrap(rows.first { $0.identityId == "idOther" })
+        XCTAssertEqual(mine.identityDerivationPath, path)
+        XCTAssertEqual(mine.walletId, walletId)
+        XCTAssertNil(other.identityDerivationPath, "the other identity's row is left as it was")
+        XCTAssertNil(other.walletId)
+
+        // A `pending` item fits both rows' key id: ambiguous, nothing written.
+        let pending = KeychainManager.IdentityPrivateKeyMetadata(
+            identityId: "pending", keyId: 1, walletId: walletId.toHexString(),
+            identityIndex: 3, keyIndex: 1, derivationPath: path,
+            publicKey: sharedHash.toHexString(), publicKeyHash: "",
+            keyType: KeyType.mlDsa65Hash256.rawValue, purpose: 0, securityLevel: 2)
+        XCTAssertNil(PlatformWalletPersistenceHandler.backfillRow(for: pending, among: rows))
+    }
+
     /// A row whose type the wallet does not derive gets no breadcrumb from
     /// the backfill, even with the ECDSA path at its slot: Rust gives no path
     /// for a BLS key.
@@ -234,7 +283,10 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
         XCTAssertEqual(path(1), "m/9'/1'/5'/0'/5'/2'/1'")
         XCTAssertEqual(path(2), "m/9'/1'/5'/0'/8'/2'/2'")
         XCTAssertEqual(path(3), "m/9'/1'/5'/0'/9'/2'/3'")
-        XCTAssertNil(path(4), "Rust formats no path for a BLS key")
+        // The BLS row is stored, and stored without a path: unwrap it first so
+        // a dropped row cannot pass as a row without a breadcrumb.
+        let blsRow = try XCTUnwrap(rows.first { $0.keyId == 4 }, "the BLS row is stored")
+        XCTAssertNil(blsRow.identityDerivationPath, "Rust formats no path for a BLS key")
     }
 
     /// Regression: a breadcrumb backfill that lands while a Rust persister
@@ -494,7 +546,11 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
         )
         XCTAssertTrue(
             signer.canSign(identityPublicKey: mlDsaKey),
-            "and for the legacy ECDSA ask, whose sign Rust then refuses"
+            "and for the legacy bytes-only ask, which reads the row in its own type"
+        )
+        XCTAssertFalse(
+            signer.canSign(identityPublicKey: eddsaKey),
+            "the bytes-only ask reads the EdDSA row in its own type, which Rust refuses"
         )
     }
 

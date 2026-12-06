@@ -23,6 +23,60 @@ enum IdentityPrivateKeySigner {
         dash_sdk_identity_private_key_signs_key_type(keyType)
     }
 
+    /// Rust's answer to whether a private key is an identity key's
+    /// (``match(keyType:publicKey:privateKey:network:)``).
+    enum Match: Equatable, Sendable {
+        /// The private key is the key's.
+        case matches
+        /// The private key is not the key's: another key's, or not of the
+        /// size the key type takes.
+        case doesNotMatch
+        /// Whether it is the key's could not be decided (a script hash key, a
+        /// byte that is no key type, an empty buffer). Never a mismatch.
+        case cannotCheck
+    }
+
+    /// Whether `privateKey` is the private key of the identity key of the DPP
+    /// `keyType` byte whose data is `publicKey`, answered by Rust without
+    /// signing anything (`dash_sdk_identity_private_key_match`, the wallet's
+    /// one rule), for every key type a private key can belong to: the types
+    /// ``sign(data:keyType:publicKey:privateKey:network:)`` signs for are
+    /// checked as it checks them, and EdDSA, BLS and ML-KEM keys by computing
+    /// the key from the private key. Rust reads `privateKey` in place and
+    /// keeps no copy; the caller resets it.
+    static func match(
+        keyType: UInt8,
+        publicKey: Data,
+        privateKey: Data,
+        network: Network
+    ) -> Match {
+        // An empty buffer has no address to hand over; Rust answers a null
+        // pointer the same way.
+        guard !publicKey.isEmpty, !privateKey.isEmpty else { return .cannotCheck }
+        let answer = publicKey.withUnsafeBytes { publicKeyRaw -> IdentityPrivateKeyMatchFFI in
+            privateKey.withUnsafeBytes { privateKeyRaw -> IdentityPrivateKeyMatchFFI in
+                let publicKeyBytes = publicKeyRaw.bindMemory(to: UInt8.self)
+                let privateKeyBytes = privateKeyRaw.bindMemory(to: UInt8.self)
+                return dash_sdk_identity_private_key_match(
+                    keyType,
+                    publicKeyBytes.baseAddress,
+                    UInt(publicKeyBytes.count),
+                    privateKeyBytes.baseAddress,
+                    UInt(privateKeyBytes.count),
+                    network.ffiValue
+                )
+            }
+        }
+        switch answer {
+        case IDENTITY_PRIVATE_KEY_MATCH_FFI_MATCHES:
+            return .matches
+        case IDENTITY_PRIVATE_KEY_MATCH_FFI_DOES_NOT_MATCH:
+            return .doesNotMatch
+        default:
+            return .cannotCheck
+        }
+    }
+
     /// Signs `data` for the identity key of type `keyType` whose data is
     /// `publicKey`, with `privateKeyBuffer`, the private key stored for it.
     ///

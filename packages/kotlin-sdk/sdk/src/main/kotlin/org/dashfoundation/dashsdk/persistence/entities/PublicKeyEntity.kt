@@ -73,6 +73,13 @@ data class PublicKeyEntity(
      * written before schema 13, whose kind is inferred on restore.
      */
     val contractBoundsKind: Int? = null,
+    /**
+     * Where the key's private key ciphertext is stored
+     * (`privkey.<pubkeyHex>`), or null when none was ever stored for this
+     * row. A pointer, not a verdict: whether the stored private key can sign
+     * is `WalletStorage.isPrivateKeyDecryptable`'s answer, which also refuses
+     * an entry Rust found is not this key's private key.
+     */
     val privateKeyKeychainIdentifier: String? = null,
     /**
      * Derivation breadcrumb (identity index of the key's wallet slot)

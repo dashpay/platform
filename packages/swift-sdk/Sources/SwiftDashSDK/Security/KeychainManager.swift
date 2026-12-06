@@ -651,10 +651,14 @@ public final class KeychainManager: Sendable {
     }
 
     /// Delete data from the keychain by identifier
+    ///
+    /// `nonisolated` so the signer's queue can delete the one stored copy
+    /// Rust refused (`KeychainSigner.deleteStoredPrivateKeyThatDoesNotMatch`);
+    /// `SecItemDelete` is thread-safe and this type's state is `let`.
     /// - Parameter identifier: The identifier for the stored data
     /// - Returns: true if deletion succeeded or data didn't exist
     @discardableResult
-    public func deleteKeyData(identifier: String) -> Bool {
+    public nonisolated func deleteKeyData(identifier: String) -> Bool {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: serviceName,
@@ -947,12 +951,24 @@ extension KeychainManager {
     /// and this type's state is `let` — safe to call from the FFI
     /// trampoline on any Tokio worker thread.
     public nonisolated func retrieveIdentityPrivateKey(publicKeyHex: String) -> Data? {
+        retrieveIdentityPrivateKeyItem(publicKeyHex: publicKeyHex)?.data
+    }
+
+    /// ``retrieveIdentityPrivateKey(publicKeyHex:)`` with the account the
+    /// item it found is stored under, so a caller can address that one item
+    /// again (the key health check deletes exactly the stored copy Rust
+    /// refused). The same single-item query, so both find the same item.
+    /// `nil` if nothing matches. `nonisolated` for the same reason.
+    public nonisolated func retrieveIdentityPrivateKeyItem(
+        publicKeyHex: String
+    ) -> (account: String, data: Data)? {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: serviceName,
             kSecAttrLabel as String: publicKeyHex.lowercased(),
             kSecMatchLimit as String: kSecMatchLimitOne,
             kSecReturnData as String: true,
+            kSecReturnAttributes as String: true,
         ]
         if let accessGroup = accessGroup {
             query[kSecAttrAccessGroup as String] = accessGroup
@@ -960,8 +976,14 @@ extension KeychainManager {
 
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess else { return nil }
-        return result as? Data
+        guard status == errSecSuccess,
+            let item = result as? [String: Any],
+            let account = item[kSecAttrAccount as String] as? String,
+            let data = item[kSecValueData as String] as? Data
+        else {
+            return nil
+        }
+        return (account, data)
     }
 
     /// Existence check for the wallet-derived identity-private-key

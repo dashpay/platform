@@ -3544,6 +3544,21 @@ class PlatformWalletPersistenceHandler(
                 // scalar; otherwise preserve any prior identifier (idempotent
                 // re-persist) and fall back to watch-only (null) for
                 // watch-only wallets / no-deriver builds.
+                //
+                // The identifier names where the ciphertext is, not whether it
+                // signs. A failed derive keeps it, including when Rust refused
+                // the stored private key as not this key's
+                // (IdentityKeyStoredEntryUnresolvedException): the ciphertext
+                // is kept, and WalletStorage records the refusal next to it
+                // (`privkeyrejected.`), which every usability reader consults.
+                // The restart reconstruction asks isPrivateKeyDecryptable,
+                // which refuses a rejected entry, so the repair is re-seeded;
+                // the signer's canSignWith asks the same probe. The other
+                // readers of the identifier only need the pointer: rollback
+                // scrubbing (scrubAliases) keeps an alias a committed row
+                // names, invalidation bookkeeping clears it, and a repair
+                // rewrites it after storing a new entry, which clears the
+                // marker.
                 privateKeyKeychainIdentifier =
                     derivedKeychainId ?: existing?.privateKeyKeychainIdentifier,
                 // Derivation breadcrumbs are recorded whenever Rust supplied
@@ -5574,11 +5589,23 @@ class PlatformWalletPersistenceHandler(
      * bypassing that callback — so it must call this on success or a repaired
      * key would linger in [pendingIdentityKeys] until an unrelated re-persist
      * happens to fire for the same key. Idempotent: clearing an absent key is a
-     * no-op. Publishes immediately (never staged with a round): the repair's
-     * scalar store already happened out-of-band, not inside any changeset.
+     * no-op. Publishes immediately: the repair's store already happened
+     * out-of-band, not inside any changeset.
+     *
+     * The clear is ALSO appended to every open round's staged deltas. A round
+     * that opened before the repair may have staged a record for this key (a
+     * failed derive), which [publishPendingKeyDeltas] would otherwise apply on
+     * commit, after this clear, bringing a key whose repaired private key is
+     * stored back as pending. Staged after that record, the clear wins on
+     * commit; on rollback the buffer is discarded and the immediate clear
+     * stands. Either way the published map matches what is stored. A record a
+     * round stages after this call (a later derive failure) still wins, as the
+     * newer verdict. Caller holds [callbackExclusion], which guards [buffers].
      */
     internal fun markIdentityKeyRepaired(publicKeyHex: String) {
-        _pendingIdentityKeys.update(clearPendingKeyDelta(publicKeyHex))
+        val clear = clearPendingKeyDelta(publicKeyHex)
+        _pendingIdentityKeys.update(clear)
+        for (buffer in buffers.values) buffer.pendingKeyDeltas.add(clear)
     }
 
     /**
@@ -5720,8 +5747,10 @@ class PlatformWalletPersistenceHandler(
         persistDurableIdentifier(storageIdentifier)
 
         // Durable write committed and blob verified — now it is safe to drop
-        // the pending-repair signal.
-        markIdentityKeyRepaired(pubkeyHex)
+        // the pending-repair signal, from the published map and from any open
+        // round's staged deltas (under the callback exclusion, which guards
+        // the round buffers; nothing native runs inside it).
+        withCallbackExclusion { markIdentityKeyRepaired(pubkeyHex) }
         return storageIdentifier
     }
 
@@ -5771,7 +5800,9 @@ class PlatformWalletPersistenceHandler(
      * but [isPrivateKeyDecryptable] (the CHEAP capability check — no
      * decrypt, no prompt, no key generation) rejects the stored blob — the
      * second disjunct resurrects the repair slot for blobs stranded by a
-     * Keystore keypair replacement, not just never-derived ones. A key's
+     * Keystore keypair replacement, and for an entry Rust refused as not the
+     * key's private key (WalletStorage's rejected marker), not just
+     * never-derived ones. A key's
      * on-chain `readOnly` flag does not exclude it: a read-only key still
      * signs, and the breadcrumb, not the flag, says the wallet holds its
      * slot.

@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.IdentityNative
+import org.dashfoundation.dashsdk.ffi.IdentityPrivateKeyMatch
 import org.dashfoundation.dashsdk.ffi.SignerNative
 import org.dashfoundation.dashsdk.persistence.DerivedKeyStoreResult
 import org.dashfoundation.dashsdk.persistence.PrivateKeyDeriver
@@ -39,17 +40,19 @@ import kotlin.coroutines.cancellation.CancellationException
  * ([WalletStorage.storeVerifiedPrivateKey]): a stale entry an older,
  * unchecked derive left for another key is overwritten, never reported
  * usable on its blob's shape and fingerprint. When Rust derives another key
- * at the slot, or the derive fails (the mnemonic cannot be read, for
- * example), an entry already stored is reported usable only when Rust
- * accepts its private key for the key's type and data
+ * at the slot, the derive fails (the mnemonic cannot be read, for example),
+ * or writing the verified key fails, an entry already stored is reported
+ * usable only when Rust matches its private key to the key's type and data
  * ([WalletStorage.checkStoredPrivateKey], checked with
- * [SignerNative.signWithIdentityPrivateKey], whose `NotFound` means "not the
- * key's private key"): a valid imported key the recovery phrase cannot
- * recreate is kept that way. An entry Rust refuses, or one that cannot be
- * read now, is left as it is and not reported usable
+ * [SignerNative.identityPrivateKeyMatch], which signs nothing): a valid
+ * imported key the recovery phrase cannot recreate is kept that way. An
+ * entry Rust refuses is kept, marked rejected so no usability probe reports
+ * it usable; one Rust cannot check, or one that cannot be read now, is left
+ * as it is. None of them is reported usable
  * ([IdentityKeyStoredEntryUnresolvedException]). With no entry stored, Rust
- * deriving another key throws [IdentityKeyDerivationMismatchException] and
- * any other derive failure propagates.
+ * deriving another key throws [IdentityKeyDerivationMismatchException], and
+ * any other derive failure, or a failed write of the verified key,
+ * propagates.
  *
  * The store is a public-key encrypt and never prompts. The mnemonic read the
  * derive needs is a decrypt under the master alias, which carries no
@@ -101,9 +104,11 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
      * stored for it (on the repair path, [force], whatever is stored);
      * nothing is stored then. Throws
      * [IdentityKeyStoredEntryUnresolvedException] when the derive gave no
-     * key and the stored entry is not shown usable. The persistence callback
-     * records either as a watch-only key with a pending repair entry naming
-     * the reason, as it does for any failed derive.
+     * key and the stored entry is not shown usable. When writing the derived
+     * key fails, the stored entry is checked the same way and kept when Rust
+     * matches it; otherwise the write's failure is thrown. The persistence
+     * callback records any of these as a watch-only key with a pending repair
+     * entry naming the reason, as it does for any failed derive.
      */
     override fun deriveAndStore(
         walletId: ByteArray,
@@ -157,22 +162,87 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
                 identityIndex, keyIndex, keyType, deriveFailure,
             )
         }
-        try {
+        val existed = try {
             // Rust checked the key against publicKeyData: store it, replacing
             // any entry. An entry that existed before stays "not newly
             // created", so a rolled-back round never deletes it.
-            val existed = runBlocking {
+            runBlocking {
                 walletStorage.storeVerifiedPrivateKey(pubkeyHex, walletId, privateKey)
             }
-            return DerivedKeyStoreResult(identifier, wasNewlyCreated = !existed)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (tombstoned: WalletTombstonedException) {
+            throw tombstoned
+        } catch (writeFailure: Exception) {
+            // The verified key is not needed for the check below.
+            privateKey.fill(0)
+            return keepStoredEntryAfterWriteFailure(
+                walletId, publicKeyData, pubkeyHex, identifier, keyType, writeFailure,
+            )
         } finally {
             privateKey.fill(0)
+        }
+        return DerivedKeyStoreResult(identifier, wasNewlyCreated = !existed)
+    }
+
+    /**
+     * Writing the key Rust derived and checked failed ([writeFailure]): an
+     * entry already stored for the key is still usable when Rust matches its
+     * private key to the key's type and data, as on [adoptStoredEntry]'s
+     * path, and is then reported as it was (not newly created, so a
+     * rolled-back round never deletes it). Anything else (no entry, an entry
+     * Rust refuses or cannot check, one that cannot be read now, a check
+     * that fails) throws [writeFailure], the reason nothing usable is stored.
+     */
+    private fun keepStoredEntryAfterWriteFailure(
+        walletId: ByteArray,
+        publicKeyData: ByteArray,
+        pubkeyHex: String,
+        identifier: String,
+        keyType: Int,
+        writeFailure: Exception,
+    ): DerivedKeyStoreResult {
+        val check = try {
+            checkStoredEntry(walletId, publicKeyData, pubkeyHex, keyType)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (tombstoned: WalletTombstonedException) {
+            tombstoned.addSuppressed(writeFailure)
+            throw tombstoned
+        } catch (checkFailure: Exception) {
+            writeFailure.addSuppressed(checkFailure)
+            throw writeFailure
+        }
+        if (check == WalletStorage.StoredPrivateKeyCheck.USABLE) {
+            return DerivedKeyStoreResult(identifier, wasNewlyCreated = false)
+        }
+        throw writeFailure
+    }
+
+    /**
+     * [WalletStorage.checkStoredPrivateKey] for the key of [keyType] whose
+     * data is [publicKeyData], Rust deciding whether the stored private key
+     * is the key's.
+     */
+    private fun checkStoredEntry(
+        walletId: ByteArray,
+        publicKeyData: ByteArray,
+        pubkeyHex: String,
+        keyType: Int,
+    ): WalletStorage.StoredPrivateKeyCheck = runBlocking {
+        walletStorage.checkStoredPrivateKey(pubkeyHex, walletId) { storedPrivateKey ->
+            native.identityPrivateKeyMatch(
+                keyType = keyType,
+                publicKey = publicKeyData,
+                privateKey = storedPrivateKey,
+                networkOrd = network.ffiValue,
+            )
         }
     }
 
     /**
      * The derive gave no key ([deriveFailure]): an entry already stored for
-     * the key counts only when Rust accepts its private key for the key's
+     * the key counts only when Rust matches its private key to the key's
      * type and data. With no entry stored, the derive's failure is the
      * outcome, as before ([IdentityKeyDerivationMismatchException] for Rust
      * deriving another key at the slot).
@@ -188,11 +258,7 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
         deriveFailure: Exception,
     ): DerivedKeyStoreResult {
         val check = try {
-            runBlocking {
-                walletStorage.checkStoredPrivateKey(pubkeyHex, walletId) { storedPrivateKey ->
-                    storedPrivateKeySigns(keyType, publicKeyData, storedPrivateKey)
-                }
-            }
+            checkStoredEntry(walletId, publicKeyData, pubkeyHex, keyType)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (tombstoned: WalletTombstonedException) {
@@ -216,7 +282,15 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
                     "the key type $keyType key $pubkeyHex was not derived at slot " +
                         "$identityIndex/$keyIndex (${deriveFailure.message}), and Rust refuses " +
                         "the private key stored for it as not this key's; the stored entry is " +
-                        "left as it is",
+                        "kept, marked rejected",
+                    deriveFailure,
+                )
+            WalletStorage.StoredPrivateKeyCheck.UNCHECKED ->
+                throw IdentityKeyStoredEntryUnresolvedException(
+                    "the key type $keyType key $pubkeyHex was not derived at slot " +
+                        "$identityIndex/$keyIndex (${deriveFailure.message}), and Rust cannot " +
+                        "check whether the private key stored for it is this key's; the stored " +
+                        "entry is left as it is",
                     deriveFailure,
                 )
             WalletStorage.StoredPrivateKeyCheck.UNREADABLE ->
@@ -258,28 +332,6 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
         return pair[0]
     }
 
-    /**
-     * Whether Rust signs for the key of [keyType] whose data is
-     * [publicKeyData] with [privateKey]: Rust checks the private key is the
-     * key's before it signs (`NotFound` otherwise). A fixed message is signed
-     * and the signature dropped. Any other failure throws.
-     */
-    private fun storedPrivateKeySigns(
-        keyType: Int,
-        publicKeyData: ByteArray,
-        privateKey: ByteArray,
-    ): Boolean = try {
-        native.signWithIdentityPrivateKey(
-            keyType = keyType,
-            publicKey = publicKeyData,
-            privateKey = privateKey,
-            networkOrd = network.ffiValue,
-            data = STORED_KEY_CHECK_MESSAGE,
-        ) != null
-    } catch (e: DashSDKException) {
-        if (e.code == DashSDKException.CODE_NOT_FOUND) false else throw e
-    }
-
     override fun deleteUnownedStored(
         pubkeyHexes: Collection<String>,
         excludingWalletId: ByteArray,
@@ -299,10 +351,6 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
     internal companion object {
         /** Matches `WalletStorage`'s private `PRIVKEY_PREFIX`. */
         const val PRIVKEY_IDENTIFIER_PREFIX = "privkey."
-
-        /** What the stored-key check has Rust sign; the signature is dropped. */
-        private val STORED_KEY_CHECK_MESSAGE =
-            "dash-sdk stored identity key check".toByteArray(Charsets.UTF_8)
 
         /**
          * Runs [derive], turning Rust's `NotFound` (another key at the slot)
@@ -363,14 +411,18 @@ internal interface IdentityKeyNative {
         expectedPublicKeyData: ByteArray?,
     ): Array<ByteArray>
 
-    /** [SignerNative.signWithIdentityPrivateKey]. */
-    fun signWithIdentityPrivateKey(
+    /**
+     * [SignerNative.identityPrivateKeyMatch], read with
+     * [IdentityPrivateKeyMatch.fromCode]: whether [privateKey] is the private
+     * key of the identity key of [keyType] whose data is [publicKey]. Signs
+     * nothing and throws nothing.
+     */
+    fun identityPrivateKeyMatch(
         keyType: Int,
         publicKey: ByteArray,
         privateKey: ByteArray,
         networkOrd: Int,
-        data: ByteArray,
-    ): ByteArray?
+    ): IdentityPrivateKeyMatch
 
     /** The JNI bindings. */
     object Jni : IdentityKeyNative {
@@ -392,18 +444,13 @@ internal interface IdentityKeyNative {
             expectedPublicKeyData = expectedPublicKeyData,
         )
 
-        override fun signWithIdentityPrivateKey(
+        override fun identityPrivateKeyMatch(
             keyType: Int,
             publicKey: ByteArray,
             privateKey: ByteArray,
             networkOrd: Int,
-            data: ByteArray,
-        ): ByteArray? = SignerNative.signWithIdentityPrivateKey(
-            keyType,
-            publicKey,
-            privateKey,
-            networkOrd,
-            data,
+        ): IdentityPrivateKeyMatch = IdentityPrivateKeyMatch.fromCode(
+            SignerNative.identityPrivateKeyMatch(keyType, publicKey, privateKey, networkOrd),
         )
     }
 }
@@ -426,9 +473,11 @@ class IdentityKeyDerivationMismatchException(
 /**
  * The store path derived no key for an identity key (Rust derives another key
  * at its slot, or the derive failed), and the entry already stored for it is
- * not shown usable: Rust refuses its private key for the key's type and data,
- * or it cannot be read now (a locked device, a closed authentication window,
- * a lost Keystore key). The entry is neither reported usable nor replaced nor
+ * not shown usable: Rust refuses its private key for the key's type and data
+ * (the entry is then marked rejected, see
+ * [WalletStorage.StoredPrivateKeyCheck.REFUSED]), Rust cannot check it, or it
+ * cannot be read now (a locked device, a closed authentication window, a lost
+ * Keystore key). The entry is neither reported usable nor replaced nor
  * deleted; the persistence callback records the key with a pending repair
  * entry naming this, as for any failed derive.
  */

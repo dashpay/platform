@@ -848,7 +848,12 @@ class PlatformWalletManager(
         identityIndex: Int,
         keyIndex: Int,
         expectedPublicKeyData: ByteArray? = null,
-    ): Pair<ByteArray, ByteArray> = teardownGate.op {
+    ): Pair<ByteArray, ByteArray> = teardownGate.opWithCleanupOnCancellation(
+        // As in connectKey: withContext's prompt cancellation can discard a
+        // completed derive before the caller receives the pair it is
+        // documented to wipe; scrub the private half on that handoff failure.
+        cleanup = { pair -> pair.first.fill(0) },
+    ) {
         require(identityIndex >= 0) { "identityIndex must be non-negative, got $identityIndex" }
         require(keyIndex >= 0) { "keyIndex must be non-negative, got $keyIndex" }
         val pair = org.dashfoundation.dashsdk.errors.mapNativeErrors {

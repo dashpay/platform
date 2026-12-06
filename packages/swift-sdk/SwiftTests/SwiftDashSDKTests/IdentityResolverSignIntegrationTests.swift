@@ -305,6 +305,110 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
         }
     }
 
+    /// The legacy bytes-only preflight `canSign(identityPublicKey:)` names no
+    /// key type, so it reads a restored row (a breadcrumb, a mnemonic, no
+    /// stored private key) in the row's own type: an `ECDSA_HASH160` or
+    /// post-quantum key reports signable. A typed preflight stays strict: it
+    /// answers for the type it names, and a request of another type with the
+    /// same bytes is neither preflighted nor signed in the row's scheme.
+    func testBytesOnlyPreflightReadsARestoredRowInItsOwnKeyType() throws {
+        let message = Data("identity state transition".utf8)
+        for keyType in [KeyType.ecdsaHash160, .mlDsa65] {
+            let container = try DashModelContainer.createInMemory()
+            let walletId = Data(repeating: 0x71, count: 32)
+            let storage = InMemoryWalletStorage()
+            try storage.storeMnemonic(mnemonic, for: walletId)
+            let key = try deriveKey(
+                keyType: keyType, identityIndex: 2, keyIndex: 1, walletId: walletId, storage: storage)
+
+            let ctx = ModelContext(container)
+            let row = PersistentPublicKey(
+                keyId: 1, purpose: .authentication, securityLevel: .high,
+                keyType: keyType, publicKeyData: key.publicKeyData, identityId: "id1")
+            row.walletId = walletId
+            row.identityDerivationPath = key.path
+            ctx.insert(row)
+            try ctx.save()
+
+            let signer = KeychainSigner(modelContainer: container, network: .testnet, storage: storage)
+            XCTAssertTrue(signer.canSign(identityPublicKey: key.publicKeyData), keyType.name)
+            XCTAssertTrue(signer.canSign(publicKey: key.publicKeyData, keyType: keyType.rawValue), keyType.name)
+
+            let ecdsa = KeyType.ecdsaSecp256k1.rawValue
+            XCTAssertFalse(
+                signer.canSign(publicKey: key.publicKeyData, keyType: ecdsa),
+                "\(keyType.name): a typed ECDSA request is matched strictly"
+            )
+            if case .success(let signature) = signer.signOnDemand(
+                publicKey: key.publicKeyData, keyType: ecdsa, data: message)
+            {
+                XCTFail("\(keyType.name): signed \(signature.count) bytes for an ECDSA request")
+            }
+            guard case .success(let signature) = signer.signOnDemand(
+                publicKey: key.publicKeyData, keyType: keyType.rawValue, data: message)
+            else {
+                XCTFail("\(keyType.name): expected the typed request of the row's type to sign")
+                continue
+            }
+            XCTAssertEqual(signature.count, keyType == .ecdsaHash160 ? 65 : 3_309, keyType.name)
+        }
+    }
+
+    /// A row of a type Rust refuses (EdDSA) that holds the same 20 bytes as a
+    /// restored `ECDSA_HASH160` key, and comes first, does not veto the HASH160
+    /// row's breadcrumb: the preflight answers as the sign path signs. With no
+    /// usable breadcrumb (the wallet's mnemonic is gone), the first row's
+    /// refusal of the stored-key path still stands, even with a stored item
+    /// behind the HASH160 row.
+    func testAnUnsupportedRowFirstDoesNotVetoAMatchingBreadcrumb() throws {
+        let walletId = Data(repeating: 0x72, count: 32)
+        let seeded = InMemoryWalletStorage()
+        try seeded.storeMnemonic(mnemonic, for: walletId)
+        let key = try deriveKey(
+            keyType: .ecdsaHash160, identityIndex: 0, keyIndex: 2, walletId: walletId, storage: seeded)
+        XCTAssertEqual(key.publicKeyData.count, 20)
+        let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+        let identifier = "identity_privkey.hash160"
+        XCTAssertNotNil(keychain.storeKeyData(Data(repeating: 0x42, count: 32), identifier: identifier))
+        defer { keychain.deleteKeyData(identifier: identifier) }
+
+        let container = try DashModelContainer.createInMemory()
+        let ctx = ModelContext(container)
+        ctx.insert(PersistentPublicKey(
+            keyId: 7, purpose: .authentication, securityLevel: .high,
+            keyType: .eddsa25519Hash160, publicKeyData: key.publicKeyData, identityId: "other"))
+        try ctx.save()
+        let hash160Row = PersistentPublicKey(
+            keyId: 2, purpose: .authentication, securityLevel: .high,
+            keyType: .ecdsaHash160, publicKeyData: key.publicKeyData, identityId: "id1")
+        hash160Row.walletId = walletId
+        hash160Row.identityDerivationPath = key.path
+        hash160Row.privateKeyKeychainIdentifier = identifier
+        ctx.insert(hash160Row)
+        try ctx.save()
+        let rows = try ModelContext(container).fetch(FetchDescriptor<PersistentPublicKey>())
+        XCTAssertEqual(rows.first?.keyType, String(KeyType.eddsa25519Hash160.rawValue), "the EdDSA row comes first")
+
+        let hash160 = KeyType.ecdsaHash160.rawValue
+        let signer = KeychainSigner(
+            modelContainer: container, network: .testnet, keychain: keychain, storage: seeded)
+        XCTAssertTrue(signer.canSign(publicKey: key.publicKeyData, keyType: hash160))
+        XCTAssertTrue(signer.canSign(identityPublicKey: key.publicKeyData))
+        guard case .success(let signature) = signer.signOnDemand(
+            publicKey: key.publicKeyData, keyType: hash160, data: Data("x".utf8))
+        else {
+            return XCTFail("expected the HASH160 breadcrumb to sign")
+        }
+        XCTAssertEqual(signature.count, 65)
+
+        // No mnemonic for the breadcrumb's wallet: no usable breadcrumb, so
+        // the first row's refusal decides the stored-key path.
+        let noMnemonic = KeychainSigner(
+            modelContainer: container, network: .testnet, keychain: keychain, storage: InMemoryWalletStorage())
+        XCTAssertFalse(noMnemonic.canSign(publicKey: key.publicKeyData, keyType: hash160))
+        XCTAssertFalse(noMnemonic.canSign(identityPublicKey: key.publicKeyData))
+    }
+
     /// A breadcrumb whose wallet has no mnemonic stored reports
     /// `mnemonicMissing` (Rust's `signingKeyUnavailable` for a resolver that
     /// holds none), which the trampoline falls back from.

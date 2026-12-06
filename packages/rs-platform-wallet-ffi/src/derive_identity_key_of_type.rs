@@ -42,8 +42,9 @@ pub struct DerivedIdentityKeyFFI {
     /// Number of bytes at `private_key`.
     pub private_key_len: usize,
     /// The key's data as an identity holds it (`IdentityPublicKey::data()`):
-    /// the compressed secp256k1 key, its HASH160, an ML-DSA-65 or
-    /// SLH-DSA-SHA2-128s public key, or the SHA-256 of an ML-DSA-65 key.
+    /// the compressed secp256k1 key, its HASH160, the HASH160 of an Ed25519
+    /// key, an ML-DSA-65 or SLH-DSA-SHA2-128s public key, or the SHA-256 of an
+    /// ML-DSA-65 key.
     pub public_key_data: *mut u8,
     /// Number of bytes at `public_key_data`.
     pub public_key_data_len: usize,
@@ -52,9 +53,10 @@ pub struct DerivedIdentityKeyFFI {
     pub derivation_path: *mut c_char,
     /// The key's public key hash as dpp defines it
     /// (`IdentityPublicKey::public_key_hash`), the 20 bytes an identity is
-    /// found by: the key's data itself for `ECDSA_HASH160`, RIPEMD160(SHA256)
-    /// of the data for every other type the wallet derives. All zero in an
-    /// empty struct.
+    /// found by: the key's data itself, unchanged, for `ECDSA_HASH160` and
+    /// `EDDSA_25519_HASH160` (their 20 bytes are already a HASH160), and
+    /// RIPEMD160(SHA256) of the data for every other type the wallet derives.
+    /// All zero in an empty struct.
     pub public_key_hash: [u8; 20],
 }
 
@@ -443,10 +445,14 @@ mod tests {
     }
 
     /// The hash an identity is found by, by dpp's rule written out here: the
-    /// 20 bytes of an `ECDSA_HASH160` key are its hash, every other type's data
-    /// is hashed with RIPEMD160(SHA256).
+    /// 20 bytes of an `ECDSA_HASH160` or `EDDSA_25519_HASH160` key are its
+    /// hash, returned unchanged; every other type's data is hashed with
+    /// RIPEMD160(SHA256).
     fn canonical_hash(key_type: KeyType, public_key_data: &[u8]) -> [u8; 20] {
-        if key_type == KeyType::ECDSA_HASH160 {
+        if matches!(
+            key_type,
+            KeyType::ECDSA_HASH160 | KeyType::EDDSA_25519_HASH160
+        ) {
             public_key_data.try_into().expect("a 20-byte HASH160 key")
         } else {
             hash160::Hash::hash(public_key_data).to_byte_array()
@@ -478,6 +484,51 @@ mod tests {
 
         unsafe { dash_sdk_derived_identity_key_free(&mut hash160_key) };
         unsafe { dash_sdk_derived_identity_key_free(&mut ecdsa_key) };
+        unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    /// The wallet derives an `EDDSA_25519_HASH160` key (on the ECDSA identity
+    /// path, its 32 bytes read as an Ed25519 seed), and the hash handed back
+    /// for it is its 20 bytes of data unchanged, as dpp's
+    /// `IdentityPublicKey::public_key_hash` gives it, not a hash of the hash.
+    /// The same holds with the key's data as expected data.
+    #[test]
+    fn should_hand_back_an_eddsa_hash160_keys_data_as_its_hash() {
+        let resolver = test_mnemonic_resolver();
+        let expected_key = expected(KeyType::EDDSA_25519_HASH160, 0, 3);
+        assert_eq!(expected_key.public_key_data.len(), 20);
+        for expected_data in [None, Some(expected_key.public_key_data.as_slice())] {
+            let context = format!("checked: {}", expected_data.is_some());
+            let (code, mut eddsa_key) = derive(
+                resolver,
+                KeyType::EDDSA_25519_HASH160 as u8,
+                0,
+                3,
+                expected_data,
+            );
+            assert_eq!(code, Success, "{context}");
+            assert_eq!(
+                public_key_data_of(&eddsa_key),
+                expected_key.public_key_data.as_slice(),
+                "{context}"
+            );
+            assert_eq!(
+                &eddsa_key.public_key_hash[..],
+                public_key_data_of(&eddsa_key),
+                "{context}"
+            );
+            assert_eq!(
+                eddsa_key.public_key_hash,
+                canonical_hash(KeyType::EDDSA_25519_HASH160, &expected_key.public_key_data),
+                "{context}"
+            );
+            assert_ne!(
+                eddsa_key.public_key_hash,
+                hash160::Hash::hash(public_key_data_of(&eddsa_key)).to_byte_array(),
+                "the EdDSA key's data is not hashed again ({context})"
+            );
+            unsafe { dash_sdk_derived_identity_key_free(&mut eddsa_key) };
+        }
         unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
     }
 

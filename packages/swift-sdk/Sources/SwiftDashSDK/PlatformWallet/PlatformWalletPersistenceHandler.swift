@@ -5306,6 +5306,30 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         onQueue { backfillCore(walletId: walletId, items: items) }
     }
 
+    /// The row a Keychain metadata item describes, among `rows`, the rows
+    /// holding its public key bytes: the one whose key id is the item's and
+    /// whose identity the item names (by Base58 id, or by hex id as Add Key
+    /// tags it). Two identities can hold the same non-unique key data (an
+    /// `ML_DSA_65_HASH256` key, for example), so the bytes alone do not pick
+    /// the row, and the first row holding them may be another identity's. An
+    /// item that names no identity (registration's `pending`, or empty) is
+    /// matched by its key id only when exactly one row holding the bytes has
+    /// it; otherwise no row is picked and nothing is written.
+    static func backfillRow(
+        for meta: KeychainManager.IdentityPrivateKeyMetadata,
+        among rows: [PersistentPublicKey]
+    ) -> PersistentPublicKey? {
+        let candidates = rows.filter { UInt32(bitPattern: $0.keyId) == meta.keyId }
+        if meta.identityId.isEmpty || meta.identityId == "pending" {
+            return candidates.count == 1 ? candidates[0] : nil
+        }
+        let hexNamedIdentity = Data(hexString: meta.identityId)
+            .flatMap { $0.count == 32 ? $0.toBase58String() : nil }
+        return candidates.first { row in
+            row.identityId == meta.identityId || row.identityId == hexNamedIdentity
+        }
+    }
+
     /// Backfill body. **Assumes it is already running on `serialQueue`** (it
     /// touches `backgroundContext` directly — do not wrap in `onQueue`).
     private func backfillCore(
@@ -5353,10 +5377,12 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             let descriptor = FetchDescriptor<PersistentPublicKey>(
                 predicate: #Predicate<PersistentPublicKey> { $0.publicKeyData == pubKeyData }
             )
-            guard let row = try? backgroundContext.fetch(descriptor).first else {
-                // No row yet (e.g. store rebuilt before discovery re-ran).
-                // Discovery re-materializes and writes the column itself;
-                // nothing for the backfill to heal here.
+            let rows = (try? backgroundContext.fetch(descriptor)) ?? []
+            guard let row = Self.backfillRow(for: meta, among: rows) else {
+                // No row yet (e.g. store rebuilt before discovery re-ran), or
+                // none this item identifies. Discovery re-materializes and
+                // writes the column itself; nothing for the backfill to heal
+                // here.
                 continue
             }
             if row.identityDerivationPath != nil {

@@ -1789,13 +1789,16 @@ extension ManagedPlatformWallet {
         public let derivationPath: String
         /// The key's data as an identity holds it: a 33-byte compressed
         /// secp256k1 key for `ECDSA_SECP256K1`, its 20-byte HASH160 for
-        /// `ECDSA_HASH160`, the public key (or its hash) of a post-quantum
-        /// key.
+        /// `ECDSA_HASH160`, the 20-byte HASH160 of an Ed25519 key for
+        /// `EDDSA_25519_HASH160`, the public key (or its hash) of a
+        /// post-quantum key.
         public let publicKeyData: Data
         /// The key's 20-byte public key hash as Rust defines it (dpp's
         /// `IdentityPublicKey::public_key_hash`), the hash an identity is found
-        /// by: ``publicKeyData`` itself for `ECDSA_HASH160`, RIPEMD160(SHA256)
-        /// of it for every other type. Do not hash ``publicKeyData`` again.
+        /// by: ``publicKeyData`` itself, unchanged, for `ECDSA_HASH160` and
+        /// `EDDSA_25519_HASH160` (their 20 bytes are already a HASH160), and
+        /// RIPEMD160(SHA256) of it for every other type. Do not hash
+        /// ``publicKeyData`` again.
         public let publicKeyHash: Data
         /// The private key in the form the key's type signs with: a
         /// secp256k1 scalar or a post-quantum key's seed. Its length is
@@ -1859,7 +1862,11 @@ extension ManagedPlatformWallet {
     ///   ML-KEM, a script hash) or a bad slot, `notFound` when the derived
     ///   key is not `expectedPublicKeyData`'s key, `walletOperation` when the
     ///   mnemonic is missing or the derivation fails.
-    @MainActor
+    ///
+    /// Not tied to the main actor: it touches no UI state, the resolver it
+    /// makes reads the Keychain through `WalletStorage`, and the call is
+    /// synchronous, so a caller that runs many derivations (the key health
+    /// check) runs them off the main actor.
     public func deriveIdentityAuthKeyAtSlot(
         identityIndex: UInt32,
         keyId: UInt32,
