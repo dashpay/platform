@@ -1096,6 +1096,7 @@ fn validate_existing_asset_lock_role(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use key_wallet::bip32::ChildIndex;
 
     /// A refusal of the lock's resume keeps refusing it inside a
     /// payment-class wrapper, and an unrelated error does not.
@@ -1538,7 +1539,7 @@ mod tests {
             let record = TransactionRecord::new(
                 ctx.transaction.clone(),
                 AccountType::Standard {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     standard_account_type: StandardAccountType::BIP44Account,
                 },
                 TransactionContext::Mempool,
@@ -1554,7 +1555,7 @@ mod tests {
                 .core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("funded fixture has BIP44 account 0")
                 .transactions_mut()
                 .insert(ctx.out_point.txid, record);
