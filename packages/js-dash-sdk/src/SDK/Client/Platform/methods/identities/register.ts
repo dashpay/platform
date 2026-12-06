@@ -48,8 +48,12 @@ async function takeIdentityIndexTurn(account: object): Promise<() => void> {
  * thrown value that is not an object) is wrapped in a new `Error` whose `cause` is the original.
  */
 function withAssetLock(error: unknown, assetLock: RegistrationAssetLock): unknown {
+  // Explicit, so that an `assetLock` the error already holds as enumerable (which a descriptor
+  // without `enumerable` would keep) is hidden too.
   const attach = (target: object) => Object.defineProperty(target, 'assetLock', {
     value: assetLock,
+    enumerable: false,
+    writable: false,
     configurable: true,
   });
 

@@ -329,6 +329,27 @@ describe('Dash - Client', function suite() {
       expect(Object.keys(error)).to.not.include('assetLock');
     });
 
+    it('should hide the asset lock on an error that already had an enumerable one', async function it() {
+      const failure: any = new Error('failure with a lock of its own');
+      failure.assetLock = { stale: true };
+      this.sinon.stub(client.platform.identities.utils, 'createAssetLockProof').rejects(failure);
+
+      let error;
+      try {
+        await client.platform.identities.register(200000);
+      } catch (e) {
+        error = e;
+      }
+
+      expect(error).to.equal(failure);
+      const sentTransaction = new Transaction(transportMock.sendTransaction.getCall(0).args[0]);
+      expect(error.assetLock.transaction.hash).to.equal(sentTransaction.hash);
+      expect(Object.keys(error)).to.not.include('assetLock');
+      const serialized = JSON.stringify(error);
+      expect(serialized).to.not.include(error.assetLock.privateKey.toString());
+      expect(serialized).to.not.include(error.assetLock.privateKey.toWIF());
+    });
+
     it('should wrap a thrown value that is not an object to carry the asset lock', async function it() {
       this.sinon.stub(client.platform.identities.utils, 'createAssetLockProof')
         .callsFake(async () => {
