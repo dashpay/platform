@@ -1,7 +1,9 @@
+const { Mnemonic } = require('@dashevo/dashcore-lib');
 const {
   mnemonicToHDPrivateKey,
   is,
 } = require('../../../utils');
+const { setBIP39Seed } = require('../bip39Seed');
 const DerivableKeyChain = require('../../DerivableKeyChain/DerivableKeyChain');
 const KeyChainStore = require('../../KeyChainStore/KeyChainStore');
 const { WALLET_TYPES } = require('../../../CONSTANTS');
@@ -20,6 +22,9 @@ module.exports = function fromMnemonic(mnemonic, network, passphrase = '') {
   // users of wallet-lib are free to clear this prop at anytime.
   this.mnemonic = trimmedMnemonic;
   this.HDPrivateKey = mnemonicToHDPrivateKey(trimmedMnemonic, network, passphrase);
+  // The seed the root above is made from (`Mnemonic#toHDPrivateKey` is
+  // `HDPrivateKey.fromSeed(this.toSeed(passphrase))`), from the same mnemonic and passphrase.
+  setBIP39Seed(this, new Mnemonic(trimmedMnemonic).toSeed(passphrase));
 
   this.keyChainStore = new KeyChainStore();
   const keyChain = new DerivableKeyChain({ HDPrivateKey: this.HDPrivateKey });

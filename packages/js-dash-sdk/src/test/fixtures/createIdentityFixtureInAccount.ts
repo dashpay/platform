@@ -1,34 +1,40 @@
-import loadWasmDpp, { IdentityPublicKey } from '@dashevo/wasm-dpp';
+import loadWasmDpp, { IdentityPublicKey, publicKeyDataFromPrivateKey } from '@dashevo/wasm-dpp';
 
 const getIdentityFixture = require('@dashevo/wasm-dpp/lib/test/fixtures/getIdentityFixture');
 
-export async function createIdentityFixtureInAccount(account) {
+/**
+ * An identity of the account at identity index 0, with a MASTER (id 0), a HIGH (id 1) and a
+ * CRITICAL (id 2) authentication key of `keyType` derived by the wallet, as it registers them.
+ */
+export async function createIdentityFixtureInAccount(
+  account,
+  keyType: number = IdentityPublicKey.TYPES.ML_DSA_65,
+) {
   await loadWasmDpp();
 
   const identityFixture = await getIdentityFixture();
   const identityFixtureIndex = 0;
-  const { privateKey: identityMasterPrivateKey } = account
-    .identities.getIdentityHDKeyByIndex(identityFixtureIndex, 0);
-  const { privateKey: identitySecondPrivateKey } = account
-    .identities.getIdentityHDKeyByIndex(identityFixtureIndex, 1);
-  const { privateKey: identityThirdPrivateKey } = account
-    .identities.getIdentityHDKeyByIndex(identityFixtureIndex, 2);
 
-  const publicKeyOne = new IdentityPublicKey(1);
-  publicKeyOne.setData(identityMasterPrivateKey.toPublicKey().toBuffer());
-  publicKeyOne.setSecurityLevel(IdentityPublicKey.SECURITY_LEVELS.MASTER);
+  const securityLevels = [
+    IdentityPublicKey.SECURITY_LEVELS.MASTER,
+    IdentityPublicKey.SECURITY_LEVELS.HIGH,
+    IdentityPublicKey.SECURITY_LEVELS.CRITICAL,
+  ];
 
-  const publicKeyTwo = new IdentityPublicKey(1);
-  publicKeyTwo.setId(1);
-  publicKeyTwo.setData(identitySecondPrivateKey.toPublicKey().toBuffer());
-  publicKeyTwo.setSecurityLevel(IdentityPublicKey.SECURITY_LEVELS.HIGH);
+  const publicKeys = await Promise.all(securityLevels.map(async (securityLevel, keyId) => {
+    const privateKey = await account.identities
+      .getIdentityPrivateKeyByIndex(identityFixtureIndex, keyId, keyType);
 
-  const publicKeyThree = new IdentityPublicKey(1);
-  publicKeyThree.setId(2);
-  publicKeyThree.setData(identityThirdPrivateKey.toPublicKey().toBuffer());
-  publicKeyThree.setSecurityLevel(IdentityPublicKey.SECURITY_LEVELS.CRITICAL);
+    const publicKey = new IdentityPublicKey(1);
+    publicKey.setId(keyId);
+    publicKey.setType(keyType);
+    publicKey.setData(Buffer.from(publicKeyDataFromPrivateKey(keyType, privateKey)));
+    publicKey.setSecurityLevel(securityLevel);
 
-  identityFixture.setPublicKeys([publicKeyOne, publicKeyTwo, publicKeyThree]);
+    return publicKey;
+  }));
+
+  identityFixture.setPublicKeys(publicKeys);
 
   account.storage
     .getWalletStore(account.walletId)
