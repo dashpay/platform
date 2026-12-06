@@ -146,6 +146,19 @@ macro_rules! requests {
             )+
             None
         }
+
+        /// `lacks_version` of the request of `method` decoded from `bytes`; `None` when no
+        /// request type is listed for the method.
+        fn lacks_version(method: &str, bytes: &[u8]) -> Option<bool> {
+            $(
+                if proto::$request::default().method_name() == method {
+                    let request = proto::$request::decode(bytes)
+                        .unwrap_or_else(|error| panic!("{method}: {error}"));
+                    return Some(request.lacks_version());
+                }
+            )+
+            None
+        }
     };
 }
 
@@ -1013,6 +1026,65 @@ fn should_need_the_declared_protocol_version_for_each_addition() {
             }
         }
         assert!(checked > 0, "no request carries {addition}");
+    }
+}
+
+/// Methods whose request declares a version and is sent without one all the same, with why
+/// no node is banned for it.
+const SENT_WITHOUT_VERSION: &[(&str, &str)] = &[(
+    "getStatus",
+    "version 0 has no fields, and nodes answer the request with or without it",
+)];
+
+/// A request whose message declares a version lacks it exactly when none is set, whichever
+/// method it belongs to: the client refuses it without a node, where a node would answer
+/// with a status that gets it banned. A request whose message declares none never lacks one.
+#[test]
+fn should_lack_a_version_exactly_when_a_declared_version_is_not_set() {
+    let schema = head();
+    let sets = |_: &str| true;
+    let mut declaring = 0;
+    for (method, request) in &schema.rpcs {
+        let declares_a_version = schema.messages[request]
+            .iter()
+            .any(|field| field.oneof.as_deref() == Some("version"));
+        let exemption = SENT_WITHOUT_VERSION
+            .iter()
+            .find(|(exempt, _)| exempt == method);
+        if let Some((_, reason)) = exemption {
+            assert!(
+                declares_a_version && !reason.is_empty(),
+                "{method}: an exemption is for a request that declares a version, and says \
+                 why no node is banned"
+            );
+        }
+        declaring += usize::from(declares_a_version);
+        assert_eq!(
+            lacks_version(&snake(method), &[]),
+            Some(declares_a_version && exemption.is_none()),
+            "{method}({request}) without a version"
+        );
+        for (pick, (bytes, _)) in shapes(&schema, request, &sets, None, None)
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(
+                lacks_version(&snake(method), &bytes),
+                Some(false),
+                "{method}, oneof arms #{pick}: {}",
+                hex(&bytes)
+            );
+        }
+    }
+    assert!(
+        declaring > SENT_WITHOUT_VERSION.len(),
+        "no request declares a version: the proto reader no longer finds them"
+    );
+    for (exempt, _) in SENT_WITHOUT_VERSION {
+        assert!(
+            schema.rpcs.iter().any(|(method, _)| method == exempt),
+            "{exempt}: an exemption for a method the service does not have"
+        );
     }
 }
 
