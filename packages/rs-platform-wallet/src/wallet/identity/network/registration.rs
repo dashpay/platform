@@ -78,6 +78,7 @@ use crate::wallet::asset_lock::orchestration::{
     out_point_from_proof, FundingResolution, ResolvedFunding,
 };
 use crate::wallet::asset_lock::AssetLockFunding;
+use crate::wallet::identity::network::key_admission::refuse_keys_the_network_refuses_now;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 use crate::BlockTime;
 
@@ -169,6 +170,11 @@ impl IdentityWallet {
             }
         }
 
+        // Platform's key structure check at the network's current protocol version, before any
+        // funds are locked: a registration whose keys it refuses is charged to the asset lock.
+        // From protocol version 16 it refuses a lasting classical master key.
+        refuse_keys_the_network_refuses_now(&self.sdk, keys_map.values(), true).await?;
+
         // Step 2: resolve funding to a proof + derivation path. The
         // resolver catches IS-lock timeouts and surfaces them as a
         // structured outcome carrying the tracked outpoint, so the
@@ -240,6 +246,15 @@ impl IdentityWallet {
         let identity = self
             .asset_locks
             .with_funded_lock(tracked_out_point, async {
+                // Again before submitting, at the version the SDK has proved since: waiting for
+                // the lock's proof may have taken the network across an upgrade. A refusal here
+                // leaves the lock held for a resume.
+                refuse_keys_the_network_refuses_now(
+                    &self.sdk,
+                    placeholder.public_keys().values(),
+                    false,
+                )
+                .await?;
                 let (submit_result, effective_proof) = self
                     .asset_locks
                     .submit_with_chain_lock_fallback(
