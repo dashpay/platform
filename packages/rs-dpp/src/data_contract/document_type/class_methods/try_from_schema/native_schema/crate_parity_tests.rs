@@ -12,6 +12,11 @@ use super::tests::{
 };
 use super::{check_document_type_schema_as_meta_schema, validating_json};
 use crate::consensus::codes::ErrorWithCode;
+use crate::data_contract::accessors::v0::DataContractV0Getters;
+use crate::data_contract::document_type::property_constraints::DocumentSystemValues;
+use crate::data_contract::document_type::schema::legacy_schema::tests::{
+    instance as generated_instance, schema_at_the_root, schema_below_a_member,
+};
 use crate::data_contract::document_type::schema::legacy_schema::{
     refuse_what_compiling_refuses, same_json_form, unique_as_the_meta_schema_check_compared,
     LegacySchema, REGISTRATION_PATTERN_SIZE_LIMIT,
@@ -20,10 +25,12 @@ use crate::data_contract::document_type::schema::validate_max_depth;
 use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
+use crate::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
 use crate::data_contract::DataContract;
 use crate::fee::Credits;
 use crate::validation::crate_reference;
 use crate::validation::operations::ProtocolValidationOperation;
+use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
 use platform_value::{Identifier, Value};
 use platform_version::version::PlatformVersion;
@@ -1178,4 +1185,557 @@ fn should_find_a_repeat_past_15_items_as_a_scan_of_every_pair_does() {
         }
     }
     assert!(repeats > 1000 && uniques > 1000, "{repeats} {uniques}");
+}
+
+// ---- each protocol version that checked a schema through the crate ----
+
+/// The protocol versions whose schema and document checks went through the crate.
+fn protocol_versions_through_14() -> impl Iterator<Item = &'static PlatformVersion> {
+    (1..=14).filter_map(|version| PlatformVersion::get(version).ok())
+}
+
+fn assert_no_differences_at(cases: &[Case], platform_version: &PlatformVersion) -> Tally {
+    let mut tally = Tally::default();
+    let found = differences_at(cases, &mut tally, platform_version);
+    assert!(
+        found.is_empty(),
+        "protocol version {}: {} differences, the first: {}",
+        platform_version.protocol_version,
+        found.len(),
+        found
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    );
+    tally
+}
+
+#[test]
+fn should_check_every_written_and_corpus_document_type_as_the_crate_did_at_each_protocol_version() {
+    let mut cases = written_cases();
+    cases.extend(corpus_cases());
+    for platform_version in protocol_versions_through_14() {
+        let tally = assert_no_differences_at(&cases, platform_version);
+        assert!(
+            tally.checked > 1000,
+            "protocol version {}: {tally:?}",
+            platform_version.protocol_version
+        );
+    }
+}
+
+/// Keywords of JSON Schema a generated change adds or renames to, beside the keys of a
+/// document schema: the root of a document schema is open under meta-schema v0, and a
+/// property's schema holds more of them than the document types written here use.
+const JSON_SCHEMA_KEYS: [&str; 44] = [
+    "allOf",
+    "anyOf",
+    "oneOf",
+    "not",
+    "if",
+    "then",
+    "else",
+    "properties",
+    "patternProperties",
+    "additionalProperties",
+    "unevaluatedProperties",
+    "propertyNames",
+    "dependentRequired",
+    "dependentSchemas",
+    "dependencies",
+    "required",
+    "items",
+    "prefixItems",
+    "additionalItems",
+    "contains",
+    "minContains",
+    "maxContains",
+    "enum",
+    "const",
+    "type",
+    "pattern",
+    "format",
+    "minLength",
+    "maxLength",
+    "minimum",
+    "maximum",
+    "multipleOf",
+    "minItems",
+    "maxItems",
+    "uniqueItems",
+    "minProperties",
+    "maxProperties",
+    "$id",
+    "$anchor",
+    "$comment",
+    "$vocabulary",
+    "title",
+    "examples",
+    "definitions",
+];
+
+/// The values of [`protocol_14_values`], with schemas and lists of schemas generated as the
+/// tests of `legacy_schema` generate them, none referring to the root.
+fn open_values(rng: &mut StdRng) -> Vec<JsonValue> {
+    let mut values = protocol_14_values();
+    for round in 0..120 {
+        let with_unevaluated = round % 2 == 0;
+        let schema = schema_at_the_root(rng, 2, true, with_unevaluated);
+        values.push(match round % 4 {
+            0 => json!([schema]),
+            1 => json!({ "a": schema }),
+            _ => schema,
+        });
+    }
+    values.extend([
+        json!([]),
+        json!(["a", "a"]),
+        json!("a#b"),
+        json!(-1),
+        json!(2.0),
+    ]);
+    values
+}
+
+#[test]
+fn should_check_generated_document_types_as_the_crate_did_at_each_protocol_version() {
+    with_a_large_stack(|| {
+        let mut keys = protocol_14_keys();
+        keys.extend(JSON_SCHEMA_KEYS);
+        let written = written_cases();
+        let mut refused = 0;
+        let mut admitted = 0;
+        for platform_version in protocol_versions_through_14() {
+            let mut rng = StdRng::seed_from_u64(u64::from(platform_version.protocol_version));
+            let values = open_values(&mut rng);
+            let cases: Vec<Case> = written
+                .iter()
+                .flat_map(|case| {
+                    (0..campaign(40))
+                        .map(|_| mutated_with_keys(case, &mut rng, &values, &keys))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let tally = assert_no_differences_at(&cases, platform_version);
+            refused += tally.refused;
+            admitted += tally.admitted;
+        }
+        eprintln!("generated document types: {admitted} admitted, {refused} refused");
+        assert!(refused > 1000, "{refused} refused");
+        assert!(admitted > 100, "{admitted} admitted");
+    });
+}
+
+/// The number of generated cases of a test, times `CRATE_PARITY_CAMPAIGN` for a longer run.
+fn campaign(cases: usize) -> usize {
+    cases
+        * std::env::var("CRATE_PARITY_CAMPAIGN")
+            .ok()
+            .and_then(|times| times.parse().ok())
+            .unwrap_or(1)
+}
+
+// ---- documents, held to their type's schema ----
+
+/// What the schema check of a document came to, through the crate and in Platform's own code.
+fn document_outcome(result: Result<SimpleConsensusValidationResult, ProtocolError>) -> Outcome {
+    match result {
+        Ok(result) => match result.errors.first() {
+            None => Outcome::Admitted,
+            Some(error) => Outcome::Refused(error.code()),
+        },
+        Err(ProtocolError::ConsensusError(error)) => Outcome::Refused(error.code()),
+        Err(other) => Outcome::Failed(format!("{other:?}").chars().take(200).collect()),
+    }
+}
+
+/// The contract holding `case`'s document type alone, built without validation at
+/// `platform_version`, as a node reads one back from state; `None` where it does not build.
+fn contract_read_back(case: &Case, platform_version: &PlatformVersion) -> Option<DataContract> {
+    let schema_defs = case.schema_defs()?;
+    let format = DataContractInSerializationFormat::V1(DataContractInSerializationFormatV1 {
+        id: case.contract_id,
+        config: case.config.clone(),
+        version: 1,
+        owner_id: Identifier::new([2; 32]),
+        schema_defs,
+        document_schemas: BTreeMap::from([(case.name.clone(), Value::from(case.schema.clone()))]),
+        created_at: None,
+        updated_at: None,
+        created_at_block_height: None,
+        updated_at_block_height: None,
+        created_at_epoch: None,
+        updated_at_epoch: None,
+        groups: BTreeMap::new(),
+        tokens: case.tokens.clone(),
+        keywords: Vec::new(),
+        description: None,
+    });
+    DataContract::try_from_platform_versioned(format, false, &mut vec![], platform_version).ok()
+}
+
+/// A value a property schema might admit, read off its `type`, its `enum` or `const`, and its
+/// bounds, to a depth of `depth`.
+fn likely_value(schema: &JsonValue, rng: &mut StdRng, depth: usize) -> JsonValue {
+    if let Some(allowed) = schema.get("enum").and_then(JsonValue::as_array) {
+        if !allowed.is_empty() && rng.gen_bool(0.8) {
+            return allowed[rng.gen_range(0..allowed.len())].clone();
+        }
+    }
+    if let Some(constant) = schema.get("const") {
+        if rng.gen_bool(0.8) {
+            return constant.clone();
+        }
+    }
+    let count = |keyword: &str, otherwise: u64| {
+        schema
+            .get(keyword)
+            .and_then(JsonValue::as_u64)
+            .unwrap_or(otherwise)
+            .min(40)
+    };
+    match schema.get("type").and_then(JsonValue::as_str) {
+        Some("string") => {
+            let length = rng.gen_range(
+                count("minLength", 0)..=count("maxLength", 6).max(count("minLength", 0)),
+            );
+            let alphabet = ["a", "b", "Z", "0", "-", ".", "é", "_", "@", " "];
+            json!((0..length)
+                .map(|_| alphabet[rng.gen_range(0..alphabet.len())])
+                .collect::<String>())
+        }
+        Some("integer") => {
+            let least = schema
+                .get("minimum")
+                .and_then(JsonValue::as_i64)
+                .unwrap_or(0);
+            let most = schema
+                .get("maximum")
+                .and_then(JsonValue::as_i64)
+                .unwrap_or(least.saturating_add(100));
+            json!(rng.gen_range(least.min(most)..=most.max(least)))
+        }
+        Some("number") => json!(rng.gen_range(-10.0..10.0)),
+        Some("boolean") => json!(rng.gen_bool(0.5)),
+        Some("array") => {
+            let length = rng
+                .gen_range(count("minItems", 0)..=count("maxItems", 4).max(count("minItems", 0)));
+            if schema.get("byteArray").is_some() {
+                json!((0..length)
+                    .map(|_| rng.gen_range(0..=255))
+                    .collect::<Vec<u32>>())
+            } else {
+                let items = schema.get("items").cloned().unwrap_or(json!({}));
+                JsonValue::Array(
+                    (0..length)
+                        .map(|_| {
+                            if depth == 0 {
+                                JsonValue::Null
+                            } else {
+                                likely_value(&items, rng, depth - 1)
+                            }
+                        })
+                        .collect(),
+                )
+            }
+        }
+        Some("object") => likely_document(schema, rng, depth),
+        _ => generated_instance(rng, 1),
+    }
+}
+
+/// An object the object schema `schema` might admit: each required property and most of the
+/// others, each with a value its schema might admit.
+fn likely_document(schema: &JsonValue, rng: &mut StdRng, depth: usize) -> JsonValue {
+    let required: Vec<&str> = schema
+        .get("required")
+        .and_then(JsonValue::as_array)
+        .map(|names| names.iter().filter_map(JsonValue::as_str).collect())
+        .unwrap_or_default();
+    let mut document = JsonMap::new();
+    for (name, property) in schema
+        .get("properties")
+        .and_then(JsonValue::as_object)
+        .into_iter()
+        .flatten()
+    {
+        if required.contains(&name.as_str()) || rng.gen_bool(0.7) {
+            let value = if depth == 0 {
+                JsonValue::Null
+            } else {
+                likely_value(property, rng, depth - 1)
+            };
+            document.insert(name.clone(), value);
+        }
+    }
+    JsonValue::Object(document)
+}
+
+/// `document` with one change that may make it break its schema: a property dropped, one
+/// added, or a value somewhere in it replaced.
+fn changed_document(document: &JsonValue, rng: &mut StdRng) -> JsonValue {
+    let mut changed = document.clone();
+    if let JsonValue::Object(map) = &mut changed {
+        match rng.gen_range(0..4) {
+            0 if !map.is_empty() => {
+                let name = map
+                    .keys()
+                    .nth(rng.gen_range(0..map.len()))
+                    .cloned()
+                    .unwrap_or_default();
+                map.remove(&name);
+            }
+            1 => {
+                map.insert("unknown".to_string(), generated_instance(rng, 1));
+            }
+            _ if !map.is_empty() => {
+                let name = map
+                    .keys()
+                    .nth(rng.gen_range(0..map.len()))
+                    .cloned()
+                    .unwrap_or_default();
+                let replaced = match map.get(&name) {
+                    Some(nested @ JsonValue::Object(_)) if rng.gen_bool(0.5) => {
+                        changed_document(nested, rng)
+                    }
+                    Some(JsonValue::Array(items)) if rng.gen_bool(0.5) => {
+                        let mut items = items.clone();
+                        items.push(generated_instance(rng, 1));
+                        JsonValue::Array(items)
+                    }
+                    _ => generated_instance(rng, 2),
+                };
+                map.insert(name, replaced);
+            }
+            _ => {}
+        }
+    }
+    changed
+}
+
+/// The documents `documents`, each held to the document type of `contract` named `name`
+/// through the crate and in Platform's own code: every difference, and how many the crate
+/// admitted and refused.
+fn document_differences(
+    origin: &str,
+    contract: &DataContract,
+    name: &str,
+    documents: &[JsonValue],
+    platform_version: &PlatformVersion,
+    admitted: &mut usize,
+    refused: &mut usize,
+) -> Vec<String> {
+    let mut found = Vec::new();
+    for document in documents {
+        let held = |through_the_crate: bool| {
+            let _crate = through_the_crate.then(crate_reference::select);
+            document_outcome(contract.validate_document_properties(
+                name,
+                Value::from(document.clone()),
+                &DocumentSystemValues::default(),
+                platform_version,
+            ))
+        };
+        let expected = held(true);
+        let actual = held(false);
+        match &expected {
+            Outcome::Admitted => *admitted += 1,
+            _ => *refused += 1,
+        }
+        if expected != actual {
+            found.push(format!(
+                "{origin} at protocol version {}: {document} gives {actual:?} where the crate \
+                 gave {expected:?}",
+                platform_version.protocol_version
+            ));
+        }
+    }
+    found
+}
+
+fn assert_none(found: &[String]) {
+    assert!(
+        found.is_empty(),
+        "{} differences, the first: {}",
+        found.len(),
+        found
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    );
+}
+
+/// Every document type the networks hold and every one written here, read back at each
+/// protocol version through 14 that builds it, with documents its schema might admit and
+/// changes of them.
+#[test]
+fn should_hold_documents_to_every_written_and_corpus_document_type_as_the_crate_did() {
+    let mut cases = written_cases();
+    cases.extend(corpus_cases());
+    let mut admitted = 0;
+    let mut refused = 0;
+    let mut built = 0;
+    let mut found = Vec::new();
+    for platform_version in protocol_versions_through_14() {
+        let mut rng = StdRng::seed_from_u64(1400 + u64::from(platform_version.protocol_version));
+        for case in &cases {
+            let Some(contract) = contract_read_back(case, platform_version) else {
+                continue;
+            };
+            built += 1;
+            let mut documents = Vec::new();
+            for _ in 0..campaign(6) {
+                let likely = likely_document(&case.schema, &mut rng, 4);
+                documents.push(changed_document(&likely, &mut rng));
+                documents.push(likely);
+            }
+            documents.push(generated_instance(&mut rng, 3));
+            found.extend(document_differences(
+                &case.origin,
+                &contract,
+                &case.name,
+                &documents,
+                platform_version,
+                &mut admitted,
+                &mut refused,
+            ));
+        }
+    }
+    assert_none(&found);
+    eprintln!("corpus documents: {built} contracts built, {admitted} admitted, {refused} refused");
+    assert!(built > 2000, "{built} contracts built");
+    assert!(admitted > 5000, "{admitted} documents admitted");
+    assert!(refused > 5000, "{refused} documents refused");
+}
+
+/// A document type whose schema holds what a schema may hold through protocol version 14
+/// beyond what the typed validation schema of protocol version 15 holds: properties with
+/// generated keywords beside their type, generated keywords at the root, and definitions.
+fn generated_document_type(rng: &mut StdRng) -> Case {
+    let with_unevaluated = rng.gen_bool(0.4);
+    let mut properties = JsonMap::new();
+    for position in 0..rng.gen_range(1..4) {
+        let mut property = match schema_below_a_member(rng, 2, with_unevaluated) {
+            JsonValue::Object(property) => property,
+            _ => JsonMap::new(),
+        };
+        match rng.gen_range(0..6) {
+            0 => {
+                property.insert("type".into(), json!("integer"));
+            }
+            1 => {
+                property.insert("type".into(), json!("number"));
+            }
+            2 => {
+                property.insert("type".into(), json!("boolean"));
+            }
+            3 => {
+                property.insert("type".into(), json!("array"));
+                property.insert("byteArray".into(), json!(true));
+                property.insert("maxItems".into(), json!(8));
+            }
+            4 => {
+                property.insert("type".into(), json!("object"));
+                property.insert(
+                    "properties".into(),
+                    json!({ "inner": { "type": "string", "maxLength": 8, "position": 0 } }),
+                );
+                property.insert("additionalProperties".into(), json!(false));
+            }
+            _ => {
+                property.insert("type".into(), json!("string"));
+                property.entry("maxLength").or_insert(json!(12));
+            }
+        }
+        property.insert("position".into(), json!(position));
+        properties.insert(
+            ["a", "b", "c"][position].to_string(),
+            JsonValue::Object(property),
+        );
+    }
+    let mut schema = match schema_at_the_root(rng, 2, false, with_unevaluated) {
+        JsonValue::Object(root) if rng.gen_bool(0.6) => root,
+        _ => JsonMap::new(),
+    };
+    for parsed in [
+        "$id",
+        "required",
+        "items",
+        "prefixItems",
+        "additionalItems",
+        "contains",
+    ] {
+        schema.remove(parsed);
+    }
+    schema.insert("type".into(), json!("object"));
+    schema.insert("properties".into(), JsonValue::Object(properties));
+    schema.insert("additionalProperties".into(), json!(false));
+    let mut case = written_cases()
+        .into_iter()
+        .next()
+        .expect("expected a written case");
+    case.schema = JsonValue::Object(schema);
+    case.defs = rng.gen_bool(0.5).then(|| {
+        json!({
+            "x": schema_at_the_root(rng, 2, true, with_unevaluated),
+            "y": schema_at_the_root(rng, 2, true, with_unevaluated),
+        })
+    });
+    case.origin = "generated document type".to_string();
+    case
+}
+
+/// Generated document types of every protocol version through 14, as far as each builds them
+/// without validation, with generated documents. Their schemas hold `allOf`, `anyOf`, `oneOf`,
+/// `not`, `if`, `patternProperties`, `unevaluatedProperties`, references and the rest, at the
+/// root and in a property.
+#[test]
+fn should_hold_documents_to_generated_document_types_as_the_crate_did() {
+    with_a_large_stack(|| {
+        let mut admitted = 0;
+        let mut refused = 0;
+        let mut built = 0;
+        let mut found = Vec::new();
+        for platform_version in protocol_versions_through_14() {
+            let mut rng =
+                StdRng::seed_from_u64(2800 + u64::from(platform_version.protocol_version));
+            for _ in 0..campaign(600) {
+                let case = generated_document_type(&mut rng);
+                let Some(contract) = contract_read_back(&case, platform_version) else {
+                    continue;
+                };
+                if contract.document_type_for_name(&case.name).is_err() {
+                    continue;
+                }
+                built += 1;
+                let mut documents = Vec::new();
+                for _ in 0..4 {
+                    let likely = likely_document(&case.schema, &mut rng, 3);
+                    documents.push(changed_document(&likely, &mut rng));
+                    documents.push(likely);
+                }
+                found.extend(document_differences(
+                    &format!("{} {}", case.origin, case.schema),
+                    &contract,
+                    &case.name,
+                    &documents,
+                    platform_version,
+                    &mut admitted,
+                    &mut refused,
+                ));
+            }
+        }
+        assert_none(&found);
+        eprintln!(
+            "generated documents: {built} document types built, {admitted} admitted, {refused} \
+             refused"
+        );
+        assert!(built > 1000, "{built} document types built");
+        assert!(admitted > 500, "{admitted} documents admitted");
+        assert!(refused > 2000, "{refused} documents refused");
+    });
 }

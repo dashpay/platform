@@ -69,10 +69,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 mod constraints;
+#[cfg(test)]
+mod crate_parity_tests;
 mod document_type;
 mod indexes;
-#[cfg(test)]
-mod meta_schema_v3_tests;
 mod properties;
 mod references;
 #[cfg(test)]

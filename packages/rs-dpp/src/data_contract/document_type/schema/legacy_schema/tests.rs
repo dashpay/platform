@@ -160,7 +160,7 @@ fn scalar(rng: &mut StdRng) -> JsonValue {
 
 /// A value to check. A long list holds no `-0.0`: how a list past 15 items tells it from `0.0`
 /// is held by the tests of the uniqueness check itself.
-fn instance(rng: &mut StdRng, depth: usize) -> JsonValue {
+pub(crate) fn instance(rng: &mut StdRng, depth: usize) -> JsonValue {
     if depth == 0 {
         return scalar(rng);
     }
@@ -498,6 +498,43 @@ fn schema(rng: &mut StdRng, place: Place) -> JsonValue {
         map.insert(keyword.to_string(), value);
     }
     JsonValue::Object(map)
+}
+
+/// A schema to set below a keyword that passes to a member of the value, in a schema whose
+/// root `#` names: for the tests of what holds a document to a document type's schema.
+/// `with_unevaluated` is whether the whole schema may hold `unevaluatedProperties`.
+pub(crate) fn schema_below_a_member(
+    rng: &mut StdRng,
+    depth: usize,
+    with_unevaluated: bool,
+) -> JsonValue {
+    schema(
+        rng,
+        Place {
+            depth,
+            passed_to_a_member: true,
+            in_definitions: false,
+            with_unevaluated,
+        },
+    )
+}
+
+/// A schema to set at the root of a schema, or among its definitions (`in_definitions`).
+pub(crate) fn schema_at_the_root(
+    rng: &mut StdRng,
+    depth: usize,
+    in_definitions: bool,
+    with_unevaluated: bool,
+) -> JsonValue {
+    schema(
+        rng,
+        Place {
+            depth,
+            passed_to_a_member: false,
+            in_definitions,
+            with_unevaluated,
+        },
+    )
 }
 
 /// A whole schema: a root with the definitions its references name.

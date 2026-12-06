@@ -15,7 +15,7 @@ mod evaluate;
 mod patterns;
 mod root_keys;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod unique;
 
 use crate::consensus::basic::json_schema_error::JsonSchemaError;
