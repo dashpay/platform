@@ -140,6 +140,7 @@ use simple_signer::signer::SimpleSigner;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::RangeInclusive;
 use transitions::create_identity_credit_transfer_transition;
+use transitions::{make_identity_keys_addable, signing_key_types};
 
 pub mod addresses_with_balance;
 pub mod frequency;
@@ -1025,7 +1026,7 @@ impl Strategy {
                                 .get_first_public_key_matching(
                                     Purpose::AUTHENTICATION,
                                     HashSet::from([SecurityLevel::CRITICAL]),
-                                    HashSet::from([KeyType::ECDSA_SECP256K1, KeyType::BLS12_381]),
+                                    signing_key_types(),
                                     false,
                                 )
                                 .expect("expected to get a signing key");
@@ -1154,7 +1155,7 @@ impl Strategy {
                                 .get_first_public_key_matching(
                                     Purpose::AUTHENTICATION,
                                     HashSet::from([SecurityLevel::HIGH, SecurityLevel::CRITICAL]),
-                                    HashSet::from([KeyType::ECDSA_SECP256K1, KeyType::BLS12_381]),
+                                    signing_key_types(),
                                     false,
                                 )
                                 .expect("expected to get a signing key");
@@ -1239,7 +1240,7 @@ impl Strategy {
                                 .get_first_public_key_matching(
                                     Purpose::AUTHENTICATION,
                                     HashSet::from([SecurityLevel::CRITICAL]),
-                                    HashSet::from([KeyType::ECDSA_SECP256K1, KeyType::BLS12_381]),
+                                    signing_key_types(),
                                     false,
                                 )
                                 .expect("expected to get a signing key");
@@ -1770,7 +1771,7 @@ impl Strategy {
                                 .get_first_public_key_matching(
                                     Purpose::AUTHENTICATION,
                                     HashSet::from([SecurityLevel::HIGH, SecurityLevel::CRITICAL]),
-                                    HashSet::from([KeyType::ECDSA_SECP256K1]),
+                                    signing_key_types(),
                                     false,
                                 )
                                 .expect("Expected to get identity public key in ContractCreate");
@@ -1843,7 +1844,7 @@ impl Strategy {
                                                     .get_first_public_key_matching(
                                                         Purpose::AUTHENTICATION,
                                                         HashSet::from([SecurityLevel::CRITICAL]),
-                                                        HashSet::from([KeyType::ECDSA_SECP256K1, KeyType::BLS12_381]),
+                                                        signing_key_types(),
                                                         false
                                                     )
                                                     .expect("expected to get a signing key with CRITICAL security level");
@@ -2033,6 +2034,14 @@ impl Strategy {
 
                             // Add all keys to the signer
                             signer.add_identity_public_keys(keys);
+                            // From protocol version 16 a new identity's keys must be of
+                            // a type a transition may add.
+                            make_identity_keys_addable(
+                                &mut identity,
+                                signer,
+                                rng,
+                                platform_version,
+                            );
 
                             // Determine fee strategy
                             let fee_strategy = fee_strategy
@@ -2814,7 +2823,7 @@ impl Strategy {
                 .get_first_public_key_matching(
                     Purpose::AUTHENTICATION,
                     HashSet::from([SecurityLevel::HIGH, SecurityLevel::CRITICAL]),
-                    HashSet::from([KeyType::ECDSA_SECP256K1]),
+                    signing_key_types(),
                     false,
                 )
                 .expect(
@@ -3076,7 +3085,7 @@ mod tests {
         let start_identities = create_state_transitions_for_identities(
             vec![&mut identity1, &mut identity2],
             &(dash_to_duffs!(1)..=dash_to_duffs!(1)),
-            &simple_signer,
+            &mut simple_signer,
             &mut rng,
             platform_version,
         )

@@ -11,6 +11,8 @@ use thiserror::Error;
 /// A key of a classical key type, one a quantum computer breaks, registered where its type is
 /// not allowed. An ECDSA_P384 key is registered for AUTHENTICATION only: at the MEDIUM
 /// security level, or as a temporary key, one with an expiry, at a security level below MASTER.
+/// From protocol version 16 no other classical key may be added either, but an ECDSA_SECP256K1
+/// key with an expiry or for ENCRYPTION or DECRYPTION.
 #[derive(
     Error,
     Debug,
@@ -24,7 +26,7 @@ use thiserror::Error;
     PlatformDeserializeUntrusted,
     DecodeUntrusted,
 )]
-#[error("Identity public key {public_key_id} has the classical key type {key_type}, which is not allowed for the purpose {purpose} at the security level {security_level} without an expiry")]
+#[error("Identity public key {public_key_id} has the classical key type {key_type}, which may not be added for the purpose {purpose} at the security level {security_level}")]
 #[platform_serialize(unversioned)]
 pub struct ClassicalIdentityPublicKeyNotAllowedError {
     /*
