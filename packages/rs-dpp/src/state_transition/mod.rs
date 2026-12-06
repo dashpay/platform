@@ -45,8 +45,6 @@ pub mod errors;
 use crate::util::ecdsa;
 #[cfg(feature = "state-transition-validation")]
 use crate::util::ecdsa_p384;
-#[cfg(feature = "state-transition-signing")]
-use crate::util::hash::ripemd160_sha256;
 use crate::util::hash::{hash_double_to_vec, hash_single};
 #[cfg(feature = "state-transition-validation")]
 use crate::util::ml_dsa_65;
@@ -87,7 +85,9 @@ use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGetter
 #[cfg(feature = "state-transition-signing")]
 use crate::identity::identity_public_key::contract_bounds::BatchedTransitionBoundsCheck;
 #[cfg(feature = "state-transition-signing")]
-use crate::identity::identity_public_key::ecdsa_p384_private_key;
+use crate::identity::identity_public_key::{
+    ecdsa_hash160_private_key_matches, ecdsa_p384_private_key, ecdsa_secp256k1_private_key_matches,
+};
 #[cfg(feature = "state-transition-signing")]
 use crate::identity::signer::Signer;
 use crate::identity::state_transition::OptionallyAssetLockProved;
@@ -2312,13 +2312,13 @@ impl StateTransition {
 
         match identity_public_key.key_type() {
             KeyType::ECDSA_SECP256K1 => {
-                let public_key_compressed = get_compressed_public_ec_key(private_key)?;
-
-                // we store compressed public key in the identity ,
-                // and here we compare the private key used to sing the state transition with
-                // the compressed key stored in the identity
-
-                if public_key_compressed.as_slice() != identity_public_key.data().as_slice() {
+                // Matched by its point, as the identity holds the key compressed (33 bytes) or
+                // uncompressed (65 bytes): the one check `IdentityPublicKey::check_private_key`
+                // makes too, with the same errors.
+                if !ecdsa_secp256k1_private_key_matches(
+                    identity_public_key.data().as_slice(),
+                    private_key,
+                )? {
                     return Err(ProtocolError::InvalidSignaturePublicKeyError(
                         InvalidSignaturePublicKeyError::new(identity_public_key.data().to_vec()),
                     ));
@@ -2327,10 +2327,12 @@ impl StateTransition {
                 self.sign_by_private_key(private_key, identity_public_key.key_type(), bls)
             }
             KeyType::ECDSA_HASH160 => {
-                let public_key_compressed = get_compressed_public_ec_key(private_key)?;
-                let pub_key_hash = ripemd160_sha256(&public_key_compressed);
-
-                if identity_public_key.data().as_slice() != pub_key_hash {
+                // The one check `IdentityPublicKey::check_private_key` makes too, with the same
+                // errors: `PrivateKeySizeError` for a private key that is not 32 bytes.
+                if !ecdsa_hash160_private_key_matches(
+                    identity_public_key.data().as_slice(),
+                    private_key,
+                )? {
                     return Err(ProtocolError::InvalidSignaturePublicKeyError(
                         InvalidSignaturePublicKeyError::new(identity_public_key.data().to_vec()),
                     ));
@@ -3819,6 +3821,108 @@ mod tests {
         }
     }
 
+    /// An ECDSA key the identity holds uncompressed (65 bytes) signs a transition with its
+    /// private key, as the compressed key does, and another private key is refused.
+    #[test]
+    #[cfg(all(
+        feature = "state-transition-signing",
+        feature = "state-transition-validation"
+    ))]
+    fn should_sign_with_an_ecdsa_key_held_uncompressed() {
+        use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use dashcore::crypto::ecdsa::EcdsaSecretKey;
+
+        let bls = crate::bls::native_bls::NativeBlsModule;
+        let private_key = [1; 32];
+        let point = EcdsaSecretKey::from_bytes(&private_key)
+            .expect("a valid scalar")
+            .public_key();
+        let key: IdentityPublicKey = IdentityPublicKeyV0 {
+            id: 11,
+            purpose: Purpose::TRANSFER,
+            security_level: SecurityLevel::CRITICAL,
+            key_type: KeyType::ECDSA_SECP256K1,
+            data: point.to_uncompressed().to_vec().into(),
+            ..Default::default()
+        }
+        .into();
+
+        let mut signed = sample_transfer_st();
+        signed
+            .sign(&key, &private_key, &bls)
+            .expect("the uncompressed key signs the transfer");
+        assert_eq!(signed.signature_public_key_id(), Some(11));
+        assert!(matches!(
+            sample_transfer_st().sign(&key, &[2; 32], &bls),
+            Err(ProtocolError::InvalidSignaturePublicKeyError(_))
+        ));
+        // A secret of the wrong length gets the size error `check_private_key` gives too.
+        assert!(matches!(
+            sample_transfer_st().sign(&key, &[1; 31], &bls),
+            Err(ProtocolError::PrivateKeySizeError { got: 31 })
+        ));
+    }
+
+    // An ECDSA_HASH160 key is checked as `IdentityPublicKey::check_private_key` checks it, with
+    // the same errors: a private key of the wrong length is a size error, one that is not the
+    // key's (a valid scalar or not) is the wrong public key.
+    #[test]
+    #[cfg(all(
+        feature = "state-transition-signing",
+        feature = "state-transition-validation"
+    ))]
+    fn should_check_an_ecdsa_hash160_private_key_as_check_private_key_does() {
+        use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use crate::util::hash::ripemd160_sha256;
+        use dashcore::crypto::ecdsa::EcdsaSecretKey;
+        use dashcore::Network;
+
+        let bls = crate::bls::native_bls::NativeBlsModule;
+        let private_key = [1; 32];
+        let point = EcdsaSecretKey::from_bytes(&private_key)
+            .expect("a valid scalar")
+            .public_key();
+        let key: IdentityPublicKey = IdentityPublicKeyV0 {
+            id: 11,
+            purpose: Purpose::TRANSFER,
+            security_level: SecurityLevel::CRITICAL,
+            key_type: KeyType::ECDSA_HASH160,
+            data: ripemd160_sha256(point.to_compressed().as_slice())
+                .to_vec()
+                .into(),
+            ..Default::default()
+        }
+        .into();
+
+        let mut signed = sample_transfer_st();
+        signed
+            .sign(&key, &private_key, &bls)
+            .expect("the key signs the transfer");
+        assert_eq!(signed.signature_public_key_id(), Some(11));
+        key.check_private_key(&private_key, Network::Testnet)
+            .expect("the private key is the key's");
+
+        // Another scalar, and 32 bytes above the curve order that are no scalar at all
+        for not_the_keys in [[2; 32], [0xFF; 32]] {
+            assert!(matches!(
+                sample_transfer_st().sign(&key, &not_the_keys, &bls),
+                Err(ProtocolError::InvalidSignaturePublicKeyError(_))
+            ));
+            assert!(matches!(
+                key.check_private_key(&not_the_keys, Network::Testnet),
+                Err(ProtocolError::InvalidSignaturePublicKeyError(_))
+            ));
+        }
+        assert!(matches!(
+            sample_transfer_st().sign(&key, &[1; 31], &bls),
+            Err(ProtocolError::PrivateKeySizeError { got: 31 })
+        ));
+        assert!(matches!(
+            key.check_private_key(&[1; 31], Network::Testnet),
+            Err(ProtocolError::PrivateKeySizeError { got: 31 })
+        ));
+    }
+
     // An ML_DSA_65 key signs the signable bytes themselves, and only its own signature over them
     // verifies. The private key is the 32 byte seed the key pair is expanded from.
     #[cfg(feature = "state-transition-signing")]
@@ -4318,6 +4422,7 @@ mod tests {
     fn should_refuse_an_ecdsa_hash160_signature_twin_from_protocol_version_15() {
         use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
         use crate::tests::utils::{high_s_twin, uncompressed_header_twin};
+        use crate::util::hash::ripemd160_sha256;
         use secp256k1::{PublicKey as SecpPublicKey, SecretKey};
 
         let bls = crate::bls::native_bls::NativeBlsModule;
