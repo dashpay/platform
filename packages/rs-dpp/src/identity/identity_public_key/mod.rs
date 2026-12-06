@@ -49,6 +49,8 @@ use platform_serialization_derive::{
 pub mod methods;
 pub use methods::*;
 pub mod contract_bounds;
+#[cfg(feature = "core_key_wallet")]
+pub mod hardened_derivation;
 #[cfg(feature = "random-public-keys")]
 mod random;
 

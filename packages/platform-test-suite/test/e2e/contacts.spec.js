@@ -78,10 +78,12 @@ describe('e2e', () => {
               maxItems: 32,
               position: 0,
             },
+            // An identity's master key: 33 bytes for a secp256k1 key, 1,952 for the ML_DSA_65
+            // key an identity registers from protocol version 16
             publicKey: {
               type: 'array',
               byteArray: true,
-              maxItems: 33,
+              maxItems: 1952,
               position: 1,
             },
           },
@@ -225,14 +227,16 @@ describe('e2e', () => {
     describe('Alice', () => {
       it('should create user wallet and identity', async () => {
         // Create Alice wallet
-        aliceClient = await createClientWithFundedWallet(500000);
+        aliceClient = await createClientWithFundedWallet(800000);
 
         aliceClient.getApps().set('contacts', {
           contractId: dataContract.getId(),
           contract: dataContract,
         });
 
-        aliceIdentity = await aliceClient.platform.identities.register(300000);
+        // An identity create costs about 212,000 duffs more with the ML_DSA_65 keys an
+        // identity registers from protocol version 16
+        aliceIdentity = await aliceClient.platform.identities.register(512000);
 
         // Additional wait time to mitigate testnet latency
         await waitForSTPropagated();
