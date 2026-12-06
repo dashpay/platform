@@ -1,5 +1,6 @@
 /* eslint-disable no-console */
 import { Listr } from 'listr2';
+import isOneOffContainer from '../../docker/isOneOffContainer.js';
 import waitForDKGWindowPass from '../../core/quorum/waitForDKGWindowPass.js';
 import checkMasternodeSafeToStop, {
   readCoreVersion,
@@ -63,6 +64,7 @@ function getTargetBlockSeconds(config) {
  * @param {createRpcClient} createRpcClient
  * @param {getConnectionHost} getConnectionHost
  * @param {getConfigProfiles} getConfigProfiles
+ * @param {getServiceList} getServiceList
  * @return {stopNodeTask}
  */
 export default function stopNodeTaskFactory(
@@ -70,6 +72,7 @@ export default function stopNodeTaskFactory(
   createRpcClient,
   getConnectionHost,
   getConfigProfiles,
+  getServiceList,
 ) {
   function selectPlatformProfiles(config, options) {
     return getConfigProfiles(config, options)
@@ -85,7 +88,8 @@ export default function stopNodeTaskFactory(
    *
    * @return {Listr}
    */
-  function stopNodeTask(config, { beforeStop } = {}) {
+  function stopNodeTask(config, { beforeStop, allowSidecarOnly = false } = {}) {
+    let sidecarServices;
     return new Listr([
       {
         title: 'Check node is running',
@@ -95,7 +99,8 @@ export default function stopNodeTaskFactory(
             ? selectPlatformProfiles(config, { includeAll: true })
             : [];
 
-          if (!await dockerCompose.isNodeRunning(config, { profiles })) {
+          const options = { profiles, ...(ctx.dkgSignal ? { signal: ctx.dkgSignal } : {}) };
+          if (!await dockerCompose.isNodeRunning(config, options)) {
             throw new Error('Node is not running');
           }
         },
@@ -105,6 +110,18 @@ export default function stopNodeTaskFactory(
         enabled: (ctx) => config.get('core.masternode.enable') && !ctx.isForce && !ctx.isSafe
           && !ctx.platformOnly && !isLocalNetworkHalted(config, ctx),
         task: async (ctx) => {
+          if (allowSidecarOnly) {
+            const containers = (await dockerCompose.getContainersList(config, { all: true }))
+              .filter((container) => !isOneOffContainer(container));
+            if (!containers.some(({ State, Service }) => State === 'running' && Service === 'core')) {
+              // Core can come up after the snapshot. Only target configured sidecars.
+              const configured = new Set(getServiceList(config).map(({ name }) => name));
+              sidecarServices = [...new Set(containers.map(({ Service }) => Service).filter((name) => (
+                name !== 'core' && configured.has(name)
+              )))];
+              return;
+            }
+          }
           const rpcClient = createRpcClient({
             port: config.get('core.rpc.port'),
             user: 'dashmate',
@@ -151,6 +168,8 @@ export default function stopNodeTaskFactory(
 
           try {
             await waitForDKGWindowPass(rpcClient, {
+              timeoutMs: ctx.dkgTimeoutMs?.(),
+              signal: ctx.dkgSignal,
               // Without a terminal, every output change is printed as a new line,
               // so the output changes only when there is something new to say.
               progressCallback: (status) => {
@@ -178,14 +197,19 @@ export default function stopNodeTaskFactory(
       {
         title: `Stopping ${config.getName()} node`,
         task: async (ctx) => {
+          if (sidecarServices?.length === 0) {
+            return;
+          }
           const profiles = ctx.platformOnly
             ? selectPlatformProfiles(config, { includeAll: true })
             : [];
 
-          beforeStop?.();
+          beforeStop?.({ stage: 'pre-cleanup' });
           await dockerCompose.stop(config, {
             profiles,
+            ...(sidecarServices ? { serviceNames: sidecarServices } : {}),
             ...(beforeStop ? { beforeStop } : {}),
+            ...(ctx.dkgSignal ? { signal: ctx.dkgSignal } : {}),
           });
 
           if (config.get('network') === NETWORK_LOCAL && config.get('core.miner.enable')) {

@@ -1,3 +1,4 @@
+import withAbort from '../util/withAbort.js';
 import renderCertificateGuidance from './renderCertificateGuidance.js';
 import { RENEWAL_RECORD_STATES } from './renewalRecord/RenewalRecordRepository.js';
 import deriveRenewalGuidance from './renewalGuidance.js';
@@ -57,6 +58,7 @@ export async function reportUnresolved({
   renewalRecordRepository,
   pull,
   obtainAttemptFailed = false,
+  signal,
 }) {
   // Left null when it cannot be established. Docker being unavailable, or this
   // caller not being permitted to ask it, says nothing about whether the node
@@ -65,7 +67,11 @@ export async function reportUnresolved({
   // opposite of the truth.
   let isNodeRunning = null;
   try {
-    isNodeRunning = await dockerCompose.isServiceRunning(config, 'gateway');
+    isNodeRunning = await withAbort(signal, () => dockerCompose.isServiceRunning(
+      config,
+      'gateway',
+      ...(signal ? [{ signal }] : []),
+    ));
   } catch {
     // Says nothing about the certificate either, so the verdict stands.
   }

@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
+import { startLeaseHolder } from '../../../src/update/autoUpdateSupervisor.js';
 import { INSTALL_METHODS } from '../../../src/update/detectInstallMethod.js';
 import upgradePackage, {
   assertArgv,
@@ -231,6 +232,79 @@ describe('upgradePackage', () => {
       expect(result.versionScheme).to.equal('debian');
       expect(result.verifiedBy).to.equal('dpkg-query');
       expect(result.elevation).to.equal(ROOT_ACCESS.SUDO);
+    });
+
+    it('should authorize with the saved policy after dpkg prep and release the lease at launch', async () => {
+      stubHealthyDebHost();
+      let held = false;
+      const order = [];
+      const authorizeBeforeLaunch = async () => {
+        expect(runCommand.getCalls().map(({ args }) => args[0])).to.deep.equal([DPKG, DPKG_QUERY]);
+        held = true;
+        return {
+          assertHeld: () => expect(held).to.equal(true),
+          release: () => {
+            held = false;
+            order.push('release');
+          },
+        };
+      };
+      runCommand.withArgs(APT_GET).callsFake(async () => {
+        expect(held).to.equal(true);
+        order.push('install');
+        await new Promise((resolve) => { setImmediate(resolve); });
+        expect(held).to.equal(false);
+        order.push('exit');
+        return commandResult();
+      });
+      await upgrade({
+        euid: 0,
+        rootAccess: {
+          elevation: ROOT_ACCESS.ALREADY_ROOT, euid: 0, authenticated: true, warnings: [],
+        },
+        authorizeBeforeLaunch,
+      });
+      expect(order).to.deep.equal(['install', 'release', 'exit']);
+    });
+
+    it('should refuse apt launch after the archived target of a Debian peer home symlink is restored', async () => {
+      stubHealthyDebHost();
+      const dir = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'dashmate-upgrade-'));
+      const home = path.join(dir, '.dashmate');
+      const target = path.join(dir, 'archived');
+      await fsPromises.symlink(target, home);
+      const plan = {
+        mode: 'off', veto: false, unknown: false, projects: [], foreign: [], homeAbsent: true,
+      };
+      const lease = await startLeaseHolder({
+        file: process.execPath,
+        args: ['--eval', `
+          console.log(JSON.stringify(${JSON.stringify(plan)}));
+          process.stdin.resume();
+        `],
+      }, { homePath: home });
+      try {
+        expect(() => lease.assertHeld()).not.to.throw();
+        const authorizeBeforeLaunch = async () => {
+          await fsPromises.mkdir(target);
+          await fsPromises.writeFile(path.join(home, 'config.json'), JSON.stringify({
+            configs: { testnet: { dashmate: { autoUpdate: { mode: 'patch' } } } },
+          }));
+          return lease;
+        };
+        const error = await expect(upgrade({
+          euid: 0,
+          rootAccess: {
+            elevation: ROOT_ACCESS.ALREADY_ROOT, euid: 0, authenticated: true, warnings: [],
+          },
+          authorizeBeforeLaunch,
+        })).to.be.rejectedWith('previously absent Dashmate home');
+        expect(error.code).to.equal('PACKAGE_LAUNCH_REFUSED');
+        expect(runCommand.calledWith(APT_GET)).to.equal(false);
+      } finally {
+        await lease.release();
+        await fsPromises.rm(dir, { recursive: true, force: true });
+      }
     });
 
     it('should invoke apt with exactly the argv this design calls for and nothing else', async () => {
@@ -486,6 +560,24 @@ describe('upgradePackage', () => {
       expect(npm.args).to.deep.equal([
         'install', '-g', '--prefix', NPM_PREFIX, '--registry', REGISTRY_URL, `dashmate@${VERSION}`,
       ]);
+    });
+
+    it('should release the lease when npm cannot be launched', async () => {
+      let held = false;
+      const authorizeBeforeLaunch = async () => {
+        expect(pathExists.calledWith(NPM_PATH)).to.equal(true);
+        held = true;
+        return {
+          assertHeld: () => expect(held).to.equal(true),
+          release: () => { held = false; },
+        };
+      };
+      runCommand.withArgs(NPM_PATH).callsFake(() => {
+        expect(held).to.equal(true);
+        throw new Error('npm cannot start');
+      });
+      await expect(upgradeNpm({ authorizeBeforeLaunch })).to.be.rejectedWith('npm cannot start');
+      expect(held).to.equal(false);
     });
 
     it('should verify the upgrade by running the installed binary when the manifest cannot be read', async () => {

@@ -1,4 +1,6 @@
 import childProcess from 'child_process';
+import os from 'node:os';
+import path from 'node:path';
 import { promises as fsPromises, constants as fsConstants } from 'fs';
 import semver from 'semver';
 import { promisify } from 'util';
@@ -10,6 +12,7 @@ import {
   readCappedBody,
   sanitizeForLog,
 } from '../util/remoteInput.js';
+import { AUTO_UPDATE_MODES, isFinalRelease, isUpdateWithinPolicy } from './autoUpdatePolicy.js';
 import detectInstallMethod, { INSTALL_METHODS } from './detectInstallMethod.js';
 import { debVersionToApplicationVersion, DEB_VERSION_REGEX } from './debVersion.js';
 import {
@@ -209,12 +212,17 @@ export async function defaultRunCommand(file, args, options = {}) {
   const {
     timeout = APT_CACHE_TIMEOUT_MS,
     env = null,
+    cwd,
     execFile = execFileAsync,
   } = options;
   const spawnOptions = commandOptions(timeout);
 
   if (env !== null) {
     spawnOptions.env = { ...env };
+  }
+
+  if (cwd !== undefined) {
+    spawnOptions.cwd = cwd;
   }
 
   const { stdout } = await execFile(file, args, spawnOptions);
@@ -456,13 +464,17 @@ async function isDebVersionGreater(runCommand, greater, lesser) {
  * @param {function} runCommand
  * @return {Promise<boolean|null>} null when dpkg could not answer
  */
-async function isPackageHeld(runCommand) {
+async function isPackageHeld(runCommand, strict = false) {
   try {
     const stdout = await runCommand(
       DPKG_QUERY_PATH,
       ['-W', DPKG_STATUS_FORMAT, PACKAGE_NAME],
       { timeout: DPKG_TIMEOUT_MS },
     );
+
+    if (strict && (typeof stdout !== 'string' || !/^[ih]i$/.test(stdout.trim()))) {
+      return null;
+    }
 
     return typeof stdout === 'string' ? stdout.trim().startsWith('h') : null;
   } catch {
@@ -479,7 +491,7 @@ async function isPackageHeld(runCommand) {
  * @param {function} runCommand
  * @return {Promise<UpdateCandidate>}
  */
-async function compareAptCandidate(base, candidateVersion, properties, runCommand) {
+async function compareAptCandidate(base, candidateVersion, properties, runCommand, knownNewer) {
   const { installedPackageVersion } = properties.details;
   const { packageVersion } = properties;
   const sameApplication = debVersionToApplicationVersion(installedPackageVersion) === candidateVersion;
@@ -489,9 +501,9 @@ async function compareAptCandidate(base, candidateVersion, properties, runComman
     return describeCandidate(base, candidateVersion, 0, properties);
   }
 
-  const isNewer = installedPackageVersion === null
+  const isNewer = knownNewer ?? (installedPackageVersion === null
     ? null
-    : await isDebVersionGreater(runCommand, packageVersion, installedPackageVersion);
+    : await isDebVersionGreater(runCommand, packageVersion, installedPackageVersion));
 
   if (isNewer === null) {
     return result(
@@ -520,6 +532,118 @@ async function compareAptCandidate(base, candidateVersion, properties, runComman
   return describeCandidate(base, candidateVersion, 1, properties);
 }
 
+function readAptVersions(stdout) {
+  const versions = [];
+  const lines = stdout.split('\n');
+  const start = lines.findIndex((line) => line.trim() === 'Version table:');
+  if (start === -1) {
+    return versions;
+  }
+
+  for (const line of lines.slice(start + 1)) {
+    if (/^\S/.test(line)) {
+      break;
+    }
+    const version = /^(?: {5}| \*\*\* )(\S+) (-?\d+)(?: \(.*\))?$/.exec(line);
+    if (version) {
+      versions.push({ packageVersion: version[1], priority: Number(version[2]), sources: [] });
+    } else {
+      const source = /^ {7,}(-?\d+)\s+(\S+)/.exec(line);
+      if (source && source[2] !== '/var/lib/dpkg/status') {
+        versions.at(-1)?.sources.push({ uri: source[2], priority: Number(source[1]) });
+      }
+    }
+  }
+  return versions;
+}
+
+async function resolveAptPolicy(base, stdout, aptDetails, { runCommand, policy }) {
+  const details = { ...aptDetails, newerOutsidePolicy: null };
+  const versions = readAptVersions(stdout);
+  const installed = versions.find((row) => row.packageVersion === details.installedPackageVersion);
+  const cleanSources = ({ sources }) => sources.length > 0
+    && sources.every(({ uri, priority }) => uri === DASH_APT_REPOSITORY && priority > 0);
+  const properties = { source: CANDIDATE_SOURCE.APT, details };
+
+  const unknown = (reason, message) => result(
+    base,
+    CANDIDATE_STATE.UNKNOWN,
+    reason,
+    message,
+    properties,
+  );
+
+  const installedVersion = debVersionToApplicationVersion(details.installedPackageVersion);
+  if (!installed || !installedVersion || !semver.eq(installedVersion, base.currentVersion)) {
+    return unknown(
+      CANDIDATE_REASON.APT_OUTPUT_MALFORMED,
+      'apt did not report the installed Dashmate version and its pin priority',
+    );
+  }
+  if (!versions.some(cleanSources)) {
+    return unknown(
+      CANDIDATE_REASON.APT_SOURCES_MISSING,
+      "No Dashmate versions have an eligible source in Dash's apt repository",
+    );
+  }
+
+  let selected;
+  for (const row of versions) {
+    const version = debVersionToApplicationVersion(row.packageVersion);
+    if (!isFinalRelease(version) || semver.lt(version, base.currentVersion) || row.priority <= 0
+      || row.priority < installed.priority || row.packageVersion === installed.packageVersion
+      || !cleanSources(row)) {
+      continue;
+    }
+    const newer = await isDebVersionGreater(runCommand, row.packageVersion, installed.packageVersion);
+    if (newer === null) {
+      return unknown(
+        CANDIDATE_REASON.PACKAGE_REBUILD_UNDETERMINED,
+        'Could not determine Debian package version order',
+      );
+    }
+    if (!newer) {
+      continue;
+    }
+    if (!isUpdateWithinPolicy(base.currentVersion, version, policy, true)) {
+      if (details.newerOutsidePolicy === null || semver.gt(version, details.newerOutsidePolicy)) {
+        details.newerOutsidePolicy = version;
+      }
+      continue;
+    }
+
+    if (!selected || row.priority > selected.priority) {
+      selected = { ...row, version };
+    } else if (row.priority === selected.priority) {
+      const higher = await isDebVersionGreater(runCommand, row.packageVersion, selected.packageVersion);
+      if (higher === null) {
+        return unknown(
+          CANDIDATE_REASON.PACKAGE_REBUILD_UNDETERMINED,
+          'Could not determine Debian package version order',
+        );
+      }
+      if (higher) {
+        selected = { ...row, version };
+      }
+    }
+  }
+
+  if (!selected) {
+    return describeCandidate(base, base.currentVersion, 0, properties);
+  }
+
+  details.held = await isPackageHeld(runCommand, true);
+  if (details.held !== false) {
+    return unknown(CANDIDATE_REASON.PACKAGE_HELD, details.held
+      ? 'Dashmate is held by apt'
+      : 'Could not determine whether Dashmate is held by apt');
+  }
+
+  return compareAptCandidate(base, selected.version, {
+    ...properties, packageVersion: selected.packageVersion,
+  }, runCommand, true);
+}
+
 /**
  * Ask apt which version it would install.
  *
@@ -527,7 +651,7 @@ async function compareAptCandidate(base, candidateVersion, properties, runComman
  * @param {Object} options
  * @return {Promise<UpdateCandidate>}
  */
-async function resolveFromApt(base, { runCommand }) {
+async function resolveFromApt(base, { runCommand, policy }) {
   const details = {
     installedPackageVersion: null,
     // set when apt reported an Installed field that is not a package version, since that field
@@ -580,6 +704,10 @@ async function resolveFromApt(base, { runCommand }) {
     details.installedPackageVersion = installedField;
   } else if (installedField !== null && installedField !== '(none)') {
     details.installedPackageVersionReported = sanitizeForLog(installedField);
+  }
+
+  if (policy !== undefined) {
+    return resolveAptPolicy(base, stdout, details, { runCommand, policy });
   }
 
   const candidateField = readPolicyField(stdout, 'Candidate');
@@ -706,6 +834,7 @@ async function resolveRegistryUrl({
   nodeExecPath,
   runCommand,
   pathExists,
+  npmEnv,
 }) {
   if (explicitUrl !== null) {
     const url = normalizeNpmRegistry(explicitUrl);
@@ -759,7 +888,7 @@ async function resolveRegistryUrl({
       ['config', 'get', 'registry', '--global', '--prefix', npmGlobalPrefix],
       {
         timeout: NPM_CONFIG_TIMEOUT_MS,
-        env: buildNpmEnv(env, nodeExecPath),
+        env: npmEnv ?? buildNpmEnv(env, nodeExecPath),
       },
     );
   } catch {
@@ -811,6 +940,65 @@ function isAmbiguousDetection(evidence) {
     || (evidence.hasUpdateInstructionsEnv === true && evidence.debPackageConfirmed !== true);
 }
 
+async function resolveNpmPolicy(base, {
+  policy, npmEnv, npmGlobalPrefix, nodeExecPath, runCommand, pathExists, details: npmDetails,
+}) {
+  const details = { ...npmDetails };
+  const properties = { source: CANDIDATE_SOURCE.NPM_REGISTRY, details };
+  const unknown = (reason, message) => result(
+    base,
+    CANDIDATE_STATE.UNKNOWN,
+    reason,
+    message,
+    properties,
+  );
+  const npmPath = isUsableAbsolutePath(nodeExecPath)
+    ? await locateNpmExecutable({ npmGlobalPrefix, nodeExecPath, pathExists }) : null;
+  if (npmPath === null) {
+    return unknown(CANDIDATE_REASON.REGISTRY_CONFIG_UNREADABLE, 'Could not locate npm');
+  }
+
+  let stdout;
+  // npm caches registry responses even for read-only commands. Keep those
+  // writes out of the operator's home, including during a dry run.
+  const cache = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'dashmate-npm-'));
+  try {
+    stdout = await runCommand(npmPath, [
+      'view', PACKAGE_NAME, 'versions', '--json', '--registry', details.registryUrl,
+    ], { timeout: 15000, cwd: '/', env: { ...npmEnv, npm_config_cache: cache } });
+  } catch (error) {
+    return unknown(
+      CANDIDATE_REASON.REGISTRY_ERROR,
+      `Could not read Dashmate versions from npm: ${sanitizeForLog(error?.message)}`,
+    );
+  } finally {
+    await fsPromises.rm(cache, { recursive: true, force: true });
+  }
+
+  let versions;
+  try {
+    versions = JSON.parse(stdout);
+  } catch {
+    versions = null;
+  }
+  if (!Array.isArray(versions) || versions.some((version) => parseVersion(version) === null)) {
+    return unknown(
+      CANDIDATE_REASON.REGISTRY_RESPONSE_MALFORMED,
+      'npm did not report an array of valid Dashmate versions',
+    );
+  }
+
+  const current = semver.parse(base.currentVersion);
+  const available = versions.filter((version) => isFinalRelease(version) && semver.gt(version, current))
+    .sort(semver.rcompare);
+  const selected = available.find((version) => isUpdateWithinPolicy(current, version, policy));
+  details.newerOutsidePolicy = available.find((version) => !isUpdateWithinPolicy(current, version, policy)) ?? null;
+
+  return describeCandidate(base, parseVersion(selected) ?? base.currentVersion, selected ? 1 : 0, {
+    ...properties, packageVersion: selected ?? null,
+  });
+}
+
 /**
  * Ask the npm registry which version the dist-tag points at.
  *
@@ -833,9 +1021,16 @@ async function resolveFromNpmRegistry(base, options) {
     pathExists,
   } = options;
 
+  const npmEnv = options.policy === undefined || !isUsableAbsolutePath(nodeExecPath)
+    ? undefined : {
+      ...buildNpmEnv(env, nodeExecPath),
+      npm_config_logs_max: '0',
+      npm_config_update_notifier: 'false',
+    };
   const registry = await resolveRegistryUrl({
     explicitUrl: registryUrl,
     env,
+    npmEnv,
     npmGlobalPrefix,
     nodeExecPath,
     runCommand,
@@ -861,6 +1056,10 @@ async function resolveFromNpmRegistry(base, options) {
       message,
       { source: CANDIDATE_SOURCE.NPM_REGISTRY, details },
     );
+  }
+
+  if (options.policy !== undefined) {
+    return resolveNpmPolicy(base, { ...options, npmEnv, details });
   }
 
   const response = await fetchJson(`${registry.url}${PACKAGE_NAME}/${distTag}`);
@@ -1021,6 +1220,7 @@ export default async function resolveUpdateCandidate(options = {}) {
       detect = detectInstallMethod,
       registryUrl = null,
       distTag = NPM_DIST_TAG,
+      policy,
     } = options;
 
     base.currentVersion = currentVersion;
@@ -1047,6 +1247,10 @@ export default async function resolveUpdateCandidate(options = {}) {
       );
     }
 
+    if (policy !== undefined && !AUTO_UPDATE_MODES.slice(1).includes(policy)) {
+      throw new Error('Invalid automatic update policy');
+    }
+
     if (installMethod.method === INSTALL_METHODS.DEB) {
       // Every deb probe below is a POSIX absolute path, and a deb install cannot exist
       // elsewhere, but the guard keeps a mis-detection from spawning nonsense
@@ -1060,7 +1264,7 @@ export default async function resolveUpdateCandidate(options = {}) {
         );
       }
 
-      return await resolveFromApt(base, { runCommand });
+      return await resolveFromApt(base, { runCommand, policy });
     }
 
     if (installMethod.method === INSTALL_METHODS.NPM) {
@@ -1076,6 +1280,7 @@ export default async function resolveUpdateCandidate(options = {}) {
 
       return await resolveFromNpmRegistry(base, {
         fetchJson,
+        policy,
         registryUrl,
         distTag,
         env,

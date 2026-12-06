@@ -1,3 +1,6 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import createRpcClient from '../../../../src/core/createRpcClient.js';
 import waitForDKGWindowPass, {
   CHECK_INTERVAL_MS,
   MAX_FAILED_POLLS,
@@ -1141,5 +1144,50 @@ describe('waitForDKGWindowPass', () => {
     await clock.tickAsync(NEXT_POLL_MS);
 
     expect(waiting.resolved).to.be.true();
+  });
+
+  it('should close a hanging Core HTTP request through the native RPC transport when the wait is cancelled', async function it() {
+    this.sinon.stub(globalThis, 'fetch').throws(new Error('Fetch must not handle DKG RPC'));
+    clock.restore();
+    let closeRequest;
+    const requestClosed = new Promise((resolve) => { closeRequest = resolve; });
+    const server = createServer((request, response) => {
+      response.once('close', closeRequest);
+      request.resume();
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const controller = new AbortController();
+      const rpc = createRpcClient({ port: server.address().port });
+      const received = once(server, 'request');
+      const wait = waitForDKGWindowPass(rpc, { timeoutMs: 10000, signal: controller.signal });
+      const result = wait.catch((error) => error);
+      await Promise.race([received, result.then((error) => { throw error; })]);
+      controller.abort(new Error('cancelled'));
+      expect(await result).to.be.instanceOf(Error);
+      await requestClosed;
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  }).timeout(2000);
+
+  it('should pass its deadline signal to an in-flight Core request', async function it() {
+    this.sinon.clock.restore();
+    const withSignal = this.sinon.stub().callsFake((signal) => ({
+      getNetworkInfo: () => new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      }),
+    }));
+    await expect(waitForDKGWindowPass({ withSignal }, { timeoutMs: 20 })).to.be.rejectedWith('DKG wait budget expired');
+    expect(withSignal.firstCall.firstArg.aborted).to.equal(true);
+  });
+
+  it('should bound an unattended DKG wait even when an RPC does not answer', async () => {
+    const stalled = { getNetworkInfo: () => new Promise(() => {}) };
+    const result = waitForDKGWindowPass(stalled, { timeoutMs: 5 });
+    const failure = await result.catch((error) => error);
+    expect(failure).to.be.instanceOf(Error).and.have.property('code', 'DKG_WAIT_TIMEOUT');
   });
 });

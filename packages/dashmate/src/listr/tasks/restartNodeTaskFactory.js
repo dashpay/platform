@@ -32,7 +32,8 @@ export default function restartNodeTaskFactory(
    *
    * @return {Listr}
    */
-  function restartNodeTask(config, { skipPullMissingImages = false, beforeStop } = {}) {
+  function restartNodeTask(config, { skipPullMissingImages = false, beforeStop, noFollow = false } = {}) {
+    let startTask;
     return new Listr([
       {
         enabled: () => isServiceBuildRequired(config),
@@ -53,6 +54,7 @@ export default function restartNodeTaskFactory(
 
           return dockerCompose.pullMissingImages(config, {
             profiles,
+            ...(ctx.dkgSignal ? { signal: ctx.dkgSignal } : {}),
             onProgress: (message) => {
               // eslint-disable-next-line no-param-reassign
               task.output = message;
@@ -64,11 +66,15 @@ export default function restartNodeTaskFactory(
       // and with it what stopping prints while it waits or why it failed.
       {
         title: 'Stop node',
-        task: () => (beforeStop ? stopNodeTask(config, { beforeStop }) : stopNodeTask(config)),
+        task: () => {
+          // Constructing the start task prepares its mounts. Keep failures before stop.
+          startTask = startNodeTask(config, ...(noFollow ? [{ noFollow }] : []));
+          return beforeStop ? stopNodeTask(config, { beforeStop }) : stopNodeTask(config);
+        },
       },
       {
         title: 'Start node',
-        task: () => startNodeTask(config),
+        task: () => startTask,
       },
     ]);
   }

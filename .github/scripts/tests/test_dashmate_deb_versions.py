@@ -28,6 +28,8 @@ Aliases: undefined
 SOURCES = 'etc/apt/sources.list.d/dashmate.sources'
 KEYRING = 'etc/apt/keyrings/dashmate-archive-keyring.gpg'
 PREFERENCES = 'etc/apt/preferences.d/dashmate.pref'
+SYSTEMD = 'usr/lib/systemd/system'
+UNITS = ['dashmate-auto-update@.timer', 'dashmate-auto-update@.service']
 
 # The keyring infra handed over for the repository: its digest, its primary key and its two
 # signing subkeys, the online one and the standby. A renewed or replaced keyring has to come
@@ -125,11 +127,13 @@ def added_entries(keyring):
     holding them that oclif's payload has no entry for, all root owned."""
     root = (0, 0, 'root', 'root')
     directories = ['./etc', './etc/apt', './etc/apt/keyrings', './etc/apt/preferences.d',
-                   './etc/apt/sources.list.d']
+                   './etc/apt/sources.list.d', './usr/lib/systemd', f'./{SYSTEMD}']
+    units = [(f'./{SYSTEMD}/{name}', tarfile.REGTYPE, 0o644, *root,
+              (ROOT / 'packages/dashmate/deb' / name).stat().st_size, '') for name in UNITS]
     return ([(d, tarfile.DIRTYPE, 0o755, *root, 0, '') for d in directories]
             + [(f'./{SOURCES}', tarfile.REGTYPE, 0o644, *root, len(STANZA.encode()), ''),
                (f'./{KEYRING}', tarfile.REGTYPE, 0o644, *root, len(keyring), ''),
-               (f'./{PREFERENCES}', tarfile.REGTYPE, 0o644, *root, len(PREFERENCES_CONTENT.encode()), '')])
+               (f'./{PREFERENCES}', tarfile.REGTYPE, 0o644, *root, len(PREFERENCES_CONTENT.encode()), '')] + units)
 
 
 def four_byte_length_header(keyring):
@@ -193,6 +197,8 @@ class RewriteDebVersionsTests(unittest.TestCase):
         shutil.copytree(ROOT / 'packages/dashmate/scripts', dashmate / 'scripts')
         shutil.copy(ROOT / 'packages/dashmate/deb/dashmate.sources', dashmate / 'deb/dashmate.sources')
         shutil.copy(ROOT / 'packages/dashmate/deb/dashmate.pref', dashmate / 'deb/dashmate.pref')
+        for file in [*UNITS, 'postinst', 'prerm', 'postrm']:
+            shutil.copy(ROOT / 'packages/dashmate/deb' / file, dashmate / 'deb' / file)
         self.use_keyring(self.keyring)
 
     def use_keyring(self, contents):
@@ -216,8 +222,11 @@ class RewriteDebVersionsTests(unittest.TestCase):
         (workspace / 'usr/bin').mkdir(parents=True)
         os.symlink('../lib/dashmate/bin/dashmate', workspace / 'usr/bin/dashmate')
         for path, contents in (extra or {}).items():
-            (workspace / path).parent.mkdir(parents=True, exist_ok=True)
-            (workspace / path).write_text(contents)
+            target = workspace / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(contents)
+            if path in ('DEBIAN/postinst', 'DEBIAN/prerm', 'DEBIAN/postrm'):
+                target.chmod(0o755)
         if link is not None:
             target, path = link
             (workspace / path).parent.mkdir(parents=True, exist_ok=True)
@@ -318,6 +327,36 @@ class RewriteDebVersionsTests(unittest.TestCase):
                 self.assertEqual(sorted(p.name for p in self.dist.iterdir()), [deb.name])
                 self.assertEqual(deb.read_bytes(), contents)
 
+    def test_should_ship_inert_auto_update_units_and_maintainer_scripts(self):
+        self.build_oclif_deb('5.2.0.0f38a693a4-1', 'amd64')
+        result = self.rewrite('5.2.0-dev.1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for deb in self.dist.glob('*.deb'):
+            timer, service = [payload_file(deb, f'{SYSTEMD}/{unit}').decode() for unit in UNITS]
+            for directive in ['OnCalendar=00/6:00:00', 'RandomizedDelaySec=6h',
+                              'FixedRandomDelay=true', 'Persistent=true']:
+                self.assertIn(directive, timer.splitlines())
+            for directive in ['Type=oneshot', 'WorkingDirectory=/',
+                              'ExecStart=/usr/bin/dashmate auto-update --user %i',
+                              'TimeoutStartSec=5h45m']:
+                self.assertIn(directive, service.splitlines())
+            self.assertNotIn('StateDirectory=', service)
+            postinst, mode = control_member(deb, 'postinst')
+            self.assertEqual(mode, 0o755)
+            self.assertIn('systemctl daemon-reload', postinst)
+            for verb in ['start', 'stop', 'restart', 'enable']:
+                self.assertNotIn(f'systemctl {verb}', postinst)
+            prerm, mode = control_member(deb, 'prerm')
+            self.assertEqual(mode, 0o755)
+            self.assertIn('= remove', prerm)
+            self.assertIn('systemctl disable --now --no-reload', prerm)
+            self.assertNotIn('= upgrade', prerm)
+            postrm, mode = control_member(deb, 'postrm')
+            self.assertEqual(mode, 0o755)
+            self.assertIn('purge', postrm)
+            self.assertIn('systemctl disable', postrm)
+            self.assertIn('/var/lib/dashmate-auto-update', postrm)
+
     def test_should_ship_the_stable_source_its_keyring_and_the_pin_in_every_deb(self):
         self.build_oclif_deb('5.1.0.0f38a693a4-1', 'amd64')
         self.build_oclif_deb('5.1.0.0f38a693a4-1', 'arm64')
@@ -372,7 +411,7 @@ class RewriteDebVersionsTests(unittest.TestCase):
         """dpkg on a scratch host root, as the current user, with no terminal to answer a
         conffile prompt, so a prompt fails the command. Its log stays in the scratch root."""
         return subprocess.run(['dpkg', f'--root={host}', f'--log={host}/var/log/dpkg.log', '--force-not-root',
-                               '--force-bad-path', *args],
+                               '--force-bad-path', '--force-script-chrootless', *args],
                               stdin=subprocess.DEVNULL, capture_output=True, text=True)
 
     def package_state(self, host):
@@ -495,6 +534,8 @@ class RewriteDebVersionsTests(unittest.TestCase):
                                                ('../../usr/lib/dashmate/keyrings', 'etc/apt/keyrings'),
                                                'has etc/apt/keyrings as a symlink'),
         }
+        for path in ['DEBIAN/postinst', 'DEBIAN/prerm', 'DEBIAN/postrm', *(f'{SYSTEMD}/{unit}' for unit in UNITS)]:
+            cases[path] = ({path: 'oclif-generated file\n'}, None, f'already has {path}')
         for case, (extra, link, reason) in cases.items():
             with self.subTest(case):
                 for leftover in self.dist.iterdir():

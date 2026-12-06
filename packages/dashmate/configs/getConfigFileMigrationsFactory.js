@@ -92,7 +92,6 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
      */
     function repinStockImage(docker, repository, image) {
       if (docker && historicalStockImagePattern(repository).test(docker.image)) {
-        // eslint-disable-next-line no-param-reassign
         docker.image = image;
       }
     }
@@ -2027,11 +2026,15 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
       // Re-render bootstrap peers even for configurations with current stock seeds.
       '5.1.1': (configFile) => configFile,
       // Re-render the Tenderdash config: the template raises `max-tx-bytes` from
-      // 20480 to 65535, the state transition size of protocol version 16. No stored
-      // option changes. Every node needs the new value in place before protocol
-      // version 16 activates; until then Drive still refuses a transition over
-      // 20480 bytes, so the larger Tenderdash cap admits nothing new.
-      '5.2.0-dev.1': (configFile) => configFile,
+      // 20480 to 65535, the state transition size of protocol version 16. Also seed
+      // `dashmate.autoUpdate` with the default opt-out mode for existing configs.
+      '5.2.0-dev.1': (configFile) => {
+        Object.entries(configFile.configs).forEach(([name, options]) => {
+          configFile.configs[name] = { ...options, dashmate: { ...options.dashmate, autoUpdate: { mode: 'off' } } };
+        });
+
+        return configFile;
+      },
     };
   }
 

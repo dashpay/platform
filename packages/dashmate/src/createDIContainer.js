@@ -154,7 +154,7 @@ import readPlatformRegistration from './core/readPlatformRegistration.js';
  * @param {Object} [options]
  * @returns {Promise<AwilixContainer<any>>}
  */
-export default async function createDIContainer(options = {}) {
+export default async function createDIContainer(options = {}, { signal } = {}) {
   const container = createAwilixContainer({
     injectionMode: InjectionMode.CLASSIC,
   });
@@ -258,8 +258,9 @@ export default async function createDIContainer(options = {}) {
 
   const dockerOptions = {};
   try {
-    dockerOptions.socketPath = await resolveDockerSocketPath();
-  } catch (e) {
+    dockerOptions.socketPath = await resolveDockerSocketPath({ signal });
+  } catch {
+    signal?.throwIfAborted();
     // Here we skip possible error which is happening if docker is not installed or not running
     // It will be handled in the logic below
   }
