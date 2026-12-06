@@ -103,7 +103,7 @@ mod tests {
             create_state_transitions_for_identities(
                 vec![&mut identity],
                 &(dash_to_duffs!(10)..=dash_to_duffs!(10)),
-                &simple_signer,
+                &mut simple_signer,
                 &mut rng,
                 platform_version,
             )

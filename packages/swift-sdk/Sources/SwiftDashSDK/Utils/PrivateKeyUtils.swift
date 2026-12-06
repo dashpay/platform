@@ -1,5 +1,4 @@
 import Foundation
-import DashSDKFFI
 
 // MARK: - Key Format
 
@@ -208,9 +207,11 @@ public enum KeyValidator {
     /// Validates a private key string against an identity's public keys.
     /// - Parameters:
     ///   - privateKeyInput: The private key as text: WIF, or hex of any even
-    ///     length (64 characters for a 32-byte key, 128 for a 64-byte ML-KEM
-    ///     seed). The text is only decoded here; Rust decides the size for
-    ///     each public key's type, as in `validatePrivateKey`.
+    ///     length (64 characters for a 32-byte key, 96 for a 48-byte ECDSA
+    ///     P-384 scalar, 128 for a 64-byte ML-KEM seed, 160 for the 80-byte
+    ///     ML-DSA-65 seed and P-384 scalar of an ML-DSA-65 ECDSA P-384 key).
+    ///     The text is only decoded here; Rust decides the size for each
+    ///     public key's type, as in `validatePrivateKey`.
     ///   - publicKeys: List of public keys to match against.
     ///   - network: Which network the keys belong to (default: testnet).
     /// - Returns: ValidationResult with the matched key or error.
@@ -241,51 +242,6 @@ public enum KeyValidator {
         }
 
         return .invalid(parseResult.error ?? "Failed to parse private key")
-    }
-}
-
-// MARK: - Key Size Validator
-
-/// Validates key sizes for different key types.
-public enum KeySizeValidator {
-
-    /// Expected private key size for a given key type.
-    /// - Parameter keyType: The type of key.
-    /// - Returns: Expected size in bytes.
-    public static func expectedPrivateKeySize(for keyType: KeyType) -> Int {
-        switch keyType {
-        case .ecdsaSecp256k1:
-            return 32  // 256 bits
-        case .bls12_381:
-            return 32  // 256 bits
-        case .ecdsaHash160:
-            return 32  // 256 bits for the actual key
-        case .bip13ScriptHash:
-            return 32  // 256 bits
-        case .eddsa25519Hash160:
-            return 32  // 256 bits
-        case .mlDsa65:
-            return 32  // the seed the key pair expands from
-        case .mlKem768, .mlKem1024:
-            // The size is dpp's KeyType::private_key_size (the seed the key pair expands from).
-            return Int(dash_sdk_key_type_private_key_size(keyType.rawValue))
-        case .slhDsaSha2128s:
-            // The size is dpp's KeyType::private_key_size (the seed the key pair is generated from).
-            return Int(dash_sdk_key_type_private_key_size(keyType.rawValue))
-        case .mlDsa65Hash256:
-            // The size is dpp's KeyType::private_key_size (the seed of the ML-DSA-65 key pair
-            // whose public key the key's data is the hash of).
-            return Int(dash_sdk_key_type_private_key_size(keyType.rawValue))
-        }
-    }
-
-    /// Validates that a private key has the correct size for its type.
-    /// - Parameters:
-    ///   - privateKey: The private key data.
-    ///   - keyType: The type of key.
-    /// - Returns: True if the size is correct.
-    public static func isValidSize(_ privateKey: Data, for keyType: KeyType) -> Bool {
-        privateKey.count == expectedPrivateKeySize(for: keyType)
     }
 }
 

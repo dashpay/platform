@@ -48,9 +48,7 @@ impl DataContract {
                 .into(),
             ));
         }
-        if let Some(max_compiled_size) = platform_version
-            .system_limits
-            .max_compiled_contract_size
+        if let Some(max_compiled_size) = Self::compiled_size_cap_v1(platform_version)
             .filter(|max_compiled_size| compiled_size > u64::from(*max_compiled_size))
         {
             return Ok(SimpleConsensusValidationResult::new_with_error(
@@ -59,5 +57,11 @@ impl DataContract {
             ));
         }
         Ok(SimpleConsensusValidationResult::new())
+    }
+
+    /// The cap generation 1 holds a contract to at `platform_version`:
+    /// `max_compiled_contract_size`, wherever it is set.
+    pub(super) fn compiled_size_cap_v1(platform_version: &PlatformVersion) -> Option<u32> {
+        platform_version.system_limits.max_compiled_contract_size
     }
 }

@@ -590,7 +590,7 @@ fn signed_address_transfer() -> StateTransition {
     let input = PlatformAddress::P2pkh(ripemd160_sha256(&public_key.serialize()));
     let mut transfer = AddressFundsTransferTransitionV0 {
         inputs: BTreeMap::from([(input, (1, 1_000_000_000))]),
-        outputs: BTreeMap::from([(PlatformAddress::P2pkh([8; 20]), 1_000_000_000)]),
+        outputs: BTreeMap::from([(PlatformAddress::P2pqkh([8; 32]), 1_000_000_000)]),
         fee_strategy: vec![AddressFundsFeeStrategyStep::ReduceOutput(0)],
         user_fee_increase: 0,
         input_witnesses: vec![],
@@ -601,7 +601,7 @@ fn signed_address_transfer() -> StateTransition {
         signature: signer::sign(&bytes, &private_key).unwrap().to_vec().into(),
     };
     input
-        .verify_bytes_against_witness(&witness, &bytes, PlatformVersion::latest())
+        .verify_bytes_against_witness(&witness, None, &bytes, PlatformVersion::latest())
         .unwrap();
     transfer.input_witnesses.push(witness);
     let transition = transfer.into();

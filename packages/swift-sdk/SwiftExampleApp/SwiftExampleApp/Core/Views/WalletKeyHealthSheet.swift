@@ -35,9 +35,10 @@ struct WalletKeyHealth: Identifiable {
         /// neither confirm nor rule out that the key belongs to this
         /// wallet. Kept apart from `orphan` because an identity derived
         /// from this wallet can still carry such a key (for example an
-        /// ML-DSA-65 (either form), SLH-DSA-SHA2-128s or ML-KEM key added
-        /// by another client), and an unverifiable key must not offer the
-        /// identity for deletion. No repair.
+        /// ML-DSA-65 (either form), SLH-DSA-SHA2-128s, ECDSA P-384,
+        /// ML-DSA-65 ECDSA P-384 or ML-KEM key added by another client),
+        /// and an unverifiable key must not offer the identity for
+        /// deletion. No repair.
         case notSupported(reason: String)
     }
 
@@ -175,13 +176,13 @@ enum WalletKeyHealthChecker {
                     // is always the raw 33-byte pubkey; hash it
                     // ourselves before comparing for HASH160 rows.
                     // (Other variants, BLS, BIP13 script-hash, EdDSA,
-                    // ML-DSA-65, ML-DSA-65 Hash256, SLH-DSA-SHA2-128s
-                    // and the ML-KEM encryption keys, aren't produced
-                    // by this preview path today, and a stored
-                    // type string that can't be read names no type at
-                    // all. Those keys get `notSupported`: the diagnostic
-                    // can't verify them, which doesn't make the identity
-                    // an orphan.)
+                    // ML-DSA-65, ML-DSA-65 Hash256, SLH-DSA-SHA2-128s,
+                    // ECDSA P-384, ML-DSA-65 ECDSA P-384 and the ML-KEM
+                    // encryption keys, aren't produced by this preview
+                    // path today, and a stored type string that can't be
+                    // read names no type at all. Those keys get
+                    // `notSupported`: the diagnostic can't verify them,
+                    // which doesn't make the identity an orphan.)
                     let label = row.keyTypeEnum?.name ?? "type \(row.keyType)"
                     let derivedComparableHex: String?
                     let unsupportedReason: String?
@@ -201,7 +202,7 @@ enum WalletKeyHealthChecker {
                         derivedHex = preview.publicKeyHex
                         unsupportedReason = "\(label) is an encryption key the wallet does not derive, so it can't be compared with a derived pubkey"
                     case .bls12_381?, .bip13ScriptHash?, .eddsa25519Hash160?, .mlDsa65?,
-                         .slhDsaSha2128s?, .mlDsa65Hash256?, nil:
+                         .slhDsaSha2128s?, .mlDsa65Hash256?, .ecdsaP384?, .mlDsa65EcdsaP384?, nil:
                         derivedComparableHex = nil
                         derivedHex = preview.publicKeyHex
                         unsupportedReason = "Key type \(label) isn't supported by the diagnostic, so it can't be compared with a derived pubkey"

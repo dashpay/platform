@@ -98,8 +98,9 @@ use dpp::shielded::builder::{
     build_shielded_transfer_transition, build_shielded_withdrawal_transition,
     build_token_purchase_from_shielded_pool_transition,
     build_token_shielded_transfer_with_shielded_fee_transition,
-    build_token_unshield_with_shielded_fee_transition, build_unshield_transition, OrchardProver,
-    ShieldedFeePayer, SpendableNote, TokenPoolSpender,
+    build_token_unshield_with_shielded_fee_transition, build_unshield_transition,
+    check_unshield_output_address, OrchardProver, ShieldedFeePayer, SpendableNote,
+    TokenPoolSpender,
 };
 use dpp::shielded::{compute_minimum_shielded_fee, compute_shielded_identity_balance_write_fee};
 use dpp::state_transition::proof_result::StateTransitionProofResult;
@@ -3710,6 +3711,10 @@ pub async fn unshield_with_plan<S: ShieldedStore, P: OrchardProver>(
 
     // One protocol version selects, checks the plan and builds: the SDK's may move meanwhile.
     let platform_version = sdk.version();
+    // Before any note is reserved or any anchor read: an unshield to an address type this
+    // version does not have is not built (dpp says why), so say that rather than a later error.
+    check_unshield_output_address(to_address, platform_version)
+        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
     // Reserve against the 2-action floor: Orchard's BundleType::DEFAULT pads single-spend
     // bundles to 2 actions, and the builder prices the fee at spends.len().max(2). Reserving
     // for 1 would under-fee a single-note transition and the builder would reject it locally.
@@ -12886,6 +12891,43 @@ mod spend_plan_tests {
                 .build()
                 .expect("a mock SDK"),
         )
+    }
+
+    /// An unshield to an address type the SDK's protocol version does not have is refused
+    /// for that, before anything else: with no note to spend, the wallet still names the
+    /// address, not the missing notes, and reserves nothing.
+    #[tokio::test]
+    async fn should_refuse_an_unshield_to_an_address_type_its_version_lacks_before_selecting_notes()
+    {
+        let sdk = Arc::new(
+            dash_sdk::SdkBuilder::new_mock()
+                .with_version(PlatformVersion::get(15).expect("protocol version 15 exists"))
+                .build()
+                .expect("a mock SDK"),
+        );
+        let store = store_with(&[]).await;
+        let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, 0).expect("keys");
+        let error = unshield_with_plan(
+            &sdk,
+            &store,
+            &RecordedAnchorCache::new(),
+            None,
+            WALLET_ID,
+            &keys,
+            0,
+            &PlatformAddress::P2pqkh([9; 32]),
+            NOTE,
+            &UnreachableProver,
+            None,
+        )
+        .await
+        .expect_err("protocol version 15 has no P2pqkh addresses");
+        assert!(
+            matches!(&error, PlatformWalletError::ShieldedBuildError(message)
+                if message.contains("protocol version 15 does not have")),
+            "{error:?}"
+        );
+        assert_eq!(unspent(&store).await, 0);
     }
 
     async fn store_with(notes: &[ShieldedNote]) -> Arc<RwLock<InMemoryShieldedStore>> {

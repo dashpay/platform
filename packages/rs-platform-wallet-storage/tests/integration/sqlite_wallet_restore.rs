@@ -7,6 +7,7 @@ use std::sync::Arc;
 use dashcore::{Network, OutPoint, TxOut, Txid};
 #[cfg(feature = "shielded")]
 use key_wallet::account::StandardAccountType;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::{
     account::AccountType,
     managed_account::address_pool::{AddressPool, AddressState, KeySource},
@@ -117,7 +118,7 @@ async fn should_restore_funding_indices_and_reserved_addresses_before_handing_ou
     wallet
         .add_account(
             AccountType::IdentityTopUp {
-                registration_index: 7,
+                registration_index: ChildIndex::new_const(7),
             },
             None,
         )
@@ -169,7 +170,7 @@ async fn should_restore_funding_indices_and_reserved_addresses_before_handing_ou
     for required in [
         AccountType::IdentityRegistration,
         AccountType::IdentityTopUp {
-            registration_index: 7,
+            registration_index: ChildIndex::new_const(7),
         },
         AccountType::IdentityTopUpNotBoundToIdentity,
         AccountType::IdentityInvitation,
@@ -261,7 +262,7 @@ async fn should_refuse_wallet_drain_without_durable_operation_evidence() {
         let info = &source.get_wallet_info(&wallet_id).unwrap().core_wallet;
         let mut snapshot = registration(wallet, info);
         snapshot.core = Some(CoreChangeSet {
-            new_utxos: info.accounts.standard_bip44_accounts[&0]
+            new_utxos: info.accounts.standard_bip44_accounts[&ChildIndex::ZERO]
                 .utxos
                 .values()
                 .cloned()
@@ -726,7 +727,7 @@ async fn should_not_hand_out_a_funded_address_restored_beyond_the_derived_window
     use key_wallet::managed_account::address_pool::AddressPoolType;
 
     let account_type = AccountType::Standard {
-        index: 0,
+        index: ChildIndex::ZERO,
         standard_account_type: StandardAccountType::BIP44Account,
     };
     let wallet =
@@ -827,7 +828,7 @@ async fn should_restore_each_dashpay_contact_pool_under_its_own_identity_pair() 
     use key_wallet::managed_account::address_pool::AddressPoolType;
 
     let contact = |friend: u8| AccountType::DashpayReceivingFunds {
-        index: 0,
+        index: ChildIndex::ZERO,
         user_identity_id: [0x21; 32],
         friend_identity_id: [friend; 32],
     };
@@ -894,7 +895,7 @@ fn should_restore_used_and_reserved_dashpay_external_pool_without_degradation() 
     use platform_wallet_storage::LoadPolicy;
 
     let account_type = AccountType::DashpayExternalAccount {
-        index: 0,
+        index: ChildIndex::ZERO,
         user_identity_id: [0x21; 32],
         friend_identity_id: [0x31; 32],
     };
@@ -1320,7 +1321,7 @@ fn should_refill_the_gap_window_past_a_used_address_restored_from_its_pool_row()
 
     const USED: u32 = 20;
     let account_type = AccountType::Standard {
-        index: 0,
+        index: ChildIndex::ZERO,
         standard_account_type: StandardAccountType::BIP44Account,
     };
     let wallet =
@@ -1412,7 +1413,7 @@ fn one_time_funding_accounts() -> [(AccountType, &'static str); 6] {
         (AccountType::IdentityRegistration, "identity_registration"),
         (
             AccountType::IdentityTopUp {
-                registration_index: 3,
+                registration_index: ChildIndex::new_const(3),
             },
             "identity_topup",
         ),
@@ -1703,7 +1704,7 @@ fn should_restore_pools_of_a_standard_account_registered_under_the_legacy_label(
     use key_wallet::managed_account::address_pool::AddressPoolType;
 
     let account_type = AccountType::Standard {
-        index: 0,
+        index: ChildIndex::ZERO,
         standard_account_type: StandardAccountType::BIP44Account,
     };
     let (persister, _tmp, path) = common::fresh_persister();

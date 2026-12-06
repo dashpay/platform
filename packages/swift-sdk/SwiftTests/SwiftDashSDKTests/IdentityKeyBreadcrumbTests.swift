@@ -256,62 +256,93 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
 
     // MARK: - canSign preflight ⇄ sign-time consistency
 
-    /// A breadcrumb-only row (no stored scalar) whose key type the resolver
-    /// does NOT derive-sign must NOT be reported signable: at sign time the
-    /// resolver returns `UNSUPPORTED_KEY_TYPE`, routing to the (absent) stored
-    /// scalar and failing with `publicKeyNotFound`. Preflight must agree.
-    func testCanSignRejectsBreadcrumbOnlyNonEcdsaKeyType() throws {
+    /// A breadcrumb-only row (no stored key) whose key type the resolver
+    /// does NOT derive-sign must NOT be reported signable: at sign time it
+    /// gets no breadcrumb, goes to the (absent) stored key and fails with
+    /// `publicKeyNotFound`. Preflight must agree. ML-DSA-65 is such a type
+    /// that Rust signs with a stored private key; EdDSA and BLS are refused
+    /// before any lookup. Deterministic: no mnemonic read.
+    func testCanSignRejectsABreadcrumbOnlyRowOfATypeTheResolverDoesNotDerive() throws {
         let container = try DashModelContainer.createInMemory()
         let seed = ModelContext(container)
         let path = "m/9'/1'/5'/0'/0'/0'/0'"
-        // Breadcrumb present, no `privateKeyKeychainIdentifier` (derive-only).
-        let pubKey = Data(repeating: 0x88, count: 33)
-        seed.insert(makeRow(keyId: 0, publicKeyData: pubKey, identityId: "id1",
-                            walletId: walletId, derivationPath: path,
-                            keyType: .eddsa25519Hash160))
-        try seed.save()
-
-        let signer = KeychainSigner(modelContainer: container, network: .testnet)
-
-        // Non-ECDSA type: the resolver-derivable gate short-circuits before the
-        // Keychain mnemonic read, so this is deterministic without a mnemonic.
-        XCTAssertFalse(
-            signer.canSign(publicKey: pubKey, keyType: KeyType.eddsa25519Hash160.rawValue),
-            "a breadcrumb-only non-ECDSA key must not preflight as signable"
-        )
-        XCTAssertFalse(
-            signer.canSign(publicKey: pubKey, keyType: KeyType.bls12_381.rawValue),
-            "a breadcrumb-only BLS key must not preflight as signable"
-        )
-    }
-
-    /// The stored-scalar branch is key-type independent (the scalar signs via
-    /// `ffiSign` regardless of the declared type), so a row whose keychain
-    /// identifier names a stored item preflights as signable for any key type —
-    /// the resolver gate only governs the breadcrumb-only path. Deterministic:
-    /// no mnemonic read.
-    func testCanSignAcceptsStoredScalarRegardlessOfKeyType() throws {
-        let container = try DashModelContainer.createInMemory()
-        let seed = ModelContext(container)
-        let pubKey = Data(repeating: 0x99, count: 33)
         let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
-        let identifier = "identity_privkey.x"
-        XCTAssertNotNil(keychain.storeKeyData(Data(repeating: 0x42, count: 32), identifier: identifier))
-        defer { keychain.deleteKeyData(identifier: identifier) }
-        seed.insert(makeRow(keyId: 0, publicKeyData: pubKey, identityId: "id1",
-                            keychainId: identifier,
+        // Breadcrumb present, no `privateKeyKeychainIdentifier` (derive-only).
+        let mlDsaKey = Data(repeating: 0x87, count: 1952)
+        seed.insert(makeRow(keyId: 0, publicKeyData: mlDsaKey, identityId: "id1",
+                            walletId: walletId, derivationPath: path,
+                            keyType: .mlDsa65))
+        let eddsaKey = Data(repeating: 0x88, count: 33)
+        seed.insert(makeRow(keyId: 1, publicKeyData: eddsaKey, identityId: "id1",
+                            walletId: walletId, derivationPath: path,
                             keyType: .eddsa25519Hash160))
         try seed.save()
 
         let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
 
-        XCTAssertTrue(
-            signer.canSign(publicKey: pubKey, keyType: KeyType.ecdsaSecp256k1.rawValue),
-            "a stored-scalar row is signable for an ECDSA type"
+        XCTAssertFalse(
+            signer.canSign(publicKey: mlDsaKey, keyType: KeyType.mlDsa65.rawValue),
+            "a breadcrumb-only key the resolver does not derive must not preflight as signable"
+        )
+        XCTAssertNil(signer.resolveIdentityKeyContext(publicKey: mlDsaKey))
+        let result = signer.signOnDemand(
+            publicKey: mlDsaKey,
+            keyType: KeyType.mlDsa65.rawValue,
+            data: Data("payload".utf8)
+        )
+        guard case .failure(.publicKeyNotFound) = result else {
+            return XCTFail("expected publicKeyNotFound, got \(result)")
+        }
+
+        XCTAssertFalse(
+            signer.canSign(publicKey: eddsaKey, keyType: KeyType.eddsa25519Hash160.rawValue),
+            "a breadcrumb-only EdDSA key must not preflight as signable"
+        )
+        XCTAssertFalse(
+            signer.canSign(publicKey: eddsaKey, keyType: KeyType.bls12_381.rawValue),
+            "a BLS key must not preflight as signable"
+        )
+    }
+
+    /// The stored-key branch signs only key types Rust signs with a stored
+    /// private key, decided by both the requested type and the row's own:
+    /// a stored EdDSA row is not signable whichever type is asked, while a
+    /// stored ML-DSA-65 row is, for its own type and for the legacy ECDSA
+    /// ask. Existence only, deterministic: no secret or mnemonic read.
+    func testCanSignAcceptsAStoredKeyOnlyForARowTypeRustSignsWithIt() throws {
+        let container = try DashModelContainer.createInMemory()
+        let seed = ModelContext(container)
+        let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+        let identifier = "identity_privkey.x"
+        XCTAssertNotNil(keychain.storeKeyData(Data(repeating: 0x42, count: 32), identifier: identifier))
+        defer { keychain.deleteKeyData(identifier: identifier) }
+        let eddsaKey = Data(repeating: 0x99, count: 33)
+        seed.insert(makeRow(keyId: 0, publicKeyData: eddsaKey, identityId: "id1",
+                            keychainId: identifier,
+                            keyType: .eddsa25519Hash160))
+        let mlDsaKey = Data(repeating: 0x9B, count: 1952)
+        seed.insert(makeRow(keyId: 1, publicKeyData: mlDsaKey, identityId: "id1",
+                            keychainId: identifier,
+                            keyType: .mlDsa65))
+        try seed.save()
+
+        let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
+
+        XCTAssertFalse(
+            signer.canSign(publicKey: eddsaKey, keyType: KeyType.ecdsaSecp256k1.rawValue),
+            "the stored row's EdDSA type decides, not the ECDSA byte asked with"
+        )
+        XCTAssertFalse(
+            signer.canSign(publicKey: eddsaKey, keyType: KeyType.eddsa25519Hash160.rawValue),
+            "Rust does not sign an EdDSA key with a stored private key"
         )
         XCTAssertTrue(
-            signer.canSign(publicKey: pubKey, keyType: KeyType.eddsa25519Hash160.rawValue),
-            "a stored-scalar row is signable regardless of key type"
+            signer.canSign(publicKey: mlDsaKey, keyType: KeyType.mlDsa65.rawValue),
+            "a stored ML-DSA-65 key is signable for its own type"
+        )
+        XCTAssertTrue(
+            signer.canSign(identityPublicKey: mlDsaKey),
+            "and for the legacy ECDSA ask, whose sign Rust then refuses"
         )
     }
 

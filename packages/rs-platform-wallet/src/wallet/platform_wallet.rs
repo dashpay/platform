@@ -8,6 +8,8 @@ use std::sync::Arc;
 use dashcore::{OutPoint, Txid};
 use dpp::prelude::CoreBlockHeight;
 use key_wallet::account::AccountType;
+#[cfg(feature = "shielded")]
+use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 #[cfg(feature = "shielded")]
@@ -2793,7 +2795,12 @@ impl PlatformWallet {
         // those variants alone do not say so.
         let signing_key = self
             .identity()
-            .token_resolve_signing_key(identity_id, signer)
+            .token_resolve_signing_key(
+                identity_id,
+                *data_contract_id,
+                token_contract_position,
+                signer,
+            )
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
         token_shield_from_identity(
@@ -3610,9 +3617,13 @@ impl PlatformWallet {
         let wallet_info = wallet_manager
             .get_wallet_info(&self.wallet_id)
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
-        let account = wallet_info
-            .core_wallet
-            .platform_payment_managed_account_at_index(payment_account)
+        let account = ChildIndex::new(payment_account)
+            .ok()
+            .and_then(|index| {
+                wallet_info
+                    .core_wallet
+                    .platform_payment_managed_account_at_index(index)
+            })
             .ok_or_else(|| {
                 PlatformWalletError::AddressOperation(format!(
                     "no platform payment account at index {payment_account}"

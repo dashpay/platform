@@ -39,6 +39,14 @@ pub struct SystemLimits {
     pub credit_pool_nullifier_backfill_batch_size: u16,
     pub estimated_contract_max_serialized_size: u16,
     pub max_field_value_size: u32,
+    /// The most bytes one value of a document may take, in place of `max_field_value_size`,
+    /// on a document type an elected moderation team can delete any document of at any time
+    /// (`ElectedModerators::moderates_large_document_values` and the type's own moderator
+    /// abilities, read by `validate_document` 3), except a value a deletion keeps public,
+    /// which stays at `max_field_value_size`: 64,000 from
+    /// `SYSTEM_LIMITS_V6` (protocol version 16), `None` in the earlier tables. Read by
+    /// `validate_document` 3, which no earlier version selects.
+    pub max_elected_moderated_field_value_size: Option<u32>,
     /// Maximum number of nested map/array containers in document properties.
     ///
     /// `None` preserves the behavior of protocol versions that predate this limit.
@@ -101,6 +109,17 @@ pub struct SystemLimits {
     /// once and built into every document type that refers to it. Proof verification stops
     /// building such a contract once its document types provably compile to more.
     pub max_compiled_contract_size: Option<u32>,
+    /// Most bytes the typed definitions of a contract's document types may expand to, every
+    /// `$ref` to one of the contract's definitions counted at the size that definition expands
+    /// to (`expanded_definitions_size`): 262,144 from `SYSTEM_LIMITS_V6` (protocol version 16),
+    /// `None` in the earlier tables, which build no document type from a definition. A
+    /// definition shared through `$defs` is written once and built into every document type
+    /// that refers to it, so a contract within `max_serialized_size` can be built into far
+    /// more: registration and update refuse a contract over it before anything is built
+    /// (`DataContractExpandedDefinitionsSizeExceededError`), and so does a mempool. Four times
+    /// `max_serialized_size`, and about seventeen times what the largest contract registered on
+    /// mainnet and testnet expands to.
+    pub max_expanded_definitions_size: Option<u32>,
     /// Most bytes an entry of a private document type may take (`private.entrySize`, protocol
     /// version 15): 4096 from `SYSTEM_LIMITS_V5`, `None` in the earlier tables, which admit no
     /// private document type. Read by `parse_private_document` 0 of parser generation 3
@@ -694,6 +713,11 @@ pub struct SystemLimits {
     /// `None` in the tables of protocol versions before 15, which never run the migration; every
     /// table from protocol version 15 on sets it.
     pub max_history_migration_batch_operations: Option<u32>,
+    /// Most keys a `P2pqsh` platform address may be the hash of: a witness that spends from
+    /// one lists every key of the set, and one listing more is refused. Read by
+    /// `AddressKeySet::new` from protocol version 16; `None` in the earlier tables,
+    /// where no such address or witness decodes.
+    pub max_p2pqsh_keys: Option<u8>,
 }
 
 #[cfg(test)]

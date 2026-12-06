@@ -9,6 +9,7 @@
 use super::{IdentityLocation, IdentityManager};
 use crate::changeset::{IdentityChangeSet, IdentityEntry, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::crypto::takes_a_derivation_breadcrumb;
 use crate::wallet::identity::state::managed_identity::ManagedIdentity;
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
@@ -101,8 +102,9 @@ impl IdentityManager {
     /// reconciling the funding addresses).
     ///
     /// The identity is stored first, with its keys and no breadcrumbs, as
-    /// [`Self::add_identity`] stores it. A key that has a breadcrumb is then
-    /// stored on its own, and that store carries the identity snapshot
+    /// [`Self::add_identity`] stores it. Each key is then stored on its own, with
+    /// its slot's breadcrumb when it takes one (a key a host re-derives from its
+    /// slot, `takes_a_derivation_breadcrumb`), and that store carries the identity snapshot
     /// again, so the identity reaches the store when any one of these
     /// stores succeeds. An identity none of them stored stays in memory for
     /// this session only: an identity discovery scan finds it again, and a
@@ -145,17 +147,23 @@ impl IdentityManager {
             managed.identity.public_keys().values().cloned().collect();
         for key in keys {
             let key_id = key.id();
-            if let Err(e) =
-                managed.add_key(key, Some((wallet_id, identity_index, key_id)), persister)
-            {
+            // Every key is stored again with the identity, so a later store still puts it on
+            // file when the first one failed; only a key a host can re-derive from its slot
+            // takes the slot's breadcrumb.
+            let breadcrumb = takes_a_derivation_breadcrumb(key.key_type()).then_some((
+                wallet_id,
+                identity_index,
+                key_id,
+            ));
+            if let Err(e) = managed.add_key(key, breadcrumb, persister) {
                 tracing::warn!(
                     flow,
                     %identity_id,
                     identity_index,
                     key_id,
                     error = %e,
-                    "identity accepted by Platform, but the derivation breadcrumb of \
-                     one of its keys was not persisted"
+                    "identity accepted by Platform, but one of its keys (with its \
+                     derivation breadcrumb, if it takes one) was not persisted"
                 );
             }
         }
@@ -553,6 +561,49 @@ mod tests {
             assert!(identities.identities.contains_key(&identity_id));
         }
         assert_breadcrumbs_stored(&stores, identity_id, &[0, 1]);
+    }
+
+    /// A new identity's post-quantum key takes no breadcrumb: a host re-derives a breadcrumb's
+    /// key on the ECDSA identity path, and the wallet derives this one in the hardened tree. Its
+    /// ECDSA keys take theirs. Every key is stored again on its own, so a later store still puts
+    /// the post-quantum key on file when the first store failed.
+    #[test]
+    fn should_store_no_breadcrumb_for_a_new_identitys_post_quantum_key() {
+        let mut manager = IdentityManager::new();
+        let (backend, recording) = persister(false);
+        let mut identity = identity_with_keys([9u8; 32], &[0, 1]);
+        let post_quantum = IdentityPublicKey::V0(IdentityPublicKeyV0 {
+            id: 2,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::HIGH,
+            contract_bounds: None,
+            key_type: KeyType::ML_DSA_65,
+            read_only: false,
+            data: BinaryData::new(vec![0x05; KeyType::ML_DSA_65.default_size()]),
+            disabled_at: None,
+        });
+        identity.public_keys_mut().insert(2, post_quantum);
+        let identity_id = identity.id();
+
+        manager.record_new_identity(
+            identity,
+            IDENTITY_INDEX,
+            WALLET_ID,
+            NewIdentityKeyOrigin::DerivedAtKeyId,
+            "test_flow",
+            &recording,
+        );
+
+        let stores = backend.stores.lock().unwrap();
+        assert_eq!(stores.len(), 4, "the identity, then one store per key");
+        assert_breadcrumbs_stored(&stores, identity_id, &[0, 1]);
+        let post_quantum_row = stores
+            .iter()
+            .find_map(|store| store.identity_keys.as_ref()?.upserts.get(&(identity_id, 2)))
+            .expect("the post-quantum key's row is stored");
+        assert_eq!(post_quantum_row.derivation_indices, None);
+        let managed = manager.identity(&identity_id).expect("held in memory");
+        assert_eq!(managed.identity.public_keys().len(), 3);
     }
 
     /// A host whose store fails once and then recovers must not lose the
