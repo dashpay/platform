@@ -4,7 +4,7 @@
 //! private keys, checks them and signs; this binding converts arguments and errors only.
 
 use crate::core::private_key::PrivateKeyWasm;
-use crate::error::{WasmDppError, WasmDppResult};
+use crate::error::WasmDppResult;
 use crate::identity::public_key::IdentityPublicKeyWasm;
 use crate::impl_try_from_js_value;
 use crate::impl_try_from_options;
@@ -62,11 +62,9 @@ impl IdentitySignerWasm {
         &mut self,
         #[wasm_bindgen(js_name = "privateKey")] private_key: &PrivateKeyWasm,
     ) -> WasmDppResult<()> {
-        let private_key: [u8; 32] = private_key
-            .to_bytes()
-            .try_into()
-            .map_err(|_| WasmDppError::invalid_argument("Private key must be 32 bytes"))?;
-        self.signer.add_ecdsa_key(Zeroizing::new(private_key))?;
+        // Core's export of the scalar is wiped when it is dropped; the signer keeps its own copy.
+        self.signer
+            .add_ecdsa_key(&private_key.inner().inner.to_bytes())?;
         Ok(())
     }
 

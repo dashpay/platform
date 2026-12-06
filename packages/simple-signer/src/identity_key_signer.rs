@@ -34,8 +34,10 @@ use zeroize::Zeroizing;
 /// memory when they are replaced or dropped, and are never printed or handed out.
 #[derive(Clone, Default)]
 pub struct IdentityKeySigner {
-    /// ECDSA private keys added alone, by the hash160 of their compressed public key.
-    ecdsa_keys: BTreeMap<[u8; 20], Zeroizing<[u8; 32]>>,
+    /// ECDSA private keys added alone, by the hash160 of their compressed public key. Each is
+    /// boxed, so the map moves a pointer when it rebalances and the scalar stays where it is
+    /// wiped.
+    ecdsa_keys: BTreeMap<[u8; 20], Box<Zeroizing<[u8; 32]>>>,
     /// Private keys added with their identity key, by key type and then by key data, so a
     /// lookup borrows the key's data instead of copying it.
     identity_keys: BTreeMap<KeyType, BTreeMap<Vec<u8>, Zeroizing<Vec<u8>>>>,
@@ -52,16 +54,19 @@ impl Debug for IdentityKeySigner {
 impl IdentityKeySigner {
     /// Adds a secp256k1 private key alone, replacing one held for the same public key, and
     /// returns the hash160 of its compressed public key. A private key that is no secp256k1
-    /// scalar is refused.
-    pub fn add_ecdsa_key(
-        &mut self,
-        private_key: Zeroizing<[u8; 32]>,
-    ) -> Result<[u8; 20], ProtocolError> {
-        let public_key = EcdsaSecretKey::from_bytes(&private_key)
-            .map_err(|e| ProtocolError::Generic(format!("Invalid ECDSA private key: {e}")))?
-            .public_key();
+    /// scalar is refused. The signer keeps its own copy and wipes it when it drops it;
+    /// `private_key` stays the caller's to clear.
+    pub fn add_ecdsa_key(&mut self, private_key: &[u8; 32]) -> Result<[u8; 20], ProtocolError> {
+        let public_key = Zeroizing::new(
+            EcdsaSecretKey::from_bytes(private_key)
+                .map_err(|e| ProtocolError::Generic(format!("Invalid ECDSA private key: {e}")))?,
+        )
+        .public_key();
         let key_hash = ripemd160_sha256(&public_key.to_compressed());
-        self.ecdsa_keys.insert(key_hash, private_key);
+        // Copied straight into the box, so no copy is left on the stack.
+        let mut held = Box::new(Zeroizing::new([0; 32]));
+        held.copy_from_slice(private_key);
+        self.ecdsa_keys.insert(key_hash, held);
         Ok(key_hash)
     }
 
@@ -118,7 +123,7 @@ impl IdentityKeySigner {
         };
         self.ecdsa_keys
             .get(&key_hash)
-            .map(|private_key| &**private_key)
+            .map(|private_key| &***private_key)
     }
 }
 
@@ -257,7 +262,7 @@ mod tests {
             .public_key();
         let mut signer = IdentityKeySigner::default();
         let key_hash = signer
-            .add_ecdsa_key(Zeroizing::new(private_key))
+            .add_ecdsa_key(&private_key)
             .expect("expected the key to be added");
         assert_eq!(key_hash, ripemd160_sha256(&point.to_compressed()));
         let expected = signer::sign(b"data", &private_key)
@@ -276,7 +281,7 @@ mod tests {
                 Ok(AddressWitness::P2pkh { .. })
             ));
         }
-        assert!(signer.add_ecdsa_key(Zeroizing::new([0; 32])).is_err());
+        assert!(signer.add_ecdsa_key(&[0; 32]).is_err());
         assert_eq!(signer.len(), 1);
     }
 }
