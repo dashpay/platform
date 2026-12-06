@@ -257,6 +257,22 @@ class FfiSmokeTest {
     }
 
     @Test
+    fun identityPrivateKeySignerKeyTypeSymbolBindsAndNamesTheSigningKeyTypes() {
+        NativeLoader.ensureLoaded()
+        // ECDSA_SECP256K1, ECDSA_HASH160, ML_DSA_65, SLH_DSA_SHA2_128S and
+        // ML_DSA_65_HASH256.
+        for (keyType in listOf(0, 2, 5, 8, 9)) {
+            assertTrue("key type $keyType", SignerNative.identityPrivateKeySignsKeyType(keyType))
+        }
+        // BLS12_381, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160, ML_KEM_768,
+        // ML_KEM_1024, a number that names no key type, the platform-address
+        // tag, and values outside a byte.
+        for (keyType in listOf(1, 3, 4, 6, 7, 200, 0xFF, 256, -1)) {
+            assertFalse("key type $keyType", SignerNative.identityPrivateKeySignsKeyType(keyType))
+        }
+    }
+
+    @Test
     fun mnemonicAndPathSignerSymbolLoadsAndSigns() {
         NativeLoader.ensureLoaded()
         val mnemonicUtf8 = (

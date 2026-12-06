@@ -83,7 +83,7 @@ impl std::fmt::Debug for Invitation {
 /// resumes by outpoint, so this index is display metadata, not the key source.
 fn funding_index_from_path(path: &DerivationPath) -> Option<u32> {
     match path.as_ref().last().copied() {
-        Some(ChildNumber::Hardened { index }) | Some(ChildNumber::Normal { index }) => Some(index),
+        Some(ChildNumber::Hardened(index)) | Some(ChildNumber::Normal(index)) => Some(index.get()),
         _ => None,
     }
 }
@@ -568,6 +568,7 @@ impl IdentityWallet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use key_wallet::bip32::ChildIndex;
 
     /// A real DIP-13 invitation funding path ends in a NORMAL (non-hardened)
     /// address-pool index. This is the record that a hardened-only gate silently
@@ -575,11 +576,11 @@ mod tests {
     #[test]
     fn funding_index_extracted_from_non_hardened_tail() {
         let path = DerivationPath::from(vec![
-            ChildNumber::Hardened { index: 9 },
-            ChildNumber::Normal { index: 1 }, // coin type — non-hardened in practice
-            ChildNumber::Hardened { index: 5 },
-            ChildNumber::Hardened { index: 3 },
-            ChildNumber::Normal { index: 42 }, // funding index — non-hardened
+            ChildNumber::Hardened(ChildIndex::new_const(9)),
+            ChildNumber::Normal(ChildIndex::new_const(1)), // coin type — non-hardened in practice
+            ChildNumber::Hardened(ChildIndex::new_const(5)),
+            ChildNumber::Hardened(ChildIndex::new_const(3)),
+            ChildNumber::Normal(ChildIndex::new_const(42)), // funding index — non-hardened
         ]);
         assert_eq!(funding_index_from_path(&path), Some(42));
     }
@@ -588,9 +589,9 @@ mod tests {
     #[test]
     fn funding_index_extracted_from_hardened_tail() {
         let path = DerivationPath::from(vec![
-            ChildNumber::Hardened { index: 9 },
-            ChildNumber::Hardened { index: 3 },
-            ChildNumber::Hardened { index: 7 },
+            ChildNumber::Hardened(ChildIndex::new_const(9)),
+            ChildNumber::Hardened(ChildIndex::new_const(3)),
+            ChildNumber::Hardened(ChildIndex::new_const(7)),
         ]);
         assert_eq!(funding_index_from_path(&path), Some(7));
     }
@@ -599,8 +600,8 @@ mod tests {
     #[test]
     fn funding_index_none_for_256bit_tail() {
         let path = DerivationPath::from(vec![
-            ChildNumber::Normal { index: 3 },
-            ChildNumber::Normal256 { index: [0u8; 32] },
+            ChildNumber::Normal(ChildIndex::new_const(3)),
+            ChildNumber::Normal256([0u8; 32]),
         ]);
         assert_eq!(funding_index_from_path(&path), None);
     }

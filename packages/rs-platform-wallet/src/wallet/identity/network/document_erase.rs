@@ -17,11 +17,11 @@ use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, Docume
 use dpp::data_contract::document_type::DocumentType;
 use dpp::document::DocumentV0Getters;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, KeyType};
+use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::prelude::{DataContract, Identifier};
 
 use super::document::SignerRef;
-use super::{usable_authentication_key, IdentityWallet};
+use super::{usable_authentication_key, IdentityWallet, SIGNING_KEY_TYPES};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
 
 /// A proved lifecycle, or a read that could not establish one.
@@ -136,7 +136,7 @@ fn select_erase_key(
         &document_type
             .security_level_requirement()
             .document_signing_levels(),
-        &[KeyType::ECDSA_SECP256K1],
+        &SIGNING_KEY_TYPES,
     )
     .map_err(PlatformWalletError::Sdk)?
     .cloned()
@@ -328,6 +328,7 @@ mod tests {
     use dpp::document::DocumentV0Setters;
     use dpp::identity::accessors::IdentityGettersV0;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+    use dpp::identity::KeyType;
     use dpp::version::PlatformVersion;
 
     fn observed(state: DocumentHistoryState) -> DocumentLifecycleObservation {

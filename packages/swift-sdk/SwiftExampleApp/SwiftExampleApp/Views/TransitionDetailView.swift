@@ -866,7 +866,8 @@ struct TransitionDetailView: View {
         switch keyType {
         case .ecdsaSecp256k1, .ecdsaHash160:
           break
-        case .bls12_381, .bip13ScriptHash, .eddsa25519Hash160, .mlDsa65:
+        case .bls12_381, .bip13ScriptHash, .eddsa25519Hash160, .mlDsa65,
+          .mlKem768, .mlKem1024, .slhDsaSha2128s, .mlDsa65Hash256:
           throw SDKError.invalidParameter(
             "Key type \(keyTypeStr) is not supported by this flow; "
               + "use ECDSA_SECP256K1 or ECDSA_HASH160"

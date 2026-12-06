@@ -2705,6 +2705,7 @@ mod serde_compat_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use key_wallet::bip32::ChildIndex;
 
     fn identity_entry_with_contested(id: Identifier, labels: &[&str]) -> IdentityEntry {
         IdentityEntry {
@@ -3696,8 +3697,8 @@ mod tests {
             dashcore::PublicKey::from_slice(&TEST_PUBKEY_G).expect("generator point is valid");
         let address = dashcore::Address::p2pkh(&pubkey, Network::Testnet);
         let path = DerivationPath::from(vec![
-            ChildNumber::from_normal_idx(0).expect("valid child number"),
-            ChildNumber::from_normal_idx(index).expect("valid child number"),
+            ChildNumber::Normal(ChildIndex::ZERO),
+            ChildNumber::Normal(ChildIndex::new(index).expect("valid child number")),
         ]);
         key_wallet::transaction_checking::DerivedAddressInfo {
             account_type,
@@ -3714,7 +3715,7 @@ mod tests {
 
     fn bip44_account_0() -> AccountType {
         AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
         }
     }
@@ -3919,6 +3920,7 @@ mod tests {
 #[cfg(test)]
 mod utxo_credit_verdict_merge_tests {
     use super::*;
+    use key_wallet::bip32::ChildIndex;
 
     fn outpoint(byte: u8) -> OutPoint {
         OutPoint {
@@ -4014,7 +4016,7 @@ mod utxo_credit_verdict_merge_tests {
 
     fn bip44() -> key_wallet::account::AccountType {
         key_wallet::account::AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
         }
     }
@@ -4073,7 +4075,9 @@ mod utxo_credit_verdict_merge_tests {
     #[test]
     fn merge_keeps_an_older_verdict_for_a_sibling_slice_the_newer_changeset_did_not_walk() {
         use key_wallet::managed_account::transaction_record::OutputRole;
-        let coinjoin = key_wallet::account::AccountType::CoinJoin { index: 0 };
+        let coinjoin = key_wallet::account::AccountType::CoinJoin {
+            index: ChildIndex::ZERO,
+        };
         let mut older = CoreChangeSet::default();
         older
             .account_records
@@ -4150,6 +4154,7 @@ mod utxo_credit_verdict_merge_tests {
 mod coalesce_account_records_tests {
     use super::*;
     use dashcore::{Address, BlockHash, Network, PubkeyHash, TxOut};
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::transaction_record::{
         InputDetail, OutputDetail, OutputRole, TransactionDirection,
     };
@@ -4183,7 +4188,7 @@ mod coalesce_account_records_tests {
         let mut record = TransactionRecord::new(
             tx,
             key_wallet::account::AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
             },
             context,

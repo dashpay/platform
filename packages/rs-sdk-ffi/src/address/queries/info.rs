@@ -77,7 +77,7 @@ unsafe fn dash_sdk_address_fetch_info_inner(
     let address_hex: String = address_slice.iter().map(|b| format!("{:02x}", b)).collect();
     tracing::debug!(address_hex = %address_hex, address_len = address_len, "Attempting to fetch address info");
 
-    let address = match PlatformAddress::from_bytes(address_slice) {
+    let address = match PlatformAddress::from_bytes_exact(address_slice) {
         Ok(addr) => addr,
         Err(e) => {
             tracing::error!(error = %e, address_hex = %address_hex, "Failed to parse PlatformAddress");

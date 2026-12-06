@@ -38,12 +38,13 @@ public enum KeyManagerError: LocalizedError, Sendable {
 /// One-shot ECDSA signing with a raw 32-byte private key.
 ///
 /// The `dash_sdk_signer_create_from_private_key` → `dash_sdk_signer_sign`
-/// → `dash_sdk_signer_destroy` FFI round-trip, extracted from
-/// `KeychainSigner` so callers that already hold key material (e.g. a
-/// derivation-path lookup) can sign without constructing a
-/// `KeychainSigner`/`KeyManager` stack. `KeychainSigner.ffiSign`
-/// delegates here — keep the two in sync by keeping this the only
-/// implementation.
+/// → `dash_sdk_signer_destroy` FFI round-trip, for callers that already
+/// hold a secp256k1 scalar and want its ECDSA signature without
+/// constructing a `KeychainSigner`/`KeyManager` stack. It signs ECDSA
+/// whatever key the bytes belong to and checks no public key: an identity
+/// key's stored private key signs through `IdentityPrivateKeySigner`
+/// instead, in the key's own scheme. `KeychainSigner` uses this only for a
+/// scoped key asked for with the platform-address tag.
 ///
 /// The FFI double-SHA256es `data` before signing
 /// (`dashcore::signer::sign`) and returns the 65-byte compact
@@ -316,12 +317,19 @@ public final class KeyManager: Sendable {
 
   /// Pick a public key on `identity` that has signable private
   /// material on the device, WITHOUT extracting the private-key
-  /// bytes. Companion to `findKeyWithPrivateKey` for callers that
-  /// only need the `keyId` (because the actual signing happens via
-  /// `KeychainSigner`'s callback, not via raw bytes pulled out
-  /// here). Same candidate ranking + same dual-scheme keychain
-  /// presence check, just discarding the bytes once they're
-  /// confirmed to exist.
+  /// bytes, for callers that only need the `keyId` (because the
+  /// actual signing happens via `KeychainSigner`'s callback, not via
+  /// raw bytes pulled out here). Candidates are ranked as
+  /// `rankSigningCandidates` ranks them, then checked with the
+  /// dual-scheme keychain presence check, discarding the bytes once
+  /// they're confirmed to exist.
+  ///
+  /// A candidate whose key type Rust does not sign with a stored
+  /// private key (`IdentityPrivateKeySigner.signsKeyType`, the
+  /// predicate `KeychainSigner` refuses such a key with, for example
+  /// a BLS or ML-KEM key) is skipped before its private key is
+  /// looked up, so no private key bytes are read for a key the
+  /// signer would refuse.
   ///
   /// Returns `nil` when no candidate has private material the
   /// signer trampoline could later resolve. Surface that as a
@@ -347,7 +355,7 @@ public final class KeyManager: Sendable {
       minimumSecurityLevel: minimumSecurityLevel,
       preferCritical: preferCritical
     )
-    for candidate in candidates {
+    for candidate in candidates where IdentityPrivateKeySigner.signsKeyType(candidate.keyType.rawValue) {
       if (try? getPrivateKey(for: identity, keyIndex: candidate.id)) != nil {
         return candidate
       }

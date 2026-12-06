@@ -3036,6 +3036,77 @@ async fn should_not_take_a_version_verified_earlier_as_the_network_below_now() {
     assert!(!mock.network_proven_below(V13).await.unwrap());
 }
 
+/// A probe's epoch hold can outlast its epoch, while the next one already runs a newer
+/// version: `network_proven_below` answers from the hold without asking, and
+/// `network_protocol_version_now` asks the network past it, pinned SDK or not, and returns the
+/// version the answer shows. An unpinned SDK learns it too.
+#[tokio::test]
+async fn should_read_the_network_version_now_past_a_probe_hold() {
+    let now_ms = chrono::Utc::now().timestamp_millis() as u64;
+    for pinned in [false, true] {
+        let sdk = mock_sdk(V13, pinned, V13);
+        sdk.probe_hold.set(ProbeHold {
+            network: V13,
+            epoch: 4,
+            until_ms: now_ms + 3_600_000,
+        });
+        answer_probe(&sdk, "pv14").await;
+        let context = format!("pinned {pinned}");
+        assert!(
+            sdk.network_proven_below(V14).await.expect(&context),
+            "{context}: the hold answers"
+        );
+        assert_eq!(probes(&sdk).await, 0, "{context}");
+
+        assert_eq!(
+            sdk.network_protocol_version_now().await.expect(&context),
+            V14,
+            "{context}"
+        );
+        assert_eq!(probes(&sdk).await, 1, "{context}");
+        assert_eq!(verified(&sdk), V14, "{context}");
+        let own = if pinned { V13 } else { V14 };
+        assert_eq!(sdk.protocol_version_number(), own, "{context}");
+    }
+}
+
+/// A probe that fails (here the node has no answer) fails the call, whatever a hold or an
+/// earlier verified answer showed: neither tells what the network runs now.
+#[tokio::test]
+async fn should_fail_to_read_the_network_version_now_when_the_probe_fails() {
+    let now_ms = chrono::Utc::now().timestamp_millis() as u64;
+    let sdk = mock_sdk(V13, false, V13);
+    sdk.probe_hold.set(ProbeHold {
+        network: V13,
+        epoch: 4,
+        until_ms: now_ms + 3_600_000,
+    });
+
+    let result = sdk.network_protocol_version_now().await;
+
+    assert!(result.is_err(), "no answer, got {result:?}");
+    assert_eq!(probes(&sdk).await, 1, "the network was asked");
+}
+
+/// A mock SDK enforces no gate and its expectations are not verified answers, so it asks
+/// nothing: a version a test set stands for the network's answer, and without one there is
+/// none.
+#[tokio::test]
+async fn should_read_the_network_version_now_of_a_mock_from_the_version_a_test_set() {
+    let mock = SdkBuilder::new_mock().build().unwrap();
+    assert!(
+        matches!(
+            mock.network_protocol_version_now().await,
+            Err(Error::Config(_))
+        ),
+        "no version set"
+    );
+
+    mock.mock_verified_protocol_version(V13).unwrap();
+
+    assert_eq!(mock.network_protocol_version_now().await.unwrap(), V13);
+}
+
 /// A private document send from an SDK at protocol version 15, seeded or pinned, on a network
 /// a verified answer shows at 14 is refused before it is built, rather than broadcast to be
 /// rejected.

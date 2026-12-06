@@ -160,10 +160,13 @@ fn should_hold_the_definitions_of_a_contract_to_the_size_drive_stores_at() {
             .len()
     );
     // Its schemas would be over the cap; its definitions are not, and it is admitted
-    let schema_form_size = contract
+    let schema_form = contract
+        .clone()
+        .into_schema_holding()
         .serialize_to_bytes_with_platform_version(platform_version)
-        .expect("expected the contract in format version 1")
-        .len();
+        .expect("expected the contract in format version 1");
+    assert_eq!(schema_form[0], 1);
+    let schema_form_size = schema_form.len();
     assert!(
         schema_form_size > max_serialized_size as usize,
         "{schema_form_size}"
@@ -374,10 +377,11 @@ fn compiled_document_types_size(
 /// that refers to it, so a contract of few stored bytes can build to many. The compiled size
 /// cap is what bounds that: a contract held as typed definitions is stored as them alone, and
 /// is still held to `max_compiled_contract_size` on its stored bytes plus the bytes its
-/// compiled document types encode to, which are measured and stored nowhere. 200 document
-/// types each referring to an object of 8 objects of 100 integers register under the rules
-/// of registration and are refused by the size check, as protocol version 15 refuses the same
-/// contract built from its schemas, where the compiled types are stored.
+/// compiled document types encode to, which are measured and stored nowhere. 40 document
+/// types each referring to an object of 8 objects of 100 integers expand to 257,600 bytes,
+/// within `max_expanded_definitions_size`, and compile to about 1.4 MB: they register under the
+/// rules of registration and are refused by the size check, as protocol version 15 refuses the
+/// same contract built from its schemas, where the compiled types are stored.
 #[cfg(feature = "json-conversion")]
 #[test]
 fn should_refuse_a_contract_of_definitions_that_builds_over_the_compiled_size_cap() {
@@ -391,7 +395,7 @@ fn should_refuse_a_contract_of_definitions_that_builds_over_the_compiled_size_ca
         .system_limits
         .max_compiled_contract_size
         .expect("expected the latest version to cap compiled contracts");
-    let (as_definitions, as_schemas) = expanding_contract_carried_both_ways(200, 8, 100);
+    let (as_definitions, as_schemas) = expanding_contract_carried_both_ways(40, 8, 100);
 
     // Registered from its definitions, under the rules of registration
     let contract =
@@ -404,7 +408,7 @@ fn should_refuse_a_contract_of_definitions_that_builds_over_the_compiled_size_ca
             .values()
             .map(|document_type| document_type.flattened_properties().len())
             .sum::<usize>(),
-        200 * 8 * 100
+        40 * 8 * 100
     );
     let stored = contract
         .serialize_to_storage_bytes(latest)
@@ -469,6 +473,237 @@ fn should_refuse_a_contract_of_definitions_that_builds_over_the_compiled_size_ca
         "{:?}",
         result.errors
     );
+}
+
+/// A client is given a contract held as definitions as them, by a query answered without a
+/// proof among others, and reads the bytes with or without validation. Either read is
+/// bounded: bytes whose definitions build past what a node stores are refused once the
+/// document types built compile to more than the cap, not built whole. The size a contract
+/// compiles to is no rule of registration, which holds a contract to it in a step of its own
+/// after the build, so the validated read is stopped by the same budget.
+#[cfg(feature = "json-conversion")]
+#[test]
+fn should_stop_building_a_contract_read_untrusted_past_the_compiled_size_cap() {
+    use crate::serialization::{
+        PlatformDeserializableWithBytesLenFromVersionedStructureUntrusted,
+        PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted,
+        PlatformLimitDeserializableFromVersionedStructureUntrusted,
+    };
+
+    let latest = PlatformVersion::latest();
+    let (as_definitions, _) = expanding_contract_carried_both_ways(200, 8, 100);
+    let bytes = bincode::encode_to_vec(&as_definitions, PLATFORM_BINCODE_CONFIG)
+        .expect("expected the contract to encode");
+    assert_eq!(bytes[0], 3);
+    assert!(bytes.len() <= latest.dpp.contract_versions.max_serialized_size as usize);
+
+    let stopped = |error: ProtocolError| {
+        let message = error.to_string();
+        assert!(
+            message.contains("document types compile to at least"),
+            "{message}"
+        );
+        // Far fewer than the 200 document types the contract declares were built
+        let built: usize = message
+            .split("its first ")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|count| count.parse().ok())
+            .unwrap_or_else(|| panic!("expected the count of document types built: {message}"));
+        assert!(built < 50, "{built} document types were built");
+    };
+    stopped(
+        DataContract::versioned_deserialize_untrusted(&bytes, false, latest)
+            .expect_err("expected the read to stop"),
+    );
+    stopped(
+        DataContract::versioned_deserialize_with_bytes_len_untrusted(&bytes, false, latest)
+            .expect_err("expected the read to stop"),
+    );
+    // Under the rules of registration the definitions are refused before anything is built:
+    // they expand past `max_expanded_definitions_size`
+    let expanded = |error: ProtocolError| {
+        assert!(
+            matches!(
+                &error,
+                ProtocolError::ConsensusError(error) if matches!(
+                    error.as_ref(),
+                    ConsensusError::BasicError(
+                        BasicError::DataContractExpandedDefinitionsSizeExceededError(_)
+                    )
+                )
+            ),
+            "{error}"
+        );
+    };
+    expanded(
+        DataContract::versioned_deserialize_untrusted(&bytes, true, latest)
+            .expect_err("expected the read to be refused"),
+    );
+    expanded(
+        DataContract::versioned_deserialize_with_bytes_len_untrusted(&bytes, true, latest)
+            .expect_err("expected the read to be refused"),
+    );
+    // The decoder with a decoding limit of its own reads untrusted bytes too, always under
+    // validation, through the same build. Its limit admits only small contracts of
+    // definitions, none of which compiles near the cap, so the budget is shown at work under
+    // a cap lowered to what one document type of a small contract compiles past
+    let (small, _) = expanding_contract_carried_both_ways(5, 1, 10);
+    let small_bytes =
+        bincode::encode_to_vec(&small, PLATFORM_BINCODE_CONFIG).expect("expected to encode");
+    let registered = DataContract::try_from_platform_versioned(small, true, &mut vec![], latest)
+        .expect("expected the small contract to register");
+    assert_eq!(
+        DataContract::versioned_limit_deserialize_untrusted(&small_bytes, latest)
+            .expect("expected the small contract to be read"),
+        registered
+    );
+    let lowered = with_a_tiny_compiled_size_cap(latest);
+    let error = DataContract::versioned_limit_deserialize_untrusted(&small_bytes, &lowered)
+        .expect_err("expected the read to stop under the lowered cap")
+        .to_string();
+    assert!(
+        error.contains("its first 1 document types compile to at least"),
+        "{error}"
+    );
+    // The build that is not for untrusted bytes builds the same contract whole, without
+    // validation
+    DataContract::try_from_platform_versioned(as_definitions, false, &mut vec![], latest)
+        .expect("expected the contract to build whole without validation");
+
+    // Its definitions held to 20 document types build under the cap, and are read
+    let (within, _) = expanding_contract_carried_both_ways(20, 8, 100);
+    let bytes =
+        bincode::encode_to_vec(&within, PLATFORM_BINCODE_CONFIG).expect("expected to encode");
+    let registered = DataContract::try_from_platform_versioned(within, true, &mut vec![], latest)
+        .expect("expected the contract to register");
+    for full_validation in [false, true] {
+        let read = DataContract::versioned_deserialize_untrusted(&bytes, full_validation, latest)
+            .expect("expected a contract a node stores to be read");
+        assert!(read.is_held_as_definitions());
+        assert_eq!(read, registered, "full validation: {full_validation}");
+    }
+}
+
+/// A protocol version before 16 builds no document type from a definition. A contract of
+/// typed definitions read there is refused as not supported, as it was before the untrusted
+/// decoders walked definitions first: a client telling a newer format by that error still
+/// can, with and without validation.
+#[cfg(feature = "json-conversion")]
+#[test]
+fn should_refuse_a_contract_of_definitions_as_not_supported_before_protocol_version_16() {
+    use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted;
+
+    let (as_definitions, _) = expanding_contract_carried_both_ways(2, 1, 3);
+    let bytes = bincode::encode_to_vec(&as_definitions, PLATFORM_BINCODE_CONFIG)
+        .expect("expected the contract to encode");
+    for protocol_version in [9, 14, 15] {
+        let platform_version =
+            PlatformVersion::get(protocol_version).expect("expected the protocol version");
+        for full_validation in [false, true] {
+            let error = DataContract::versioned_deserialize_untrusted(
+                &bytes,
+                full_validation,
+                platform_version,
+            )
+            .expect_err("expected the contract to be refused");
+            assert!(
+                matches!(error, ProtocolError::NotSupported(_)),
+                "protocol version {protocol_version}, full validation {full_validation}: {error}"
+            );
+        }
+    }
+}
+
+/// The untrusted decoders decode a contract of typed definitions from no more bytes than a
+/// node stores a contract in: a longer one is refused before its definitions are decoded,
+/// checked for their one form or walked. The walk of registration visits the contract's
+/// definitions once for each document type, and nothing else bounds bytes a caller hands in.
+/// Validated or not, a contract one byte over that size is refused with the size, and the
+/// same contract within it is read, also where other bytes follow it.
+#[cfg(feature = "json-conversion")]
+#[test]
+fn should_hold_a_contract_of_definitions_read_untrusted_to_the_size_a_node_stores() {
+    use crate::serialization::{
+        PlatformDeserializableWithBytesLenFromVersionedStructureUntrusted,
+        PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted,
+    };
+
+    let latest = PlatformVersion::latest();
+    let (within, _) = expanding_contract_carried_both_ways(20, 8, 100);
+    let bytes =
+        bincode::encode_to_vec(&within, PLATFORM_BINCODE_CONFIG).expect("expected to encode");
+    assert_eq!(bytes[0], 3);
+    // A second contract follows the first in the bytes: only the first is measured
+    let mut followed = bytes.clone();
+    followed.extend_from_slice(&bytes);
+
+    let mut exact = latest.clone();
+    exact.dpp.contract_versions.max_serialized_size = bytes.len() as u32;
+    let mut one_under = latest.clone();
+    one_under.dpp.contract_versions.max_serialized_size = bytes.len() as u32 - 1;
+    for full_validation in [false, true] {
+        DataContract::versioned_deserialize_untrusted(&bytes, full_validation, &exact)
+            .expect("expected a contract of that size to be read");
+        let (_, consumed) = DataContract::versioned_deserialize_with_bytes_len_untrusted(
+            &followed,
+            full_validation,
+            &exact,
+        )
+        .expect("expected the first contract to be read");
+        assert_eq!(consumed, bytes.len());
+
+        let refused = |error: ProtocolError| {
+            let message = error.to_string();
+            assert!(
+                message.contains(&format!(
+                    "its typed definitions do not end within the {} bytes a node stores a \
+                     contract in",
+                    bytes.len() - 1
+                )),
+                "{message}"
+            );
+        };
+        refused(
+            DataContract::versioned_deserialize_untrusted(&bytes, full_validation, &one_under)
+                .expect_err("expected bytes over the size to be refused"),
+        );
+        refused(
+            DataContract::versioned_deserialize_with_bytes_len_untrusted(
+                &followed,
+                full_validation,
+                &one_under,
+            )
+            .expect_err("expected bytes over the size to be refused"),
+        );
+    }
+
+    // Bytes that do not decode are refused with what is wrong with them, not with the size,
+    // however many bytes follow: only a contract that runs out of the window is too long
+    let mut invalid = vec![3u8];
+    invalid.extend(std::iter::repeat_n(0xfc, 2 * bytes.len()));
+    for full_validation in [false, true] {
+        let message =
+            DataContract::versioned_deserialize_untrusted(&invalid, full_validation, &one_under)
+                .expect_err("expected bytes that do not decode to be refused")
+                .to_string();
+        assert!(
+            message.contains("unable to deserialize DataContract")
+                && !message.contains("do not end within"),
+            "{message}"
+        );
+    }
+
+    // A contract of schemas is not held to it here: its build is as it always was
+    let schemas = fixture_contract()
+        .into_schema_holding()
+        .serialize_to_bytes_with_platform_version(latest)
+        .expect("expected the fixture in the format that holds schemas");
+    assert_eq!(schemas[0], 1);
+    let mut tiny = latest.clone();
+    tiny.dpp.contract_versions.max_serialized_size = 1;
+    DataContract::versioned_deserialize_untrusted(&schemas, false, &tiny)
+        .expect("expected a contract of schemas to be read as before");
 }
 
 /// The most document types, each referring to one shared object of 100 integers, whose
@@ -571,16 +806,15 @@ fn should_build_a_contract_just_under_the_compiled_size_cap_from_unauthenticated
     let result = over
         .validate_compiled_size(&mut vec![], platform_version)
         .expect("expected to validate");
-    assert!(
-        matches!(
-            result.errors.as_slice(),
-            [ConsensusError::BasicError(
-                BasicError::DataContractCompiledMaxSizeExceededError(_)
-            )]
-        ),
-        "{:?}",
-        result.errors
-    );
+    // The error reports the size measured and the cap
+    match result.errors.as_slice() {
+        [ConsensusError::BasicError(BasicError::DataContractCompiledMaxSizeExceededError(error))] =>
+        {
+            assert_eq!(error.compiled_size(), measured.compiled_size as u64);
+            assert_eq!(error.max_compiled_size() as usize, max_compiled_size);
+        }
+        errors => panic!("expected the compiled size error alone, got {errors:?}"),
+    }
 }
 
 #[test]
@@ -593,4 +827,288 @@ fn should_neither_refuse_nor_charge_where_contracts_are_not_stored_compiled() {
         .ensure_compiled_size(&mut operations, &platform_version)
         .expect("expected nothing refused at protocol version 14");
     assert!(operations.is_empty());
+}
+
+/// A definition shared through `$defs` is built into every document type that refers to it.
+/// 200 document types each referring to an object of 8 objects of 100 integers expand to far
+/// more than `max_expanded_definitions_size`: registration refuses them before anything is
+/// built, with the size they expand to, and a mempool's check before its parse gives the same
+/// refusal. 40 of them expand to less, and register.
+#[cfg(feature = "json-conversion")]
+#[test]
+fn should_refuse_definitions_expanding_past_the_cap_before_building_them_in_a_block_and_a_mempool()
+{
+    use crate::data_contract::document_type::definition::expanded_definitions_size;
+
+    let latest = PlatformVersion::latest();
+    let max_expanded_size = latest
+        .system_limits
+        .max_expanded_definitions_size
+        .expect("expected the latest version to cap expanded definitions");
+    let (over, _) = expanding_contract_carried_both_ways(200, 8, 100);
+    let DataContractInSerializationFormat::V3(v3) = &over else {
+        panic!("expected typed definitions");
+    };
+    let expanded_size =
+        expanded_definitions_size(&v3.document_definitions, v3.definitions.as_ref())
+            .expect("expected to measure");
+    assert!(expanded_size > u64::from(max_expanded_size));
+    let refused = |error: &ConsensusError| {
+        assert!(
+            matches!(
+                error,
+                ConsensusError::BasicError(
+                    BasicError::DataContractExpandedDefinitionsSizeExceededError(error)
+                ) if error.expanded_size() == expanded_size
+                    && error.max_expanded_size() == max_expanded_size
+            ),
+            "{error:?}"
+        );
+    };
+
+    let registration =
+        DataContract::try_from_platform_versioned(over.clone(), true, &mut vec![], latest)
+            .expect_err("expected registration to refuse the contract");
+    let ProtocolError::ConsensusError(registration) = registration else {
+        panic!("expected a consensus error: {registration:?}");
+    };
+    refused(&registration);
+    refused(
+        &over
+            .first_schema_depth_error_for_mempool(latest)
+            .expect("expected the mempool check to run")
+            .expect("expected the mempool check to refuse the contract"),
+    );
+
+    let (within, _) = expanding_contract_carried_both_ways(40, 8, 100);
+    let DataContractInSerializationFormat::V3(v3) = &within else {
+        panic!("expected typed definitions");
+    };
+    assert!(
+        expanded_definitions_size(&v3.document_definitions, v3.definitions.as_ref())
+            .expect("expected to measure")
+            <= u64::from(max_expanded_size)
+    );
+    assert_eq!(
+        within
+            .first_schema_depth_error_for_mempool(latest)
+            .expect("expected the mempool check to run"),
+        None
+    );
+    DataContract::try_from_platform_versioned(within, true, &mut vec![], latest)
+        .expect("expected the contract within the cap to register");
+}
+
+/// [`DataContract::compiled_size_cap`] is the cap [`DataContract::validate_compiled_size`]
+/// holds a contract to: at every protocol version, with the cap lowered so that any contract
+/// is over it, the check refuses a contract exactly where this names a cap. And no protocol
+/// version that builds document types from schemas with generation 0 of the build, which
+/// counts nothing, holds a contract to a compiled size.
+#[test]
+fn should_name_the_compiled_size_cap_the_block_check_holds_a_contract_to() {
+    use platform_version::version::PLATFORM_VERSIONS;
+
+    let mut capped = 0;
+    for platform_version in PLATFORM_VERSIONS {
+        let protocol_version = platform_version.protocol_version;
+        let lowered = with_a_tiny_compiled_size_cap(platform_version);
+        let contract = get_data_contract_fixture(None, 0, protocol_version).data_contract_owned();
+        let refused = !contract
+            .validate_compiled_size(&mut vec![], &lowered)
+            .expect("expected to validate")
+            .is_valid();
+        let cap = DataContract::compiled_size_cap(&lowered).expect("expected a known version");
+        assert_eq!(
+            cap.is_some(),
+            refused,
+            "protocol version {protocol_version}"
+        );
+        if refused {
+            capped += 1;
+            assert_eq!(cap, Some(100));
+        }
+        if platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .class_method_versions
+            .create_document_types_from_document_schemas
+            == 0
+        {
+            assert_eq!(
+                DataContract::compiled_size_cap(platform_version)
+                    .expect("expected a known version"),
+                None,
+                "protocol version {protocol_version}"
+            );
+        }
+    }
+    assert!(
+        capped >= 2,
+        "{capped} protocol versions hold a compiled size"
+    );
+}
+
+/// A mempool builds a transition's contract without validation, and stops once the document
+/// types built compile past the cap a block holds the contract to; a block refuses such a
+/// contract too, after building it whole. 200 document types each referring to an object of 8
+/// objects of 100 integers, carried as typed definitions at the latest protocol version and
+/// as schemas at protocol version 15: the mempool refuses each with the error a block refuses
+/// it with, carrying a lower bound of the compiled size, after building a few of the 200.
+#[cfg(feature = "json-conversion")]
+#[test]
+fn should_stop_a_mempool_build_past_the_compiled_size_cap_a_block_refuses_it_for() {
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
+
+    let latest = PlatformVersion::latest();
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    let (as_definitions, as_schemas) = expanding_contract_carried_both_ways(200, 8, 100);
+    for (carried, platform_version) in [(as_definitions, latest), (as_schemas, version_15)] {
+        let protocol_version = platform_version.protocol_version;
+        let max_compiled_size = platform_version
+            .system_limits
+            .max_compiled_contract_size
+            .expect("expected the version to cap compiled contracts");
+
+        // A block builds it whole, then refuses it for its compiled size
+        let whole = DataContract::try_from_platform_versioned(
+            carried.clone(),
+            false,
+            &mut vec![],
+            platform_version,
+        )
+        .expect("expected the contract to build whole without validation");
+        assert_eq!(whole.document_types().len(), 200);
+        let block_compiled_size = match whole
+            .validate_compiled_size(&mut vec![], platform_version)
+            .expect("expected to validate")
+            .errors
+            .as_slice()
+        {
+            [ConsensusError::BasicError(BasicError::DataContractCompiledMaxSizeExceededError(
+                error,
+            ))] => error.compiled_size(),
+            errors => panic!("protocol version {protocol_version}: {errors:?}"),
+        };
+        // The 200 document types are alike: each takes the same lower bound
+        let per_document_type = DocumentTypeInSerializationFormat::compiled_size_floor(
+            whole
+                .document_types()
+                .values()
+                .next()
+                .expect("expected a document type")
+                .as_ref(),
+            platform_version,
+        )
+        .expect("expected to measure a document type");
+
+        let refusal = DataContract::try_from_carried_format_for_mempool(
+            carried,
+            &mut vec![],
+            platform_version,
+        )
+        .expect_err("expected the mempool to refuse the contract");
+        let ProtocolError::ConsensusError(refusal) = refusal else {
+            panic!("protocol version {protocol_version}: {refusal:?}");
+        };
+        let ConsensusError::BasicError(BasicError::DataContractCompiledMaxSizeExceededError(
+            refusal,
+        )) = *refusal
+        else {
+            panic!("protocol version {protocol_version}: {refusal:?}");
+        };
+        assert_eq!(refusal.max_compiled_size(), max_compiled_size);
+        // Stopped by the first document type past the cap, its size a lower bound under what
+        // the block measures
+        assert!(refusal.compiled_size() > u64::from(max_compiled_size));
+        assert!(
+            refusal.compiled_size() <= u64::from(max_compiled_size) + per_document_type,
+            "protocol version {protocol_version}"
+        );
+        assert!(refusal.compiled_size() < block_compiled_size);
+        let built = refusal.compiled_size().div_ceil(per_document_type);
+        assert!(
+            built < 50,
+            "protocol version {protocol_version}: {built} of 200 document types were built"
+        );
+    }
+}
+
+/// Within the cap, a mempool builds the contract a block builds without validation, from
+/// definitions and from schemas. Where blocks hold no contract to a compiled size (protocol
+/// version 14, its cap lowered so that the contract is over it), the mempool builds the
+/// contract whole, and refuses nothing a block accepts.
+#[cfg(feature = "json-conversion")]
+#[test]
+fn should_build_in_a_mempool_what_a_block_builds_where_the_cap_does_not_stop_it() {
+    let latest = PlatformVersion::latest();
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    let (as_definitions, as_schemas) = expanding_contract_carried_both_ways(20, 8, 100);
+    for (carried, platform_version) in [(as_definitions, latest), (as_schemas.clone(), version_15)]
+    {
+        let whole = DataContract::try_from_platform_versioned(
+            carried.clone(),
+            false,
+            &mut vec![],
+            platform_version,
+        )
+        .expect("expected the contract to build");
+        assert!(whole
+            .validate_compiled_size(&mut vec![], platform_version)
+            .expect("expected to validate")
+            .is_valid());
+        assert_eq!(
+            DataContract::try_from_carried_format_for_mempool(
+                carried,
+                &mut vec![],
+                platform_version
+            )
+            .expect("expected the mempool to build the contract"),
+            whole,
+            "protocol version {}",
+            platform_version.protocol_version
+        );
+    }
+
+    let version_14 = with_a_tiny_compiled_size_cap(
+        PlatformVersion::get(14).expect("expected protocol version 14"),
+    );
+    let whole = DataContract::try_from_platform_versioned(
+        as_schemas.clone(),
+        false,
+        &mut vec![],
+        &version_14,
+    )
+    .expect("expected the contract to build at protocol version 14");
+    assert!(whole
+        .validate_compiled_size(&mut vec![], &version_14)
+        .expect("expected to validate")
+        .is_valid());
+    assert_eq!(
+        DataContract::try_from_carried_format_for_mempool(as_schemas, &mut vec![], &version_14)
+            .expect("expected the mempool to build the contract whole"),
+        whole
+    );
+}
+
+/// A contract of schemas stored before protocol version 15 was held to no compiled size, so a
+/// reader of stored bytes builds one whole, however far past the cap it compiles, as it always
+/// did. A mempool, which builds a contract a block will hold to the cap, stops the same one.
+#[cfg(feature = "json-conversion")]
+#[test]
+fn should_read_a_stored_contract_of_schemas_whole_where_a_mempool_stops_it() {
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    let (_, as_schemas) = expanding_contract_carried_both_ways(200, 8, 100);
+    let read = DataContract::try_from_unauthenticated_stored_format(as_schemas.clone(), version_15)
+        .expect("expected a stored contract of schemas to be read whole");
+    assert_eq!(read.document_types().len(), 200);
+    assert!(!read
+        .validate_compiled_size(&mut vec![], version_15)
+        .expect("expected to validate")
+        .is_valid());
+    DataContract::try_from_carried_format_for_mempool(as_schemas, &mut vec![], version_15)
+        .expect_err("expected the mempool to stop the same contract");
 }

@@ -1,26 +1,12 @@
 import { SSL_PROVIDERS } from '../constants.js';
 import renderConfigFlag from '../util/renderConfigFlag.js';
-import { CERTIFICATE_REASONS, requiresReplacement } from './checkGatewayCertificateFactory.js';
+import {
+  CERTIFICATE_REASONS, gatewayCannotLoadCertificate, requiresReplacement,
+} from './checkGatewayCertificateFactory.js';
 import deriveRenewalGuidance, { ISSUANCE_STATUS, SAFE_ACTION } from './renewalGuidance.js';
 import renderObtainCommand from './renderObtainCommand.js';
 import renderGatewayRestartCommand from './renderGatewayRestartCommand.js';
 import { RENEWAL_FAILURE_CODES } from './renewal-failure.js';
-
-/**
- * Faults in the files themselves. The gateway is handed the pair as-is, so any
- * of these stops it loading - `saveCertificateTask` refuses to leave such a
- * pair behind for exactly this reason. Everything else (expiry, a wrong
- * address, a self-signed authority) is a certificate clients reject, on a
- * gateway that starts and serves it perfectly well.
- */
-const GATEWAY_CANNOT_LOAD = [
-  CERTIFICATE_REASONS.BUNDLE_MISSING,
-  CERTIFICATE_REASONS.BUNDLE_UNREADABLE,
-  CERTIFICATE_REASONS.BUNDLE_ORDER,
-  CERTIFICATE_REASONS.KEY_MISSING,
-  CERTIFICATE_REASONS.KEY_UNUSABLE,
-  CERTIFICATE_REASONS.KEY_MISMATCH,
-];
 
 /**
  * How the run went for the images, said only as far as it was observed.
@@ -348,9 +334,7 @@ ${obtainAttemptFailed
     // Only when the files themselves are sound. Telling an operator to start a
     // node whose gateway cannot load the pair sends them to a command that
     // fails, at the moment they are already dealing with a broken certificate.
-    const cannotLoad = verdict.reasons.some(({ code }) => GATEWAY_CANNOT_LOAD.includes(code));
-
-    blocks.push(cannotLoad
+    blocks.push(gatewayCannotLoadCertificate(verdict)
       ? `  Your node is stopped, and the gateway cannot start until the certificate
   files are repaired.
 `

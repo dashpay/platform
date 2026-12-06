@@ -85,7 +85,7 @@ use dpp::identity::signer::Signer;
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
 use dpp::identity::v0::IdentityV0;
-use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
+use dpp::identity::{Identity, IdentityPublicKey, KeyID, Purpose, SecurityLevel};
 use dpp::prelude::{AssetLockProof, Identifier};
 use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
@@ -1603,8 +1603,11 @@ fn reports_consumed_out_point(error: &Error, out_point: &OutPoint) -> bool {
 /// Key data is what only our signer could have produced, so a match means the
 /// identity was created by our claim, not by a finder of the link; the other
 /// fields (purpose, security level, bounds, limits) are what we asked for.
-/// That holds only for ECDSA and BLS keys, which Platform admits with a
-/// signature: a hash-only key set anyone could copy, so it never matches.
+/// That holds only for a key Platform admits with a signature, its proof of
+/// possession: a key of a unique type (`KeyType::is_unique_key_type`, DPP's
+/// own definition, which the post-quantum signing types meet as ECDSA and BLS
+/// do). A set of hash-only or ML-KEM keys anyone could copy, so it never
+/// matches.
 fn identity_carries_keys(
     identity: &Identity,
     expected: &BTreeMap<KeyID, IdentityPublicKey>,
@@ -1615,12 +1618,10 @@ fn identity_carries_keys(
         key
     };
     let actual = identity.public_keys();
-    expected.values().any(|key| {
-        matches!(
-            key.key_type(),
-            KeyType::ECDSA_SECP256K1 | KeyType::BLS12_381
-        )
-    }) && actual.len() == expected.len()
+    expected
+        .values()
+        .any(|key| key.key_type().is_unique_key_type())
+        && actual.len() == expected.len()
         && expected.iter().all(|(id, key)| {
             actual
                 .get(id)
@@ -1799,6 +1800,7 @@ mod tests {
     use super::*;
     use dpp::dashcore::consensus::Encodable;
     use dpp::dashcore::transaction::special_transaction::asset_lock::AssetLockPayload;
+    use dpp::identity::KeyType;
 
     fn voucher() -> SecretKey {
         SecretKey::from_bytes(&[0x11u8; 32]).expect("valid scalar")
@@ -2508,6 +2510,62 @@ mod tests {
             &identity_with_keys(all_hash.clone()),
             &all_hash
         ));
+    }
+
+    /// The signed key that makes a match ours can be of any type Platform
+    /// admits with a proof of possession, a post-quantum signing key included:
+    /// an invitee whose only signing key is an SLH_DSA_SHA2_128S or an
+    /// ML_DSA_65 master recognizes its own identity. An ML-KEM key carries no
+    /// signature, so beside hash-only keys it proves nothing either.
+    #[test]
+    fn should_recognize_an_exact_match_through_any_key_with_a_proof_of_possession() {
+        use dpp::platform_value::BinaryData;
+
+        let key_of_type = |id: KeyID, key_type: KeyType, purpose: Purpose| {
+            let mut key = test_key(id, 7);
+            key.set_key_type(key_type);
+            key.set_purpose(purpose);
+            key.set_data(BinaryData::new(vec![7; key_type.default_size()]));
+            key
+        };
+        for key_type in [
+            KeyType::SLH_DSA_SHA2_128S,
+            KeyType::ML_DSA_65,
+            KeyType::BLS12_381,
+        ] {
+            assert!(key_type.is_unique_key_type(), "{key_type}");
+            let keys: BTreeMap<KeyID, IdentityPublicKey> = [
+                (0, key_of_type(0, key_type, Purpose::AUTHENTICATION)),
+                (1, high(hash_key(1, 2))),
+            ]
+            .into();
+            assert!(
+                identity_carries_keys(&identity_with_keys(keys.clone()), &keys),
+                "{key_type}"
+            );
+            // The same key set with other key data is somebody else's.
+            let mut theirs = keys.clone();
+            let mut other = key_of_type(0, key_type, Purpose::AUTHENTICATION);
+            other.set_data(BinaryData::new(vec![8; key_type.default_size()]));
+            theirs.insert(0, other);
+            assert!(
+                !identity_carries_keys(&identity_with_keys(theirs), &keys),
+                "{key_type}"
+            );
+        }
+
+        for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+            assert!(!key_type.is_unique_key_type(), "{key_type}");
+            let keys: BTreeMap<KeyID, IdentityPublicKey> = [
+                (0, hash_key(0, 1)),
+                (1, high(key_of_type(1, key_type, Purpose::ENCRYPTION))),
+            ]
+            .into();
+            assert!(
+                !identity_carries_keys(&identity_with_keys(keys.clone()), &keys),
+                "{key_type}"
+            );
+        }
     }
 
     /// Matching key data is not enough: a key that differs from what we

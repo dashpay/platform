@@ -24,7 +24,7 @@ use std::str::FromStr;
 
 use dashcore::crypto::ecdsa::EcdsaSecretKey;
 use dashcore::{Address, Network, PrivateKey as DashPrivateKey, PublicKey};
-use key_wallet::bip32::{ChildNumber, DerivationPath, ExtendedPrivKey, ExtendedPubKey};
+use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath, ExtendedPrivKey, ExtendedPubKey};
 use key_wallet::{Account, Wallet};
 use zeroize::Zeroizing;
 
@@ -165,15 +165,17 @@ impl PlatformWallet {
     ) -> Result<Option<DerivationPath>, PlatformWalletError> {
         let network = self.network();
         let account = self.bip44_account()?;
-        let account_path = account.derivation_path().map_err(key_derivation)?;
-        for chain in [0, 1] {
-            let chain = ChildNumber::from_normal_idx(chain).map_err(key_derivation)?;
+        let account_path = account.derivation_path();
+        for chain in [ChildIndex::ZERO, ChildIndex::new_const(1)] {
+            let chain = ChildNumber::Normal(chain);
             let chain_xpub = account
                 .account_xpub
                 .ckd_pub(chain)
                 .map_err(key_derivation)?;
             for index in 0..BIP44_ADDRESS_SCAN_LIMIT {
-                let index = ChildNumber::from_normal_idx(index).map_err(key_derivation)?;
+                let index = ChildIndex::new(index)
+                    .map(ChildNumber::Normal)
+                    .map_err(key_derivation)?;
                 let public_key = chain_xpub.ckd_pub(index).map_err(key_derivation)?.to_pub();
                 if Address::p2pkh(&public_key, network) == *address {
                     return Ok(Some(account_path.extend([chain, index])));
@@ -257,7 +259,7 @@ impl PlatformWallet {
         wallet
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .cloned()
             .ok_or_else(|| {
                 PlatformWalletError::AccountNotFound(format!(
@@ -385,15 +387,15 @@ mod tests {
             .to_seed("");
         let master = ExtendedPrivKey::new_master(Network::Testnet, &*seed).unwrap();
         let account_path =
-            |account_type: AccountType| account_type.derivation_path(Network::Testnet).unwrap();
+            |account_type: AccountType| account_type.derivation_path(Network::Testnet);
         let bip44 = account_path(AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         });
         let at = |base: &DerivationPath, children: &[u32]| {
             let children: Vec<ChildNumber> = children
                 .iter()
-                .map(|i| ChildNumber::from_normal_idx(*i).unwrap())
+                .map(|i| ChildIndex::new(*i).map(ChildNumber::Normal).unwrap())
                 .collect();
             base.extend(children)
         };
@@ -482,11 +484,11 @@ mod tests {
 
         // Past the bound, other accounts and another wallet are not found.
         let bip44_account_1 = account_path(AccountType::Standard {
-            index: 1,
+            index: ChildIndex::new_const(1),
             standard_account_type: StandardAccountType::BIP44Account,
         });
         let bip32 = account_path(AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP32Account,
         });
         let voting = account_path(AccountType::ProviderVotingKeys);
@@ -564,12 +566,11 @@ mod tests {
             .to_seed("");
         let master = ExtendedPrivKey::new_master(Network::Testnet, seed.as_ref()).unwrap();
         let path = AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         }
         .derivation_path(Network::Testnet)
-        .unwrap()
-        .extend([ChildNumber::from_normal_idx(0).unwrap(); 2]);
+        .extend([ChildNumber::Normal(ChildIndex::ZERO); 2]);
         let expected = master.derive_priv(&path).unwrap().private_key.to_bytes();
 
         let address = address.to_string();
