@@ -2793,7 +2793,8 @@ extension PlatformWalletManager {
     /// Shielded → Core L1 withdraw. Spends notes from `walletId`'s
     /// shielded balance and creates an L1 withdrawal to
     /// `toCoreAddress` (Base58Check string). `coreFeePerByte` is
-    /// the L1 fee rate in duffs/byte (`1` is the dashmate default).
+    /// the L1 fee rate in duffs/byte, a non-zero Fibonacci number; it
+    /// defaults to `WithdrawalFees.defaultCoreFeePerByte`.
     ///
     /// `resolver` supplies the per-operation Orchard spend authority
     /// (see [`shieldedTransfer`]).
@@ -2812,7 +2813,7 @@ extension PlatformWalletManager {
         account: UInt32 = 0,
         toCoreAddress: String,
         amount: UInt64,
-        coreFeePerByte: UInt32 = 1
+        coreFeePerByte: UInt32 = WithdrawalFees.defaultCoreFeePerByte
     ) async throws {
         try await spendShieldedWithdraw(
             walletId: walletId,
