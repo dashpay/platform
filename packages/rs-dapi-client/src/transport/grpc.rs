@@ -430,10 +430,13 @@ impl_transport_request_grpc!(
     platform_proto::GetDocumentsResponse,
     PlatformGrpcClient,
     RequestSettings {
-        // A page holds up to 100 documents, and from protocol version 16 a document can take
-        // close to the 65,535 bytes of the transition that wrote it: about 6.5 MB before the
-        // proof, past tonic's default of 4 MiB. 16 MiB leaves room for the proof.
-        max_decoding_message_size: Some(16 * 1024 * 1024),
+        // A page holds up to 100 documents, and from protocol version 16 one document can
+        // take more than the 65,535 bytes of the transition that wrote it (a moderator's field
+        // change adds to what its owner wrote), so a page can pass tonic's default of 4 MiB.
+        // DAPI answers with at most 32 MiB (`MAX_RESPONSE_BYTES` in rs-dapi), and so much
+        // takes the timeout of a large response on a slow link.
+        max_decoding_message_size: Some(32 * 1024 * 1024),
+        timeout: Some(LARGE_RESPONSE_TIMEOUT),
         ..RequestSettings::default()
     },
     get_documents

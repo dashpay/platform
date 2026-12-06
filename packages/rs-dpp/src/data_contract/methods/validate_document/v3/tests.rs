@@ -25,9 +25,14 @@ const ELECTED_CAP: usize = 64_000;
 const DEFAULT_CAP: usize = 5_120;
 
 /// A contract whose `post` type holds a `body` string and a `blob` byte array, neither of
-/// them bounded by the schema, and whose moderation is `moderators` when given.
+/// them bounded by the schema, and whose moderation is `moderators` when given, the type then
+/// letting its moderators delete its documents (`moderatorAbilities.delete`), as a type an
+/// elected team deletes from must.
 fn post_contract(moderators: Option<ContractModerators>) -> DataContract {
-    post_contract_with(None, moderators)
+    let abilities = moderators
+        .is_some()
+        .then(|| platform_value!({ "delete": true }));
+    post_contract_with(abilities, moderators)
 }
 
 /// A contract whose `post` type holds a `body` string, a `blob` byte array, a `tag` string and
@@ -163,7 +168,8 @@ fn refused_field(errors: &[ConsensusError]) -> Option<(String, u64)> {
 #[test]
 fn should_keep_the_cap_when_the_owner_is_protected_from_the_team() {
     let latest = PlatformVersion::latest();
-    let protected = post_contract(Some(elected_protecting_owner(true)));
+    let deletable = || Some(platform_value!({ "delete": true }));
+    let protected = post_contract_with(deletable(), Some(elected_protecting_owner(true)));
     assert_eq!(
         refused_over(&errors_with_a_value_of(
             &protected,
@@ -173,7 +179,7 @@ fn should_keep_the_cap_when_the_owner_is_protected_from_the_team() {
         )),
         Some(DEFAULT_CAP as u64)
     );
-    let unprotected = post_contract(Some(elected_protecting_owner(false)));
+    let unprotected = post_contract_with(deletable(), Some(elected_protecting_owner(false)));
     assert_eq!(
         refused_over(&errors_with_a_value_of(
             &unprotected,

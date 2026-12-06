@@ -1,6 +1,6 @@
 # maxBytes
 
-`maxBytes` caps how many bytes a string may take when it is encoded as UTF-8, which is how Platform stores it. JSON Schema's `maxLength` counts characters, and one character takes from one to four bytes, so `maxLength` alone does not bound the stored size. Reach for `maxBytes` when the size of a document matters: to keep storage fees predictable, or to stay under the 5120 bytes any one stored value may take.
+`maxBytes` caps how many bytes a string may take when it is encoded as UTF-8, which is how Platform stores it. JSON Schema's `maxLength` counts characters, and one character takes from one to four bytes, so `maxLength` alone does not bound the stored size. Reach for `maxBytes` when the size of a document matters: to keep storage fees predictable, or to stay under the cap on any one stored value: 5120 bytes, or 64,000 from protocol version 16 on a type an elected moderation team can clear (see [Contract Moderation](../data-model/contract-moderation.md#larger-values-on-elected-moderation)).
 
 | | |
 |---|---|
