@@ -378,30 +378,6 @@ impl PlatformWallet {
         // by an earlier attempt, so its refusal keeps the conservative class.
         ensure_shield_batch_fits(num_actions, self.sdk.version())
             .map_err(|error| funding.refused_before_funding(error))?;
-        // So is a surplus output Platform may not credit at the network's version (of a type
-        // that version lacks, such as a post-quantum one before 16, or one dpp's rule refuses,
-        // from 16 a P2PKH or a P2SH address), with the same class: Platform's own checks run
-        // only after the asset lock is broadcast. Asked at the SDK's version and, when this
-        // call may put a Core lock on the network (a fresh lock, or a resume of one still
-        // `Built` or `Broadcast`) and the network's version can decide the answer, at the
-        // version a verified answer obtained now shows. Before the fee below is priced, which
-        // an unpinned SDK then prices at the version it learned.
-        self.asset_locks
-            .refuse_uncreditable_addresses_before_funding(
-                &funding,
-                StateTransitionType::ShieldFromAssetLock,
-                surplus_output.as_ref(),
-            )
-            .await?;
-        // `pool_fee = compute_minimum_shielded_fee(num_actions) + asset_lock_base_cost` — the
-        // SAME flat fee consensus charges (`transform_into_action` Step 3b).
-        // The initial protocol-version snapshot sizes a fresh lock and prices
-        // the speculative proof. After the lock resolves, the version is
-        // checked again and any ratchet refreshes the fee and proof before
-        // submission.
-        let mut platform_version = self.sdk.version();
-        let mut pool_fee_credits =
-            Self::shield_from_asset_lock_pool_fee(num_actions, platform_version)?;
         // Step 1: pre-flight. Failing fast here avoids broadcasting
         // an unfundable asset-lock tx (or paying for an Orchard proof
         // build, ~30s, only to reject downstream).
@@ -410,7 +386,9 @@ impl PlatformWallet {
         // funding, or while a Clear's host wipe is pending, which refuses the
         // activity write a funding ends with. Not held: the broadcast and
         // ChainLock wait below must not hold a Clear back. Its epoch fences
-        // that write against a Clear completing in between. A resume of a
+        // that write against a Clear completing in between. Checked before
+        // the network probe below, so an offline resume still learns that a
+        // Clear must be retried and which lock it holds. A resume of a
         // tracked lock refused here is classed as a refusal after its lock
         // existed (`funded_lock_error`): the refusal proves only that this
         // call submitted nothing, not that the lock's earlier payment never
@@ -438,6 +416,30 @@ impl PlatformWallet {
             }
             (Err(error), _) => return Err(error),
         };
+        // A surplus output Platform may not credit at the network's version is refused like an
+        // oversized batch (of a type that version lacks, such as a post-quantum one before 16,
+        // or one dpp's rule refuses, from 16 a P2PKH or a P2SH address), with the same class:
+        // Platform's own checks run only after the asset lock is broadcast. Asked at the SDK's
+        // version and, when this call may put a Core lock on the network (a fresh lock, or a
+        // resume of one still `Built` or `Broadcast`) and the network's version can decide the
+        // answer, at the version a verified answer obtained now shows. Before the fee below is
+        // priced, which an unpinned SDK then prices at the version it learned.
+        self.asset_locks
+            .refuse_uncreditable_addresses_before_funding(
+                &funding,
+                StateTransitionType::ShieldFromAssetLock,
+                surplus_output.as_ref(),
+            )
+            .await?;
+        // `pool_fee = compute_minimum_shielded_fee(num_actions) + asset_lock_base_cost` — the
+        // SAME flat fee consensus charges (`transform_into_action` Step 3b).
+        // The initial protocol-version snapshot sizes a fresh lock and prices
+        // the speculative proof. After the lock resolves, the version is
+        // checked again and any ratchet refreshes the fee and proof before
+        // submission.
+        let mut platform_version = self.sdk.version();
+        let mut pool_fee_credits =
+            Self::shield_from_asset_lock_pool_fee(num_actions, platform_version)?;
         let (requested_recipient, _) = *recipients.first().expect("preflight enforces len() == 1");
 
         // A resume pays the recipient its lock was built for. The row recorded

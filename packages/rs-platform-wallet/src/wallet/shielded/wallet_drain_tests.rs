@@ -1684,6 +1684,59 @@ async fn should_hold_a_resumed_lock_refused_while_a_host_wipe_is_pending() {
     );
 }
 
+/// The pending host wipe is found before the network is asked whether a
+/// surplus address may be credited. Offline, a resume of a `Built` lock with
+/// a P2PKH surplus address still gets the Clear's refusal and the held lock,
+/// not the probe's transport failure.
+#[tokio::test]
+async fn should_hold_a_resumed_lock_refused_while_a_host_wipe_is_pending_before_any_network_probe()
+{
+    let (mut lock, keys) = drain_lock_fixture();
+    lock.operation_id = None;
+    lock.status = AssetLockStatus::Built;
+    lock.proof = None;
+    let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
+    let (sdk, _port) = cold_sdk_refusing_connections();
+    let (wallet, _persistence, coordinator, _dir, signer) =
+        signed_wallet_fixture_on(&lock, keys, false, Arc::new(sdk)).await;
+    coordinator
+        .clear(&FailingWipePersistence)
+        .await
+        .expect_err("the host wipe fails");
+    let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
+
+    let error = wallet
+        .shielded_fund_from_asset_lock(
+            AssetLockFunding::FromExistingAssetLock {
+                out_point: lock.out_point,
+                consume_invitation_voucher: false,
+            },
+            vec![(recipient, None)],
+            &signer,
+            prover,
+            Some(P2PKH_SURPLUS_OUTPUT),
+            0,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            error.dispatched_source(),
+            PlatformWalletError::ShieldedClearIncomplete
+        ),
+        "{error}"
+    );
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::LockHeld(lock.out_point),
+        "{error}"
+    );
+}
+
 /// A resume of a chain-recovered lock refused there names no lock but is
 /// `MaybeSent`: its earlier payment may have landed on Platform.
 #[tokio::test]
