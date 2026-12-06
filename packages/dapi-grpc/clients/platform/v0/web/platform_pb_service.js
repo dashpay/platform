@@ -622,6 +622,15 @@ Platform.getAddressesInfos = {
   responseType: platform_pb.GetAddressesInfosResponse
 };
 
+Platform.getAddressesPublicKeys = {
+  methodName: "getAddressesPublicKeys",
+  service: Platform,
+  requestStream: false,
+  responseStream: false,
+  requestType: platform_pb.GetAddressesPublicKeysRequest,
+  responseType: platform_pb.GetAddressesPublicKeysResponse
+};
+
 Platform.getAddressesTrunkState = {
   methodName: "getAddressesTrunkState",
   service: Platform,
@@ -2837,6 +2846,37 @@ PlatformClient.prototype.getAddressesInfos = function getAddressesInfos(requestM
     callback = arguments[1];
   }
   var client = grpc.unary(Platform.getAddressesInfos, {
+    request: requestMessage,
+    host: this.serviceHost,
+    metadata: metadata,
+    transport: this.options.transport,
+    debug: this.options.debug,
+    onEnd: function (response) {
+      if (callback) {
+        if (response.status !== grpc.Code.OK) {
+          var err = new Error(response.statusMessage);
+          err.code = response.status;
+          err.metadata = response.trailers;
+          callback(err, null);
+        } else {
+          callback(null, response.message);
+        }
+      }
+    }
+  });
+  return {
+    cancel: function () {
+      callback = null;
+      client.close();
+    }
+  };
+};
+
+PlatformClient.prototype.getAddressesPublicKeys = function getAddressesPublicKeys(requestMessage, metadata, callback) {
+  if (arguments.length === 2) {
+    callback = arguments[1];
+  }
+  var client = grpc.unary(Platform.getAddressesPublicKeys, {
     request: requestMessage,
     host: this.serviceHost,
     metadata: metadata,

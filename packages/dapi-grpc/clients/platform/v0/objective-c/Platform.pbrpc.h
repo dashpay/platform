@@ -22,6 +22,8 @@
 @class GetAddressesBranchStateResponse;
 @class GetAddressesInfosRequest;
 @class GetAddressesInfosResponse;
+@class GetAddressesPublicKeysRequest;
+@class GetAddressesPublicKeysResponse;
 @class GetAddressesTrunkStateRequest;
 @class GetAddressesTrunkStateResponse;
 @class GetBlocksRequest;
@@ -520,6 +522,14 @@ NS_ASSUME_NONNULL_BEGIN
 #pragma mark getAddressesInfos(GetAddressesInfosRequest) returns (GetAddressesInfosResponse)
 
 - (GRPCUnaryProtoCall *)getAddressesInfosWithMessage:(GetAddressesInfosRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
+
+#pragma mark getAddressesPublicKeys(GetAddressesPublicKeysRequest) returns (GetAddressesPublicKeysResponse)
+
+/**
+ * The public key each of some P2PQKH platform addresses has stored, so a
+ * spend can carry a short witness (protocol version 16 and later)
+ */
+- (GRPCUnaryProtoCall *)getAddressesPublicKeysWithMessage:(GetAddressesPublicKeysRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
 
 #pragma mark getAddressesTrunkState(GetAddressesTrunkStateRequest) returns (GetAddressesTrunkStateResponse)
 
@@ -1208,6 +1218,25 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)getAddressesInfosWithRequest:(GetAddressesInfosRequest *)request handler:(void(^)(GetAddressesInfosResponse *_Nullable response, NSError *_Nullable error))handler;
 
 - (GRPCProtoCall *)RPCTogetAddressesInfosWithRequest:(GetAddressesInfosRequest *)request handler:(void(^)(GetAddressesInfosResponse *_Nullable response, NSError *_Nullable error))handler;
+
+
+#pragma mark getAddressesPublicKeys(GetAddressesPublicKeysRequest) returns (GetAddressesPublicKeysResponse)
+
+/**
+ * The public key each of some P2PQKH platform addresses has stored, so a
+ * spend can carry a short witness (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getAddressesPublicKeysWithRequest:(GetAddressesPublicKeysRequest *)request handler:(void(^)(GetAddressesPublicKeysResponse *_Nullable response, NSError *_Nullable error))handler;
+
+/**
+ * The public key each of some P2PQKH platform addresses has stored, so a
+ * spend can carry a short witness (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetAddressesPublicKeysWithRequest:(GetAddressesPublicKeysRequest *)request handler:(void(^)(GetAddressesPublicKeysResponse *_Nullable response, NSError *_Nullable error))handler;
 
 
 #pragma mark getAddressesTrunkState(GetAddressesTrunkStateRequest) returns (GetAddressesTrunkStateResponse)
