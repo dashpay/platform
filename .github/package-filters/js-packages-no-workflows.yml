@@ -138,8 +138,10 @@ dashmate:
   - *wasm-sdk
 
 # Its tests check the package as npm publishes it: the bundle, its entry points and their
-# declarations. The bindings are in the package itself, so the Rust crates it builds on are
-# left out, as `yarn build` compiles it on every run regardless.
+# declarations, which change with the package's own sources alone. Whether the Rust crates it
+# builds on still compile for wasm32 is checked by the Rust wasm32 job (tests-rs-wasm.yml),
+# which runs when they change, so they are left out here: they would start a whole `yarn build`
+# on every change to them.
 wasm-drive-verify:
   - packages/wasm-drive-verify/**
   - packages/scripts/build-wasm.sh

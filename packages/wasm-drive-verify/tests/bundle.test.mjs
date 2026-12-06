@@ -13,7 +13,7 @@ const require = createRequire(import.meta.url);
 const packageDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ts = require('typescript');
 const {
-  MODULES, assignModules, exportedFunctions, moduleSource, INIT_SOURCE,
+  MODULES, assignModules, exportedFunctions, moduleSource, wasmSource,
 } = require('../scripts/bundle.cjs');
 
 // A consumer of every entry point. Each `@ts-expect-error` fails the check where its line compiles.
@@ -45,7 +45,7 @@ function temporaryDirectory(prefix) {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
-test('a wrapper initializes the module once and forwards every argument to the binding of the same name', async () => {
+test('a wrapper calls the binding of the same name with every argument once the wasm is loaded', async () => {
   const functions = exportedFunctions([
     'export function verifyOne(proof, id, platform_version) {',
     'export function verifyTwo(proof) {',
@@ -56,14 +56,15 @@ test('a wrapper initializes the module once and forwards every argument to the b
   try {
     mkdirSync(join(directory, 'dist'));
     writeFileSync(join(directory, 'package.json'), '{"type":"module"}');
+    // A binding refuses to run before `init` has resolved
     writeFileSync(join(directory, 'dist/wasm.js'), [
       'export const calls = [];',
-      'export let inits = 0;',
-      'export default async function init() { inits += 1; }',
-      "export function verifyOne(...args) { calls.push(['verifyOne', args]); return args; }",
-      "export function verifyTwo(...args) { if (args[0] === 'bad') throw new Error('binding refused'); calls.push(['verifyTwo', args]); return args; }",
+      'let loaded;',
+      'export default function init() { loaded ??= new Promise((resolve) => { setTimeout(() => { loaded = true; resolve(); }, 5); }); return loaded; }',
+      "const ready = () => { if (loaded !== true) throw new Error('called before the wasm loaded'); };",
+      "export function verifyOne(...args) { ready(); calls.push(['verifyOne', args]); return args; }",
+      "export function verifyTwo(...args) { ready(); if (args[0] === 'bad') throw new Error('binding refused'); calls.push(['verifyTwo', args]); return args; }",
     ].join('\n'));
-    writeFileSync(join(directory, 'dist/init.js'), INIT_SOURCE);
     writeFileSync(join(directory, 'dist/module.js'), moduleSource(['verifyOne', 'verifyTwo'], functions));
 
     const facade = await import(pathToFileURL(join(directory, 'dist/module.js')));
@@ -73,8 +74,43 @@ test('a wrapper initializes the module once and forwards every argument to the b
     assert.deepEqual(await facade.verifyOne(1, undefined, 16), [1, undefined, 16]);
     assert.deepEqual(await facade.verifyTwo(2), [2]);
     await assert.rejects(facade.verifyTwo('bad'), /binding refused/);
-    assert.equal(binding.inits, 1);
     assert.deepEqual(binding.calls, [['verifyOne', [1, undefined, 16]], ['verifyTwo', [2]]]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('init loads the wasm once for every call in flight, and again after a load that failed', async () => {
+  const directory = temporaryDirectory('wdv-init-');
+  try {
+    mkdirSync(join(directory, 'dist/raw'), { recursive: true });
+    writeFileSync(join(directory, 'package.json'), '{"type":"module"}');
+    // The raw glue's `init`, slow enough for calls to overlap, failing on its first load
+    writeFileSync(join(directory, 'dist/raw/wasm_drive_verify.js'), [
+      'export let loads = 0;',
+      'export default async function init(input) {',
+      '  loads += 1;',
+      '  await new Promise((resolve) => { setTimeout(resolve, 5); });',
+      "  if (loads === 1) throw new Error('load failed');",
+      '  return { input };',
+      '}',
+      "export function initSync() { throw new Error('a call with an input loads asynchronously'); }",
+    ].join('\n'));
+    writeFileSync(join(directory, 'dist/wasm.js'), wasmSource(''));
+    const { default: init } = await import(pathToFileURL(join(directory, 'dist/wasm.js')));
+    const raw = await import(pathToFileURL(join(directory, 'dist/raw/wasm_drive_verify.js')));
+
+    // Two calls in flight share the one load, and its failure
+    const failed = await Promise.allSettled([init('first'), init('second')]);
+    assert.deepEqual(failed.map(({ status }) => status), ['rejected', 'rejected']);
+    assert.equal(raw.loads, 1);
+
+    // The next calls load again, once, whatever input each names
+    const [first, second] = await Promise.all([init('first'), init('second')]);
+    assert.equal(first, second);
+    assert.deepEqual(first, { input: 'first' });
+    assert.equal(await init(), first);
+    assert.equal(raw.loads, 2);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
