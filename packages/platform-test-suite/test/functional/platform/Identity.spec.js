@@ -270,12 +270,15 @@ describe('Platform', () => {
       it('should create identity using chainLock', async () => {
         await client.platform.initialize();
 
-        // Broadcast Asset Lock transaction
+        // Broadcast Asset Lock transaction. An identity create with a chain lock proof costs
+        // about 337,300 duffs with the four ML_DSA_65 keys of protocol version 16
         const {
           transaction,
           privateKey,
           outputIndex,
-        } = await client.platform.identities.utils.createAssetLockTransaction(228000);
+        } = await client.platform.identities.utils.createAssetLockTransaction(
+          identityKeyType === IdentityPublicKey.TYPES.ML_DSA_65 ? 440000 : 228000,
+        );
 
         const account = await client.getWalletAccount();
 
