@@ -24,7 +24,7 @@ use platform_version::version::PlatformVersion;
 ///
 /// The match is exhaustive on purpose: a key type added later does not compile until it says
 /// whether it may be added.
-fn may_be_added(
+pub(super) fn may_be_added(
     key_type: KeyType,
     purpose: Purpose,
     security_level: SecurityLevel,
@@ -415,6 +415,79 @@ mod tests {
             "{:?}",
             result.errors
         );
+    }
+
+    /// The decision is public for wallets and tests that choose a key's type before they
+    /// register it, and follows the version tables: every key type at protocol version 15, the
+    /// rule of this generation at the latest.
+    #[test]
+    fn should_tell_which_key_types_may_be_added_by_the_versions_structure_check() {
+        let may_be_added = |key_type, purpose, security_level, has_expiry, version| {
+            IdentityPublicKeyInCreation::key_type_may_be_added(
+                key_type,
+                purpose,
+                security_level,
+                has_expiry,
+                version,
+            )
+            .expect("expected a known generation")
+        };
+        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        let latest = PlatformVersion::latest();
+        for (key_type, purpose, security_level, has_expiry, at_latest) in [
+            (
+                KeyType::ECDSA_SECP256K1,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::MASTER,
+                false,
+                false,
+            ),
+            (
+                KeyType::ECDSA_SECP256K1,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::HIGH,
+                true,
+                true,
+            ),
+            (
+                KeyType::ECDSA_SECP256K1,
+                Purpose::ENCRYPTION,
+                SecurityLevel::MEDIUM,
+                false,
+                true,
+            ),
+            (
+                KeyType::BLS12_381,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::HIGH,
+                true,
+                false,
+            ),
+            (
+                KeyType::ECDSA_HASH160,
+                Purpose::TRANSFER,
+                SecurityLevel::CRITICAL,
+                false,
+                false,
+            ),
+            (
+                KeyType::ML_DSA_65,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::MASTER,
+                false,
+                true,
+            ),
+        ] {
+            assert!(
+                may_be_added(key_type, purpose, security_level, has_expiry, version_15),
+                "{key_type} at protocol version 15"
+            );
+            assert_eq!(
+                may_be_added(key_type, purpose, security_level, has_expiry, latest),
+                at_latest,
+                "{key_type}/{purpose:?}/{security_level:?}, expiry {has_expiry}"
+            );
+        }
     }
 
     /// Protocol version 15 selects generation 1, which adds no such rule: a lasting classical

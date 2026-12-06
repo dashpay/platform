@@ -815,23 +815,25 @@ fn preflight_keys_map(keys_map: &BTreeMap<u32, IdentityPublicKey>) -> Result<(),
     Ok(())
 }
 
-/// The protocol version whose rules judge a claim's keys: the newer of the
-/// version this SDK builds operations with and the one the network signed in a
-/// verified answer, so neither an SDK that starts below its network nor one
-/// pinned below it judges by older rules. Refused when no verified answer
-/// showed the network's version, or when this build lacks its rules: the keys
-/// cannot be checked, and Platform refuses bad ones only after charging part
-/// of the voucher.
+/// The protocol version whose rules judge a claim's keys: the one the network
+/// signed in a verified answer, whose rules Platform applies to the claim. The
+/// version this SDK builds operations with does not judge them: it may be
+/// older or newer than the network's, and from protocol version 16 the rules
+/// are not stricter at each version (16 refuses a lasting secp256k1 key 15
+/// takes, 15 cannot decode a post-quantum key 16 takes). That the SDK can build
+/// the keys' format is checked apart, by [`validate_claim_keys_active`].
+/// Refused when no verified answer showed the network's version, or when this
+/// build lacks its rules: the keys cannot be checked, and Platform refuses bad
+/// ones only after charging part of the voucher.
 fn claim_keys_platform_version(
     info: &ProtocolVersionInfo,
 ) -> Result<&'static PlatformVersion, InvitationError> {
     let network = info.verified_version.ok_or_else(|| {
         invalid("the network's protocol version was not verified, so the identity keys cannot be checked")
     })?;
-    let version = network.max(info.effective_version);
-    PlatformVersion::get(version).map_err(|_| {
+    PlatformVersion::get(network).map_err(|_| {
         invalid(format!(
-            "the network runs protocol version {version}, newer than this SDK knows \
+            "the network runs protocol version {network}, newer than this SDK knows \
              (up to {}), so the identity keys cannot be checked",
             info.maximum_supported_version
         ))
@@ -2741,12 +2743,13 @@ mod tests {
         ));
     }
 
-    /// The claim's keys are judged by the newer of the SDK's version and the
-    /// network's verified one, so an SDK started or pinned at an older version
-    /// still refuses keys the network's rules refuse. A hash key whose data is
-    /// not 20 bytes passes protocol version 13 and is refused by the latest.
-    /// Without a verified version, or with one this build has no rules for,
-    /// the keys cannot be checked and the claim is refused.
+    /// The claim's keys are judged by the network's verified version, so an
+    /// SDK started or pinned at an older version still refuses keys the
+    /// network's rules refuse, and one pinned at a newer version does not refuse
+    /// keys the network takes. A hash key whose data is not 20 bytes passes
+    /// protocol version 13 and is refused by the latest. Without a verified
+    /// version, or with one this build has no rules for, the keys cannot be
+    /// checked and the claim is refused.
     #[test]
     fn should_judge_claim_keys_by_the_networks_verified_version() {
         use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -2783,9 +2786,9 @@ mod tests {
             Err(InvitationError::Invalid(_))
         ));
 
-        // Pinned ahead of the network: its own, newer rules.
+        // Pinned ahead of the network: the network's rules all the same.
         let rules = claim_keys_platform_version(&info(Some(13), latest)).expect("known");
-        assert_eq!(rules.protocol_version, latest);
+        assert_eq!(rules.protocol_version, 13);
 
         assert!(matches!(
             claim_keys_platform_version(&info(None, latest)),
@@ -4422,6 +4425,31 @@ mod tests {
             assert!(
                 matches!(&result, Err(InvitationError::Invalid(message))
                     if message.contains("protocol version was not verified")),
+                "got {result:?}"
+            );
+        }
+
+        /// An SDK built at the latest protocol version claims on a network that
+        /// still runs protocol version 15 with the keys that network takes:
+        /// secp256k1 keys reach the signer, judged by 15's rules, though the
+        /// SDK's own version would refuse them.
+        #[tokio::test]
+        async fn should_judge_keys_by_the_networks_older_version_on_a_newer_sdk() {
+            let latest = PlatformVersion::latest();
+            let (result, _) = claim_on(
+                Some(latest),
+                Some(LAST_VERSION_ADMITTING_CLASSICAL_KEYS),
+                claim_keys(),
+                |_| None,
+                |_, _| None,
+            )
+            .await;
+            assert!(
+                matches!(
+                    &result,
+                    Err(InvitationError::Sdk(Error::Protocol(ProtocolError::Generic(message))))
+                        if message == "not signing in this test"
+                ),
                 "got {result:?}"
             );
         }

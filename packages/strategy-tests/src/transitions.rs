@@ -54,6 +54,7 @@ use dpp::prelude::AssetLockProof;
 use dpp::state_transition::identity_create_transition::methods::IdentityCreateTransitionMethodsV0;
 use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
 use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
+use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::ProtocolError;
 
 use dpp::native_bls::NativeBlsModule;
@@ -403,6 +404,7 @@ pub fn signing_key_types() -> HashSet<KeyType> {
         KeyType::ECDSA_SECP256K1,
         KeyType::BLS12_381,
         KeyType::ECDSA_HASH160,
+        KeyType::EDDSA_25519_HASH160,
         KeyType::ML_DSA_65,
         KeyType::SLH_DSA_SHA2_128S,
         KeyType::ML_DSA_65_HASH256,
@@ -410,34 +412,27 @@ pub fn signing_key_types() -> HashSet<KeyType> {
     ])
 }
 
-/// Whether a transition may add `key` at a protocol version that refuses new classical keys
-/// (from 16): a post-quantum key, a temporary ECDSA_SECP256K1 or ECDSA_P384 key, an ECDSA_P384
-/// key at MEDIUM, or an ECDSA_SECP256K1 ENCRYPTION or DECRYPTION key.
-fn may_be_added_from_protocol_version_16(key: &IdentityPublicKey) -> bool {
-    let has_expiry = key.expires_at().is_some();
-    match key.key_type() {
-        KeyType::ML_DSA_65
-        | KeyType::ML_KEM_768
-        | KeyType::ML_KEM_1024
-        | KeyType::SLH_DSA_SHA2_128S
-        | KeyType::ML_DSA_65_HASH256 => true,
-        KeyType::ECDSA_SECP256K1 => {
-            has_expiry || matches!(key.purpose(), Purpose::ENCRYPTION | Purpose::DECRYPTION)
-        }
-        KeyType::ECDSA_P384 => has_expiry || key.security_level() == SecurityLevel::MEDIUM,
-        KeyType::BLS12_381
-        | KeyType::ECDSA_HASH160
-        | KeyType::BIP13_SCRIPT_HASH
-        | KeyType::EDDSA_25519_HASH160 => false,
-    }
+/// Whether a transition may add `key` at `platform_version`, as far as its key type goes: DPP's
+/// own decision ([`IdentityPublicKeyInCreation::key_type_may_be_added`]).
+fn key_type_may_be_added(key: &IdentityPublicKey, platform_version: &PlatformVersion) -> bool {
+    IdentityPublicKeyInCreation::key_type_may_be_added(
+        key.key_type(),
+        key.purpose(),
+        key.security_level(),
+        key.expires_at().is_some(),
+        platform_version,
+    )
+    .expect("expected a known structure check generation")
 }
 
 /// Replaces each of `keys` that a transition may no longer add at `platform_version` with one it
-/// may, of the same id, purpose, security level and bounds: an ML_DSA_65_HASH256 key, the hash
-/// of an ML-DSA-65 key. It is 32 bytes and carries no proof of possession, so an identity create
-/// stays about the size it was with ECDSA keys, and as many fit in a block as before; a
-/// transition signed with one carries the 1,952 byte public key in front of its signature.
-/// Before protocol version 16 the keys are given back as they are.
+/// may, of the same id, purpose, security level and bounds. A key that signs becomes an
+/// ML_DSA_65_HASH256 key, the hash of an ML-DSA-65 key: 32 bytes with no proof of possession, so
+/// an identity create stays about the size it was with ECDSA keys and as many fit in a block as
+/// before; a transition signed with one carries the 1,952 byte public key in front of its
+/// signature. An ENCRYPTION or DECRYPTION key, which a signing key cannot serve, becomes an
+/// ECDSA_SECP256K1 key where the version admits one for that purpose. Before protocol version 16
+/// the keys are given back as they are.
 pub fn make_keys_addable(
     keys: Vec<(IdentityPublicKey, [u8; 32])>,
     rng: &mut StdRng,
@@ -448,15 +443,20 @@ pub fn make_keys_addable(
     }
     keys.into_iter()
         .map(|(key, private_key)| {
-            if may_be_added_from_protocol_version_16(&key) {
+            if key_type_may_be_added(&key, platform_version) {
                 return (key, private_key);
             }
+            let key_type = if matches!(key.purpose(), Purpose::ENCRYPTION | Purpose::DECRYPTION) {
+                KeyType::ECDSA_SECP256K1
+            } else {
+                KeyType::ML_DSA_65_HASH256
+            };
             IdentityPublicKey::random_key_with_known_attributes(
                 key.id(),
                 rng,
                 key.purpose(),
                 key.security_level(),
-                KeyType::ML_DSA_65_HASH256,
+                key_type,
                 key.contract_bounds().cloned(),
                 platform_version,
             )
@@ -466,7 +466,8 @@ pub fn make_keys_addable(
 }
 
 /// [`make_keys_addable`] for the keys of `identity`: each replaced key takes its place in the
-/// identity, and `signer` gets its private key.
+/// identity, and `signer` gets its private key. The identity's keys are filed again under their
+/// ids, which callers may have changed after the keys were filed.
 pub fn make_identity_keys_addable(
     identity: &mut Identity,
     signer: &mut SimpleSigner,
@@ -476,16 +477,19 @@ pub fn make_identity_keys_addable(
     if !IdentityPublicKey::new_classical_keys_are_refused(platform_version) {
         return;
     }
-    let keys: Vec<(IdentityPublicKey, [u8; 32])> = identity
+    let (kept, to_replace): (Vec<IdentityPublicKey>, Vec<IdentityPublicKey>) = identity
         .public_keys()
         .values()
-        .filter(|key| !may_be_added_from_protocol_version_16(key))
-        .map(|key| (key.clone(), [0u8; 32]))
-        .collect();
-    for (key, private_key) in make_keys_addable(keys, rng, platform_version) {
-        identity.add_public_key(key.clone());
-        signer.add_identity_public_key(key, private_key);
+        .cloned()
+        .partition(|key| key_type_may_be_added(key, platform_version));
+    let mut public_keys: BTreeMap<KeyID, IdentityPublicKey> =
+        kept.into_iter().map(|key| (key.id(), key)).collect();
+    let to_replace = to_replace.into_iter().map(|key| (key, [0u8; 32])).collect();
+    for (key, private_key) in make_keys_addable(to_replace, rng, platform_version) {
+        signer.add_identity_public_key(key.clone(), private_key);
+        public_keys.insert(key.id(), key);
     }
+    identity.set_public_keys(public_keys);
 }
 
 /// Creates a state transition for updating an identity by adding a specified number of new public authentication keys.
@@ -1380,4 +1384,105 @@ pub async fn create_state_transitions_for_identities_and_proofs(
         results.push((identity, identity_create_transition));
     }
     results
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dpp::identity::signer::Signer;
+    use dpp::identity::IdentityV0;
+
+    fn classical_key(
+        id: KeyID,
+        purpose: Purpose,
+        security_level: SecurityLevel,
+    ) -> IdentityPublicKey {
+        IdentityPublicKeyV0 {
+            id,
+            purpose,
+            security_level,
+            contract_bounds: None,
+            key_type: KeyType::ECDSA_HASH160,
+            read_only: false,
+            data: vec![id as u8 + 1; 20].into(),
+            disabled_at: None,
+        }
+        .into()
+    }
+
+    /// A caller may change the ids of an identity's keys after filing them (the strategy
+    /// renumbers each new identity's keys), so a key can sit under another id than its own.
+    /// The replaced keys are filed under their own ids, and none is left under its old slot.
+    #[test]
+    fn should_file_replaced_keys_under_their_own_ids_and_leave_no_stale_slot() {
+        let platform_version = PlatformVersion::latest();
+        let mut rng = StdRng::seed_from_u64(16);
+        let mut identity: Identity = IdentityV0 {
+            id: Identifier::default(),
+            public_keys: BTreeMap::from([
+                (
+                    0,
+                    classical_key(2, Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+                ),
+                (
+                    1,
+                    classical_key(3, Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+                ),
+            ]),
+            balance: 0,
+            revision: 0,
+        }
+        .into();
+        let mut signer = SimpleSigner::default();
+
+        make_identity_keys_addable(&mut identity, &mut signer, &mut rng, platform_version);
+
+        let ids: Vec<(KeyID, KeyID)> = identity
+            .public_keys()
+            .iter()
+            .map(|(slot, key)| (*slot, key.id()))
+            .collect();
+        assert_eq!(ids, vec![(2, 2), (3, 3)]);
+        for key in identity.public_keys().values() {
+            assert!(key_type_may_be_added(key, platform_version), "{key:?}");
+            assert!(signer.can_sign_with(key), "{key:?}");
+        }
+    }
+
+    /// A key a signing key cannot stand in for, an ENCRYPTION or DECRYPTION key, is replaced by
+    /// a key of a type that serves the purpose and that the version admits.
+    #[test]
+    fn should_replace_an_encryption_key_by_a_key_that_can_encrypt() {
+        let platform_version = PlatformVersion::latest();
+        let mut rng = StdRng::seed_from_u64(16);
+        for purpose in [Purpose::ENCRYPTION, Purpose::DECRYPTION] {
+            let replaced = make_keys_addable(
+                vec![(classical_key(4, purpose, SecurityLevel::MEDIUM), [0u8; 32])],
+                &mut rng,
+                platform_version,
+            );
+            let [(key, _)] = replaced.as_slice() else {
+                panic!("expected one key");
+            };
+            assert_eq!(key.key_type(), KeyType::ECDSA_SECP256K1, "{purpose:?}");
+            assert_eq!(key.purpose(), purpose);
+            assert!(key_type_may_be_added(key, platform_version), "{purpose:?}");
+        }
+    }
+
+    /// Before protocol version 16 the keys are left as they are.
+    #[test]
+    fn should_leave_classical_keys_before_protocol_version_16() {
+        let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+        let mut rng = StdRng::seed_from_u64(16);
+        let keys = vec![(
+            classical_key(0, Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+            [0u8; 32],
+        )];
+        assert_eq!(
+            make_keys_addable(keys.clone(), &mut rng, platform_version),
+            keys
+        );
+    }
 }

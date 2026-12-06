@@ -273,13 +273,16 @@ and `ECDSA_P384`), can no longer be added to an identity, and a new identity can
 registered with one. Keys already registered keep working: they sign and are read as before.
 Every transition that carries keys in creation is held to the rule: identity create, identity
 create from addresses, identity create from the shielded pool, and identity update. A refused
-key is `ClassicalIdentityPublicKeyNotAllowedError` (10541), unpaid in an identity update and
-charged to the funding in an identity create, as every key structure failure there is.
+key is `ClassicalIdentityPublicKeyNotAllowedError` (10541). It is unpaid in an identity update
+and in an identity create from the shielded pool, which is refused before any note is spent, and
+charged to the asset lock or the input addresses in the other two kinds of identity create, as
+every key structure failure there is.
 
 Three kinds of classical key may still be added:
 
 - a temporary key: an `ECDSA_SECP256K1` or `ECDSA_P384` key with an expiry, which only an
-  `AUTHENTICATION` key below `MASTER` may carry;
+  `AUTHENTICATION` key below `MASTER` may carry. An identity created from the shielded pool
+  cannot register a key with limits at all, so it cannot register a temporary key either;
 - an `ECDSA_P384` key at the `MEDIUM` security level;
 - an `ECDSA_SECP256K1` key for `ENCRYPTION` or `DECRYPTION`, which DashPay contact requests use
   for their key exchange until a post-quantum one replaces it.

@@ -26,7 +26,7 @@ use thiserror::Error;
     PlatformDeserializeUntrusted,
     DecodeUntrusted,
 )]
-#[error("Identity public key {public_key_id} has the classical key type {key_type}, which may not be added for the purpose {purpose} at the security level {security_level} without an expiry")]
+#[error("Identity public key {public_key_id} has the classical key type {key_type}, which may not be added for the purpose {purpose} at the security level {security_level}")]
 #[platform_serialize(unversioned)]
 pub struct ClassicalIdentityPublicKeyNotAllowedError {
     /*

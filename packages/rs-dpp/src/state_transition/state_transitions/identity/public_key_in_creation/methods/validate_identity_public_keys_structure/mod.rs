@@ -1,3 +1,4 @@
+use crate::identity::{KeyType, Purpose, SecurityLevel};
 use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
@@ -8,6 +9,42 @@ pub mod v1;
 pub mod v2;
 
 impl IdentityPublicKeyInCreation {
+    /// Whether the structure check of `platform_version` lets a transition add a key of
+    /// `key_type`, for `purpose` at `security_level`, with or without an expiry, as far as its
+    /// key type goes. Before protocol version 16 every key type may be added wherever the other
+    /// rules allow; from 16 a classical key type only in the exceptions of generation 2 (a
+    /// temporary ECDSA_SECP256K1 or ECDSA_P384 key, an ECDSA_P384 key at MEDIUM, an
+    /// ECDSA_SECP256K1 ENCRYPTION or DECRYPTION key). The other rules of the check (purposes a
+    /// type serves, security levels, limits) still apply. For a wallet or a test that chooses
+    /// the type of a key before it registers one.
+    pub fn key_type_may_be_added(
+        key_type: KeyType,
+        purpose: Purpose,
+        security_level: SecurityLevel,
+        has_expiry: bool,
+        platform_version: &PlatformVersion,
+    ) -> Result<bool, ProtocolError> {
+        match platform_version
+            .dpp
+            .state_transition_method_versions
+            .public_key_in_creation_methods
+            .validate_identity_public_keys_structure
+        {
+            0 | 1 => Ok(true),
+            2 => Ok(v2::may_be_added(
+                key_type,
+                purpose,
+                security_level,
+                has_expiry,
+            )),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "IdentityPublicKeyInCreation::key_type_may_be_added".to_string(),
+                known_versions: vec![0, 1, 2],
+                received: version,
+            }),
+        }
+    }
+
     pub fn validate_identity_public_keys_structure(
         identity_public_keys_with_witness: &[IdentityPublicKeyInCreation],
         in_create_identity: bool,

@@ -321,10 +321,12 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       in every transition that carries keys in creation (`IdentityCreate`,
 ///       `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool`, `IdentityUpdate`)
 ///       with `ClassicalIdentityPublicKeyNotAllowedError` (10541): unpaid in an identity
-///       update, charged to the asset lock or the inputs in an identity create, as every key
-///       structure failure there is.
+///       update and in an identity create from the shielded pool (refused before any note is
+///       spent), charged to the asset lock or the input addresses in the other identity
+///       creates, as every key structure failure there is.
 ///     - It is allowed as a temporary key, an ECDSA_SECP256K1 or ECDSA_P384 key with an expiry
-///       (which the limit rule allows for AUTHENTICATION below MASTER only); as an ECDSA_P384
+///       (which the limit rule allows for AUTHENTICATION below MASTER only, and an identity
+///       created from the shielded pool not at all); as an ECDSA_P384
 ///       key at the MEDIUM security level (note 10); and as an ECDSA_SECP256K1 key for
 ///       ENCRYPTION or DECRYPTION, which DashPay contact requests use for their key exchange
 ///       until a post-quantum one replaces it.
