@@ -83,6 +83,50 @@ The targeted identity-wrapper test runs locally with
 repository root, or `node --test tests/identity-wrapper.test.mjs` from this package.
 It mocks unrelated bindings and does not validate the whole facade.
 
+### Contracts: check the root before a contract is built
+
+`verifyContract`, `verifyContractHistory` and `verifyContractsByRange` build each contract a
+proof carries before they return, so before the caller can check the root hash against a
+signed block. These functions do not check the quorum signature. To build a contract only
+from a proof the network signed, verify for the bytes first:
+
+```javascript
+import init, { verifyContractBytes, dataContractFromProvedBytes } from './pkg/wasm_drive_verify.js';
+await init();
+
+const { root_hash, contract_bytes } = verifyContractBytes(
+  proofBytes,
+  undefined, // contract_known_keeps_history
+  false, // is_proof_subset
+  false, // in_multiple_contract_proof_form
+  contractIdBytes,
+  platformVersion,
+);
+
+// Authenticate root_hash and the response metadata against a trusted signed block here.
+
+const contract = contract_bytes === undefined
+  ? null
+  : dataContractFromProvedBytes(contract_bytes, platformVersion);
+```
+
+Build with the platform version the bytes were verified with. It decides the formats a
+contract may be stored in and the size it is held to, so another version can refuse bytes
+the first one verified, or read them under other limits.
+
+`verifyContractHistoryBytes` gives each revision's bytes under its date; build a revision
+with `dataContractFromProvedBytes` too. `verifyContractsByRangeBytes` gives
+`[contractId, contractBytes]` rows; build a row with
+`dataContractFromProvedRangeRow(contractId, contractBytes, platformVersion)`, which takes the
+row's contract id and refuses a contract that carries another id than the one it was proved
+under, as `verifyContractsByRange` does.
+
+The proof of a contract create or update carries the contract too. Before
+`verifyStateTransitionWasExecutedWithProof`, call
+`verifyStateTransitionProofRootBeforeContractBuild(stateTransition, proofBytes, platformVersion)`:
+it gives the root hash with nothing built, or `undefined` for a transition of another kind.
+Check that root hash, then verify the proof.
+
 ### Dynamic Imports
 
 Load modules on-demand for code splitting:

@@ -1039,7 +1039,7 @@ where
         self.drive
             .insert_emergency_switch_trees(Some(transaction), platform_version)?;
 
-        // The tree of the public keys stored for platform addresses (v16 note 9), empty,
+        // The tree of the public keys stored for platform addresses (v16 note 10), empty,
         // beside the tree of the balances. The same helper builds it at genesis
         // (`create_initial_state_structure_v5`), so both node populations build the same
         // `[AddressBalances]` subtree.
@@ -4705,7 +4705,7 @@ mod tests {
     }
 
     /// The tree of the public keys stored for platform addresses exists from protocol version
-    /// 16 (v16 note 9). A chain born at 16 builds it at genesis and a chain upgraded to 16
+    /// 16 (v16 note 10). A chain born at 16 builds it at genesis and a chain upgraded to 16
     /// builds it on the first block of that version, both through
     /// `Drive::insert_address_public_keys_tree`, and the two must hold the same
     /// `[AddressBalances]` subtree, down to the hash it authenticates to.

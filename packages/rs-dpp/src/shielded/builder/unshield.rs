@@ -11,6 +11,31 @@ use platform_version::version::PlatformVersion;
 
 use super::{build_spend_bundle, serialize_authorized_bundle, OrchardProver, SpendableNote};
 
+/// Refuses an unshield to `output_address` at `platform_version` when that version does not
+/// have the address type. The fee of an unshield is the fee of the version it is built at, and
+/// its signature commits to the gross amount, not to the fee, so one to an address type a
+/// version lacks could only be included at a later version, whose fee may be higher, and the
+/// recipient would get the difference less. [`build_unshield_transition`] runs it first; a
+/// wallet runs it before it reserves notes or reads an anchor for the unshield, so it reports
+/// the address rather than a later failure.
+///
+/// # Errors
+/// `ShieldedBuildError` naming the address type and the first protocol version that has it.
+pub fn check_unshield_output_address(
+    output_address: &PlatformAddress,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    if output_address.initial_protocol_version() > platform_version.protocol_version {
+        return Err(ProtocolError::ShieldedBuildError(format!(
+            "the output address is a {} address, which protocol version {} does not have: build the unshield at protocol version {} or later",
+            output_address.type_name(),
+            platform_version.protocol_version,
+            output_address.initial_protocol_version()
+        )));
+    }
+    Ok(())
+}
+
 /// Builds an Unshield state transition (shielded pool -> platform address).
 ///
 /// Spends existing notes and sends part of the value to a transparent platform
@@ -57,19 +82,7 @@ pub fn build_unshield_transition<P: OrchardProver>(
         )));
     }
 
-    // The fee below is the fee of `platform_version`, and the signature commits to the gross
-    // amount, not to the fee. An unshield to an address type that version does not have
-    // cannot be included before a later version, whose fee may be higher, and the recipient
-    // would get the difference less. So it is not built: a wallet builds it at the version
-    // that has the address type.
-    if output_address.initial_protocol_version() > platform_version.protocol_version {
-        return Err(ProtocolError::ShieldedBuildError(format!(
-            "the output address is a {} address, which protocol version {} does not have: build the unshield at protocol version {} or later",
-            output_address.type_name(),
-            platform_version.protocol_version,
-            output_address.initial_protocol_version()
-        )));
-    }
+    check_unshield_output_address(&output_address, platform_version)?;
 
     let total_spent: u64 = spends.iter().map(|s| s.note.value().inner()).sum();
 

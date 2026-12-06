@@ -46,7 +46,7 @@ use crate::version::drive_versions::{
 ///   goes through the rules of an update as any changed contract does: it is written in the
 ///   form it is held in, unless the stored contract is read-only, which an update refuses to
 ///   change (`UpdatingReadOnlyImmutableContract`), so that one stays stored as it was.
-/// * **Post-quantum platform addresses** (protocol v16 note 9): `create_initial_state_structure`
+/// * **Post-quantum platform addresses** (protocol v16 note 10): `create_initial_state_structure`
 ///   5 also creates `[AddressBalances, ADDRESS_PUBLIC_KEYS]`, the tree of the public keys that
 ///   `P2pqkh` addresses asked to have stored, and the upgrade to protocol v16 inserts it
 ///   through the same helper (`Drive::insert_address_public_keys_tree`).

@@ -123,7 +123,7 @@ unsafe fn dash_sdk_addresses_fetch_infos_inner(
             }
 
             let address_slice = std::slice::from_raw_parts(addr_ptr, len);
-            PlatformAddress::from_bytes(address_slice).map_err(|e| {
+            PlatformAddress::from_bytes_exact(address_slice).map_err(|e| {
                 DashSDKError::new(
                     DashSDKErrorCode::InvalidParameter,
                     format!("Invalid address bytes at index {}: {}", i, e),

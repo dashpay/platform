@@ -207,9 +207,15 @@ pub struct SystemLimits {
     /// only, like `max_property_constraints`. Read by document type parser generation 3
     /// (protocol version 14) and never reached before.
     pub max_property_constraint_aggregates: u16,
-    /// Max size of a state transition in bytes.
+    /// Max size of a serialized state transition in bytes: 20,480 through protocol version 15
+    /// and 65,535 from `SYSTEM_LIMITS_V6` (protocol version 16). Read by
+    /// `decode_raw_state_transitions` 0 and 1, which refuse a larger one before decoding it,
+    /// and by `validate_state_transition_size`, the same check for clients.
     ///
-    /// NOTE: This must be equal to the `max-tx-bytes` in the Tenderdash config
+    /// NOTE: Tenderdash has its own cap on a transaction, `max-tx-bytes` in its config, which
+    /// is not versioned. It must be at least the largest value any protocol version the node
+    /// may run has here, so that Tenderdash hands the transition to this check. Dashmate's
+    /// template sets it.
     pub max_state_transition_size: u64,
     /// Maximum number of batched transitions (document and token transitions counted together)
     /// one batch state transition may carry.
