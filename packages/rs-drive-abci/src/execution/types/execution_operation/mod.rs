@@ -7,7 +7,9 @@ use dpp::identity::KeyCount;
 use dpp::validation::operations::ProtocolValidationOperation;
 use dpp::version::PlatformVersion;
 
+mod sha256_block_count;
 pub mod signature_verification_operation;
+pub use sha256_block_count::sha256_block_count;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetrieveIdentityInfo {

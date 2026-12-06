@@ -33,7 +33,8 @@ const GRPC_REQUEST_TIME_SAFETY_MARGIN: Duration = Duration::from_millis(50);
 // dying here with tonic's generic decode-limit status. The largest
 // legitimate payloads are `getPathElements` (MAX_PATH_QUERY_BYTES,
 // 64 KiB of raw components, ~65 KiB encoded) and broadcast state
-// transitions (`max_state_transition_size`, 20 KiB).
+// transitions (`max_state_transition_size`, 65,535 bytes from protocol
+// version 16, 20 KiB before).
 const MAX_PLATFORM_DECODING_BYTES: usize = 128 * 1024; // 128 KiB
 // Same principle for Core: sized above the largest app-layer budget
 // (raw transaction wire cap, 400 KB) plus envelope overhead.

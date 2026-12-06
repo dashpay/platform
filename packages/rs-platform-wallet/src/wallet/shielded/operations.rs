@@ -13355,9 +13355,10 @@ mod spend_plan_tests {
     /// took the large note it used) are a changed plan; without one the size error stays.
     #[tokio::test]
     async fn should_report_a_selection_that_no_longer_fits_one_transition_as_a_changed_plan() {
-        let amount = 6 * NOTE;
-        let mut notes = vec![note(0, 10 * NOTE)];
-        notes.extend((1..=7).map(|i| note(i, NOTE)));
+        // One transition spends 16 notes at the latest protocol version.
+        let amount = 16 * NOTE;
+        let mut notes = vec![note(0, 20 * NOTE)];
+        notes.extend((1..=17).map(|i| note(i, NOTE)));
         let store = store_with(&notes).await;
         let plan = plan(&store, amount).await;
         store.write().await.mark_spent(ID, &[0; 32]).expect("spent");
@@ -13395,7 +13396,10 @@ mod spend_plan_tests {
         assert!(
             matches!(
                 bare,
-                Err(PlatformWalletError::ShieldedSpendTooManyNotes { needed: 7, max: 6 })
+                Err(PlatformWalletError::ShieldedSpendTooManyNotes {
+                    needed: 17,
+                    max: 16
+                })
             ),
             "without a plan: got {bare:?}"
         );
@@ -15700,12 +15704,23 @@ mod token_purchase_from_pool_tests {
         );
     }
 
-    /// A purchase three notes can pay goes on to the anchors; one that needs
-    /// four notes is refused before anything is reserved, as the transition
-    /// would not fit the size limit.
+    /// At protocol version 15 a purchase three notes can pay goes on to the
+    /// anchors; one that needs four notes is refused before anything is
+    /// reserved, as the transition would not fit the 20,480 bytes of a
+    /// transition there. From protocol version 16 the bound is the 16 notes of
+    /// the action cap.
     #[tokio::test]
     async fn should_refuse_a_token_purchase_needing_more_notes_than_fit() {
-        let sdk = pool_sdk().await;
+        assert_eq!(
+            max_token_purchase_fee_notes(PlatformVersion::latest()).expect("the bound"),
+            16
+        );
+        let sdk = sdk_with(
+            PlatformVersion::get(15).expect("protocol version 15"),
+            Some(token_contract(true)),
+            None,
+        )
+        .await;
         let platform_version = sdk.version();
         assert_eq!(
             max_token_purchase_fee_notes(platform_version).expect("the bound"),
