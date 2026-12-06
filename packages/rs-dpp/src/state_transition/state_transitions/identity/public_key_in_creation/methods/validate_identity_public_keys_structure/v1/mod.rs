@@ -12,6 +12,7 @@ use crate::state_transition::public_key_in_creation::accessors::{
 use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use crate::util::ecdsa_p384;
 use crate::util::ml_dsa_65;
+use crate::util::ml_dsa_65_ecdsa_p384;
 use crate::util::ml_kem;
 use crate::util::slh_dsa_sha2_128s;
 use crate::validation::SimpleConsensusValidationResult;
@@ -134,10 +135,13 @@ impl IdentityPublicKeyInCreation {
                     Purpose::ENCRYPTION | Purpose::DECRYPTION
                 );
                 match identity_public_key.key_type() {
-                    // A key that signs cannot encrypt or decrypt, and neither can its hash.
+                    // A key that signs cannot encrypt or decrypt, and neither can its hash. In
+                    // place for ML_DSA_65_ECDSA_P384, which no transition before protocol version
+                    // 16 can carry: it signs, as an ML_DSA_65 key does.
                     KeyType::ML_DSA_65
                     | KeyType::SLH_DSA_SHA2_128S
-                    | KeyType::ML_DSA_65_HASH256 => for_encryption_or_decryption,
+                    | KeyType::ML_DSA_65_HASH256
+                    | KeyType::ML_DSA_65_ECDSA_P384 => for_encryption_or_decryption,
                     // A classical key alone authenticates and does nothing else.
                     KeyType::ECDSA_P384 => identity_public_key.purpose() != Purpose::AUTHENTICATION,
                     // A key to encrypt to cannot sign.
@@ -214,6 +218,8 @@ impl IdentityPublicKeyInCreation {
                     KeyType::ML_DSA_65_HASH256 => ml_dsa_65::PUBLIC_KEY_HASH_SIZE,
                     // Unreachable before protocol version 16 in the same way.
                     KeyType::ECDSA_P384 => ecdsa_p384::PUBLIC_KEY_SIZE,
+                    // Unreachable before protocol version 16 in the same way.
+                    KeyType::ML_DSA_65_ECDSA_P384 => ml_dsa_65_ecdsa_p384::PUBLIC_KEY_SIZE,
                     KeyType::ECDSA_SECP256K1 | KeyType::BLS12_381 => return None,
                 };
                 let problem = if data.len() != required_size {
@@ -225,6 +231,12 @@ impl IdentityPublicKeyInCreation {
                     // A compressed point of the curve, not the compact form SEC 1 also writes in
                     // 49 bytes, and not an x coordinate no point has.
                     ecdsa_p384::validate_public_key(data.as_slice())
+                        .err()
+                        .map(|error| format!("{key_type} key data is not a public key: {error}"))
+                } else if key_type == KeyType::ML_DSA_65_ECDSA_P384 {
+                    // Its P-384 half a compressed point of the curve, as an ECDSA_P384 key is.
+                    // Every 1,952 bytes are an ML-DSA-65 key, so that half is not read here.
+                    ml_dsa_65_ecdsa_p384::validate_public_key(data.as_slice())
                         .err()
                         .map(|error| format!("{key_type} key data is not a public key: {error}"))
                 } else {
@@ -314,8 +326,9 @@ mod tests {
     }
 
     /// Runs the check at protocol version 15, the last that selects this generation. The
-    /// ECDSA_P384 cases run there too: the key type is refused while a transition is decoded
-    /// before 16, but the check itself reads nothing that differs between 15 and 16.
+    /// ECDSA_P384 and ML_DSA_65_ECDSA_P384 cases run there too: those key types are refused
+    /// while a transition is decoded before 16, but the check itself reads nothing that differs
+    /// between 15 and 16.
     fn validate(keys: &[IdentityPublicKeyInCreation]) -> SimpleConsensusValidationResult {
         IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
             keys,
@@ -1408,6 +1421,123 @@ mod tests {
         }
         let result = validate(&[key(valid)]);
         assert!(result.is_valid(), "{:?}", result.errors);
+    }
+
+    /// A valid ML_DSA_65_ECDSA_P384 key: an ML-DSA-65 key, then a compressed P-384 point.
+    fn ml_dsa_65_ecdsa_p384_key_data() -> Vec<u8> {
+        ml_dsa_65_ecdsa_p384::public_key_from_private_key(&[3; 80]).expect("expected a key")
+    }
+
+    fn ml_dsa_65_ecdsa_p384_key(
+        id: u32,
+        purpose: Purpose,
+        security_level: SecurityLevel,
+        data: Vec<u8>,
+    ) -> IdentityPublicKeyInCreation {
+        IdentityPublicKeyInCreationV0 {
+            id,
+            key_type: KeyType::ML_DSA_65_ECDSA_P384,
+            purpose,
+            security_level,
+            contract_bounds: None,
+            read_only: false,
+            data: BinaryData::new(data),
+            signature: BinaryData::default(),
+        }
+        .into()
+    }
+
+    /// The composite key is placed where an ML_DSA_65 key is: every purpose and security level
+    /// a key that signs may have.
+    #[test]
+    fn should_accept_an_ml_dsa_65_ecdsa_p384_key_at_every_signing_purpose_and_security_level() {
+        for (purpose, security_level) in [
+            (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+            (Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+            (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+            (Purpose::AUTHENTICATION, SecurityLevel::MEDIUM),
+            (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+        ] {
+            let result = validate(&[ml_dsa_65_ecdsa_p384_key(
+                1,
+                purpose,
+                security_level,
+                ml_dsa_65_ecdsa_p384_key_data(),
+            )]);
+            assert!(
+                result.is_valid(),
+                "{purpose:?}/{security_level:?}: {:?}",
+                result.errors
+            );
+        }
+    }
+
+    /// It signs and cannot encrypt or decrypt.
+    #[test]
+    fn should_reject_an_ml_dsa_65_ecdsa_p384_key_for_encryption_or_decryption() {
+        for purpose in [Purpose::ENCRYPTION, Purpose::DECRYPTION] {
+            let result = validate(&[ml_dsa_65_ecdsa_p384_key(
+                1,
+                purpose,
+                SecurityLevel::MEDIUM,
+                ml_dsa_65_ecdsa_p384_key_data(),
+            )]);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(e)
+                    )] if e.public_key_id() == 1
+                        && e.key_type() == KeyType::ML_DSA_65_ECDSA_P384
+                        && e.purpose() == purpose
+                ),
+                "{purpose:?}: {:?}",
+                result.errors
+            );
+        }
+    }
+
+    /// Its data is 2,001 bytes whose last 49 are a compressed point of the curve. Data of any
+    /// other size, or with a P-384 half that is no compressed point, is refused here, before
+    /// any proof of possession is looked at.
+    #[test]
+    fn should_reject_ml_dsa_65_ecdsa_p384_key_data_that_is_not_a_composite_key() {
+        let valid = ml_dsa_65_ecdsa_p384_key_data();
+        let mut compact_form = valid.clone();
+        compact_form[1952] = 0x05;
+        let mut not_a_field_element = valid[..1952].to_vec();
+        not_a_field_element.push(0x02);
+        not_a_field_element.extend_from_slice(&[0xff; 48]);
+
+        for (data, label) in [
+            (vec![], "no data"),
+            (valid[..1952].to_vec(), "the ML-DSA-65 key alone"),
+            (valid[1952..].to_vec(), "the P-384 key alone"),
+            (valid[1..].to_vec(), "a byte short"),
+            ([valid.clone(), vec![0]].concat(), "a byte long"),
+            (compact_form, "a P-384 half in the compact form"),
+            (
+                not_a_field_element,
+                "a P-384 half that is no point of the curve",
+            ),
+        ] {
+            let result = validate(&[ml_dsa_65_ecdsa_p384_key(
+                1,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::HIGH,
+                data,
+            )]);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::InvalidIdentityPublicKeyDataError(e)
+                    )] if e.public_key_id() == 1
+                ),
+                "{label}: {:?}",
+                result.errors
+            );
+        }
     }
 
     #[test]

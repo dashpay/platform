@@ -2,13 +2,16 @@
 use crate::bls;
 #[cfg(feature = "ed25519-dalek")]
 use crate::ed25519_dalek;
-use crate::identity::identity_public_key::ecdsa_p384_private_key;
 use crate::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
 use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
+use crate::identity::identity_public_key::{
+    ecdsa_p384_private_key, ml_dsa_65_ecdsa_p384_private_key,
+};
 use crate::identity::KeyType;
 use crate::util::ecdsa_p384;
 use crate::util::hash::ripemd160_sha256;
 use crate::util::ml_dsa_65;
+use crate::util::ml_dsa_65_ecdsa_p384;
 use crate::util::ml_kem;
 use crate::util::slh_dsa_sha2_128s;
 use crate::ProtocolError;
@@ -134,6 +137,20 @@ pub(in crate::identity::identity_public_key) fn public_key_hash_for_key_data(
                 Ok(ripemd160_sha256(data.as_slice()))
             }
         }
+        // Found by the hash of the whole composite key, both halves. The size is all that is
+        // checked here; that the P-384 half is a point of the curve is checked where the key is
+        // registered.
+        KeyType::ML_DSA_65_ECDSA_P384 => {
+            if data.len() != ml_dsa_65_ecdsa_p384::PUBLIC_KEY_SIZE {
+                Err(ProtocolError::ParsingError(format!(
+                    "the key length is invalid: {} Allowed sizes: {} bytes for ml-dsa-65 + ecdsa p-384 key",
+                    data.len(),
+                    ml_dsa_65_ecdsa_p384::PUBLIC_KEY_SIZE
+                )))
+            } else {
+                Ok(ripemd160_sha256(data.as_slice()))
+            }
+        }
         KeyType::ML_DSA_65_HASH256 => {
             if data.len() != ml_dsa_65::PUBLIC_KEY_HASH_SIZE {
                 Err(ProtocolError::ParsingError(format!(
@@ -150,8 +167,9 @@ pub(in crate::identity::identity_public_key) fn public_key_hash_for_key_data(
 
 /// Verifies that a private key given as bytes of any length matches a key of the given type
 /// and data. Shared by every key version. An ML-KEM key is matched by the encapsulation key its
-/// 64 byte seed expands into, an ECDSA_P384 key by the point of its 48 byte scalar, every other
-/// key by its 32 byte private key.
+/// 64 byte seed expands into, an ECDSA_P384 key by the point of its 48 byte scalar, an
+/// ML_DSA_65_ECDSA_P384 key by the composite key of its 80 byte seed and scalar, every other key
+/// by its 32 byte private key.
 pub(in crate::identity::identity_public_key) fn validate_private_key_slice_for_key_data(
     key_type: KeyType,
     data: &BinaryData,
@@ -165,6 +183,16 @@ pub(in crate::identity::identity_public_key) fn validate_private_key_slice_for_k
             // Zero, or a scalar not below the order of the curve, is no key's private key.
             Err(_) => false,
         });
+    }
+    if key_type == KeyType::ML_DSA_65_ECDSA_P384 {
+        let private_key = ml_dsa_65_ecdsa_p384_private_key(private_key)?;
+        return Ok(
+            match ml_dsa_65_ecdsa_p384::public_key_from_private_key(private_key) {
+                Ok(public_key) => public_key.as_slice() == data.as_slice(),
+                // A scalar of zero, or not below the order of the curve, is no key's.
+                Err(_) => false,
+            },
+        );
     }
     match key_type.ml_kem_parameter_set() {
         Some(parameter_set) => Ok(ml_kem::encapsulation_key_from_seed(
@@ -273,6 +301,10 @@ pub(in crate::identity::identity_public_key) fn validate_private_key_bytes_for_k
         KeyType::ECDSA_P384 => Err(ProtocolError::NotSupported(format!(
             "the private key of an {key_type} key is a {} byte scalar, not 32 bytes: use validate_private_key_slice",
             ecdsa_p384::PRIVATE_KEY_SIZE
+        ))),
+        KeyType::ML_DSA_65_ECDSA_P384 => Err(ProtocolError::NotSupported(format!(
+            "the private key of an {key_type} key is a {} byte seed and scalar, not 32 bytes: use validate_private_key_slice",
+            ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE
         ))),
     }
 }

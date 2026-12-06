@@ -15,8 +15,8 @@ final class SlhDsaSha2128sKeyTypeTests: XCTestCase {
     private let identityId = Data(repeating: 0xE2, count: 32)
     private let slhDsaPublicKey = Data(repeating: 0x8A, count: 32)
     private let ecdsaPublicKey = Data(repeating: 0x02, count: 33)
-    /// A key type byte no pull request assigns: 6, 7, 9 and 10 are taken by
-    /// other key types, so the test must not borrow them.
+    /// A key type byte no pull request assigns: 6, 7, 9, 10 and 11 are taken
+    /// by other key types, so the test must not borrow them.
     private let unknownKeyType: UInt8 = 200
     /// The seed the signer tests store as the private key.
     private let storedSeed = Data(repeating: 0x42, count: 32)
@@ -309,14 +309,15 @@ final class SlhDsaSha2128sKeyTypeTests: XCTestCase {
 
     /// Rust decides which identity key types a stored private key signs. A
     /// stored row of any other type (BLS, BIP13 script hash, EdDSA, ML-KEM,
-    /// ECDSA P-384) is neither reported signable nor signed, whichever type
-    /// the request names; a stored row of a type Rust signs preflights as
-    /// signable. A byte that names no key type is refused, and the
-    /// platform-address tag is not taken for an identity key type: it reaches
-    /// the platform-address branch.
+    /// ECDSA P-384, ML-DSA-65 ECDSA P-384) is neither reported signable nor
+    /// signed, whichever type the request names; a stored row of a type Rust
+    /// signs preflights as signable. A byte that names no key type is
+    /// refused, and the platform-address tag is not taken for an identity key
+    /// type: it reaches the platform-address branch.
     func testSignerRefusesStoredKeysOfExactlyTheTypesRustDoesNotSign() throws {
         let refused: [KeyType] = [
             .bls12_381, .bip13ScriptHash, .eddsa25519Hash160, .mlKem768, .mlKem1024, .ecdsaP384,
+            .mlDsa65EcdsaP384,
         ]
         let signed: [KeyType] = [.ecdsaSecp256k1, .ecdsaHash160, .mlDsa65, .slhDsaSha2128s, .mlDsa65Hash256]
         XCTAssertEqual(Set(refused + signed), Set(KeyType.allCases), "every key type is placed")

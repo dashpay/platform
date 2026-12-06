@@ -137,6 +137,7 @@ The `KeyType` enum determines the cryptographic algorithm and key size:
 | `SLH_DSA_SHA2_128S` | 8 | 32 bytes | Yes | SLH-DSA-SHA2-128s (FIPS 205), hash-based and secure against a quantum computer. From protocol version 16. |
 | `ML_DSA_65_HASH256` | 9 | 32 bytes | No | SHA-256 of an ML-DSA-65 public key. From protocol version 16. |
 | `ECDSA_P384` | 10 | 49 bytes | Yes | ECDSA on the NIST P-384 curve with SHA-384. Classical. `AUTHENTICATION` only, at `MEDIUM` or with an expiry. From protocol version 16. |
+| `ML_DSA_65_ECDSA_P384` | 11 | 2,001 bytes | Yes | ML-DSA-65 and ECDSA P-384 together (RFC 10073); both signatures must verify. Post-quantum. Wherever `ML_DSA_65` is allowed. From protocol version 16. |
 
 An `ML_DSA_65` key trades size for security against a quantum computer: its public key is
 1,952 bytes and each of its signatures is 3,309 bytes, against 33 and 65 bytes for
@@ -265,6 +266,29 @@ added with a proof of possession. Checking one signature costs 400,000 credits: 
 that measured it a check took about 390 microseconds, against 16 for `ECDSA_SECP256K1` and 97
 for `ML_DSA_65`. The key type has its own emergency switch, `KeyTypeEcdsaP384`.
 
+An `ML_DSA_65_ECDSA_P384` key is an `ML_DSA_65` key and an `ECDSA_P384` key used together, the
+composite `id-MLDSA65-ECDSA-P384-SHA512` of RFC 10073. A signature verifies only if both halves
+do, so the key holds while either scheme holds: against a quantum computer through its ML-DSA-65
+half, and against a flaw found in ML-DSA through its P-384 half. Its public key is 2,001 bytes,
+the 1,952 byte ML-DSA-65 key followed by the compressed P-384 point; a P-384 half that is no
+compressed point of the curve, and data of another size, are refused with
+`InvalidIdentityPublicKeyDataError` (10511). Its private key is 80 bytes, the 32 byte ML-DSA-65
+seed followed by the 48 byte P-384 scalar. A signature is 3,405 bytes, the ML-DSA-65 signature
+followed by the P-384 `r || s` with the lower `s`. Both halves sign the RFC's message
+representative, `M' = Prefix || Label || len(ctx) || ctx || SHA-512(signable bytes)`, with an
+empty context: ML-DSA-65 under the label as its context, P-384 over the SHA-384 of `M'`. The
+encoding differs from the RFC's only in the P-384 half, where the RFC uses an uncompressed point
+and a DER signature. A proof of possession that does not verify, in either half, is refused with
+`BasicMLDSAECDSAP384Error` (20022).
+
+It is a post-quantum key and is allowed wherever an `ML_DSA_65` key is: every purpose and
+security level a key that signs may have, a `MASTER` key included, but not `ENCRYPTION` or
+`DECRYPTION`. Like the other keys that sign, it is unique to an identity, is found by
+`RIPEMD160(SHA256(pubkey))`, and is added with a proof of possession. Checking one signature
+costs 500,000 credits, the sum of the `ML_DSA_65` and `ECDSA_P384` entries: on the machine that
+measured it a check took about 437 microseconds. The key type has its own emergency switch,
+`KeyTypeMlDsa65EcdsaP384`; the switches of `ML_DSA_65` and `ECDSA_P384` do not reach it.
+
 ### No new classical keys from protocol version 16
 
 From protocol version 16 a key of a classical type, one a quantum computer breaks
@@ -287,8 +311,8 @@ Three kinds of classical key may still be added:
 - an `ECDSA_SECP256K1` key for `ENCRYPTION` or `DECRYPTION`, which DashPay contact requests use
   for their key exchange until a post-quantum one replaces it.
 
-A new identity's master key is therefore an `ML_DSA_65`, `SLH_DSA_SHA2_128S` or
-`ML_DSA_65_HASH256` key. Its transfer keys are post-quantum too, so a withdrawal names its output
+A new identity's master key is therefore an `ML_DSA_65`, `SLH_DSA_SHA2_128S`,
+`ML_DSA_65_HASH256` or `ML_DSA_65_ECDSA_P384` key. Its transfer keys are post-quantum too, so a withdrawal names its output
 script: one without takes its address from an `ECDSA_HASH160` or `BIP13_SCRIPT_HASH` transfer
 key, which a new identity cannot have. Keys the system writes are not in a transition and are
 not held to the rule: the keys of masternode identities follow Core's masternode list.
@@ -297,7 +321,7 @@ not held to the rule: the keys of masternode identities follow Core's masternode
 
 This distinction is critical for understanding how keys are stored and enforced:
 
-- **Unique key types** (ECDSA_SECP256K1, BLS12_381, ML_DSA_65, SLH_DSA_SHA2_128S, ECDSA_P384): The full public key is stored, and
+- **Unique key types** (ECDSA_SECP256K1, BLS12_381, ML_DSA_65, SLH_DSA_SHA2_128S, ECDSA_P384, ML_DSA_65_ECDSA_P384): The full public key is stored, and
   Platform enforces that no two identities can register the same public key. This is
   checked in both the unique and non-unique hash tables during insertion. If identity A
   registers an ECDSA key, identity B cannot register the same key bytes.
@@ -478,6 +502,7 @@ All key types are hashed to 20 bytes for storage in the hash tables:
 - **ML_KEM_768** (1,184 bytes) and **ML_KEM_1024** (1,568 bytes): `RIPEMD160(SHA256(pubkey))`
 - **SLH_DSA_SHA2_128S** (32 bytes): `RIPEMD160(SHA256(pubkey))`
 - **ECDSA_P384** (49 bytes): `RIPEMD160(SHA256(pubkey))`
+- **ML_DSA_65_ECDSA_P384** (2,001 bytes): `RIPEMD160(SHA256(pubkey))`, of both halves together
 - **ECDSA_HASH160** (20 bytes): stored as-is (already a hash)
 - **BIP13_SCRIPT_HASH** (20 bytes): stored as-is
 - **EDDSA_25519_HASH160** (20 bytes): stored as-is

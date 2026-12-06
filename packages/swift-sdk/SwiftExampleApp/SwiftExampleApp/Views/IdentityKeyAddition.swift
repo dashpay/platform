@@ -208,6 +208,7 @@ extension KeyType {
         case "SLHDSASHA2128S": self = .slhDsaSha2128s
         case "MLDSA65HASH256": self = .mlDsa65Hash256
         case "ECDSAP384": self = .ecdsaP384
+        case "MLDSA65ECDSAP384": self = .mlDsa65EcdsaP384
         default: return nil
         }
     }
