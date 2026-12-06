@@ -22,9 +22,9 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
 use crate::error::{as_identity_revision_invalid, PlatformWalletError};
 
-use super::identity_handle::takes_a_derivation_breadcrumb;
 use super::signing_key::signing_key_unavailable;
 use super::*;
+use crate::wallet::identity::crypto::takes_a_derivation_breadcrumb;
 use dash_sdk::platform::transition::update_identity::{
     update_signing_key as sdk_update_signing_key, UpdateSigningKey,
 };
