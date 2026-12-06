@@ -551,8 +551,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
     /// The status `out_point` would be deferred from: its current status
     /// when that is one of the two that still need a send, `None` for a
-    /// row that is settled, consumed or gone.
-    async fn status_needing_a_send(&self, out_point: &OutPoint) -> Option<AssetLockStatus> {
+    /// row that is settled, consumed or gone. A resume of such a row may put
+    /// its Core transaction on the network for the first time.
+    pub(crate) async fn status_needing_a_send(
+        &self,
+        out_point: &OutPoint,
+    ) -> Option<AssetLockStatus> {
         let wm = self.wallet_manager.read().await;
         wm.get_wallet_info(&self.wallet_id)
             .and_then(|info| info.tracked_asset_locks.get(out_point))

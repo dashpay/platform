@@ -9,10 +9,12 @@
 //!
 //! 1. **Pre-flight** — exactly-one-`None`-recipient invariant; each
 //!    address must belong to the supplied platform-payment account, and
-//!    be one Platform may credit (dpp's `validate_credited_address_types`,
-//!    at the SDK's protocol version and, for a fresh lock crediting an
-//!    address a later version refuses, at the network's verified one), all
-//!    before any Core funds are locked.
+//!    be one Platform may credit (of a type the network's version has, and
+//!    accepted by dpp's `validate_credited_address_types`: at the SDK's
+//!    protocol version and, when the call may put a Core lock on the network
+//!    and the answer depends on the network's version, at the version a
+//!    verified answer obtained for the call shows), all before any Core funds
+//!    are locked.
 //! 2. **Resolve funding** — delegate to the shared
 //!    [`AssetLockManager::resolve_funding_with_is_timeout_fallback`].
 //!    `FromWalletBalance` builds an asset-lock tx out of the
@@ -31,8 +33,7 @@
 //!    and dropped from the in-memory tracked-lock map.
 
 use crate::wallet::asset_lock::orchestration::{
-    out_point_from_proof, refuse_uncreditable_addresses_before_funding, AssetLockFunding,
-    FundingResolution, ResolvedFunding,
+    out_point_from_proof, AssetLockFunding, FundingResolution, ResolvedFunding,
 };
 use crate::wallet::asset_lock::AssetLockBuiltObserver;
 use crate::wallet::PlatformAddressWallet;
@@ -46,6 +47,7 @@ use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::state_transition::address_funding_from_asset_lock_transition::calculate_address_funding_from_asset_lock_min_required_fee;
+use dpp::state_transition::StateTransitionType;
 use dpp::version::PlatformVersion;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 use key_wallet::PlatformP2PKHAddress;
@@ -79,18 +81,22 @@ impl PlatformAddressWallet {
     ///   amount in credits. Exactly one entry must be `None` — the
     ///   remainder-after-fees-and-explicit-outputs recipient (the lock
     ///   is consumed in full, so a remainder bucket is mandatory). Each
-    ///   must be an address Platform may credit (dpp's
-    ///   `validate_credited_address_types`; from protocol version 16 not
-    ///   a P2PKH or a P2SH address); a request crediting another is
-    ///   refused before any funding is resolved, with the consensus error
-    ///   the SDK's structure check gives, wrapped in
-    ///   [`PlatformWalletError::RefusedBeforeDispatch`] for a fresh lock.
-    ///   The rule is asked at the SDK's version, and, before a fresh lock
-    ///   crediting an address a later version refuses (a P2PKH one while
-    ///   the SDK is below 16), at the version a verified answer shows the
-    ///   network runs, which may cost one proved query. Without such an
-    ///   answer the fresh lock is refused as well, with
-    ///   [`PlatformWalletError::AssetLockTransaction`] (also wrapped).
+    ///   must be an address Platform may credit: of a type the network's
+    ///   protocol version has, and accepted by dpp's
+    ///   `validate_credited_address_types` (from protocol version 16 not a
+    ///   P2PKH or a P2SH address). A request crediting another is refused
+    ///   before any funding is resolved, with the consensus error Platform
+    ///   gives, as [`PlatformWalletError::Sdk`]: wrapped in
+    ///   [`PlatformWalletError::RefusedBeforeDispatch`] (`NotSent`) for a
+    ///   fresh lock, never `NotSent` for a resume, which an earlier attempt
+    ///   may have sent. The rule is asked at the SDK's version, and, when
+    ///   the call may put a Core lock on the network (a fresh lock, or a
+    ///   resume of one still `Built` or `Broadcast`) and the answer depends
+    ///   on the network's version (a P2PKH address while the SDK is below
+    ///   16), both are asked at the version a verified answer obtained for
+    ///   this call shows the network runs, at the cost of one proved query.
+    ///   When that query fails the request is refused as well, with the
+    ///   SDK's error as [`PlatformWalletError::Sdk`], classed the same way.
     /// * `_fee_strategy` — **IGNORED.** Retained so the pre-derivation
     ///   signature still compiles for out-of-tree callers; pass
     ///   whatever you passed before (`vec![]` is fine). The strategy
@@ -317,15 +323,23 @@ impl PlatformAddressWallet {
         validate_recipient_addresses(self, platform_account_index, &addresses, ownership).await?;
 
         // Step 1a: every recipient is an output of the transition, so each
-        // must be an address Platform may credit (from protocol version 16
-        // no P2PKH or P2SH address). Checked with dpp's rule before any
-        // funding is resolved, at the SDK's version and, before a fresh lock
-        // for an address a later version refuses, at the version a verified
-        // answer shows the network runs: the SDK's own structure check runs
-        // only after the asset lock is broadcast, when its coins are already
-        // locked. Before the floor below, which an unpinned SDK then prices at
-        // the version it learned.
-        refuse_uncreditable_addresses_before_funding(&self.sdk, &funding, addresses.keys()).await?;
+        // must be an address Platform may credit at the network's version:
+        // of a type that version has (the post-quantum types from 16) and one
+        // dpp's rule accepts (from 16 no P2PKH or P2SH address). Checked
+        // before any funding is resolved, at the SDK's version and, when this
+        // call may put a Core lock on the network (a fresh lock, or a resume
+        // of one still `Built` or `Broadcast`) and the answer depends on the
+        // network's version, at the version a verified answer obtained now
+        // shows: Platform's own checks run only after the asset lock is
+        // broadcast, when its coins are already locked. Before the floor
+        // below, which an unpinned SDK then prices at the version it learned.
+        self.asset_locks
+            .refuse_uncreditable_addresses_before_funding(
+                &funding,
+                StateTransitionType::AddressFundingFromAssetLock,
+                addresses.keys(),
+            )
+            .await?;
 
         // Step 1b: derive the fee strategy from the recipient map. This
         // is deliberately NOT a caller-supplied value — see
@@ -1690,7 +1704,8 @@ mod tests {
 
     /// A cold SDK whose query for the network's protocol version fails (here its only node
     /// refuses the connection) has no evidence the network still credits a P2PKH address, so
-    /// the request is refused before any lock is built, and nothing was sent.
+    /// the request is refused before any lock is built, and nothing was sent. The caller gets
+    /// the SDK's own error, typed.
     #[tokio::test]
     async fn should_refuse_a_p2pkh_recipient_before_building_an_asset_lock_when_the_network_version_cannot_be_verified(
     ) {
@@ -1703,10 +1718,12 @@ mod tests {
         assert!(
             matches!(
                 error.dispatched_source(),
-                PlatformWalletError::AssetLockTransaction(reason)
-                    if reason.contains("could not be verified")
+                PlatformWalletError::Sdk(
+                    dash_sdk::Error::DapiClientError(_)
+                        | dash_sdk::Error::NoAvailableAddressesToRetry(_)
+                )
             ),
-            "{error:?}"
+            "the probe's transport failure: {error:?}"
         );
     }
 

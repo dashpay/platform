@@ -52,6 +52,7 @@ use dpp::shielded::{
     max_shielded_actions_per_transition,
 };
 use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::StateTransitionType;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -68,8 +69,7 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::error::is_asset_lock_already_consumed;
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::asset_lock::orchestration::{
-    out_point_from_proof, refuse_uncreditable_addresses_before_funding, AssetLockFunding,
-    FundingResolution, ResolvedFunding,
+    out_point_from_proof, AssetLockFunding, FundingResolution, ResolvedFunding,
 };
 use crate::wallet::asset_lock::AssetLockBuiltObserver;
 use crate::wallet::PlatformWallet;
@@ -220,16 +220,21 @@ impl PlatformWallet {
     ///   the surplus destination cannot desync the in-flight operation
     ///   even though each attempt re-signs the bundle with fresh randomness.
     ///
-    ///   It must be an address Platform may credit (dpp's
-    ///   `validate_credited_address_types`; from protocol version 16 not a
-    ///   P2PKH or a P2SH address). Another is refused before any funding is
-    ///   resolved, with the consensus error the SDK's structure check gives,
-    ///   classed as the batch refusal below is. The rule is asked at the
-    ///   SDK's version, and, before a fresh lock whose surplus address a
-    ///   later version refuses (a P2PKH one while the SDK is below 16), at
-    ///   the version a verified answer shows the network runs, which may cost
-    ///   one proved query. Without such an answer the fresh lock is refused
-    ///   as well, with [`PlatformWalletError::AssetLockTransaction`].
+    ///   It must be an address Platform may credit: of a type the network's
+    ///   protocol version has (a post-quantum one from 16), and accepted by
+    ///   dpp's `validate_credited_address_types` (from protocol version 16
+    ///   not a P2PKH or a P2SH address). Another is refused before any
+    ///   funding is resolved, with the consensus error Platform gives, as
+    ///   [`PlatformWalletError::Sdk`], classed as the batch refusal below
+    ///   is. The rule is asked at the SDK's version, and, when the call may
+    ///   put a Core lock on the network (a fresh lock, or a resume of one
+    ///   still `Built` or `Broadcast`) and the answer depends on the
+    ///   network's version (a P2PKH or a post-quantum address while the SDK
+    ///   is below 16), both are asked at the version a verified answer
+    ///   obtained for this call shows the network runs, at the cost of one
+    ///   proved query. When that query fails the request is refused as well,
+    ///   with the SDK's error as [`PlatformWalletError::Sdk`], classed the
+    ///   same way.
     /// * `settings` — Optional `PutSettings`; `user_fee_increase` is
     ///   bumped by the CL-height retry wrapper on consensus 10506.
     /// * `cl_wait` — ChainLock-fallback wait policy (`Option<Duration>`).
@@ -247,8 +252,9 @@ impl PlatformWallet {
     /// `NotSent` and arrives wrapped in
     /// [`PlatformWalletError::RefusedBeforeDispatch`]: match the diagnostic on
     /// [`PlatformWalletError::dispatched_source`], and read delivery and retry
-    /// from the outer error. On a resumed lock it keeps its own class, since
-    /// an earlier attempt may have used the lock.
+    /// from the outer error. On a resumed lock it keeps its own class and is
+    /// never `NotSent`, since an earlier attempt may have sent or used the
+    /// lock.
     #[cfg(feature = "shielded")]
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_fund_from_asset_lock<AS, P>(
@@ -360,13 +366,20 @@ impl PlatformWallet {
         // by an earlier attempt, so its refusal keeps the conservative class.
         ensure_shield_batch_fits(num_actions, self.sdk.version())
             .map_err(|error| funding.refused_before_funding(error))?;
-        // So is a surplus output Platform may not credit (from protocol version 16 a P2PKH or
-        // a P2SH address), with dpp's rule and the same class: the SDK's own structure check
-        // runs only after the asset lock is broadcast. The rule is asked at the SDK's version
-        // and, before a fresh lock for an address a later version refuses, at the version a
-        // verified answer shows the network runs. Before the fee below is priced, which an
-        // unpinned SDK then prices at the version it learned.
-        refuse_uncreditable_addresses_before_funding(&self.sdk, &funding, surplus_output.as_ref())
+        // So is a surplus output Platform may not credit at the network's version (of a type
+        // that version lacks, such as a post-quantum one before 16, or one dpp's rule refuses,
+        // from 16 a P2PKH or a P2SH address), with the same class: Platform's own checks run
+        // only after the asset lock is broadcast. Asked at the SDK's version and, when this
+        // call may put a Core lock on the network (a fresh lock, or a resume of one still
+        // `Built` or `Broadcast`) and the answer depends on the network's version, at the
+        // version a verified answer obtained now shows. Before the fee below is priced, which
+        // an unpinned SDK then prices at the version it learned.
+        self.asset_locks
+            .refuse_uncreditable_addresses_before_funding(
+                &funding,
+                StateTransitionType::ShieldFromAssetLock,
+                surplus_output.as_ref(),
+            )
             .await?;
         // `pool_fee = compute_minimum_shielded_fee(num_actions) + asset_lock_base_cost` — the
         // SAME flat fee consensus charges (`transform_into_action` Step 3b).
