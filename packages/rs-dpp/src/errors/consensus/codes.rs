@@ -130,6 +130,7 @@ impl ErrorWithCode for BasicError {
             Self::ContractError(DataContractError::DecodedValueBudgetExceeded(_)) => 10283,
             Self::InvalidDocumentTypeDefinitionError(_) => 10284,
             Self::DataContractMaxSerializedSizeExceededError(_) => 10285,
+            Self::DataContractExpandedDefinitionsSizeExceededError(_) => 10286,
 
             // Group Errors: 10350-10399
             Self::GroupPositionDoesNotExistError(_) => 10350,

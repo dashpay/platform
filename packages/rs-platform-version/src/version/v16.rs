@@ -286,7 +286,22 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      not versioned. A node needs it at 65,535 before this version activates; it admits
 ///      nothing new until then, since check tx refuses a transition over 20,480 bytes at
 ///      protocol version 15. Dashmate renders it.
-/// 10. **Post-quantum platform addresses**: two platform address types whose spends stay
+///
+/// 10. **What a contract's document types expand to**: a definition shared through `$defs` is
+///     written once and built into every document type that refers to it, so a contract within
+///     `max_serialized_size` could be built into far more than it takes. The typed definitions
+///     of a contract's document types, each `$ref` the build follows counted at the size the
+///     definition it names expands to, take at most 262,144 bytes
+///     (`max_expanded_definitions_size`, `SYSTEM_LIMITS_V6`, `None` before).
+///    - Contract create and update refuse a contract over it before any of its definitions is
+///      built (`create_document_types_from_definitions` 0), with
+///      `DataContractExpandedDefinitionsSizeExceededError` (10286). `check_tx` refuses it with
+///      the same error before its parse (`first_schema_depth_error_for_mempool`), from the
+///      transition alone, so a block holding it is refused unpaid.
+///    - No contract registered on mainnet or testnet comes near it: the largest expands to
+///      15,464 bytes.
+///
+/// 11. **Post-quantum platform addresses**: two platform address types whose spends stay
 ///     secure against a quantum computer exist from this version
 ///     (`POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION`). A transition that names
 ///     such an address, as an input or as anything it pays to, or that carries a witness of
@@ -360,11 +375,11 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       by the switch of each key type that signs it, and
 ///       `PlatformAddressSpends` gates a spend from a `P2pkh` or a `P2sh` address alone.
 ///
-/// 11. **ECDSA platform addresses take no more credits**: from this version a state transition
+/// 12. **ECDSA platform addresses take no more credits**: from this version a state transition
 ///     may not credit a `PlatformAddress::P2pkh` or a `PlatformAddress::P2sh`, the two address
 ///     types spent with an ECDSA signature, which a quantum computer could forge. An address of
 ///     either type stays spendable as an input, so the credits it holds can move to a `P2pqkh`
-///     or a `P2pqsh` address (note 10); nothing held in state changes.
+///     or a `P2pqsh` address (note 11); nothing held in state changes.
 ///     - Basic structure validation refuses, without a fee, in check tx and in a block, a
 ///       transition that names such an address where it pays to: an output of
 ///       `AddressFundsTransfer` or of `AddressFundingFromAssetLock`, the change output of
@@ -379,20 +394,20 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       exhaustive, so a type added later has to say whether it may be credited.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
-    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 10)
+    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 11)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2)
-        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 10); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 10)
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 11); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 11)
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
         contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
-        state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 11)
+        state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 12)
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 10)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 11)
     ..PLATFORM_V15
 };
