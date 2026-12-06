@@ -49,6 +49,7 @@ impl<'de> Deserialize<'de> for DataContractV1 {
         DataContractV1::try_from_platform_versioned_v1(
             serialization_format,
             true,
+            None,
             &mut vec![],
             current_version,
         )
@@ -68,6 +69,7 @@ impl DataContractV1 {
                 let data_contract = DataContractV1::try_from_platform_versioned_v0(
                     serialization_format_v0,
                     full_validation,
+                    None,
                     validation_operations,
                     platform_version,
                 )?;
@@ -78,6 +80,7 @@ impl DataContractV1 {
                 let data_contract = DataContractV1::try_from_platform_versioned_v1(
                     serialization_format_v1,
                     full_validation,
+                    None,
                     validation_operations,
                     platform_version,
                 )?;
@@ -96,6 +99,7 @@ impl DataContractV1 {
                 let data_contract = DataContractV1::try_from_platform_versioned_v1(
                     base,
                     full_validation,
+                    None,
                     validation_operations,
                     platform_version,
                 )?;
@@ -215,9 +219,13 @@ impl DataContractV1 {
         )
     }
 
+    /// A contract in format version 0, its document types parsed from their schemas, counted
+    /// against `compiled_size_budget` as each is built where one is given
+    /// ([`DocumentType::create_document_types_from_document_schemas_within`]).
     pub(in crate::data_contract) fn try_from_platform_versioned_v0(
         data_contract_data: DataContractInSerializationFormatV0,
         full_validation: bool,
+        compiled_size_budget: Option<&mut CompiledSizeFloorBudget>,
         validation_operations: &mut Vec<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
@@ -230,7 +238,7 @@ impl DataContractV1 {
             schema_defs,
         } = data_contract_data;
 
-        let document_types = DocumentType::create_document_types_from_document_schemas(
+        let document_types = DocumentType::create_document_types_from_document_schemas_within(
             id,
             1,
             config.version(),
@@ -240,6 +248,7 @@ impl DataContractV1 {
             &config,
             full_validation,
             false,
+            compiled_size_budget,
             validation_operations,
             platform_version,
         )?;
@@ -269,14 +278,18 @@ impl DataContractV1 {
         Ok(data_contract)
     }
 
+    /// A contract in format version 1, its document types parsed from their schemas, counted
+    /// against `compiled_size_budget` as each is built where one is given
+    /// ([`DocumentType::create_document_types_from_document_schemas_within`]).
     pub(in crate::data_contract) fn try_from_platform_versioned_v1(
         mut data_contract_data: DataContractInSerializationFormatV1,
         full_validation: bool,
+        compiled_size_budget: Option<&mut CompiledSizeFloorBudget>,
         validation_operations: &mut Vec<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
         let document_schemas = std::mem::take(&mut data_contract_data.document_schemas);
-        let document_types = DocumentType::create_document_types_from_document_schemas(
+        let document_types = DocumentType::create_document_types_from_document_schemas_within(
             data_contract_data.id,
             1,
             data_contract_data.config.version(),
@@ -286,6 +299,7 @@ impl DataContractV1 {
             &data_contract_data.config,
             full_validation,
             !data_contract_data.tokens.is_empty(),
+            compiled_size_budget,
             validation_operations,
             platform_version,
         )?;

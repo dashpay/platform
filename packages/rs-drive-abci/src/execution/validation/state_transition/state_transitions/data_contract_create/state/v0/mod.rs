@@ -427,14 +427,28 @@ impl DataContractCreateStateTransitionStateValidationV0 for DataContractCreateTr
             validation_mode,
             platform_version,
         )
-        .and_then(|()| {
-            DataContractCreateTransitionAction::try_from_borrowed_transition(
-                self,
-                block_info,
-                full_validation,
-                &mut validation_operations,
-                platform_version,
-            )
+        .and_then(|()| match validation_mode {
+            // A mempool builds the contract without validation, and stops once its document
+            // types compile past the cap a block holds it to, which a block refuses after
+            // building it whole. Edited in place: check_tx and recheck decide no block, and
+            // where a block holds no contract to a compiled size the build is whole, as before
+            ValidationMode::CheckTx | ValidationMode::RecheckTx => {
+                DataContractCreateTransitionAction::try_from_borrowed_transition_for_mempool(
+                    self,
+                    block_info,
+                    &mut validation_operations,
+                    platform_version,
+                )
+            }
+            ValidationMode::Validator | ValidationMode::NoValidation => {
+                DataContractCreateTransitionAction::try_from_borrowed_transition(
+                    self,
+                    block_info,
+                    full_validation,
+                    &mut validation_operations,
+                    platform_version,
+                )
+            }
         })
         .and_then(|action| {
             // A parse that does not validate (check tx) skips the cap on a private type's
@@ -1041,7 +1055,9 @@ mod tests {
         /// as, and to `max_compiled_contract_size` on those bytes plus the bytes its document
         /// types compile to, though nothing compiled is stored for it: in check_tx, which
         /// parses without full validation, as in a block. A lowered cap stands for a contract
-        /// over it, and over both the contract is refused for the first.
+        /// over it. Over both, a block refuses the contract for the first; check_tx stops
+        /// building it once its document types compile past the second, before the contract
+        /// can be measured for the first, and refuses it for the second.
         #[test]
         fn should_refuse_in_check_tx_a_contract_stored_as_definitions_over_either_size_cap() {
             let identity_nonce = IdentityNonce::default();
@@ -1119,13 +1135,24 @@ mod tests {
 
                 for platform_version in [&serialized_cap_lowered, &both_caps_lowered] {
                     let result = transform(platform_version);
-                    assert_matches!(
-                        result.errors.as_slice(),
-                        [ConsensusError::BasicError(
-                            BasicError::DataContractMaxSerializedSizeExceededError(error)
-                        )] if error.max_serialized_size() == 100,
-                        "{validation_mode:?}"
-                    );
+                    if validation_mode == ValidationMode::CheckTx
+                        && std::ptr::eq(platform_version, &both_caps_lowered)
+                    {
+                        assert_matches!(
+                            result.errors.as_slice(),
+                            [ConsensusError::BasicError(
+                                BasicError::DataContractCompiledMaxSizeExceededError(error)
+                            )] if error.max_compiled_size() == 100
+                        );
+                    } else {
+                        assert_matches!(
+                            result.errors.as_slice(),
+                            [ConsensusError::BasicError(
+                                BasicError::DataContractMaxSerializedSizeExceededError(error)
+                            )] if error.max_serialized_size() == 100,
+                            "{validation_mode:?}"
+                        );
+                    }
                     assert_matches!(
                         result.data,
                         Some(StateTransitionAction::BumpIdentityNonceAction(action)) if action.identity_id() == identity_id

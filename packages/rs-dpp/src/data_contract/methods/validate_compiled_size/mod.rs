@@ -60,6 +60,41 @@ impl DataContract {
         }
     }
 
+    /// The compiled size [`Self::validate_compiled_size`] holds a contract to at
+    /// `platform_version`: `max_compiled_contract_size` where it checks the compiled size, and
+    /// `None` where it checks none. Generation 0 checks it only where a contract is stored
+    /// compiled (`contract_storage_serialization_version` 2 and after), generation 1 wherever
+    /// the cap is set.
+    ///
+    /// For a check that must refuse no contract `validate_compiled_size` accepts: a mempool
+    /// that stops building a contract once it is past this cap
+    /// ([`Self::try_from_carried_format_for_mempool`]).
+    pub fn compiled_size_cap(
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<u32>, ProtocolError> {
+        let max_compiled_size = platform_version.system_limits.max_compiled_contract_size;
+        match platform_version
+            .dpp
+            .contract_versions
+            .methods
+            .validate_compiled_size
+        {
+            0 => Ok(max_compiled_size.filter(|_| {
+                platform_version
+                    .dpp
+                    .contract_versions
+                    .contract_storage_serialization_version
+                    >= 2
+            })),
+            1 => Ok(max_compiled_size),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "DataContract::compiled_size_cap".to_string(),
+                known_versions: vec![0, 1],
+                received: version,
+            }),
+        }
+    }
+
     /// [`Self::validate_compiled_size`] as an error: a contract over a cap refused with its
     /// size error as a `ProtocolError::ConsensusError`, as a contract parse refuses one, for
     /// the callers that turn parse errors into the transition's refusal.
