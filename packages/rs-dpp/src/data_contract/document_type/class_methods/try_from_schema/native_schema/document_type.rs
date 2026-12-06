@@ -25,7 +25,7 @@ pub(super) const DOCUMENT_SCHEMA_URI: &str =
     "https://github.com/dashpay/platform/blob/master/packages/rs-dpp/schema/meta_schemas/document/v1/document-meta.json";
 
 /// The keys of a document schema: those of the document meta-schema it replaces, and
-/// `private` and `canBeErased`, which no meta-schema has.
+/// [`PROTOCOL_15_ROOT_KEYS`], which no meta-schema has.
 pub(in crate::data_contract) const ROOT_KEYS: [&str; 45] = [
     "type",
     "$schema",
@@ -74,6 +74,9 @@ pub(in crate::data_contract) const ROOT_KEYS: [&str; 45] = [
     "dependentRequired",
 ];
 
+/// The keys of a document schema that protocol version 15 adds to meta-schema v3's.
+const PROTOCOL_15_ROOT_KEYS: [&str; 2] = ["private", "canBeErased"];
+
 /// The document actions `actionFees` and `tokenCost` price.
 const DOCUMENT_ACTIONS: [&str; 6] = [
     "create",
@@ -91,7 +94,15 @@ impl Checker<'_> {
             map,
             &["$schema", "type", "properties", "additionalProperties"],
         )?;
-        self.closed(map, &ROOT_KEYS)?;
+        if self.admits_protocol_15_grammar() {
+            self.closed(map, &ROOT_KEYS)?;
+        } else {
+            let meta_schema_keys: Vec<&str> = ROOT_KEYS
+                .into_iter()
+                .filter(|key| !PROTOCOL_15_ROOT_KEYS.contains(key))
+                .collect();
+            self.closed(map, &meta_schema_keys)?;
+        }
         for (key, value) in map {
             self.at(key, |c| c.root_keyword(key, value))?;
         }
