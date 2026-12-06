@@ -52,10 +52,12 @@ import org.dashfoundation.example.util.toHex
  * Keychain lookup) opens the stored blob, so a present-but-stranded/
  * undecryptable key reads as unrecoverable, not just an absent one.
  *
- * Unrecoverable rows offer a Repair action: it re-derives the canonical private
- * key at `(identityIndex, keyId)` from the wallet mnemonic via the
- * resolver-keyed derive FFI (`dash_sdk_derive_identity_key_at_slot`,
- * surfaced as `PlatformWalletManager.repairIdentityKey`) and re-encrypts it
+ * Unrecoverable rows offer a Repair action: it re-derives the private key of
+ * the row's key type at `(identityIndex, keyId)` from the wallet mnemonic via
+ * the resolver-keyed derive FFI
+ * (`dash_sdk_derive_identity_key_of_type_at_slot_with_resolver`, which hands
+ * the key back only when it is the row's key; surfaced as
+ * `PlatformWalletManager.repairIdentityKey`) and re-encrypts it
  * into `WalletStorage` — the Android realization of the iOS re-derive path
  * in `WalletKeyHealthSheet.swift` (`deriveIdentityAuthKeyAtSlot`). A
  * successful repair flips the row to Healthy on the next check pass.

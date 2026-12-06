@@ -23,5 +23,7 @@ pub use dip14::{
     derive_contact_xpub, unmask_account_reference, ContactXpubData, DEFAULT_CONTACT_GAP_LIMIT,
 };
 pub(crate) use key_derivation::takes_a_derivation_breadcrumb;
-pub use key_derivation::{identity_key_derivation, IdentityKeyDerivation};
+pub use key_derivation::{
+    identity_key_derivation, signs_with_derived_identity_key, IdentityKeyDerivation,
+};
 pub use validation::pubkey_binds_expected_key_data;

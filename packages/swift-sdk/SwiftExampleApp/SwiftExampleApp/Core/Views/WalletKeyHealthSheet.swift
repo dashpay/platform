@@ -31,13 +31,14 @@ struct WalletKeyHealth: Identifiable {
         /// Repair is destructive — only delete-identity.
         case orphan(reason: String)
         /// The key's type (or an unreadable stored type) is one the
-        /// diagnostic cannot compare with a derived pubkey, so it can
-        /// neither confirm nor rule out that the key belongs to this
-        /// wallet. Kept apart from `orphan` because an identity derived
-        /// from this wallet can still carry such a key (for example an
-        /// ML-DSA-65 (either form), SLH-DSA-SHA2-128s or ML-KEM key added
-        /// by another client), and an unverifiable key must not offer the
-        /// identity for deletion. No repair.
+        /// wallet does not derive (Rust refuses it: BLS, ML-KEM, a
+        /// script hash), so the diagnostic can neither confirm nor rule
+        /// out that the key belongs to this wallet. Kept apart from
+        /// `orphan` because an identity derived from this wallet can
+        /// still carry such a key (for example an ML-KEM key added by
+        /// another client), and an unverifiable key must not offer the
+        /// identity for deletion. No repair. The ECDSA and post-quantum
+        /// signature types are derived by type and compared.
         case notSupported(reason: String)
     }
 
@@ -160,60 +161,27 @@ enum WalletKeyHealthChecker {
 
                 let status: WalletKeyHealth.Status
                 let derivedHex: String
+                let label = row.keyTypeEnum?.name ?? "type \(row.keyType)"
 
-                do {
-                    let preview = try wallet.deriveIdentityAuthKeyAtSlot(
-                        identityIndex: identity.identityIndex,
-                        keyId: kid,
-                        network: network
-                    )
-
-                    // `row.publicKeyData` stores whatever shape was
-                    // registered on Platform — 33-byte compressed
-                    // pubkey for `.ecdsaSecp256k1`, 20-byte HASH160
-                    // for `.ecdsaHash160`. The Rust-derived preview
-                    // is always the raw 33-byte pubkey; hash it
-                    // ourselves before comparing for HASH160 rows.
-                    // (Other variants, BLS, BIP13 script-hash, EdDSA,
-                    // ML-DSA-65, ML-DSA-65 Hash256, SLH-DSA-SHA2-128s
-                    // and the ML-KEM encryption keys, aren't produced
-                    // by this preview path today, and a stored
-                    // type string that can't be read names no type at
-                    // all. Those keys get `notSupported`: the diagnostic
-                    // can't verify them, which doesn't make the identity
-                    // an orphan.)
-                    let label = row.keyTypeEnum?.name ?? "type \(row.keyType)"
-                    let derivedComparableHex: String?
-                    let unsupportedReason: String?
-                    switch row.keyTypeEnum {
-                    case .ecdsaSecp256k1?:
-                        derivedComparableHex = preview.publicKeyHex
-                        derivedHex = preview.publicKeyHex
-                        unsupportedReason = nil
-                    case .ecdsaHash160?:
-                        let hashHex = SwiftDashSDK.KeychainManager
-                            .computePublicKeyHashHex(preview.publicKeyData)
-                        derivedComparableHex = hashHex.isEmpty ? nil : hashHex
-                        derivedHex = hashHex
-                        unsupportedReason = nil
-                    case .mlKem768?, .mlKem1024?:
-                        derivedComparableHex = nil
-                        derivedHex = preview.publicKeyHex
-                        unsupportedReason = "\(label) is an encryption key the wallet does not derive, so it can't be compared with a derived pubkey"
-                    case .bls12_381?, .bip13ScriptHash?, .eddsa25519Hash160?, .mlDsa65?,
-                         .slhDsaSha2128s?, .mlDsa65Hash256?, nil:
-                        derivedComparableHex = nil
-                        derivedHex = preview.publicKeyHex
-                        unsupportedReason = "Key type \(label) isn't supported by the diagnostic, so it can't be compared with a derived pubkey"
-                    }
-
-                    if let unsupportedReason {
-                        status = .notSupported(reason: unsupportedReason)
-                    } else if let derivedComparableHex,
-                       derivedComparableHex.caseInsensitiveCompare(storedHex) == .orderedSame {
-                        // pubkey matches the wallet's mnemonic →
-                        // look up the keychain bytes at the expected
-                        // walletId-namespaced account.
+                // Rust derives the key of the stored key's type at the slot
+                // and hands it back only when it is the stored key (its data
+                // is `row.publicKeyData`, whatever form the type stores: a
+                // compressed pubkey, a HASH160, a post-quantum key or its
+                // hash). A type the wallet does not derive (BLS, ML-KEM, a
+                // script hash) is refused, so the diagnostic can neither
+                // confirm nor rule out that the key belongs to this wallet.
+                if let keyType = row.keyTypeEnum {
+                    do {
+                        let derived = try wallet.deriveIdentityAuthKeyAtSlot(
+                            identityIndex: identity.identityIndex,
+                            keyId: kid,
+                            keyType: keyType,
+                            expectedPublicKeyData: row.publicKeyData,
+                            network: network
+                        )
+                        derivedHex = derived.publicKeyHex
+                        // The key is this wallet's → look up the keychain
+                        // bytes at the expected walletId-namespaced account.
                         //
                         // We intentionally DON'T fall back to the
                         // metadata-scan lookup
@@ -226,12 +194,12 @@ enum WalletKeyHealthChecker {
                         // explicitly.
                         let expectedAccount = namespacedKeychainAccount(
                             walletIdHex: walletId.toHexString(),
-                            derivationPath: preview.derivationPath
+                            derivationPath: derived.derivationPath
                         )
                         if let kcBytes = KeychainManager.shared
                             .retrieveKeyData(identifier: expectedAccount)
                         {
-                            if kcBytes == preview.privateKeyData {
+                            if kcBytes == derived.privateKeyData {
                                 status = .healthy
                             } else {
                                 status = .needsRederive(
@@ -243,25 +211,28 @@ enum WalletKeyHealthChecker {
                                 reason: "No new-format Keychain entry (legacy-only entries don't count)"
                             )
                         }
-                    } else if derivedComparableHex == nil {
-                        // A supported type whose comparable form
-                        // couldn't be computed (the HASH160 of the
-                        // derived pubkey came back empty). The key
-                        // can't be matched to this wallet, so it stays
-                        // an orphan as before; only the reason is
-                        // specific.
+                    } catch PlatformWalletError.notFound {
+                        derivedHex = ""
                         status = .orphan(
-                            reason: "Couldn't compute the HASH160 of the derived pubkey to compare with stored \(storedHex.prefix(12))…"
+                            reason: "Stored \(storedHex.prefix(12))… isn't the \(label) key this wallet derives at (\(identity.identityIndex), \(kid))"
                         )
-                    } else {
+                    } catch PlatformWalletError.invalidParameter(let message, _) {
+                        derivedHex = ""
+                        status = .notSupported(
+                            reason: "The wallet does not derive \(label) keys, so this one can't be compared with a derived key: \(message)"
+                        )
+                    } catch {
+                        derivedHex = ""
                         status = .orphan(
-                            reason: "Stored \(storedHex.prefix(12))… doesn't match wallet's derivation \(derivedHex.prefix(12))…"
+                            reason: "Derivation failed: \(error.localizedDescription)"
                         )
                     }
-                } catch {
+                } else {
+                    // A stored type string this build cannot read names no
+                    // type to derive.
                     derivedHex = ""
-                    status = .orphan(
-                        reason: "Derivation failed: \(error.localizedDescription)"
+                    status = .notSupported(
+                        reason: "Key type \(label) can't be read, so it can't be compared with a derived key"
                     )
                 }
 
@@ -327,11 +298,19 @@ enum WalletKeyHealthChecker {
         var failures: [(UInt32, String)] = []
         for key in report.keys {
             guard case .needsRederive = key.status else { continue }
-            let preview: ManagedPlatformWallet.IdentityRegistrationKeyPreview
+            guard let keyType = key.row.keyTypeEnum else {
+                failures.append((key.keyId, "key type \(key.row.keyType) can't be read"))
+                continue
+            }
+            let preview: ManagedPlatformWallet.DerivedIdentityKey
             do {
+                // Only the stored key is re-stored: Rust refuses a derived
+                // key that is not it.
                 preview = try wallet.deriveIdentityAuthKeyAtSlot(
                     identityIndex: report.identityIndex,
                     keyId: key.keyId,
+                    keyType: keyType,
+                    expectedPublicKeyData: key.row.publicKeyData,
                     network: network
                 )
             } catch {
@@ -348,7 +327,7 @@ enum WalletKeyHealthChecker {
                 derivationPath: preview.derivationPath,
                 publicKey: preview.publicKeyHex,
                 publicKeyHash: pubkeyHashHex,
-                keyType: UInt8(key.row.keyType) ?? 0,
+                keyType: keyType.rawValue,
                 purpose: key.purposeRaw,
                 securityLevel: key.securityLevelRaw
             )

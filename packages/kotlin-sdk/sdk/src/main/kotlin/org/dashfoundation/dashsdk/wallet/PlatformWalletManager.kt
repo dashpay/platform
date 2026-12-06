@@ -35,6 +35,7 @@ import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
 import org.dashfoundation.dashsdk.ffi.NativeWalletEventBridge
 import org.dashfoundation.dashsdk.ffi.WalletManagerNative
 import org.dashfoundation.dashsdk.funding.ShieldedProver
+import org.dashfoundation.dashsdk.identity.KeyType
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
 import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
@@ -737,21 +738,22 @@ class PlatformWalletManager(
      * `WalletKeyHealthSheet` (port of the iOS re-derive path in
      * `WalletKeyHealthSheet.swift`, which calls `deriveIdentityAuthKeyAtSlot`).
      *
-     * The derivation slot is read from the PERSISTED `public_keys` row's
-     * derivation breadcrumbs — NEVER from a caller-supplied key id
+     * The derivation slot and key type are read from the PERSISTED
+     * `public_keys` row — NEVER from a caller-supplied key id
      * (dashpay/platform#4060 blocker 1): a wrong index derives a DIFFERENT
-     * valid scalar that round-trips through encrypt/decrypt fine and would
+     * valid key that round-trips through encrypt/decrypt fine and would
      * persist an unusable key. The whole `mnemonic → seed → path → key`
      * derivation runs in Rust via the resolver-keyed FFI
-     * ([IdentityKeyPrivateKeyDeriver], the CLAUDE.md "one allowed exception");
-     * Kotlin only encrypts the returned scalar. Returns the recorded storage
-     * identifier (e.g. `privkey.<pubkeyHex>`), or throws on a
-     * derivation / verification failure.
+     * ([IdentityKeyPrivateKeyDeriver], the CLAUDE.md "one allowed exception"),
+     * by the key's type; Kotlin only encrypts the returned private key.
+     * Returns the recorded storage identifier (e.g. `privkey.<pubkeyHex>`),
+     * or throws on a derivation / verification failure.
      *
      * FORCE-replaces the stored entry (never trusts the shape+fingerprint
-     * usability short-circuit), but first VERIFIES the derived PUBLIC key
-     * equals [publicKeyData] BEFORE persisting — a mismatched slot fails the
-     * repair without storing anything or clearing pending. After the store it
+     * usability short-circuit), but Rust first checks the derived key is the
+     * key whose data is [publicKeyData] BEFORE anything is persisted — a
+     * mismatched slot fails the repair without storing anything or clearing
+     * pending. After the store it
      * VERIFIES the blob with the real-decrypt probe
      * ([WalletStorage.probeIdentityKeyRecoverability]); a blob that does not
      * actually decrypt fails the repair with a typed
@@ -823,28 +825,47 @@ class PlatformWalletManager(
     }
 
     /**
-     * Derive the full keypair at an identity key slot — the add-key path
-     * (AddIdentityKeyView parity): IdentityUpdateTransition rows need the
-     * public half, which the scalar-only derive discards. Lock-free
+     * Derive the identity key of [keyType] at an identity key slot, as the
+     * wallet derives that key type — the add-key path (AddIdentityKeyView
+     * parity, Swift's `ManagedPlatformWallet.deriveIdentityAuthKeyAtSlot`):
+     * IdentityUpdateTransition rows need the key's data. Lock-free
      * (resolver-keyed), suspend on IO. Caller zeroes the private half.
+     *
+     * With [expectedPublicKeyData] (an existing identity key's data) Rust
+     * returns the key only when it is that key and otherwise throws
+     * [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.NotFound].
+     * A key type the wallet does not derive (BLS, ML-KEM, a script hash)
+     * throws as an invalid parameter.
+     *
+     * @return `privateKey to publicKeyData`: the private key in the form the
+     *   key's type signs with (its length depends on the type), and the
+     *   key's data as an identity holds it (the HASH160 for `ECDSA_HASH160`,
+     *   the SHA-256 for `ML_DSA_65_HASH256`).
      */
     suspend fun deriveIdentityKeyPair(
         walletId: ByteArray,
+        keyType: KeyType,
         identityIndex: Int,
         keyIndex: Int,
+        expectedPublicKeyData: ByteArray? = null,
     ): Pair<ByteArray, ByteArray> = teardownGate.op {
         require(identityIndex >= 0) { "identityIndex must be non-negative, got $identityIndex" }
         require(keyIndex >= 0) { "keyIndex must be non-negative, got $keyIndex" }
         val pair = org.dashfoundation.dashsdk.errors.mapNativeErrors {
-            org.dashfoundation.dashsdk.ffi.IdentityNative.deriveIdentityKeyPairWithResolver(
-                network.ffiValue,
-                walletId,
-                mnemonicResolver.nativeHandle,
-                identityIndex,
-                keyIndex,
+            org.dashfoundation.dashsdk.ffi.IdentityNative.deriveIdentityKeyOfTypeWithResolver(
+                networkOrd = network.ffiValue,
+                walletId = walletId,
+                resolverHandle = mnemonicResolver.nativeHandle,
+                keyType = keyType.ffiValue,
+                identityIndex = identityIndex,
+                keyIndex = keyIndex,
+                expectedPublicKeyData = expectedPublicKeyData,
             )
         }
-        check(pair.size == 2) { "keypair derive returned ${pair.size} elements" }
+        if (pair.size != 2) {
+            pair.firstOrNull()?.fill(0)
+            error("key derive returned ${pair.size} elements")
+        }
         pair[0] to pair[1]
     }
 

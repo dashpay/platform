@@ -116,7 +116,7 @@ import java.util.concurrent.Executors
  *   `null` (the production default) creates a dedicated owned executor
  *   that [close] shuts down. Tests inject their own dispatcher, which the
  *   handler never closes.
- * @param privateKeyDeriver derives + persists the 32-byte private half of
+ * @param privateKeyDeriver derives + persists the private half of
  *   an identity key when the persist callback carries a derivation
  *   breadcrumb. `null` (the default) keeps every key watch-only — the
  *   pre-item-1 behavior — so unit tests and watch-only wallets need no
@@ -3400,7 +3400,7 @@ class PlatformWalletPersistenceHandler(
         // Item 1 — private-key persistence (the CLAUDE.md "one allowed
         // exception" shape). The `IdentityKeyEntryFFI` payload carries only
         // a derivation breadcrumb (`wallet_id` + `identity_index` +
-        // `key_index`), NOT the 32-byte scalar. Swift's handler re-derives
+        // `key_index`), NOT the private key. Swift's handler re-derives
         // inline (retrieveMnemonic → seed → path → derive → store), which
         // is exactly the multi-step pipeline `packages/kotlin-sdk/CLAUDE.md`
         // forbids in the language layer. We do NOT replicate it: a single
@@ -3413,7 +3413,7 @@ class PlatformWalletPersistenceHandler(
         // buffered) row. The deriver uses a wallet-manager-lock-free Rust
         // derive: this callback fires while platform-wallet holds the
         // wallet-manager write lock, so any derive that re-locks it would
-        // deadlock (see IdentityNative.deriveIdentityPrivateKeyWithResolver).
+        // deadlock (see IdentityNative.deriveIdentityKeyOfTypeWithResolver).
         // Skip the derive entirely when the wallet is gone from Room and
         // has no round open — the state after a wallet wipe. This check
         // and the wipe both run under [callbackExclusion], so it's
@@ -5642,32 +5642,34 @@ class PlatformWalletPersistenceHandler(
                     "the key remains unusable and pending state is left intact",
             )
 
-        // BLOCKER 1: read the derivation indices (and the DPP key type, so the
-        // deriver's ownership check interprets publicKeyData correctly for
-        // HASH160-typed keys — dashpay/platform#4183 review) from the persisted
-        // row, never from the caller. A row lacking breadcrumbs cannot be
-        // safely repaired (we would have to guess the slot), so fail WITHOUT
-        // clearing pending.
+        // BLOCKER 1: read the derivation indices and the DPP key type (Rust
+        // derives the key as the wallet derives that type and checks it is the
+        // key) from the persisted row, never from the caller. A row lacking
+        // breadcrumbs, or whose key type does not read back, cannot be safely
+        // repaired (we would have to guess the slot or the type), so fail
+        // WITHOUT clearing pending.
         val breadcrumbs = database.publicKeyDao().getByPublicKeyData(publicKeyData)
             .firstNotNullOfOrNull { row ->
                 val identityIndex = row.derivationIdentityIndex
                 val keyIndex = row.derivationKeyIndex
-                if (identityIndex != null && keyIndex != null) {
-                    Triple(identityIndex, keyIndex, row.keyType.toIntOrNull() ?: 0)
+                val keyType = row.keyType.toIntOrNull()
+                if (identityIndex != null && keyIndex != null && keyType != null) {
+                    Triple(identityIndex, keyIndex, keyType)
                 } else {
                     null
                 }
             } ?: throw DashSdkError.PlatformWallet.SigningKeyUnavailable(
                 "cannot repair identity key $pubkeyHex: no derivation breadcrumbs are " +
                     "persisted for it (derivationIdentityIndex/derivationKeyIndex are " +
-                    "null) — the correct slot is unknown; pending state left intact",
+                    "null, or its key type does not read back) — the correct slot is " +
+                    "unknown; pending state left intact",
             )
         val (identityIndex, keyIndex, keyType) = breadcrumbs
 
         // force = true routes through WalletStorage.replacePrivateKey and, in
-        // the production deriver, derives the KEYPAIR and verifies the derived
-        // public key equals publicKeyData (HASH160-hashed first for HASH160 key
-        // types) BEFORE any store — a mismatch throws
+        // the production deriver, derives the key of the row's type with
+        // publicKeyData as the expected data, so Rust refuses a key that is
+        // not this one BEFORE any store — a mismatch throws
         // IdentityKeyDerivationMismatchException here, so nothing below runs
         // and pending is never cleared (BLOCKER 1).
         val storageIdentifier = deriver.deriveAndStore(
@@ -6101,7 +6103,7 @@ class PlatformWalletPersistenceHandler(
  * [PlatformWalletPersistenceHandler.onPersistIdentityKeyUpsert].
  *
  * The persist callback carries only a derivation breadcrumb; this
- * collaborator turns that into the ready 32-byte scalar (via a single
+ * collaborator turns that into the ready private key (via a single
  * Rust FFI entry point — no derivation logic in Kotlin) and encrypts it
  * into Keystore-backed storage. Injected so the handler stays free of
  * native/Keystore coupling and unit tests can supply a fake.
@@ -6112,26 +6114,28 @@ class PlatformWalletPersistenceHandler(
  */
 interface PrivateKeyDeriver {
     /**
-     * Derive the 32-byte scalar for the identity key at
+     * Derive the private key of the identity key of [keyType] at
      * ([identityIndex], [keyIndex]) on the wallet named by [walletId] and
      * store it under the key's public-key hex — ATOMICALLY with the
      * "did this already exist" check ([DerivedKeyStoreResult.wasNewlyCreated]),
      * so a sibling wallet's concurrent store of the same alias can't land
      * between a separate check and this store and be mis-classified.
      * Returns `null` if the key could not be derived/stored (leaving it
-     * watch-only).
+     * watch-only), or throws: the persist callback treats both alike, and
+     * the repair path propagates the throw. A key Rust derives at the slot
+     * that is not the key whose data is [publicKeyData] is never stored; the
+     * production deriver throws
+     * [org.dashfoundation.dashsdk.security.IdentityKeyDerivationMismatchException]
+     * for it.
      *
-     * @param publicKeyData the on-chain public-key data — the compressed
-     *   pubkey, or the 20-byte HASH160 for a HASH160 key type — used as the
-     *   storage key so the signer can locate the scalar.
-     * @param keyType the DPP `KeyType` discriminant of this key. Only the
-     *   [force] repair path consults it: it tells the pubkey-ownership check
-     *   whether [publicKeyData] is the raw derived pubkey or its HASH160, so a
-     *   HASH160-type key (`ECDSA_HASH160` = 2, `EDDSA_25519_HASH160` = 4) is
-     *   verified by hashing the derived pubkey rather than comparing raw bytes
-     *   that can never match (dashpay/platform#4183 review). Defaults to
-     *   `ECDSA_SECP256K1` (0) for the non-repair store path, which does no
-     *   pubkey comparison.
+     * @param publicKeyData the key's data as the identity holds it (the
+     *   compressed pubkey, its 20-byte HASH160, a post-quantum public key or
+     *   its hash) — the storage key the signer locates the private key by,
+     *   and the data Rust checks the derived key against.
+     * @param keyType the DPP `KeyType` discriminant of this key, read from
+     *   the key's row: Rust derives the key as the wallet derives that type
+     *   (the ECDSA identity path, or the hardened tree for a post-quantum
+     *   signature type), on both the store and the [force] repair path.
      * @param force when true, skip the "already usable" short-circuit and
      *   REPLACE the stored entry unconditionally — the repair path
      *   (dashpay/platform#4060 finding 6), where a shape+fingerprint-valid
@@ -6144,7 +6148,7 @@ interface PrivateKeyDeriver {
         publicKeyData: ByteArray,
         identityIndex: Int,
         keyIndex: Int,
-        keyType: Int = 0,
+        keyType: Int,
         force: Boolean = false,
     ): DerivedKeyStoreResult?
 

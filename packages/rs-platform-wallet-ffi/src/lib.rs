@@ -32,6 +32,7 @@ pub mod derivation;
 pub mod derive_and_persist_callbacks;
 pub mod derive_connect_key;
 pub mod derive_identity_key_at_slot;
+pub mod derive_identity_key_of_type;
 pub mod document;
 pub mod dpns;
 pub mod dpns_marketplace;
@@ -101,6 +102,7 @@ pub mod shielded_token_pools;
 pub mod shielded_types;
 #[cfg(feature = "shielded")]
 pub mod shielded_wallet_drain;
+pub mod sign_with_identity_key_at_path;
 pub mod sign_with_mnemonic_resolver;
 pub mod spv;
 #[cfg(test)]
@@ -141,6 +143,7 @@ pub use derivation::*;
 pub use derive_and_persist_callbacks::*;
 pub use derive_connect_key::*;
 pub use derive_identity_key_at_slot::*;
+pub use derive_identity_key_of_type::*;
 pub use document::*;
 pub use dpns::*;
 pub use dpns_marketplace::*;
@@ -200,6 +203,7 @@ pub use shielded_token_pools::*;
 pub use shielded_types::*;
 #[cfg(feature = "shielded")]
 pub use shielded_wallet_drain::*;
+pub use sign_with_identity_key_at_path::*;
 pub use sign_with_mnemonic_resolver::*;
 pub use spv::*;
 pub use token_persistence::*;

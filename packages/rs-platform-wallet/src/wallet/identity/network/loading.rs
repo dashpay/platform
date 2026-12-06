@@ -4,7 +4,6 @@ use dpp::identity::accessors::IdentityGettersV0;
 
 use dpp::identity::Identity;
 use dpp::prelude::Identifier;
-use key_wallet::bip32::ExtendedPrivKey;
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
@@ -39,22 +38,23 @@ pub(crate) enum FoldStoreFailure {
 ///   `Wallet` key material (the historical path). Only valid for wallets
 ///   that actually hold a private key in memory
 ///   (`WalletType::Mnemonic` / `Seed` / `ExtendedPrivKey`).
-/// - [`LoadKeyHashSource::Master`] derives from a master
-///   `ExtendedPrivKey` the caller resolved from the wallet's mnemonic on
-///   demand. This is the path the iOS Keychain-backed
-///   `WalletType::ExternalSignable` shape uses: its seed lives outside
-///   the in-process wallet manager, so the resident-wallet derive would
-///   fail with `External signable wallet has no private key`.
+/// - [`LoadKeyHashSource::Seed`] derives from the wallet's BIP39 seed,
+///   which the caller resolved from the wallet's mnemonic on demand. This
+///   is the path the iOS Keychain-backed `WalletType::ExternalSignable`
+///   shape uses: its seed lives outside the in-process wallet manager, so
+///   the resident-wallet derive would fail with
+///   `External signable wallet has no private key`. The seed also gives
+///   the found identity's post-quantum keys their breadcrumbs.
 enum LoadKeyHashSource<'a> {
     /// Derive the probe hash from the in-memory wallet under a read lock
     /// on the shared `WalletManager`.
     ResidentWallet,
-    /// Derive the probe hash from this master xpriv (pure, no lock).
-    Master(&'a ExtendedPrivKey),
+    /// Derive the probe hash from this BIP39 seed (pure, no lock).
+    Seed(&'a [u8; 64]),
 }
 
 /// Where the load probe's MASTER auth pubkey hash is derived from,
-/// resolved to a concrete `Wallet` / `master` once the read lock has
+/// resolved to a concrete `Wallet` / seed once the read lock has
 /// pinned the resident key material. This is the lock-free,
 /// `IdentityWallet`-free core of the key-hash-source selection so it can
 /// be exercised by a real unit test (the surrounding async Platform
@@ -64,12 +64,12 @@ enum LoadKeyHashSource<'a> {
 ///   `Wallet`; the derive reads its resident key material and fails for
 ///   `WalletType::ExternalSignable` with
 ///   `External signable wallet has no private key`.
-/// - [`ResolvedLoadKeyHashSource::Master`] carries a resolved master
-///   xpriv; the derive is a pure secp256k1 pass that works for
+/// - [`ResolvedLoadKeyHashSource::Seed`] carries a resolved BIP39 seed;
+///   the derive is a pure secp256k1 pass that works for
 ///   `ExternalSignable` wallets too.
 enum ResolvedLoadKeyHashSource<'a> {
     ResidentWallet(&'a key_wallet::wallet::Wallet),
-    Master(&'a ExtendedPrivKey),
+    Seed(&'a [u8; 64]),
 }
 
 /// Derive the 20-byte MASTER auth pubkey hash that probes
@@ -77,26 +77,27 @@ enum ResolvedLoadKeyHashSource<'a> {
 /// derive path from `source`.
 ///
 /// Factored out of [`IdentityWallet::load_identity_by_index_inner`] so
-/// the resident-wallet-vs-master branch is a single pure function: the
+/// the resident-wallet-vs-seed branch is a single pure function: the
 /// inner method resolves the read lock + network, then calls this; the
 /// unit tests call it directly. The resident path fails for
 /// `WalletType::ExternalSignable` (the seed lives outside the in-process
-/// wallet — iOS Keychain), which is the exact bug the master path fixes.
+/// wallet — iOS Keychain), which is the exact bug the seed path fixes.
 fn derive_load_probe_hash(
     source: ResolvedLoadKeyHashSource<'_>,
     network: key_wallet::Network,
     identity_index: u32,
 ) -> Result<[u8; 20], PlatformWalletError> {
     use super::identity_handle::{
-        derive_identity_auth_key_hash, derive_identity_auth_key_hash_from_master, MASTER_KEY_INDEX,
+        derive_identity_auth_key_hash, derive_identity_auth_key_hash_from_master,
+        master_key_from_seed, MASTER_KEY_INDEX,
     };
 
     match source {
         ResolvedLoadKeyHashSource::ResidentWallet(wallet) => {
             derive_identity_auth_key_hash(wallet, network, identity_index, MASTER_KEY_INDEX)
         }
-        ResolvedLoadKeyHashSource::Master(master) => derive_identity_auth_key_hash_from_master(
-            master,
+        ResolvedLoadKeyHashSource::Seed(seed) => derive_identity_auth_key_hash_from_master(
+            &master_key_from_seed(network, seed)?,
             network,
             identity_index,
             MASTER_KEY_INDEX,
@@ -129,7 +130,7 @@ impl IdentityWallet {
     /// Keychain-backed `WalletType::ExternalSignable` shape — whose seed
     /// lives outside the in-process wallet manager — this would fail with
     /// `External signable wallet has no private key`; use
-    /// [`Self::load_identity_by_index_from_master`] instead.
+    /// [`Self::load_identity_by_index_from_seed`] instead.
     pub async fn load_identity_by_index(
         &self,
         identity_index: u32,
@@ -138,40 +139,39 @@ impl IdentityWallet {
             .await
     }
 
-    /// Master-xpriv variant of [`Self::load_identity_by_index`]: run the
-    /// identical Platform unique-hash lookup / identity-folding /
-    /// DPNS-enrichment logic, but derive the probe's MASTER auth pubkey
-    /// hash from the supplied master `ExtendedPrivKey` instead of from
-    /// the in-memory wallet.
+    /// Seed variant of [`Self::load_identity_by_index`]: run the identical
+    /// Platform unique-hash lookup / identity-folding / DPNS-enrichment
+    /// logic, but derive the probe's MASTER auth pubkey hash, and the found
+    /// keys' breadcrumb candidates, from the supplied BIP39 seed instead of
+    /// from the in-memory wallet.
     ///
     /// This is the path the iOS Keychain-backed
     /// `WalletType::ExternalSignable` wallets must take: their seed lives
     /// outside the in-process wallet manager, so
     /// [`Self::load_identity_by_index`]'s resident-wallet derive fails
     /// with `External signable wallet has no private key`. The caller
-    /// resolves the wallet's mnemonic into `master` on demand (see the
-    /// FFI resolver path) and hands it in here; the derivation goes
-    /// through the same [`derive_identity_auth_key_hash_from_master`]
-    /// the registration / discovery paths use, so a load derives exactly
-    /// the key material a key-resident wallet would.
+    /// resolves the wallet's mnemonic into `seed` on demand (see the FFI
+    /// resolver path) and hands it in here; the probe goes through the
+    /// same [`derive_identity_auth_key_hash_from_master`] the registration
+    /// / discovery paths use, so a load derives exactly the key material a
+    /// key-resident wallet would.
     ///
-    /// `master` must be the BIP-32 master node for this wallet on its
-    /// network (`ExtendedPrivKey::new_master(network, mnemonic.to_seed(""))`),
-    /// same as [`Self::discover_from_master`].
-    pub async fn load_identity_by_index_from_master(
+    /// `seed` is the wallet's BIP39 seed (`mnemonic.to_seed("")`), same as
+    /// [`Self::discover_from_seed`].
+    pub async fn load_identity_by_index_from_seed(
         &self,
         identity_index: u32,
-        master: &ExtendedPrivKey,
+        seed: &[u8; 64],
     ) -> Result<Option<Identity>, PlatformWalletError> {
-        self.load_identity_by_index_inner(identity_index, LoadKeyHashSource::Master(master))
+        self.load_identity_by_index_inner(identity_index, LoadKeyHashSource::Seed(seed))
             .await
     }
 
     /// Shared body for [`Self::load_identity_by_index`] and
-    /// [`Self::load_identity_by_index_from_master`]. The only thing the
+    /// [`Self::load_identity_by_index_from_seed`]. The only thing the
     /// two callers vary is `source`, which decides how the probe's
     /// MASTER auth pubkey hash is derived (in-memory wallet under a read
-    /// lock, vs. a resolved master xpriv). Everything downstream — the
+    /// lock, vs. a resolved seed). Everything downstream — the
     /// Platform unique-hash lookup, identity folding, derivation
     /// breadcrumb, and DPNS enrichment — is identical, so it lives here
     /// once.
@@ -189,7 +189,7 @@ impl IdentityWallet {
         // Derive the MASTER auth pubkey hash for this identity index from
         // whichever source the caller picked. The read lock is only
         // needed for the wallet-internal derive (it reads the resident
-        // key material); the master derive is a pure, lock-free
+        // key material); the seed derive is a pure, lock-free
         // secp256k1 pass. The actual branch lives in the pure,
         // unit-testable `derive_load_probe_hash` helper, which probes
         // `MASTER_KEY_INDEX` (not a hardcoded `0`) so loading and the
@@ -201,15 +201,15 @@ impl IdentityWallet {
                 .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
             let network = wallet.network;
             // For the resident-wallet path the derive borrows `wallet`'s
-            // key material; for the master path the `wallet` borrow is
+            // key material; for the seed path the `wallet` borrow is
             // only used to read the (non-secret) network tag above and
-            // the resolved master does the work. Both run under the same
+            // the resolved seed does the work. Both run under the same
             // read lock — no extra lock juggling.
             let resolved = match source {
                 LoadKeyHashSource::ResidentWallet => {
                     ResolvedLoadKeyHashSource::ResidentWallet(wallet)
                 }
-                LoadKeyHashSource::Master(master) => ResolvedLoadKeyHashSource::Master(master),
+                LoadKeyHashSource::Seed(seed) => ResolvedLoadKeyHashSource::Seed(seed),
             };
             (
                 derive_load_probe_hash(resolved, network, identity_index)?,
@@ -248,7 +248,7 @@ impl IdentityWallet {
                 identity_index,
                 network,
                 match source {
-                    LoadKeyHashSource::Master(master) => Some(master),
+                    LoadKeyHashSource::Seed(seed) => Some(seed),
                     LoadKeyHashSource::ResidentWallet => None,
                 },
             )
@@ -622,26 +622,32 @@ mod tests {
             .expect("from_mnemonic should build a Mnemonic wallet")
     }
 
+    /// The BIP39 seed of [`TEST_MNEMONIC`], from which the resident wallet's
+    /// master node is built.
+    fn test_seed() -> zeroize::Zeroizing<[u8; 64]> {
+        Mnemonic::from_phrase(TEST_MNEMONIC)
+            .expect("valid English test mnemonic")
+            .to_seed("")
+    }
+
     /// The BIP-32 master node for [`TEST_MNEMONIC`] on `network` — the
     /// same node `derive_extended_private_key` reconstructs internally.
     fn master_for(network: Network) -> ExtendedPrivKey {
-        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid English test mnemonic");
-        let seed = mnemonic.to_seed("");
-        ExtendedPrivKey::new_master(network, &*seed).expect("master xpriv from test seed")
+        ExtendedPrivKey::new_master(network, &*test_seed()).expect("master xpriv from test seed")
     }
 
-    /// The loading probe's resident-wallet and master derive sources
+    /// The loading probe's resident-wallet and seed derive sources
     /// must yield the SAME 20-byte hash at the slot loading actually
     /// probes (`MASTER_KEY_INDEX`), for both networks and several
     /// identity indices. This is the core correctness guarantee: a load
-    /// driven through the resolved master probes exactly the on-chain
+    /// driven through the resolved seed probes exactly the on-chain
     /// pubkey-hash a key-resident wallet would, so both entry points
     /// resolve the same identity.
     #[test]
     fn load_probe_master_matches_resident_across_networks_and_indices() {
         for network in [Network::Mainnet, Network::Testnet] {
             let wallet = mnemonic_wallet(network);
-            let master = master_for(network);
+            let seed = test_seed();
 
             for identity_index in 0..6u32 {
                 let resident = derive_load_probe_hash(
@@ -651,16 +657,16 @@ mod tests {
                 )
                 .expect("resident-wallet load probe should succeed for a Mnemonic wallet");
 
-                let from_master = derive_load_probe_hash(
-                    ResolvedLoadKeyHashSource::Master(&master),
+                let from_seed = derive_load_probe_hash(
+                    ResolvedLoadKeyHashSource::Seed(&seed),
                     network,
                     identity_index,
                 )
-                .expect("master load probe should succeed");
+                .expect("seed load probe should succeed");
 
                 assert_eq!(
-                    resident, from_master,
-                    "master-based load probe must equal resident-wallet probe \
+                    resident, from_seed,
+                    "seed-based load probe must equal resident-wallet probe \
                      (network={network:?}, identity_index={identity_index})"
                 );
 
@@ -689,14 +695,15 @@ mod tests {
     /// `External signable wallet has no private key` (its seed lives
     /// outside the in-process wallet — the exact failure
     /// `load_identity_by_index` surfaced for app wallets), while the
-    /// master-based load probe SUCCEEDS for the same slot and yields the
+    /// seed-based load probe SUCCEEDS for the same slot and yields the
     /// byte-identical hash a key-resident `WalletType::Mnemonic` wallet
     /// produces — across both Mainnet and Testnet and a few identity
     /// indices.
     #[test]
-    fn external_signable_load_probe_errors_but_master_succeeds() {
+    fn external_signable_load_probe_errors_but_seed_succeeds() {
         for network in [Network::Mainnet, Network::Testnet] {
             let master = master_for(network);
+            let seed = test_seed();
 
             for identity_index in 0..3u32 {
                 // Reference hash from a key-resident wallet at the
@@ -728,23 +735,23 @@ mod tests {
                     "error should be the External-signable no-private-key failure, got: {msg}"
                 );
 
-                // The master-based load probe succeeds for the same slot
+                // The seed-based load probe succeeds for the same slot
                 // and matches the key-resident reference hash — this is
                 // the loading fix.
-                let from_master = derive_load_probe_hash(
-                    ResolvedLoadKeyHashSource::Master(&master),
+                let from_seed = derive_load_probe_hash(
+                    ResolvedLoadKeyHashSource::Seed(&seed),
                     network,
                     identity_index,
                 )
-                .expect("master load probe must succeed where the resident probe failed");
+                .expect("seed load probe must succeed where the resident probe failed");
                 assert_eq!(
-                    from_master, expected,
-                    "master load probe on an ExternalSignable wallet must reproduce the \
+                    from_seed, expected,
+                    "seed load probe on an ExternalSignable wallet must reproduce the \
                      key-resident hash for the same slot \
                      (network={network:?}, identity_index={identity_index})"
                 );
 
-                // Sanity: the master load probe is byte-identical to the
+                // Sanity: the seed load probe is byte-identical to the
                 // `_from_master` helper the discovery scan uses at the
                 // same slot — loading and discovery never drift.
                 let discovery_hash = derive_identity_auth_key_hash_from_master(
@@ -755,8 +762,8 @@ mod tests {
                 )
                 .expect("discovery-shaped master hash should succeed");
                 assert_eq!(
-                    from_master, discovery_hash,
-                    "load master probe must equal the discovery master probe at the same slot"
+                    from_seed, discovery_hash,
+                    "load seed probe must equal the discovery master probe at the same slot"
                 );
             }
         }
@@ -813,7 +820,7 @@ mod tests {
 
         let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
         let probe =
-            derive_load_probe_hash(ResolvedLoadKeyHashSource::Master(&master), network, 0).unwrap();
+            derive_load_probe_hash(ResolvedLoadKeyHashSource::Seed(&SEED), network, 0).unwrap();
         sdk.mock()
             .expect_fetch(PublicKeyHash(probe), Some(on_chain))
             .await
@@ -834,7 +841,7 @@ mod tests {
 
         wallet
             .identity()
-            .load_identity_by_index_from_master(0, &master)
+            .load_identity_by_index_from_seed(0, &SEED)
             .await
             .unwrap()
             .expect("the identity at index 0 is found");
@@ -888,10 +895,9 @@ mod tests {
 
         const SEED: [u8; 64] = [7; 64];
         let network = Network::Testnet;
-        let master = ExtendedPrivKey::new_master(network, &SEED).unwrap();
         let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
         let probe =
-            derive_load_probe_hash(ResolvedLoadKeyHashSource::Master(&master), network, 0).unwrap();
+            derive_load_probe_hash(ResolvedLoadKeyHashSource::Seed(&SEED), network, 0).unwrap();
         sdk.mock()
             .expect_fetch(PublicKeyHash(probe), None::<Identity>)
             .await
@@ -919,7 +925,7 @@ mod tests {
             "re-created under the same id"
         );
 
-        let result = stale.load_identity_by_index_from_master(0, &master).await;
+        let result = stale.load_identity_by_index_from_seed(0, &SEED).await;
 
         assert!(
             matches!(result, Err(PlatformWalletError::WalletNotFound(_))),
