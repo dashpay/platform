@@ -80,7 +80,7 @@ impl TryFrom<&[u8]> for PlatformAddressWasm {
     type Error = WasmDppError;
 
     fn try_from(value: &[u8]) -> Result<Self, Self::Error> {
-        PlatformAddress::from_bytes(value)
+        PlatformAddress::from_bytes_exact(value)
             .map(PlatformAddressWasm)
             .map_err(|e| WasmDppError::invalid_argument(e.to_string()))
     }

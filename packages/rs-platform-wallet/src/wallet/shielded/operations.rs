@@ -98,8 +98,9 @@ use dpp::shielded::builder::{
     build_shielded_transfer_transition, build_shielded_withdrawal_transition,
     build_token_purchase_from_shielded_pool_transition,
     build_token_shielded_transfer_with_shielded_fee_transition,
-    build_token_unshield_with_shielded_fee_transition, build_unshield_transition, OrchardProver,
-    ShieldedFeePayer, SpendableNote, TokenPoolSpender,
+    build_token_unshield_with_shielded_fee_transition, build_unshield_transition,
+    check_unshield_output_address, OrchardProver, ShieldedFeePayer, SpendableNote,
+    TokenPoolSpender,
 };
 use dpp::shielded::{compute_minimum_shielded_fee, compute_shielded_identity_balance_write_fee};
 use dpp::state_transition::proof_result::StateTransitionProofResult;
@@ -3710,6 +3711,10 @@ pub async fn unshield_with_plan<S: ShieldedStore, P: OrchardProver>(
 
     // One protocol version selects, checks the plan and builds: the SDK's may move meanwhile.
     let platform_version = sdk.version();
+    // Before any note is reserved or any anchor read: an unshield to an address type this
+    // version does not have is not built (dpp says why), so say that rather than a later error.
+    check_unshield_output_address(to_address, platform_version)
+        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
     // Reserve against the 2-action floor: Orchard's BundleType::DEFAULT pads single-spend
     // bundles to 2 actions, and the builder prices the fee at spends.len().max(2). Reserving
     // for 1 would under-fee a single-note transition and the builder would reject it locally.

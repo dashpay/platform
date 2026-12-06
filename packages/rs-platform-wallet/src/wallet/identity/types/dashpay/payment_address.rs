@@ -108,7 +108,15 @@ pub fn profile_payment_address_from_string(
             ensure_bech32m_network(text, network).map_err(&invalid)?;
             let address =
                 PlatformAddress::from_bech32m_string(text).map_err(|e| invalid(e.to_string()))?;
-            Ok(address.to_bytes())
+            let bytes = address.to_bytes();
+            // The profile publishes the 21-byte P2PKH and P2SH forms alone (DashPay v3), so a
+            // post-quantum address is refused here, where it is entered, rather than at save.
+            if !valid_transparent_payment_address(&bytes) {
+                return Err(invalid(
+                    "only P2PKH and P2SH addresses can be published".into(),
+                ));
+            }
+            Ok(bytes)
         }
         ProfilePaymentAddressKind::Shielded => shielded_from_string(text, network, &invalid),
     }
@@ -300,6 +308,25 @@ mod tests {
                 Network::Testnet
             ),
             Some(text)
+        );
+    }
+
+    /// DashPay v3 publishes a 21-byte P2PKH or P2SH Platform address, so a post-quantum one is
+    /// refused when it is entered, not accepted and then refused when the profile is saved.
+    #[test]
+    fn should_refuse_a_post_quantum_platform_address_when_it_is_entered() {
+        let text = PlatformAddress::P2pqkh([7; 32]).to_bech32m_string(Network::Testnet);
+        let error = profile_payment_address_from_string(
+            ProfilePaymentAddressKind::Platform,
+            &text,
+            Network::Testnet,
+        )
+        .expect_err("a P2PQKH address cannot be published");
+        assert!(
+            error
+                .to_string()
+                .contains("only P2PKH and P2SH addresses can be published"),
+            "{error}"
         );
     }
 

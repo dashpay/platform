@@ -73,7 +73,7 @@ pub use token_pool_paid::{
 pub use token_shield::build_token_shield_transition;
 pub use token_shielded_transfer::build_token_shielded_transfer_transition;
 pub use token_unshield::build_token_unshield_transition;
-pub use unshield::build_unshield_transition;
+pub use unshield::{build_unshield_transition, check_unshield_output_address};
 
 // Prove-then-assemble form of the external-signer `ShieldFromAssetLock` builder, for proving
 // while the asset lock's InstantSend lock is still awaited.

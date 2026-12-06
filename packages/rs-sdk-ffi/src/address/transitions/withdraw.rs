@@ -197,7 +197,7 @@ unsafe fn dash_sdk_address_withdraw_funds_inner(
         }
 
         let address_bytes = std::slice::from_raw_parts(input.address, input.address_len);
-        let address = match PlatformAddress::from_bytes(address_bytes) {
+        let address = match PlatformAddress::from_bytes_exact(address_bytes) {
             Ok(addr) => addr,
             Err(e) => {
                 return DashSDKResult::error(DashSDKError::new(
@@ -232,7 +232,7 @@ unsafe fn dash_sdk_address_withdraw_funds_inner(
     let change_output: Option<(PlatformAddress, Credits)> =
         if !change_address.is_null() && change_address_len > 0 {
             let change_bytes = std::slice::from_raw_parts(change_address, change_address_len);
-            match PlatformAddress::from_bytes(change_bytes) {
+            match PlatformAddress::from_bytes_exact(change_bytes) {
                 Ok(addr) => {
                     // For change output, we don't know the amount upfront (it's calculated by the SDK)
                     // So we pass 0 and let the SDK calculate it
