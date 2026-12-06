@@ -54,8 +54,9 @@ function exportHDWallet(outputType) {
       if (!this.HDPrivateKey) throw new Error('No PrivateKey to export');
       return this.HDPrivateKey.toString();
     case 'seed': {
-      // The 64 byte BIP39 seed the HD root was made from, as hex: a wallet made from it
-      // (`new Wallet({ seed })`) restores the post-quantum identity keys too
+      // The 64 byte BIP39 seed the HD root was made from, as hex: a wallet made from it on the
+      // original network (`new Wallet({ seed, network })`) restores the post-quantum identity
+      // keys too. The seed carries no network, so the caller keeps the network with it.
       const seed = bip39SeedOf(this);
       if (!seed) throw new Error('Wallet has no BIP39 seed: it was not made from a mnemonic or a seed');
       return seed.toString('hex');
