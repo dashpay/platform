@@ -17,6 +17,8 @@ use crate::data_contract::document_type::class_methods::try_from_schema::validat
 use crate::data_contract::document_type::class_methods::try_from_schema::{
     schema_not_read, ContractDefinitions,
 };
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::definition::first_expanded_definitions_size_error;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::serialized_version::CompiledSizeFloorBudget;
 use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
@@ -56,6 +58,19 @@ impl DocumentType {
             return Err(consensus_or_protocol_data_contract_error(
                 DocumentTypesAreMissingError::new(data_contract_id).into(),
             ));
+        }
+
+        // Before anything of the definitions is built: what the document types are built from,
+        // every reference to a definition written out, is held to its cap
+        #[cfg(feature = "validation")]
+        if full_validation {
+            if let Some(error) = first_expanded_definitions_size_error(
+                document_definitions,
+                definitions,
+                platform_version,
+            )? {
+                return Err(ProtocolError::ConsensusError(Box::new(error)));
+            }
         }
 
         // A build without the rules of registration applies none of them: it refuses to
