@@ -291,7 +291,8 @@ struct QueryCategoryDetailView: View {
                 QueryDefinition(name: "getTokenDirectPurchasePrices", label: "Get Token Direct Purchase Prices", description: "Get direct purchase prices for tokens"),
                 QueryDefinition(name: "getTokenContractInfo", label: "Get Token Contract Info", description: "Get information about a token contract"),
                 QueryDefinition(name: "getTokenPerpetualDistributionLastClaim", label: "Get Token Perpetual Distribution Last Claim", description: "Get last claim information for perpetual distribution"),
-                QueryDefinition(name: "getTokenTotalSupply", label: "Get Token Total Supply", description: "Get total supply of a token")
+                QueryDefinition(name: "getTokenTotalSupply", label: "Get Token Total Supply", description: "Get total supply of a token"),
+                QueryDefinition(name: "getTokenPreProgrammedDistributions", label: "Get Token Pre-Programmed Distributions", description: "Get a token's pre-programmed distributions, paginated")
             ]
 
         case .group:

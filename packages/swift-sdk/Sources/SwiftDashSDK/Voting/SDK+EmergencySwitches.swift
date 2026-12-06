@@ -1,0 +1,200 @@
+import Foundation
+import DashSDKFFI
+
+// MARK: - Emergency switches (protocol version 16)
+//
+// Thin bridges over the `dash_sdk_emergency_switch*` functions of
+// `rs-sdk-ffi`, which call `dash_sdk::platform::emergency_switches`. rs-sdk
+// and Platform decide everything: which switches exist, who may flip one,
+// how often, and what a flip does. These wrappers marshal arguments in and
+// decode the JSON out. Every string goes to C through
+// ``withDecisionProposalCString(_:field:invalid:_:)``, which refuses one
+// with an embedded NUL, and every result is consumed by
+// `DecisionProposalFFI`, which frees what the FFI allocated.
+//
+// Every read and the vote park their thread inside Rust until DAPI answers,
+// so they run on the shared Platform query queue
+// (``SDK/performBlockingQuery(_:)``) and the caller only awaits.
+
+extension SDK {
+
+    // MARK: - Reads
+
+    /// Where every emergency switch that exists at the SDK's protocol
+    /// version stands, in id order; empty below protocol version 16
+    /// (`dash_sdk_emergency_switches_get`). A switch nobody has voted on is
+    /// listed with the default status.
+    public nonisolated func emergencySwitches() async throws -> [EmergencySwitchStatus] {
+        try await performBlockingQuery { handle in
+            let result = dash_sdk_emergency_switches_get(handle)
+            guard let json = try DecisionProposalFFI.consumeString(result) else {
+                throw SDKError.internalError("dash_sdk_emergency_switches_get returned no data")
+            }
+            return try DecisionProposalJSON.decode([EmergencySwitchStatus].self, from: json)
+        }
+    }
+
+    /// One page of the evonodes' flips of an emergency switch, in
+    /// pro_tx_hash order (`dash_sdk_emergency_switch_flips_get`).
+    ///
+    /// - Parameters:
+    ///   - emergencySwitch: The switch's camelCase name, as
+    ///     ``EmergencySwitchStatus/emergencySwitch`` writes it.
+    ///   - startAfterProTxHash: The 32-byte **wire-order** pro_tx_hash of the
+    ///     last flip of the previous page
+    ///     (``EmergencySwitchFlip/proTxHashBytes``); `nil` for the first page.
+    ///   - limit: The most flips to return; `nil` for the SDK's default.
+    /// - Returns: The page; one shorter than `limit` is the last.
+    public nonisolated func emergencySwitchFlips(
+        emergencySwitch: String,
+        startAfterProTxHash: Data? = nil,
+        limit: UInt16? = nil
+    ) async throws -> [EmergencySwitchFlip] {
+        // The FFI reads exactly 32 bytes through the pointer.
+        if let startAfterProTxHash, startAfterProTxHash.count != 32 {
+            throw SDKError.invalidParameter("startAfterProTxHash must be exactly 32 bytes")
+        }
+        return try await performBlockingQuery { handle in
+            let result = try withDecisionProposalCString(
+                emergencySwitch, field: "emergencySwitch", invalid: SDKError.invalidParameter
+            ) { switchPtr in
+                if let startAfterProTxHash {
+                    return startAfterProTxHash.withUnsafeBytes { proTxPtr in
+                        dash_sdk_emergency_switch_flips_get(
+                            handle,
+                            switchPtr,
+                            proTxPtr.bindMemory(to: UInt8.self).baseAddress,
+                            limit ?? 0
+                        )
+                    }
+                }
+                // 0 is the FFI's "SDK default".
+                return dash_sdk_emergency_switch_flips_get(handle, switchPtr, nil, limit ?? 0)
+            }
+            guard let json = try DecisionProposalFFI.consumeString(result) else {
+                throw SDKError.internalError("dash_sdk_emergency_switch_flips_get returned no data")
+            }
+            return try DecisionProposalJSON.decode([EmergencySwitchFlip].self, from: json)
+        }
+    }
+
+    // MARK: - Vote
+
+    /// Flip an emergency switch for an evonode (`flipped` true), or withdraw
+    /// its flip (`flipped` false), and wait for Platform's response
+    /// (`dash_sdk_emergency_switch_vote`).
+    ///
+    /// The vote is built, signed with the masternode voting key derived from
+    /// `votingPrivateKey` and broadcast on the Rust side, exactly as
+    /// ``castDecisionProposalVote(proposalId:choice:proTxHash:votingPrivateKey:)``
+    /// does for a proposal. Platform decides whether the vote is accepted
+    /// (only an evonode's counts, a flip changes a limited number of times,
+    /// and it is not withdrawn while the feature is paused) and a refused vote
+    /// throws Platform's error.
+    ///
+    /// - Parameters:
+    ///   - emergencySwitch: The switch's camelCase name.
+    ///   - flipped: `true` to flip the switch, `false` to withdraw the flip.
+    ///   - proTxHash: The evonode's 32-byte pro_tx_hash in **wire order**,
+    ///     not the byte order of the hex Core displays (see
+    ///     ``castContestedResourceVote(dataContractId:documentTypeName:indexName:indexValues:choice:proTxHash:votingPrivateKey:)``).
+    ///   - votingPrivateKey: The evonode's 32-byte voting private key. It is
+    ///     not retained.
+    public nonisolated func castEmergencySwitchVote(
+        emergencySwitch: String,
+        flipped: Bool,
+        proTxHash: Data,
+        votingPrivateKey: Data
+    ) async throws {
+        // The FFI reads exactly 32 bytes through each pointer.
+        guard proTxHash.count == 32 else {
+            throw SDKError.invalidParameter("proTxHash must be exactly 32 bytes")
+        }
+        guard votingPrivateKey.count == 32 else {
+            throw SDKError.invalidParameter("votingPrivateKey must be exactly 32 bytes")
+        }
+        let networkValue = network.ffiValue
+
+        try await performBlockingQuery { handle in
+            let result = try proTxHash.withUnsafeBytes { proTxPtr in
+                try votingPrivateKey.withUnsafeBytes { keyPtr in
+                    try withDecisionProposalCString(
+                        emergencySwitch, field: "emergencySwitch", invalid: SDKError.invalidParameter
+                    ) { switchPtr in
+                        dash_sdk_emergency_switch_vote(
+                            handle,
+                            switchPtr,
+                            flipped,
+                            proTxPtr.bindMemory(to: UInt8.self).baseAddress,
+                            keyPtr.bindMemory(to: UInt8.self).baseAddress,
+                            networkValue
+                        )
+                    }
+                }
+            }
+            // No data on success.
+            _ = try DecisionProposalFFI.consumeString(result)
+        }
+    }
+
+    /// Flip an emergency switch for an evonode, or withdraw its flip, with
+    /// `signer` and wait for Platform's response
+    /// (`dash_sdk_emergency_switch_vote_with_signer`).
+    ///
+    /// The same vote as
+    /// ``castEmergencySwitchVote(emergencySwitch:flipped:proTxHash:votingPrivateKey:)``,
+    /// but no key bytes cross the FFI: the Rust side builds the evonode's
+    /// voting key from `votingAddress` and asks `signer` to sign with it. Use
+    /// ``KeychainSigner/withStoredMasternodeVotingKey(identityId:isolation:perform:)``
+    /// to make a loaded masternode identity's stored voting key signable for
+    /// the call.
+    ///
+    /// - Parameters:
+    ///   - emergencySwitch: The switch's camelCase name.
+    ///   - flipped: `true` to flip the switch, `false` to withdraw the flip.
+    ///   - proTxHash: The evonode's 32-byte pro_tx_hash in **wire order**.
+    ///   - votingAddress: The evonode's 20-byte voting address, the hash160
+    ///     of the voting public key.
+    ///   - signer: Signs with the voting key. Kept alive for the whole call.
+    public nonisolated func castEmergencySwitchVote(
+        emergencySwitch: String,
+        flipped: Bool,
+        proTxHash: Data,
+        votingAddress: Data,
+        signer: KeychainSigner
+    ) async throws {
+        // The FFI reads exactly 32 and 20 bytes through these pointers.
+        guard proTxHash.count == 32 else {
+            throw SDKError.invalidParameter("proTxHash must be exactly 32 bytes")
+        }
+        guard votingAddress.count == 20 else {
+            throw SDKError.invalidParameter("votingAddress must be exactly 20 bytes")
+        }
+
+        try await performBlockingQuery { handle in
+            // The signer's FFI handle holds an unretained pointer to
+            // `signer`, so pin it for the whole call (see the lifetime
+            // contract on `KeychainSigner`).
+            let result = try withExtendedLifetime(signer) {
+                try proTxHash.withUnsafeBytes { proTxPtr in
+                    try votingAddress.withUnsafeBytes { addressPtr in
+                        try withDecisionProposalCString(
+                            emergencySwitch, field: "emergencySwitch", invalid: SDKError.invalidParameter
+                        ) { switchPtr in
+                            dash_sdk_emergency_switch_vote_with_signer(
+                                handle,
+                                switchPtr,
+                                flipped,
+                                proTxPtr.bindMemory(to: UInt8.self).baseAddress,
+                                addressPtr.bindMemory(to: UInt8.self).baseAddress,
+                                signer.handle
+                            )
+                        }
+                    }
+                }
+            }
+            // No data on success.
+            _ = try DecisionProposalFFI.consumeString(result)
+        }
+    }
+}

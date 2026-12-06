@@ -409,6 +409,24 @@ type PlatformgetMasternodeYesNoVote = {
   readonly responseType: typeof platform_pb.GetMasternodeYesNoVoteResponse;
 };
 
+type PlatformgetEmergencySwitches = {
+  readonly methodName: string;
+  readonly service: typeof Platform;
+  readonly requestStream: false;
+  readonly responseStream: false;
+  readonly requestType: typeof platform_pb.GetEmergencySwitchesRequest;
+  readonly responseType: typeof platform_pb.GetEmergencySwitchesResponse;
+};
+
+type PlatformgetEmergencySwitchFlips = {
+  readonly methodName: string;
+  readonly service: typeof Platform;
+  readonly requestStream: false;
+  readonly responseStream: false;
+  readonly requestType: typeof platform_pb.GetEmergencySwitchFlipsRequest;
+  readonly responseType: typeof platform_pb.GetEmergencySwitchFlipsResponse;
+};
+
 type PlatformgetPrefundedSpecializedBalance = {
   readonly methodName: string;
   readonly service: typeof Platform;
@@ -715,6 +733,15 @@ type PlatformgetBlocks = {
   readonly responseType: typeof platform_pb.GetBlocksResponse;
 };
 
+type PlatformsubscribeToStateTransitions = {
+  readonly methodName: string;
+  readonly service: typeof Platform;
+  readonly requestStream: false;
+  readonly responseStream: true;
+  readonly requestType: typeof platform_pb.SubscribeToStateTransitionsRequest;
+  readonly responseType: typeof platform_pb.SubscribeToStateTransitionsResponse;
+};
+
 export class Platform {
   static readonly serviceName: string;
   static readonly broadcastStateTransition: PlatformbroadcastStateTransition;
@@ -762,6 +789,8 @@ export class Platform {
   static readonly getVotePollsByEndDate: PlatformgetVotePollsByEndDate;
   static readonly getYesNoVotePollState: PlatformgetYesNoVotePollState;
   static readonly getMasternodeYesNoVote: PlatformgetMasternodeYesNoVote;
+  static readonly getEmergencySwitches: PlatformgetEmergencySwitches;
+  static readonly getEmergencySwitchFlips: PlatformgetEmergencySwitchFlips;
   static readonly getPrefundedSpecializedBalance: PlatformgetPrefundedSpecializedBalance;
   static readonly getTotalCreditsInPlatform: PlatformgetTotalCreditsInPlatform;
   static readonly getPathElements: PlatformgetPathElements;
@@ -796,6 +825,7 @@ export class Platform {
   static readonly getPrivateDocumentEntries: PlatformgetPrivateDocumentEntries;
   static readonly getOwnerTransactionsInBlock: PlatformgetOwnerTransactionsInBlock;
   static readonly getBlocks: PlatformgetBlocks;
+  static readonly subscribeToStateTransitions: PlatformsubscribeToStateTransitions;
 }
 
 export type ServiceError = { message: string, code: number; metadata: grpc.Metadata }
@@ -1235,6 +1265,24 @@ export class PlatformClient {
     requestMessage: platform_pb.GetMasternodeYesNoVoteRequest,
     callback: (error: ServiceError|null, responseMessage: platform_pb.GetMasternodeYesNoVoteResponse|null) => void
   ): UnaryResponse;
+  getEmergencySwitches(
+    requestMessage: platform_pb.GetEmergencySwitchesRequest,
+    metadata: grpc.Metadata,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetEmergencySwitchesResponse|null) => void
+  ): UnaryResponse;
+  getEmergencySwitches(
+    requestMessage: platform_pb.GetEmergencySwitchesRequest,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetEmergencySwitchesResponse|null) => void
+  ): UnaryResponse;
+  getEmergencySwitchFlips(
+    requestMessage: platform_pb.GetEmergencySwitchFlipsRequest,
+    metadata: grpc.Metadata,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetEmergencySwitchFlipsResponse|null) => void
+  ): UnaryResponse;
+  getEmergencySwitchFlips(
+    requestMessage: platform_pb.GetEmergencySwitchFlipsRequest,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetEmergencySwitchFlipsResponse|null) => void
+  ): UnaryResponse;
   getPrefundedSpecializedBalance(
     requestMessage: platform_pb.GetPrefundedSpecializedBalanceRequest,
     metadata: grpc.Metadata,
@@ -1541,5 +1589,6 @@ export class PlatformClient {
     requestMessage: platform_pb.GetBlocksRequest,
     callback: (error: ServiceError|null, responseMessage: platform_pb.GetBlocksResponse|null) => void
   ): UnaryResponse;
+  subscribeToStateTransitions(requestMessage: platform_pb.SubscribeToStateTransitionsRequest, metadata?: grpc.Metadata): ResponseStream<platform_pb.SubscribeToStateTransitionsResponse>;
 }
 

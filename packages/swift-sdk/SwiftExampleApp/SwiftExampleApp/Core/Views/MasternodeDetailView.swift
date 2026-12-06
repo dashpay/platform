@@ -23,16 +23,26 @@ struct MasternodeDetailView: View {
     @State private var claimDestinationText = ""
     @State private var claiming = false
     @State private var claimError: String?
-    /// Set when a claim's outcome is ambiguous (`masternodeWithdrawalUnconfirmed`):
-    /// it may have executed and the nonce was consumed, so Confirm stays
-    /// disabled until the balance is refreshed (which clears it).
+    /// Set when a claim's outcome is ambiguous (its failure holds the slot):
+    /// it may have executed and the nonce was consumed, so no claim is
+    /// submitted, from this sheet or a reopened one, until a balance read
+    /// succeeds (which clears it).
     @State private var claimOutcomeUnconfirmed = false
+    /// Counts the holds `claimOutcomeUnconfirmed` has been set for, so a
+    /// balance read releases only the hold it saw start before it.
+    @State private var claimHoldGeneration = 0
 
     /// Which withdrawal signing keys this wallet holds (SDK preflight —
     /// the same seedless resolution the claim signs with). `nil` until
     /// resolved, or when the preflight failed (`withdrawalKeysError`).
     @State private var withdrawalKeys: MasternodeWithdrawalKeys?
     @State private var withdrawalKeysError: String?
+
+    /// proTxHashes (display hex) of the masternodes that vote with this
+    /// node's voting key, as the SDK lookup returned them. `nil` until asked.
+    @State private var votingKeyMasternodes: [String]?
+    @State private var votingKeyMasternodesError: String?
+    @State private var loadingVotingKeyMasternodes = false
 
     /// ~0.005 DASH fee headroom kept back from a max claim, in credits.
     private static let claimFeeHeadroomCredits: UInt64 = 500_000_000
@@ -116,6 +126,43 @@ struct MasternodeDetailView: View {
                 }
                 if let votingHash = masternode.votingKeyHashHex {
                     MasternodeCopyRow(label: "Voting Key Hash", value: votingHash)
+                }
+                if let votingKeyId = masternode.votingKeyHash {
+                    Button {
+                        Task { await loadVotingKeyMasternodes(votingKeyId) }
+                    } label: {
+                        HStack {
+                            Text("Masternodes Using This Voting Key")
+                            Spacer()
+                            if loadingVotingKeyMasternodes {
+                                ProgressView()
+                            } else if let found = votingKeyMasternodes {
+                                Text("\(found.count)")
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                    .disabled(loadingVotingKeyMasternodes)
+                    .accessibilityIdentifier("masternodeDetail.votingKeyMasternodes")
+                    if let found = votingKeyMasternodes {
+                        ForEach(found, id: \.self) { proTxHashHex in
+                            MasternodeCopyRow(label: "ProTxHash", value: proTxHashHex)
+                        }
+                        .accessibilityIdentifier("masternodeDetail.votingKeyMasternodes.result")
+                        if found.isEmpty {
+                            // The SDK call returns an empty list for both.
+                            Text("No matches in the local masternode list, or the list is not available yet.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .accessibilityIdentifier("masternodeDetail.votingKeyMasternodes.empty")
+                        }
+                    }
+                    if let err = votingKeyMasternodesError {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundColor(.red)
+                            .accessibilityIdentifier("masternodeDetail.votingKeyMasternodes.error")
+                    }
                 }
                 if let operatorKey = masternode.operatorPublicKeyHex {
                     MasternodeCopyRow(label: "Operator Key (BLS)", value: operatorKey)
@@ -270,6 +317,23 @@ struct MasternodeDetailView: View {
         }
     }
 
+    /// Ask the SDK which masternodes on the current list vote with
+    /// `votingKeyId`, and show their proTxHashes in display order.
+    private func loadVotingKeyMasternodes(_ votingKeyId: Data) async {
+        loadingVotingKeyMasternodes = true
+        defer { loadingVotingKeyMasternodes = false }
+        do {
+            let hashes = try await walletManager.masternodeProTxHashes(votingKeyId: votingKeyId)
+            votingKeyMasternodes = hashes.map { hash in
+                hash.reversed().map { String(format: "%02x", $0) }.joined()
+            }
+            votingKeyMasternodesError = nil
+        } catch {
+            votingKeyMasternodes = nil
+            votingKeyMasternodesError = "Lookup failed: \(error.localizedDescription)"
+        }
+    }
+
     /// Claim is enabled only with a positive balance and a wallet-held
     /// signing key per the SDK preflight (never the persisted
     /// `ownerInWallet`, which can be stale).
@@ -304,8 +368,9 @@ struct MasternodeDetailView: View {
     }
 
     private func prepareClaim() {
-        claimError = nil
-        claimOutcomeUnconfirmed = false
+        // An unconfirmed claim keeps its hold and its warning: reopening the
+        // sheet is not a reconciliation.
+        if !claimOutcomeUnconfirmed { claimError = nil }
         claimAmountText = Self.creditsAsDash(defaultClaimCredits)
             .replacingOccurrences(of: " DASH", with: "")
         claimDestinationText = withdrawalKeys?.payoutAddress ?? ""
@@ -400,8 +465,8 @@ struct MasternodeDetailView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Confirm") { Task { await submitClaim() } }
-                        .disabled(claiming || claimOutcomeUnconfirmed || parsedClaimCredits == nil
-                            || claimSigningKey == nil)
+                        .disabled(claiming || claimOutcomeUnconfirmed || balanceLoading
+                            || parsedClaimCredits == nil || claimSigningKey == nil)
                         .accessibilityIdentifier("masternode.claim.confirm")
                 }
             }
@@ -410,7 +475,8 @@ struct MasternodeDetailView: View {
 
     @MainActor
     private func submitClaim() async {
-        guard let credits = parsedClaimCredits, let signingKey = claimSigningKey else { return }
+        guard !claimOutcomeUnconfirmed, !balanceLoading,
+              let credits = parsedClaimCredits, let signingKey = claimSigningKey else { return }
         claiming = true
         claimError = nil
         do {
@@ -432,11 +498,13 @@ struct MasternodeDetailView: View {
             showClaimSheet = false
             // Reflect the new (reduced) balance.
             await fetchClaimableBalance()
-        } catch PlatformWalletError.masternodeWithdrawalUnconfirmed(let detail) {
+        } catch let error where PaymentFailure.holdsSubmission(after: error) {
+            let detail = error.localizedDescription
             // Ambiguous: the claim may have executed and its nonce may have
             // been taken, so never re-submit blindly. Confirm stays disabled
             // until the balance is refreshed.
             claiming = false
+            claimHoldGeneration += 1
             claimOutcomeUnconfirmed = true
             claimError = "The withdrawal may have reached the network, but its result couldn't be "
                 + "confirmed: it may have gone through. Refresh the balance before trying again. (\(detail))"
@@ -455,8 +523,6 @@ struct MasternodeDetailView: View {
     /// blocking, so it runs off the main actor (matching `loadPreviewKeys`).
     @MainActor
     private func fetchClaimableBalance() async {
-        // A fresh balance read is the reconciliation an ambiguous claim waits for.
-        claimOutcomeUnconfirmed = false
         guard let sdk = platformState.sdk else {
             balanceError = "Platform SDK not ready"
             return
@@ -466,11 +532,20 @@ struct MasternodeDetailView: View {
         let identityId = Data(masternode.proTxHash.reversed())
         balanceLoading = true
         balanceError = nil
+        // Only a read that starts after a claim went unconfirmed can release
+        // that claim's hold, and only that hold: one already running when a
+        // hold was set may return the balance from before its withdrawal.
+        let heldGeneration: Int? = claimOutcomeUnconfirmed ? claimHoldGeneration : nil
         do {
             let credits = try await Task.detached(priority: .userInitiated) {
                 try sdk.identities.getBalance(id: identityId)
             }.value
             claimableCredits = credits
+            // A balance read that succeeded is the reconciliation an
+            // ambiguous claim waits for; a started or failed one is not.
+            if let heldGeneration, claimHoldGeneration == heldGeneration {
+                claimOutcomeUnconfirmed = false
+            }
         } catch {
             claimableCredits = nil
             // Distinguish "no identity registered" from a transport failure

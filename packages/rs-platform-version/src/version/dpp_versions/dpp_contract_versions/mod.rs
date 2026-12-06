@@ -6,6 +6,7 @@ pub mod v4;
 pub mod v5;
 pub mod v6;
 pub mod v7;
+pub mod v8;
 
 #[derive(Clone, Debug, Default)]
 pub struct DPPContractVersions {
@@ -20,7 +21,26 @@ pub struct DPPContractVersions {
     /// that state transitions carry or clients are sent. Each protocol version so far selects the
     /// format of `contract_serialization_version`'s default; format 2, the stored format with
     /// compiled document types, is written only from the protocol version whose table selects it.
+    /// 3 (protocol version 16) stores a contract in the form it is held in: one held as typed
+    /// definitions in format 3, the definitions of the document types and of the `$defs`
+    /// alone, with no JSON schema and no compiled document type, and one held as JSON schemas
+    /// in format 2. A version that selects 3 also reads a format 3 contract from a proof.
     pub contract_storage_serialization_version: FeatureVersion,
+    /// The format a contract create or update transition built at this protocol version
+    /// carries. 0 and 1 carry the format `contract_serialization_version` selects, as every
+    /// transition did before protocol version 16. 3 carries format version 3, the document
+    /// types and `$defs` as typed definitions. It is the format a transition is built in, not
+    /// the one it is checked against: which formats a node accepts is the transition's active
+    /// version range.
+    pub contract_transition_serialization_version: FeatureVersion,
+    /// The format a contract's bytes are given to a client in: a query answered without a
+    /// proof, and the bytes an SDK or a wallet keeps a contract in
+    /// (`DataContract::serialize_to_bytes_with_platform_version`). 0 gives every contract in
+    /// the format `contract_serialization_version` selects, which holds JSON schemas. 1
+    /// (protocol version 16) gives a contract in the form it is held in: one held as typed
+    /// definitions in format version 3, the bytes a node stores it in and a proof carries, and
+    /// one held as JSON schemas as 0 does. Read back, the contract is then held as it was.
+    pub contract_client_serialization_version: FeatureVersion,
     /// The generation of a document type's stored form (`DocumentTypeInSerializationFormat`)
     /// that a contract stored in format 2 holds each of its document types in. The stored form
     /// carries its generation, so changing this changes only what is written from then on; a
@@ -40,6 +60,9 @@ pub struct DPPContractVersions {
 #[derive(Clone, Debug, Default)]
 pub struct DataContractMethodVersions {
     pub validate_document: FeatureVersion,
+    /// `DataContract::validate_update`. 3 (protocol version 16) judges an update of a contract
+    /// held as typed definitions from the definitions of the two contracts, and any other as
+    /// generation 2 does.
     pub validate_update: FeatureVersion,
     pub schema: FeatureVersion,
     pub validate_groups: FeatureVersion,
@@ -68,14 +91,38 @@ pub struct DataContractMethodVersions {
     /// with a `required` list no document could meet, or a type whose parsed requiredness
     /// differs from what its lists name. Contract registration and update run it on the
     /// contract they would store. `None` on versions that predate the rule: the method refuses
-    /// nothing there.
+    /// nothing there. 1 (protocol version 16) reads the lists of a contract held as typed
+    /// definitions from them, and those of a contract held as schemas as generation 0 does.
     pub validate_gained_requirements: OptionalFeatureVersion,
+    /// `DataContract::validate_compiled_size`: the sizes a contract registration, a contract
+    /// update and a token configuration update hold the contract they would store to. 0 refuses
+    /// a contract stored compiled (`contract_storage_serialization_version` 2) over
+    /// `max_compiled_contract_size`, and checks nothing where contracts are not stored compiled.
+    /// 1 (protocol version 16) also refuses one whose schema form, as Drive measures it, is over
+    /// `max_serialized_size`: from 16 a transition carries typed definitions, which encode to
+    /// far fewer bytes than the schemas they write back to. Where a contract held as typed
+    /// definitions is stored as them (`contract_storage_serialization_version` 3) that form is
+    /// the bytes it is stored as, format version 3. It holds every contract to
+    /// `max_compiled_contract_size` too: one stored compiled on the bytes stored, as 0 does,
+    /// and one stored as definitions on its stored bytes plus the bytes its compiled document
+    /// types encode to, which are measured and stored nowhere, since a definition shared
+    /// through `$defs` is built into every document type that refers to it.
+    pub validate_compiled_size: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct DocumentTypeClassMethodVersions {
     pub try_from_schema: FeatureVersion,
     pub create_document_types_from_document_schemas: FeatureVersion,
+    /// Builds a document type from its typed definition
+    /// (`DocumentType::try_from_definition`). `None` where a document type is registered from
+    /// its schema alone.
+    pub try_from_definition: OptionalFeatureVersion,
+    /// Builds the document types of a contract from their typed definitions
+    /// (`DocumentType::create_document_types_from_definitions`), as
+    /// `create_document_types_from_document_schemas` builds them from schemas. `None` where a
+    /// contract's document types are built from its schemas alone.
+    pub create_document_types_from_definitions: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -256,7 +303,7 @@ pub struct DocumentTypeSchemaVersions {
     /// Admits the `generatedFrom` function `sys.random.uniform` in `apply_generated_from` 1:
     /// an integer property the platform draws from the block's random beacon once the block's
     /// transitions are accepted. `None` refuses the function at registration, which every
-    /// table does for now, protocol version 16's included: block execution does not draw the
+    /// table does for now, protocol version 17's included: block execution does not draw the
     /// values yet (`draw_random_document_properties` waits for the beacon Tenderdash
     /// delivers), so a document would keep its placeholder for good. 0 parses it.
     pub random_generated_from: OptionalFeatureVersion,

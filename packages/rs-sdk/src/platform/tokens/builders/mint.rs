@@ -29,7 +29,7 @@ pub struct TokenMintTransitionBuilder {
     pub user_fee_increase: Option<UserFeeIncrease>,
     pub using_group_info: Option<GroupStateTransitionInfoStatus>,
     pub state_transition_creation_options: Option<StateTransitionCreationOptions>,
-    /// The least the mint issues when its amount is random (protocol version 16); see
+    /// The least the mint issues when its amount is random (protocol version 17); see
     /// [`Self::with_random_minimum_amount`]
     pub random_minimum_amount: Option<TokenAmount>,
 }
@@ -165,7 +165,7 @@ impl TokenMintTransitionBuilder {
         self
     }
 
-    /// Makes the mint issue a random amount (protocol version 16): the recipient receives an
+    /// Makes the mint issue a random amount (protocol version 17): the recipient receives an
     /// amount drawn uniformly from `random_minimum_amount` to the builder's amount, both
     /// included, from the random beacon of the block that carries the mint. The token's
     /// maximum supply must have room for the builder's amount, which the block adds to the

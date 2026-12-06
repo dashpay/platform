@@ -405,6 +405,11 @@ private fun KeyType.displayName(): String = when (this) {
     KeyType.BLS12_381 -> "BLS12-381"
     KeyType.BIP13_SCRIPT_HASH -> "BIP13 Script Hash"
     KeyType.EDDSA_25519_HASH160 -> "EdDSA 25519 Hash160"
+    KeyType.ML_DSA_65 -> "ML-DSA-65"
+    KeyType.ML_KEM_768 -> "ML-KEM-768"
+    KeyType.ML_KEM_1024 -> "ML-KEM-1024"
+    KeyType.SLH_DSA_SHA2_128S -> "SLH-DSA-SHA2-128s"
+    KeyType.ML_DSA_65_HASH256 -> "ML-DSA-65 Hash256"
 }
 
 private fun KeyPurpose.displayName(): String = when (this) {

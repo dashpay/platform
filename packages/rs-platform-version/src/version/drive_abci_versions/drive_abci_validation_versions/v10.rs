@@ -466,6 +466,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V10: DriveAbciValidationVersions =
         validate_minimum_shielded_fee: 0,
         process_state_transition: 0,
         state_transition_to_execution_event_for_check_tx: 0,
+        validate_emergency_switches: None,
         penalties: PenaltyAmounts {
             identity_id_not_correct: 50000000,
             unique_key_already_present: 10000000,

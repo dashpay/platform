@@ -30,6 +30,10 @@ use drive_proof_verifier::types::private_document_entries::{
     PrivateDocumentEntries, PrivateDocumentEntry,
 };
 use drive_proof_verifier::types::yes_no_vote_polls::{MasternodeYesNoVote, YesNoVotePollState};
+use drive_proof_verifier::types::emergency_switches::{EmergencySwitchFlips, EmergencySwitchStatuses};
+use dpp::voting::emergency_switch::{
+    EmergencySwitch, EmergencySwitchStatus, EvonodeEmergencySwitchFlip,
+};
 use dpp::voting::vote_choices::yes_no_abstain_vote_choice::YesNoAbstainVoteChoice;
 use dpp::voting::vote_info_storage::yes_no_vote_poll_stored_info::YesNoVotePollStoredInfo;
 use drive_proof_verifier::types::contract_moderation::{
@@ -662,6 +666,37 @@ impl MockResponse for PrivateDocumentEntries {
             total_count,
             chunk_power,
         }
+    }
+}
+
+impl MockResponse for EmergencySwitchStatuses {
+    fn mock_serialize(&self, _sdk: &MockDashPlatformSdk) -> Vec<u8> {
+        bincode::encode_to_vec(&self.0, BINCODE_CONFIG).expect("encode EmergencySwitchStatuses")
+    }
+
+    fn mock_deserialize(_sdk: &MockDashPlatformSdk, buf: &[u8]) -> Self
+    where
+        Self: Sized,
+    {
+        let (statuses, _): (BTreeMap<EmergencySwitch, EmergencySwitchStatus>, usize) =
+            bincode::decode_from_slice(buf, BINCODE_CONFIG)
+                .expect("decode EmergencySwitchStatuses");
+        EmergencySwitchStatuses(statuses)
+    }
+}
+
+impl MockResponse for EmergencySwitchFlips {
+    fn mock_serialize(&self, _sdk: &MockDashPlatformSdk) -> Vec<u8> {
+        bincode::encode_to_vec(&self.0, BINCODE_CONFIG).expect("encode EmergencySwitchFlips")
+    }
+
+    fn mock_deserialize(_sdk: &MockDashPlatformSdk, buf: &[u8]) -> Self
+    where
+        Self: Sized,
+    {
+        let (flips, _): (Vec<EvonodeEmergencySwitchFlip>, usize) =
+            bincode::decode_from_slice(buf, BINCODE_CONFIG).expect("decode EmergencySwitchFlips");
+        EmergencySwitchFlips(flips)
     }
 }
 
