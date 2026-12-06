@@ -768,3 +768,45 @@ fn should_rewrite_every_corpus_contract_stored_before_protocol_version_16_as_def
     assert_eq!(kept, Vec::<String>::new());
     assert_eq!(rewritten, 2 * (55 + 694));
 }
+
+/// Every corpus contract, held as the typed definitions its schemas read as, expands to far
+/// less than `max_expanded_definitions_size`: protocol version 16 refuses no contract like the
+/// ones registered on mainnet and testnet. The largest expands to less than a tenth of it.
+#[test]
+fn should_expand_every_corpus_contract_to_far_less_than_the_cap() {
+    use dpp::data_contract::document_type::definition::expanded_definitions_size;
+
+    let platform_version = PlatformVersion::latest();
+    let max_expanded_size = platform_version
+        .system_limits
+        .max_expanded_definitions_size
+        .expect("expected the latest version to cap expanded definitions");
+    let mut largest = (0, String::new());
+    let mut measured = 0;
+    for contract in contracts() {
+        let origin = format!("{:?} contract {}", contract.network, contract.id);
+        let loaded = load(&contract, platform_version);
+        let DataContractInSerializationFormat::V3(v3) =
+            DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+                &loaded,
+                platform_version,
+            )
+            .unwrap_or_else(|error| panic!("{origin} does not read as definitions: {error}"))
+        else {
+            panic!("{origin} is not held as definitions");
+        };
+        let expanded = expanded_definitions_size(&v3.document_definitions, v3.definitions.as_ref())
+            .unwrap_or_else(|error| panic!("{origin} does not measure: {error}"));
+        measured += 1;
+        if expanded > largest.0 {
+            largest = (expanded, origin);
+        }
+    }
+    assert_eq!(measured, 749);
+    assert!(
+        largest.0 * 10 < u64::from(max_expanded_size),
+        "{} expands to {} bytes, against a cap of {max_expanded_size}",
+        largest.1,
+        largest.0
+    );
+}

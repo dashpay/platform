@@ -24,6 +24,7 @@ pub const SYSTEM_LIMITS_V2: SystemLimits = SystemLimits {
     max_contract_schema_pattern_bytes: 4096,
     max_schema_pattern_case_folded_code_points: 4096,
     max_compiled_contract_size: None,
+    max_expanded_definitions_size: None,
     max_private_document_entry_size: None,
     private_document_store_target_chunk_bytes: None,
     private_document_store_min_chunk_power: None,

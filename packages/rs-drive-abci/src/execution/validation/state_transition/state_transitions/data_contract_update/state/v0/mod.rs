@@ -510,14 +510,28 @@ impl DataContractUpdateStateTransitionStateValidationV0 for DataContractUpdateTr
             validation_mode,
             platform_version,
         )
-        .and_then(|()| {
-            DataContractUpdateTransitionAction::try_from_borrowed_transition(
-                self,
-                block_info,
-                validation_mode.should_fully_validate_contract_on_transform_into_action(),
-                &mut validation_operations,
-                platform_version,
-            )
+        .and_then(|()| match validation_mode {
+            // A mempool builds the contract without validation, and stops once its document
+            // types compile past the cap a block holds it to, which a block refuses after
+            // building it whole. Edited in place: check_tx and recheck decide no block, and
+            // where a block holds no contract to a compiled size the build is whole, as before
+            ValidationMode::CheckTx | ValidationMode::RecheckTx => {
+                DataContractUpdateTransitionAction::try_from_borrowed_transition_for_mempool(
+                    self,
+                    block_info,
+                    &mut validation_operations,
+                    platform_version,
+                )
+            }
+            ValidationMode::Validator | ValidationMode::NoValidation => {
+                DataContractUpdateTransitionAction::try_from_borrowed_transition(
+                    self,
+                    block_info,
+                    validation_mode.should_fully_validate_contract_on_transform_into_action(),
+                    &mut validation_operations,
+                    platform_version,
+                )
+            }
         })
         .and_then(|action| {
             // A parse that does not validate (check tx) skips the cap on a private type's
@@ -542,6 +556,22 @@ impl DataContractUpdateStateTransitionStateValidationV0 for DataContractUpdateTr
         // Return validation result if any consensus errors happened
         // during data contract validation
         match result {
+            // Refused by `check_tx` too, from the transition alone: a block holding it is
+            // refused, not paid for, so that no proposer is paid to include what every mempool
+            // refuses. Edited in place: the refusal exists from protocol version 16 alone,
+            // where a contract's document types are first held to what they expand to
+            Err(ProtocolError::ConsensusError(consensus_error))
+                if matches!(
+                    consensus_error.as_ref(),
+                    ConsensusError::BasicError(
+                        BasicError::DataContractExpandedDefinitionsSizeExceededError(_)
+                    )
+                ) =>
+            {
+                Ok(ConsensusValidationResult::new_with_errors(vec![
+                    *consensus_error,
+                ]))
+            }
             Err(ProtocolError::ConsensusError(consensus_error)) => {
                 let bump_action = StateTransitionAction::BumpIdentityDataContractNonceAction(
                     BumpIdentityDataContractNonceAction::from_borrowed_data_contract_update_transition(self),

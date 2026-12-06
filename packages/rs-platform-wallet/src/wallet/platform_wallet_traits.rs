@@ -512,6 +512,7 @@ impl std::fmt::Debug for PlatformWalletInfo {
 mod tests {
     use super::*;
     use dashcore::{Block, BlockHash, OutPoint, TxIn, TxOut, Witness};
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::test_utils::TestWalletContext;
     use key_wallet::transaction_checking::BlockInfo;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
@@ -671,7 +672,7 @@ mod tests {
             .wallet
             .accounts
             .standard_bip32_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("BIP32 account")
             .account_xpub;
         let bip32_address = ctx

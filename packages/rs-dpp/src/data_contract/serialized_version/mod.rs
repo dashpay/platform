@@ -15,13 +15,17 @@ use crate::data_contract::document_type::action_fees::DocumentActionFees;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::class_methods::first_index_listing_too_many_properties;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::definition::first_expanded_definitions_size_error;
 use crate::data_contract::document_type::definition::{
     ensure_read_from_its_own_bytes, DocumentTypeDefinition, SchemaDefinitions,
 };
-#[cfg(feature = "json-conversion")]
-use crate::data_contract::document_type::schema::validate_definition_max_depth;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::schema::validate_max_depth;
+#[cfg(feature = "json-conversion")]
+use crate::data_contract::document_type::schema::{
+    first_definition_max_depth_error, validate_definition_max_depth,
+};
 use crate::data_contract::document_type::schema::{
     DefinitionMemberPositionOrder, MemberPositionOrder, MemberPositionOrderError,
 };
@@ -677,6 +681,12 @@ impl DataContractInSerializationFormat {
     /// contract in another format, whose schemas are walked as they are
     /// ([`Self::schemas_for_depth_check`]).
     ///
+    /// The walk of one document type enters the contract's definitions whole. Here they are read
+    /// once for all the document types, and a document type they show the walk accepts is not
+    /// walked (`first_definition_max_depth_error`), so a contract does not cost the number of
+    /// its document types times the size of its definitions. Following a `$ref` still costs
+    /// what the maps on its way are wide. The walk still gives every refusal.
+    ///
     /// A definition that does not write back is refused first, with the error a block refuses it
     /// with, in the order [`Self::schemas_for_depth_check`] and
     /// [`Self::definitions_schema_for_depth_check`] refuse it. No schema is written for that:
@@ -706,13 +716,16 @@ impl DataContractInSerializationFormat {
             .definitions
             .as_ref()
             .map(|SchemaDefinitions::V0(definitions)| definitions);
-        for definition in v3.document_definitions.values() {
-            let DocumentTypeDefinition::V0(definition) = definition;
-            let result =
-                validate_definition_max_depth(Some(definition), definitions, platform_version)?;
-            if let Some(error) = result.errors.into_iter().next() {
-                return Ok(Some(error));
-            }
+        // Each document type in turn, with the contract's definitions read once for them all
+        let refusal = first_definition_max_depth_error(
+            v3.document_definitions
+                .values()
+                .map(|DocumentTypeDefinition::V0(definition)| definition),
+            definitions,
+            platform_version,
+        )?;
+        if refusal.is_some() {
+            return Ok(refusal);
         }
         // A contract with neither a document type nor a token is left to registration, which
         // refuses it as missing document types before it walks any definition
@@ -796,8 +809,11 @@ impl DataContractInSerializationFormat {
     /// refuses is left as sent. A contract of typed definitions (format version 3) is walked
     /// from them ([`Self::first_definition_depth_error`]).
     ///
-    /// A contract of typed definitions the walk accepts is then held to the number of
-    /// properties an index may list, with the refusal a block gives that index
+    /// A contract of typed definitions is first held to the size its document types expand
+    /// to, every reference to a definition written out (`max_expanded_definitions_size`,
+    /// `first_expanded_definitions_size_error`), as a block holds it before anything else of
+    /// the definitions. One the walk accepts is then held to the number of properties an
+    /// index may list, with the refusal a block gives that index
     /// (`first_index_listing_too_many_properties`), in the order of the document types' names:
     /// the index structure of a document type is as deep as its longest index, and the parse
     /// that follows in a mempool builds it without that rule. A block may refuse such a
@@ -824,6 +840,15 @@ impl DataContractInSerializationFormat {
             return Ok(None);
         }
         if let Some(document_definitions) = self.document_definitions() {
+            // What the document types are built from, every reference to a definition written
+            // out, before the walk, as a block holds it before it builds anything
+            if let Some(error) = first_expanded_definitions_size_error(
+                document_definitions,
+                self.definitions(),
+                platform_version,
+            )? {
+                return Ok(Some(error));
+            }
             if let Some(error) = self.first_definition_depth_error(platform_version)? {
                 return Ok(Some(error));
             }

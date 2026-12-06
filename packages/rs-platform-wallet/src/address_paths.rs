@@ -28,14 +28,13 @@
 //! the address is sufficient and callers don't have to thread a
 //! network.
 //!
-//! Returns `None` only for account variants whose
-//! `derivation_path()` returns `Err` (some non-Standard variants
-//! that have no enumerable BIP32 prefix). Callers that just want a
+//! Returns `None` only when `derivation_index` is not a valid BIP32
+//! child index (2^31 or above). Callers that just want a
 //! display string fall back to the empty string in that case;
 //! correctness is unaffected because the address itself is the
 //! authoritative join key downstream.
 
-use key_wallet::bip32::{ChildNumber, DerivationPath};
+use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
 use key_wallet::managed_account::address_pool::AddressPoolType;
 use key_wallet::Network;
 
@@ -57,20 +56,19 @@ pub fn derivation_path_for_derived_address(derived: &DerivedAddress) -> Option<D
     } else {
         Network::Testnet
     };
-    let mut path: DerivationPath = derived.account_type.derivation_path(network).ok()?;
+    let mut path: DerivationPath = derived.account_type.derivation_path(network);
+    let index = ChildIndex::new(derived.derivation_index).ok()?;
     let leaf = match derived.pool_type {
         AddressPoolType::External => {
-            path = path.child(ChildNumber::from_normal_idx(0).ok()?);
-            ChildNumber::from_normal_idx(derived.derivation_index).ok()?
+            path = path.child(ChildNumber::Normal(ChildIndex::ZERO));
+            ChildNumber::Normal(index)
         }
         AddressPoolType::Internal => {
-            path = path.child(ChildNumber::from_normal_idx(1).ok()?);
-            ChildNumber::from_normal_idx(derived.derivation_index).ok()?
+            path = path.child(ChildNumber::Normal(ChildIndex::new_const(1)));
+            ChildNumber::Normal(index)
         }
-        AddressPoolType::Absent => ChildNumber::from_normal_idx(derived.derivation_index).ok()?,
-        AddressPoolType::AbsentHardened => {
-            ChildNumber::from_hardened_idx(derived.derivation_index).ok()?
-        }
+        AddressPoolType::Absent => ChildNumber::Normal(index),
+        AddressPoolType::AbsentHardened => ChildNumber::Hardened(index),
     };
     path = path.child(leaf);
     Some(path)

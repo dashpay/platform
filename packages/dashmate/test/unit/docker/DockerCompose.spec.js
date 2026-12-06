@@ -129,6 +129,23 @@ describe('DockerCompose Tor lifecycle', () => {
       });
     });
   });
+
+  it('should abort before compose stop when beforeStop fails after removing a disabled Tor sidecar', async () => {
+    let guardLost = false;
+    sidecar.remove.callsFake(async () => {
+      guardLost = true;
+    });
+    const beforeStop = () => {
+      if (guardLost) {
+        throw new Error('Lost the dashmate update restart guard.');
+      }
+    };
+
+    await expect(dockerCompose.stop(config, { beforeStop }))
+      .to.be.rejectedWith('Lost the dashmate update restart guard.');
+
+    expect(compose.stop).to.not.have.been.called();
+  });
 });
 
 describe('DockerCompose', () => {

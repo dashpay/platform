@@ -286,7 +286,21 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      nothing new until then, since check tx refuses a transition over 20,480 bytes at
 ///      protocol version 15. Dashmate renders it.
 ///
-/// 10. **Larger values on elected moderation**: one value of a document (a string, a byte
+/// 10. **What a contract's document types expand to**: a definition shared through `$defs` is
+///     written once and built into every document type that refers to it, so a contract within
+///     `max_serialized_size` could be built into far more than it takes. The typed definitions
+///     of a contract's document types, each `$ref` the build follows counted at the size the
+///     definition it names expands to, take at most 262,144 bytes
+///     (`max_expanded_definitions_size`, `SYSTEM_LIMITS_V6`, `None` before).
+///    - Contract create and update refuse a contract over it before any of its definitions is
+///      built (`create_document_types_from_definitions` 0), with
+///      `DataContractExpandedDefinitionsSizeExceededError` (10286). `check_tx` refuses it with
+///      the same error before its parse (`first_schema_depth_error_for_mempool`), from the
+///      transition alone, so a block holding it is refused unpaid.
+///    - No contract registered on mainnet or testnet comes near it: the largest expands to
+///      15,464 bytes.
+///
+/// 11. **Larger values on elected moderation**: one value of a document (a string, a byte
 ///     array, an identifier, at any depth) takes at most 64,000 bytes
 ///     (`max_elected_moderated_field_value_size`, `SYSTEM_LIMITS_V6`) where every other
 ///     document holds it to 5,120 (`max_field_value_size`), on a document type an elected
@@ -317,12 +331,12 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
-        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values (note 10)
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values (note 11)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_elected_moderated_field_value_size is 64,000 bytes (note 10)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11)
     ..PLATFORM_V15
 };
