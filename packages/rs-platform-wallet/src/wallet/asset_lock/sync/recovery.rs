@@ -13,7 +13,7 @@ use std::time::Duration;
 use dashcore::Address as DashAddress;
 use dashcore::{OutPoint, Txid};
 use dpp::prelude::CoreBlockHeight;
-use key_wallet::bip32::DerivationPath;
+use key_wallet::bip32::{ChildIndex, DerivationPath};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::transaction_checking::TransactionContext;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -1933,9 +1933,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             AssetLockFundingType::IdentityRegistration => {
                 wi.accounts.identity_registration.as_ref()
             }
-            AssetLockFundingType::IdentityTopUp => {
-                wi.accounts.identity_topup.get(&lock.identity_index)
-            }
+            // An index of 2^31 or above names no top-up account.
+            AssetLockFundingType::IdentityTopUp => ChildIndex::new(lock.identity_index)
+                .ok()
+                .and_then(|index| wi.accounts.identity_topup.get(&index)),
             AssetLockFundingType::IdentityTopUpNotBound => {
                 wi.accounts.identity_topup_not_bound.as_ref()
             }
@@ -1983,6 +1984,7 @@ mod tests {
     use key_wallet::account::account_collection::AccountCollection;
     use key_wallet::account::account_type::StandardAccountType;
     use key_wallet::account::{Account, AccountType};
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
     use key_wallet::managed_account::transaction_record::{
         TransactionDirection, TransactionRecord,
@@ -2191,7 +2193,7 @@ mod tests {
         info.core_wallet
             .accounts
             .standard_bip44_accounts
-            .get_mut(&0)
+            .get_mut(&ChildIndex::ZERO)
             .expect("funded fixture has BIP44 account 0")
             .transactions_mut()
             .insert(record.txid, record);
@@ -2546,7 +2548,7 @@ mod tests {
             .expect("build top-up asset lock");
 
         let topup_account_type = AccountType::IdentityTopUp {
-            registration_index: TOPUP_INDEX,
+            registration_index: ChildIndex::new_const(TOPUP_INDEX),
         };
         let registrations: Vec<crate::changeset::AccountRegistrationEntry> = {
             let stored = persistence.stored.lock().expect("recording mutex");
@@ -2924,7 +2926,7 @@ mod tests {
             info.core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("funded fixture has BIP44 account 0")
                 .transactions_mut()
                 .insert(record.txid, record);
@@ -2977,7 +2979,7 @@ mod tests {
             info.core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("funded fixture has BIP44 account 0")
                 .transactions_mut()
                 .remove(&txid);
@@ -2997,7 +2999,7 @@ mod tests {
         TransactionRecord::new(
             transaction,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             context,
@@ -3521,7 +3523,7 @@ mod tests {
                 .core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get(&0)
+                .get(&ChildIndex::ZERO)
                 .expect("funded fixture has BIP44 account 0");
             #[cfg(not(feature = "keep-finalized-transactions"))]
             assert!(
@@ -3986,7 +3988,7 @@ mod tests {
                     info.core_wallet
                         .accounts
                         .standard_bip44_accounts
-                        .get_mut(&0)
+                        .get_mut(&ChildIndex::ZERO)
                         .expect("funded fixture has BIP44 account 0")
                         .transactions_mut()
                         .get_mut(&spender_txid)
@@ -4895,7 +4897,7 @@ mod tests {
             let record = TransactionRecord::new(
                 transaction.clone(),
                 AccountType::Standard {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     standard_account_type: StandardAccountType::BIP44Account,
                 },
                 TransactionContext::InstantSend(InstantLock::default()),
@@ -4908,7 +4910,7 @@ mod tests {
             info.core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("funded wallet has BIP44 account 0")
                 .transactions_mut()
                 .insert(record.txid, record);
@@ -5020,7 +5022,7 @@ mod tests {
             let record = TransactionRecord::new(
                 transaction.clone(),
                 AccountType::Standard {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     standard_account_type: StandardAccountType::BIP44Account,
                 },
                 TransactionContext::InstantSend(InstantLock::default()),
@@ -5033,7 +5035,7 @@ mod tests {
             info.core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("funded wallet has BIP44 account 0")
                 .transactions_mut()
                 .insert(record.txid, record);
@@ -5429,7 +5431,7 @@ mod tests {
             info.core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("funded fixture has BIP44 account 0")
                 .transactions_mut()
                 .insert(spender_txid, record_for(spender, confirmed_at(1_234)));
@@ -5924,7 +5926,7 @@ mod tests {
             let record = TransactionRecord::new(
                 transaction.clone(),
                 AccountType::Standard {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     standard_account_type: StandardAccountType::BIP44Account,
                 },
                 TransactionContext::InstantSend(InstantLock::default()),
@@ -5937,7 +5939,7 @@ mod tests {
             info.core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("funded wallet has BIP44 account 0")
                 .transactions_mut()
                 .insert(record.txid, record);
@@ -6227,11 +6229,12 @@ mod tests {
     // Input cap on resume (dashpay/platform#5714)
     // -----------------------------------------------------------------
 
-    /// A tracked row whose transaction was built by the build-only API,
-    /// which applies no input cap: `coins` coins of 1 000 000 duffs under a
-    /// recording broadcaster and persister, with the lock tracked at
-    /// `status` the way a row from before the pre-broadcast check, or from
-    /// that API, is restored.
+    /// A tracked row whose transaction was built by the build-only API:
+    /// `coins` coins of 1 000 000 duffs under a recording broadcaster and
+    /// persister, with the lock tracked at `status` the way a row from before
+    /// the pre-broadcast check is restored. key-wallet refuses to build an
+    /// asset lock over 100 inputs, so `padding` unsigned inputs appended
+    /// after the build stand in for a row built before that cap.
     struct SmallCoinRow {
         wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
         wallet_id: WalletId,
@@ -6243,7 +6246,12 @@ mod tests {
     }
 
     impl SmallCoinRow {
-        async fn tracked(coins: usize, amount_duffs: u64, status: AssetLockStatus) -> Self {
+        async fn tracked(
+            coins: usize,
+            amount_duffs: u64,
+            padding: u8,
+            status: AssetLockStatus,
+        ) -> Self {
             let (wallet_manager, wallet_id, _generation, signer) =
                 crate::test_support::funded_wallet_manager_with_outputs(
                     StandardAccountType::BIP44Account,
@@ -6266,7 +6274,7 @@ mod tests {
                 Arc::clone(&broadcaster),
                 WalletPersister::new(wallet_id, Arc::clone(&persistence) as Arc<_>),
             );
-            let (transaction, _path) = manager
+            let (mut transaction, _path) = manager
                 .build_asset_lock_transaction(
                     amount_duffs,
                     0,
@@ -6275,7 +6283,11 @@ mod tests {
                     &signer,
                 )
                 .await
-                .expect("the build-only API applies no input cap");
+                .expect("the lock fits the input cap");
+            transaction.input.extend((0..padding).map(|byte| TxIn {
+                previous_output: OutPoint::new(Txid::from_byte_array([byte; 32]), 0),
+                ..Default::default()
+            }));
             let out_point = OutPoint::new(transaction.txid(), 0);
             {
                 let mut wm = wallet_manager.write().await;
@@ -6309,10 +6321,10 @@ mod tests {
             }
         }
 
-        /// A row over the cap: 100 coins of 1 000 000 duffs cover 100 000 000
-        /// only before the fee, so the lock takes more than 100 inputs.
+        /// A row over the cap: a lock of exactly 100 inputs plus two padding
+        /// inputs.
         async fn oversized(status: AssetLockStatus) -> Self {
-            let row = Self::tracked(120, 100_000_000, status).await;
+            let row = Self::tracked(100, 98_000_000, 2, status).await;
             assert!(
                 row.transaction.input.len() > 100,
                 "fixture must exceed the cap"
@@ -6328,7 +6340,7 @@ mod tests {
                 .core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("funded fixture has BIP44 account 0")
                 .transactions_mut()
                 .insert(record.txid, record);
@@ -6411,7 +6423,7 @@ mod tests {
     /// Exactly the cap still re-sends: the check is `>`, as on the build.
     #[tokio::test]
     async fn should_still_re_broadcast_a_resumed_lock_of_exactly_100_inputs() {
-        let row = SmallCoinRow::tracked(100, 98_000_000, AssetLockStatus::Built).await;
+        let row = SmallCoinRow::tracked(100, 98_000_000, 0, AssetLockStatus::Built).await;
         assert_eq!(row.transaction.input.len(), 100);
 
         let error = row
