@@ -170,10 +170,14 @@ impl IdentityWallet {
             }
         }
 
-        // Platform's key structure check at the network's current protocol version, before any
-        // funds are locked: a registration whose keys it refuses is charged to the asset lock.
-        // From protocol version 16 it refuses a lasting classical master key.
-        refuse_keys_the_network_refuses_now(&self.sdk, keys_map.values(), true).await?;
+        // Platform's admission rules for the keys at the protocol version the network proves
+        // now, before a new lock is funded: a registration whose keys it refuses is charged to
+        // the lock. From protocol version 16 it refuses a lasting classical master key. A
+        // resumed lock is already funded, so it is checked below, inside the funded-lock phase,
+        // where a refusal leaves the lock held for a later resume.
+        if !matches!(funding, AssetLockFunding::FromExistingAssetLock { .. }) {
+            refuse_keys_the_network_refuses_now(&self.sdk, keys_map.values()).await?;
+        }
 
         // Step 2: resolve funding to a proof + derivation path. The
         // resolver catches IS-lock timeouts and surfaces them as a
@@ -246,15 +250,11 @@ impl IdentityWallet {
         let identity = self
             .asset_locks
             .with_funded_lock(tracked_out_point, async {
-                // Again before submitting, at the version the SDK has proved since: waiting for
-                // the lock's proof may have taken the network across an upgrade. A refusal here
-                // leaves the lock held for a resume.
-                refuse_keys_the_network_refuses_now(
-                    &self.sdk,
-                    placeholder.public_keys().values(),
-                    false,
-                )
-                .await?;
+                // Again before submitting, at the version the network proves now: waiting for
+                // the lock's proof may have taken it across an upgrade. A refusal here, the
+                // version not being provable included, leaves the lock held for a resume.
+                refuse_keys_the_network_refuses_now(&self.sdk, placeholder.public_keys().values())
+                    .await?;
                 let (submit_result, effective_proof) = self
                     .asset_locks
                     .submit_with_chain_lock_fallback(
