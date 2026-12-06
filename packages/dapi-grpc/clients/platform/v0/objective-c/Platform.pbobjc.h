@@ -17783,6 +17783,7 @@ typedef GPB_ENUM(SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTran
   SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch_FieldNumber_GasUsed = 9,
   SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch_FieldNumber_BlockProof = 10,
   SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch_FieldNumber_TransactionProof = 11,
+
 };
 
 GPB_FINAL @interface SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch : GPBMessage
@@ -17843,6 +17844,7 @@ GPB_FINAL @interface SubscribeToEventsResponse_SubscribeToEventsResponseV0_State
 typedef GPB_ENUM(SubscribeToEventsResponse_SubscribeToEventsResponseV0_Checkpoint_FieldNumber) {
   SubscribeToEventsResponse_SubscribeToEventsResponseV0_Checkpoint_FieldNumber_BlockHeight = 1,
   SubscribeToEventsResponse_SubscribeToEventsResponseV0_Checkpoint_FieldNumber_BlockProof = 2,
+
 };
 
 GPB_FINAL @interface SubscribeToEventsResponse_SubscribeToEventsResponseV0_Checkpoint : GPBMessage
