@@ -59,6 +59,7 @@ struct IdentityDetailView: View {
     @State private var isLoadingProfile = false
     @State private var showingProfileEditor = false
     @State private var profileError: String?
+    @ObservedObject private var profileSaveHolds = DashPayProfileSaveHolds.shared
 
     /// Bare-label projection of `dpnsNamesRows`. The list views in
     /// this file deal in `[String]`, so this keeps the existing
@@ -513,6 +514,11 @@ struct IdentityDetailView: View {
         .sheet(isPresented: $showingWithdrawCredits) {
             WithdrawCreditsView(identity: identity)
                 .environmentObject(walletManager)
+        }
+        .onChange(of: profileSaveHolds.releases) { _, _ in
+            // A held save was settled by a sync: the next edit starts from
+            // the profile as the wallet holds it now.
+            loadCachedDashPayProfile(for: identity)
         }
         .onAppear {
             print("🔵 IdentityDetailView onAppear - dpnsName: \(identity.dpnsName ?? "nil"), isLocal: \(identity.isLocal)")
@@ -1202,6 +1208,11 @@ struct DashPayProfileEditorView: View {
     @State private var isSaving = false
     @State private var errorMessage: String?
     @StateObject private var paymentAddresses: DashPayPaymentAddressEditorModel
+    @ObservedObject private var saveHolds = DashPayProfileSaveHolds.shared
+
+    /// A save of this identity's profile that may have gone through: Save
+    /// stays off until a sync settles it (`DashPayProfileSaveHolds`).
+    private var heldMessage: String? { saveHolds.message(for: identityId) }
 
     init(
         identityId: Data,
@@ -1288,7 +1299,14 @@ struct DashPayProfileEditorView: View {
                     identityId: identityId
                 )
 
-                if let err = errorMessage {
+                if let held = heldMessage {
+                    Section {
+                        Text(held)
+                            .foregroundColor(.red)
+                            .font(.caption)
+                            .accessibilityIdentifier("dashpay.profile.saveHeld")
+                    }
+                } else if let err = errorMessage {
                     Section {
                         Text(err)
                             .foregroundColor(.red)
@@ -1312,7 +1330,7 @@ struct DashPayProfileEditorView: View {
                         ProgressView()
                     } else {
                         Button(isCreating ? "Create" : "Save") { save() }
-                            .disabled(overLimit || paymentAddresses.hasIncompleteSet)
+                            .disabled(overLimit || paymentAddresses.hasIncompleteSet || heldMessage != nil)
                             .accessibilityIdentifier("dashpay.profile.save")
                     }
                 }
@@ -1384,6 +1402,8 @@ struct DashPayProfileEditorView: View {
 
         Task { @MainActor in
             defer { isSaving = false }
+            // Set right before the paid call; a failure before it holds nothing.
+            var running: UUID?
             do {
                 let avatarBytes: Data?
                 if shouldFetchBytes {
@@ -1415,6 +1435,7 @@ struct DashPayProfileEditorView: View {
                 // end-to-end.
                 let signer = KeychainSigner(modelContainer: modelContext.container)
                 let saved: DashPayProfile
+                running = saveHolds.begin(identityId)
                 if isCreating {
                     saved = try await wallet.createDashPayProfile(
                         identityId: identityId,
@@ -1428,9 +1449,22 @@ struct DashPayProfileEditorView: View {
                         signer: signer
                     )
                 }
+                if let running { saveHolds.finish(identityId, running) }
                 onSaved(saved)
                 dismiss()
+            } catch where running != nil && PaymentFailure.holdsSubmission(after: error) {
+                // The save may be on Platform: no second one until a sync
+                // shows it. The draft is dropped, so the next edit starts
+                // from the profile read after the hold.
+                let manager = walletManager
+                saveHolds.hold(
+                    identityId,
+                    message: PaymentFailure.ofPayment(error)?.message ?? error.localizedDescription,
+                    readLastSync: { try? manager.dashPayLastSyncUnixSeconds() }
+                )
+                dismiss()
             } catch {
+                if let running { saveHolds.finish(identityId, running) }
                 errorMessage = error.localizedDescription
             }
         }
