@@ -1,5 +1,5 @@
 const { default: loadDpp } = require('@dashevo/wasm-dpp');
-const bip39SeedOf = require('../bip39SeedOf');
+const { bip39SeedOf } = require('../../Wallet/bip39Seed');
 
 /**
  * Returns the private key of an identity key, in the form dpp signs with: the 32 byte

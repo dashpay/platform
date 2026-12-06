@@ -1,6 +1,6 @@
 const _ = require('lodash');
 const Wallet = require('../Wallet/Wallet');
-const bip39SeedOf = require('./bip39SeedOf');
+const { bip39SeedOf } = require('../Wallet/bip39Seed');
 
 class Identities {
   constructor(wallet) {
@@ -11,11 +11,18 @@ class Identities {
 
     this.storage = wallet.storage;
 
-    this.keyChain = wallet.keyChainStore.getMasterKeyChain();
-
-    // The wallet whose BIP39 seed post-quantum identity keys are derived from (`bip39SeedOf`).
-    // Not enumerable, so it does not show when the object is inspected.
+    // The wallet the keys are derived from: secp256k1 keys from its HD root (`keyChain`),
+    // post-quantum keys from the BIP39 seed that root was made from (`bip39SeedOf`). Not
+    // enumerable, so it does not show when the object is inspected.
     Object.defineProperty(this, 'wallet', { value: wallet });
+  }
+
+  /**
+   * The master key chain of the wallet's current initialization, so that a wallet initialized
+   * again derives both key families from its new root and seed.
+   */
+  get keyChain() {
+    return this.wallet.keyChainStore.getMasterKeyChain();
   }
 
   /**

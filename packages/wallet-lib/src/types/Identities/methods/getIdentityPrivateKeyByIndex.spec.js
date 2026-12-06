@@ -1,9 +1,13 @@
 const { expect } = require('chai');
 const crypto = require('crypto');
-const { Mnemonic } = require('@dashevo/dashcore-lib');
-const { default: loadDpp, KeyType, publicKeyDataFromPrivateKey } = require('@dashevo/wasm-dpp');
+const { Mnemonic, HDPrivateKey } = require('@dashevo/dashcore-lib');
+const {
+  default: loadDpp, KeyType, publicKeyDataFromPrivateKey, deriveHardenedIdentityPrivateKey,
+} = require('@dashevo/wasm-dpp');
 
 const { Wallet, Identities } = require('../../../index');
+const { bip39SeedOf } = require('../../Wallet/bip39Seed');
+const { mnemonicToHDPrivateKey } = require('../../../utils/mnemonic');
 
 // key-wallet's `derivation_hardened` test mnemonic, with no passphrase.
 const MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
@@ -139,6 +143,73 @@ describe('Identities#getIdentityPrivateKeyByIndex', function suite() {
     // The wallet still derives its secp256k1 keys.
     expect(await identities.getIdentityPrivateKeyByIndex(0, 0, KeyType.ECDSA_SECP256K1))
       .to.have.lengthOf(32);
+  });
+
+  it('should keep deriving post-quantum keys after the mnemonic is cleared', async () => {
+    const identities = identitiesOf({ mnemonic: MNEMONIC, network: 'testnet' });
+
+    identities.wallet.mnemonic = null;
+
+    expect(identities.hasBIP39Seed()).to.equal(true);
+    expect((await identities.getIdentityPrivateKeyByIndex(1, 2, KeyType.ML_DSA_65))
+      .toString('hex'))
+      .to.equal('47ec49862f0eff151083bbf7c09bb6dca920fc7050bcbc91120028f58f061fdf');
+  });
+
+  it('should derive from the wallet\'s current root and seed once it is initialized again', async () => {
+    const otherMnemonic = 'during develop before curtain hazard rare job language become verb message travel';
+    const identities = identitiesOf({ mnemonic: MNEMONIC, network: 'testnet' });
+    await identities.getIdentityPrivateKeyByIndex(1, 2, KeyType.ML_DSA_65);
+
+    identities.wallet.fromMnemonic(otherMnemonic, 'testnet');
+
+    const other = identitiesOf({ mnemonic: otherMnemonic, network: 'testnet' });
+    expect(await identities.getIdentityPrivateKeyByIndex(1, 2, KeyType.ML_DSA_65))
+      .to.deep.equal(await other.getIdentityPrivateKeyByIndex(1, 2, KeyType.ML_DSA_65));
+    expect(await identities.getIdentityPrivateKeyByIndex(1, 2, KeyType.ECDSA_SECP256K1))
+      .to.deep.equal(await other.getIdentityPrivateKeyByIndex(1, 2, KeyType.ECDSA_SECP256K1));
+
+    // And none once it is made from an HD private key
+    identities.wallet.fromHDPrivateKey(identities.wallet.HDPrivateKey.toString());
+    expect(identities.hasBIP39Seed()).to.equal(false);
+  });
+
+  it('should derive from the seed the HD root was made from, on every way a wallet is made', () => {
+    [
+      { mnemonic: MNEMONIC },
+      { mnemonic: MNEMONIC, passphrase: 'TREZOR' },
+      // A generated mnemonic with the passphrase
+      { mnemonic: null, passphrase: 'TREZOR' },
+      // A generated mnemonic: the HD root is made without the passphrase
+      { passphrase: 'TREZOR' },
+      { seed: new Mnemonic(MNEMONIC).toSeed('TREZOR').toString('hex') },
+    ].forEach((options) => {
+      const { wallet } = identitiesOf({ network: 'testnet', ...options });
+
+      expect(HDPrivateKey.fromSeed(bip39SeedOf(wallet), 'testnet').toString())
+        .to.equal(wallet.HDPrivateKey.toString(), JSON.stringify(options));
+    });
+  });
+
+  it('should keep the HD root of a generated mnemonic made without the passphrase', async () => {
+    const identities = identitiesOf({ passphrase: 'TREZOR', network: 'testnet' });
+    const { mnemonic } = identities.wallet;
+
+    // The root, and so the wallet's secp256k1 keys and addresses, as before
+    expect(identities.wallet.HDPrivateKey.toString())
+      .to.equal(mnemonicToHDPrivateKey(mnemonic, 'testnet', '').toString());
+
+    // The post-quantum keys follow the seed of that root
+    const privateKey = await identities.getIdentityPrivateKeyByIndex(0, 0, KeyType.ML_DSA_65);
+    const deriveFrom = (passphrase) => Buffer.from(deriveHardenedIdentityPrivateKey(
+      new Mnemonic(mnemonic).toSeed(passphrase),
+      'testnet',
+      KeyType.ML_DSA_65,
+      0,
+      0,
+    ));
+    expect(privateKey).to.deep.equal(deriveFrom(''));
+    expect(privateKey).to.not.deep.equal(deriveFrom('TREZOR'));
   });
 
   it('should refuse a key type the wallet does not derive', async () => {
