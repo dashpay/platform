@@ -5,8 +5,11 @@
 mod common;
 
 use common::ScriptedRequest;
+use dapi_grpc::platform::v0::get_addresses_public_keys_request::{
+    self, GetAddressesPublicKeysRequestV0,
+};
 use dapi_grpc::platform::v0::get_data_contracts_request::{self, GetDataContractsRequestV0};
-use dapi_grpc::platform::v0::GetDataContractsRequest;
+use dapi_grpc::platform::v0::{GetAddressesPublicKeysRequest, GetDataContractsRequest};
 use dapi_grpc::tonic::{Code, Status};
 use rs_dapi_client::transport::{older_query_version_refusal, TransportError, TransportRequest};
 use rs_dapi_client::{
@@ -240,4 +243,30 @@ fn should_name_nothing_only_for_a_proof_of_an_empty_list() {
         GetDataContractsRequest { version: None }.names_nothing(),
         None
     );
+}
+
+/// A request can declare both what makes it name nothing and the protocol version every node
+/// serves it from: a request for stored address public keys names nothing when it asks a proof
+/// of no address, and only nodes from protocol version 16 know its method.
+#[test]
+fn should_declare_both_an_empty_proof_and_the_protocol_version_of_a_public_keys_request() {
+    let public_keys = |addresses: Vec<Vec<u8>>, prove: bool| GetAddressesPublicKeysRequest {
+        version: Some(get_addresses_public_keys_request::Version::V0(
+            GetAddressesPublicKeysRequestV0 { addresses, prove },
+        )),
+    };
+    let address = || vec![vec![2; 33]];
+
+    assert_eq!(
+        public_keys(vec![], true).names_nothing(),
+        Some("addresses must contain at least one address when requesting a proof")
+    );
+    assert_eq!(public_keys(vec![], false).names_nothing(), None);
+    assert_eq!(public_keys(address(), true).names_nothing(), None);
+    for prove in [false, true] {
+        assert_eq!(
+            public_keys(address(), prove).needs_protocol_version(),
+            Some(16)
+        );
+    }
 }
