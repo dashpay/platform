@@ -207,10 +207,22 @@ impl DataContract {
     /// refuses it with, a `DataContractCompiledMaxSizeExceededError`, carrying that lower bound
     /// as its size. The bound never exceeds the compiled size, so nothing a block accepts is
     /// refused. At a protocol version whose blocks hold no contract to a compiled size the
-    /// contract is built whole, as a block builds it.
+    /// contract is built whole, as a block builds it, with nothing counted.
     ///
-    /// A contract over `max_serialized_size` and the compiled cap both is refused for its
-    /// compiled size here, which a block checks second.
+    /// The bound counts what a document type's properties are stored as, not its indexes, rules
+    /// or validation schema. A contract whose compiled size is mostly what it does not count
+    /// is built whole, and the caller's exact check refuses it, as before.
+    ///
+    /// A contract over `max_serialized_size` and the compiled cap both is refused here for its
+    /// compiled size where the build stops early; where it does not, the caller's exact check
+    /// refuses it for what it finds first, its serialized size at protocol version 16. A block
+    /// refuses it for its serialized size.
+    ///
+    /// A pattern of a contested index is compiled on its first match, not as the contract is
+    /// built, so an invalid one is not refused here: a caller that must refuse it checks the
+    /// contract's patterns first, as `check_tx` does
+    /// ([`DataContractInSerializationFormat::first_schema_depth_error_for_mempool`] and the
+    /// pattern check before it).
     ///
     /// Compiled with the `validation` feature, as the check of a block it stands in for is.
     #[cfg(feature = "validation")]
@@ -219,7 +231,17 @@ impl DataContract {
         validation_operations: &mut Vec<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
-        let budget = CompiledSizeFloorBudget::with_cap(Self::compiled_size_cap(platform_version)?);
+        // Where blocks hold no contract to a compiled size there is nothing to stop the build
+        // for, and nothing to count
+        let Some(max_compiled_size) = Self::compiled_size_cap(platform_version)? else {
+            return Self::try_from_platform_versioned(
+                value,
+                false,
+                validation_operations,
+                platform_version,
+            );
+        };
+        let budget = CompiledSizeFloorBudget::with_cap(Some(max_compiled_size));
         let (built, budget) = Self::built_counting_compiled_size(
             value,
             false,
