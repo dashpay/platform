@@ -107,7 +107,8 @@ tempfile = "3.27.0"
 # `tests::fixtures` for the state transition summary tests.
 dpp = { path = "../rs-dpp", features = ["fixtures-and-mocks"] }
 # In-process Signer<IdentityPublicKey> for the manual testnet
-# verification example (`examples/dpns_marketplace_testnet.rs`).
+# verification example (`examples/dpns_marketplace_testnet.rs`) and the
+# `tests/e2e/` harness's signer.
 simple-signer = { path = "../simple-signer", features = ["state-transitions"] }
 # Used by `examples/shielded_chunk_timing_bench.rs` and
 # `tests/shielded_decrypt_bench.rs` to assemble per-chunk wire
@@ -117,6 +118,14 @@ drive-proof-verifier = { path = "../rs-drive-proof-verifier" }
 # (via `dashcore/test-utils`) for building funded, signable test wallets.
 # Dev-only, so the production build stays on the leaner default features.
 key-wallet = { workspace = true, features = ["test-utils"] }
+# SQLite persister behind the e2e harness persister and CR-005. The
+# dev-dependency cycle is fine for integration tests, which link the same
+# platform-wallet build as the storage crate. `shielded` makes the store
+# persist and load Orchard viewing keys (the harness attests
+# SHIELDED_VIEWING_KEYS from it). `__test-helpers` is the storage crate's
+# own test configuration; its default-feature lib build has test-only
+# readers that `-D warnings` rejects as dead code.
+platform-wallet-storage = { path = "../rs-platform-wallet-storage", features = ["__test-helpers", "shielded"] }
 # `test-utils` exposes the SPV client's masternode list engine, so a test can
 # hold a quorum at a known verification status.
 dash-spv = { workspace = true, features = ["test-utils"] }
@@ -139,8 +148,23 @@ tokio = { workspace = true, features = ["sync", "rt", "time", "macros", "test-ut
 dash-sdk = { path = "../rs-sdk", default-features = false, features = ["dashpay-contract", "dpns-contract", "wallet", "mocks"] }
 # Used by `examples/shielded_sync_paloma.rs` to build the SDK against
 # a remote devnet that doesn't have Core RPC reachable — supplies
-# proof verification via a separate HTTP quorum-list service.
-rs-sdk-trusted-context-provider = { path = "../rs-sdk-trusted-context-provider" }
+# proof verification via a separate HTTP quorum-list service. Also backs
+# the e2e harness's SDK (`dpns-contract` for its contract cache).
+rs-sdk-trusted-context-provider = { path = "../rs-sdk-trusted-context-provider", features = ["dpns-contract"] }
+# E2E test framework — see `tests/e2e/` for the integration harness
+# that exercises the wallet → SDK → broadcast pipeline against a
+# live testnet bank wallet.
+tokio-shared-rt = "0.1"
+dotenvy = "0.15"
+bip39 = "2"
+fs2 = "0.4"
+serde = { version = "1", features = ["derive"] }
+parking_lot = "0.12"
+# Runtime-flavor-agnostic sync->async bridge for the harness's
+# SPV-backed `ContextProvider` (`framework/context_provider.rs`).
+dash-async = { path = "../rs-dash-async" }
+# `rt` gives `CancellationToken` for the harness's background-task shutdown.
+tokio-util = { version = "0.7", features = ["rt"] }
 
 
 [features]
@@ -182,3 +206,17 @@ keep-finalized-transactions = [
     "key-wallet/keep-finalized-transactions",
     "key-wallet-manager/keep-finalized-transactions",
 ]
+# Opt-in gate for the integration suite under `tests/e2e/`. Off by default,
+# so a stock `cargo test` never compiles it; `--all-features` CI compiles it
+# and runs only its offline tests (live cases are `#[ignore]`d). Run the
+# live cases with:
+# `RUST_MIN_STACK=8388608 cargo test -p platform-wallet --test e2e --features e2e -- --ignored`
+# (the harness refuses to start below an 8 MiB thread stack).
+# `keep-finalized-transactions`: the harness asserts on finalized tx history.
+e2e = ["shielded", "test-utils", "keep-finalized-transactions"]
+
+# Integration suite; compiles only under `--features e2e`.
+[[test]]
+name = "e2e"
+path = "tests/e2e.rs"
+required-features = ["e2e"]
