@@ -29,6 +29,7 @@ import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddresses
+import org.dashfoundation.dashsdk.wallet.WithdrawalFees
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -88,6 +89,16 @@ class FfiSmokeTest {
             )
         }
         assertEquals(1003, error.code)
+    }
+
+    /**
+     * The withdrawal fee-rate getter binds and reads the Rust SDK's default
+     * (`DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`): the default Kotlin's shielded
+     * withdrawal passes when its caller omits the rate.
+     */
+    @Test
+    fun defaultWithdrawalCoreFeePerByteBindsAndReadsTheRustDefault() {
+        assertEquals(144, WithdrawalFees.defaultCoreFeePerByte)
     }
 
     @Test

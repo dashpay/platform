@@ -565,8 +565,11 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         /// withdrawal, too many inputs, or net above the maximum withdrawal).
         /// The numeric fields are `0` when `false`.
         public let canWithdraw: Bool
-        /// Net credits the chain would pay out (`Σ withdrawable inputs −
-        /// estimatedFee`). `0` when `canWithdraw == false`.
+        /// Credits the withdrawal reserves for Core (`Σ withdrawable inputs −
+        /// estimatedFee` for a full-balance withdrawal, the amount for an
+        /// amount withdrawal). From protocol version 14 the Core fee at the
+        /// preflight's `coreFeePerByte` comes out of it, so the L1 payout is
+        /// lower than this. `0` when `canWithdraw == false`.
         public let netWithdrawable: UInt64
         /// The address-credit-withdrawal transition fee reserved on the
         /// fee-source input. `0` when `canWithdraw == false`.
@@ -632,14 +635,17 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// Only a structural failure — a bad handle or a missing account at
     /// `accountIndex` — throws.
     ///
-    /// `coreFeePerByte` must match the rate passed to `withdraw(...)`: from
+    /// `coreFeePerByte` must be the rate passed to `withdraw(...)`: from
     /// protocol version 14 the Core fee is carved out of the withdrawn amount,
     /// so the minimum net the preflight enforces is the protocol floor plus
-    /// the Core fee at that rate. The platform-side transition fee the
-    /// preflight reserves does not depend on it.
+    /// the Core fee at that rate. It has no default, so a preflight cannot
+    /// check a different rate from the one the withdrawal submits; pass
+    /// `WithdrawalFees.defaultCoreFeePerByte` to both unless the user picks
+    /// another rate. The platform-side transition fee the preflight reserves
+    /// does not depend on it.
     public func preflightWithdrawal(
         accountIndex: UInt32,
-        coreFeePerByte: UInt32 = WithdrawalFees.defaultCoreFeePerByte
+        coreFeePerByte: UInt32
     ) async throws -> WithdrawalPreflight {
         // Pin the handle so the detached task's capture is a plain scalar
         // (`Handle` is a raw pointer/int); the caller guarantees this
@@ -703,11 +709,12 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// show those rather than deriving a limit in Swift.
     ///
     /// Like the full-balance preflight, this makes one DAPI proof query, must
-    /// not run on the main actor, and throws only for a structural failure.
+    /// not run on the main actor, throws only for a structural failure, and
+    /// takes `coreFeePerByte` without a default.
     public func preflightWithdrawal(
         accountIndex: UInt32,
         amountCredits: UInt64,
-        coreFeePerByte: UInt32 = WithdrawalFees.defaultCoreFeePerByte
+        coreFeePerByte: UInt32
     ) async throws -> WithdrawalPreflight {
         let handle = self.handle
         return try await Task.detached(priority: .userInitiated) {
@@ -772,9 +779,11 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// `platform_address_wallet_withdraw_to_address` — a wrong-network
     /// address fails fast with a typed error before any signing.
     ///
-    /// `coreFeePerByte` is the Core L1 fee rate (duffs/byte) used to
-    /// size the eventual L1 payout transaction; `1` is the usual
-    /// default.
+    /// `coreFeePerByte` is the Core L1 fee rate (duffs/byte) of the
+    /// eventual L1 payout transaction; it defaults to
+    /// `WithdrawalFees.defaultCoreFeePerByte`. That Core fee is separate from
+    /// the Platform transition fee and, from protocol version 14, comes out
+    /// of the withdrawn amount.
     ///
     /// The signer must be able to sign for the selected inputs — i.e.
     /// the `KeychainSigner` resolves their derivation paths via

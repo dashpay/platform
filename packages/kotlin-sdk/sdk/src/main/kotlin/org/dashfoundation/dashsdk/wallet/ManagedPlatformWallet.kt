@@ -1225,7 +1225,15 @@ class ManagedPlatformWallet internal constructor(
     /** Version-locked minimum transfer/withdraw amounts (credits). */
     data class MinAmounts(val minInput: Long, val minOutput: Long)
 
-    /** Result of a withdrawal preflight (mirror of `WithdrawalPreflightFFI`). */
+    /**
+     * Result of a withdrawal preflight (mirror of `WithdrawalPreflightFFI`).
+     *
+     * @property netWithdrawable credits the withdrawal reserves for Core
+     *   (the withdrawable balance minus [estimatedFee]). From protocol
+     *   version 14 the Core fee at the preflight's rate comes out of it, so
+     *   the L1 payout is lower.
+     * @property estimatedFee the Platform transition fee, paid on top.
+     */
     data class WithdrawalPreflight(
         val canWithdraw: Boolean,
         val netWithdrawable: Long,
@@ -1406,15 +1414,17 @@ class ManagedPlatformWallet internal constructor(
      * lockstep with what the spend accepts. Runs on [Dispatchers.IO] (the
      * Rust side polls a proof query on an 8 MB-stack worker).
      *
-     * [coreFeePerByte] must match the rate passed to the withdrawal: from
+     * [coreFeePerByte] must be the rate passed to the withdrawal: from
      * protocol version 14 the Core fee is carved out of the withdrawn amount,
      * so the minimum net the preflight enforces is the protocol floor plus the
-     * Core fee at that rate. The default is
-     * [WithdrawalFees.defaultCoreFeePerByte].
+     * Core fee at that rate. It has no default, so a preflight cannot check a
+     * different rate from the one [withdrawCredits] submits; pass
+     * [WithdrawalFees.defaultCoreFeePerByte] to both unless the user picks
+     * another rate.
      */
     suspend fun preflightWithdrawal(
         accountIndex: Int = 0,
-        coreFeePerByte: Int = WithdrawalFees.defaultCoreFeePerByte,
+        coreFeePerByte: Int,
     ): WithdrawalPreflight = withContext(Dispatchers.IO) {
         val triple = mapNativeErrors {
             WalletManagerNative.walletPlatformAddressPreflightWithdrawal(
@@ -1586,13 +1596,13 @@ class ManagedPlatformWallet internal constructor(
      * Swift `WithdrawalPreflightFFI` message carries. Returns null when the
      * withdrawal can proceed (no reason to show) or no message was recorded.
      * Complements [preflightWithdrawal], whose `canWithdraw` flag remains the
-     * authoritative gate. [coreFeePerByte] must match the rate passed to the
-     * withdrawal, as for [preflightWithdrawal], and defaults to
-     * [WithdrawalFees.defaultCoreFeePerByte].
+     * authoritative gate. [coreFeePerByte] must be the rate passed to the
+     * withdrawal, as for [preflightWithdrawal], and has no default for the
+     * same reason.
      */
     suspend fun preflightWithdrawalReason(
         accountIndex: Int = 0,
-        coreFeePerByte: Int = WithdrawalFees.defaultCoreFeePerByte,
+        coreFeePerByte: Int,
     ): String? = withContext(Dispatchers.IO) {
         mapNativeErrors {
             WalletManagerNative.walletPlatformAddressPreflightWithdrawalReason(
