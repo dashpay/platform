@@ -72,7 +72,8 @@ mod transfer;
 mod transfer_to_addresses;
 mod update;
 pub(crate) use key_selection::{
-    has_group_bound_authentication_key, token_authentication_key, unbound_authentication_key,
+    has_group_bound_authentication_key, token_key_after_group_fallback,
+    token_key_authorized_outright, token_key_bound_to_a_covering_group, unbound_authentication_key,
     usable_authentication_key, usable_authentication_key_for_types, SIGNING_KEY_TYPES,
 };
 mod withdrawal;
