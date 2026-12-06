@@ -814,31 +814,31 @@ pub enum StateError {
 
     #[error(transparent)]
     EmergencySwitchAlreadyOffError(EmergencySwitchAlreadyOffError),
-    // The token marketplace (protocol version 16).
+    // The token marketplace (protocol version 17).
     #[error(transparent)]
     TokenNotTradeableError(TokenNotTradeableError),
 
-    // The token marketplace (protocol version 16).
+    // The token marketplace (protocol version 17).
     #[error(transparent)]
     TokenOrderNotFoundError(TokenOrderNotFoundError),
 
-    // The token marketplace (protocol version 16).
+    // The token marketplace (protocol version 17).
     #[error(transparent)]
     TokenOrderFillAmountError(TokenOrderFillAmountError),
 
-    // The token marketplace (protocol version 16).
+    // The token marketplace (protocol version 17).
     #[error(transparent)]
     TokenOrderPriceLimitError(TokenOrderPriceLimitError),
 
-    // The token marketplace (protocol version 16).
+    // The token marketplace (protocol version 17).
     #[error(transparent)]
     TokenOrderNotOwnedError(TokenOrderNotOwnedError),
 
-    // The token marketplace (protocol version 16).
+    // The token marketplace (protocol version 17).
     #[error(transparent)]
     TokenOrderSelfFillError(TokenOrderSelfFillError),
 
-    // The token marketplace (protocol version 16).
+    // The token marketplace (protocol version 17).
     #[error(transparent)]
     TokenOrderDecimalsMismatchError(TokenOrderDecimalsMismatchError),
 }
@@ -1861,35 +1861,35 @@ mod tests {
             )),
             189
         );
-        // The token marketplace (protocol version 16): the tail of the enum.
+        // The token marketplace (protocol version 17): the tail of the enum.
         assert_eq!(
             discriminant_of(StateError::TokenNotTradeableError(
                 TokenNotTradeableError::new(Identifier::from([1; 32]))
             )),
             190
         );
-        // The token marketplace (protocol version 16).
+        // The token marketplace (protocol version 17).
         assert_eq!(
             discriminant_of(StateError::TokenOrderNotFoundError(
                 TokenOrderNotFoundError::new(Identifier::from([1; 32]), TokenOrderSide::Ask)
             )),
             191
         );
-        // The token marketplace (protocol version 16).
+        // The token marketplace (protocol version 17).
         assert_eq!(
             discriminant_of(StateError::TokenOrderFillAmountError(
                 TokenOrderFillAmountError::new(Identifier::from([1; 32]), 1, 2, 3, 4)
             )),
             192
         );
-        // The token marketplace (protocol version 16).
+        // The token marketplace (protocol version 17).
         assert_eq!(
             discriminant_of(StateError::TokenOrderPriceLimitError(
                 TokenOrderPriceLimitError::new(Identifier::from([1; 32]), 2, 1)
             )),
             193
         );
-        // The token marketplace (protocol version 16).
+        // The token marketplace (protocol version 17).
         assert_eq!(
             discriminant_of(StateError::TokenOrderNotOwnedError(
                 TokenOrderNotOwnedError::new(
@@ -1900,14 +1900,14 @@ mod tests {
             )),
             194
         );
-        // The token marketplace (protocol version 16).
+        // The token marketplace (protocol version 17).
         assert_eq!(
             discriminant_of(StateError::TokenOrderSelfFillError(
                 TokenOrderSelfFillError::new(Identifier::from([1; 32]), Identifier::from([1; 32]))
             )),
             195
         );
-        // The token marketplace (protocol version 16).
+        // The token marketplace (protocol version 17).
         assert_eq!(
             discriminant_of(StateError::TokenOrderDecimalsMismatchError(
                 TokenOrderDecimalsMismatchError::new(Identifier::from([1; 32]), 8, 2)

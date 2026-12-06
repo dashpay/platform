@@ -57,11 +57,11 @@ mod tests {
 
     #[test]
     fn should_load_the_schema_at_the_token_marketplace_version() {
-        use platform_version::version::v16::PLATFORM_V16;
+        use platform_version::version::v17::PLATFORM_V17;
         use v1::document_types::{ask, bid};
 
-        // The token marketplace starts with protocol version 16.
-        let schema = load_documents_schemas(&PLATFORM_V16).expect("schema loads");
+        // The token marketplace starts with protocol version 17.
+        let schema = load_documents_schemas(&PLATFORM_V17).expect("schema loads");
         let declared = |name: &str, properties: &[&str], summed: &str| {
             let document_type = schema
                 .get(name)
