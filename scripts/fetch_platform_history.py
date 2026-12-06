@@ -63,11 +63,25 @@ def block_at(base, height):
     raise RuntimeError(f'no block served near height {height}')
 
 
+def runs_version(base, height, version):
+    """Whether the block at exactly `height` runs `version` or later. Raises when the
+    explorer does not serve that block, so that no other block decides a boundary."""
+    rows = get(f'{base}/blocks?height_min={height}&height_max={height}')
+    time.sleep(PAUSE_SECONDS)
+    if not rows['resultSet']:
+        raise RuntimeError(f'no block served at height {height}')
+    return rows['resultSet'][0]['header']['appVersion'] >= version
+
+
 def protocol_versions(base):
     latest = get(f'{base}/blocks?page=1&limit=1&order=desc')['resultSet'][0]['header']
     top, top_version = latest['height'], latest['appVersion']
-    first = {}
-    for version in range(1, top_version + 1):
+    # Every block runs protocol version 1 or later, and the chain starts at height 1, a
+    # height the explorer does not serve.
+    first = {1: 1}
+    for version in range(2, top_version + 1):
+        # A bisection on the blocks served near each height, which can land a few heights
+        # off when one fails ...
         low, high = 1, top
         while low < high:
             middle = (low + high) // 2
@@ -77,9 +91,13 @@ def protocol_versions(base):
                 low = middle + 1
             else:
                 high = middle
-        header = block_at(base, low)
-        if header and header['appVersion'] >= version:
-            first[version] = low
+        # ... then a walk on exact heights to the first block that runs the version, after
+        # one that does not
+        while not runs_version(base, low, version):
+            low += 1
+        while low > 2 and runs_version(base, low - 1, version):
+            low -= 1
+        first[version] = low
     return {'latest_height': top, 'latest_version': top_version, 'first_height': first}
 
 
