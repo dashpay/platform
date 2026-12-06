@@ -300,6 +300,74 @@ describe('Dash - Client', function suite() {
         error.assetLock.privateKey.toPublicKey().hash.toString('hex'),
       );
       expect(Object.keys(error)).to.not.include('assetLock');
+      // The identity create was sent: the identity the lock funds, to check before reusing it
+      const serializedSt = dapiClientMock.platform.broadcastStateTransition.getCall(0).args[0];
+      const interceptedSt = await client.platform.dpp.stateTransition.createFromBuffer(serializedSt);
+      expect(error.assetLock.identityId.toString())
+        .to.equal(interceptedSt.getIdentityId().toString());
+    });
+
+    it('should wrap a frozen error to carry the asset lock', async function it() {
+      const frozen = Object.freeze(new Error('frozen failure'));
+      this.sinon.stub(client.platform.identities.utils, 'createAssetLockProof').rejects(frozen);
+
+      let error;
+      try {
+        await client.platform.identities.register(200000);
+      } catch (e) {
+        error = e;
+      }
+
+      expect(error).to.be.an.instanceOf(Error);
+      expect(error).to.not.equal(frozen);
+      expect(error.cause).to.equal(frozen);
+      expect(error.message).to.include('frozen failure');
+      const sentTransaction = new Transaction(transportMock.sendTransaction.getCall(0).args[0]);
+      expect(error.assetLock.transaction.hash).to.equal(sentTransaction.hash);
+      // The identity create was never built
+      expect(error.assetLock.identityId).to.be.undefined();
+      expect(Object.keys(error)).to.not.include('assetLock');
+    });
+
+    it('should wrap a thrown value that is not an object to carry the asset lock', async function it() {
+      this.sinon.stub(client.platform.identities.utils, 'createAssetLockProof')
+        .callsFake(async () => {
+          // The value under test is a thrown string
+          // eslint-disable-next-line @typescript-eslint/only-throw-error
+          throw 'not an object';
+        });
+
+      let error;
+      try {
+        await client.platform.identities.register(200000);
+      } catch (e) {
+        error = e;
+      }
+
+      expect(error).to.be.an.instanceOf(Error);
+      expect(error.cause).to.equal('not an object');
+      expect(error.message).to.include('not an object');
+      const sentTransaction = new Transaction(transportMock.sendTransaction.getCall(0).args[0]);
+      expect(error.assetLock.transaction.hash).to.equal(sentTransaction.hash);
+    });
+
+    it('should give concurrent registrations of one account their own identity indexes', async () => {
+      const accountIdentitiesCountBeforeTest = account.identities.getIdentityIds().length;
+
+      const [first, second] = await Promise.all([
+        client.platform.identities.register(200000),
+        client.platform.identities.register(200000),
+      ]);
+
+      const importedIdentityIds = account.identities.getIdentityIds();
+      expect(importedIdentityIds).to.have.lengthOf(accountIdentitiesCountBeforeTest + 2);
+      expect(importedIdentityIds.slice(-2)).to.have.members([
+        first.getId().toString(),
+        second.getId().toString(),
+      ]);
+      // Each derived its keys at its own index
+      expect(first.getPublicKeyById(0).getData())
+        .to.not.deep.equal(second.getPublicKeyById(0).getData());
     });
   });
 
