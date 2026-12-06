@@ -6493,6 +6493,67 @@ mod tests {
             );
         }
 
+        /// Adding an ECDSA_P384 key records exactly one operation: the check of its proof of
+        /// possession, at the P-384 rate. A second charge for the same proof would still pass
+        /// a comparison of the total fee.
+        #[tokio::test]
+        async fn should_record_one_p384_signature_check_for_the_added_keys_proof() {
+            use crate::execution::types::execution_operation::{
+                OperationLike, ValidationOperation,
+            };
+            use crate::execution::types::state_transition_execution_context::{
+                StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+            };
+            use crate::execution::validation::state_transition::processor::advanced_structure_without_state::StateTransitionAdvancedStructureValidationV0;
+            use dpp::identity::PartialIdentity;
+            use dpp::version::DefaultForPlatformVersion;
+            use std::collections::{BTreeMap, BTreeSet};
+
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let transition = update_adding_an_ecdsa_p384_key(
+                &owner,
+                SecurityLevel::MEDIUM,
+                ADDED_KEY_PRIVATE_KEY,
+            )
+            .await;
+            let identity = PartialIdentity {
+                id: owner.identity.id(),
+                loaded_public_keys: BTreeMap::new(),
+                balance: None,
+                revision: Some(0),
+                not_found_public_keys: BTreeSet::new(),
+            };
+            let mut execution_context =
+                StateTransitionExecutionContext::default_for_platform_version(platform_version)
+                    .expect("expected an execution context");
+            let result = transition
+                .validate_advanced_structure(&identity, &mut execution_context, platform_version)
+                .expect("expected to validate the advanced structure");
+            assert!(result.is_valid(), "{:?}", result.errors);
+
+            let costs: Vec<_> = execution_context
+                .operations_slice()
+                .iter()
+                .map(|operation| match operation {
+                    ValidationOperation::SignatureVerification(verification) => verification
+                        .processing_cost(platform_version)
+                        .expect("expected a cost"),
+                    other => panic!("unexpected operation {other:?}"),
+                })
+                .collect();
+            assert_eq!(
+                costs,
+                vec![
+                    platform_version
+                        .fee_version
+                        .signature
+                        .verify_signature_ecdsa_p384
+                ]
+            );
+        }
+
         /// A temporary ECDSA_P384 key, one with an expiry, may be added above MEDIUM: at HIGH
         /// and at CRITICAL. It is stored with its expiry.
         #[tokio::test]

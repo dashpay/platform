@@ -77,6 +77,7 @@ use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::orchestration::{
     out_point_from_proof, FundingResolution, ResolvedFunding,
 };
+use crate::wallet::asset_lock::tracked::AssetLockStatus;
 use crate::wallet::asset_lock::AssetLockFunding;
 use crate::wallet::identity::network::key_admission::refuse_keys_the_network_refuses_now;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
@@ -171,12 +172,32 @@ impl IdentityWallet {
         }
 
         // Platform's admission rules for the keys at the protocol version the network proves
-        // now, before a new lock is funded: a registration whose keys it refuses is charged to
-        // the lock. From protocol version 16 it refuses a lasting classical master key. A
-        // resumed lock is already funded, so it is checked below, inside the funded-lock phase,
-        // where a refusal leaves the lock held for a later resume.
-        if !matches!(funding, AssetLockFunding::FromExistingAssetLock { .. }) {
-            refuse_keys_the_network_refuses_now(&self.sdk, keys_map.values()).await?;
+        // now, before a lock is broadcast: a registration whose keys it refuses is charged to
+        // the lock. From protocol version 16 it refuses a lasting classical master key.
+        // - A new lock is checked here, before it is funded.
+        // - A resumed lock that is only built, never broadcast, is checked here too, as
+        //   resolving it broadcasts it. The refusal names the lock as held: it stays tracked
+        //   for a resume.
+        // - A resumed lock already broadcast is checked below, inside the funded-lock phase,
+        //   where a refusal leaves the lock held as well.
+        match &funding {
+            AssetLockFunding::FromExistingAssetLock { out_point, .. } => {
+                let only_built = matches!(
+                    self.asset_locks.tracked_resume_metadata(out_point).await,
+                    Some((_, _, AssetLockStatus::Built, _))
+                );
+                if only_built {
+                    if let Err(error) =
+                        refuse_keys_the_network_refuses_now(&self.sdk, keys_map.values()).await
+                    {
+                        return Err(self
+                            .asset_locks
+                            .funded_lock_error(error, Some(*out_point))
+                            .await);
+                    }
+                }
+            }
+            _ => refuse_keys_the_network_refuses_now(&self.sdk, keys_map.values()).await?,
         }
 
         // Step 2: resolve funding to a proof + derivation path. The
