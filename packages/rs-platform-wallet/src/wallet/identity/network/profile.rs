@@ -9,7 +9,6 @@ use dpp::identity::accessors::IdentityGettersV0;
 #[cfg(test)]
 use dpp::identity::identity_public_key::Purpose;
 use dpp::identity::signer::Signer;
-use dpp::identity::KeyType;
 use dpp::identity::SecurityLevel;
 use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::platform_value::Value;
@@ -49,7 +48,7 @@ fn profile_signing_key<'a>(
         dashpay_contract_id,
         "profile",
         &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
-        &[KeyType::ECDSA_SECP256K1, KeyType::ECDSA_HASH160],
+        &SIGNING_KEY_TYPES,
     )
 }
 
@@ -643,6 +642,7 @@ fn cacheable_profile(props: &std::collections::BTreeMap<String, Value>) -> Optio
 mod tests {
     use super::super::signing_key::tests::KeyFilter;
     use super::*;
+    use dpp::identity::KeyType;
     use std::collections::BTreeMap;
 
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;

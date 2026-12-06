@@ -1,13 +1,10 @@
 //! DPNS name registration, resolution, search, and contest queries.
 
-use super::signing_key::AvailableSigningKey;
-
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::fee::Credits;
 
 use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
-use dpp::identity::KeyType;
-use dpp::identity::Purpose;
 use dpp::identity::SecurityLevel;
 use dpp::prelude::Identifier;
 
@@ -235,7 +232,7 @@ impl IdentityWallet {
         // consumer) would otherwise fail proof verification with
         // "unknown contract ... in document verification" even though
         // the registration landed on-chain.
-        self.dpns_contract().await?;
+        let dpns_contract_id = self.dpns_contract().await?.id();
 
         let (identity, auth_key) = {
             let wm = self.wallet_manager.read().await;
@@ -256,23 +253,26 @@ impl IdentityWallet {
             // it's reserved for identity-self-modification operations
             // (identity update, key rotation, withdrawal) and is
             // rejected by the protocol on document-side state
-            // transitions.
-            let key = identity
-                .available_signing_key(
-                    signer,
-                    Purpose::AUTHENTICATION,
-                    &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
-                    &[KeyType::ECDSA_SECP256K1],
-                    false,
-                )?
-                .ok_or_else(|| {
-                    PlatformWalletError::InvalidIdentityData(
-                        "No HIGH or CRITICAL authentication key found on identity \
+            // transitions. One key signs the preorder and the domain, so
+            // its contract bounds must cover both: a key bound to the
+            // preorder alone would land a paid preorder and fail the
+            // domain.
+            let key = usable_authentication_key_for_types(
+                &identity,
+                signer,
+                dpns_contract_id,
+                &["preorder", "domain"],
+                &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
+                &SIGNING_KEY_TYPES,
+            )?
+            .ok_or_else(|| {
+                PlatformWalletError::InvalidIdentityData(
+                    "No HIGH or CRITICAL authentication key found on identity \
                          (required for document state transitions)"
-                            .to_string(),
-                    )
-                })?
-                .clone();
+                        .to_string(),
+                )
+            })?
+            .clone();
             (identity, key)
         };
 

@@ -10,9 +10,6 @@ use dpp::identity::identity_public_key::accessors::v0::{
 };
 use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
-use dpp::identity::KeyType;
-use dpp::identity::Purpose;
-use dpp::identity::SecurityLevel;
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::ProtocolError;
@@ -25,8 +22,12 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
 use crate::error::{as_identity_revision_invalid, PlatformWalletError};
 
-use super::signing_key::AvailableSigningKey;
+use super::identity_handle::identity_key_derivation_type;
+use super::signing_key::signing_key_unavailable;
 use super::*;
+use dash_sdk::platform::transition::update_identity::{
+    update_signing_key as sdk_update_signing_key, UpdateSigningKey,
+};
 
 // Borrowed-signer adapter — see `dpns.rs` for the same pattern.
 pub(super) struct SignerRef<'a, S: ?Sized>(pub(super) &'a S);
@@ -64,17 +65,31 @@ where
 // Identity update (add/disable keys)
 // ---------------------------------------------------------------------------
 
-/// Whether a key an update added or disabled is stored with the derivation breadcrumb of its
-/// wallet slot. An ML-KEM key is not: the wallet never derives one, so it can only have been
-/// supplied from outside, and a host that finds a slot stored with a key derives the ECDSA
-/// key of that slot and keeps it under this key's name. An SLH_DSA_SHA2_128S key is not
-/// either, for the same reason: `derive_identity_key_bytes` refuses the key type. Nor is an
-/// ML_DSA_65_HASH256 or an ECDSA_P384 key, which it refuses as well.
+/// Whether a key an update added is stored with the derivation breadcrumb of its wallet slot:
+/// only when the wallet derives keys of its type ([`identity_key_derivation_type`]). A key of
+/// any other type (the post-quantum ones, ML-KEM, a script hash) can only have been supplied
+/// from outside, and a host that finds a slot stored with a key derives the ECDSA key of that
+/// slot and keeps it under this key's name. Registration and invitation claims ask the same
+/// question of every key they store.
 pub(crate) fn takes_a_derivation_breadcrumb(key: &IdentityPublicKey) -> bool {
-    key.key_type().ml_kem_parameter_set().is_none()
-        && key.key_type() != KeyType::SLH_DSA_SHA2_128S
-        && key.key_type() != KeyType::ML_DSA_65_HASH256
-        && key.key_type() != KeyType::ECDSA_P384
+    identity_key_derivation_type(key.key_type()).is_some()
+}
+
+/// The MASTER key an identity update of `identity` is signed with: the SDK's rule
+/// (`dash_sdk::platform::transition::update_identity::update_signing_key`), so the wallet signs
+/// an update with the key any other client using that rule picks. When the identity has
+/// eligible keys the signer can sign with none of, that is the signer-unavailable error for the
+/// first of them, as for every other operation; the SDK already asked the signer about each, so
+/// it is not asked again.
+fn update_signing_key<'a>(
+    identity: &'a Identity,
+    signer: &impl Signer<IdentityPublicKey>,
+) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
+    match sdk_update_signing_key(identity, signer) {
+        UpdateSigningKey::Signable(key) => Ok(Some(key)),
+        UpdateSigningKey::NotSignable(key) => Err(signing_key_unavailable(key)),
+        UpdateSigningKey::NoEligibleKey => Ok(None),
+    }
 }
 
 impl IdentityWallet {
@@ -170,16 +185,7 @@ impl IdentityWallet {
         let transition_revision = update_revision(identity_id, identity.revision())?;
         identity.set_revision(transition_revision);
 
-        // Pick the MASTER signing key — DPP requires identity update
-        // transitions to be authorized by MASTER specifically.
-        let master_key_id = identity
-            .available_signing_key(
-                signer,
-                Purpose::AUTHENTICATION,
-                &[SecurityLevel::MASTER],
-                &[KeyType::ECDSA_SECP256K1],
-                true,
-            )?
+        let master_key_id = update_signing_key(&identity, signer)?
             .map(|key| key.id())
             .ok_or_else(|| {
                 PlatformWalletError::InvalidIdentityData(
@@ -267,7 +273,10 @@ impl IdentityWallet {
     /// revision included, as one fallible write under the write lock, so
     /// the landed revision is stored even when no key matched. An added
     /// key carries the breadcrumb that lets the iOS Keychain re-derive the
-    /// matching private bytes from the wallet seed + DIP-9 path.
+    /// matching private bytes from the wallet seed + DIP-9 path. A disabled
+    /// key carries none: the persisters keep the one its row holds, so a
+    /// key the wallet derived keeps it, and a key another client added is
+    /// not given the slot of a key it is not.
     ///
     /// A cache already refreshed to `transition_revision` or past it (a
     /// fetch answered between the update's snapshot and this step) holds the
@@ -335,11 +344,14 @@ impl IdentityWallet {
 
         // The added keys, then the disabled ones stamped with the local
         // wall-clock time, a placeholder the next fetch at this revision or
-        // above reconciles to the on-chain block time. A disabled key keeps
-        // the breadcrumb of the managed identity's own wallet slot, so it
-        // keeps its private-key linkage. They are stored with the scalar
-        // snapshot as one write, so the landed revision is stored even when
-        // no key matched.
+        // above reconciles to the on-chain block time. A disabled key
+        // carries no breadcrumb, as on the path above: the wallet keeps no
+        // record of which keys it derived, and the identity's wallet slot
+        // given to a key another client added would let a host derive that
+        // slot's key and keep it under this key's name. The persisters keep
+        // the breadcrumb a key's row already holds. They are stored with the
+        // scalar snapshot as one write, so the landed revision is stored
+        // even when no key matched.
         let added_ids: Vec<u32> = added_keys.iter().map(|key| key.id()).collect();
         let mut keys: Vec<KeyWithBreadcrumb> = added_keys
             .into_iter()
@@ -354,7 +366,6 @@ impl IdentityWallet {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or_default();
-        let slot = managed.wallet_id.zip(managed.identity_index);
         keys.extend(
             disabled_ids
                 .iter()
@@ -363,10 +374,8 @@ impl IdentityWallet {
                 .map(|mut key| {
                     key.set_disabled_at(disabled_at);
                     KeyWithBreadcrumb {
-                        breadcrumb: slot.filter(|_| takes_a_derivation_breadcrumb(&key)).map(
-                            |(wallet_id, identity_index)| (wallet_id, identity_index, key.id()),
-                        ),
                         key,
+                        breadcrumb: None,
                     }
                 }),
         );
@@ -551,6 +560,7 @@ mod update_identity_tests {
     use crate::PlatformWallet;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dpp::identity::{KeyType, Purpose, SecurityLevel};
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
 
@@ -924,6 +934,145 @@ mod update_identity_tests {
                     assert_eq!(stored.derivation_indices, None, "{key_type}, disabled");
                 }
             }
+        }
+    }
+
+    /// An identity that replaced its ECDSA master key with an ML_DSA_65 one, disabling the
+    /// old key, signs its next update with the new key, though the signer still holds the old
+    /// one; with the old key enabled and both signable, the first in key id order is taken.
+    #[test]
+    fn should_sign_an_update_with_the_enabled_post_quantum_master_key() {
+        use super::super::signing_key::tests::KeyFilter;
+        use dpp::identity::v0::IdentityV0;
+
+        let master = |id: u32, key_type: KeyType| -> IdentityPublicKey {
+            IdentityPublicKeyV0 {
+                id,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::MASTER,
+                key_type,
+                data: vec![id as u8; key_type.default_size()].into(),
+                ..Default::default()
+            }
+            .into()
+        };
+        let mut disabled_ecdsa = master(0, KeyType::ECDSA_SECP256K1);
+        disabled_ecdsa.set_disabled_at(1);
+        let identity_of = |keys: Vec<IdentityPublicKey>| -> Identity {
+            IdentityV0 {
+                id: Identifier::default(),
+                public_keys: keys.into_iter().map(|key| (key.id(), key)).collect(),
+                balance: 0,
+                revision: 1,
+            }
+            .into()
+        };
+        let any_key = KeyFilter(|_: &IdentityPublicKey| true);
+
+        let identity = identity_of(vec![disabled_ecdsa, master(5, KeyType::ML_DSA_65)]);
+        let chosen = update_signing_key(&identity, &any_key)
+            .unwrap()
+            .map(|key| key.id());
+        assert_eq!(chosen, Some(5));
+
+        let identity = identity_of(vec![
+            master(0, KeyType::ECDSA_SECP256K1),
+            master(5, KeyType::SLH_DSA_SHA2_128S),
+        ]);
+        let chosen = update_signing_key(&identity, &any_key)
+            .unwrap()
+            .map(|key| key.id());
+        assert_eq!(chosen, Some(0));
+
+        // A signer that can sign with no eligible key is asked once per key, and the answer is
+        // the signer-unavailable error for the first of them.
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let no_key = KeyFilter(|_: &IdentityPublicKey| {
+            asked.fetch_add(1, Ordering::Relaxed);
+            false
+        });
+        let error = update_signing_key(&identity, &no_key).unwrap_err();
+        assert_eq!(asked.load(Ordering::Relaxed), 2);
+        assert!(
+            error
+                .to_string()
+                .contains("Signing key 0 is unavailable to signer"),
+            "{error}"
+        );
+    }
+
+    /// The wallet derives no ML_DSA_65 key and no script hash key, so one an
+    /// update added came from outside the wallet and is stored without a
+    /// derivation breadcrumb, as the other key types the wallet does not
+    /// derive are: `derive_identity_key_bytes` and this rule are one rule.
+    #[tokio::test]
+    async fn should_store_a_key_of_a_type_the_wallet_does_not_derive_without_a_breadcrumb() {
+        let identity_id = Identifier::default();
+        for key_type in KeyType::all_key_types() {
+            let key: IdentityPublicKey = IdentityPublicKeyV0 {
+                id: 3,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                key_type,
+                data: vec![3; key_type.default_size()].into(),
+                ..Default::default()
+            }
+            .into();
+            let store = Arc::new(CapturingStore::default());
+            let wallet = wallet_at_revision_on(4, store.clone()).await;
+            let wallet = wallet.identity();
+            wallet
+                .apply_landed_update(&identity_id, Some(0), 5, vec![key], vec![])
+                .await
+                .unwrap();
+            let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
+            assert_eq!(
+                stored.derivation_indices.is_some(),
+                identity_key_derivation_type(key_type).is_some(),
+                "{key_type}"
+            );
+            if matches!(key_type, KeyType::ML_DSA_65 | KeyType::BIP13_SCRIPT_HASH) {
+                assert_eq!(stored.derivation_indices, None, "{key_type}");
+            }
+        }
+    }
+
+    /// A disabled key is stored without the breadcrumb of the identity's
+    /// wallet slot, whether the cache is behind the update or already at
+    /// it: the wallet keeps no record of which keys it derived, and a key
+    /// another client added would otherwise get the coordinates of a key it
+    /// is not, which a host derives and keeps under its name. The
+    /// persisters keep the breadcrumb a derived key's row already holds.
+    #[tokio::test]
+    async fn should_store_a_disabled_key_without_the_breadcrumb_of_the_wallet_slot() {
+        let identity_id = Identifier::default();
+        for cached in [4, 5] {
+            let store = Arc::new(CapturingStore::default());
+            let wallet = wallet_at_revision_on(cached, store.clone()).await;
+            let wallet = wallet.identity();
+            if cached == 5 {
+                let mut wm = wallet.wallet_manager.write().await;
+                let managed = wm
+                    .get_wallet_info_mut(&wallet.wallet_id)
+                    .unwrap()
+                    .identity_manager
+                    .managed_identity_mut(&identity_id)
+                    .unwrap();
+                let mut disabled = managed.identity.public_keys()[&1].clone();
+                disabled.set_disabled_at(1);
+                managed.identity.add_public_key(disabled);
+            }
+            wallet
+                .apply_landed_update(&identity_id, Some(0), 5, vec![], vec![1])
+                .await
+                .unwrap();
+            let stored = store.stored_key(identity_id, 1).expect("key 1 stored");
+            assert!(
+                stored.public_key.disabled_at().is_some(),
+                "cached at {cached}"
+            );
+            assert_eq!(stored.wallet_id, None, "cached at {cached}");
+            assert_eq!(stored.derivation_indices, None, "cached at {cached}");
         }
     }
 
