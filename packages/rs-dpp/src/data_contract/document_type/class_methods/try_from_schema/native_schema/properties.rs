@@ -52,6 +52,17 @@ const PROPERTY_SCHEMA_KEYS: [&str; 37] = [
     "requiredSince",
 ];
 
+/// The functions a `generatedFrom` names, the one protocol version 15 adds last.
+const GENERATED_FROM_FUNCTIONS: [&str; 7] = [
+    "sys.stringTransformations.camelCase",
+    "sys.stringTransformations.capitalize",
+    "sys.stringTransformations.homographSafeASCII",
+    "sys.stringTransformations.lowercase",
+    "sys.stringTransformations.snakeCase",
+    "sys.stringTransformations.uppercase",
+    "sys.tokens.decimals",
+];
+
 /// The keys of the element schema of a typed array.
 pub(in super::super) const ARRAY_ITEM_KEYS: [&str; 20] = [
     "$comment",
@@ -413,18 +424,13 @@ impl Checker<'_> {
         self.required(map, &["function", "params"])?;
         self.member(map, "function", |c, value| {
             c.string(value)?;
-            c.one_of_strings(
-                value,
-                &[
-                    "sys.stringTransformations.camelCase",
-                    "sys.stringTransformations.capitalize",
-                    "sys.stringTransformations.homographSafeASCII",
-                    "sys.stringTransformations.lowercase",
-                    "sys.stringTransformations.snakeCase",
-                    "sys.stringTransformations.uppercase",
-                    "sys.tokens.decimals",
-                ],
-            )
+            // `sys.tokens.decimals` joined the functions with protocol version 15
+            let functions: &[&str] = if c.admits_protocol_15_grammar() {
+                &GENERATED_FROM_FUNCTIONS
+            } else {
+                &GENERATED_FROM_FUNCTIONS[..GENERATED_FROM_FUNCTIONS.len() - 1]
+            };
+            c.one_of_strings(value, functions)
         })?;
         self.member(map, "params", |c, value| {
             let items = c.array(value)?;

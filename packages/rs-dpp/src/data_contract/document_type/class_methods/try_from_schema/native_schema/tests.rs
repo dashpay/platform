@@ -7,7 +7,7 @@ use super::super::common::select_document_meta_schema;
 use super::super::written_back_decoy;
 use super::document_type::DOCUMENT_SCHEMA_URI;
 use super::properties::IDENTIFIER_MEDIA_TYPE;
-use super::Checker;
+use super::{Checker, SchemaRules};
 use crate::consensus::basic::json_schema_error::JsonSchemaError;
 use crate::consensus::basic::BasicError;
 use crate::consensus::codes::ErrorWithCode;
@@ -65,7 +65,7 @@ fn meta_schema_refusal(root: &JsonValue) -> Option<String> {
 
 /// The native check of `root`.
 fn native_refusal(root: &JsonValue) -> Option<JsonSchemaError> {
-    match Checker::new(PlatformVersion::latest()).root(root) {
+    match Checker::new(SchemaRules::Protocol15, PlatformVersion::latest()).root(root) {
         Ok(()) => None,
         Err(ProtocolError::ConsensusError(error)) => match *error {
             ConsensusError::BasicError(BasicError::JsonSchemaError(error)) => Some(error),
@@ -83,18 +83,18 @@ fn is_index_property_name_cap(error: &JsonSchemaError) -> bool {
 
 /// A document type and what its contract gives its parse.
 #[derive(Clone)]
-struct Case {
-    origin: String,
-    name: String,
-    schema: JsonValue,
-    defs: Option<JsonValue>,
-    contract_id: Identifier,
-    config: DataContractConfig,
-    tokens: BTreeMap<TokenContractPosition, TokenConfiguration>,
+pub(super) struct Case {
+    pub(super) origin: String,
+    pub(super) name: String,
+    pub(super) schema: JsonValue,
+    pub(super) defs: Option<JsonValue>,
+    pub(super) contract_id: Identifier,
+    pub(super) config: DataContractConfig,
+    pub(super) tokens: BTreeMap<TokenContractPosition, TokenConfiguration>,
 }
 
 impl Case {
-    fn schema_defs(&self) -> Option<Option<BTreeMap<String, Value>>> {
+    pub(super) fn schema_defs(&self) -> Option<Option<BTreeMap<String, Value>>> {
         match &self.defs {
             None => Some(None),
             Some(JsonValue::Object(defs)) => Some(Some(
@@ -108,7 +108,7 @@ impl Case {
 
     /// The schema the parse checks: expanded, with the base schema and the contract's
     /// expanded `$defs` added. `None` where the parse refuses before it checks the schema.
-    fn root(&self, platform_version: &PlatformVersion) -> Option<Value> {
+    pub(super) fn root(&self, platform_version: &PlatformVersion) -> Option<Value> {
         let schema_defs = self.schema_defs()?;
         let schema = Value::from(self.schema.clone());
         let expanded_defs = match &schema_defs {
@@ -324,7 +324,7 @@ fn identifier_property(position: u64) -> JsonValue {
 }
 
 /// Hand-written document types using the keywords the corpus uses little or not at all.
-fn written_cases() -> Vec<Case> {
+pub(super) fn written_cases() -> Vec<Case> {
     let platform_version = PlatformVersion::latest();
     let config = DataContractConfig::default_for_version(platform_version)
         .expect("expected a default config");
@@ -665,7 +665,7 @@ fn written_cases() -> Vec<Case> {
 }
 
 /// Every document type of the contract corpus (`tests/fixtures/contract_corpus`).
-fn corpus_cases() -> Vec<Case> {
+pub(super) fn corpus_cases() -> Vec<Case> {
     let platform_version = PlatformVersion::latest();
     let lines = include_str!("../../../../../../tests/fixtures/contract_corpus/mainnet.jsonl")
         .lines()
@@ -717,7 +717,7 @@ fn corpus_cases() -> Vec<Case> {
 
 /// Keys a generated schema gains: every keyword the meta-schema names somewhere, and some
 /// it names nowhere.
-const GENERATED_KEYS: [&str; 47] = [
+pub(super) const GENERATED_KEYS: [&str; 47] = [
     "type",
     "properties",
     "additionalProperties",
@@ -767,7 +767,7 @@ const GENERATED_KEYS: [&str; 47] = [
     "a-b",
 ];
 
-fn generated_values() -> Vec<JsonValue> {
+pub(super) fn generated_values() -> Vec<JsonValue> {
     vec![
         json!(null),
         json!(true),
@@ -852,7 +852,17 @@ fn at_path<'v>(value: &'v mut JsonValue, path: &[JsonValue]) -> &'v mut JsonValu
 
 /// `case` with one to three changes at random places, one most often: a member removed, added, renamed,
 /// nulled or replaced, an item removed, added, repeated or replaced.
-fn mutated(case: &Case, rng: &mut StdRng, values: &[JsonValue]) -> Case {
+pub(super) fn mutated(case: &Case, rng: &mut StdRng, values: &[JsonValue]) -> Case {
+    mutated_with_keys(case, rng, values, &GENERATED_KEYS)
+}
+
+/// [`mutated`], with a member added or renamed under one of `keys`.
+pub(super) fn mutated_with_keys(
+    case: &Case,
+    rng: &mut StdRng,
+    values: &[JsonValue],
+    keys: &[&str],
+) -> Case {
     let mut mutated = case.clone();
     let mut target = json!({ "schema": mutated.schema, "defs": mutated.defs });
     let changes = match rng.gen_range(0..10) {
@@ -889,14 +899,14 @@ fn mutated(case: &Case, rng: &mut StdRng, values: &[JsonValue]) -> Case {
                     }
                     _ => {
                         if let Some(member) = map.remove(&key) {
-                            let renamed = GENERATED_KEYS[rng.gen_range(0..GENERATED_KEYS.len())];
+                            let renamed = keys[rng.gen_range(0..keys.len())];
                             map.insert(renamed.to_string(), member);
                         }
                     }
                 }
             }
             JsonValue::Object(map) => {
-                let key = GENERATED_KEYS[rng.gen_range(0..GENERATED_KEYS.len())];
+                let key = keys[rng.gen_range(0..keys.len())];
                 map.insert(key.to_string(), value);
             }
             JsonValue::Array(items) if !items.is_empty() => {
@@ -2246,7 +2256,7 @@ const ORDERINGS: [&str; 4] = [
 ];
 
 /// `case` with `change` applied to its schema and its `$defs`, named after `what` was done.
-fn changed(case: &Case, what: &str, change: impl FnOnce(&mut JsonValue)) -> Case {
+pub(super) fn changed(case: &Case, what: &str, change: impl FnOnce(&mut JsonValue)) -> Case {
     let mut changed = case.clone();
     let mut target = json!({ "schema": changed.schema, "defs": changed.defs });
     change(&mut target);
@@ -2943,14 +2953,14 @@ fn verdict_on_the_written_schema(
 /// The cases a document type built from its definition is compared on: the written document
 /// types, the corpus and schemas generated from both, and changes made to declare what none of
 /// them does or to be refused.
-struct DefinitionCases {
-    cases: Vec<Case>,
+pub(super) struct DefinitionCases {
+    pub(super) cases: Vec<Case>,
     written: Vec<Case>,
     /// The case read as a contract holds it alone, and not registered.
-    read_as_held_alone: String,
+    pub(super) read_as_held_alone: String,
 }
 
-fn definition_cases() -> DefinitionCases {
+pub(super) fn definition_cases() -> DefinitionCases {
     let values = generated_values();
     let written = written_cases();
     let mut rng = StdRng::seed_from_u64(16);

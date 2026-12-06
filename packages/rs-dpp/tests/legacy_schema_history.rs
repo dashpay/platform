@@ -9,7 +9,8 @@
 //! contract create and update, and each document a batch creates or replaces, at the protocol
 //! version of its block:
 //! - once at that protocol version, which selects the crate;
-//! - once with [`candidate`] in place of the version's choices, which selects native code.
+//! - once with a candidate in place of the version's choices, which selects native code
+//!   ([`registration_candidate`] for a contract, [`document_candidate`] for a document).
 //!
 //! The inputs are a network's history as the public explorer serves it, fetched by the
 //! repository's `scripts/fetch_platform_history.py` into a directory with a subdirectory per
@@ -79,10 +80,11 @@ const SYSTEM_CONTRACTS: [SystemDataContract; 10] = [
     SystemDataContract::ModerationCharters,
 ];
 
-/// The platform version that checks what `platform_version` checks through the `jsonschema`
-/// crate with native code instead. Today the native code of protocol version 15: its schema
-/// check at registration and its document check.
-fn candidate(platform_version: &PlatformVersion) -> PlatformVersion {
+/// The platform version that checks a document `platform_version` checks through the
+/// `jsonschema` crate with native code instead. Today the native code of protocol version 15:
+/// its document check, and its schema check at registration, which builds what that document
+/// check reads.
+fn document_candidate(platform_version: &PlatformVersion) -> PlatformVersion {
     let mut candidate = platform_version.clone();
     let schema = &mut candidate
         .dpp
@@ -92,6 +94,19 @@ fn candidate(platform_version: &PlatformVersion) -> PlatformVersion {
     schema.check_document_type_schema = 1;
     schema.validation_schema = Some(0);
     candidate.dpp.contract_versions.methods.validate_document = 2;
+    candidate
+}
+
+/// The platform version that checks a schema at registration as `platform_version` does
+/// through the `jsonschema` crate, with native code: `check_document_type_schema` 2.
+fn registration_candidate(platform_version: &PlatformVersion) -> PlatformVersion {
+    let mut candidate = platform_version.clone();
+    candidate
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .check_document_type_schema = 2;
     candidate
 }
 
@@ -105,17 +120,23 @@ fn uses_the_crate(platform_version: &PlatformVersion) -> bool {
         < 2
 }
 
-/// Whether [`candidate`] changes how `platform_version` checks a schema at registration.
-/// Generation 0 of `try_from_schema` (protocol versions 1 to 8) calls the crate itself rather
-/// than through `check_document_type_schema`, so no candidate replaces it yet.
-fn candidate_checks_registration(platform_version: &PlatformVersion) -> bool {
-    platform_version
+/// Why [`registration_candidate`] does not yet change how `platform_version` checks a schema
+/// at registration, when it does not. Generation 0 of `try_from_schema` (protocol versions 1
+/// to 8) calls the crate itself rather than through `check_document_type_schema`, and
+/// `check_document_type_schema` 2 still checks against meta-schemas v0 to v2 through the
+/// crate.
+fn registration_not_compared(platform_version: &PlatformVersion) -> Option<&'static str> {
+    let document_type_versions = &platform_version
         .dpp
         .contract_versions
-        .document_type_versions
-        .class_method_versions
-        .try_from_schema
-        > 0
+        .document_type_versions;
+    if document_type_versions.class_method_versions.try_from_schema == 0 {
+        Some("no candidate yet")
+    } else if document_type_versions.schema.document_type_schema < 3 {
+        Some("no native meta-schema yet")
+    } else {
+        None
+    }
 }
 
 /// What a check gave an input: what a block's results hash holds of it.
@@ -377,7 +398,7 @@ fn replay(network: &Network, report: &mut Report) {
                         &system,
                         platform_version,
                     ));
-                    let candidate_version = candidate(platform_version);
+                    let candidate_version = document_candidate(platform_version);
                     // A fresh contract, so that the crate's compiled validator is not shared
                     let candidate_contract = contract.clone();
                     let candidate_outcome =
@@ -421,11 +442,12 @@ fn registration(
     contracts: &mut Contracts,
     report: &mut Report,
 ) {
-    if uses_the_crate(platform_version) && !candidate_checks_registration(platform_version) {
+    let not_compared = registration_not_compared(platform_version);
+    if let (true, Some(reason)) = (uses_the_crate(platform_version), not_compared) {
         report.skip(
             &network.name,
             format!(
-                "registration at protocol version {}: no candidate yet",
+                "registration at protocol version {}: {reason}",
                 platform_version.protocol_version
             ),
         );
@@ -440,7 +462,7 @@ fn registration(
             format.clone(),
             true,
             &mut vec![],
-            &candidate(platform_version),
+            &registration_candidate(platform_version),
         ));
         report.record(Check {
             network: network.name.clone(),
