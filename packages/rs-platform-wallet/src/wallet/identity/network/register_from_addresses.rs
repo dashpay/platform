@@ -96,11 +96,10 @@ impl IdentityWallet {
             ));
         }
 
-        // Platform's key structure check at the network's current protocol version, before the
-        // inputs are spent: a registration whose keys it refuses is charged to them. From
-        // protocol version 16 it refuses a lasting classical master key.
-        refuse_keys_the_network_refuses_now(&self.sdk, identity.public_keys().values(), true)
-            .await?;
+        // Platform's admission rules for the keys at the protocol version the network proves
+        // now, before the inputs are spent: a registration whose keys it refuses is charged to
+        // them. From protocol version 16 it refuses a lasting classical master key.
+        refuse_keys_the_network_refuses_now(&self.sdk, identity.public_keys().values()).await?;
 
         // Route through the auto-fetching SDK variant so the caller
         // doesn't need to maintain its own nonce cache — Platform is
