@@ -1208,18 +1208,50 @@ async fn should_refuse_an_account_add_after_a_clear_until_the_wallet_is_bound_ag
 
 /// A Clear drops the wallet's registration while the handle keeps its keys,
 /// so a token pool spend from the same seed and account would still derive
-/// its keys. The public entry points refuse it as not bound, before any
-/// network read, note selection or proving.
+/// its keys. The public entry points refuse it as not bound and never sent,
+/// before any network read, note selection, signing or proving.
 #[tokio::test]
 async fn should_refuse_token_pool_spends_after_a_clear_until_the_wallet_is_bound_again() {
+    use dpp::address_funds::AddressWitness;
+    use dpp::identity::signer::Signer;
+    use dpp::identity::IdentityPublicKey;
+    use dpp::platform_value::BinaryData;
     use dpp::prelude::Identifier;
     use dpp::shielded::builder::OrchardProver;
+    use dpp::ProtocolError;
     use grovedb_commitment_tree::ProvingKey;
+
+    use crate::PaymentDelivery;
 
     struct PanicProver;
     impl OrchardProver for PanicProver {
         fn proving_key(&self) -> &ProvingKey {
             panic!("a spend refused at admission must not prove");
+        }
+    }
+
+    #[derive(Debug)]
+    struct PanicSigner;
+    #[async_trait::async_trait]
+    impl Signer<IdentityPublicKey> for PanicSigner {
+        async fn sign(
+            &self,
+            _key: &IdentityPublicKey,
+            _data: &[u8],
+        ) -> Result<BinaryData, ProtocolError> {
+            panic!("a deposit refused at admission must not sign");
+        }
+
+        async fn sign_create_witness(
+            &self,
+            _key: &IdentityPublicKey,
+            _data: &[u8],
+        ) -> Result<AddressWitness, ProtocolError> {
+            panic!("a deposit refused at admission must not sign");
+        }
+
+        fn can_sign_with(&self, _key: &IdentityPublicKey) -> bool {
+            panic!("a deposit refused at admission must not resolve a signing key");
         }
     }
 
@@ -1263,6 +1295,23 @@ async fn should_refuse_token_pool_spends_after_a_clear_until_the_wallet_is_bound
         matches!(unshield, Err(crate::PlatformWalletError::ShieldedNotBound)),
         "{unshield:?}"
     );
+    let deposit = wallet
+        .shielded_token_shield_from_identity(
+            0,
+            &Identifier::from([0x11; 32]),
+            &contract,
+            0,
+            5,
+            &PanicSigner,
+            PanicProver,
+        )
+        .await;
+    match deposit {
+        Err(error @ crate::PlatformWalletError::ShieldedNotBound) => {
+            assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 /// An account add that waited for a Clear is refused the same way: by the

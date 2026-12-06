@@ -1162,7 +1162,12 @@ public enum PlatformWalletError: LocalizedError {
     /// but did not wipe the host's shielded rows (code 93), so this shielded
     /// operation was refused before anything was read, built or sent. The
     /// refusal holds across restarts until a Clear completes: call
-    /// `clearShielded()` again, then retry the operation.
+    /// `clearShielded()` again. Clear restores shielded operations only; it
+    /// does not settle an earlier payment, so read `payment` before running
+    /// the operation again. Usually `.notSent`, but a refused resume of a
+    /// tracked asset lock is `.lockHeld` (keep the lock and resume it after
+    /// Clear) or `.maybeSent` (reconcile the earlier payment before funding
+    /// again).
     case shieldedClearIncomplete(String, payment: PlatformPaymentClass? = nil)
     /// The cached Platform Payment-account input set cannot cover a shield's
     /// requested amount plus the fee reserve retained on input 0. Despite the

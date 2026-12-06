@@ -1053,7 +1053,13 @@ sealed class DashSdkError(
          * Clear reset native state but did not wipe the host's shielded rows,
          * so this shielded operation was refused before anything was read,
          * built or sent. The refusal holds across restarts until a Clear
-         * completes: the host runs Clear again, then the operation.
+         * completes: the host runs Clear again. Clear restores shielded
+         * operations only; it does not settle an earlier payment, so read
+         * [delivery] before running the operation again. Usually
+         * [PaymentDelivery.NOT_SENT], but a refused resume of a tracked asset
+         * lock is [PaymentDelivery.LOCK_HELD] (keep [heldAssetLock] and resume
+         * it after Clear) or [PaymentDelivery.MAYBE_SENT] (reconcile the
+         * earlier payment before funding again).
          * ← Swift `PlatformWalletError.shieldedClearIncomplete`.
          */
         class ShieldedClearIncomplete(message: String, cause: Throwable? = null) :
