@@ -485,8 +485,11 @@ async fn run() -> Result<(), String> {
     // --- Check the keys against the network's rules, BEFORE any funds are locked ---
     // A registration whose keys the network refuses is charged to the asset
     // lock, on the fresh path and on a resume alike.
-    let network_platform_version = network_platform_version(&sdk).await?;
-    keys_network_accepts(&identity, network_platform_version)?;
+    let network_platform_version = network_platform_version(&sdk)
+        .await
+        .map_err(|e| format!("{e}. Nothing was broadcast by this run."))?;
+    keys_network_accepts(&identity, network_platform_version)
+        .map_err(|e| format!("{e}. Nothing was broadcast by this run."))?;
 
     // Encode the identity key material for the credentials file.
     let mut identity_creds: Vec<(String, String)> = Vec::new();
@@ -697,6 +700,19 @@ async fn run() -> Result<(), String> {
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
 
+    // The wait's proved queries raise the SDK's verified protocol version, so
+    // an upgrade the network made meanwhile shows here: check the keys again
+    // before signing anything.
+    verified_platform_version(&sdk)
+        .and_then(|platform_version| keys_network_accepts(&identity, platform_version))
+        .map_err(|e| {
+            format!(
+                "{e}. The asset lock {txid} exists and its one-time key is saved in {}; no \
+                 registration was submitted.",
+                args.out_env
+            )
+        })?;
+
     let asset_lock_proof = AssetLockProof::Chain(ChainAssetLockProof {
         core_chain_locked_height,
         out_point: OutPoint { txid, vout: 0 },
@@ -785,27 +801,30 @@ async fn run() -> Result<(), String> {
     Ok(())
 }
 
-/// Build an unsigned asset-lock funding transaction: select faucet
-/// UTXOs to cover `amount_duffs` + fee, burn `amount_duffs` via an
-/// OP_RETURN output, return change, and credit `amount_duffs` to the
-/// one-time key hash in the asset-lock payload.
 /// The rules of the network's protocol version, learned from a proof-verified
-/// answer. Refused when no verified answer shows the version, or when this
-/// build has no rules for it: the keys cannot be checked then.
+/// answer (the current epoch, whose proof also raises the SDK's verified
+/// version). Refused when the query fails, when no verified answer shows the
+/// version, or when this build has no rules for it: the keys cannot be checked
+/// then.
 async fn network_platform_version(sdk: &Sdk) -> Result<&'static PlatformVersion, String> {
-    sdk.refresh_protocol_version()
+    Epoch::fetch_current(sdk)
         .await
         .map_err(|e| format!("could not learn the network's protocol version: {e}"))?;
+    verified_platform_version(sdk)
+}
+
+/// The rules of the highest protocol version the SDK has seen in a
+/// proof-verified answer so far, without a new query.
+fn verified_platform_version(sdk: &Sdk) -> Result<&'static PlatformVersion, String> {
     let info = sdk.protocol_version_info();
     let verified = info.verified_version.ok_or_else(|| {
-        "the network's protocol version was not verified, so the identity keys cannot be \
-         checked; nothing was broadcast"
+        "the network's protocol version was not verified, so the identity keys cannot be checked"
             .to_string()
     })?;
     PlatformVersion::get(verified).map_err(|_| {
         format!(
             "the network runs protocol version {verified}, newer than this tool knows (up to {}), \
-             so the identity keys cannot be checked; nothing was broadcast",
+             so the identity keys cannot be checked",
             info.maximum_supported_version
         )
     })
@@ -834,12 +853,16 @@ fn keys_network_accepts(
         Some(error) => Err(format!(
             "the network runs protocol version {}, which would refuse this identity's keys \
              ({error}); this tool generates secp256k1 keys only, so it cannot register an \
-             identity there yet. Nothing was broadcast, and a resumed asset lock stays unspent.",
+             identity there yet",
             platform_version.protocol_version
         )),
     }
 }
 
+/// Build an unsigned asset-lock funding transaction: select faucet
+/// UTXOs to cover `amount_duffs` + fee, burn `amount_duffs` via an
+/// OP_RETURN output, return change, and credit `amount_duffs` to the
+/// one-time key hash in the asset-lock payload.
 fn build_asset_lock_transaction(
     core: &Client,
     amount_duffs: u64,
@@ -995,7 +1018,10 @@ mod tests {
 
         let latest = PlatformVersion::latest();
         let error = keys_network_accepts(&identity, latest).unwrap_err();
-        assert!(error.contains("Nothing was broadcast"), "{error}");
+        assert!(
+            error.contains("would refuse this identity's keys"),
+            "{error}"
+        );
     }
 
     #[test]
