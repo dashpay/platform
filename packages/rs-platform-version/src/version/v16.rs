@@ -299,6 +299,29 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      transition alone, so a block holding it is refused unpaid.
 ///    - No contract registered on mainnet or testnet comes near it: the largest expands to
 ///      15,464 bytes.
+///
+/// 11. **Larger values on elected moderation**: one value of a document (a string, a byte
+///     array, an identifier, at any depth) takes at most 64,000 bytes
+///     (`max_elected_moderated_field_value_size`, `SYSTEM_LIMITS_V6`) where every other
+///     document holds it to 5,120 (`max_field_value_size`), on a document type an elected
+///     moderation team can clear: `validate_document` 3 (`CONTRACT_VERSIONS_V8`).
+///    - The type qualifies when the contract's moderators are elected, the declaration lists
+///      the type among its moderated types with `DeleteDocuments`, the interim is not
+///      `NoModeration`, so somebody moderates the type whenever it can be used (the interim
+///      moderators until a team is seated, then the team), the declaration does not protect
+///      the contract owner from the team (`ownerProtected`), and the type lets its moderators
+///      delete a document however long ago it last changed (no `deleteWithin`). A declaration
+///      and a type's moderator abilities are fixed at creation, so a type that qualifies
+///      always does, and no stored document is ever held to a smaller size than it was
+///      written under.
+///    - The values a moderator's deletion keeps public in its removal record
+///      (`deleteKeepsFields`) stay at 5,120 bytes on a qualifying type, a kept object's
+///      members included: a deletion removes the document, and what it keeps stays readable.
+///    - A larger value is refused with `DocumentFieldMaxSizeExceededError` (10417), naming
+///      the cap of its type, in check tx and with a fee in a block, as before. The same cap
+///      holds a moderator's `changeFields`.
+///    - Nothing else changes: a value is still paid per byte stored, and the whole transition
+///      is still held to `max_state_transition_size` (note 9).
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
@@ -308,12 +331,12 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
-        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3)
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values (note 11)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11)
     ..PLATFORM_V15
 };
