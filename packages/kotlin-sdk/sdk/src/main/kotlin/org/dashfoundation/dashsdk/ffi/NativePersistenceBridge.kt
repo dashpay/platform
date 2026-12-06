@@ -267,7 +267,7 @@ abstract class NativePersistenceBridge {
      * `CoreAddressEntryFFI` inside each `AccountAddressPoolFFI`. The owning
      * account spec fields are flattened onto every row so the handler can
      * resolve the parent account. Descriptor
-     * `([BBBIII[B[BB[BZBIZJLjava/lang/String;Ljava/lang/String;)I`.
+     * `([BBBIII[B[BB[BZBIZLjava/lang/String;Ljava/lang/String;)I`.
      *
      * @param poolTypeTag AddressPoolTypeTagFFI raw value
      * @param publicKey 33-byte compressed pubkey (valid iff hasPublicKey)
@@ -288,7 +288,6 @@ abstract class NativePersistenceBridge {
         addressPoolTypeTag: Byte,
         addressIndex: Int,
         isUsed: Boolean,
-        balance: Long,
         addressBase58: String,
         derivationPath: String,
     ): Int = 0
@@ -555,6 +554,31 @@ abstract class NativePersistenceBridge {
         addresses: ByteArray,
         removedAddresses: ByteArray,
         clearedIdentities: ByteArray,
+    ): Int = 0
+
+    /**
+     * The engine's credit verdicts for the round (dashpay/platform#4638):
+     * every `Received` / `Change` output of the round's records that the
+     * engine did NOT credit to the owning account. Fired inside the
+     * begin/end bracket BEFORE the changeset callback, and only on rounds
+     * that carry at least one verdict, so an implementation has them in
+     * hand when the round's [onWalletChangesetUtxoAdded] entries arrive.
+     * Descriptor `([B[B[B[II)I`.
+     *
+     * [outpoints] is [count] 36-byte keys (32-byte wire-order txid plus a
+     * little-endian vout) packed into one array; [verdicts] holds one
+     * `UTXO_CREDIT_VERDICT_*` code per outpoint (1 observed spent, 2
+     * doomed, 3 uncredited) and [spentAtHeights] the observed spending
+     * block's height for code 1, 0 otherwise. Purely additive: a host that
+     * ignores the verdicts writes exactly what it wrote before the slot
+     * existed.
+     */
+    open fun onWalletChangesetUtxoVerdicts(
+        walletId: ByteArray,
+        outpoints: ByteArray,
+        verdicts: ByteArray,
+        spentAtHeights: IntArray,
+        count: Int,
     ): Int = 0
 
     // ── Identities ────────────────────────────────────────────────────
@@ -951,7 +975,14 @@ abstract class NativePersistenceBridge {
 
     // ── Shielded persist ──────────────────────────────────────────────
 
-    /** One `ShieldedNoteFFI`. Descriptor `([B[BIJ[B[BJBJ[B)I`. */
+    /**
+     * One `ShieldedNoteFFI`. Descriptor `([B[BIJ[B[BJBJ[B)I`.
+     *
+     * An upsert by nullifier must keep an existing row's spent flag, whatever
+     * `isSpent` says: a sync pass can deliver a note unspent after a send's
+     * round already saved it spent. Fail the round if the existing row can't
+     * be read (see `ShieldedNoteFFI`).
+     */
     @Suppress("LongParameterList")
     open fun onPersistShieldedNote(
         walletId: ByteArray,
@@ -1363,15 +1394,14 @@ class CoreAddressPoolRestoreData(
  * length (`== 33`). [addressBase58] and [derivationPath] are both required
  * non-null on the Rust load path (`address_info_from_ffi` rejects a null
  * for either), so the Kotlin builder emits them unconditionally.
- * [poolTypeTag] mirrors the enclosing pool's tag; [isUsed] and [balance]
- * round-trip the persisted `AddressInfo.used` / `AddressInfo.balance`.
+ * [poolTypeTag] mirrors the enclosing pool's tag; [isUsed] round-trips the
+ * persisted used flag.
  */
 class CoreAddressRestoreData(
     @JvmField val publicKey: ByteArray,
     @JvmField val poolTypeTag: Byte,
     @JvmField val addressIndex: Int,
     @JvmField val isUsed: Boolean,
-    @JvmField val balance: Long,
     @JvmField val addressBase58: String,
     @JvmField val derivationPath: String,
 )

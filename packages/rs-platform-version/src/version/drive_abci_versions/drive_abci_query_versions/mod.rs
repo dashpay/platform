@@ -214,6 +214,14 @@ pub struct DriveAbciQueryVotingVersions {
     /// (`fetch_identity_yes_no_vote`, `prove_identity_yes_no_vote`) are not active before
     /// protocol version 15, which refuses the query there.
     pub masternode_yes_no_vote: FeatureVersionBounds,
+    /// The status of every emergency switch. The Drive reads it serves
+    /// (`fetch_emergency_switch_statuses`, `prove_emergency_switch_statuses`) are not active
+    /// before protocol version 16, which refuses the query there.
+    pub emergency_switches: FeatureVersionBounds,
+    /// The evonodes' flips of one emergency switch. The Drive reads it serves
+    /// (`fetch_emergency_switch_flips`, `prove_emergency_switch_flips`) are not active before
+    /// protocol version 16, which refuses the query there.
+    pub emergency_switch_flips: FeatureVersionBounds,
 }
 
 #[derive(Clone, Debug, Default)]

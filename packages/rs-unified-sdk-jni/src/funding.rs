@@ -44,7 +44,9 @@
 
 use crate::decision_proposals::read_fixed_bytes;
 use crate::pubkey_rows::decode_registration_pubkeys_blob;
-use crate::support::{guard, take_pwffi_error, throw_sdk_exception, JVM};
+use crate::support::{
+    guard, read_jcstring, take_pwffi_error, throw_sdk_exception, JCStringError, JStringError, JVM,
+};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jobjectArray, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
@@ -222,11 +224,15 @@ fn read_cstring_required(env: &mut JNIEnv, s: &JString, field: &str) -> Option<s
         throw_sdk_exception(env, 1, &format!("{field} was null"));
         return None;
     }
-    let owned: String = match env.get_string(s) {
-        Ok(v) => v.into(),
-        Err(_) => {
+    let owned = match read_jcstring(env, s) {
+        Ok(c) => c,
+        Err(JCStringError::InteriorNul) => {
+            throw_sdk_exception(env, 1, &format!("{field} contained an interior NUL"));
+            return None;
+        }
+        Err(e) => {
             let _ = env.exception_clear();
-            throw_sdk_exception(env, 1, &format!("{field} string was invalid"));
+            throw_sdk_exception(env, 1, &format!("{field} {e}"));
             return None;
         }
     };
@@ -234,13 +240,7 @@ fn read_cstring_required(env: &mut JNIEnv, s: &JString, field: &str) -> Option<s
         throw_sdk_exception(env, 1, &format!("{field} was empty"));
         return None;
     }
-    match std::ffi::CString::new(owned) {
-        Ok(c) => Some(c),
-        Err(_) => {
-            throw_sdk_exception(env, 1, &format!("{field} contained an interior NUL"));
-            None
-        }
-    }
+    Some(owned)
 }
 
 /// Read an OPTIONAL Java `String` into `Option<CString>`. JVM null (or an
@@ -257,24 +257,19 @@ fn read_cstring_opt(
     if s.is_null() {
         return Ok(None);
     }
-    let owned: String = match env.get_string(s) {
-        Ok(v) => v.into(),
-        Err(_) => {
+    let owned = match read_jcstring(env, s) {
+        Ok(c) => c,
+        Err(JCStringError::InteriorNul) => {
+            throw_sdk_exception(env, 1, &format!("{field} contained an interior NUL"));
+            return Err(());
+        }
+        Err(e) => {
             let _ = env.exception_clear();
-            throw_sdk_exception(env, 1, &format!("{field} string was invalid"));
+            throw_sdk_exception(env, 1, &format!("{field} {e}"));
             return Err(());
         }
     };
-    if owned.is_empty() {
-        return Ok(None);
-    }
-    match std::ffi::CString::new(owned) {
-        Ok(c) => Ok(Some(c)),
-        Err(_) => {
-            throw_sdk_exception(env, 1, &format!("{field} contained an interior NUL"));
-            Err(())
-        }
-    }
+    Ok((!owned.is_empty()).then_some(owned))
 }
 
 /// The default Orchard payment address for `account` on the wallet's bound
@@ -663,11 +658,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 // so — unlike the shield / fund paths — NO host signer or mnemonic-resolver
 // handle crosses the boundary; the host only supplies recipient + amount.
 // Each is a single blocking FFI call that runs the ~30s Halo 2 proof on a
-// Rust worker thread and returns only a status code. The retry-semantics-
-// bearing error codes (`ErrorShieldedSpendUnconfirmed` = do NOT retry,
-// `ErrorShieldedNoRecordedAnchor` / `ErrorShieldedBroadcastFailed` =
-// retryable) surface through `take_pwffi_error`'s offset codes and map to
-// the dedicated `DashSdkError.PlatformWallet` types on the Kotlin side.
+// Rust worker thread and returns only a status code. Errors surface through
+// `take_pwffi_error`'s offset codes and map to the dedicated
+// `DashSdkError.PlatformWallet` types on the Kotlin side; whether one may be
+// retried is the result's payment class and `retryable` flag, which
+// `take_pwffi_error` carries across, never the code.
 
 /// Shield from Platform balance (Type 15) — bridges
 /// `platform_wallet_manager_shielded_shield`.
@@ -1078,8 +1073,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_abandon
 /// receives the value (minus a penalty) if creation fails a stateful check
 /// — it is bound into the transition sighash. `signer_handle` is the
 /// Keystore identity signer (`mgr.signerHandle`). Blocks for the ~30s Halo 2
-/// proof; returns the new 32-byte identity id (written on success AND on the
-/// penalty-fallback path).
+/// proof. Returns a tagged byte array, the tag one byte: on success a `0` tag
+/// and the new 32-byte identity id; on an unconfirmed create
+/// (`ErrorShieldedBroadcastUnconfirmed`, 17) a `1` tag, the 32-byte derived
+/// id and an optional UTF-8 diagnostic. Every other failure throws without a
+/// payload, including a create proven to have its inputs consumed without its
+/// identity (`ErrorShieldedIdentityCreateInputsConsumed`, 91, one possible
+/// cause being the penalty path).
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedIdentityCreateFromPool(
@@ -1167,10 +1167,18 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
         // the identity may already be live on-chain, so the host must
         // retain the id and hold its derivation slot instead of retrying
         // into a duplicate. Return a tagged variable-length payload
-        // (`[0|1] || identity_id || diagnostic_utf8`) so Kotlin can surface
-        // a typed unconfirmed result without losing the id or native error.
+        // (`[0|2] || identity_id || delivery || retryable || diagnostic_utf8`)
+        // so Kotlin can surface a typed unconfirmed result without losing the
+        // id, the native error, the result's payment-delivery class (the
+        // `PlatformWalletFFIPaymentDelivery` discriminant, `None` = 0 on
+        // success) or whether the wallet allows a retry (`0|1`). The
+        // unconfirmed tag is 2, not the earlier layout's 1 (whose diagnostic
+        // started right after the id), so Kotlin never reads a stale
+        // library's diagnostic bytes as a delivery class and a retry.
         let unconfirmed = result.code
             == platform_wallet_ffi::error::PlatformWalletFFIResultCode::ErrorShieldedBroadcastUnconfirmed;
+        let delivery = result.payment_delivery as u8;
+        let retryable = u8::from(result.retryable);
         let mut diagnostic = Vec::new();
         if unconfirmed {
             // Preserve the native diagnostic (the underlying DAPI /
@@ -1187,9 +1195,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
         } else if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        let mut packed = Vec::with_capacity(33 + diagnostic.len());
-        packed.push(u8::from(unconfirmed));
+        let mut packed = Vec::with_capacity(35 + diagnostic.len());
+        packed.push(if unconfirmed { 2 } else { 0 });
         packed.extend_from_slice(&out_id);
+        packed.push(delivery);
+        packed.push(retryable);
         packed.extend_from_slice(&diagnostic);
         env.byte_array_from_slice(&packed)
             .map(|a| a.into_raw())
@@ -1479,54 +1489,28 @@ const IDENTITY_BALANCE_BLOB_LEN: usize = 1 + 4 + 8;
 /// holds an unpaired surrogate, or holds a NUL (a C string ends at its
 /// first). A caller for which null is a value checks for it first.
 ///
-/// The code units are read as UTF-16 and decoded strictly. The modified
-/// UTF-8 view `get_string` reads is not used here: for a string holding
-/// both a supplementary character and a NUL, ART's encoding of it does not
-/// decode, and the fallback is a lossy one that would replace the NUL
-/// instead of refusing it. Unlike [`read_cstring_required`] an empty string
+/// The string is read through [`read_jcstring`], which decodes the UTF-16
+/// code units strictly. Unlike [`read_cstring_required`] an empty string
 /// passes, for Rust to judge.
 fn read_cstring_exact(env: &mut JNIEnv, s: &JString, field: &str) -> Option<std::ffi::CString> {
-    // `GetStringLength` requires a non-null string: checked here, at the raw
-    // call, whatever the caller checked.
     if s.is_null() {
         throw_sdk_exception(env, 1, &format!("{field} was null"));
         return None;
     }
-    let raw = env.get_raw();
-    // SAFETY: `raw` is this thread's live `JNIEnv`, and `s` a live string
-    // reference, non-null as checked above. `GetStringRegion` writes
-    // exactly `length` code units into a buffer of that length.
-    let units = unsafe {
-        match ((**raw).GetStringLength, (**raw).GetStringRegion) {
-            (Some(string_length), Some(string_region)) => {
-                let length = string_length(raw, s.as_raw());
-                usize::try_from(length).ok().map(|capacity| {
-                    let mut units = vec![0u16; capacity];
-                    string_region(raw, s.as_raw(), 0, length, units.as_mut_ptr());
-                    units
-                })
-            }
-            _ => None,
-        }
-    };
-    // A pending exception (or one that cannot be checked) is a failed read.
-    if !matches!(env.exception_check(), Ok(false)) {
-        let _ = env.exception_clear();
-        throw_sdk_exception(env, 1, &format!("{field} string could not be read"));
-        return None;
-    }
-    let Some(units) = units else {
-        throw_sdk_exception(env, 1, &format!("{field} string could not be read"));
-        return None;
-    };
-    let Ok(text) = String::from_utf16(&units) else {
-        throw_sdk_exception(env, 1, &format!("{field} is not valid UTF-16"));
-        return None;
-    };
-    match std::ffi::CString::new(text) {
+    match read_jcstring(env, s) {
         Ok(c) => Some(c),
-        Err(_) => {
+        Err(JCStringError::InteriorNul) => {
             throw_sdk_exception(env, 1, &format!("{field} contained a NUL"));
+            None
+        }
+        Err(JCStringError::Read(JStringError::MalformedUtf16)) => {
+            throw_sdk_exception(env, 1, &format!("{field} is not valid UTF-16"));
+            None
+        }
+        Err(JCStringError::Read(e)) => {
+            // `e` names the JNI failure (never the text)
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, 1, &format!("{field} string {e}"));
             None
         }
     }

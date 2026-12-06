@@ -50,7 +50,7 @@ pub struct DriveDocumentMethodVersions {
     /// block created with a value drawn from the block's random beacon, once every transition
     /// of the block is accepted, and `prepay_random_document_index_entries`, the same
     /// generation's price of the index entries the draw may create, which a create pays. `None` in
-    /// every document method table; `DRIVE_VERSION_V11` (protocol version 16) sets `Some(0)`.
+    /// every document method table; `DRIVE_VERSION_V12` (protocol version 17) sets `Some(0)`.
     pub draw_random_document_properties: OptionalFeatureVersion,
 }
 

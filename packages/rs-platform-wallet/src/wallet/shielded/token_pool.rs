@@ -21,6 +21,10 @@
 //!   by position, for the Merkle paths a spend of a token note needs.
 //! - `shielded_token_pool_notes`: the notes an account decrypted, and
 //!   whether the scan has seen their nullifiers.
+//! - `shielded_token_pool_deposits`: the deposits an identity of the wallet
+//!   signed into a pool and whose outcome the scan has not settled yet
+//!   ([`super::token_pool_identity`]). A Clear keeps them, as it keeps the
+//!   watches.
 //!
 //! [`NetworkShieldedCoordinator::watch_token_pool`]:
 //!     super::NetworkShieldedCoordinator::watch_token_pool
@@ -36,7 +40,7 @@ use dash_sdk::query_types::{
 use dpp::data_contract::TokenContractPosition;
 use dpp::prelude::Identifier;
 use grovedb_commitment_tree::{
-    Anchor, ClientMemoryCommitmentTree, MerklePath, Position, Retention,
+    Anchor, ClientMemoryCommitmentTree, CommitmentTreeError, MerklePath, Position, Retention,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use tokio::sync::RwLock;
@@ -221,11 +225,11 @@ impl TokenPoolNoteSource for dash_sdk::Sdk {
     }
 }
 
-fn storage(context: &str) -> impl Fn(rusqlite::Error) -> PlatformWalletError + '_ {
+pub(super) fn storage(context: &str) -> impl Fn(rusqlite::Error) -> PlatformWalletError + '_ {
     move |e| PlatformWalletError::ShieldedStoreError(format!("token pool {context}: {e}"))
 }
 
-fn to_sql_u64(value: u64, what: &str) -> Result<i64, PlatformWalletError> {
+pub(super) fn to_sql_u64(value: u64, what: &str) -> Result<i64, PlatformWalletError> {
     i64::try_from(value).map_err(|_| {
         PlatformWalletError::ShieldedStoreError(format!(
             "token pool {what} {value} is past SQLite's integers"
@@ -233,7 +237,7 @@ fn to_sql_u64(value: u64, what: &str) -> Result<i64, PlatformWalletError> {
     })
 }
 
-fn from_sql_u64(value: i64, what: &str) -> Result<u64, PlatformWalletError> {
+pub(super) fn from_sql_u64(value: i64, what: &str) -> Result<u64, PlatformWalletError> {
     u64::try_from(value).map_err(|_| {
         PlatformWalletError::ShieldedStoreError(format!("token pool {what} {value} is negative"))
     })
@@ -295,6 +299,15 @@ pub(super) fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
         CREATE TABLE IF NOT EXISTS shielded_token_pool_sweep (
             id           INTEGER NOT NULL PRIMARY KEY CHECK (id = 0),
             credit_height INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS shielded_token_pool_deposits (
+            wallet_id        BLOB    NOT NULL,
+            token_id         BLOB    NOT NULL,
+            identity_id      BLOB    NOT NULL,
+            cmx              BLOB    NOT NULL,
+            nonce            INTEGER NOT NULL,
+            consumed_height  INTEGER,
+            PRIMARY KEY (wallet_id, token_id, identity_id, cmx)
         );",
     )?;
     // The protocol version of the block a pool's last chunk was proven at;
@@ -437,6 +450,7 @@ pub(super) fn purge_wallet(conn: &mut Connection, wallet_id: WalletId) -> rusqli
         "shielded_token_pool_watches",
         "shielded_token_pool_watermarks",
         "shielded_token_pool_notes",
+        "shielded_token_pool_deposits",
     ] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE wallet_id = ?1"),
@@ -1223,11 +1237,7 @@ pub(crate) fn spend_paths(
             Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
         })
         .map_err(storage("read leaves"))?;
-    let built = |e: grovedb_commitment_tree::CommitmentTreeError| {
-        PlatformWalletError::ShieldedMerkleWitnessUnavailable(format!(
-            "the tree of the shielded pool of token {token_id} does not build: {e}"
-        ))
-    };
+    let built = |e| tree_build_error(token_id, e);
     let mut tree = ClientMemoryCommitmentTree::new(1);
     let mut next = 0u64;
     for row in rows {
@@ -1256,13 +1266,25 @@ pub(crate) fn spend_paths(
             .ok_or_else(|| {
                 PlatformWalletError::ShieldedMerkleWitnessUnavailable(format!(
                     "note {} of the shielded pool of token {token_id} is past the leaves kept; \
-                     sync the shielded pools first",
+                     sync the shielded pools first (a gap before the point the token scan \
+                     resumes from needs a scan that starts at or before it; a shielded Clear \
+                     restarts the scan from position 0)",
                     note.position
                 ))
             })?;
         paths.push((note.position, path));
     }
     Ok((paths, anchor))
+}
+
+/// A token pool's tree that does not build from the leaves the scan kept.
+/// No sync repairs it, so it is a store fault, not the retryable witness
+/// refusal [`PlatformWalletError::ShieldedMerkleWitnessUnavailable`] (code 88), which
+/// [`spend_paths`] keeps for a note past the leaves kept.
+fn tree_build_error(token_id: Identifier, error: CommitmentTreeError) -> PlatformWalletError {
+    PlatformWalletError::ShieldedStoreError(format!(
+        "the tree of the shielded pool of token {token_id} does not build: {error}"
+    ))
 }
 
 /// Insert `note` as the scan would have, for tests that start from owned

@@ -18,13 +18,14 @@
 //! `can_sign_with` stays synchronous: a fast Kotlin lookup.
 
 use crate::results::{unwrap_handle, unwrap_signature};
-use crate::support::{guard, JVM};
+use crate::support::{guard, read_jcstring, read_jstring, throw_sdk_exception, JCStringError, JVM};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString};
-use jni::sys::{jbyteArray, jint, jlong};
+use jni::sys::{jboolean, jbyteArray, jint, jlong};
 use jni::JNIEnv;
 use rs_sdk_ffi::{
     dash_sdk_sign_with_mnemonic_and_path, dash_sdk_signer_create_from_private_key,
-    dash_sdk_signer_create_with_ctx, dash_sdk_signer_destroy, dash_sdk_signer_sign, FFINetwork,
+    dash_sdk_signer_create_with_ctx, dash_sdk_signer_destroy,
+    dash_sdk_signer_from_private_key_supports_key_type, dash_sdk_signer_sign, FFINetwork,
     SignCompletionCallback, SignerHandle, SIGN_WITH_MNEMONIC_OK,
 };
 use std::ffi::{c_void, CString};
@@ -265,15 +266,30 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_complete
         let message: String = if error_message.is_null() {
             String::from("signing failed")
         } else {
-            env.get_string(&error_message)
-                .map(|s| s.into())
-                .unwrap_or_else(|_| {
-                    let _ = env.exception_clear();
-                    String::from("signing failed")
-                })
+            read_jstring(env, &error_message).unwrap_or_else(|_| {
+                let _ = env.exception_clear();
+                String::from("signing failed")
+            })
         };
         unsafe { complete_with_error(*pending, error_code, &message) };
     });
+}
+
+/// Whether [`Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWithPrivateKey`] gives a
+/// signature of the key's own scheme for an identity key of `key_type`: Rust's answer
+/// (`dash_sdk_signer_from_private_key_supports_key_type`), so the Kotlin signer keeps no list
+/// of key types. A value outside a byte is no key type and is `false`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_storedKeySignerSupportsKeyType(
+    mut env: JNIEnv,
+    _class: JClass,
+    key_type: jint,
+) -> jboolean {
+    guard(&mut env, 0, |_env| {
+        u8::try_from(key_type).is_ok_and(|key_type| unsafe {
+            dash_sdk_signer_from_private_key_supports_key_type(key_type)
+        }) as jboolean
+    })
 }
 
 /// One-shot ECDSA sign helper: build a single-key signer from raw private
@@ -294,7 +310,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWith
             env.convert_byte_array(&data),
         ) else {
             let _ = env.exception_clear();
-            crate::support::throw_sdk_exception(env, 1, "invalid signer arguments");
+            throw_sdk_exception(env, 1, "invalid signer arguments");
             return ptr::null_mut();
         };
         let mut key = key;
@@ -369,22 +385,25 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWith
         // Decode the non-secret arguments FIRST, the mnemonic LAST: a
         // sibling-conversion failure must never orphan an already-decoded
         // plaintext copy of the phrase.
-        let (Ok(path_str), Ok(payload)) = (
-            env.get_string(&derivation_path).map(String::from),
-            env.convert_byte_array(&data),
-        ) else {
-            let _ = env.exception_clear();
-            crate::support::throw_sdk_exception(env, 1, "invalid mnemonic-sign arguments");
-            return ptr::null_mut();
+        // Each read short-circuits: after a failed read an exception may be
+        // pending, and CheckJNI aborts on any further JNI call.
+        let path_c = match read_jcstring(env, &derivation_path) {
+            Ok(path_c) => path_c,
+            Err(JCStringError::InteriorNul) => {
+                // Interior NULs would truncate the C string mid-derivation-path;
+                // reject rather than silently sign under a wrong path.
+                throw_sdk_exception(env, 1, "derivation path contained an interior NUL");
+                return ptr::null_mut();
+            }
+            Err(_) => {
+                let _ = env.exception_clear();
+                throw_sdk_exception(env, 1, "invalid mnemonic-sign arguments");
+                return ptr::null_mut();
+            }
         };
-        let Ok(path_c) = CString::new(path_str) else {
-            // Interior NULs would truncate the C string mid-derivation-path;
-            // reject rather than silently sign under a wrong path.
-            crate::support::throw_sdk_exception(
-                env,
-                1,
-                "derivation path contained an interior NUL",
-            );
+        let Ok(payload) = env.convert_byte_array(&data) else {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, 1, "invalid mnemonic-sign arguments");
             return ptr::null_mut();
         };
 
@@ -402,7 +421,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWith
             Ok(len) if len >= 0 => len as usize,
             _ => {
                 let _ = env.exception_clear();
-                crate::support::throw_sdk_exception(env, 1, "invalid mnemonic argument");
+                throw_sdk_exception(env, 1, "invalid mnemonic argument");
                 return ptr::null_mut();
             }
         };
@@ -417,7 +436,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWith
             };
             if env.get_byte_array_region(&mnemonic_utf8, 0, dst).is_err() {
                 let _ = env.exception_clear();
-                crate::support::throw_sdk_exception(env, 1, "invalid mnemonic argument");
+                throw_sdk_exception(env, 1, "invalid mnemonic argument");
                 return ptr::null_mut();
             }
         }
@@ -425,7 +444,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWith
         // rather than sign under a partial phrase. Then NUL-terminate in place —
         // capacity is already N+1, so this `push` cannot reallocate.
         if mnemonic_bytes.contains(&0) {
-            crate::support::throw_sdk_exception(env, 1, "mnemonic contained an interior NUL");
+            throw_sdk_exception(env, 1, "mnemonic contained an interior NUL");
             return ptr::null_mut();
         }
         mnemonic_bytes.push(0);
@@ -468,11 +487,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWith
         drop(mnemonic_bytes);
 
         if rc != 0 || err_tag != SIGN_WITH_MNEMONIC_OK {
-            crate::support::throw_sdk_exception(
-                env,
-                1,
-                &format!("derive-and-sign failed (tag {err_tag})"),
-            );
+            throw_sdk_exception(env, 1, &format!("derive-and-sign failed (tag {err_tag})"));
             return ptr::null_mut();
         }
 

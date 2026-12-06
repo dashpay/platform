@@ -85,6 +85,7 @@ impl DocumentTypeV1 {
             name,
             schema,
             schema_defs,
+            None,
             token_configurations,
             data_contact_config,
             full_validation,

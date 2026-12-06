@@ -12,15 +12,29 @@ authors = [
 ]
 
 [dependencies]
-secp256k1 = { workspace = true }
 # Reach dash-pkc through rust-dashcore so the crates.io release it requires is the
 # only one in the lockfile; a second version would duplicate dash-pkc.
 dashcore-crypto = { workspace = true, optional = true }
 # Keep downstream lockfiles from retaining blst versions without WASM aggregate verification.
 # TODO: Remove this constraint once the pinned rust-dashcore dependency graph enforces a compatible blst minimum.
 blst = { version = "0.3.17", default-features = false, optional = true }
-zeroize = { version = "1.9.0", optional = true }
+zeroize = { version = "1.9.0" }
 ed25519-dalek = { version = "=2.2.0", features = ["rand_core"], optional = true }
+# Consensus-critical exact pin: from protocol version 16 this crate decides which ML_DSA_65
+# signatures verify, and derives the key pair of a seed; see the pinned vectors in
+# src/util/ml_dsa_65.rs.
+ml-dsa = { version = "=0.1.2", default-features = false, features = ["zeroize"] }
+# Consensus-critical exact pin: from protocol version 16 this crate decides which ML_KEM_768 and
+# ML_KEM_1024 key data is an encapsulation key (the FIPS 203 section 7.2 check), and derives the
+# key pair of a seed; see the pinned vectors in src/util/ml_kem.rs.
+ml-kem = { version = "=0.3.4", default-features = false, features = ["zeroize"] }
+# Consensus-critical exact pin: from protocol version 16 this crate decides which
+# SLH_DSA_SHA2_128S signatures verify, and makes the key pair of a private key; see the pinned
+# vectors in src/util/slh_dsa_sha2_128s.rs.
+slh-dsa = { version = "=0.2.0", default-features = false, features = ["zeroize"] }
+# Expands the 32 byte private key of an SLH_DSA_SHA2_128S key into the three values its key
+# pair is generated from; see src/util/slh_dsa_sha2_128s.rs.
+hkdf = { version = "0.12.4" }
 anyhow = { version = "1.0.81" }
 async-trait = { version = "0.1.79" }
 base64 = "0.22.1"
@@ -83,7 +97,9 @@ fraction = { version = "0.15", default-features = false, features = [
 ], optional = true }
 time = { version = "0.3", features = ["parsing", "macros"], optional = true }
 data-contracts = { path = "../data-contracts", optional = true, default-features = false }
-platform-value = { path = "../rs-platform-value" }
+# `json`: a contract held as typed definitions writes a schema back for a caller that asks
+# for one, in every build, through `serde_json` (a dependency of this crate in every build)
+platform-value = { path = "../rs-platform-value", features = ["json"] }
 platform-version = { path = "../rs-platform-version" }
 platform-versioning = { path = "../rs-platform-versioning" }
 platform-serialization = { path = "../rs-platform-serialization" }
@@ -101,6 +117,7 @@ tracing = { version = "0.1.41" }
 grovedb-commitment-tree = { workspace = true, optional = true }
 
 [dev-dependencies]
+secp256k1 = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 pretty_assertions = { version = "1.4.1" }
 dpp = { path = ".", default-features = false, features = [
@@ -144,7 +161,7 @@ core_key_wallet_manager = ["dep:key-wallet-manager"]
 core_key_wallet_serde = ["dep:key-wallet", "key-wallet/serde"]
 core_spv = ["dep:dash-spv"]
 core_rpc_client = ["dep:dashcore-rpc"]
-bls-signatures = ["dashcore/bls", "dashcore-crypto/bls", "dep:blst", "dep:zeroize"]
+bls-signatures = ["dashcore/bls", "dashcore-crypto/bls", "dep:blst"]
 ed25519-dalek = ["dashcore/eddsa", "dep:ed25519-dalek"]
 all_features = [
   "json-conversion",
@@ -312,7 +329,9 @@ vote-serde-conversion = ["serde-conversion"]
 core-types = ["bls-signatures"]
 core-types-serialization = ["core-types"]
 core-types-serde-conversion = ["core-types"]
-state-transitions = []
+# A contract transition carries typed definitions from protocol version 16, which its
+# constructors read from the contract's document schemas: that reading is `json-conversion`
+state-transitions = ["json-conversion"]
 system_contracts = ["data-contracts", "factories", "platform-value-json"]
 # All system data contracts
 all-system_contracts = [

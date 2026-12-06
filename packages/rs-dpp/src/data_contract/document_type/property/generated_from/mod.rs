@@ -30,8 +30,9 @@ use serde::{Deserialize, Serialize};
 /// that holds the declaring property, so a document supplying the parameters
 /// always has somewhere to put the generated value.
 ///
-/// From protocol version 15 an integer property may also be declared
-/// `"generatedFrom": { "function": "sys.random.uniform" }`, with no `params`: the
+/// An integer property may also be declared
+/// `"generatedFrom": { "function": "sys.random.uniform", "params": [] }` where
+/// `random_generated_from` admits it (no protocol version yet): the
 /// platform draws its value from the property's `minimum` to its `maximum`, which
 /// registration reads into [`GeneratedFrom::range`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

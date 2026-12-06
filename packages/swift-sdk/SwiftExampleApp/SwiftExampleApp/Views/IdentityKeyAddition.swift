@@ -202,6 +202,11 @@ extension KeyType {
         case "ECDSAHASH160", "HASH160": self = .ecdsaHash160
         case "BIP13SCRIPTHASH", "BIP13": self = .bip13ScriptHash
         case "EDDSA25519HASH160", "EDDSA": self = .eddsa25519Hash160
+        case "MLDSA65": self = .mlDsa65
+        case "MLKEM768": self = .mlKem768
+        case "MLKEM1024": self = .mlKem1024
+        case "SLHDSASHA2128S": self = .slhDsaSha2128s
+        case "MLDSA65HASH256": self = .mlDsa65Hash256
         default: return nil
         }
     }

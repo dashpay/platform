@@ -503,7 +503,7 @@ fn should_refuse_the_cost_of_a_type_indexing_a_property_drawn_at_random() {
                             "type": "integer",
                             "minimum": 1,
                             "maximum": 100,
-                            "generatedFrom": { "function": "sys.random.uniform" },
+                            "generatedFrom": { "function": "sys.random.uniform", "params": [] },
                             "position": 1
                         }
                     },
