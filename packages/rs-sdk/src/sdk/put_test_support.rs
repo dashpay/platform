@@ -196,10 +196,8 @@ impl PutFixture {
 /// "mempool is full" error, the one answer that ends a submission without a
 /// result wait. Any other broadcast finds no expectation.
 pub(crate) async fn expect_refused_broadcast(sdk: &Sdk, request: &BroadcastStateTransitionRequest) {
-    let SdkInstance::Mock { dapi, .. } = &sdk.inner else {
-        unreachable!()
-    };
-    dapi.lock()
+    sdk.mock_dapi()
+        .lock()
         .await
         .expect(
             request,
@@ -217,8 +215,5 @@ pub(crate) async fn expect_refused_broadcast(sdk: &Sdk, request: &BroadcastState
 
 /// How many times the mock DAPI received `request`.
 pub(crate) async fn broadcast_count(sdk: &Sdk, request: &BroadcastStateTransitionRequest) -> usize {
-    let SdkInstance::Mock { dapi, .. } = &sdk.inner else {
-        unreachable!()
-    };
-    dapi.lock().await.request_count(request)
+    sdk.mock_dapi().lock().await.request_count(request)
 }
