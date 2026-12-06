@@ -4,6 +4,7 @@ use crate::execution::validation::state_transition::state_transitions::data_cont
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
 use dpp::consensus::ConsensusError;
+use dpp::consensus::basic::BasicError;
 use dpp::block::block_info::BlockInfo;
 use std::collections::BTreeSet;
 
@@ -467,6 +468,22 @@ impl DataContractCreateStateTransitionStateValidationV0 for DataContractCreateTr
         // Return validation result if any consensus errors happened
         // during data contract validation
         match result {
+            // Refused by `check_tx` too, from the transition alone: a block holding it is
+            // refused, not paid for, so that no proposer is paid to include what every mempool
+            // refuses. Edited in place: the refusal exists from protocol version 16 alone,
+            // where a contract's document types are first held to what they expand to
+            Err(ProtocolError::ConsensusError(consensus_error))
+                if matches!(
+                    consensus_error.as_ref(),
+                    ConsensusError::BasicError(
+                        BasicError::DataContractExpandedDefinitionsSizeExceededError(_)
+                    )
+                ) =>
+            {
+                Ok(ConsensusValidationResult::new_with_errors(vec![
+                    *consensus_error,
+                ]))
+            }
             Err(ProtocolError::ConsensusError(consensus_error)) => {
                 let bump_action = StateTransitionAction::BumpIdentityNonceAction(
                     BumpIdentityNonceAction::from_borrowed_data_contract_create_transition(self),

@@ -7,17 +7,18 @@
 //! definitions, before anything is built: each definition is measured once, with what the
 //! definitions it refers to expand to, so the measure costs the size of the contract.
 //! Protocol version 16 holds a contract to `max_expanded_definitions_size` on it.
+//!
+//! A reference counts where the build follows it: a property's own `$ref`, and those of the
+//! schemas it holds, its `items`, its `contains` and its members. The same text in a literal,
+//! an example or an allowed value, is a value the build keeps, counted in its bytes alone.
 
-use super::v0::property::Property;
+use super::v0::property::{referred_definition_name, Property};
 use super::v0::support::SortedMap;
-use super::v0::written::{Written, WrittenShape};
 use super::{DocumentTypeDefinition, SchemaDefinitions};
 #[cfg(feature = "validation")]
 use crate::consensus::basic::data_contract::DataContractExpandedDefinitionsSizeExceededError;
 #[cfg(feature = "validation")]
 use crate::consensus::ConsensusError;
-use crate::data_contract::document_type::schema::{json_pointer_of, unescape};
-use crate::data_contract::serialized_version::property_names::DEFINITIONS;
 use crate::data_contract::DocumentName;
 #[cfg(feature = "validation")]
 use crate::version::PlatformVersion;
@@ -26,9 +27,6 @@ use bincode::enc::write::SizeWriter;
 use bincode::Encode;
 use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use std::collections::BTreeMap;
-
-/// The key a reference is written under.
-const REF: &str = "$ref";
 
 /// The bytes the document types `document_definitions` encode to, each `$ref` to one of the
 /// contract's `definitions` counted at the size that definition expands to: its own encoded
@@ -51,8 +49,12 @@ pub fn expanded_definitions_size(
     let mut total: u64 = 0;
     for DocumentTypeDefinition::V0(definition) in document_definitions.values() {
         total = total.saturating_add(encoded_size(definition)?);
-        for name in referred_definitions(definition) {
-            total = total.saturating_add(expanded.get(name.as_str()).copied().unwrap_or(0));
+        // Without definitions a reference names none, and adds nothing
+        if expanded.is_empty() {
+            continue;
+        }
+        for name in referred_definitions(definition.properties.iter().map(|(_, p)| p)) {
+            total = total.saturating_add(expanded.get(name).copied().unwrap_or(0));
         }
     }
     Ok(total)
@@ -85,9 +87,9 @@ pub fn first_expanded_definitions_size_error(
 /// definitions it refers to, by a walk that keeps its own stack, so a long chain of
 /// definitions referring to one another takes no stack of the thread's.
 fn expanded_sizes(definitions: &SortedMap<Property>) -> Result<BTreeMap<&str, u64>, ProtocolError> {
-    let referred: BTreeMap<&str, Vec<String>> = definitions
+    let referred: BTreeMap<&str, Vec<&str>> = definitions
         .iter()
-        .map(|(name, definition)| (name, referred_definitions(definition)))
+        .map(|(name, definition)| (name, referred_definitions(std::iter::once(definition))))
         .collect();
     let own: BTreeMap<&str, u64> = definitions
         .iter()
@@ -113,7 +115,7 @@ fn expanded_sizes(definitions: &SortedMap<Property>) -> Result<BTreeMap<&str, u6
                 for target in refers_to {
                     // A definition not yet measured here is one being measured, which this
                     // leads back to, or none of the contract's: both add nothing
-                    size = size.saturating_add(expanded.get(target.as_str()).copied().unwrap_or(0));
+                    size = size.saturating_add(expanded.get(target).copied().unwrap_or(0));
                 }
                 measuring.remove(name);
                 expanded.insert(name, size);
@@ -124,7 +126,7 @@ fn expanded_sizes(definitions: &SortedMap<Property>) -> Result<BTreeMap<&str, u6
             }
             to_measure.push((name, true));
             for target in refers_to {
-                if let Some((target, _)) = referred.get_key_value(target.as_str()) {
+                if let Some((target, _)) = referred.get_key_value(target) {
                     if !expanded.contains_key(target) && !measuring.contains_key(target) {
                         to_measure.push((target, false));
                     }
@@ -135,50 +137,29 @@ fn expanded_sizes(definitions: &SortedMap<Property>) -> Result<BTreeMap<&str, u6
     Ok(expanded)
 }
 
-/// The names of the contract's definitions `value` refers to, once for each `$ref` naming
-/// one, in the order they are written. A `$ref` that is not `#/$defs/<name>` names none.
-fn referred_definitions(value: &dyn WrittenShape) -> Vec<String> {
+/// The names of the contract's definitions `properties` refer to, once for each `$ref` naming
+/// one, where the build follows it: a property's own `$ref`, and those of the schemas it holds,
+/// its `items`, its `contains` and its members, at any depth
+/// ([`referred_definition_name`]). A `$ref` written in a literal is not followed.
+fn referred_definitions<'a>(properties: impl IntoIterator<Item = &'a Property>) -> Vec<&'a str> {
     let mut names = Vec::new();
-    let mut to_read: Vec<Written<'_>> = vec![Written::Of(value)];
-    while let Some(value) = to_read.pop() {
-        match value.read() {
-            Written::Map(entries) => {
-                for (key, value) in entries.into_iter().rev() {
-                    let value = value.read();
-                    match value {
-                        Written::Scalar(Some(uri)) if key == REF => {
-                            if let Some(name) = definition_named(uri) {
-                                names.push(name);
-                            }
-                        }
-                        Written::Map(_) | Written::Array(_) => to_read.push(value),
-                        Written::Scalar(_) | Written::Of(_) => {}
-                    }
-                }
-            }
-            Written::Array(elements) => {
-                for element in elements.into_iter().rev() {
-                    let element = element.read();
-                    if matches!(element, Written::Map(_) | Written::Array(_)) {
-                        to_read.push(element);
-                    }
-                }
-            }
-            Written::Scalar(_) | Written::Of(_) => {}
+    let mut to_read: Vec<&Property> = properties.into_iter().collect();
+    while let Some(property) = to_read.pop() {
+        if let Some(name) = property
+            .reference
+            .as_deref()
+            .and_then(referred_definition_name)
+        {
+            names.push(name);
+        }
+        for below in [&property.items, &property.contains].into_iter().flatten() {
+            to_read.push(below);
+        }
+        if let Some(members) = &property.properties {
+            to_read.extend(members.iter().map(|(_, member)| &**member));
         }
     }
-    names.reverse();
     names
-}
-
-/// The definition `uri` names: `<name>` of `#/$defs/<name>`, its escapes read.
-fn definition_named(uri: &str) -> Option<String> {
-    let pointer = json_pointer_of(uri)?.strip_prefix('/')?;
-    let (first, name) = pointer.split_once('/')?;
-    if *unescape(first) != *DEFINITIONS || name.contains('/') {
-        return None;
-    }
-    Some(unescape(name).into_owned())
 }
 
 /// The bytes `value` encodes to, counted without writing them.
@@ -233,6 +214,15 @@ mod tests {
 
     fn object(properties: serde_json::Value) -> serde_json::Value {
         json!({ "type": "object", "properties": properties, "additionalProperties": false })
+    }
+
+    fn object_at(properties: serde_json::Value, position: u32) -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": properties,
+            "additionalProperties": false,
+            "position": position,
+        })
     }
 
     /// A document type refers to a definition that refers to another twice: the second is
@@ -324,21 +314,70 @@ mod tests {
         );
     }
 
-    /// A reference names a definition as `#/$defs/<name>` alone, its escapes read; a pointer
-    /// into a definition, or anywhere else, names none.
+    /// A reference counts where the build follows it: in a member, in `items` and in
+    /// `contains`. The same text in an example is a value the build keeps, and adds its bytes
+    /// alone: written as a property's `$ref` it would count the definition too.
     #[test]
-    fn should_read_the_definition_a_reference_names() {
-        assert_eq!(definition_named("#/$defs/a").as_deref(), Some("a"));
-        assert_eq!(
-            definition_named("#/$defs/a~1b~0c").as_deref(),
-            Some("a/b~c")
-        );
-        assert_eq!(definition_named("#/$defs/a/properties/b"), None);
-        assert_eq!(definition_named("#/properties/a"), None);
-        assert_eq!(definition_named("#/$defs"), None);
-        assert_eq!(definition_named("#/~0defs/a"), None);
-        assert_eq!(definition_named("#/%24defs/a"), None);
-        assert_eq!(definition_named("$defs/a"), None);
+    fn should_count_the_references_the_build_follows_and_no_literal() {
+        let shared = definitions(json!({
+            "leaf": object(json!({ "v": { "type": "integer", "position": 0 } })),
+        }));
+        let leaf = own_size(&shared, "leaf");
+        let followed = document_type(object(json!({
+            "member": object_at(json!({ "m": referring("leaf", 0) }), 0),
+            "listed": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/leaf" },
+                "maxItems": 5,
+                "position": 1,
+            },
+            "held": {
+                "type": "array",
+                "items": { "type": "object" },
+                "contains": { "$ref": "#/$defs/leaf" },
+                "maxItems": 5,
+                "position": 2,
+            },
+        })));
+        let exemplified = document_type(object(json!({
+            "example": {
+                "type": "object",
+                "properties": { "v": { "type": "integer", "position": 0 } },
+                "additionalProperties": false,
+                "examples": [{ "$ref": "#/$defs/leaf" }],
+                "position": 0,
+            },
+        })));
+        for (definition, references) in [(followed, 3), (exemplified, 0)] {
+            let DocumentTypeDefinition::V0(definition_v0) = &definition;
+            let document_definitions: BTreeMap<DocumentName, DocumentTypeDefinition> =
+                [("one".to_string(), definition.clone())]
+                    .into_iter()
+                    .collect();
+            assert_eq!(
+                expanded_definitions_size(&document_definitions, Some(&shared))
+                    .expect("expected to measure"),
+                encoded(definition_v0) + references * leaf,
+                "{references} references"
+            );
+        }
+    }
+
+    /// A reference that is not `#/$defs/<name>` names no definition, and adds nothing.
+    #[test]
+    fn should_count_only_a_reference_naming_a_definition() {
+        let referred = |reference: &str| {
+            let DocumentTypeDefinition::V0(definition) =
+                document_type(object(json!({ "p": { "$ref": reference, "position": 0 } })));
+            referred_definitions(definition.properties.iter().map(|(_, p)| p))
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(referred("#/$defs/leaf"), ["leaf"]);
+        assert!(referred("#/$defs/leaf/properties/v").is_empty());
+        assert!(referred("#/properties/v").is_empty());
+        assert!(referred("#/$defs/").is_empty());
     }
 
     /// Protocol version 16 refuses a contract whose document types expand past

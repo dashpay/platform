@@ -285,6 +285,20 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      not versioned. A node needs it at 65,535 before this version activates; it admits
 ///      nothing new until then, since check tx refuses a transition over 20,480 bytes at
 ///      protocol version 15. Dashmate renders it.
+///
+/// 10. **What a contract's document types expand to**: a definition shared through `$defs` is
+///     written once and built into every document type that refers to it, so a contract within
+///     `max_serialized_size` could be built into far more than it takes. The typed definitions
+///     of a contract's document types, each `$ref` the build follows counted at the size the
+///     definition it names expands to, take at most 262,144 bytes
+///     (`max_expanded_definitions_size`, `SYSTEM_LIMITS_V6`, `None` before).
+///    - Contract create and update refuse a contract over it before any of its definitions is
+///      built (`create_document_types_from_definitions` 0), with
+///      `DataContractExpandedDefinitionsSizeExceededError` (10286). `check_tx` refuses it with
+///      the same error before its parse (`first_schema_depth_error_for_mempool`), from the
+///      transition alone, so a block holding it is refused unpaid.
+///    - No contract registered on mainnet or testnet comes near it: the largest expands to
+///      15,464 bytes.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
@@ -300,6 +314,6 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10)
     ..PLATFORM_V15
 };

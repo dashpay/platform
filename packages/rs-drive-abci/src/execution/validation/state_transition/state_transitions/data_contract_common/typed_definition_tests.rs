@@ -1151,9 +1151,10 @@ async fn should_refuse_an_index_listing_too_many_properties_in_check_tx_as_in_a_
 
 /// A create whose document types each refer to one definition of 100 properties expands, every
 /// reference written out, to more than `max_expanded_definitions_size` with 400 of them, a few
-/// kilobytes carried: it is refused before any document type is built, in `check_tx` with the
-/// error the block refuses it with and charges for. 50 of them register. The owner holds enough
-/// to pay for registering 400 document types, so the cap is what refuses them.
+/// kilobytes carried: it is refused before any document type is built, in `check_tx`, and in a
+/// block with the same error, unpaid: `check_tx` refuses it from the transition alone, so no
+/// proposer is paid to include it. 50 of them register. The owner holds enough to pay for
+/// registering 400 document types, so the cap is what refuses them.
 #[tokio::test]
 async fn should_refuse_definitions_expanding_past_the_cap_in_check_tx_as_in_a_block() {
     let create_referring = |types: u64| {
@@ -1162,44 +1163,7 @@ async fn should_refuse_definitions_expanding_past_the_cap_in_check_tx_as_in_a_bl
             dash_to_credits!(100.0),
             |owner_id| fixture_contract(owner_id, DEFINITIONS_VERSION),
             vec![],
-            move |carried| {
-                edit_carried_schemas(
-                    carried,
-                    |schemas, schema_defs| {
-                        let properties = Value::Map(
-                            (0..100u64)
-                                .map(|position| {
-                                    (
-                                        Value::Text(format!("p{position}")),
-                                        platform_value!({ "type": "integer", "position": position }),
-                                    )
-                                })
-                                .collect(),
-                        );
-                        schema_defs.get_or_insert_with(BTreeMap::new).insert(
-                            "wide".to_string(),
-                            platform_value!({
-                                "type": "object",
-                                "properties": properties,
-                                "additionalProperties": false,
-                            }),
-                        );
-                        for index in 0..types {
-                            schemas.insert(
-                                format!("referring{index}"),
-                                platform_value!({
-                                    "type": "object",
-                                    "properties": {
-                                        "v": { "$ref": "#/$defs/wide", "position": 0 },
-                                    },
-                                    "additionalProperties": false,
-                                }),
-                            );
-                        }
-                    },
-                    platform_version(DEFINITIONS_VERSION),
-                )
-            },
+            move |carried| refer_to_a_wide_definition(carried, types),
         )
     };
 
@@ -1237,9 +1201,74 @@ async fn should_refuse_definitions_expanding_past_the_cap_in_check_tx_as_in_a_bl
         "check_tx: {:?}",
         past.outcome.check_tx
     );
-    // The block refuses it with the same error, and charges for it
+    // The block refuses it with the same error, unpaid
     let (paid, error) = refusal_of(&past.outcome);
-    assert!(paid);
+    assert!(!paid);
+    assert!(expanded_past_the_cap(&error), "{error:?}");
+}
+
+/// Adds to `carried` a definition `wide` of 100 integer properties, and `types` document types
+/// each holding one member that refers to it.
+fn refer_to_a_wide_definition(carried: &mut DataContractInSerializationFormat, types: u64) {
+    edit_carried_schemas(
+        carried,
+        |schemas, schema_defs| {
+            let properties = Value::Map(
+                (0..100u64)
+                    .map(|position| {
+                        (
+                            Value::Text(format!("p{position}")),
+                            platform_value!({ "type": "integer", "position": position }),
+                        )
+                    })
+                    .collect(),
+            );
+            schema_defs.get_or_insert_with(BTreeMap::new).insert(
+                "wide".to_string(),
+                platform_value!({
+                    "type": "object",
+                    "properties": properties,
+                    "additionalProperties": false,
+                }),
+            );
+            for index in 0..types {
+                schemas.insert(
+                    format!("referring{index}"),
+                    platform_value!({
+                        "type": "object",
+                        "properties": {
+                            "v": { "$ref": "#/$defs/wide", "position": 0 },
+                        },
+                        "additionalProperties": false,
+                    }),
+                );
+            }
+        },
+        platform_version(DEFINITIONS_VERSION),
+    )
+}
+
+/// An update adding 400 document types that each refer to a definition of 100 properties is
+/// refused as the create is: in `check_tx`, and in a block with the same error, unpaid.
+#[tokio::test]
+async fn should_refuse_an_update_expanding_past_the_cap_unpaid_as_a_create_is() {
+    let outcome = update_at_16_with(|carried| refer_to_a_wide_definition(carried, 400), true).await;
+    let expanded_past_the_cap = |error: &ConsensusError| {
+        matches!(
+            error,
+            ConsensusError::BasicError(
+                BasicError::DataContractExpandedDefinitionsSizeExceededError(_)
+            )
+        )
+    };
+    assert_matches!(
+        outcome.check_tx.as_deref(),
+        Ok([error]) if expanded_past_the_cap(error),
+        "check_tx: {:?}",
+        outcome.check_tx
+    );
+    let (paid, error) = refusal_of(&outcome);
+    assert!(!paid);
     assert!(expanded_past_the_cap(&error), "{error:?}");
 }
 

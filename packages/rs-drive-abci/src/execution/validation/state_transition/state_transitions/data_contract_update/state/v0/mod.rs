@@ -542,6 +542,22 @@ impl DataContractUpdateStateTransitionStateValidationV0 for DataContractUpdateTr
         // Return validation result if any consensus errors happened
         // during data contract validation
         match result {
+            // Refused by `check_tx` too, from the transition alone: a block holding it is
+            // refused, not paid for, so that no proposer is paid to include what every mempool
+            // refuses. Edited in place: the refusal exists from protocol version 16 alone,
+            // where a contract's document types are first held to what they expand to
+            Err(ProtocolError::ConsensusError(consensus_error))
+                if matches!(
+                    consensus_error.as_ref(),
+                    ConsensusError::BasicError(
+                        BasicError::DataContractExpandedDefinitionsSizeExceededError(_)
+                    )
+                ) =>
+            {
+                Ok(ConsensusValidationResult::new_with_errors(vec![
+                    *consensus_error,
+                ]))
+            }
             Err(ProtocolError::ConsensusError(consensus_error)) => {
                 let bump_action = StateTransitionAction::BumpIdentityDataContractNonceAction(
                     BumpIdentityDataContractNonceAction::from_borrowed_data_contract_update_transition(self),
