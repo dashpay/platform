@@ -72,6 +72,11 @@ use crate::operations::FinalizeBlockOperation::IdentityAddKeys;
 use crate::operations::{
     DocumentAction, DocumentOp, FinalizeBlockOperation, IdentityUpdateOp, Operation, OperationType,
 };
+use crate::persisted_signer::PersistedSigner;
+use crate::platform_addresses::{
+    add_random_creditable_address_key, max_p2pqkh_inputs_per_transition, may_be_credited,
+    sign_identity_create_from_addresses_within_size_limit,
+};
 use bincode::{Decode, Encode};
 use dpp::address_funds::fee_strategy::AddressFundsFeeStrategyStep;
 use dpp::address_funds::PlatformAddress;
@@ -121,8 +126,6 @@ use dpp::state_transition::data_contract_create_transition::methods::v0::DataCon
 use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
 use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
-use dpp::state_transition::identity_create_from_addresses_transition::methods::IdentityCreateFromAddressesTransitionMethodsV0;
-use dpp::state_transition::identity_create_from_addresses_transition::v0::IdentityCreateFromAddressesTransitionV0;
 use dpp::state_transition::identity_topup_from_addresses_transition::methods::IdentityTopUpFromAddressesTransitionMethodsV0;
 use dpp::state_transition::identity_topup_from_addresses_transition::v0::IdentityTopUpFromAddressesTransitionV0;
 use dpp::state_transition::StateTransition;
@@ -145,6 +148,8 @@ use transitions::{make_identity_keys_addable, signing_key_types};
 pub mod addresses_with_balance;
 pub mod frequency;
 pub mod operations;
+mod persisted_signer;
+pub mod platform_addresses;
 pub mod transitions;
 
 /// The core configuration for a Dash Platform testing strategy.
@@ -352,7 +357,7 @@ pub enum LocalDocumentQuery<'a> {
     RandomDocumentQuery(RandomDocumentQuery<'a>),
 }
 
-#[derive(Clone, Debug, Encode, Decode)]
+#[derive(Clone, Encode, Decode)]
 struct StrategyInSerializationFormat {
     // TODO: Use type or struct
     #[allow(clippy::type_complexity)]
@@ -362,7 +367,8 @@ struct StrategyInSerializationFormat {
     pub start_addresses: StartAddresses,
     pub identities_inserts: IdentityInsertInfo,
     pub identity_contract_nonce_gaps: Option<Frequency>,
-    pub signer: Option<SimpleSigner>,
+    /// Was an `Option<SimpleSigner>`; see [`PersistedSigner`] for why it is not one any more.
+    pub signer: PersistedSigner,
 }
 
 impl PlatformSerializableWithPlatformVersion for Strategy {
@@ -427,7 +433,7 @@ impl PlatformSerializableWithPlatformVersion for Strategy {
             start_addresses,
             identities_inserts,
             identity_contract_nonce_gaps,
-            signer,
+            signer: signer.into(),
         };
 
         let config = PLATFORM_BINCODE_CONFIG;
@@ -514,7 +520,7 @@ impl PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted 
             start_addresses,
             identity_inserts: identities_inserts,
             identity_contract_nonce_gaps,
-            signer,
+            signer: signer.into(),
         })
     }
 }
@@ -750,7 +756,7 @@ impl Strategy {
                 };
 
                 // Create a new address for the funding
-                let address = signer.add_random_address_key(rng);
+                let address = add_random_creditable_address_key(signer, rng, platform_version);
                 current_addresses_with_balance.register_new_address(address, funded_amount);
 
                 let mut outputs = BTreeMap::new();
@@ -1495,7 +1501,11 @@ impl Strategy {
 
                         for random_identity in random_identities {
                             let Some(inputs) = current_addresses_with_balance
-                                .take_random_amounts_with_range(amount_range, rng)
+                                .take_random_amounts_with_range(
+                                    amount_range,
+                                    max_p2pqkh_inputs_per_transition(platform_version),
+                                    rng,
+                                )
                             else {
                                 // no funds left
                                 break;
@@ -1928,11 +1938,15 @@ impl Strategy {
                                 let amount_per_output = amount / output_count as u64;
                                 let mut recipient_addresses = BTreeMap::new();
 
-                                // Collect existing addresses that could be reused
+                                // Collect existing addresses that could be reused, of a type
+                                // that may still be credited
                                 let mut available_existing_addresses: Vec<_> =
                                     current_addresses_with_balance
                                         .addresses_with_balance
                                         .keys()
+                                        .filter(|address| {
+                                            may_be_credited(address, platform_version)
+                                        })
                                         .cloned()
                                         .collect();
 
@@ -1967,7 +1981,11 @@ impl Strategy {
                                         existing_address
                                     } else {
                                         // Create a new address
-                                        let new_address = signer.add_random_address_key(rng);
+                                        let new_address = add_random_creditable_address_key(
+                                            signer,
+                                            rng,
+                                            platform_version,
+                                        );
                                         current_addresses_with_balance
                                             .register_new_address(new_address, amount_per_output);
                                         new_address
@@ -1999,11 +2017,20 @@ impl Strategy {
                     ) => {
                         for _i in 0..count {
                             let Some(inputs) = current_addresses_with_balance
-                                .take_random_amounts_with_range(amount_range, rng)
+                                .take_random_amounts_with_range(
+                                    amount_range,
+                                    max_p2pqkh_inputs_per_transition(platform_version),
+                                    rng,
+                                )
                             else {
                                 // no funds left
                                 break;
                             };
+
+                            // The candidate identity's private keys, and that of its change
+                            // address, are staged apart: they join the signer only if the
+                            // transition is emitted.
+                            let mut candidate_keys = SimpleSigner::default();
 
                             // Create a new identity with random keys
                             let (mut identity, keys) = Identity::random_identity_with_main_keys_with_private_key::<
@@ -2027,18 +2054,18 @@ impl Strategy {
                                             )
                                             .expect("expected to create random key");
                                         identity.add_public_key(key.clone());
-                                        signer.add_identity_public_key(key, private_key);
+                                        candidate_keys.add_identity_public_key(key, private_key);
                                     }
                                 }
                             }
 
-                            // Add all keys to the signer
-                            signer.add_identity_public_keys(keys);
+                            // Stage all keys
+                            candidate_keys.add_identity_public_keys(keys);
                             // From protocol version 16 a new identity's keys must be of
                             // a type a transition may add.
                             make_identity_keys_addable(
                                 &mut identity,
-                                signer,
+                                &mut candidate_keys,
                                 rng,
                                 platform_version,
                             );
@@ -2047,6 +2074,42 @@ impl Strategy {
                             let fee_strategy = fee_strategy
                                 .clone()
                                 .unwrap_or(vec![AddressFundsFeeStrategyStep::DeductFromInput(0)]);
+
+                            // Create output if maybe_output_amount is provided. Its address is
+                            // registered once the transition is signed.
+                            let output = maybe_output_amount.as_ref().map(|output_range| {
+                                let output_amount = rng.gen_range(output_range.clone());
+                                let output_address = add_random_creditable_address_key(
+                                    &mut candidate_keys,
+                                    rng,
+                                    platform_version,
+                                );
+                                (output_address, output_amount)
+                            });
+
+                            // The inputs that do not fit beside the identity's keys are given
+                            // back, and the staged keys join the signer only with the
+                            // transition. The fee strategy comes back numbered for the inputs
+                            // kept, as the transition carries it.
+                            let Some((state_transition, inputs, fee_strategy)) =
+                                sign_identity_create_from_addresses_within_size_limit(
+                                    &identity,
+                                    inputs,
+                                    output,
+                                    fee_strategy,
+                                    candidate_keys,
+                                    signer,
+                                    current_addresses_with_balance,
+                                    platform_version,
+                                )
+                                .await
+                            else {
+                                // No valid transition fits beside this identity's keys: rather
+                                // than a transition refused for its size or its amounts, no
+                                // identity is created from addresses, the inputs are given back
+                                // and the signer keeps none of the candidate's keys.
+                                continue;
+                            };
 
                             // Calculate estimated fee for local balance tracking
                             // Fee = identity_create_base_cost + identity_key_in_creation_cost * num_keys
@@ -2124,30 +2187,13 @@ impl Strategy {
                                 }
                             }
 
-                            // Create output if maybe_output_amount is provided
-                            let output = maybe_output_amount.as_ref().map(|output_range| {
-                                let output_amount = rng.gen_range(output_range.clone());
-                                let output_address = signer.add_random_address_key(rng);
-                                // Register the output address with balance minus fee deduction
+                            // Register the output address with balance minus fee deduction
+                            if let Some((output_address, output_amount)) = output {
                                 let actual_output_amount =
                                     output_amount.saturating_sub(output_fee_deduction);
                                 current_addresses_with_balance
                                     .register_new_address(output_address, actual_output_amount);
-                                (output_address, output_amount)
-                            });
-
-                            let state_transition = IdentityCreateFromAddressesTransitionV0::try_from_inputs_with_signer(
-                                &identity,
-                                inputs,
-                                output,
-                                fee_strategy,
-                                signer, // identity public key signer
-                                signer, // address signer
-                                0,      // user_fee_increase
-                                platform_version,
-                            )
-                            .await
-                            .expect("expected to create identity from addresses transition");
+                            }
 
                             operations.push(state_transition);
                             // Add the newly created identity to the pool
@@ -2201,7 +2247,8 @@ impl Strategy {
 
                             // Create a new address for the funding
                             // Register with the actual amount after fee deduction (ReduceOutput(0))
-                            let address = signer.add_random_address_key(rng);
+                            let address =
+                                add_random_creditable_address_key(signer, rng, platform_version);
                             let actual_funded_amount = funded_amount.saturating_sub(estimated_fee);
                             current_addresses_with_balance
                                 .register_new_address(address, actual_funded_amount);
@@ -2243,7 +2290,11 @@ impl Strategy {
                     ) => {
                         for _i in 0..count {
                             let Some(inputs) = current_addresses_with_balance
-                                .take_random_amounts_with_range(amount_range, rng)
+                                .take_random_amounts_with_range(
+                                    amount_range,
+                                    max_p2pqkh_inputs_per_transition(platform_version),
+                                    rng,
+                                )
                             else {
                                 eprintln!("no funds left on block {}", block_info.height);
                                 // no funds left
@@ -2354,13 +2405,17 @@ impl Strategy {
                             let remainder = total_input % output_count as Credits;
                             let mut outputs = BTreeMap::new();
 
-                            // Collect existing addresses that are not used as inputs (for potential reuse as outputs)
+                            // Collect existing addresses that are not used as inputs, of a type
+                            // that may still be credited (for potential reuse as outputs)
                             let input_addresses: HashSet<_> = inputs.keys().cloned().collect();
                             let mut available_existing_addresses: Vec<_> =
                                 current_addresses_with_balance
                                     .addresses_with_balance
                                     .keys()
-                                    .filter(|addr| !input_addresses.contains(*addr))
+                                    .filter(|addr| {
+                                        !input_addresses.contains(*addr)
+                                            && may_be_credited(addr, platform_version)
+                                    })
                                     .cloned()
                                     .collect();
 
@@ -2395,7 +2450,7 @@ impl Strategy {
                                     existing_address
                                 } else {
                                     // Create a new address
-                                    signer.add_random_address_key(rng)
+                                    add_random_creditable_address_key(signer, rng, platform_version)
                                 };
 
                                 outputs.insert(address, this_output_amount);
@@ -2542,7 +2597,11 @@ impl Strategy {
                     ) => {
                         for _i in 0..count {
                             let Some(inputs) = current_addresses_with_balance
-                                .take_random_amounts_with_range(amount_range, rng)
+                                .take_random_amounts_with_range(
+                                    amount_range,
+                                    max_p2pqkh_inputs_per_transition(platform_version),
+                                    rng,
+                                )
                             else {
                                 // no funds left
                                 break;
@@ -2623,7 +2682,11 @@ impl Strategy {
                             // Determine if we have an output (change address) and its amount
                             let output = if let Some(output_amount_range) = maybe_output_range {
                                 let output_amount = rng.gen_range(output_amount_range.clone());
-                                let output_address = signer.add_random_address_key(rng);
+                                let output_address = add_random_creditable_address_key(
+                                    signer,
+                                    rng,
+                                    platform_version,
+                                );
                                 // Register with actual amount after fee deduction
                                 let actual_output_amount =
                                     output_amount.saturating_sub(output_fee_deduction);
@@ -3035,30 +3098,181 @@ impl Strategy {
 
 #[cfg(test)]
 mod tests {
+    use crate::addresses_with_balance::AddressesWithBalance;
     use crate::frequency::Frequency;
     use crate::operations::{DocumentAction, DocumentOp, Operation, OperationType};
+    use crate::platform_addresses::max_p2pqkh_inputs_per_transition;
     use crate::transitions::create_state_transitions_for_identities;
     use crate::StartAddresses;
-    use crate::{StartIdentities, Strategy};
+    use crate::{LocalDocumentQuery, StartIdentities, Strategy};
+    use dpp::address_funds::PlatformAddress;
+    use dpp::block::block_info::BlockInfo;
     use dpp::dash_to_duffs;
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contract::document_type::random_document::{
         DocumentFieldFillSize, DocumentFieldFillType,
     };
     use dpp::data_contracts::SystemDataContract;
+    use dpp::document::Document;
+    use dpp::fee::Credits;
+    use dpp::identifier::Identifier;
     use dpp::identity::accessors::IdentityGettersV0;
-    use dpp::identity::Identity;
+    use dpp::identity::{Identity, KeyType, PartialIdentity, Purpose, SecurityLevel};
     use dpp::platform_value::Value;
     use dpp::serialization::{
         PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted,
-        PlatformSerializableWithPlatformVersion,
+        PlatformSerializable, PlatformSerializableWithPlatformVersion,
     };
+    use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
+    use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
+    use dpp::state_transition::StateTransition;
     use dpp::system_data_contracts::load_system_data_contract;
+    use drive::drive::identity::key::fetch::IdentityKeysRequest;
     use platform_version::version::PlatformVersion;
     use rand::prelude::StdRng;
     use rand::SeedableRng;
     use simple_signer::signer::SimpleSigner;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// With two ML-DSA-65 keys configured for each identity created from addresses, and only
+    /// `P2pqkh` addresses to spend from, every identity creation the strategy builds in a block
+    /// fits `max_state_transition_size`, though the inputs `max_p2pqkh_inputs_per_transition`
+    /// lets a transition take may not fit beside those keys. The addresses the identity
+    /// creations spend from, and the outputs they credit, are all the strategy stages: an input
+    /// left out is given back. The signer holds the private keys of the identities created and
+    /// of their change addresses, and none of a skipped candidate's.
+    ///
+    /// Whether a creation is skipped (its inputs that fit do not make a valid transition)
+    /// depends on how many inputs fit beside the keys: one within 20,480 bytes, but about ten
+    /// within the 65,535 bytes of protocol version 16, more than this strategy usually takes,
+    /// so this seeded run skips none. The tests of `platform_addresses` build skipped creations
+    /// directly, with as many keys as leave no room for the inputs.
+    #[tokio::test]
+    async fn should_build_identity_creations_from_addresses_within_the_size_limit_with_post_quantum_keys(
+    ) {
+        let platform_version = PlatformVersion::latest();
+        let max_size = platform_version.system_limits.max_state_transition_size;
+        let min_output_amount = platform_version
+            .dpp
+            .state_transitions
+            .address_funds
+            .min_output_amount;
+        let mut rng = StdRng::seed_from_u64(5);
+        let mut signer = SimpleSigner::default();
+        let mut addresses = AddressesWithBalance::new();
+        let balance: Credits = 1_000_000;
+        // A transition may take more than one of them, so leaving some out matters.
+        assert!(max_p2pqkh_inputs_per_transition(platform_version) > 1);
+        for _ in 0..32 {
+            let address = signer
+                .add_random_p2pqkh_address_key(&mut rng)
+                .expect("expected an address");
+            addresses
+                .addresses_with_balance
+                .insert(address, (0, balance));
+        }
+        signer.commit_block_keys();
+        let identity_count = 8;
+        let strategy = Strategy {
+            operations: vec![Operation {
+                op_type: OperationType::IdentityCreateFromAddresses(
+                    balance..=balance * 4,
+                    Some(min_output_amount..=balance),
+                    None,
+                    2,
+                    BTreeMap::from([(
+                        Purpose::AUTHENTICATION,
+                        BTreeMap::from([(
+                            SecurityLevel::HIGH,
+                            vec![KeyType::ML_DSA_65, KeyType::ML_DSA_65],
+                        )]),
+                    )]),
+                ),
+                frequency: Frequency {
+                    times_per_block_range: identity_count..identity_count + 1,
+                    chance_per_block: None,
+                },
+            }],
+            ..Default::default()
+        };
+
+        let mut current_identities = vec![];
+        let (state_transitions, _) = strategy
+            .operations_based_transitions(
+                &mut |_: LocalDocumentQuery| -> Vec<Document> { vec![] },
+                &mut |_: Identifier, _: Option<IdentityKeysRequest>| -> PartialIdentity {
+                    panic!("no identity is fetched")
+                },
+                &mut vec![],
+                &BlockInfo::default(),
+                &mut current_identities,
+                &mut addresses,
+                &mut BTreeMap::new(),
+                &mut signer,
+                &mut BTreeMap::new(),
+                &mut BTreeMap::new(),
+                &BTreeMap::new(),
+                &mut rng,
+                platform_version,
+            )
+            .await;
+
+        assert!(!state_transitions.is_empty(), "no identity was created");
+        assert_eq!(current_identities.len(), state_transitions.len());
+        let mut spent_or_credited = BTreeSet::<PlatformAddress>::new();
+        let mut change_address_hashes = BTreeSet::new();
+        for state_transition in &state_transitions {
+            let size = state_transition
+                .serialize_to_bytes()
+                .expect("expected the transition to serialize")
+                .len() as u64;
+            assert!(size <= max_size, "{size} bytes, more than {max_size}");
+            let StateTransition::IdentityCreateFromAddresses(
+                IdentityCreateFromAddressesTransition::V0(transition),
+            ) = state_transition
+            else {
+                panic!("expected an identity creation from addresses, got {state_transition:?}");
+            };
+            assert!(transition
+                .public_keys
+                .iter()
+                .any(|key| key.key_type() == KeyType::ML_DSA_65));
+            spent_or_credited.extend(transition.inputs.keys().copied());
+            spent_or_credited.extend(transition.output.map(|(address, _)| address));
+            if let Some((change_address, _)) = transition.output {
+                let PlatformAddress::P2pqkh(hash) = change_address else {
+                    panic!("expected a P2pqkh change address, got {change_address}");
+                };
+                change_address_hashes.insert(hash);
+            }
+        }
+        assert_eq!(
+            addresses
+                .addresses_in_block_with_new_balance
+                .keys()
+                .copied()
+                .collect::<BTreeSet<_>>(),
+            spent_or_credited
+        );
+        // The signer started with no identity key and no change address key: it holds those
+        // of the creations emitted, and none of a skipped one's.
+        assert_eq!(
+            signer.private_keys.keys().cloned().collect::<BTreeSet<_>>(),
+            current_identities
+                .iter()
+                .flat_map(|identity| identity.public_keys().values().cloned())
+                .collect::<BTreeSet<_>>()
+        );
+        assert!(signer.private_keys_in_creation.is_empty());
+        assert_eq!(
+            signer
+                .p2pqkh_address_private_keys_in_creation
+                .keys()
+                .copied()
+                .collect::<BTreeSet<_>>(),
+            change_address_hashes
+        );
+    }
 
     #[tokio::test]
     async fn serialize_deserialize_strategy() {

@@ -19,7 +19,7 @@ use std::os::raw::c_char;
 ///
 /// `address_type` mirrors the [`PlatformAddress`] variant discriminant
 /// (`0 = P2pkh`, `1 = P2sh`) and is preserved faithfully by the
-/// [`From<PlatformAddress>`] direction. The **reverse** direction
+/// [`TryFrom<PlatformAddress>`] direction, which fails for `P2pqkh` and `P2pqsh`. The **reverse** direction
 /// ([`TryFrom<PlatformAddressFFI>`]) used by the platform-address
 /// transfer/withdraw entry points (`parse_outputs`,
 /// `parse_explicit_inputs`, `parse_explicit_inputs_with_nonces`) accepts
@@ -32,27 +32,39 @@ pub struct PlatformAddressFFI {
     ///
     /// NOTE: the platform-address transfer/withdraw surface only honors
     /// `0` on the way **in** (see [`TryFrom<PlatformAddressFFI>`]); `1`
-    /// round-trips out of [`From<PlatformAddress>`] but is rejected if
+    /// round-trips out of [`TryFrom<PlatformAddress>`] but is rejected if
     /// fed back into a transfer/withdraw input or output.
     pub address_type: u8,
     /// 20-byte hash
     pub hash: [u8; 20],
 }
 
-impl From<PlatformAddress> for PlatformAddressFFI {
-    fn from(addr: PlatformAddress) -> Self {
+impl TryFrom<PlatformAddress> for PlatformAddressFFI {
+    type Error = &'static str;
+    /// Fails for a `P2pqkh` or `P2pqsh` address: its 32-byte hash does not
+    /// fit the 20-byte `hash` field, and it has no `address_type` here.
+    fn try_from(addr: PlatformAddress) -> Result<Self, Self::Error> {
         match addr {
-            PlatformAddress::P2pkh(hash) => Self {
+            PlatformAddress::P2pkh(hash) => Ok(Self {
                 address_type: 0,
                 hash,
-            },
-            PlatformAddress::P2sh(hash) => Self {
+            }),
+            PlatformAddress::P2sh(hash) => Ok(Self {
                 address_type: 1,
                 hash,
-            },
+            }),
+            PlatformAddress::P2pqkh(_) | PlatformAddress::P2pqsh(_) => {
+                Err(POST_QUANTUM_ADDRESS_NOT_REPRESENTABLE)
+            }
         }
     }
 }
+
+/// The error for a `P2pqkh` or `P2pqsh` address that reaches a
+/// `PlatformAddressFFI`.
+pub const POST_QUANTUM_ADDRESS_NOT_REPRESENTABLE: &str =
+    "post-quantum platform addresses (P2PQKH or P2PQSH) are not supported by this FFI yet: \
+     PlatformAddressFFI carries a 20-byte hash";
 
 impl TryFrom<PlatformAddressFFI> for PlatformAddress {
     type Error = &'static str;
@@ -611,14 +623,20 @@ impl AddressBalanceChangeEntryFFI {
     /// returned value. Crate-internal so the only arrays of these that
     /// leave the crate are the ones
     /// `platform_address_wallet_free_balance_history` releases.
-    pub(crate) fn from_entry(entry: AddressBalanceChangeEntry, address_bech32m: CString) -> Self {
+    /// `address` is `entry.address` already marshalled, which fails for a
+    /// `P2pqkh` or `P2pqsh` address.
+    pub(crate) fn from_entry(
+        entry: AddressBalanceChangeEntry,
+        address: PlatformAddressFFI,
+        address_bech32m: CString,
+    ) -> Self {
         let (kind, credits) = match entry.change {
             AddressBalanceChange::Set(credits) => (AddressBalanceChangeKindFFI::Set, credits),
             AddressBalanceChange::Added(credits) => (AddressBalanceChangeKindFFI::Added, credits),
         };
         Self {
             block_height: entry.block_height,
-            address: entry.address.into(),
+            address,
             address_bech32m: address_bech32m.into_raw(),
             kind,
             credits,
@@ -685,8 +703,11 @@ impl CompactedAddressBalanceChangeEntryFFI {
     /// `additions` buffer to the returned value. Crate-internal so the only
     /// arrays of these that leave the crate are the ones
     /// `platform_address_wallet_free_balance_history` releases.
+    /// `address` is `entry.address` already marshalled, which fails for a
+    /// `P2pqkh` or `P2pqsh` address.
     pub(crate) fn from_entry(
         entry: CompactedAddressBalanceChangeEntry,
+        address: PlatformAddressFFI,
         address_bech32m: CString,
     ) -> Self {
         let credits = entry.change.credits();
@@ -714,7 +735,7 @@ impl CompactedAddressBalanceChangeEntryFFI {
         Self {
             start_block_height: entry.start_block_height,
             end_block_height: entry.end_block_height,
-            address: entry.address.into(),
+            address,
             address_bech32m: address_bech32m.into_raw(),
             kind,
             credits,
@@ -838,7 +859,7 @@ mod tests {
     /// rejected by the shared `TryFrom` with a P2SH-specific message, and
     /// any other discriminant with the generic invalid-type message —
     /// across all three parse entry points (outputs + both input shapes).
-    /// The `From<PlatformAddress>` direction still emits `1` for P2SH, so
+    /// The `TryFrom<PlatformAddress>` direction still emits `1` for P2SH, so
     /// the asymmetry is intentional and pinned here.
     #[test]
     fn try_from_accepts_p2pkh_and_rejects_p2sh_and_unknown() {
@@ -878,13 +899,41 @@ mod tests {
             UNKNOWN_MSG,
         );
 
-        // The `From` direction still faithfully emits the P2SH
-        // discriminant; only the reverse (transfer/withdraw input) path is
-        // narrowed.
+        // The `TryFrom<PlatformAddress>` direction still faithfully emits
+        // the P2SH discriminant; only the reverse (transfer/withdraw input)
+        // path is narrowed.
         assert_eq!(
-            PlatformAddressFFI::from(PlatformAddress::P2sh([0x44; 20])).address_type,
+            PlatformAddressFFI::try_from(PlatformAddress::P2sh([0x44; 20]))
+                .expect("P2sh is representable")
+                .address_type,
             1,
         );
+    }
+
+    #[test]
+    fn should_refuse_to_marshal_a_post_quantum_address_and_round_trip_p2pkh_and_p2sh() {
+        for address in [
+            PlatformAddress::P2pqkh([0x55; 32]),
+            PlatformAddress::P2pqsh([0x56; 32]),
+        ] {
+            assert_eq!(
+                PlatformAddressFFI::try_from(address)
+                    .expect_err("a 32-byte hash does not fit PlatformAddressFFI"),
+                POST_QUANTUM_ADDRESS_NOT_REPRESENTABLE,
+            );
+        }
+
+        let p2pkh = PlatformAddressFFI::try_from(PlatformAddress::P2pkh([0x66; 20]))
+            .expect("P2pkh is representable");
+        assert_eq!((p2pkh.address_type, p2pkh.hash), (0, [0x66; 20]));
+        assert_eq!(
+            PlatformAddress::try_from(p2pkh).expect("P2pkh converts back"),
+            PlatformAddress::P2pkh([0x66; 20]),
+        );
+
+        let p2sh = PlatformAddressFFI::try_from(PlatformAddress::P2sh([0x77; 20]))
+            .expect("P2sh is representable");
+        assert_eq!((p2sh.address_type, p2sh.hash), (1, [0x77; 20]));
     }
 
     /// All three input/output parse helpers funnel through the same

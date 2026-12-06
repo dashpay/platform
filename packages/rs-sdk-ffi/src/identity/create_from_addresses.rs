@@ -157,7 +157,7 @@ unsafe fn dash_sdk_identity_create_from_addresses_inner(
         }
 
         let address_bytes = std::slice::from_raw_parts(input.address, input.address_len);
-        let address = match PlatformAddress::from_bytes(address_bytes) {
+        let address = match PlatformAddress::from_bytes_exact(address_bytes) {
             Ok(addr) => addr,
             Err(e) => {
                 return DashSDKResult::error(DashSDKError::new(
@@ -179,7 +179,12 @@ unsafe fn dash_sdk_identity_create_from_addresses_inner(
             }
         };
 
-        address_signer.add_key(&address, private_key);
+        if let Err(e) = address_signer.add_key(&address, private_key) {
+            return DashSDKResult::error(DashSDKError::new(
+                DashSDKErrorCode::InvalidParameter,
+                format!("Input {}: {}", i, e),
+            ));
+        }
         // Use nonce from input, or fetch if 0
         let nonce = if input.nonce == 0 {
             // For now, we'll require nonce to be provided
@@ -210,7 +215,7 @@ unsafe fn dash_sdk_identity_create_from_addresses_inner(
         }
 
         let address_bytes = std::slice::from_raw_parts(out.address, out.address_len);
-        let address = match PlatformAddress::from_bytes(address_bytes) {
+        let address = match PlatformAddress::from_bytes_exact(address_bytes) {
             Ok(addr) => addr,
             Err(e) => {
                 return DashSDKResult::error(DashSDKError::new(

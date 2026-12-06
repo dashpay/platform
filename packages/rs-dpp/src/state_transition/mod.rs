@@ -57,6 +57,7 @@ use crate::util::ml_dsa_65_ecdsa_p384;
 use crate::util::slh_dsa_sha2_128s;
 
 mod emergency_switches;
+mod platform_addresses;
 pub mod proof_result;
 mod serialization;
 pub mod state_transitions;
@@ -1358,7 +1359,19 @@ impl StateTransition {
             let registers_a_later_key_type =
                 later_key_type_initial_protocol_version(state_transition.public_keys_in_creation())
                     .is_some();
-            if state_transition.carried_contract().is_none() && !registers_a_later_key_type {
+            // And a transition naming a platform address of a type added after platform
+            // addresses started, or carrying a witness that spends from one (a P2pqkh address,
+            // from 16), in the same way: before the address type existed its number did not
+            // decode in any build, so a build without `validation` refused such bytes at every
+            // version; it now refuses them below 16, as a network does, and decodes them from
+            // 16.
+            let names_a_later_address_type = state_transition
+                .later_address_type_initial_protocol_version()
+                .is_some();
+            if state_transition.carried_contract().is_none()
+                && !registers_a_later_key_type
+                && !names_a_later_address_type
+            {
                 return Ok(state_transition);
             }
             let active_version_range = state_transition.active_version_range();
@@ -1388,7 +1401,27 @@ impl StateTransition {
         }
     }
 
+    /// The protocol versions this transition is active at: a node refuses it, without
+    /// charging, at every other, as software that cannot decode it does.
+    ///
+    /// A transition that names a platform address of a type added after platform addresses
+    /// started, or carries a witness that spends from one (a `P2pqkh` address, from protocol
+    /// version 16), is active from that type's version at the earliest, whatever the rest of
+    /// it admits.
     pub fn active_version_range(&self) -> RangeInclusive<ProtocolVersion> {
+        let active_version_range = self.active_version_range_without_address_types();
+        match self.later_address_type_initial_protocol_version() {
+            Some(initial_protocol_version) => {
+                (*active_version_range.start()).max(initial_protocol_version)
+                    ..=*active_version_range.end()
+            }
+            None => active_version_range,
+        }
+    }
+
+    /// [`Self::active_version_range`] as the transition's own format, its contract, its keys
+    /// and its vote decide it, before the address types it names are looked at.
+    fn active_version_range_without_address_types(&self) -> RangeInclusive<ProtocolVersion> {
         match self {
             StateTransition::DataContractCreate(data_contract_create_transition) => {
                 match data_contract_create_transition {

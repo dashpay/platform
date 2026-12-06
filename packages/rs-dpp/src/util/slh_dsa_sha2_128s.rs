@@ -155,6 +155,18 @@ impl KeyPair {
                 SlhDsaSha2128sError::from_library(error, SlhDsaSha2128sError::SigningFailed)
             })
     }
+
+    /// Signs `data` under the context string `context` (FIPS 205, `ctx`): the deterministic
+    /// variant, as [`KeyPair::sign`] is. A signature made under one context string verifies
+    /// under no other, the empty one of [`KeyPair::sign`] included. A context string longer
+    /// than 255 bytes is not one, and signing with it fails.
+    pub fn sign_with_context(
+        &self,
+        data: &[u8],
+        context: &[u8],
+    ) -> Result<Vec<u8>, SlhDsaSha2128sError> {
+        self.sign_under_context(data, context)
+    }
 }
 
 /// The encoded public key of the key pair `seed` generates.
@@ -198,6 +210,26 @@ pub fn verify_data_signature(
     public_key: &[u8],
 ) -> Result<(), SlhDsaSha2128sError> {
     verify_under_context(data, signature, public_key, &[])
+}
+
+/// Signs `data` with the key pair `seed` generates, under the context string `context`.
+pub fn sign_with_context(
+    data: &[u8],
+    seed: &[u8; SEED_SIZE],
+    context: &[u8],
+) -> Result<Vec<u8>, SlhDsaSha2128sError> {
+    KeyPair::from_seed(seed).sign_with_context(data, context)
+}
+
+/// Verifies that `signature` is a signature over `data` made by the owner of `public_key`
+/// under the context string `context`.
+pub fn verify_data_signature_with_context(
+    data: &[u8],
+    signature: &[u8],
+    public_key: &[u8],
+    context: &[u8],
+) -> Result<(), SlhDsaSha2128sError> {
+    verify_under_context(data, signature, public_key, context)
 }
 
 #[cfg(test)]
@@ -550,5 +582,58 @@ mod tests {
                 refused_context
             );
         }
+    }
+
+    /// A signature made under a context string verifies under that one alone, and the
+    /// signature an identity key makes, under the empty one, does not verify under it.
+    #[test]
+    fn should_verify_a_signature_only_under_the_context_it_was_made_under() {
+        let context = b"a context of its own";
+        let key_pair = KeyPair::from_seed(&SEED);
+        let public_key = key_pair.public_key();
+        let signature = key_pair
+            .sign_with_context(b"message", context)
+            .expect("expected to sign");
+        assert_eq!(signature.len(), SIGNATURE_SIZE);
+        assert_eq!(
+            verify_data_signature_with_context(b"message", &signature, &public_key, context),
+            Ok(())
+        );
+        assert_eq!(
+            sign_with_context(b"message", &SEED, context),
+            Ok(signature.clone())
+        );
+        assert_eq!(
+            verify_data_signature_with_context(
+                b"message",
+                &signature,
+                &public_key,
+                b"another context"
+            ),
+            Err(SlhDsaSha2128sError::VerifyFailed)
+        );
+        assert_eq!(
+            verify_data_signature(b"message", &signature, &public_key),
+            Err(SlhDsaSha2128sError::VerifyFailed)
+        );
+        let under_the_empty_context = key_pair.sign(b"message").expect("expected to sign");
+        assert_eq!(
+            verify_data_signature_with_context(
+                b"message",
+                &under_the_empty_context,
+                &public_key,
+                context
+            ),
+            Err(SlhDsaSha2128sError::VerifyFailed)
+        );
+        // The empty context string is the one `sign` signs under.
+        assert_eq!(
+            key_pair.sign_with_context(b"message", b""),
+            Ok(under_the_empty_context)
+        );
+        assert_eq!(
+            key_pair.sign_with_context(b"message", &[0; 256]),
+            Err(SlhDsaSha2128sError::SigningFailed)
+        );
     }
 }

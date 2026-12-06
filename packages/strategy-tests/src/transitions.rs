@@ -70,6 +70,7 @@ use simple_signer::signer::SimpleSigner;
 
 use crate::addresses_with_balance::AddressesWithBalance;
 use crate::operations::AmountRange;
+use crate::platform_addresses::add_random_creditable_address_key;
 use crate::KeyMaps;
 use dpp::dashcore::transaction::special_transaction::asset_lock::AssetLockPayload;
 use dpp::dashcore::transaction::special_transaction::TransactionPayload;
@@ -1046,7 +1047,7 @@ pub async fn create_identity_credit_transfer_to_addresses_transition(
     let mut recipient_addresses = BTreeMap::new();
 
     for _ in 0..output_count {
-        let new_address = signer.add_random_address_key(rng);
+        let new_address = add_random_creditable_address_key(signer, rng, platform_version);
         current_addresses_with_balance.register_new_address(new_address, amount_per_output);
         recipient_addresses.insert(new_address, amount_per_output);
     }

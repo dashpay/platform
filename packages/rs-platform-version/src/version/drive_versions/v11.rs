@@ -1,3 +1,4 @@
+use crate::version::drive_versions::drive_address_funds_method_versions::v3::DRIVE_ADDRESS_FUNDS_METHOD_VERSIONS_V3;
 use crate::version::drive_versions::drive_contract_method_versions::{
     DriveContractApplyMethodVersions, DriveContractFeePotMethodVersions,
     DriveContractMethodVersions,
@@ -45,6 +46,15 @@ use crate::version::drive_versions::{
 ///   goes through the rules of an update as any changed contract does: it is written in the
 ///   form it is held in, unless the stored contract is read-only, which an update refuses to
 ///   change (`UpdatingReadOnlyImmutableContract`), so that one stays stored as it was.
+/// * **Post-quantum platform addresses** (protocol v16 note 12): `create_initial_state_structure`
+///   5 also creates `[AddressBalances, ADDRESS_PUBLIC_KEYS]`, the tree of the public keys that
+///   `P2pqkh` addresses asked to have stored, and the upgrade to protocol v16 inserts it
+///   through the same helper (`Drive::insert_address_public_keys_tree`).
+///   `DRIVE_ADDRESS_FUNDS_METHOD_VERSIONS_V3`: the methods that write, read and prove a stored
+///   key, `None` in every earlier table, are active, and `for_address_balance_update` 2
+///   describes the balances layer with a 33 byte key and the layer above it with the tree of
+///   the stored public keys.
+///   `DRIVE_VERIFY_METHOD_VERSIONS_V5`: `verify_address_public_keys` `Some(0)`.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
@@ -54,6 +64,7 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
         },
         token: DRIVE_TOKEN_METHOD_VERSIONS_V3, // changed in v11: escrow methods, escrow in the token conservation check
         vote: DRIVE_VOTE_METHOD_VERSIONS_V5, // changed in v11: the emergency switches' flips and statuses; register_identity_vote 2 and remove_all_votes_given_by_identities 2 know a flip
+        address_funds: DRIVE_ADDRESS_FUNDS_METHOD_VERSIONS_V3, // changed in v11: the stored public keys of P2pqkh addresses; for_address_balance_update 2 describes their 33 byte keys and the stored keys tree in the layer above
         verify: DRIVE_VERIFY_METHOD_VERSIONS_V5, // changed in v11: the emergency switch status and flip proof verifiers
         contract: DriveContractMethodVersions {
             fee_pots: DriveContractFeePotMethodVersions {
