@@ -110,7 +110,12 @@ mod tests {
     use crate::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
     use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
     use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
-    use crate::data_contract::document_type::definition::schemas_written;
+    use crate::data_contract::document_type::definition::{
+        schemas_written, DocumentTypeDefinition, SchemaDefinitions,
+    };
+    use crate::data_contract::document_type::schema::{
+        definition_walks, validate_definition_max_depth,
+    };
     use crate::data_contract::document_type::{definitions_written_back, write_backs};
     use crate::data_contract::serialized_version::{
         DataContractInSerializationFormat, UnauthenticatedContractError,
@@ -324,6 +329,131 @@ mod tests {
         assert!(refusal.to_string().contains("contains cycles"), "{refusal}");
         assert!(matches!(
             DataContract::try_from_unauthenticated_stored_format(format, platform_version),
+            Err(UnauthenticatedContractError::DefinitionsWalk(_))
+        ));
+    }
+
+    /// The issue the walk of a contract answers: the walk of one document type enters the
+    /// contract's definitions whole, so a contract cost the number of its document types times
+    /// the size of its definitions before anything of it was built. A contract the walk accepts
+    /// is answered with its definitions read once and no document type walked. One it refuses
+    /// is refused by the walk of the document type at fault, with that walk's error, which is
+    /// the error registration refuses the contract with.
+    #[test]
+    fn should_walk_a_contract_with_its_definitions_read_once() {
+        let platform_version = PlatformVersion::latest();
+        let leaf = json!({
+            "type": "object",
+            "properties": { "v": { "type": "integer", "position": 0 } },
+            "additionalProperties": false,
+        });
+        let definitions: serde_json::Map<_, _> = (0..60)
+            .map(|definition| (format!("d{definition}"), leaf.clone()))
+            .collect();
+        // Every other document type refers to a definition of its own, and `refused` to one
+        // definition twice
+        let contract = |refused: Option<usize>| {
+            let schemas: serde_json::Map<_, _> = (0..60)
+                .map(|document_type| {
+                    let property = |position: u32| {
+                        if document_type % 2 == 0 {
+                            json!({ "$ref": format!("#/$defs/d{document_type}"), "position": position })
+                        } else {
+                            json!({ "type": "integer", "position": position })
+                        }
+                    };
+                    let mut properties = serde_json::Map::new();
+                    properties.insert("p".to_string(), property(0));
+                    if refused == Some(document_type) {
+                        properties.insert("q".to_string(), property(1));
+                    }
+                    (
+                        format!("t{document_type}"),
+                        json!({
+                            "type": "object",
+                            "properties": properties,
+                            "additionalProperties": false,
+                        }),
+                    )
+                })
+                .collect();
+            let contract = contract_of_schemas(
+                64,
+                1,
+                serde_json::Value::Object(schemas),
+                Some(serde_json::Value::Object(definitions.clone())),
+                false,
+            )
+            .expect("expected the contract to load from its schemas");
+            DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+                &contract,
+                platform_version,
+            )
+            .expect("expected the contract as definitions")
+        };
+
+        let accepted = contract(None);
+        let walks = definition_walks();
+        assert!(accepted
+            .first_definition_depth_error(platform_version)
+            .expect("expected the walk to run")
+            .is_none());
+        accepted
+            .ensure_definitions_walk_before_unvalidated_build(platform_version)
+            .expect("expected the walk to accept the contract");
+        assert_eq!(definition_walks(), walks, "a document type was walked");
+        DataContract::try_from_platform_versioned(
+            accepted.clone(),
+            true,
+            &mut vec![],
+            platform_version,
+        )
+        .expect("expected the contract to register");
+        DataContract::try_from_unauthenticated_stored_format(accepted, platform_version)
+            .expect("expected the contract to build from unauthenticated bytes");
+
+        let refused = contract(Some(30));
+        let walks = definition_walks();
+        let refusal = refused
+            .first_definition_depth_error(platform_version)
+            .expect("expected the walk to run")
+            .expect("expected the walk to refuse the contract");
+        assert_eq!(
+            definition_walks(),
+            walks + 1,
+            "the document type at fault alone is walked"
+        );
+        let DataContractInSerializationFormat::V3(definitions_held) = &refused else {
+            panic!("expected format version 3");
+        };
+        let DocumentTypeDefinition::V0(at_fault) = definitions_held
+            .document_definitions
+            .get("t30")
+            .expect("expected the document type");
+        let walked = validate_definition_max_depth(
+            Some(at_fault),
+            definitions_held
+                .definitions
+                .as_ref()
+                .map(|SchemaDefinitions::V0(definitions)| definitions),
+            platform_version,
+        )
+        .expect("expected the walk to run");
+        assert_eq!(format!("{refusal:?}"), format!("{:?}", walked.errors[0]));
+        assert!(refusal.to_string().contains("contains cycles"), "{refusal}");
+        let registration = DataContract::try_from_platform_versioned(
+            refused.clone(),
+            true,
+            &mut vec![],
+            platform_version,
+        )
+        .expect_err("expected registration to refuse the contract");
+        assert!(
+            registration.to_string().contains(&refusal.to_string()),
+            "{registration}"
+        );
+        assert!(matches!(
+            DataContract::try_from_unauthenticated_stored_format(refused, platform_version),
             Err(UnauthenticatedContractError::DefinitionsWalk(_))
         ));
     }
