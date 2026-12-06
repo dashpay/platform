@@ -1021,6 +1021,36 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
+         * `ErrorShieldedTipNameNotFound` (native code 95). A shielded tip was
+         * reviewed or sent for a username that has no DPNS name. Nothing was
+         * sent. Not retryable.
+         * ← Swift `PlatformWalletError.shieldedTipNameNotFound`.
+         */
+        class ShieldedTipNameNotFound(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorShieldedTipNoShieldedAddress` (native code 96). The DashPay
+         * profile of the identity a tip's username resolves to publishes no
+         * shielded address, or one that is not valid, as the profile read
+         * proved. Nothing was sent. Not retryable: a read that failed keeps
+         * its own code.
+         * ← Swift `PlatformWalletError.shieldedTipNoShieldedAddress`.
+         */
+        class ShieldedTipNoShieldedAddress(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorShieldedTipRecipientChanged` (native code 97). A tip sent
+         * against a reviewed recipient found the username now resolving to
+         * another shielded address. Nothing was sent. Not retryable as the
+         * same call: the user reviews and confirms the payment again.
+         * ← Swift `PlatformWalletError.shieldedTipRecipientChanged`.
+         */
+        class ShieldedTipRecipientChanged(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
          * `ErrorShieldedBalanceBusy` (native code 87). A local shielded
          * balance read did not finish within its wait budget (the wallet's
          * state or its shielded store was held, by a scan for instance), or
@@ -1273,6 +1303,9 @@ sealed class DashSdkError(
             85 -> PlatformWallet.ShieldedTipPending(message, cause) // ErrorShieldedTipPending
             86 -> PlatformWallet.ShieldedTipRecipientMismatch(message, cause) // ErrorShieldedTipRecipientMismatch
             87 -> PlatformWallet.ShieldedBalanceBusy(message, cause) // ErrorShieldedBalanceBusy
+            95 -> PlatformWallet.ShieldedTipNameNotFound(message, cause) // ErrorShieldedTipNameNotFound
+            96 -> PlatformWallet.ShieldedTipNoShieldedAddress(message, cause) // ErrorShieldedTipNoShieldedAddress
+            97 -> PlatformWallet.ShieldedTipRecipientChanged(message, cause) // ErrorShieldedTipRecipientChanged
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
                 // real discriminator.

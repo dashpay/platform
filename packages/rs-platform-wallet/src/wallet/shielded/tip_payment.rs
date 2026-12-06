@@ -349,15 +349,14 @@ pub(super) fn unresolved_transfer_recipients(
 
 /// The recipient the name resolves to now is the one the user reviewed:
 /// another identity, or the same identity with another shielded address, is
-/// refused so the payment is reviewed again.
+/// refused ([`PlatformWalletError::ShieldedTipRecipientChanged`]) so the
+/// payment is reviewed again.
 pub(super) fn ensure_recipient_unchanged(
     current: &ShieldedTipRecipient,
     reviewed: &ShieldedTipRecipient,
 ) -> Result<(), PlatformWalletError> {
     if current != reviewed {
-        return Err(PlatformWalletError::InvalidIdentityData(
-            "The tip recipient changed; review and confirm the payment again".to_string(),
-        ));
+        return Err(PlatformWalletError::ShieldedTipRecipientChanged);
     }
     Ok(())
 }
@@ -401,14 +400,17 @@ where
     A: FnOnce(Identifier) -> AFut,
     AFut: Future<Output = Result<Option<[u8; 43]>, PlatformWalletError>>,
 {
-    let identity_id = name().await?.ok_or_else(|| {
-        PlatformWalletError::InvalidIdentityData(format!("The username '{username}' was not found"))
-    })?;
+    let identity_id =
+        name()
+            .await?
+            .ok_or_else(|| PlatformWalletError::ShieldedTipNameNotFound {
+                username: username.to_string(),
+            })?;
     ensure_expected_identity(expected_identity, &identity_id)?;
     let address = published_address(identity_id).await?.ok_or_else(|| {
-        PlatformWalletError::InvalidIdentityData(format!(
-            "The profile of '{username}' publishes no valid shielded address"
-        ))
+        PlatformWalletError::ShieldedTipNoShieldedAddress {
+            username: username.to_string(),
+        }
     })?;
     Ok(ShieldedTipRecipient {
         identity_id,
@@ -434,9 +436,10 @@ impl PlatformWallet {
     /// both fetched with proof. Accepts `alice` and `alice.dash`, with
     /// surrounding whitespace ignored.
     ///
-    /// Fails with [`PlatformWalletError::InvalidIdentityData`] for a name
-    /// that does not exist and for a profile that publishes no valid
-    /// shielded address. The profile does not prove its owner can spend
+    /// Fails with [`PlatformWalletError::ShieldedTipNameNotFound`] for a name
+    /// that does not exist and with
+    /// [`PlatformWalletError::ShieldedTipNoShieldedAddress`] for a profile
+    /// that publishes no valid shielded address. The profile does not prove its owner can spend
     /// from the address.
     pub async fn resolve_shielded_tip(
         &self,
@@ -553,8 +556,10 @@ impl PlatformWallet {
     /// The tip pays `expected_recipient`, what the user confirmed in a review
     /// ([`Self::review_shielded_tip`]), and nothing else: the name and its
     /// profile are resolved again, and a recipient that differs is refused
-    /// with [`PlatformWalletError::InvalidIdentityData`], for the user to
-    /// review again. There is no fallback to a transparent address.
+    /// with [`PlatformWalletError::ShieldedTipRecipientChanged`], for the user
+    /// to review again. A name that is no longer found, or whose profile no
+    /// longer publishes a valid shielded address, is refused as the review
+    /// refuses it ([`Self::resolve_shielded_tip`]). There is no fallback to a transparent address.
     ///
     /// `expected_identity` is the identity the caller expects the name to
     /// belong to, as for [`Self::review_shielded_tip`]: a reviewed recipient

@@ -83,6 +83,12 @@ When the tip starts from a saved contact, pass the contact's identity id as
 identity, with nothing sent; the user picks the recipient again. Leave it out
 when the user typed the name, and do not compare the ids on the host.
 
+The review and the send refuse a name that does not exist with
+`ShieldedTipNameNotFound` and a profile with no valid shielded address with
+`ShieldedTipNoShieldedAddress`; the send refuses a name that now resolves to
+another shielded address than the reviewed one with
+`ShieldedTipRecipientChanged`, and the user reviews again. None sent anything.
+
 `DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed` means the tip may have
 left the wallet and may still execute: never send it again; a shielded sync
 resolves it. Read `TransactionBroadcastUnconfirmed` and

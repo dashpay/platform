@@ -707,6 +707,12 @@ the contact's name now belongs to another identity, Rust refuses with
 recipient again, and a tip to the name's new owner starts from the name. Pass
 `nil` when the user typed the name.
 
+A review and a send throw `shieldedTipNameNotFound` for a name that does not
+exist and `shieldedTipNoShieldedAddress` for a profile that publishes no valid
+shielded address; a send throws `shieldedTipRecipientChanged` when the name
+now resolves to another shielded address than the reviewed one, and the user
+reviews again. None of them sent anything.
+
 Any error other than these means the call sent nothing.
 
 To show what an identity can tip from, call

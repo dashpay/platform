@@ -129,9 +129,10 @@ extension PlatformWalletManager {
     /// is still unresolved. Changes nothing; fetches the name and the
     /// profile from the network with proof.
     ///
-    /// Throws `walletOperation` with Rust's reason for a name that does not
-    /// exist, a profile that publishes no valid shielded address, or a
-    /// wallet whose shielded accounts are not bound;
+    /// Throws `shieldedTipNameNotFound` for a name that does not exist;
+    /// `shieldedTipNoShieldedAddress` for a profile that publishes no valid
+    /// shielded address; `walletOperation` with Rust's reason for a wallet
+    /// whose shielded accounts are not bound;
     /// `shieldedTipRecipientMismatch` when `contactIdentityId` is set and the
     /// name now belongs to another identity;
     /// `shieldedRecoveryCorrupted` / `shieldedRecoveryKeysRequired` when the
@@ -200,6 +201,12 @@ extension PlatformWalletManager {
     /// - `shieldedTipRecipientMismatch`: `contactIdentityId` is set and the
     ///   name now belongs to another identity. Nothing sent; the user picks
     ///   the recipient again.
+    /// - `shieldedTipNameNotFound` / `shieldedTipNoShieldedAddress`: the
+    ///   name no longer exists, or its profile no longer publishes a valid
+    ///   shielded address. Nothing sent.
+    /// - `shieldedTipRecipientChanged`: the name now resolves to another
+    ///   shielded address than `expectedRecipient`. Nothing sent; review and
+    ///   confirm again.
     /// - `identityNotFound`: the wallet holds no identity `source` names.
     ///   Nothing sent.
     /// - Anything else: this call sent nothing.
