@@ -22,13 +22,17 @@
 //! The private key is the 48 byte big endian scalar, the form SEC 1 gives it. It is 16 bytes
 //! longer than the private key of most key types.
 //!
-//! The module takes and gives bytes and knows nothing of identities, so it can move to a
-//! shared crypto library as it is: what Platform decides about the key type (its number, where
-//! it may be registered, its fee) lives with the key type.
+//! The scheme itself comes from `dashcore-crypto` (`dashcore_crypto::ecdsa_p384`), the crypto
+//! library Dash Core's Rust crates share, so a wallet signs with the code a node verifies with.
+//! What is Platform's stays here: the sizes key data must have and the errors a consensus error
+//! is built from. Which signatures verify decides consensus from protocol version 16, so the
+//! tests below pin keys, signatures and refusals at this level: a release of the library that
+//! behaved otherwise fails them.
 
-use p384::ecdsa::signature::{Signer, Verifier};
-use p384::ecdsa::{Signature, SigningKey, VerifyingKey};
-use p384::elliptic_curve::scalar::IsHigh;
+use dashcore_crypto::ecdsa_p384::{
+    EcdsaP384Error as LibraryError, EcdsaP384PublicKey, EcdsaP384SecretKey, ECDSA_P384_PK_LEN,
+    ECDSA_P384_SECRET_KEY_LEN, ECDSA_P384_SIG_LEN,
+};
 use thiserror::Error;
 
 /// The size of an encoded P-384 public key: a compressed point.
@@ -40,11 +44,12 @@ pub const SIGNATURE_SIZE: usize = 96;
 /// The size of a P-384 private key: the scalar.
 pub const PRIVATE_KEY_SIZE: usize = 48;
 
-/// The first byte of a compressed point whose y coordinate is even.
-const COMPRESSED_EVEN_Y: u8 = 0x02;
-
-/// The first byte of a compressed point whose y coordinate is odd.
-const COMPRESSED_ODD_Y: u8 = 0x03;
+// The sizes above are Platform's: key data of any other size is refused before a signature is
+// read. They are written out here rather than taken from `dashcore-crypto`, so a release of it
+// with other sizes fails to build instead of changing what Platform accepts.
+const _: () = assert!(PUBLIC_KEY_SIZE == ECDSA_P384_PK_LEN);
+const _: () = assert!(SIGNATURE_SIZE == ECDSA_P384_SIG_LEN);
+const _: () = assert!(PRIVATE_KEY_SIZE == ECDSA_P384_SECRET_KEY_LEN);
 
 /// Why an ECDSA P-384 signature was not made or did not verify.
 #[derive(Error, Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +88,31 @@ pub enum EcdsaP384Error {
     InvalidPrivateKeySize(usize),
 }
 
+impl EcdsaP384Error {
+    /// The error dpp reports for an error of `dashcore-crypto`, so a consensus error built from
+    /// one keeps the text dpp gives it. Exhaustive, so an error the library adds does not build
+    /// until it is mapped here.
+    fn from_library(error: LibraryError) -> Self {
+        match error {
+            LibraryError::InvalidPublicKeyLength(size) => {
+                EcdsaP384Error::InvalidPublicKeySize(size)
+            }
+            LibraryError::InvalidPublicKey => EcdsaP384Error::InvalidPublicKey,
+            LibraryError::InvalidSignatureLength(size) => {
+                EcdsaP384Error::InvalidSignatureSize(size)
+            }
+            LibraryError::MalformedSignature => EcdsaP384Error::MalformedSignature,
+            LibraryError::HighS => EcdsaP384Error::HighS,
+            LibraryError::VerificationFailed => EcdsaP384Error::VerifyFailed,
+            LibraryError::InvalidSecretKey => EcdsaP384Error::InvalidPrivateKey,
+            LibraryError::InvalidSecretKeyLength(size) => {
+                EcdsaP384Error::InvalidPrivateKeySize(size)
+            }
+            LibraryError::SigningFailed => EcdsaP384Error::SigningFailed,
+        }
+    }
+}
+
 /// Reads `private_key` as the scalar of a P-384 key. The one place that decides what size a
 /// private key of the curve has, for every caller that is handed one as a slice.
 pub fn private_key_from_slice(
@@ -96,35 +126,29 @@ pub fn private_key_from_slice(
 /// The key pair of a private key.
 ///
 /// Making it is one multiplication on the curve, about what signing costs, so a caller that
-/// needs both the public key and a signature makes the pair once and asks it for both. Its
-/// private half is wiped when the pair is dropped.
-pub struct KeyPair(SigningKey);
+/// needs both the public key and a signature makes the pair once and asks it for both.
+pub struct KeyPair(EcdsaP384SecretKey);
 
 impl KeyPair {
     /// The key pair of `private_key`, which must be between 1 and the order of the curve
     /// less 1.
     pub fn from_private_key(private_key: &[u8; PRIVATE_KEY_SIZE]) -> Result<Self, EcdsaP384Error> {
-        SigningKey::from_slice(private_key)
+        EcdsaP384SecretKey::from_bytes(private_key)
             .map(KeyPair)
-            .map_err(|_| EcdsaP384Error::InvalidPrivateKey)
+            .map_err(EcdsaP384Error::from_library)
     }
 
     /// The encoded public key: the compressed point.
     pub fn public_key(&self) -> Vec<u8> {
-        self.0
-            .verifying_key()
-            .to_sec1_point(true)
-            .as_bytes()
-            .to_vec()
+        self.0.public_key().to_bytes().to_vec()
     }
 
     /// Signs `data`: the signature with the lower `s`.
     pub fn sign(&self, data: &[u8]) -> Result<Vec<u8>, EcdsaP384Error> {
-        let signature: Signature = self
-            .0
-            .try_sign(data)
-            .map_err(|_| EcdsaP384Error::SigningFailed)?;
-        Ok(signature.normalize_s().to_bytes().to_vec())
+        self.0
+            .sign(data)
+            .map(|signature| signature.to_vec())
+            .map_err(EcdsaP384Error::from_library)
     }
 }
 
@@ -141,17 +165,13 @@ pub fn sign(data: &[u8], private_key: &[u8; PRIVATE_KEY_SIZE]) -> Result<Vec<u8>
 }
 
 /// Reads an encoded public key: its size, that it is a compressed point, and that the point is
-/// on the curve.
-fn decode_public_key(public_key: &[u8]) -> Result<VerifyingKey, EcdsaP384Error> {
+/// on the curve. The size is checked here, before the library reads the point: reading it takes
+/// a square root in the field, which bytes of the wrong size must not cost.
+fn decode_public_key(public_key: &[u8]) -> Result<EcdsaP384PublicKey, EcdsaP384Error> {
     if public_key.len() != PUBLIC_KEY_SIZE {
         return Err(EcdsaP384Error::InvalidPublicKeySize(public_key.len()));
     }
-    // SEC 1 has a third form of this size, the compact one, which the decoder below would
-    // read: only the two compressed forms are a key here.
-    if !matches!(public_key[0], COMPRESSED_EVEN_Y | COMPRESSED_ODD_Y) {
-        return Err(EcdsaP384Error::InvalidPublicKey);
-    }
-    VerifyingKey::from_sec1_bytes(public_key).map_err(|_| EcdsaP384Error::InvalidPublicKey)
+    EcdsaP384PublicKey::from_bytes(public_key).map_err(EcdsaP384Error::from_library)
 }
 
 /// Whether `public_key` is an encoded public key: 49 bytes that are a compressed point of the
@@ -160,31 +180,21 @@ pub fn validate_public_key(public_key: &[u8]) -> Result<(), EcdsaP384Error> {
     decode_public_key(public_key).map(|_| ())
 }
 
-/// Reads an encoded signature: its size, that `r` and `s` are in range, and that `s` is in the
-/// lower half of its range.
-fn decode_signature(signature: &[u8]) -> Result<Signature, EcdsaP384Error> {
-    if signature.len() != SIGNATURE_SIZE {
-        return Err(EcdsaP384Error::InvalidSignatureSize(signature.len()));
-    }
-    let signature =
-        Signature::from_slice(signature).map_err(|_| EcdsaP384Error::MalformedSignature)?;
-    if signature.s().is_high().into() {
-        return Err(EcdsaP384Error::HighS);
-    }
-    Ok(signature)
-}
-
-/// Verifies that `signature` is a signature over `data` made by the owner of `public_key`.
+/// Verifies that `signature` is a signature over `data` made by the owner of `public_key`. The
+/// key is checked first (size, form, point), then the signature (size, range of `r` and `s`,
+/// lower `s`), then the signature itself.
 pub fn verify_data_signature(
     data: &[u8],
     signature: &[u8],
     public_key: &[u8],
 ) -> Result<(), EcdsaP384Error> {
     let public_key = decode_public_key(public_key)?;
-    let signature = decode_signature(signature)?;
+    if signature.len() != SIGNATURE_SIZE {
+        return Err(EcdsaP384Error::InvalidSignatureSize(signature.len()));
+    }
     public_key
-        .verify(data, &signature)
-        .map_err(|_| EcdsaP384Error::VerifyFailed)
+        .verify(data, signature)
+        .map_err(EcdsaP384Error::from_library)
 }
 
 #[cfg(test)]
@@ -194,6 +204,9 @@ mod tests {
     use rand::{Rng, SeedableRng};
 
     const PRIVATE_KEY: [u8; PRIVATE_KEY_SIZE] = [7; PRIVATE_KEY_SIZE];
+
+    /// The first byte of a compressed point whose y coordinate is even.
+    const COMPRESSED_EVEN_Y: u8 = 0x02;
 
     /// The order of the curve, `n`.
     const ORDER: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf\
@@ -269,7 +282,7 @@ mod tests {
     }
 
     /// Pins the public key and the signature to the values OpenSSL 4.1.0 gives. A release of
-    /// `p384` that derived or signed differently would make wallets disagree with each other
+    /// `dashcore-crypto` that derived or signed differently would make wallets disagree with each other
     /// and with every other implementation of the curve, and one that verified differently
     /// would fork the chain. OpenSSL gives the signature with the upper `s` here; signing gives
     /// the same `r` with the lower `s`.
@@ -296,11 +309,24 @@ mod tests {
             verify_data_signature(b"message", &upper, &public_key()),
             Err(EcdsaP384Error::HighS)
         );
-        // It is the same signature in its other form: the crate verifies it when asked to
-        // without the rule.
-        let key = VerifyingKey::from_sec1_bytes(&public_key()).expect("expected a key");
-        let signature = Signature::from_slice(&upper).expect("expected a signature");
-        assert!(key.verify(b"message", &signature).is_ok());
+        // It is the same signature in its other form: OpenSSL made it, and its `s` and the
+        // lower one add up to the order of the curve.
+        assert_eq!(
+            add_48_byte_numbers(&bytes(OPENSSL_S), &bytes(LOW_S)),
+            bytes(ORDER)
+        );
+    }
+
+    /// The sum of two 48 byte big endian numbers, modulo 2^384.
+    fn add_48_byte_numbers(a: &[u8], b: &[u8]) -> Vec<u8> {
+        let mut sum = vec![0u8; PRIVATE_KEY_SIZE];
+        let mut carry = 0u16;
+        for index in (0..PRIVATE_KEY_SIZE).rev() {
+            let digit = u16::from(a[index]) + u16::from(b[index]) + carry;
+            sum[index] = digit as u8;
+            carry = digit >> 8;
+        }
+        sum
     }
 
     #[test]
@@ -390,11 +416,11 @@ mod tests {
         let public_key = public_key();
         let signature = sign(b"message", &PRIVATE_KEY).expect("expected to sign");
 
-        let uncompressed = VerifyingKey::from_sec1_bytes(&public_key)
-            .expect("expected a key")
-            .to_sec1_point(false)
-            .as_bytes()
-            .to_vec();
+        // The uncompressed form: `0x04`, then x and y. Its size refuses it before anything is
+        // read, so the y coordinate does not need to be the right one here.
+        let mut uncompressed = vec![0x04];
+        uncompressed.extend_from_slice(&public_key[1..]);
+        uncompressed.extend_from_slice(&[0x5a; PUBLIC_KEY_SIZE - 1]);
         assert_eq!(uncompressed.len(), 97);
         assert_eq!(
             verify_data_signature(b"message", &signature, &uncompressed),
