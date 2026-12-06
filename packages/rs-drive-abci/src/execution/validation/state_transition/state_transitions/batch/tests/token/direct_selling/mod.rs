@@ -36,8 +36,10 @@ mod token_selling_tests {
             // so the token contract's node is billed fewer bytes to reach
             // PROTOCOL_VERSION_17: 97_280 credits more in fees: the token market contract joins
             // the genesis contracts tree, which reshapes it so the token contract's node is
-            // billed more bytes to reach
-            699_868_001_200,
+            // billed more bytes to reach; 91_100 more: the token history contract v3 at genesis
+            // has three more document types, a deeper document type Merk for the purchase's
+            // history document
+            699_867_910_100,
         )
         .await;
     }
