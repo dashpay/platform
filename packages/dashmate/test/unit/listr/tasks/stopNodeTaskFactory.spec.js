@@ -44,6 +44,7 @@ describe('stopNodeTaskFactory', () => {
       },
       async () => '127.0.0.1',
       () => [],
+      () => ['core', 'gateway', 'dashmate_helper'].map((name) => ({ name })),
     );
   });
 
@@ -88,8 +89,10 @@ describe('stopNodeTaskFactory', () => {
   it('should stop lingering services without attempting DKG RPC when Core is down', async () => {
     dockerCompose.getContainersList = async () => [
       { State: 'exited', Service: 'core' },
-      { State: 'restarting', Service: 'gateway' },
       { State: 'running', Service: 'dashmate_helper' },
+      { State: 'restarting', Service: 'gateway' },
+      { State: 'exited', Service: 'core_tor' },
+      { State: 'running', Service: 'core', Labels: 'com.docker.compose.oneoff=True' },
     ];
     core.dkgInfo = { active_dkgs: 1, next_dkg: 12, upcoming_dkgs: [] };
     const state = run({ isSafe: false }, { allowSidecarOnly: true });
@@ -97,7 +100,7 @@ describe('stopNodeTaskFactory', () => {
     expect(state.stopped).to.equal(true);
     expect(rpcClient).to.equal(undefined);
     expect(dockerCompose.stop).to.have.been.calledOnceWithExactly(config, {
-      profiles: [], serviceNames: ['gateway', 'dashmate_helper'],
+      profiles: [], serviceNames: ['dashmate_helper', 'gateway'],
     });
   });
 

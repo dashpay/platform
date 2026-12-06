@@ -1,5 +1,6 @@
 /* eslint-disable no-console */
 import { Listr } from 'listr2';
+import isOneOffContainer from '../../docker/isOneOffContainer.js';
 import waitForDKGWindowPass from '../../core/quorum/waitForDKGWindowPass.js';
 import checkMasternodeSafeToStop, {
   readCoreVersion,
@@ -63,6 +64,7 @@ function getTargetBlockSeconds(config) {
  * @param {createRpcClient} createRpcClient
  * @param {getConnectionHost} getConnectionHost
  * @param {getConfigProfiles} getConfigProfiles
+ * @param {getServiceList} getServiceList
  * @return {stopNodeTask}
  */
 export default function stopNodeTaskFactory(
@@ -70,6 +72,7 @@ export default function stopNodeTaskFactory(
   createRpcClient,
   getConnectionHost,
   getConfigProfiles,
+  getServiceList,
 ) {
   function selectPlatformProfiles(config, options) {
     return getConfigProfiles(config, options)
@@ -108,11 +111,13 @@ export default function stopNodeTaskFactory(
           && !ctx.platformOnly && !isLocalNetworkHalted(config, ctx),
         task: async (ctx) => {
           if (allowSidecarOnly) {
-            const containers = await dockerCompose.getContainersList(config, { all: true });
+            const containers = (await dockerCompose.getContainersList(config, { all: true }))
+              .filter((container) => !isOneOffContainer(container));
             if (!containers.some(({ State, Service }) => State === 'running' && Service === 'core')) {
-              // Core can come up after the snapshot. Only target the sidecars selected here.
+              // Core can come up after the snapshot. Only target configured sidecars.
+              const configured = new Set(getServiceList(config).map(({ name }) => name));
               sidecarServices = [...new Set(containers.map(({ Service }) => Service).filter((name) => (
-                name !== 'core' && typeof name === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name)
+                name !== 'core' && configured.has(name)
               )))];
               return;
             }

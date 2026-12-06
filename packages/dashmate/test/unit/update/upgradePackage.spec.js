@@ -267,10 +267,12 @@ describe('upgradePackage', () => {
       expect(order).to.deep.equal(['install', 'release', 'exit']);
     });
 
-    it('should refuse apt launch if a previously absent Debian peer home is restored', async () => {
+    it('should refuse apt launch after the archived target of a Debian peer home symlink is restored', async () => {
       stubHealthyDebHost();
       const dir = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'dashmate-upgrade-'));
       const home = path.join(dir, '.dashmate');
+      const target = path.join(dir, 'archived');
+      await fsPromises.symlink(target, home);
       const plan = {
         mode: 'off', veto: false, unknown: false, projects: [], foreign: [], homeAbsent: true,
       };
@@ -284,19 +286,20 @@ describe('upgradePackage', () => {
       try {
         expect(() => lease.assertHeld()).not.to.throw();
         const authorizeBeforeLaunch = async () => {
-          await fsPromises.mkdir(home);
+          await fsPromises.mkdir(target);
           await fsPromises.writeFile(path.join(home, 'config.json'), JSON.stringify({
             configs: { testnet: { dashmate: { autoUpdate: { mode: 'patch' } } } },
           }));
           return lease;
         };
-        await expect(upgrade({
+        const error = await expect(upgrade({
           euid: 0,
           rootAccess: {
             elevation: ROOT_ACCESS.ALREADY_ROOT, euid: 0, authenticated: true, warnings: [],
           },
           authorizeBeforeLaunch,
         })).to.be.rejectedWith('previously absent Dashmate home');
+        expect(error.code).to.equal('PACKAGE_LAUNCH_REFUSED');
         expect(runCommand.calledWith(APT_GET)).to.equal(false);
       } finally {
         await lease.release();

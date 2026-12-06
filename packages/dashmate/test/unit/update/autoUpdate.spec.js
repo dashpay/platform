@@ -115,6 +115,24 @@ describe('auto-update', () => {
     expect(supervisor.readHomePlan(JSON.stringify(plan))).to.deep.equal(plan);
   });
 
+  it('should read a quoted systemd home assignment without treating other values as overrides', async () => {
+    const execute = sinon.stub().resolves({
+      stdout: 'EMPTY= "OTHER=DASHMATE_HOME_DIR=/elsewhere" "DASHMATE_HOME_DIR=/mnt/a \\"quoted\\" home"\n',
+    });
+    expect(await supervisor.readTimerHomeOverride('peer', { execute })).to.equal('/mnt/a "quoted" home');
+    expect(execute.firstCall.args.slice(0, 2)).to.deep.equal([
+      '/usr/bin/systemctl', ['show', '-p', 'Environment', '--value', 'dashmate-auto-update@peer.service'],
+    ]);
+
+    execute.resolves({ stdout: 'SOME_OTHER_VAR=/default\n' });
+    expect(await supervisor.readTimerHomeOverride('peer', { execute })).to.equal(undefined);
+
+    execute.resolves({ stdout: 'DASHMATE_HOME_DIR=relative\n' });
+    await expect(supervisor.readTimerHomeOverride('peer', { execute })).to.be.rejectedWith('Invalid DASHMATE_HOME_DIR');
+    execute.resolves({ stdout: '"DASHMATE_HOME_DIR=/mnt/unclosed\n' });
+    await expect(supervisor.readTimerHomeOverride('peer', { execute })).to.be.rejectedWith('service environment');
+  });
+
   it('should start the package failure recorder before the package result is known', async () => {
     const output = path.join(directory, 'report.json');
     const record = await supervisor.startStatusRecorder({

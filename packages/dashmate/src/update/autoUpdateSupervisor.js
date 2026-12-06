@@ -52,6 +52,57 @@ export async function lookupUser(name, execute = execFile) {
   return { name, home };
 }
 
+function parseServiceEnvironment(stdout) {
+  // systemctl prints a whitespace-separated list of shell-quoted assignments.
+  const input = stdout.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+  const words = /[ \t\r\n]*((?:[^ \t\r\n"'\\]|"(?:[^"\\]|\\.)*"|'[^']*'|\\.)+)(?=[ \t\r\n]|$)/gys;
+  const values = new Map();
+  const escapes = {
+    a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v',
+  };
+
+  let end = 0;
+  for (const match of input.matchAll(words)) {
+    const assignment = match[1].replace(/"((?:[^"\\]|\\.)*)"|'([^']*)'|\\(.)/gs, (_part, quoted, literal, escaped) => (
+      literal ?? escaped ?? quoted.replace(/\\([0-7]{3}|.)/gs, (_escape, char) => (
+        char.length === 3 ? String.fromCharCode(Number.parseInt(char, 8)) : (escapes[char] ?? char)
+      ))
+    ));
+    const separator = assignment.indexOf('=');
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(assignment.slice(0, separator)) || separator === -1) {
+      throw new Error('Invalid systemd environment assignment.');
+    }
+    values.set(assignment.slice(0, separator), assignment.slice(separator + 1));
+    end = match.index + match[0].length;
+  }
+  if (end !== input.length) {
+    throw new Error('Invalid systemd environment quoting.');
+  }
+  return values;
+}
+
+export async function readTimerHomeOverride(name, { execute = execFile, signal } = {}) {
+  if (!POSIX_USERNAME.test(name)) {
+    throw new Error('Invalid Dashmate timer account name.');
+  }
+  let home;
+  try {
+    const { stdout } = await execute('/usr/bin/systemctl', [
+      'show', '-p', 'Environment', '--value', `dashmate-auto-update@${name}.service`,
+    ], {
+      cwd: '/', env: SUPERVISOR_ENV, timeout: 10000, maxBuffer: 65536, signal,
+    });
+    home = parseServiceEnvironment(stdout).get('DASHMATE_HOME_DIR');
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw new Error(`Could not read the Dashmate service environment for ${name}.`, { cause: error });
+  }
+  if (home !== undefined && !isUsableAbsolutePath(home)) {
+    throw new Error(`Invalid DASHMATE_HOME_DIR in the Dashmate service environment for ${name}.`);
+  }
+  return home;
+}
+
 export function asUser({ name, home }, args, environment) {
   const homeOverride = environment.DASHMATE_HOME_DIR;
   return {
@@ -243,7 +294,15 @@ export async function startStatusRecorder(invocation, { env } = {}) {
 }
 
 export function assertHomeStillAbsent(homePath) {
-  if (fs.lstatSync(homePath, { throwIfNoEntry: false })) {
+  let home;
+  try {
+    home = fs.statSync(homePath, { throwIfNoEntry: false });
+  } catch (error) {
+    throw Object.assign(new Error('Could not verify the previously absent Dashmate home before package launch.', {
+      cause: error,
+    }), { code: PACKAGE_LAUNCH_REFUSED });
+  }
+  if (home) {
     throw Object.assign(new Error('A previously absent Dashmate home reappeared before package launch.'), {
       code: PACKAGE_LAUNCH_REFUSED,
     });

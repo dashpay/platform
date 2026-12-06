@@ -1,6 +1,7 @@
 import { Listr } from 'listr2';
 import lockfile from 'proper-lockfile';
 import inspectDockerImage from '../docker/inspectDockerImage.js';
+import isOneOffContainer from '../docker/isOneOffContainer.js';
 import withAbort from '../util/withAbort.js';
 import { DASHMATE_HELPER_DOCKER_IMAGE, NETWORK_LOCAL, OUTPUT_FORMATS } from '../constants.js';
 import DockerComposeError from '../docker/errors/DockerComposeError.js';
@@ -21,24 +22,6 @@ export function assertRunningReplicas(running, expected) {
   if (missing.length > 0) {
     throw new Error(`The node is only partially running. Required service replicas missing: ${missing.join(', ')}.`);
   }
-}
-
-function isOneOffContainer({ Labels: labels }) {
-  if (typeof labels === 'string') {
-    return labels.split(',').some((entry) => {
-      const separator = entry.indexOf('=');
-      return separator !== -1
-        && entry.slice(0, separator).trim() === 'com.docker.compose.oneoff'
-        && entry.slice(separator + 1).trim().toLowerCase() === 'true';
-    });
-  }
-
-  if (labels && typeof labels === 'object') {
-    const value = labels['com.docker.compose.oneoff'];
-    return value === true || (typeof value === 'string' && value.trim().toLowerCase() === 'true');
-  }
-
-  return false;
 }
 
 function stoppedExpected(containers, expected) {

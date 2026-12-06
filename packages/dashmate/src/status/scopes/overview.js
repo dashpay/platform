@@ -24,13 +24,14 @@ export function getAutoUpdateStatus(config, homeDir) {
   const configStatus = Object.hasOwn(state.configs ?? {}, name) ? state.configs[name] : null;
   const packageState = state.package?.packageState;
   const interrupted = configStatus?.outcome === INTERRUPTED_RESTART;
-  const deferred = !interrupted && state.deferredBeforeConfigChecks === true && state.outcome === 'deferred';
+  const deferred = state.deferredBeforeConfigChecks === true && state.outcome === 'deferred';
   return {
     ...status,
     ...(state.package?.outcome === 'failed' && Object.values(PACKAGE_STATE).includes(packageState)
       ? { packageState } : {}),
     lastTickAt: typeof state.lastTickAt === 'string' ? state.lastTickAt : null,
-    outcome: deferred ? 'deferred' : (configStatus?.outcome ?? null),
+    outcome: deferred && !interrupted ? 'deferred' : (configStatus?.outcome ?? null),
+    ...(deferred && typeof state.message === 'string' ? { message: state.message } : {}),
     ...(interrupted
       ? { recoveryMessage: getRecoveryMessage(name, {
         stopped: configStatus.stopped === true,

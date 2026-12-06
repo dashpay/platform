@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import childProcess from 'node:child_process';
 import dotenv from 'dotenv';
 import lockfile from 'proper-lockfile';
 import BaseCommand from '../../../src/oclif/command/BaseCommand.js';
@@ -216,6 +217,85 @@ parsedFlags: { format: 'json' },
     await tick;
   });
 
+  it('should allow an idle peer timer whose Dashmate home symlink points at an archived directory', async function it() {
+    const home = HomeDir.createTemp();
+    try {
+      const command = new AutoUpdateCommand();
+      command.homeDir = new HomeDir(home.joinPath('.dashmate'), true);
+      fs.symlinkSync(home.joinPath('archived'), command.homeDir.getPath());
+      const listContainers = this.sinon.stub().resolves([]);
+      const resolve = this.sinon.stub();
+      resolve.withArgs('docker').returns({ listContainers });
+      resolve.withArgs('configFileRepository').returns({ acquire: () => { throw new Error('Home is archived'); } });
+      this.sinon.stub(command, 'createContainer').resolves({ resolve, register() {} });
+      const owner = { mode: 'major', veto: false, unknown: false, projects: ['dashmate_live'], foreign: [] };
+      const peer = await command.holdHomePlan({ hostWide: true });
+      expect(peer.plan.homeAbsent).to.equal(true);
+      expect(peer.assertHeld).not.to.throw();
+      expect(combineHomePlans([owner, peer.plan]).mode).to.equal('major');
+      await peer.release();
+    } finally {
+      home.remove();
+    }
+  });
+
+  it('should require the effective systemd peer home to authorize a major package upgrade', async function it() {
+    const parent = HomeDir.createTemp();
+    try {
+      const custom = parent.joinPath('custom home');
+      fs.mkdirSync(custom);
+      fs.writeFileSync(`${custom}/config.json`, '{"dashmate":{"autoUpdate":{"mode":"patch"}}}');
+      const command = new AutoUpdateCommand();
+      Object.assign(command, {
+        deb: true, environment: { DASHMATE_AUTO_UPDATE_ALLOW_SHARED_PACKAGE: '1' },
+      });
+      const basePlan = { mode: 'major', veto: false, unknown: false, projects: [], foreign: [] };
+      this.sinon.stub(command, 'holdHomePlan').resolves({ plan: basePlan, release() {}, assertHeld() {} });
+
+      const readdir = this.sinon.stub(fs, 'readdirSync').callThrough();
+      readdir.withArgs('/etc/systemd/system/timers.target.wants').returns([
+        { name: 'dashmate-auto-update@peer.timer', isSymbolicLink: () => true },
+      ]);
+      readdir.withArgs('/run/systemd/system/timers.target.wants').returns([]);
+      const exec = this.sinon.stub();
+      const systemctl = exec.withArgs('/usr/bin/systemctl').resolves({ stdout: `"DASHMATE_HOME_DIR=${custom}"\n` });
+      exec.withArgs('/usr/bin/getent').resolves({ stdout: `peer:x:1000:1000::${parent.getPath()}:/bin/sh\n` });
+      const sharedPlan = command.sharedPlan.bind(command);
+      this.sinon.stub(command, 'sharedPlan').callsFake((options) => sharedPlan({ ...options, execute: exec }));
+
+      const spawn = childProcess.spawn.bind(childProcess);
+      const runuser = this.sinon.stub(childProcess, 'spawn').withArgs('/usr/sbin/runuser').callsFake((_file, args, opts) => {
+        const homeArg = args.find((arg) => arg.startsWith('DASHMATE_HOME_DIR='));
+        const home = homeArg?.slice('DASHMATE_HOME_DIR='.length);
+        const exists = home && fs.existsSync(home);
+        const plan = JSON.stringify(exists
+          ? { ...basePlan, mode: JSON.parse(fs.readFileSync(`${home}/config.json`, 'utf8')).dashmate.autoUpdate.mode }
+          : { ...basePlan, mode: 'off', homeAbsent: true });
+        return spawn(process.execPath, ['--eval', `console.log(${JSON.stringify(plan)}); process.stdin.resume();`], opts);
+      });
+
+      const candidate = { installableVersion: '1000.0.0' };
+      const deadline = Date.now() + 60000;
+      expect(await command.authorizePackage(candidate, deadline)).to.equal(null);
+      expect(runuser.firstCall.args[1]).to.include(`DASHMATE_HOME_DIR=${custom}`);
+      fs.renameSync(custom, parent.joinPath('archived'));
+      const guard = await command.authorizePackage(candidate, deadline);
+      try {
+        expect(guard.assertHeld).not.to.throw();
+        fs.renameSync(parent.joinPath('archived'), custom);
+        expect(guard.assertHeld).to.throw().with.property('code', 'PACKAGE_LAUNCH_REFUSED');
+      } finally {
+        await guard.release();
+      }
+
+      systemctl.rejects(new Error('systemd unavailable'));
+      await expect(command.authorizePackage(candidate, deadline)).to.be.rejectedWith('service environment');
+      expect(runuser.callCount).to.equal(2);
+    } finally {
+      parent.remove();
+    }
+  });
+
   it('should allow a retired timer to remain enabled while checking for uncovered projects', async function it() {
     const home = HomeDir.createTemp();
     try {
@@ -282,6 +362,41 @@ parsedFlags: { format: 'json' },
       const applyStatus = getAutoUpdateStatus(config('node'), homeDir);
       expect(applyStatus).to.include({ outcome: 'deferred', packageOutcome: 'upgraded' });
     } finally {
+      homeDir.remove();
+    }
+  });
+
+  it('should report both the upgraded package and the apply deferral reason in plain text and JSON', async function it() {
+    const homeDir = HomeDir.createTemp();
+    const command = new AutoUpdateCommand();
+    const reason = createDeadlineError();
+    const { exitCode } = process;
+    try {
+      Object.assign(command, { homeDir, stateFile: homeDir.joinPath('.auto-update.json') });
+      this.sinon.stub(command, 'readConfigs').rejects(reason);
+      const log = this.sinon.stub(command, 'log');
+      const apply = () => command.apply({
+        deadline: Date.now() + 60000, packageResult: { outcome: 'upgraded' },
+      });
+
+      command.parsedFlags = { format: 'json' };
+      await apply();
+      expect(JSON.parse(log.firstCall.firstArg)).to.include({ outcome: 'deferred', message: reason.message });
+      expect(JSON.parse(log.firstCall.firstArg).package).to.deep.equal({ outcome: 'upgraded' });
+
+      log.resetHistory();
+      command.parsedFlags = { format: 'plain' };
+      await apply();
+      const plain = log.getCalls().map(({ firstArg }) => firstArg).join(' ');
+      expect(plain).to.include(reason.message);
+      expect(plain).to.match(/package.*upgraded/i);
+
+      const config = { get: () => 'patch', getName: () => 'node' };
+      const status = getAutoUpdateStatus(config, homeDir);
+      expect(JSON.parse(JSON.stringify(status))).to.include({ packageOutcome: 'upgraded', message: reason.message });
+      expect(describeAutoUpdate(status)).to.include(reason.message).and.to.include('package upgraded');
+    } finally {
+      process.exitCode = exitCode;
       homeDir.remove();
     }
   });

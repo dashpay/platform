@@ -8,7 +8,7 @@ import { getAutoUpdateActivation } from '../../update/autoUpdateScheduler.js';
 import printObject from '../../printers/printObject.js';
 
 export function describeAutoUpdate({
-  mode, lastTickAt, outcome, newerOutsidePolicy, packageOutcome, packageState, recoveryMessage,
+  mode, lastTickAt, outcome, newerOutsidePolicy, packageOutcome, packageState, recoveryMessage, message,
 }) {
   const elapsed = Date.now() - Date.parse(lastTickAt);
   const check = Number.isFinite(elapsed)
@@ -19,7 +19,8 @@ export function describeAutoUpdate({
     ? ` · package ${packageOutcome.replaceAll('-', ' ')}${packageState ? ` (${packageState})` : ''}` : '';
   const outside = newerOutsidePolicy ? ` · ${newerOutsidePolicy} is outside this policy` : '';
   const interrupted = recoveryMessage ? ` · ${recoveryMessage}` : '';
-  return `${mode} · ${check}${status}${shared}${outside}${interrupted}`;
+  const deferral = message ? ` · ${message}` : '';
+  return `${mode} · ${check}${status}${shared}${outside}${deferral}${interrupted}`;
 }
 
 export default class StatusCommand extends ConfigBaseCommand {

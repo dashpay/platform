@@ -20,7 +20,7 @@ import {
 } from '../update/autoUpdateState.js';
 import {
   asUser, assertHomeStillAbsent, DEB_DASHMATE, DEB_STATE_DIR, enabledTimerUsers, lookupUser, prepareDebStateDirectory,
-  runPlan, spawnPhase, startStatusRecorder, startLeaseHolder, SUPERVISOR_ENV, watchPhaseAbort,
+  readTimerHomeOverride, runPlan, spawnPhase, startStatusRecorder, startLeaseHolder, SUPERVISOR_ENV, watchPhaseAbort,
 } from '../update/autoUpdateSupervisor.js';
 import { isUpdateWithinPolicy } from '../update/autoUpdatePolicy.js';
 import { isUsableAbsolutePath } from '../update/npmRegistry.js';
@@ -181,7 +181,7 @@ export default class AutoUpdateCommand extends BaseCommand {
   }) {
     signal?.throwIfAborted();
     const homePath = home?.getPath() ?? absentHomePath;
-    if (!home || !fs.lstatSync(homePath, { throwIfNoEntry: false })) {
+    if (!home || !fs.statSync(homePath, { throwIfNoEntry: false })) {
       // An absent home covers no projects. Docker still has to account for any running ones.
       const plan = await this.homePlan({ home: null, hostWide, signal });
       return {
@@ -218,7 +218,7 @@ export default class AutoUpdateCommand extends BaseCommand {
     }
   }
 
-  async sharedPlan({ deadline, signal, leases } = {}) {
+  async sharedPlan({ deadline, signal, leases, execute } = {}) {
     const args = ['auto-update', '--phase', leases ? 'authorize' : 'plan'];
     const environment = { DASHMATE_AUTO_UPDATE_DEADLINE: String(deadline) };
     const options = { hostWide: this.deb === true, signal };
@@ -245,15 +245,20 @@ export default class AutoUpdateCommand extends BaseCommand {
       if (name === (this.account?.name ?? 'root')) {
         continue;
       }
+      const override = await readTimerHomeOverride(name, { execute, signal });
       try {
         if (name === 'root') {
-          const { home, exists } = rootApplyHome({ create: false, override: path.join(os.userInfo().homedir, '.dashmate') });
+          const { home, exists } = rootApplyHome({
+            create: false, override: override ?? path.join(os.userInfo().homedir, '.dashmate'),
+          });
           peers.push(await readPlan(null, exists
             ? { ...options, home: new HomeDir(home, true) }
             : { ...options, home: null, absentHomePath: home }));
         } else {
-          const account = await withAbort(signal, () => lookupUser(name));
-          peers.push(await readPlan(asUser(account, args, environment), options, path.join(account.home, '.dashmate')));
+          const account = await withAbort(signal, () => lookupUser(name, execute));
+          const peerEnv = override === undefined ? environment : { ...environment, DASHMATE_HOME_DIR: override };
+          const peerHome = override ?? path.join(account.home, '.dashmate');
+          peers.push(await readPlan(asUser(account, args, peerEnv), options, peerHome));
         }
       } catch (error) {
         signal?.throwIfAborted();
@@ -380,6 +385,12 @@ export default class AutoUpdateCommand extends BaseCommand {
       this.log(status.mode === 'off' && status.outcome === 'off'
         ? 'auto-update is off'
         : `Auto-update ${status.mode} · ${status.outcome}`);
+      if (status.message) {
+        this.log(status.message);
+        if (status.package.outcome !== status.outcome) {
+          this.log(`Package · ${status.package.outcome.replaceAll('-', ' ')}`);
+        }
+      }
       if (status.package.message) {
         this.log(status.package.message);
       }
@@ -422,7 +433,7 @@ export default class AutoUpdateCommand extends BaseCommand {
     }
     this.assertLock();
     this.report({
-      mode: 'off', outcome: 'deferred', package: packageResult ?? { outcome: 'deferred', message }, configs: {},
+      mode: 'off', outcome: 'deferred', message, package: packageResult ?? { outcome: 'deferred' }, configs: {},
     });
   }
 
