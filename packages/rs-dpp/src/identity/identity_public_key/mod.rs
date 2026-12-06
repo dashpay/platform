@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 mod key_type;
 mod purpose;
 mod security_level;
-pub use key_type::{ecdsa_p384_private_key, KeyType};
+pub use key_type::{ecdsa_p384_private_key, ml_dsa_65_ecdsa_p384_private_key, KeyType};
 pub use purpose::Purpose;
 pub use security_level::SecurityLevel;
 pub mod accessors;
@@ -49,6 +49,8 @@ use platform_serialization_derive::{
 pub mod methods;
 pub use methods::*;
 pub mod contract_bounds;
+#[cfg(feature = "core_key_wallet")]
+pub mod hardened_derivation;
 #[cfg(feature = "random-public-keys")]
 mod random;
 

@@ -597,6 +597,44 @@ mod tests {
         .contains(&EmergencySwitch::KeyTypeEcdsaP384));
     }
 
+    /// An ML_DSA_65_ECDSA_P384 key has a switch of its own: stopping ML_DSA_65 or ECDSA_P384
+    /// keys leaves it signing, and stopping it leaves them signing.
+    #[test]
+    fn should_gate_an_ml_dsa_65_ecdsa_p384_key_with_its_own_switch() {
+        let update_adding = |key_type| {
+            StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(
+                IdentityUpdateTransitionV0 {
+                    add_public_keys: vec![IdentityPublicKeyInCreation::V0(
+                        IdentityPublicKeyInCreationV0 {
+                            key_type,
+                            ..Default::default()
+                        },
+                    )],
+                    ..Default::default()
+                },
+            ))
+        };
+        assert_eq!(EmergencySwitch::KeyTypeMlDsa65EcdsaP384.id(), 15);
+        assert_eq!(
+            switches(&batch(), Some(KeyType::ML_DSA_65_ECDSA_P384)),
+            vec![EmergencySwitch::KeyTypeMlDsa65EcdsaP384]
+        );
+        assert_eq!(
+            switches(
+                &update_adding(KeyType::ML_DSA_65_ECDSA_P384),
+                Some(KeyType::ML_DSA_65)
+            ),
+            vec![
+                EmergencySwitch::KeyTypeMlDsa65,
+                EmergencySwitch::KeyTypeMlDsa65EcdsaP384
+            ]
+        );
+        for other in [KeyType::ML_DSA_65, KeyType::ECDSA_P384] {
+            assert!(!switches(&update_adding(other), Some(other))
+                .contains(&EmergencySwitch::KeyTypeMlDsa65EcdsaP384));
+        }
+    }
+
     #[test]
     fn should_gate_a_spend_from_a_platform_address_and_not_a_transition_without_inputs() {
         let transfer = StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(

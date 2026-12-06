@@ -2901,6 +2901,8 @@ mod tests {
             /// The valid keys, and an ECDSA_P384 authentication key (id 3) at this security
             /// level, without an expiry
             EcdsaP384(SecurityLevel),
+            /// The valid keys, except that the master key is an ML_DSA_65_ECDSA_P384 key
+            MlDsa65EcdsaP384,
         }
 
         /// How an identity create proves its asset lock.
@@ -2960,7 +2962,8 @@ mod tests {
                 | Keys::WithAHashKeyOfSize(_)
                 | Keys::WithAKeyBoundToContract(_)
                 | Keys::MlKem(_)
-                | Keys::EcdsaP384(_) => {
+                | Keys::EcdsaP384(_)
+                | Keys::MlDsa65EcdsaP384 => {
                     IdentityPublicKey::random_addable_master_authentication_key(
                         0,
                         Some(58),
@@ -3013,7 +3016,8 @@ mod tests {
                 | Keys::WithAHashKeyOfSize(_)
                 | Keys::WithAKeyBoundToContract(_)
                 | Keys::MlKem(_)
-                | Keys::EcdsaP384(_) => {
+                | Keys::EcdsaP384(_)
+                | Keys::MlDsa65EcdsaP384 => {
                     IdentityPublicKey::random_addable_critical_level_authentication_key(
                         1,
                         Some(999),
@@ -3127,6 +3131,30 @@ mod tests {
             };
 
             let mut public_keys = BTreeMap::from([(0, first_key), (1, second_key), (2, hash_key)]);
+            if let Keys::MlDsa65EcdsaP384 = keys {
+                let private_key = [0x39u8; 80];
+                let key: IdentityPublicKey = IdentityPublicKeyV0 {
+                    id: 0,
+                    purpose: Purpose::AUTHENTICATION,
+                    security_level: SecurityLevel::MASTER,
+                    contract_bounds: None,
+                    key_type: KeyType::ML_DSA_65_ECDSA_P384,
+                    read_only: false,
+                    data: dpp::util::ml_dsa_65_ecdsa_p384::public_key_from_private_key(
+                        &private_key,
+                    )
+                    .expect("expected a public key")
+                    .into(),
+                    disabled_at: None,
+                }
+                .into();
+                // Its private key is 80 bytes, held apart from the 32 byte ones.
+                signer.add_identity_public_key_with_private_key_bytes(
+                    key.clone(),
+                    private_key.to_vec(),
+                );
+                public_keys.insert(0, key);
+            }
             if let Keys::EcdsaP384(security_level) = keys {
                 let private_key = [0x38u8; 48];
                 let key: IdentityPublicKey = IdentityPublicKeyV0 {
@@ -4014,6 +4042,56 @@ mod tests {
                 identity_balance(&platform, &registration, platform_version),
                 None
             );
+        }
+
+        /// A new identity's master key may be an ML_DSA_65_ECDSA_P384 key, with its 3,405 byte
+        /// proof of possession: check_tx admits it, and a block creates the identity with the
+        /// key and charges at least one composite check for its proof.
+        #[tokio::test]
+        async fn should_create_an_identity_with_an_ml_dsa_65_ecdsa_p384_master_key() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version.protocol_version);
+            let registration = registration(Keys::MlDsa65EcdsaP384, platform_version).await;
+
+            assert_eq!(
+                check_tx(
+                    &platform,
+                    &registration.transition,
+                    CheckTxLevel::FirstTimeCheck
+                ),
+                vec![]
+            );
+            let created = process_block(&platform, &[&registration.transition]);
+            let [StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. }] =
+                created.as_slice()
+            else {
+                panic!("expected the identity create to succeed: {created:?}");
+            };
+            assert!(
+                fee_result.processing_fee
+                    > platform_version
+                        .fee_version
+                        .signature
+                        .verify_signature_ml_dsa_65_ecdsa_p384,
+                "{fee_result:?}"
+            );
+
+            let identity = platform
+                .drive
+                .fetch_full_identity(
+                    registration.identity_id.into_buffer(),
+                    None,
+                    platform_version,
+                )
+                .expect("expected to fetch the identity")
+                .expect("expected the identity to exist");
+            let key = identity
+                .public_keys()
+                .get(&0)
+                .expect("expected the master key to be stored");
+            assert_eq!(key.key_type(), KeyType::ML_DSA_65_ECDSA_P384);
+            assert_eq!(key.security_level(), SecurityLevel::MASTER);
+            assert_eq!(key.data().len(), 2001);
         }
 
         /// An identity create may register an ECDSA_P384 key at the MEDIUM security level,

@@ -35,10 +35,11 @@ import org.dashfoundation.dashsdk.persistence.dao.PlatformAddressDao
  * the requested public-key bytes, and first checks the private key is that
  * key's: a stored key that is not completes as key unavailable. A key of a
  * type Rust does not sign with a stored private key (BLS, EdDSA, BIP13 script
- * hash, ML-KEM, ECDSA P-384) is refused in [canSignWith] and in signing, on
- * Rust's verdict ([SignerNative.identityPrivateKeySignsKeyType]) and before
- * anything is decrypted. Counterpart of `KeychainSigner` on iOS, which asks
- * Rust the same questions. Platform-payment addresses (`keyType == 0xFF`,
+ * hash, ML-KEM, ECDSA P-384, ML-DSA-65 ECDSA P-384) is refused in
+ * [canSignWith] and in signing, on Rust's verdict
+ * ([SignerNative.identityPrivateKeySignsKeyType]) and before anything is
+ * decrypted. Counterpart of `KeychainSigner` on iOS, which asks Rust the
+ * same questions. Platform-payment addresses (`keyType == 0xFF`,
  * `Signer<PlatformAddress>`) are handled separately: their private keys are
  * NEVER persisted (the production wallet is external-signable and holds only
  * account XPUBs), so they are derived on demand from `(mnemonic,

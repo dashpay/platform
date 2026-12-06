@@ -461,10 +461,39 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       ENCRYPTION or DECRYPTION, which DashPay contact requests use for their key exchange
 ///       until a post-quantum one replaces it.
 ///     - A new identity's master key is therefore of a post-quantum type: ML_DSA_65,
-///       SLH_DSA_SHA2_128S or ML_DSA_65_HASH256.
+///       SLH_DSA_SHA2_128S, ML_DSA_65_HASH256 or ML_DSA_65_ECDSA_P384 (note 16).
 ///     - Keys the system writes are not in a transition and are not checked: the keys of
 ///       masternode identities, which follow Core's masternode list (BLS12_381, ECDSA_HASH160,
 ///       EDDSA_25519_HASH160), and the identities of a devnet's genesis test data.
+///
+/// 16. **ML_DSA_65_ECDSA_P384 identity keys**: the composite of an ML-DSA-65 key and an ECDSA
+///     P-384 key, `id-MLDSA65-ECDSA-P384-SHA512` of RFC 10073, exists from this version
+///     (`ML_DSA_65_ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION`). A signature verifies only if
+///     both halves do, so the key holds while either scheme holds. Like note 4 it names no
+///     table of its own: the key type is refused while a transition is decoded before this
+///     version.
+///     - `KeyType::ML_DSA_65_ECDSA_P384` is 11. Its data is 2,001 bytes: the ML-DSA-65 key,
+///       then the compressed P-384 point. Key structure validation 1 refuses data of another
+///       size and a P-384 half that is no compressed point of the curve
+///       (`InvalidIdentityPublicKeyDataError`, 10511). It belongs to one identity, is found by
+///       `RIPEMD160(SHA256(data))` and is added with a proof of possession.
+///     - A signature is 3,405 bytes: the ML-DSA-65 signature, then the P-384 `r || s` with the
+///       lower `s`. Both halves sign `M' = Prefix || Label || len(ctx) || ctx ||
+///       SHA-512(signable bytes)` with the empty context: ML-DSA-65 under the label as its
+///       context, P-384 over its SHA-384. The encoding differs from the RFC's only in the
+///       P-384 half (a compressed point and `r || s`, where the RFC has an uncompressed point
+///       and DER). A proof of possession that does not verify is `BasicMLDSAECDSAP384Error`
+///       (20022, a new error appended to `SignatureError`); a transition signature that does
+///       not is `InvalidStateTransitionSignatureError` (20002), unpaid.
+///     - It is a post-quantum key and is allowed wherever an ML_DSA_65 key is: every purpose
+///       and security level a key that signs may have, a MASTER key included; not ENCRYPTION
+///       or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540). Key
+///       structure validation 2 (note 15) allows it.
+///     - Checking one signature costs `verify_signature_ml_dsa_65_ecdsa_p384`, 500,000
+///       credits, the sum of the ML_DSA_65 and ECDSA_P384 entries, a new entry of the
+///       signature fee table that no earlier version reads.
+///     - The key type has its own emergency switch, `KeyTypeMlDsa65EcdsaP384`, id 15 (note
+///       2); the switches of ML_DSA_65 and ECDSA_P384 do not reach it.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12)

@@ -412,6 +412,7 @@ private fun KeyType.displayName(): String = when (this) {
     KeyType.SLH_DSA_SHA2_128S -> "SLH-DSA-SHA2-128s"
     KeyType.ML_DSA_65_HASH256 -> "ML-DSA-65 Hash256"
     KeyType.ECDSA_P384 -> "ECDSA P-384"
+    KeyType.ML_DSA_65_ECDSA_P384 -> "ML-DSA-65 ECDSA P-384"
 }
 
 private fun KeyPurpose.displayName(): String = when (this) {

@@ -11,6 +11,7 @@ use dpp::identity::{
 };
 use dpp::state_transition::StateTransition;
 use dpp::util::ecdsa_p384;
+use dpp::util::ml_dsa_65_ecdsa_p384;
 use simple_signer::signer::SimpleSigner;
 
 const PUBLIC_KEY_BUDGET_EXHAUSTED: u32 = 20015;
@@ -89,6 +90,54 @@ impl LimitedKeySetup {
             private_key.to_vec(),
         );
         identity.add_public_key(signing_key.clone().with_limits(None, Some(expires_at)));
+        platform
+            .drive
+            .add_new_identity(
+                identity.clone(),
+                false,
+                &BlockInfo::default(),
+                true,
+                None,
+                version,
+            )
+            .expect("expected to add the identity");
+        Self {
+            platform,
+            identity,
+            signer,
+            signing_key,
+        }
+    }
+
+    /// An identity whose signing key is an ML_DSA_65_ECDSA_P384 authentication key at the HIGH
+    /// security level, without limits: a post-quantum key, which needs none.
+    fn with_an_ml_dsa_65_ecdsa_p384_key() -> Self {
+        let version = PlatformVersion::latest();
+        let platform = TestPlatformBuilder::new()
+            .with_latest_protocol_version()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let (mut identity, mut signer, _) =
+            setup_identity_without_adding_it(958, dash_to_credits!(1));
+        let private_key = [0x39u8; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
+        let signing_key: IdentityPublicKey = IdentityPublicKeyV0 {
+            id: 2,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::HIGH,
+            contract_bounds: None,
+            key_type: KeyType::ML_DSA_65_ECDSA_P384,
+            read_only: false,
+            data: ml_dsa_65_ecdsa_p384::public_key_from_private_key(&private_key)
+                .expect("expected a public key")
+                .into(),
+            disabled_at: None,
+        }
+        .into();
+        signer.add_identity_public_key_with_private_key_bytes(
+            signing_key.clone(),
+            private_key.to_vec(),
+        );
+        identity.add_public_key(signing_key.clone());
         platform
             .drive
             .add_new_identity(
@@ -340,6 +389,67 @@ async fn should_accept_a_batch_signed_by_a_temporary_ecdsa_p384_key() {
                 - signature_fees.verify_signature_ecdsa_secp256k1,
         "{p384_fee:?} against {secp256k1_fee:?}"
     );
+}
+
+/// An ML_DSA_65_ECDSA_P384 key signs a document batch: the 3,405 byte signature verifies, and
+/// the check is charged at the composite rate, which the same batch signed by an
+/// ECDSA_SECP256K1 key is not.
+#[tokio::test]
+async fn should_accept_a_batch_signed_by_an_ml_dsa_65_ecdsa_p384_key() {
+    let setup = LimitedKeySetup::with_an_ml_dsa_65_ecdsa_p384_key();
+    let tx = setup.platform.drive.grove.start_transaction();
+    let transition = setup.profile_creation(433, 0).await;
+    assert_eq!(
+        transition.signature().expect("expected a signature").len(),
+        ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE
+    );
+    let StateTransitionExecutionResult::SuccessfulExecution {
+        fee_result: composite_fee,
+        ..
+    } = setup.process(&transition, BLOCK_TIME_MS, &tx)
+    else {
+        panic!("expected the batch to succeed");
+    };
+
+    let reference = LimitedKeySetup::new(None, None);
+    let reference_tx = reference.platform.drive.grove.start_transaction();
+    let StateTransitionExecutionResult::SuccessfulExecution {
+        fee_result: secp256k1_fee,
+        ..
+    } = reference.process(
+        &reference.profile_creation(433, 0).await,
+        BLOCK_TIME_MS,
+        &reference_tx,
+    )
+    else {
+        panic!("expected the reference batch to succeed");
+    };
+    let signature_fees = &PlatformVersion::latest().fee_version.signature;
+    assert!(
+        composite_fee.processing_fee
+            >= secp256k1_fee.processing_fee + signature_fees.verify_signature_ml_dsa_65_ecdsa_p384
+                - signature_fees.verify_signature_ecdsa_secp256k1,
+        "{composite_fee:?} against {secp256k1_fee:?}"
+    );
+}
+
+/// A batch whose composite signature does not verify in either half is refused unpaid, as any
+/// bad signature.
+#[tokio::test]
+async fn should_refuse_unpaid_a_batch_whose_ml_dsa_65_ecdsa_p384_signature_does_not_verify() {
+    for position in [10, ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE - 10] {
+        let setup = LimitedKeySetup::with_an_ml_dsa_65_ecdsa_p384_key();
+        let tx = setup.platform.drive.grove.start_transaction();
+        let mut transition = setup.profile_creation(433, 0).await;
+        let mut signature = transition
+            .signature()
+            .expect("expected a signature")
+            .to_vec();
+        signature[position] ^= 0x01;
+        transition.set_signature(signature.into());
+        assert_unpaid_with_code(&setup.process(&transition, BLOCK_TIME_MS, &tx), 20002);
+        assert_eq!(setup.balance(&tx), setup.identity.balance());
+    }
 }
 
 /// A batch whose ECDSA_P384 signature does not verify is refused unpaid, as any bad signature.

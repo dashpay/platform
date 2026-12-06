@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use dashcore::crypto::ecdsa::EcdsaPublicKey as PublicKey;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::identity_public_key::hardened_derivation;
 use dpp::identity::{IdentityPublicKey, KeyType};
 use dpp::prelude::Identifier;
 use dpp::ProtocolError;
@@ -32,9 +33,8 @@ use key_wallet::bip32::{
     ApplicationKeyPurpose, ChildIndex, ChildNumber, DerivationPath, Error as Bip32Error,
     ExtendedPrivKey, KeyDerivationType,
 };
-use key_wallet::derivation_hardened;
 use key_wallet::dip9::{
-    HardenedKeyPath, HardenedKeyType, FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_ENCRYPTION,
+    HardenedKeyPath, FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_ENCRYPTION,
     FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_SESSION_AUTHENTICATION,
     IDENTITY_AUTHENTICATION_PATH_MAINNET, IDENTITY_AUTHENTICATION_PATH_TESTNET,
 };
@@ -485,23 +485,16 @@ pub fn derive_identity_auth_key_hash_from_master(
     Ok(key_hash_array)
 }
 
-/// The hardened tree path of an identity key of `key_type` at `(identity_index, key_index)`.
+/// The hardened tree path of an identity key of `key_type` at `(identity_index, key_index)`:
+/// dpp's `hardened_identity_key_path`, the path the JavaScript wallet derives at too.
 fn hardened_identity_key_path(
     network: Network,
-    key_type: HardenedKeyType,
+    key_type: KeyType,
     identity_index: u32,
     key_index: u32,
 ) -> Result<HardenedKeyPath, PlatformWalletError> {
-    let index = |value: u32, what: &str| {
-        ChildIndex::new(value)
-            .map_err(|e| PlatformWalletError::InvalidIdentityData(format!("Invalid {what}: {e}")))
-    };
-    Ok(HardenedKeyPath::identity_authentication(
-        network,
-        key_type,
-        index(identity_index, "identity index")?,
-        index(key_index, "key index")?,
-    ))
+    hardened_derivation::hardened_identity_key_path(network, key_type, identity_index, key_index)
+        .map_err(|e| PlatformWalletError::InvalidIdentityData(e.to_string()))
 }
 
 /// The BIP32 master key of the wallet whose BIP39 seed is `seed`, on `network`. Its secret
@@ -548,10 +541,15 @@ pub(crate) fn derive_identity_private_key_from_seed(
             )?;
             Ok(Zeroizing::new(derived.private_key.to_vec()))
         }
-        Some(IdentityKeyDerivation::Hardened(hardened_type)) => {
-            let path =
-                hardened_identity_key_path(network, hardened_type, identity_index, key_index)?;
-            derivation_hardened::derive_private_key(seed, &path).map_err(|e| {
+        Some(IdentityKeyDerivation::Hardened(_)) => {
+            hardened_derivation::derive_hardened_identity_private_key(
+                seed,
+                network,
+                key_type,
+                identity_index,
+                key_index,
+            )
+            .map_err(|e| {
                 PlatformWalletError::InvalidIdentityData(format!(
                     "Failed to derive the {key_type} key at (identity={identity_index}, \
                      key={key_index}): {e}"
@@ -643,9 +641,9 @@ pub fn identity_key_derivation_path(
             identity_index,
             key_index,
         ),
-        Some(IdentityKeyDerivation::Hardened(hardened_type)) => {
+        Some(IdentityKeyDerivation::Hardened(_)) => {
             Ok(
-                hardened_identity_key_path(network, hardened_type, identity_index, key_index)?
+                hardened_identity_key_path(network, key_type, identity_index, key_index)?
                     .path()
                     .clone(),
             )
@@ -957,9 +955,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 let secret_key = wallet.derive_private_key(&path).map_err(derive_error)?;
                 Ok(secret_key.to_bytes())
             }
-            Some(IdentityKeyDerivation::Hardened(hardened_type)) => {
-                let path =
-                    hardened_identity_key_path(network, hardened_type, identity_index, key_id)?;
+            Some(IdentityKeyDerivation::Hardened(_)) => {
+                let path = hardened_identity_key_path(network, key_type, identity_index, key_id)?;
                 let seed = wallet
                     .derive_hardened_private_key(&path)
                     .map_err(derive_error)?;
