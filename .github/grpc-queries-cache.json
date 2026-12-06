@@ -159,6 +159,9 @@
     "getAddressesInfos": {
       "status": "implemented"
     },
+    "getAddressesPublicKeys": {
+      "status": "implemented"
+    },
     "getAddressesTrunkState": {
       "status": "implemented"
     },

@@ -150,6 +150,10 @@ pub struct DriveAbciQueryAddressFundsVersions {
     pub addresses_branch_state: FeatureVersionBounds,
     pub recent_address_balance_changes: FeatureVersionBounds,
     pub recent_compacted_address_balance_changes: FeatureVersionBounds,
+    /// The public keys some P2PQKH addresses have stored (`getAddressesPublicKeys`). The
+    /// Drive reads it serves (`fetch_address_public_keys`, `prove_address_public_keys`) are
+    /// not active before protocol version 16, which refuses the query there.
+    pub addresses_public_keys: FeatureVersionBounds,
     /// The most blocks one `getRecentAddressBalanceChanges` answer holds. The
     /// query handler proves at most this many and the proof verifier checks a
     /// proof against the same value, so a proved answer with fewer blocks is
