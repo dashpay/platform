@@ -13,7 +13,7 @@
 //! The private key is a 32 byte seed, the same size as the private key of every other key
 //! type. FIPS 205 generates a key pair from three 16 byte values (`SK.seed`, `SK.prf` and
 //! `PK.seed`) and names no shorter form, so the seed is expanded into them with HKDF-SHA256
-//! (RFC 5869): no salt, the seed as the input keying material, [`KEY_GENERATION_INFO`] as the
+//! (RFC 5869): no salt, the seed as the input keying material, `SLH-DSA-SHA2-128s` as the
 //! info, and 48 bytes of output read as `SK.seed || SK.prf || PK.seed`. Only wallets see this
 //! step: a node handles public keys and signatures alone.
 //!
@@ -22,14 +22,20 @@
 //! bytes, but it cannot make the key stronger than its seed. A seed that is also the private
 //! key of an ECDSA key is recovered by whoever breaks that ECDSA key, and with it this key
 //! pair: such a key gives no protection against a quantum computer.
+//!
+//! The scheme and the expansion of the seed come from `dashcore-crypto`
+//! (`dashcore_crypto::slh_dsa`), the crypto library Dash Core's Rust crates share, so a wallet
+//! signs with the code a node verifies with. What is Platform's stays here: the sizes key data
+//! must have and the errors a consensus error is built from. Which signatures verify decides
+//! consensus from protocol version 16, so the tests below pin the expansion, keys, signatures
+//! and refusals at this level: a release of the library that behaved otherwise fails them.
 
 use crate::ProtocolError;
-use hkdf::Hkdf;
-use sha2::Sha256;
-use slh_dsa::signature::{Keypair, Signer, Verifier};
-use slh_dsa::{Sha2_128s, Signature, SigningKey, VerifyingKey};
+use dashcore_crypto::slh_dsa::{
+    SlhDsaSha2128sError as LibraryError, SlhDsaSha2128sPublicKey, SlhDsaSha2128sSecretKey,
+    SLH_DSA_SHA2_128S_PK_LEN, SLH_DSA_SHA2_128S_SEED_LEN, SLH_DSA_SHA2_128S_SIG_LEN,
+};
 use thiserror::Error;
-use zeroize::Zeroizing;
 
 /// The size of an encoded SLH-DSA-SHA2-128s public key: `PK.seed || PK.root`.
 pub const PUBLIC_KEY_SIZE: usize = 32;
@@ -40,16 +46,12 @@ pub const SIGNATURE_SIZE: usize = 7856;
 /// The size of an SLH_DSA_SHA2_128S private key: the seed its key pair is generated from.
 pub const SEED_SIZE: usize = 32;
 
-/// The HKDF info that binds the expansion of a seed to this scheme and parameter set, so the
-/// same 32 bytes used as the private key of another key type give unrelated key material.
-/// That separates the derivations and nothing more: use an independent seed, or a key a wallet
-/// derives for this purpose alone. Whoever recovers a seed that is also an ECDSA private key
-/// has this key pair too.
-pub const KEY_GENERATION_INFO: &[u8] = b"SLH-DSA-SHA2-128s";
-
-/// The security parameter `n` of the parameter set: the size of `SK.seed`, of `SK.prf` and of
-/// `PK.seed`.
-const N: usize = 16;
+// The sizes above are Platform's: key data of any other size is refused before a signature is
+// read. They are written out here rather than taken from `dashcore-crypto`, so a release of it
+// with other sizes fails to build instead of changing what Platform accepts.
+const _: () = assert!(PUBLIC_KEY_SIZE == SLH_DSA_SHA2_128S_PK_LEN);
+const _: () = assert!(SIGNATURE_SIZE == SLH_DSA_SHA2_128S_SIG_LEN);
+const _: () = assert!(SEED_SIZE == SLH_DSA_SHA2_128S_SEED_LEN);
 
 /// Why an SLH-DSA-SHA2-128s signature was not made or did not verify.
 #[derive(Error, Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +76,33 @@ pub enum SlhDsaSha2128sError {
     SigningFailed,
 }
 
+impl SlhDsaSha2128sError {
+    /// The error dpp reports for an error of `dashcore-crypto`, so a consensus error built from
+    /// one has the text it had before the scheme moved there.
+    ///
+    /// The library refuses a context string over 255 bytes as `InvalidContextLength`, where
+    /// the scheme dpp called before reported it as a failure to sign or to verify:
+    /// `refused_context` is that failure. Every context string dpp signs or verifies under is
+    /// a constant far shorter than 255 bytes, so no transition reaches it. Key generation
+    /// fails only where HKDF-SHA256 cannot give 48 bytes, which it always can, and is not a
+    /// step of signing or verifying; it is read as a failure to sign.
+    fn from_library(error: LibraryError, refused_context: SlhDsaSha2128sError) -> Self {
+        match error {
+            LibraryError::InvalidPublicKeyLength(size) => {
+                SlhDsaSha2128sError::InvalidPublicKeySize(size)
+            }
+            LibraryError::InvalidSignatureLength(size) => {
+                SlhDsaSha2128sError::InvalidSignatureSize(size)
+            }
+            LibraryError::InvalidContextLength(_) => refused_context,
+            LibraryError::VerificationFailed => SlhDsaSha2128sError::VerifyFailed,
+            LibraryError::KeyGenerationFailed | LibraryError::SigningFailed => {
+                SlhDsaSha2128sError::SigningFailed
+            }
+        }
+    }
+}
+
 /// Reads `private_key` as the seed of an SLH_DSA_SHA2_128S key. The one place that decides
 /// what size a private key of the type has, for every caller that is handed one as a slice.
 pub fn seed_from_private_key(private_key: &[u8]) -> Result<&[u8; SEED_SIZE], ProtocolError> {
@@ -84,50 +113,47 @@ pub fn seed_from_private_key(private_key: &[u8]) -> Result<&[u8; SEED_SIZE], Pro
         })
 }
 
-/// The 48 bytes `seed` expands into: `SK.seed || SK.prf || PK.seed`, the three inputs of
-/// `slh_keygen_internal` in the order it takes them.
-///
-/// The first 32 bytes are the private key in the form FIPS 205 holds it, so the result is
-/// private key material as much as the seed is. It is wiped when it is dropped.
-pub fn key_generation_input_from_seed(seed: &[u8; SEED_SIZE]) -> Zeroizing<[u8; 3 * N]> {
-    let mut key_generation_input = Zeroizing::new([0u8; 3 * N]);
-    Hkdf::<Sha256>::new(None, seed)
-        .expand(KEY_GENERATION_INFO, key_generation_input.as_mut_slice())
-        .expect("48 bytes is within the 8,160 bytes HKDF-SHA256 can give");
-    key_generation_input
-}
-
 /// The key pair a seed generates.
 ///
 /// Generating it is most of what deriving a public key costs, some hundred times an ECDSA
 /// signature, so a caller that needs both the public key and a signature generates the pair
 /// once and asks it for both. Its private half is wiped when the pair is dropped.
-pub struct KeyPair(SigningKey<Sha2_128s>);
+pub struct KeyPair(SlhDsaSha2128sSecretKey);
 
 impl KeyPair {
     /// Generates the key pair of `seed`.
     pub fn from_seed(seed: &[u8; SEED_SIZE]) -> Self {
-        let key_generation_input = key_generation_input_from_seed(seed);
-        let (sk_seed, rest) = key_generation_input.split_at(N);
-        let (sk_prf, pk_seed) = rest.split_at(N);
-        // `slh_keygen_internal` is FIPS 205's function of that name. The crate documents key
-        // generation from a random source only; the exact version pin keeps this entry point.
-        KeyPair(SigningKey::<Sha2_128s>::slh_keygen_internal(
-            sk_seed, sk_prf, pk_seed,
-        ))
+        // Generation fails only where HKDF-SHA256 cannot expand the seed into 48 bytes, and it
+        // gives up to 8,160. Wallets and tests generate key pairs; a node handles public keys
+        // and signatures alone, so this is on no path of block execution.
+        KeyPair(
+            SlhDsaSha2128sSecretKey::from_seed(seed)
+                .expect("48 bytes is within the 8,160 bytes HKDF-SHA256 can give"),
+        )
     }
 
     /// The encoded public key.
     pub fn public_key(&self) -> Vec<u8> {
-        self.0.verifying_key().to_bytes().to_vec()
+        self.0.public_key().to_bytes().to_vec()
     }
 
     /// Signs `data`.
     pub fn sign(&self, data: &[u8]) -> Result<Vec<u8>, SlhDsaSha2128sError> {
+        self.sign_under_context(data, &[])
+    }
+
+    /// Signs `data` under `context`: the deterministic variant.
+    fn sign_under_context(
+        &self,
+        data: &[u8],
+        context: &[u8],
+    ) -> Result<Vec<u8>, SlhDsaSha2128sError> {
         self.0
-            .try_sign(data)
-            .map(|signature| signature.to_bytes().to_vec())
-            .map_err(|_| SlhDsaSha2128sError::SigningFailed)
+            .sign(data, context)
+            .map(|signature| signature.to_vec())
+            .map_err(|error| {
+                SlhDsaSha2128sError::from_library(error, SlhDsaSha2128sError::SigningFailed)
+            })
     }
 }
 
@@ -141,28 +167,62 @@ pub fn sign(data: &[u8], seed: &[u8; SEED_SIZE]) -> Result<Vec<u8>, SlhDsaSha212
     KeyPair::from_seed(seed).sign(data)
 }
 
+/// Verifies that `signature` is a signature over `data` made by the owner of `public_key` under
+/// `context`. The size of the key is checked first, then the size of the signature, then the
+/// signature itself.
+fn verify_under_context(
+    data: &[u8],
+    signature: &[u8],
+    public_key: &[u8],
+    context: &[u8],
+) -> Result<(), SlhDsaSha2128sError> {
+    let public_key = SlhDsaSha2128sPublicKey::from_bytes(public_key).map_err(|error| {
+        SlhDsaSha2128sError::from_library(error, SlhDsaSha2128sError::VerifyFailed)
+    })?;
+    // The library checks the context string before the size of the signature. Checking the
+    // size here keeps the order dpp has always reported in.
+    if signature.len() != SIGNATURE_SIZE {
+        return Err(SlhDsaSha2128sError::InvalidSignatureSize(signature.len()));
+    }
+    public_key
+        .verify(data, context, signature)
+        .map_err(|error| {
+            SlhDsaSha2128sError::from_library(error, SlhDsaSha2128sError::VerifyFailed)
+        })
+}
+
 /// Verifies that `signature` is a signature over `data` made by the owner of `public_key`.
 pub fn verify_data_signature(
     data: &[u8],
     signature: &[u8],
     public_key: &[u8],
 ) -> Result<(), SlhDsaSha2128sError> {
-    let public_key = VerifyingKey::<Sha2_128s>::try_from(public_key)
-        .map_err(|_| SlhDsaSha2128sError::InvalidPublicKeySize(public_key.len()))?;
-    let signature = Signature::<Sha2_128s>::try_from(signature)
-        .map_err(|_| SlhDsaSha2128sError::InvalidSignatureSize(signature.len()))?;
-    public_key
-        .verify(data, &signature)
-        .map_err(|_| SlhDsaSha2128sError::VerifyFailed)
+    verify_under_context(data, signature, public_key, &[])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dashcore::hashes::bitcoin_hashes::{hkdf::Hkdf, sha256};
     use rand::rngs::StdRng;
     use rand::{Rng, SeedableRng};
 
     const SEED: [u8; 32] = [7; 32];
+
+    /// The security parameter `n` of the parameter set: the size of `SK.seed`, of `SK.prf` and
+    /// of `PK.seed`.
+    const N: usize = 16;
+
+    /// The 48 bytes the module documentation says a seed expands into, `SK.seed || SK.prf ||
+    /// PK.seed`, computed here apart from the library: HKDF-SHA256 with no salt and the info
+    /// `SLH-DSA-SHA2-128s`. The tests check the library's key pair against them.
+    fn key_generation_input_from_seed(seed: &[u8; SEED_SIZE]) -> [u8; 3 * N] {
+        let mut key_generation_input = [0u8; 3 * N];
+        Hkdf::<sha256::HashEngine>::new(&[], seed)
+            .expand(b"SLH-DSA-SHA2-128s", &mut key_generation_input)
+            .expect("48 bytes is within the 8,160 bytes HKDF-SHA256 can give");
+        key_generation_input
+    }
 
     #[test]
     fn should_read_only_a_32_byte_private_key_as_a_seed() {
@@ -312,15 +372,17 @@ mod tests {
     /// info:SLH-DSA-SHA2-128s HKDF`, the public key of
     /// `openssl genpkey -algorithm SLH-DSA-SHA2-128s -pkeyopt hexseed:<those 48 bytes>`, and
     /// the double SHA-256 of `openssl pkeyutl -sign -rawin -pkeyopt deterministic:1` over
-    /// `message`. A release of `slh-dsa` that generated or signed differently would make
-    /// wallets disagree with each other and with other implementations of FIPS 205, and one
-    /// that verified differently would fork the chain.
+    /// `message`. A release of `dashcore-crypto`, or of the `slh-dsa` crate under it, that
+    /// generated or signed differently would make wallets disagree with each other and with
+    /// other implementations of FIPS 205, and one that verified differently would fork the
+    /// chain. The expansion is computed here apart from the library, and the public key it
+    /// generates starts with the `PK.seed` of it.
     #[test]
     fn should_keep_the_public_key_and_the_signature_openssl_gives_for_a_seed() {
         use crate::util::hash::hash_double;
 
         assert_eq!(
-            hex::encode(key_generation_input_from_seed(&SEED).as_slice()),
+            hex::encode(key_generation_input_from_seed(&SEED)),
             "bf214c4fdffa96a2dbfb9e2070435350010320803d98f4e556cbc2adf1d7ca37\
              af1fbe5703daa9cbb33c3a269f19df64"
         );
@@ -328,6 +390,10 @@ mod tests {
         assert_eq!(
             hex::encode(&public_key),
             "af1fbe5703daa9cbb33c3a269f19df645c88ea3df50acd75ee36b3b950d7f0e0"
+        );
+        assert_eq!(
+            public_key[..N],
+            key_generation_input_from_seed(&SEED)[2 * N..]
         );
         let signature = sign(b"message", &SEED).expect("expected to sign");
         assert_eq!(
@@ -374,6 +440,114 @@ mod tests {
                     &[filler; PUBLIC_KEY_SIZE]
                 ),
                 Err(SlhDsaSha2128sError::VerifyFailed)
+            );
+        }
+    }
+
+    /// The size of the key is checked before the size of the signature, so a transition that
+    /// is wrong in both ways is refused with the same error it always was.
+    #[test]
+    fn should_check_the_key_size_then_the_signature_size() {
+        let public_key = public_key_from_seed(&SEED);
+        assert_eq!(
+            verify_data_signature(b"message", &[0; 10], &public_key[1..]),
+            Err(SlhDsaSha2128sError::InvalidPublicKeySize(
+                PUBLIC_KEY_SIZE - 1
+            ))
+        );
+        assert_eq!(
+            verify_data_signature(b"message", &[0; 10], &public_key),
+            Err(SlhDsaSha2128sError::InvalidSignatureSize(10))
+        );
+    }
+
+    /// A signature is made under the empty context string and verifies under no other.
+    #[test]
+    fn should_refuse_a_signature_under_another_context_string() {
+        let key_pair = KeyPair::from_seed(&SEED);
+        let public_key = key_pair.public_key();
+        let signature = key_pair.sign(b"message").expect("expected to sign");
+        assert_eq!(
+            verify_under_context(b"message", &signature, &public_key, b"a context"),
+            Err(SlhDsaSha2128sError::VerifyFailed)
+        );
+        let under_a_context = key_pair
+            .sign_under_context(b"message", b"a context")
+            .expect("expected to sign");
+        assert_eq!(
+            verify_data_signature(b"message", &under_a_context, &public_key),
+            Err(SlhDsaSha2128sError::VerifyFailed)
+        );
+        assert_eq!(
+            verify_under_context(b"message", &under_a_context, &public_key, b"a context"),
+            Ok(())
+        );
+    }
+
+    /// The library refuses a context string over 255 bytes with an error of its own. dpp
+    /// reports it as the failed signing or verification it reported before, and still checks
+    /// the sizes first. No caller passes such a context string.
+    #[test]
+    fn should_report_a_context_string_over_255_bytes_as_a_failed_signing_or_verification() {
+        let key_pair = KeyPair::from_seed(&SEED);
+        let public_key = key_pair.public_key();
+        let signature = key_pair.sign(b"message").expect("expected to sign");
+        assert_eq!(
+            key_pair.sign_under_context(b"message", &[0; 256]),
+            Err(SlhDsaSha2128sError::SigningFailed)
+        );
+        assert_eq!(
+            verify_under_context(b"message", &signature, &public_key, &[0; 256]),
+            Err(SlhDsaSha2128sError::VerifyFailed)
+        );
+        assert_eq!(
+            verify_under_context(b"message", &signature[1..], &public_key, &[0; 256]),
+            Err(SlhDsaSha2128sError::InvalidSignatureSize(
+                SIGNATURE_SIZE - 1
+            ))
+        );
+    }
+
+    /// Each error of the library becomes the dpp error a consensus error is built from.
+    #[test]
+    fn should_read_each_library_error_as_the_error_dpp_reports() {
+        for (error, expected) in [
+            (
+                LibraryError::InvalidPublicKeyLength(5),
+                SlhDsaSha2128sError::InvalidPublicKeySize(5),
+            ),
+            (
+                LibraryError::InvalidSignatureLength(6),
+                SlhDsaSha2128sError::InvalidSignatureSize(6),
+            ),
+            (
+                LibraryError::VerificationFailed,
+                SlhDsaSha2128sError::VerifyFailed,
+            ),
+            (
+                LibraryError::KeyGenerationFailed,
+                SlhDsaSha2128sError::SigningFailed,
+            ),
+            (
+                LibraryError::SigningFailed,
+                SlhDsaSha2128sError::SigningFailed,
+            ),
+        ] {
+            assert_eq!(
+                SlhDsaSha2128sError::from_library(error, SlhDsaSha2128sError::VerifyFailed),
+                expected
+            );
+        }
+        for refused_context in [
+            SlhDsaSha2128sError::SigningFailed,
+            SlhDsaSha2128sError::VerifyFailed,
+        ] {
+            assert_eq!(
+                SlhDsaSha2128sError::from_library(
+                    LibraryError::InvalidContextLength(256),
+                    refused_context
+                ),
+                refused_context
             );
         }
     }

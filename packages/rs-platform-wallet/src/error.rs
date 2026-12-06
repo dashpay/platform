@@ -3584,7 +3584,9 @@ mod payment_delivery_tests {
             (E::AccountNotFound(s()), NotSent),
             (
                 E::DashpayAccountBuild {
-                    account_type: key_wallet::AccountType::CoinJoin { index: 0 },
+                    account_type: key_wallet::AccountType::CoinJoin {
+                        index: key_wallet::ChildIndex::ZERO,
+                    },
                     source: key_wallet::Error::KeyError(s()),
                 },
                 NotSent,
