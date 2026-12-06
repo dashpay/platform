@@ -138,7 +138,7 @@ use crate::consensus::basic::token::{
     InvalidTokenDistributionTimeIntervalNotMinuteAlignedError,
     InvalidTokenDistributionTimeIntervalTooShortError, InvalidTokenIdError,
     InvalidTokenNoteTooBigError, InvalidTokenOncePerIdentityDistributionAmountError,
-    InvalidTokenPositionError, MissingDefaultLocalizationError,
+    InvalidTokenPositionError, MissingDefaultLocalizationError, RandomTokenMintNotAllowedError,
     TokenNoteOnlyAllowedWhenProposerError, TokenPricingScheduleEmptyError,
     TokenTransferToOurselfError,
 };
@@ -919,6 +919,11 @@ pub enum BasicError {
     // transition carrying typed definitions can reach (protocol version 16).
     #[error(transparent)]
     DataContractMaxSerializedSizeExceededError(DataContractMaxSerializedSizeExceededError),
+
+    // A token mint asking for a random amount it cannot take: a group action, or one leaving
+    // its recipient to the token's configuration (protocol version 17).
+    #[error(transparent)]
+    RandomTokenMintNotAllowedError(RandomTokenMintNotAllowedError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -1158,16 +1163,14 @@ mod tests {
             )),
             209
         );
-        // A Batch document transition on a private document type (protocol version 15): the
-        // tail of the enum.
+        // A Batch document transition on a private document type (protocol version 15).
         assert_eq!(
             discriminant_of(BasicError::DocumentTypePrivateError(
                 DocumentTypePrivateError::new(Identifier::from([1; 32]), "entry".to_string())
             )),
             210
         );
-        // A `PrivateDocumentCreateFromShieldedPool`'s entries (protocol version 15): the tail
-        // of the enum.
+        // A `PrivateDocumentCreateFromShieldedPool`'s entries (protocol version 15).
         assert_eq!(
             discriminant_of(BasicError::InvalidPrivateDocumentEntryCountError(
                 InvalidPrivateDocumentEntryCountError::new(17, 16)
@@ -1210,12 +1213,22 @@ mod tests {
             215
         );
         // A contract over the size Drive stores a contract at, in schema form (protocol
-        // version 16): the tail of the enum.
+        // version 16).
         assert_eq!(
             discriminant_of(BasicError::DataContractMaxSerializedSizeExceededError(
                 DataContractMaxSerializedSizeExceededError::new(65_001, 65_000)
             )),
             216
+        );
+        // A token mint refusing a random amount (protocol version 17): the tail of the enum.
+        assert_eq!(
+            discriminant_of(BasicError::RandomTokenMintNotAllowedError(
+                RandomTokenMintNotAllowedError::new(
+                    Identifier::from([1; 32]),
+                    "reason".to_string()
+                )
+            )),
+            217
         );
     }
 
