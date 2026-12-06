@@ -119,9 +119,10 @@ extension PlatformWalletManager {
     ///     empty or multi-recipient lists). Each recipient's
     ///     `credits` becomes the Orchard `value_balance` for that
     ///     output.
-    ///   - surplusOutput: Optional platform address (raw 21-byte
-    ///     `PlatformAddress` storage bytes: 1-byte variant tag +
-    ///     20-byte hash) to receive the asset-lock surplus
+    ///   - surplusOutput: Optional platform address (raw
+    ///     `PlatformAddress` storage bytes: the variant tag and the
+    ///     hash, 21 bytes for a P2PKH or P2SH address and 33 for a
+    ///     P2PQKH or P2PQSH one) to receive the asset-lock surplus
     ///     (`lock_value − shield_amount − pool_fee`). Pass `nil` for
     ///     none. In today's single-recipient "remainder" flow the
     ///     surplus is structurally zero (the recipient receives
@@ -556,9 +557,9 @@ extension PlatformWalletManager {
     /// surplus output". A non-nil value is pinned for the call via
     /// `withUnsafeBytes` so the pointer is valid for the duration of
     /// `body`. The FFI expects raw `PlatformAddress` storage bytes
-    /// (1-byte variant tag + 20-byte hash); it validates the encoding
-    /// and returns an error for malformed input, so no length check is
-    /// duplicated here.
+    /// (the variant tag and the hash, 21 or 33 bytes); it decodes them
+    /// exactly and returns an error for malformed input, so no length
+    /// check is duplicated here.
     ///
     /// `nonisolated` because `PlatformWalletManager` is
     /// `@MainActor`-isolated by default and the call sites run inside

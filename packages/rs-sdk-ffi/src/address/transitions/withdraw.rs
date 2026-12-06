@@ -21,8 +21,8 @@ use std::str::FromStr;
 use super::transfer::AddressSigner;
 use crate::sdk::SDKWrapper;
 use crate::types::{
-    DashSDKAddressInfoEntry, DashSDKAddressInfoMap, DashSDKAddressTransferInput, DashSDKPooling,
-    SDKHandle,
+    DashSDKAddressInfoEntry, DashSDKAddressInfoMap, DashSDKAddressTransferInput,
+    DashSDKAddressTransferOutput, DashSDKPooling, SDKHandle,
 };
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, FFIError};
 
@@ -48,6 +48,11 @@ impl From<DashSDKPooling> for Pooling {
 /// - `fee_from_input_index`: Which input index to deduct fees from (0-based, max 65535)
 /// - `change_address`: Optional change address (Platform address bytes, null if not used)
 /// - `change_address_len`: Length of change address bytes (0 if not used)
+///
+/// A change address is paid zero credits, an amount the protocol refuses as
+/// below the minimum output: a change output needs its amount, which this
+/// entry point cannot carry. Pass one through
+/// [`dash_sdk_address_withdraw_funds_with_change_output`].
 ///
 /// # Returns
 /// DashSDKResult with data_type = AddressInfoMap containing updated address balances
@@ -83,8 +88,7 @@ pub unsafe extern "C" fn dash_sdk_address_withdraw_funds(
             core_fee_per_byte,
             pooling,
             fee_from_input_index,
-            change_address,
-            change_address_len,
+            || decode_change_address(change_address, change_address_len),
         )
     }));
 
@@ -106,6 +110,120 @@ pub unsafe extern "C" fn dash_sdk_address_withdraw_funds(
     }
 }
 
+/// Withdraw credits from Platform addresses to a Core (L1) address, with a
+/// change output that carries its amount.
+///
+/// Identical to [`dash_sdk_address_withdraw_funds`] except for the change:
+/// `change_output` is null for no change, or points to one
+/// [`DashSDKAddressTransferOutput`] naming the change address (its storage
+/// bytes, of any address type) and the credits it receives. The withdrawal
+/// sends to Core what the inputs give, less that change and the fees. The
+/// address is decoded exactly, and an output with no address bytes is
+/// refused rather than read as no change. The amount is the protocol's to
+/// judge (at least its minimum output), and from protocol version 16 only a
+/// P2PQKH or P2PQSH address may receive change.
+///
+/// # Safety
+/// As [`dash_sdk_address_withdraw_funds`], and `change_output`, when
+/// non-null, must point to one valid [`DashSDKAddressTransferOutput`] whose
+/// address bytes are readable for their length for the duration of the
+/// call.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn dash_sdk_address_withdraw_funds_with_change_output(
+    sdk_handle: *const SDKHandle,
+    inputs: *const DashSDKAddressTransferInput,
+    inputs_count: usize,
+    core_address: *const c_char,
+    core_fee_per_byte: u32,
+    pooling: DashSDKPooling,
+    fee_from_input_index: u16,
+    change_output: *const DashSDKAddressTransferOutput,
+) -> DashSDKResult {
+    // catch_unwind as on `dash_sdk_address_withdraw_funds`.
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        dash_sdk_address_withdraw_funds_inner(
+            sdk_handle,
+            inputs,
+            inputs_count,
+            core_address,
+            core_fee_per_byte,
+            pooling,
+            fee_from_input_index,
+            || decode_change_output(change_output),
+        )
+    }));
+
+    match result {
+        Ok(result) => result,
+        Err(panic_info) => {
+            let panic_message = if let Some(s) = panic_info.downcast_ref::<&str>() {
+                s.to_string()
+            } else if let Some(s) = panic_info.downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "Unknown panic occurred during address withdrawal".to_string()
+            };
+            DashSDKResult::error(DashSDKError::new(
+                DashSDKErrorCode::InternalError,
+                format!("Panic during address withdrawal: {}", panic_message),
+            ))
+        }
+    }
+}
+
+/// The change of [`dash_sdk_address_withdraw_funds`]: a null pointer or a
+/// zero length is no change, and an address is paid zero credits. A
+/// malformed address is refused with the message the export reports as
+/// `InvalidParameter`.
+///
+/// # Safety
+/// `change_address` must be null or point to `change_address_len` readable
+/// bytes.
+unsafe fn decode_change_address(
+    change_address: *const u8,
+    change_address_len: usize,
+) -> Result<Option<(PlatformAddress, Credits)>, String> {
+    if change_address.is_null() || change_address_len == 0 {
+        return Ok(None);
+    }
+    let change_bytes = std::slice::from_raw_parts(change_address, change_address_len);
+    // Exact: the change address is paid, so bytes past it are refused, not dropped.
+    let address = PlatformAddress::from_bytes_exact(change_bytes)
+        .map_err(|e| format!("Failed to parse change address: {}", e))?;
+    // This entry point carries no amount, and zero is no "compute the
+    // change" sentinel: the protocol refuses it as below the minimum output.
+    Ok(Some((address, 0)))
+}
+
+/// The change of [`dash_sdk_address_withdraw_funds_with_change_output`]: a
+/// null pointer is no change; an output is its address, decoded exactly, and
+/// its amount. An output with no address bytes is refused, as is a malformed
+/// address, with the message the export reports as `InvalidParameter`.
+///
+/// # Safety
+/// `change_output` must be null or point to one valid
+/// [`DashSDKAddressTransferOutput`] whose address bytes are readable for
+/// their length.
+unsafe fn decode_change_output(
+    change_output: *const DashSDKAddressTransferOutput,
+) -> Result<Option<(PlatformAddress, Credits)>, String> {
+    let Some(output) = change_output.as_ref() else {
+        return Ok(None);
+    };
+    if output.address.is_null() || output.address_len == 0 {
+        return Err("Change output has null or empty address".to_string());
+    }
+    let change_bytes = std::slice::from_raw_parts(output.address, output.address_len);
+    // Exact: the change address is paid, so bytes past it are refused, not dropped.
+    let address = PlatformAddress::from_bytes_exact(change_bytes)
+        .map_err(|e| format!("Failed to parse change address: {}", e))?;
+    Ok(Some((address, output.amount)))
+}
+
+/// Body of the withdrawal exports; `decode_change` marshals the export's
+/// change into the output the SDK takes, or gives the `InvalidParameter`
+/// message refusing it.
 #[allow(clippy::too_many_arguments)]
 unsafe fn dash_sdk_address_withdraw_funds_inner(
     sdk_handle: *const SDKHandle,
@@ -115,8 +233,7 @@ unsafe fn dash_sdk_address_withdraw_funds_inner(
     core_fee_per_byte: u32,
     pooling: DashSDKPooling,
     fee_from_input_index: u16,
-    change_address: *const u8,
-    change_address_len: usize,
+    decode_change: impl FnOnce() -> Result<Option<(PlatformAddress, Credits)>, String>,
 ) -> DashSDKResult {
     // Validate parameters
     if sdk_handle.is_null() {
@@ -228,26 +345,16 @@ unsafe fn dash_sdk_address_withdraw_funds_inner(
         input_map.insert(address, input.amount);
     }
 
-    // Parse optional change address
-    let change_output: Option<(PlatformAddress, Credits)> =
-        if !change_address.is_null() && change_address_len > 0 {
-            let change_bytes = std::slice::from_raw_parts(change_address, change_address_len);
-            match PlatformAddress::from_bytes_exact(change_bytes) {
-                Ok(addr) => {
-                    // For change output, we don't know the amount upfront (it's calculated by the SDK)
-                    // So we pass 0 and let the SDK calculate it
-                    Some((addr, 0))
-                }
-                Err(e) => {
-                    return DashSDKResult::error(DashSDKError::new(
-                        DashSDKErrorCode::InvalidParameter,
-                        format!("Failed to parse change address: {}", e),
-                    ))
-                }
-            }
-        } else {
-            None
-        };
+    // Parse the optional change output
+    let change_output = match decode_change() {
+        Ok(change_output) => change_output,
+        Err(message) => {
+            return DashSDKResult::error(DashSDKError::new(
+                DashSDKErrorCode::InvalidParameter,
+                message,
+            ))
+        }
+    };
 
     // Create fee strategy: deduct from specified input
     let fee_strategy: AddressFundsFeeStrategy = vec![AddressFundsFeeStrategyStep::DeductFromInput(
@@ -322,5 +429,144 @@ unsafe fn dash_sdk_address_withdraw_funds_inner(
     match result {
         Ok(map) => DashSDKResult::success_address_info_map(map),
         Err(e) => DashSDKResult::error(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::dash_sdk_error_free;
+    use crate::test_utils::test_utils::{
+        create_mock_sdk_handle_at_latest_version, destroy_mock_sdk_handle,
+    };
+    use std::ffi::CString;
+
+    fn output(address: &[u8], amount: Credits) -> DashSDKAddressTransferOutput {
+        DashSDKAddressTransferOutput {
+            address: address.as_ptr(),
+            address_len: address.len(),
+            amount,
+        }
+    }
+
+    /// The change output carries its amount to the SDK: a P2PQKH change
+    /// decodes with the credits it was given, not with zero, and no output is
+    /// no change.
+    #[test]
+    fn should_decode_a_change_output_with_its_amount() {
+        let p2pqkh = PlatformAddress::P2pqkh([0x22; 32]);
+        let bytes = p2pqkh.to_bytes();
+        let change = output(&bytes, 600_000);
+        let decoded = unsafe { decode_change_output(&change) }.expect("a valid change output");
+        assert_eq!(decoded, Some((p2pqkh, 600_000)));
+
+        let none = unsafe { decode_change_output(std::ptr::null()) }.expect("no change");
+        assert_eq!(none, None);
+    }
+
+    /// A present change output with no address bytes is refused, not read as
+    /// no change; so is one whose bytes are no address.
+    #[test]
+    fn should_refuse_an_empty_or_malformed_change_output() {
+        let p2pqkh = PlatformAddress::P2pqkh([0x22; 32]).to_bytes();
+        for (case, change) in [
+            (
+                "a null address",
+                DashSDKAddressTransferOutput {
+                    address: std::ptr::null(),
+                    address_len: 0,
+                    amount: 600_000,
+                },
+            ),
+            (
+                "a zero length",
+                DashSDKAddressTransferOutput {
+                    address: p2pqkh.as_ptr(),
+                    address_len: 0,
+                    amount: 600_000,
+                },
+            ),
+            ("a short P2PQKH", output(&p2pqkh[..21], 600_000)),
+        ] {
+            let error = unsafe { decode_change_output(&change) }
+                .expect_err(&format!("{case} must be refused"));
+            let expected = if change.address_len == 0 {
+                "Change output has null or empty address"
+            } else {
+                "Failed to parse change address"
+            };
+            assert!(error.starts_with(expected), "{case}: {error}");
+        }
+    }
+
+    /// The fixed-width export has no amount to carry: its change address is
+    /// still paid zero, the amount the protocol refuses.
+    #[test]
+    fn should_keep_paying_the_fixed_width_change_address_zero() {
+        let p2pqkh = PlatformAddress::P2pqkh([0x22; 32]);
+        let bytes = p2pqkh.to_bytes();
+        let decoded = unsafe { decode_change_address(bytes.as_ptr(), bytes.len()) }
+            .expect("a valid change address");
+        assert_eq!(decoded, Some((p2pqkh, 0)));
+        let none = unsafe { decode_change_address(bytes.as_ptr(), 0) }.expect("no change");
+        assert_eq!(none, None);
+    }
+
+    fn withdraw_with_change(
+        change: *const DashSDKAddressTransferOutput,
+    ) -> (DashSDKErrorCode, String) {
+        let handle = create_mock_sdk_handle_at_latest_version();
+        let input_address = PlatformAddress::P2pkh([0x11; 20]).to_bytes();
+        let private_key = [0x11u8; 32];
+        let inputs = [DashSDKAddressTransferInput {
+            address: input_address.as_ptr(),
+            address_len: input_address.len(),
+            amount: 10_000_000,
+            nonce: 0,
+            private_key: private_key.as_ptr(),
+        }];
+        let core_address = CString::new("yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt").expect("C string");
+        let result = unsafe {
+            dash_sdk_address_withdraw_funds_with_change_output(
+                handle,
+                inputs.as_ptr(),
+                inputs.len(),
+                core_address.as_ptr(),
+                1,
+                DashSDKPooling::Never,
+                0,
+                change,
+            )
+        };
+        destroy_mock_sdk_handle(handle);
+        assert!(
+            !result.error.is_null(),
+            "the mock SDK cannot complete a withdrawal"
+        );
+        let error = unsafe { &*result.error };
+        let code = error.code;
+        let message = unsafe { std::ffi::CStr::from_ptr(error.message) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { dash_sdk_error_free(result.error) };
+        (code, message)
+    }
+
+    /// Through the export: a P2PQKH change output passes the marshalling
+    /// and the withdrawal goes on to fetch the inputs' nonces (which the mock
+    /// SDK, holding no expectation, fails), while an empty one is refused at
+    /// the boundary.
+    #[test]
+    fn should_take_a_change_output_through_the_export() {
+        let p2pqkh = PlatformAddress::P2pqkh([0x22; 32]).to_bytes();
+        let change = output(&p2pqkh, 600_000);
+        let (code, message) = withdraw_with_change(&change);
+        assert_ne!(code, DashSDKErrorCode::InvalidParameter, "{message}");
+        assert!(message.contains("GetAddressesInfosRequest"), "{message}");
+
+        let empty = output(&[], 600_000);
+        let (code, message) = withdraw_with_change(&empty);
+        assert_eq!(code, DashSDKErrorCode::InvalidParameter, "{message}");
+        assert!(message.contains("null or empty address"), "{message}");
     }
 }

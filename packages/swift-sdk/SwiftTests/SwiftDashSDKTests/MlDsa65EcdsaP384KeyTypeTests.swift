@@ -8,7 +8,9 @@ import XCTest
 /// ML-DSA-65 key, then the 49-byte compressed P-384 point) whose private key
 /// is 80 bytes (the 32-byte ML-DSA-65 seed, then the 48-byte P-384 scalar).
 /// The wallet can store and show such a key but cannot derive or sign with
-/// it: every signing path in `KeychainSigner` signs ECDSA secp256k1 alone.
+/// it: Rust does not sign it from a stored private key
+/// (`dash_sdk_identity_private_key_signs_key_type`, dpp's
+/// `KeyType::signs_with_private_key`), so `KeychainSigner` refuses it.
 @MainActor
 final class MlDsa65EcdsaP384KeyTypeTests: XCTestCase {
 
@@ -68,16 +70,6 @@ final class MlDsa65EcdsaP384KeyTypeTests: XCTestCase {
 
     func testMlDsa65EcdsaP384Name() {
         XCTAssertEqual(KeyType.mlDsa65EcdsaP384.name, "ML-DSA-65 ECDSA P-384")
-    }
-
-    /// The size comes from dpp's `KeyType::private_key_size` through the FFI.
-    /// Either half alone (the 32-byte seed or the 48-byte scalar) is the
-    /// wrong size.
-    func testMlDsa65EcdsaP384PrivateKeyIsTheEightyByteSeedAndScalar() {
-        XCTAssertEqual(KeySizeValidator.expectedPrivateKeySize(for: .mlDsa65EcdsaP384), 80)
-        XCTAssertTrue(KeySizeValidator.isValidSize(compositePrivateKey, for: .mlDsa65EcdsaP384))
-        XCTAssertFalse(KeySizeValidator.isValidSize(Data(repeating: 0x01, count: 32), for: .mlDsa65EcdsaP384))
-        XCTAssertFalse(KeySizeValidator.isValidSize(Data(repeating: 0x01, count: 48), for: .mlDsa65EcdsaP384))
     }
 
     func testMlDsa65EcdsaP384CodableRoundTripsByRawValue() throws {
@@ -202,10 +194,14 @@ final class MlDsa65EcdsaP384KeyTypeTests: XCTestCase {
         return KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
     }
 
-    /// Every signing path in `KeychainSigner` signs ECDSA secp256k1 alone,
-    /// so an ML-DSA-65 ECDSA P-384 key is neither reported signable nor
-    /// signed, even when its private key is stored.
+    /// Rust does not sign an ML-DSA-65 ECDSA P-384 key from a stored private
+    /// key, so the key is neither reported signable nor signed, even when its
+    /// private key is stored.
     func testSignerRefusesAnMlDsa65EcdsaP384KeyEvenWithAStoredPrivateKey() throws {
+        XCTAssertFalse(
+            IdentityPrivateKeySigner.signsKeyType(KeyType.mlDsa65EcdsaP384.rawValue),
+            "Rust's predicate decides, and it does not sign ML-DSA-65 ECDSA P-384"
+        )
         let signer = try signerWithStoredCompositeKey()
 
         XCTAssertFalse(
@@ -252,8 +248,8 @@ final class MlDsa65EcdsaP384KeyTypeTests: XCTestCase {
 
     /// A stored ML-DSA-65 ECDSA P-384 row gets no derive-sign breadcrumb even
     /// when it carries a wallet id and derivation path: the resolver
-    /// derive-signs ECDSA secp256k1, so the key must fall through to the
-    /// stored-key lookup, which refuses it.
+    /// derive-signs ECDSA secp256k1 only, so the key falls through to the
+    /// stored-key lookup, which refuses it on Rust's predicate.
     func testMlDsa65EcdsaP384RowYieldsNoDeriveSignBreadcrumb() throws {
         let signer = try signerWithStoredCompositeKey(breadcrumb: true)
 

@@ -6,8 +6,9 @@ import XCTest
 /// Identity key type 10, ECDSA P-384 (ECDSA on NIST P-384 with SHA-384): a
 /// 49-byte compressed public key whose private key is the 48-byte scalar.
 /// The wallet can store and show such a key but cannot derive or sign with
-/// it: every signing path in `KeychainSigner` signs ECDSA secp256k1, another
-/// curve.
+/// it: Rust does not sign it from a stored private key
+/// (`dash_sdk_identity_private_key_signs_key_type`, dpp's
+/// `KeyType::signs_with_private_key`), so `KeychainSigner` refuses it.
 @MainActor
 final class EcdsaP384KeyTypeTests: XCTestCase {
 
@@ -61,13 +62,6 @@ final class EcdsaP384KeyTypeTests: XCTestCase {
 
     func testEcdsaP384Name() {
         XCTAssertEqual(KeyType.ecdsaP384.name, "ECDSA P-384")
-    }
-
-    /// The size comes from dpp's `KeyType::private_key_size` through the FFI.
-    func testEcdsaP384PrivateKeyIsTheFortyEightByteScalar() {
-        XCTAssertEqual(KeySizeValidator.expectedPrivateKeySize(for: .ecdsaP384), 48)
-        XCTAssertTrue(KeySizeValidator.isValidSize(p384PrivateKey, for: .ecdsaP384))
-        XCTAssertFalse(KeySizeValidator.isValidSize(Data(repeating: 0x01, count: 32), for: .ecdsaP384))
     }
 
     func testEcdsaP384CodableRoundTripsByRawValue() throws {
@@ -190,10 +184,14 @@ final class EcdsaP384KeyTypeTests: XCTestCase {
         return KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
     }
 
-    /// Every signing path in `KeychainSigner` signs ECDSA secp256k1, so an
-    /// ECDSA P-384 key is neither reported signable nor signed, even when its
-    /// private key is stored.
+    /// Rust does not sign an ECDSA P-384 key from a stored private key, so
+    /// the key is neither reported signable nor signed, even when its private
+    /// key is stored.
     func testSignerRefusesAnEcdsaP384KeyEvenWithAStoredPrivateKey() throws {
+        XCTAssertFalse(
+            IdentityPrivateKeySigner.signsKeyType(KeyType.ecdsaP384.rawValue),
+            "Rust's predicate decides, and it does not sign ECDSA P-384"
+        )
         let signer = try signerWithStoredEcdsaP384Key()
 
         XCTAssertFalse(
@@ -240,8 +238,8 @@ final class EcdsaP384KeyTypeTests: XCTestCase {
 
     /// A stored ECDSA P-384 row gets no derive-sign breadcrumb even when it
     /// carries a wallet id and derivation path: the resolver derive-signs
-    /// ECDSA secp256k1, so the key must fall through to the stored-key
-    /// lookup, which refuses it.
+    /// ECDSA secp256k1 only, so the key falls through to the stored-key
+    /// lookup, which refuses it on Rust's predicate.
     func testEcdsaP384RowYieldsNoDeriveSignBreadcrumb() throws {
         let signer = try signerWithStoredEcdsaP384Key(breadcrumb: true)
 

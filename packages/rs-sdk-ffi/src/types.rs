@@ -397,7 +397,8 @@ pub struct DashSDKCompactedBalanceChanges {
 /// Input entry for address transfer (address with amount and private key)
 #[repr(C)]
 pub struct DashSDKAddressTransferInput {
-    /// Address bytes (variable length, typically 21 bytes: 1 type + 20 hash)
+    /// Address bytes: the `PlatformAddress` storage form (type byte + hash),
+    /// 21 bytes for the P2PKH addresses these ECDSA keys sign for
     pub address: *const u8,
     /// Length of address bytes
     pub address_len: usize,
@@ -412,7 +413,10 @@ pub struct DashSDKAddressTransferInput {
 /// Output entry for address transfer (address with amount)
 #[repr(C)]
 pub struct DashSDKAddressTransferOutput {
-    /// Address bytes (variable length, typically 21 bytes: 1 type + 20 hash)
+    /// Address bytes: the `PlatformAddress` storage form (type byte + hash),
+    /// 21 bytes for a P2PKH or P2SH address and 33 for a P2PQKH or P2PQSH
+    /// one. Decoded exactly: bytes past the address are refused. From
+    /// protocol version 16 only a P2PQKH or P2PQSH address may be credited.
     pub address: *const u8,
     /// Length of address bytes
     pub address_len: usize,
