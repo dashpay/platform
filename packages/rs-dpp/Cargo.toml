@@ -144,6 +144,9 @@ ignored = [
 ]
 
 [features]
+# `dashcore-crypto` used to be an optional dependency, which gave dpp a feature of that name.
+# It is always on now; the feature stays, empty, so a manifest that still asks for it resolves.
+dashcore-crypto = []
 default = ["state-transitions"]
 core_bincode = ["dashcore/bincode"]
 core_verification = ["dashcore/message_verification", "dep:blst"]
