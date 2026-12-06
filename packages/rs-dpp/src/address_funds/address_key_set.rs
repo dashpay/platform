@@ -842,8 +842,10 @@ mod tests {
             .max_p2pqsh_keys
             .expect("expected a limit at the latest version");
         let many: Vec<(KeyType, u8)> = (1..=max_keys).map(|seed| (ML_DSA, seed)).collect();
-        // A set, and the keys that sign its smallest witness.
-        let cases: Vec<(u8, Vec<(KeyType, u8)>, Vec<usize>)> = vec![
+        /// A threshold, the keys of a set by type and seed, and the positions of the keys
+        /// that sign its smallest witness.
+        type Case = (u8, Vec<(KeyType, u8)>, Vec<usize>);
+        let cases: Vec<Case> = vec![
             (1, vec![(ML_DSA, 1)], vec![0]),
             (2, vec![(ML_DSA, 1), (ML_DSA, 2), (ML_DSA, 3)], vec![0, 1]),
             (1, vec![(SLH_DSA, 1), (ML_DSA, 2)], vec![1]),
