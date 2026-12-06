@@ -14,6 +14,7 @@ pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
     credit_pool_nullifier_backfill_batch_size: 0,
     estimated_contract_max_serialized_size: 16384,
     max_field_value_size: 5120, //5 KiB
+    max_elected_moderated_field_value_size: None,
     // Use the protocol's existing data-contract schema-depth ceiling as the conservative
     // instance budget, bounding pre-schema work well above known document requirements.
     max_document_value_depth: Some(256),
