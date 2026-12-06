@@ -148,4 +148,67 @@ mod tests {
             .expect("validation")
             .is_valid());
     }
+
+    /// `dpp::withdrawal::preflight_identity_withdrawal`, which clients run before signing,
+    /// reports the same first error as this validation for every protocol version that
+    /// validates the structure, across amounts and rates around each floor and cap.
+    #[test]
+    fn should_agree_with_the_client_preflight_on_every_protocol_version() {
+        use dpp::version::PLATFORM_VERSIONS;
+        use dpp::withdrawal::{min_withdrawal_amount_with_core_fee, preflight_identity_withdrawal};
+
+        let mut generation_2_versions = 0;
+        for platform_version in PLATFORM_VERSIONS {
+            if !matches!(
+                platform_version
+                    .drive_abci
+                    .validation_and_processing
+                    .state_transitions
+                    .identity_credit_withdrawal_state_transition
+                    .basic_structure,
+                Some(1) | Some(2)
+            ) {
+                continue;
+            }
+            if platform_version
+                .drive_abci
+                .validation_and_processing
+                .state_transitions
+                .identity_credit_withdrawal_state_transition
+                .basic_structure
+                == Some(2)
+            {
+                generation_2_versions += 1;
+            }
+            let limits = &platform_version.system_limits;
+            for core_fee_per_byte in [1, 4, 89, 144, 6_765, 10_946] {
+                let with_fee =
+                    min_withdrawal_amount_with_core_fee(core_fee_per_byte, platform_version);
+                for amount in [
+                    limits.min_withdrawal_amount - 1,
+                    limits.min_withdrawal_amount,
+                    with_fee - 1,
+                    with_fee,
+                    limits.max_withdrawal_amount,
+                    limits.max_withdrawal_amount + 1,
+                ] {
+                    let node = transition(amount, core_fee_per_byte)
+                        .validate_basic_structure(Network::Testnet, platform_version)
+                        .expect("validation");
+                    let client =
+                        preflight_identity_withdrawal(amount, core_fee_per_byte, platform_version);
+                    assert_eq!(
+                        node.errors.first(),
+                        client.errors.first(),
+                        "protocol version {}, amount {amount}, rate {core_fee_per_byte}",
+                        platform_version.protocol_version
+                    );
+                }
+            }
+        }
+        assert!(
+            generation_2_versions > 0,
+            "no protocol version deducts the Core fee"
+        );
+    }
 }

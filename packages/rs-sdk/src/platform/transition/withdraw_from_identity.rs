@@ -16,7 +16,7 @@ use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
 };
 use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
-use dpp::withdrawal::Pooling;
+use dpp::withdrawal::{preflight_identity_withdrawal, Pooling};
 
 #[async_trait::async_trait]
 pub trait WithdrawFromIdentity {
@@ -93,6 +93,12 @@ impl WithdrawFromIdentityWithMetadata for Identity {
         signer: S,
         settings: Option<PutSettings>,
     ) -> Result<(u64, ResponseMetadata), Error> {
+        let core_fee_per_byte = core_fee_per_byte.unwrap_or(DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE);
+        // Refuse an amount or rate the node would reject before bumping the nonce or signing.
+        let preflight = preflight_identity_withdrawal(amount, core_fee_per_byte, sdk.version());
+        if !preflight.is_valid() {
+            return Err(preflight.into());
+        }
         let new_identity_nonce = sdk.get_identity_nonce(self.id(), true, settings).await?;
         let script = address.map(|address| CoreScript::new(address.script_pubkey()));
         let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
@@ -101,7 +107,7 @@ impl WithdrawFromIdentityWithMetadata for Identity {
             script,
             amount,
             Pooling::Never,
-            core_fee_per_byte.unwrap_or(DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE),
+            core_fee_per_byte,
             user_fee_increase.unwrap_or_default(),
             signer,
             signing_withdrawal_key_to_use,
@@ -137,10 +143,14 @@ mod core_fee_tests {
         broadcast_count, expect_refused_broadcast, CountingSigner, PutFixture,
     };
     use crate::SdkBuilder;
+    use dpp::consensus::basic::BasicError;
+    use dpp::consensus::ConsensusError;
     use dpp::dashcore::{Network, PubkeyHash, ScriptBuf};
     use dpp::identity::accessors::IdentitySettersV0;
     use dpp::prelude::Identifier;
     use dpp::version::PlatformVersion;
+    use dpp::withdrawal::min_withdrawal_amount_with_core_fee;
+    use dpp::ProtocolError;
     use drive_proof_verifier::types::IdentityNonceFetcher;
 
     const AMOUNT: u64 = 1_000_000_000;
@@ -180,7 +190,11 @@ mod core_fee_tests {
     /// Withdraws through the public `Identity::withdraw` with `requested` and
     /// checks the broadcast carried exactly the transition signed at
     /// `expected_rate`: the mock answers only that request.
-    async fn assert_withdrawal_submits_rate(requested: Option<u32>, expected_rate: u32) {
+    async fn assert_withdrawal_submits_rate(
+        amount: u64,
+        requested: Option<u32>,
+        expected_rate: u32,
+    ) {
         let (identity, key) = identity_with_transfer_key();
 
         let planning_sdk = sdk_with_nonce(&identity).await;
@@ -191,7 +205,7 @@ mod core_fee_tests {
         let expected = IdentityCreditWithdrawalTransition::try_from_identity(
             &identity,
             Some(CoreScript::new(address().script_pubkey())),
-            AMOUNT,
+            amount,
             Pooling::Never,
             expected_rate,
             0,
@@ -213,7 +227,7 @@ mod core_fee_tests {
             .withdraw(
                 &sdk,
                 Some(address()),
-                AMOUNT,
+                amount,
                 requested,
                 Some(&key),
                 CountingSigner::default(),
@@ -231,11 +245,60 @@ mod core_fee_tests {
 
     #[tokio::test]
     async fn should_submit_the_default_core_fee_rate_when_none_is_given() {
-        assert_withdrawal_submits_rate(None, DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE).await;
+        assert_withdrawal_submits_rate(AMOUNT, None, DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE).await;
     }
 
     #[tokio::test]
     async fn should_submit_an_explicit_core_fee_rate() {
-        assert_withdrawal_submits_rate(Some(1), 1).await;
+        assert_withdrawal_submits_rate(AMOUNT, Some(1), 1).await;
+    }
+
+    /// 20,000,000 credits clears the protocol version 14 minimum at 1 duff/byte
+    /// (1,190,000 credits) but not at the default rate (28,360,000 credits).
+    const SMALL_AMOUNT: u64 = 20_000_000;
+
+    #[tokio::test]
+    async fn should_submit_a_small_amount_at_an_explicit_low_rate() {
+        assert_withdrawal_submits_rate(SMALL_AMOUNT, Some(1), 1).await;
+    }
+
+    #[tokio::test]
+    async fn should_refuse_an_amount_below_the_minimum_before_signing() {
+        let (identity, key) = identity_with_transfer_key();
+        // No nonce expectation: a withdrawal that reached the nonce fetch (and the
+        // signing after it) would fail with a different error than the amount
+        // refusal, so this error shows it was refused before either.
+        let sdk = SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .unwrap();
+        let result = identity
+            .withdraw(
+                &sdk,
+                Some(address()),
+                SMALL_AMOUNT,
+                None,
+                Some(&key),
+                CountingSigner::default(),
+                PutFixture::settings(),
+            )
+            .await;
+        let minimum = min_withdrawal_amount_with_core_fee(
+            DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
+            PlatformVersion::latest(),
+        );
+        assert!(
+            matches!(
+                &result,
+                Err(Error::Protocol(ProtocolError::ConsensusError(error)))
+                    if matches!(
+                        error.as_ref(),
+                        ConsensusError::BasicError(
+                            BasicError::InvalidIdentityCreditWithdrawalTransitionAmountError(error)
+                        ) if error.min_amount() == minimum
+                    )
+            ),
+            "expected the amount refusal with a minimum of {minimum}: {result:?}"
+        );
     }
 }
