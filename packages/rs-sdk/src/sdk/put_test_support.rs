@@ -191,3 +191,34 @@ impl PutFixture {
         }
     }
 }
+
+/// Makes the mock DAPI refuse `request` with a plain (not possibly accepted)
+/// "mempool is full" error, the one answer that ends a submission without a
+/// result wait. Any other broadcast finds no expectation.
+pub(crate) async fn expect_refused_broadcast(sdk: &Sdk, request: &BroadcastStateTransitionRequest) {
+    let SdkInstance::Mock { dapi, .. } = &sdk.inner else {
+        unreachable!()
+    };
+    dapi.lock()
+        .await
+        .expect(
+            request,
+            &Err(ExecutionError {
+                possibly_accepted: false,
+                inner: DapiClientError::Transport(TransportError::Grpc(
+                    Status::resource_exhausted("mempool is full"),
+                )),
+                address: None,
+                retries: 0,
+            }),
+        )
+        .unwrap();
+}
+
+/// How many times the mock DAPI received `request`.
+pub(crate) async fn broadcast_count(sdk: &Sdk, request: &BroadcastStateTransitionRequest) -> usize {
+    let SdkInstance::Mock { dapi, .. } = &sdk.inner else {
+        unreachable!()
+    };
+    dapi.lock().await.request_count(request)
+}
