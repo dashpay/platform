@@ -253,7 +253,7 @@ impl BatchTransitionActionV0 {
                 ) => Some(fill_ask.credits()),
                 BatchedTransitionAction::TokenAction(
                     // The credits an offer moves from the buyer's balance into escrow, refused
-                    // unpaid before protocol version 16 like a fill.
+                    // unpaid before protocol version 17 like a fill.
                     TokenTransitionAction::PlaceBidAction(place_bid),
                 ) => Some(place_bid.escrow()),
                 _ => None,
