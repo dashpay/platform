@@ -37,7 +37,12 @@ use std::time::Duration;
 
 use crate::changeset::ShieldedRecipientRaw;
 use dashcore::OutPoint;
+use dpp::address_funds::{validate_credited_address_types, PlatformAddress};
+use dpp::consensus::basic::state_transition::StateTransitionNotActiveError;
 use dpp::prelude::AssetLockProof;
+use dpp::state_transition::StateTransitionType;
+use dpp::validation::SimpleConsensusValidationResult;
+use dpp::version::{PlatformVersion, PLATFORM_VERSIONS};
 use key_wallet::bip32::DerivationPath;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
@@ -50,6 +55,7 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::error::{is_asset_lock_already_consumed, sdk_payment_delivery, PlatformWalletError};
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::asset_lock::AssetLockOperationContext;
+use crate::wallet::platform_addresses::funds_address_type;
 use crate::PaymentDelivery;
 
 use super::build::{AssetLockBuildAmount, AssetLockBuiltObserver};
@@ -240,6 +246,24 @@ pub enum AssetLockFunding {
     },
 }
 
+impl AssetLockFunding {
+    /// `error`, refusing a request before this funding was resolved, with the delivery class
+    /// that fits it: for a lock the call would build (every variant but
+    /// [`Self::FromExistingAssetLock`]) nothing was built or sent, so it is
+    /// [`PlatformWalletError::RefusedBeforeDispatch`] (`NotSent`); a resumed lock may have been
+    /// sent or used by an earlier attempt, so its refusal keeps its own, conservative class,
+    /// and is never `NotSent` ([`PlatformWalletError::after_dispatch`]): this attempt not
+    /// sending proves nothing about the earlier ones. The lock stays tracked as it was.
+    pub(crate) fn refused_before_funding(&self, error: PlatformWalletError) -> PlatformWalletError {
+        match self {
+            Self::FromWalletBalance { .. }
+            | Self::DrainWalletBalance { .. }
+            | Self::DrainAccountBalance { .. } => error.before_dispatch(),
+            Self::FromExistingAssetLock { .. } => error.after_dispatch(),
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Funding resolution outcome
 // ---------------------------------------------------------------------------
@@ -298,6 +322,304 @@ pub(crate) fn out_point_from_proof(proof: &AssetLockProof) -> OutPoint {
             OutPoint::new(instant.transaction().txid(), instant.output_index())
         }
         AssetLockProof::Chain(chain) => chain.out_point,
+    }
+}
+
+impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
+    /// Refuses, before `funding` is resolved, an asset-lock-funded request for a transition of
+    /// `transition_type` crediting `credited_addresses` that Platform would refuse for one of
+    /// them. Platform refuses it when it decodes or structure-checks the transition, which
+    /// happens only once the asset lock exists; found there, a lock this call put on the network
+    /// would hold its coins with nothing to credit them to.
+    ///
+    /// Two facts of dpp's decide it at a protocol version: whether every address is of a type
+    /// that version has ([`PlatformAddress::initial_protocol_version`], from 16 for the
+    /// post-quantum types), and whether [`validate_credited_address_types`] accepts them all
+    /// (from 16 no `P2pkh` or `P2sh` address).
+    ///
+    /// The rule is asked first at the SDK's version, the one the transition is built and
+    /// checked at, with no round trip. That version need not be the network's, and can be on
+    /// either side of it: an unpinned SDK starts at its network's floor and moves only when a
+    /// verified answer shows a newer version, and a pinned one never moves, so one pinned at
+    /// 16 can face a network still at 15. So when this call may put a Core lock on the network
+    /// ([`Self::may_send_core_lock`]) and any credited address is one whose validity a protocol
+    /// version this build knows can decide ([`validity_depends_on_network_version`]), both
+    /// facts are asked at the version a verified answer obtained for this request shows the
+    /// network runs ([`dash_sdk::Sdk::network_protocol_version_now`]: one proved query, past
+    /// the SDK's probe hold, which can outlast the epoch it proved), whatever the SDK's own
+    /// version. Without such an answer the request is refused with the SDK's error, as
+    /// [`PlatformWalletError::Sdk`].
+    ///
+    /// Every address type this build has is such an address: a `P2pkh` or `P2sh` address is
+    /// refused from 16, and a post-quantum one exists only from 16. In practice every request
+    /// crediting a P2PKH, P2SH or post-quantum address therefore costs one proved query before
+    /// a fresh or re-sent lock; only a request crediting no address, or one that sends no Core
+    /// lock, makes no round trip.
+    ///
+    /// A refusal is the consensus error Platform gives, as [`PlatformWalletError::Sdk`]:
+    /// [`StateTransitionNotActiveError`] for an address of a type the version lacks, and the
+    /// rule's
+    /// [`DeprecatedPlatformAddressTypeError`](dpp::consensus::basic::state_transition::DeprecatedPlatformAddressTypeError)
+    /// for one it refuses. Every refusal is classed by
+    /// [`AssetLockFunding::refused_before_funding`]: `NotSent` for a fresh lock, of which
+    /// nothing was built or sent, and never `NotSent` for a resume, whose row stays as it was.
+    pub(crate) async fn refuse_uncreditable_addresses_before_funding<'a>(
+        &self,
+        funding: &AssetLockFunding,
+        transition_type: StateTransitionType,
+        credited_addresses: impl IntoIterator<Item = &'a PlatformAddress>,
+    ) -> Result<(), PlatformWalletError> {
+        let credited: Vec<&PlatformAddress> = credited_addresses.into_iter().collect();
+        let sends_core_lock = self.may_send_core_lock(funding).await;
+        refuse_uncreditable_addresses(
+            &credited,
+            transition_type,
+            self.sdk.version(),
+            sends_core_lock,
+            || self.sdk.network_protocol_version_now(),
+        )
+        .await
+        .map_err(|error| funding.refused_before_funding(error))
+    }
+
+    /// Whether resolving `funding` may put a Core lock on the network: it builds one (every
+    /// variant but [`AssetLockFunding::FromExistingAssetLock`]), or it resumes a tracked lock
+    /// whose row still needs a send, `Built` or `Broadcast` ([`Self::status_needing_a_send`]).
+    /// That resume broadcasts the Core transaction, which no earlier attempt may have got onto
+    /// the network. The row's status decides, so a `Built` row whose record already holds a
+    /// proof counts too. A resume of a row that holds its proof, is consumed or is not tracked
+    /// sends no Core transaction.
+    ///
+    /// The one answer to that question, for a request's check of the addresses it credits
+    /// ([`Self::refuse_uncreditable_addresses_before_funding`]) and for a catch-up's check of
+    /// what its lock's payment can credit ([`Self::refuse_uncreditable_catch_up_send`]).
+    pub(crate) async fn may_send_core_lock(&self, funding: &AssetLockFunding) -> bool {
+        match funding {
+            AssetLockFunding::FromWalletBalance { .. }
+            | AssetLockFunding::DrainWalletBalance { .. }
+            | AssetLockFunding::DrainAccountBalance { .. } => true,
+            AssetLockFunding::FromExistingAssetLock { out_point, .. } => {
+                self.status_needing_a_send(out_point).await.is_some()
+            }
+        }
+    }
+
+    /// Refuses a catch-up's resume of the tracked lock at `out_point` that would broadcast its
+    /// Core transaction for a payment Platform may refuse at the protocol version the network
+    /// runs. A catch-up runs unasked, with no request naming the addresses the payment credits,
+    /// so what it can credit is read from the lock's row and the flow that built it
+    /// ([`TrackedLockCredits`]).
+    ///
+    /// Nothing is asked, and the resume goes on as before, when it would broadcast nothing new:
+    /// the payment credits no platform address (an identity's registration, top-up or
+    /// invitation), the row needs no send ([`Self::may_send_core_lock`]), or its record already
+    /// proves the transaction final, so the resume completes from that proof without a send
+    /// (the first step of [`Self::resume_asset_lock`]). Otherwise the network's version is asked
+    /// afresh, as for a request ([`dash_sdk::Sdk::network_protocol_version_now`]: one proved
+    /// query), and the resume goes on only when Platform at that version takes whatever the
+    /// payment can credit.
+    ///
+    /// A refusal is the consensus error Platform would give, as [`PlatformWalletError::Sdk`],
+    /// or the reason the network's version could not be read: the SDK's error, the same way, or
+    /// [`PlatformWalletError::NetworkProtocolVersionUnsupported`]. Nothing is written either
+    /// way; the catch-up leaves the row as it is for the next catch-up or an explicit resume.
+    pub(crate) async fn refuse_uncreditable_catch_up_send(
+        &self,
+        out_point: &OutPoint,
+    ) -> Result<(), PlatformWalletError> {
+        let Some((funding_type, ..)) = self.tracked_resume_metadata(out_point).await else {
+            // Not tracked: the resume reports it.
+            return Ok(());
+        };
+        let credits = TrackedLockCredits::of(funding_type);
+        if matches!(credits, TrackedLockCredits::NoAddress) {
+            return Ok(());
+        }
+        let resume = AssetLockFunding::FromExistingAssetLock {
+            out_point: *out_point,
+            consume_invitation_voucher: false,
+        };
+        if !self.may_send_core_lock(&resume).await {
+            return Ok(());
+        }
+        // One local record check, never a wait: the probe the resume itself starts with.
+        if self
+            .wait_for_proof(out_point, Some(Duration::ZERO))
+            .await
+            .is_ok()
+        {
+            return Ok(());
+        }
+        let network_version =
+            verified_network_version(|| self.sdk.network_protocol_version_now()).await?;
+        refuse_unless_valid(credits.at(network_version))
+    }
+}
+
+/// The platform addresses the payment a tracked asset lock funds can credit, as far as its row
+/// ([`TrackedAssetLock`](crate::wallet::asset_lock::tracked::TrackedAssetLock)) and the flow that
+/// built it say. The row records the funding type and, for a shielded funding, its Orchard
+/// recipient, which is no platform address; it records no platform address the payment credits.
+enum TrackedLockCredits {
+    /// None: an identity's registration, top-up or invitation funds an identity.
+    NoAddress,
+    /// An address of one of these types (one address of each): a platform-address funding's
+    /// recipients, which its flow holds to the types its recipient rule accepts
+    /// ([`funds_address_type`]).
+    OfTheseTypes(Vec<PlatformAddress>),
+    /// An address of any type: a shielded funding's surplus output, which neither the row
+    /// records nor its flow restricts. Every type must exist and be accepted, which no
+    /// protocol version this build knows satisfies (before 16 the post-quantum types do not
+    /// exist, from 16 the ECDSA types are refused), so catch-up never sends such a lock: it
+    /// waits for an explicit resume, which names its surplus and checks that one. Recording the
+    /// surplus on the row would let catch-up check it instead.
+    AnyType,
+}
+
+impl TrackedLockCredits {
+    /// What a payment funded by a lock of `funding_type` can credit.
+    fn of(funding_type: AssetLockFundingType) -> Self {
+        match funding_type {
+            AssetLockFundingType::IdentityRegistration
+            | AssetLockFundingType::IdentityTopUp
+            | AssetLockFundingType::IdentityTopUpNotBound
+            | AssetLockFundingType::IdentityInvitation => Self::NoAddress,
+            AssetLockFundingType::AssetLockAddressTopUp => Self::OfTheseTypes(
+                PlatformAddress::one_of_each_type()
+                    .into_iter()
+                    .filter(funds_address_type)
+                    .collect(),
+            ),
+            AssetLockFundingType::AssetLockShieldedAddressTopUp => Self::AnyType,
+        }
+    }
+
+    /// What Platform at `platform_version` answers the payment, whichever of these it credits:
+    /// each address type it may credit must exist at that version and dpp's rule must accept
+    /// it ([`credited_addresses_at`]). For a lock that may credit any type, that is every type
+    /// this build has ([`PlatformAddress::one_of_each_type`]), as the row does not say which
+    /// one, if any, its surplus is: a row written by older software may name a type its
+    /// network did not have yet.
+    fn at(&self, platform_version: &PlatformVersion) -> SimpleConsensusValidationResult {
+        match self {
+            Self::NoAddress => SimpleConsensusValidationResult::new(),
+            Self::OfTheseTypes(each) => credited_addresses_at(
+                &each.iter().collect::<Vec<_>>(),
+                StateTransitionType::AddressFundingFromAssetLock,
+                platform_version,
+            ),
+            Self::AnyType => credited_addresses_at(
+                &PlatformAddress::one_of_each_type()
+                    .iter()
+                    .collect::<Vec<_>>(),
+                StateTransitionType::ShieldFromAssetLock,
+                platform_version,
+            ),
+        }
+    }
+}
+
+/// The tables of the protocol version a verified answer, obtained now by `network_version_now`,
+/// shows the network runs: without such an answer the SDK's error, as
+/// [`PlatformWalletError::Sdk`], and for a version this build has no tables for, at which no
+/// rule can be asked, [`PlatformWalletError::NetworkProtocolVersionUnsupported`].
+async fn verified_network_version<Fut>(
+    network_version_now: impl FnOnce() -> Fut,
+) -> Result<&'static PlatformVersion, PlatformWalletError>
+where
+    Fut: Future<Output = Result<u32, dash_sdk::Error>>,
+{
+    let network = network_version_now()
+        .await
+        .map_err(PlatformWalletError::Sdk)?;
+    PlatformVersion::get(network).map_err(|_| {
+        PlatformWalletError::NetworkProtocolVersionUnsupported {
+            network,
+            latest_supported: PlatformVersion::latest().protocol_version,
+        }
+    })
+}
+
+/// The decision of [`AssetLockManager::refuse_uncreditable_addresses_before_funding`], before
+/// its refusal is classed: `credited` asked of dpp's rule at `sdk_version`, and, when
+/// `sends_core_lock` and the network's version can decide the answer, both facts asked at the
+/// version `network_version_now` reads from a verified answer obtained for this request.
+async fn refuse_uncreditable_addresses<Fut>(
+    credited: &[&PlatformAddress],
+    transition_type: StateTransitionType,
+    sdk_version: &PlatformVersion,
+    sends_core_lock: bool,
+    network_version_now: impl FnOnce() -> Fut,
+) -> Result<(), PlatformWalletError>
+where
+    Fut: Future<Output = Result<u32, dash_sdk::Error>>,
+{
+    refuse_unless_valid(validate_credited_address_types(
+        credited.iter().copied(),
+        sdk_version,
+    ))?;
+    if !sends_core_lock || !validity_depends_on_network_version(credited) {
+        return Ok(());
+    }
+    let network_version = verified_network_version(network_version_now).await?;
+    refuse_unless_valid(credited_addresses_at(
+        credited,
+        transition_type,
+        network_version,
+    ))
+}
+
+/// Whether the protocol version the network runs can decide if Platform takes a transition
+/// crediting `credited`, whatever version the SDK is at, below the network's or above it: one
+/// of them is of a type that exists only from a version above the lowest this build knows
+/// ([`PlatformAddress::initial_protocol_version`]), or dpp's rule
+/// ([`validate_credited_address_types`]) refuses one of them at some version this build knows.
+/// Both are asked of dpp, so a type it adds or a rule it changes needs no change here.
+fn validity_depends_on_network_version(credited: &[&PlatformAddress]) -> bool {
+    let lowest_known = PlatformVersion::first().protocol_version;
+    credited.iter().any(|address| {
+        address.initial_protocol_version() > lowest_known
+            || PLATFORM_VERSIONS.iter().any(|platform_version| {
+                !validate_credited_address_types([*address], platform_version).is_valid()
+            })
+    })
+}
+
+/// What Platform at `platform_version` answers a transition of `transition_type` crediting
+/// `credited`: [`StateTransitionNotActiveError`] when one of them is of a type that version
+/// does not have yet ([`PlatformAddress::initial_protocol_version`]; a node cannot decode the
+/// transition before it), naming the latest such first version, and otherwise what dpp's
+/// [`validate_credited_address_types`] decides.
+fn credited_addresses_at(
+    credited: &[&PlatformAddress],
+    transition_type: StateTransitionType,
+    platform_version: &PlatformVersion,
+) -> SimpleConsensusValidationResult {
+    let protocol_version = platform_version.protocol_version;
+    let not_yet_from = credited
+        .iter()
+        .map(|address| address.initial_protocol_version())
+        .filter(|initial| *initial > protocol_version)
+        .max();
+    match not_yet_from {
+        Some(required) => SimpleConsensusValidationResult::new_with_error(
+            StateTransitionNotActiveError::new(
+                transition_type.to_string(),
+                protocol_version,
+                required,
+            )
+            .into(),
+        ),
+        None => validate_credited_address_types(credited.iter().copied(), platform_version),
+    }
+}
+
+/// `result` as a refusal: its consensus error, as the SDK's structure check reports one.
+fn refuse_unless_valid(result: SimpleConsensusValidationResult) -> Result<(), PlatformWalletError> {
+    if result.is_valid() {
+        Ok(())
+    } else {
+        Err(PlatformWalletError::Sdk(result.into()))
     }
 }
 
@@ -1118,6 +1440,292 @@ mod tests {
         assert!(!refuses_resume(&PlatformWalletError::WalletLocked));
     }
 
+    /// One address of every type this build has.
+    fn every_address_type() -> [PlatformAddress; 4] {
+        [
+            PlatformAddress::P2pkh([1; 20]),
+            PlatformAddress::P2sh([2; 20]),
+            PlatformAddress::P2pqkh([3; 32]),
+            PlatformAddress::P2pqsh([4; 32]),
+        ]
+    }
+
+    /// The network's version can decide a request crediting an address of any type this build
+    /// has, whatever the SDK's version: a P2PKH or P2SH address is refused from protocol
+    /// version 16, and a post-quantum one exists only from 16. No address type is judged alike
+    /// by every version this build knows, so only a request crediting no address needs no
+    /// answer.
+    #[test]
+    fn should_depend_on_the_network_version_for_every_address_type_this_build_has() {
+        for address in every_address_type() {
+            assert!(
+                validity_depends_on_network_version(&[&address]),
+                "{address}"
+            );
+        }
+        assert!(!validity_depends_on_network_version(&[]));
+    }
+
+    /// The decision under test, for a fresh lock, at an SDK at `sdk_version`, reading the
+    /// network's version from `network`, and whether it was asked.
+    async fn decide_at(
+        sdk_version: &PlatformVersion,
+        credited: &[&PlatformAddress],
+        network: Result<u32, dash_sdk::Error>,
+    ) -> (Result<(), PlatformWalletError>, bool) {
+        let asked = Cell::new(false);
+        let result = refuse_uncreditable_addresses(
+            credited,
+            StateTransitionType::ShieldFromAssetLock,
+            sdk_version,
+            true,
+            || {
+                asked.set(true);
+                async { network }
+            },
+        )
+        .await;
+        (result, asked.get())
+    }
+
+    /// [`decide_at`] an SDK still at protocol version 14, as an unpinned SDK is before its
+    /// first proved read.
+    async fn decide_at_14(
+        credited: &[&PlatformAddress],
+        network: Result<u32, dash_sdk::Error>,
+    ) -> (Result<(), PlatformWalletError>, bool) {
+        decide_at(
+            PlatformVersion::get(14).expect("protocol version 14"),
+            credited,
+            network,
+        )
+        .await
+    }
+
+    /// An SDK pinned at the latest protocol version admits a post-quantum address by its own
+    /// version, while the network it faces can still run 15, where a node cannot decode a
+    /// transition naming one. The network is asked all the same: an answer showing 15 refuses
+    /// the request with the consensus error Platform gives, and one showing 16 admits it.
+    #[tokio::test]
+    async fn should_ask_the_network_for_a_post_quantum_address_from_an_sdk_pinned_above_it() {
+        let latest = PlatformVersion::latest();
+        for address in [
+            PlatformAddress::P2pqkh([3; 32]),
+            PlatformAddress::P2pqsh([4; 32]),
+        ] {
+            let from = address.initial_protocol_version();
+            assert!(latest.protocol_version >= from, "{address}");
+
+            let (refused, asked) = decide_at(latest, &[&address], Ok(from - 1)).await;
+
+            assert!(asked, "{address}: the network is asked");
+            let refused = refused.expect_err("the network does not have the type yet");
+            match consensus_refusal(&refused) {
+                ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(error)) => {
+                    assert_eq!(error.current_protocol_version(), from - 1);
+                    assert_eq!(error.required_protocol_version(), from);
+                }
+                other => panic!("{address}: expected the not-active refusal, got {other:?}"),
+            }
+            let (admitted, asked) = decide_at(latest, &[&address], Ok(from)).await;
+            assert!(asked, "{address}: the network is asked");
+            admitted.unwrap_or_else(|error| panic!("{address}: {error:?}"));
+        }
+    }
+
+    /// The consensus error `refusal` carries.
+    fn consensus_refusal(refusal: &PlatformWalletError) -> &ConsensusError {
+        match refusal.dispatched_source() {
+            PlatformWalletError::Sdk(source) => source
+                .consensus_error()
+                .unwrap_or_else(|| panic!("expected a consensus refusal, got {refusal:?}")),
+            other => panic!("expected the SDK's consensus refusal, got {other:?}"),
+        }
+    }
+
+    /// A probe hold still covering protocol version 15 answers `network_proven_below(16)` from
+    /// the hold, though the epoch it proved can have ended and the network moved to 16. The
+    /// request's version is read from an answer obtained for it instead: one showing 16
+    /// refuses a P2PKH recipient before any lock is built, and one showing 15 admits it. The
+    /// mock SDK cannot hold one version and answer a fresh query with another, so the decision
+    /// is driven directly with the hold's SDK on one side and the fresh answer on the other.
+    #[tokio::test]
+    async fn should_refuse_by_a_fresh_answer_showing_16_while_a_probe_hold_covers_15() {
+        let sdk = cold_mock_sdk_on_network_at(15);
+        assert!(
+            sdk.network_proven_below(16).await.expect("a mock answers"),
+            "the hold shows the network below 16"
+        );
+        let p2pkh = PlatformAddress::P2pkh([1; 20]);
+
+        let (refused, asked) = decide_at_14(&[&p2pkh], Ok(16)).await;
+
+        assert!(asked, "the network is asked for this request");
+        let refused = refused.expect_err("the fresh answer shows 16");
+        assert!(
+            matches!(
+                consensus_refusal(&refused),
+                ConsensusError::BasicError(BasicError::DeprecatedPlatformAddressTypeError(error))
+                    if error.address() == &p2pkh
+            ),
+            "{refused:?}"
+        );
+        let (admitted, _) = decide_at_14(&[&p2pkh], Ok(15)).await;
+        admitted.expect("a fresh answer showing 15 admits it");
+    }
+
+    /// A post-quantum address exists from protocol version 16: on a network at 15 a node cannot
+    /// decode a transition naming one, so it is refused with the consensus error Platform gives,
+    /// naming the transition, the network's version and the first version that has the type.
+    /// At 16 it is admitted.
+    #[tokio::test]
+    async fn should_refuse_a_post_quantum_address_until_the_network_has_its_type() {
+        for address in [
+            PlatformAddress::P2pqkh([3; 32]),
+            PlatformAddress::P2pqsh([4; 32]),
+        ] {
+            let from = address.initial_protocol_version();
+
+            let (refused, asked) = decide_at_14(&[&address], Ok(from - 1)).await;
+
+            assert!(asked, "{address}");
+            let refused = refused.expect_err("the type does not exist yet");
+            match consensus_refusal(&refused) {
+                ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(error)) => {
+                    assert_eq!(error.state_transition_type(), "ShieldFromAssetLock");
+                    assert_eq!(error.current_protocol_version(), from - 1);
+                    assert_eq!(error.required_protocol_version(), from);
+                }
+                other => panic!("{address}: expected the not-active refusal, got {other:?}"),
+            }
+            let (admitted, _) = decide_at_14(&[&address], Ok(from)).await;
+            admitted.unwrap_or_else(|error| panic!("{address}: {error:?}"));
+        }
+    }
+
+    /// A query for the network's version that fails refuses the request with the SDK's own
+    /// error, kept typed, and a version this build has no tables for refuses it too; before a
+    /// fresh lock both are `NotSent`.
+    #[tokio::test]
+    async fn should_refuse_with_the_typed_sdk_error_when_the_network_version_cannot_be_read() {
+        let p2pkh = PlatformAddress::P2pkh([1; 20]);
+        let fresh = AssetLockFunding::FromWalletBalance {
+            amount_duffs: 1,
+            account_index: 0,
+        };
+
+        let (failed, _) = decide_at_14(
+            &[&p2pkh],
+            Err(dash_sdk::Error::Generic("connection refused".into())),
+        )
+        .await;
+
+        let failed = fresh.refused_before_funding(failed.expect_err("no verified answer"));
+        assert_eq!(failed.payment_delivery(), PaymentDelivery::NotSent);
+        assert!(
+            matches!(
+                failed.dispatched_source(),
+                PlatformWalletError::Sdk(dash_sdk::Error::Generic(reason))
+                    if reason == "connection refused"
+            ),
+            "{failed:?}"
+        );
+
+        let latest = PlatformVersion::latest().protocol_version;
+        let (unknown, _) = decide_at_14(&[&p2pkh], Ok(latest + 1)).await;
+        let unknown = fresh.refused_before_funding(unknown.expect_err("no tables"));
+        assert_eq!(unknown.payment_delivery(), PaymentDelivery::NotSent);
+        assert!(matches!(
+            unknown.dispatched_source(),
+            PlatformWalletError::NetworkProtocolVersionUnsupported { network, .. }
+                if *network == latest + 1
+        ));
+    }
+
+    /// The network is not asked when the request puts no Core lock on it, when the SDK's own
+    /// version already refuses it, or when it credits no address, whatever the SDK's version.
+    /// Every request crediting an address that may put a Core lock on the network is asked
+    /// about (see the tests above); the rule is asked at the SDK's version either way.
+    #[tokio::test]
+    async fn should_ask_the_network_only_when_a_core_lock_may_be_sent_for_a_request_crediting_an_address(
+    ) {
+        let p2pkh = PlatformAddress::P2pkh([1; 20]);
+        let p2pqkh = PlatformAddress::P2pqkh([3; 32]);
+        let at_latest = PlatformVersion::latest();
+        let at_14 = PlatformVersion::get(14).expect("protocol version 14");
+        let cases: [(&[&PlatformAddress], &PlatformVersion, bool, bool); 6] = [
+            // Nothing new reaches the network: the SDK's version decides.
+            (&[&p2pkh], at_14, false, false),
+            (&[&p2pqkh], at_latest, false, false),
+            (&[&p2pkh], at_latest, false, true),
+            // The SDK's own version refuses it before anything is asked.
+            (&[&p2pkh], at_latest, true, true),
+            // No address for any version to refuse.
+            (&[], at_14, true, false),
+            (&[], at_latest, true, false),
+        ];
+        for (credited, sdk_version, sends_core_lock, expect_refused) in cases {
+            let asked = Cell::new(false);
+            let result = refuse_uncreditable_addresses(
+                credited,
+                StateTransitionType::AddressFundingFromAssetLock,
+                sdk_version,
+                sends_core_lock,
+                || {
+                    asked.set(true);
+                    async { Ok::<u32, dash_sdk::Error>(sdk_version.protocol_version) }
+                },
+            )
+            .await;
+            let context = format!(
+                "{credited:?} at {} sending {sends_core_lock}",
+                sdk_version.protocol_version
+            );
+            assert!(!asked.get(), "{context}: no round trip");
+            assert_eq!(result.is_err(), expect_refused, "{context}: {result:?}");
+        }
+    }
+
+    /// Every refusal before a fresh lock is built is `NotSent`, whatever its own class; one of a
+    /// resume is never `NotSent`, whatever its own class, as an earlier attempt may have sent
+    /// the lock.
+    #[test]
+    fn should_class_a_refusal_before_funding_by_whether_the_lock_may_have_been_sent() {
+        let fresh = AssetLockFunding::FromWalletBalance {
+            amount_duffs: 1,
+            account_index: 0,
+        };
+        let resume = AssetLockFunding::FromExistingAssetLock {
+            out_point: OutPoint::null(),
+            consume_invitation_voucher: false,
+        };
+        let not_sent = || PlatformWalletError::NetworkProtocolVersionUnsupported {
+            network: 99,
+            latest_supported: 16,
+        };
+        let maybe_sent = || PlatformWalletError::Sdk(dash_sdk::Error::Generic("down".into()));
+
+        for refusal in [not_sent(), maybe_sent()] {
+            let rendered = format!("{refusal:?}");
+            assert_eq!(
+                fresh.refused_before_funding(refusal).payment_delivery(),
+                PaymentDelivery::NotSent,
+                "{rendered}"
+            );
+        }
+        for refusal in [not_sent(), maybe_sent()] {
+            let rendered = format!("{refusal:?}");
+            let refused = resume.refused_before_funding(refusal);
+            assert_eq!(
+                refused.payment_delivery(),
+                PaymentDelivery::MaybeSent,
+                "{rendered}"
+            );
+            assert_eq!(refused.held_asset_lock(), None, "{rendered}");
+            assert_eq!(format!("{:?}", refused.dispatched_source()), rendered);
+        }
+    }
+
     #[test]
     fn existing_lock_role_validation_binds_identity_funding() {
         let out_point = OutPoint::null();
@@ -1236,16 +1844,203 @@ mod tests {
         ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
     };
     use crate::test_support::{
-        funded_wallet_manager, AlwaysRejectedBroadcaster, NoopTestPersister,
+        cold_mock_sdk_on_network_at, funded_wallet_manager, pinned_mock_sdk_on_network_at,
+        AlwaysRejectedBroadcaster, NoopTestPersister,
     };
     use crate::wallet::asset_lock::manager::AssetLockManager;
     use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
     use crate::wallet::persister::WalletPersister;
     use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
     use dpp::consensus::basic::identity::IdentityAssetLockTransactionOutPointAlreadyConsumedError;
+    use dpp::consensus::basic::BasicError;
+    use dpp::consensus::ConsensusError;
     use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
+    use key_wallet::account::account_type::StandardAccountType;
     use key_wallet::managed_account::transaction_record::TransactionRecord;
+    use std::cell::Cell;
     use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    /// A manager on `sdk` over a funded wallet that tracks one proofless lock, of the
+    /// platform-address funding type, at `status`.
+    struct TrackedLockContext {
+        manager: AssetLockManager<AlwaysRejectedBroadcaster>,
+        wallet_manager:
+            Arc<tokio::sync::RwLock<key_wallet_manager::WalletManager<PlatformWalletInfo>>>,
+        wallet_id: WalletId,
+        out_point: OutPoint,
+    }
+
+    impl TrackedLockContext {
+        async fn new(sdk: dash_sdk::Sdk, status: AssetLockStatus) -> Self {
+            let (wallet_manager, wallet_id, _generation, _signer) =
+                funded_wallet_manager(StandardAccountType::BIP44Account).await;
+            let manager = AssetLockManager::new(
+                Arc::new(sdk),
+                Arc::clone(&wallet_manager),
+                wallet_id,
+                Arc::new(Notify::new()),
+                Arc::new(AlwaysRejectedBroadcaster),
+                WalletPersister::new(wallet_id, Arc::new(NoopTestPersister)),
+            );
+            let transaction = dashcore::Transaction {
+                version: 3,
+                lock_time: 0,
+                input: vec![],
+                output: vec![],
+                special_transaction_payload: None,
+            };
+            let out_point = OutPoint::new(transaction.txid(), 0);
+            wallet_manager
+                .write()
+                .await
+                .get_wallet_info_mut(&wallet_id)
+                .expect("wallet registered")
+                .tracked_asset_locks
+                .insert(
+                    out_point,
+                    TrackedAssetLock {
+                        operation_id: None,
+                        shielded_recipient: None,
+                        out_point,
+                        transaction,
+                        account_index: 0,
+                        funding_type: AssetLockFundingType::AssetLockAddressTopUp,
+                        identity_index: 0,
+                        amount: 1_000_000,
+                        status,
+                        proof: None,
+                    },
+                );
+            Self {
+                manager,
+                wallet_manager,
+                wallet_id,
+                out_point,
+            }
+        }
+
+        async fn status(&self) -> AssetLockStatus {
+            self.wallet_manager
+                .read()
+                .await
+                .get_wallet_info(&self.wallet_id)
+                .and_then(|info| info.tracked_asset_locks.get(&self.out_point))
+                .map(|lock| lock.status.clone())
+                .expect("the lock stays tracked")
+        }
+    }
+
+    /// A resume may put its Core lock on the network only while its row still needs a send
+    /// (`Built`, `Broadcast`, whose resume broadcasts the Core transaction): then the network
+    /// is asked, and on one at protocol version 16 a P2PKH recipient is refused, never as
+    /// `NotSent` and naming no lock, with the row left as it was; on one at 15 it is admitted.
+    /// A resume of a lock with a proof, or of a consumed one, sends no Core transaction and is
+    /// left to the steps after (an SDK still at 14 admits the address by its own version).
+    #[tokio::test]
+    async fn should_refuse_a_resume_only_while_it_may_still_send_its_core_lock() {
+        let p2pkh = PlatformAddress::P2pkh([1; 20]);
+        for (status, may_send) in [
+            (AssetLockStatus::Built, true),
+            (AssetLockStatus::Broadcast, true),
+            (AssetLockStatus::InstantSendLocked, false),
+            (AssetLockStatus::ChainLocked, false),
+            (AssetLockStatus::RecoveredFromChain, false),
+            (AssetLockStatus::Consumed, false),
+        ] {
+            for network in [15, 16] {
+                let ctx =
+                    TrackedLockContext::new(cold_mock_sdk_on_network_at(network), status.clone())
+                        .await;
+                let resume = AssetLockFunding::FromExistingAssetLock {
+                    out_point: ctx.out_point,
+                    consume_invitation_voucher: false,
+                };
+                let context = format!("{status:?} on a network at {network}");
+
+                let result = ctx
+                    .manager
+                    .refuse_uncreditable_addresses_before_funding(
+                        &resume,
+                        StateTransitionType::AddressFundingFromAssetLock,
+                        [&p2pkh],
+                    )
+                    .await;
+
+                if may_send && network == 16 {
+                    let refused = result.expect_err(&context);
+                    assert!(
+                        matches!(
+                            consensus_refusal(&refused),
+                            ConsensusError::BasicError(
+                                BasicError::DeprecatedPlatformAddressTypeError(error)
+                            ) if error.address() == &p2pkh
+                        ),
+                        "{context}: {refused:?}"
+                    );
+                    assert_eq!(
+                        refused.payment_delivery(),
+                        PaymentDelivery::MaybeSent,
+                        "{context}"
+                    );
+                    assert_eq!(refused.held_asset_lock(), None, "{context}");
+                } else {
+                    result.unwrap_or_else(|error| panic!("{context}: {error:?}"));
+                }
+                assert_eq!(
+                    ctx.status().await,
+                    status,
+                    "{context}: the row is as it was"
+                );
+            }
+        }
+    }
+
+    /// An SDK pinned at the latest protocol version admits a post-quantum address by its own
+    /// version. Before a fresh lock it asks the network all the same: on one a verified answer
+    /// shows at 15 the request is refused, `NotSent`, with the consensus error Platform gives;
+    /// on one at 16 it is admitted.
+    #[tokio::test]
+    async fn should_refuse_a_fresh_lock_for_a_post_quantum_address_from_a_pinned_sdk_on_a_network_at_15(
+    ) {
+        let address = PlatformAddress::P2pqkh([3; 32]);
+        let fresh = AssetLockFunding::FromWalletBalance {
+            amount_duffs: 1,
+            account_index: 0,
+        };
+        for network in [15, 16] {
+            let ctx = TrackedLockContext::new(
+                pinned_mock_sdk_on_network_at(network),
+                AssetLockStatus::Built,
+            )
+            .await;
+
+            let result = ctx
+                .manager
+                .refuse_uncreditable_addresses_before_funding(
+                    &fresh,
+                    StateTransitionType::AddressFundingFromAssetLock,
+                    [&address],
+                )
+                .await;
+
+            if network == 15 {
+                let refused = result.expect_err("the network does not have the type yet");
+                assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+                assert!(
+                    matches!(
+                        consensus_refusal(&refused),
+                        ConsensusError::BasicError(
+                            BasicError::StateTransitionNotActiveError(error)
+                        ) if error.current_protocol_version() == 15
+                    ),
+                    "{refused:?}"
+                );
+            } else {
+                result.unwrap_or_else(|error| panic!("on {network}: {error:?}"));
+            }
+        }
+    }
 
     /// Shared fixture: a funded wallet with ONE tracked, IS-locked asset
     /// lock whose effective proof is an Instant proof — the shape that

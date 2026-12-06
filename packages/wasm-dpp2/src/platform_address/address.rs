@@ -1,8 +1,9 @@
 use crate::core::network::NetworkLikeJs;
+use crate::enums::keys::key_type::KeyTypeLikeJs;
 use crate::error::{WasmDppError, WasmDppResult};
 use crate::impl_wasm_type_info;
 use crate::utils::IntoWasm;
-use dpp::address_funds::PlatformAddress;
+use dpp::address_funds::{AddressPublicKey, PlatformAddress};
 use dpp::dashcore::Network;
 use js_sys::Uint8Array;
 use serde::de::{self, Error, MapAccess, Visitor};
@@ -21,7 +22,7 @@ const PLATFORM_ADDRESS_TS_HELPERS: &str = r#"
 /**
  * A Platform address can be provided as:
  * - A PlatformAddress object
- * - A Uint8Array (21 bytes: type byte + 20-byte hash)
+ * - A Uint8Array (type byte + hash: 21 bytes for P2PKH and P2SH, 33 for P2PQKH and P2PQSH)
  * - A bech32m string (e.g., "dash1..." or "tdash1...")
  */
 export type PlatformAddressLike = PlatformAddress | Uint8Array | string;
@@ -79,7 +80,7 @@ impl TryFrom<&[u8]> for PlatformAddressWasm {
     type Error = WasmDppError;
 
     fn try_from(value: &[u8]) -> Result<Self, Self::Error> {
-        PlatformAddress::from_bytes(value)
+        PlatformAddress::from_bytes_exact(value)
             .map(PlatformAddressWasm)
             .map_err(|e| WasmDppError::invalid_argument(e.to_string()))
     }
@@ -113,21 +114,14 @@ impl TryFrom<JsValue> for PlatformAddressWasm {
             let uint8_array = Uint8Array::from(value.clone());
             let bytes = uint8_array.to_vec();
 
-            // A serialized PlatformAddress is exactly 21 bytes (1-byte variant tag + 20-byte hash).
-            // `from_bytes` decodes via bincode, which does NOT require full-slice consumption, so an
-            // over-length buffer with a valid 21-byte prefix would otherwise be silently truncated.
-            // Since `surplus_output` is part of the signed `ShieldFromAssetLock` transition body, a
-            // caller passing 22+ bytes would sign over the truncated 21-byte prefix — routing funds
-            // to a different destination with a still-valid signature. Reject any non-21-byte input
-            // (matching the C FFI's `parse_optional_surplus_output`).
-            if bytes.len() != 21 {
-                return Err(WasmDppError::invalid_argument(format!(
-                    "PlatformAddress must be exactly 21 bytes, got {}",
-                    bytes.len()
-                )));
-            }
-
-            return PlatformAddress::from_bytes(&bytes)
+            // The bytes must be one address and nothing more (21 bytes for P2PKH and P2SH, 33
+            // for P2PQKH). `from_bytes` decodes via bincode, which does NOT require full-slice
+            // consumption, so an over-length buffer with a valid prefix would otherwise be
+            // silently truncated. Since `surplus_output` is part of the signed
+            // `ShieldFromAssetLock` transition body, a caller passing extra bytes would sign over
+            // the truncated prefix, routing funds to a different destination with a still-valid
+            // signature. `from_bytes_exact` is rs-dpp's check of that.
+            return PlatformAddress::from_bytes_exact(&bytes)
                 .map(PlatformAddressWasm)
                 .map_err(|e| WasmDppError::invalid_argument(e.to_string()));
         }
@@ -162,15 +156,9 @@ impl TryFrom<&str> for PlatformAddressWasm {
                 e
             ))
         })?;
-        // Exactly 21 bytes (1-byte variant tag + 20-byte hash); reject over-length input that
-        // bincode would silently truncate (see the Uint8Array branch for the full rationale).
-        if bytes.len() != 21 {
-            return Err(WasmDppError::invalid_argument(format!(
-                "PlatformAddress must be exactly 21 bytes, got {}",
-                bytes.len()
-            )));
-        }
-        PlatformAddress::from_bytes(&bytes)
+        // The bytes of one address and nothing more; reject over-length input that bincode
+        // would silently truncate (see the Uint8Array branch in `TryFrom<JsValue>`).
+        PlatformAddress::from_bytes_exact(&bytes)
             .map(PlatformAddressWasm)
             .map_err(|e| WasmDppError::invalid_argument(e.to_string()))
     }
@@ -203,17 +191,10 @@ impl<'de> Visitor<'de> for PlatformAddressWasmVisitor {
     where
         E: de::Error,
     {
-        // Same 21-byte guard as every public entry point (see the Uint8Array
-        // branch in `TryFrom<JsValue>` for the consensus rationale): bincode
-        // decode tolerates trailing bytes, so over-length input would be
-        // silently truncated without this.
-        if value.len() != 21 {
-            return Err(E::custom(format!(
-                "PlatformAddress must be exactly 21 bytes, got {}",
-                value.len()
-            )));
-        }
-        PlatformAddress::from_bytes(value)
+        // Exact length, as every public entry point (see the Uint8Array branch in
+        // `TryFrom<JsValue>` for the consensus rationale): bincode decode tolerates trailing
+        // bytes, so over-length input would be silently truncated without this.
+        PlatformAddress::from_bytes_exact(value)
             .map(PlatformAddressWasm)
             .map_err(|e| E::custom(e.to_string()))
     }
@@ -226,14 +207,8 @@ impl<'de> Visitor<'de> for PlatformAddressWasmVisitor {
         while let Some(byte) = seq.next_element::<u8>()? {
             bytes.push(byte);
         }
-        // Same 21-byte guard as `visit_bytes` above.
-        if bytes.len() != 21 {
-            return Err(A::Error::custom(format!(
-                "PlatformAddress must be exactly 21 bytes, got {}",
-                bytes.len()
-            )));
-        }
-        PlatformAddress::from_bytes(&bytes)
+        // Exact length, as `visit_bytes` above.
+        PlatformAddress::from_bytes_exact(&bytes)
             .map(PlatformAddressWasm)
             .map_err(|e| A::Error::custom(e.to_string()))
     }
@@ -279,7 +254,7 @@ impl PlatformAddressWasm {
     ///
     /// Accepts:
     /// - A bech32m string (e.g., "dash1..." or "tdash1...")
-    /// - A Uint8Array (21 bytes: type byte + 20-byte hash)
+    /// - A Uint8Array (type byte + hash: 21 bytes for P2PKH and P2SH, 33 for P2PQKH and P2PQSH)
     /// - An existing PlatformAddress object
     #[wasm_bindgen(constructor)]
     pub fn constructor(address: PlatformAddressLikeJs) -> WasmDppResult<PlatformAddressWasm> {
@@ -293,7 +268,8 @@ impl PlatformAddressWasm {
         Ok(self.0.to_bech32m_string(net))
     }
 
-    /// Returns the raw bytes of the address (21 bytes: type byte + 20-byte hash).
+    /// Returns the raw bytes of the address: the type byte and the hash, 21 bytes for a
+    /// P2PKH or a P2SH address and 33 for a P2PQKH or a P2PQSH address.
     #[wasm_bindgen(js_name = "toBytes")]
     pub fn to_bytes(&self) -> Vec<u8> {
         self.0.to_bytes()
@@ -305,13 +281,10 @@ impl PlatformAddressWasm {
         hex::encode(self.0.to_bytes())
     }
 
-    /// Returns the address type: "P2PKH" or "P2SH".
+    /// Returns the address type: "P2PKH", "P2SH", "P2PQKH" or "P2PQSH".
     #[wasm_bindgen(js_name = "addressType", getter)]
     pub fn address_type(&self) -> String {
-        match self.0 {
-            PlatformAddress::P2pkh(_) => "P2PKH".to_string(),
-            PlatformAddress::P2sh(_) => "P2SH".to_string(),
-        }
+        self.0.type_name().to_string()
     }
 
     /// Returns true if this is a P2PKH address.
@@ -326,7 +299,22 @@ impl PlatformAddressWasm {
         self.0.is_p2sh()
     }
 
-    /// Returns the 20-byte hash portion of the address.
+    /// Returns true if this is a P2PQKH address (protocol version 16): the hash of a
+    /// post-quantum public key.
+    #[wasm_bindgen(js_name = "isP2pqkh", getter)]
+    pub fn is_p2pqkh(&self) -> bool {
+        self.0.is_p2pqkh()
+    }
+
+    /// Returns true if this is a P2PQSH address (protocol version 16): the hash of a
+    /// threshold and a set of keys.
+    #[wasm_bindgen(js_name = "isP2pqsh", getter)]
+    pub fn is_p2pqsh(&self) -> bool {
+        self.0.is_p2pqsh()
+    }
+
+    /// Returns the hash portion of the address: 20 bytes for a P2PKH or a P2SH address and
+    /// 32 for a P2PQKH or a P2PQSH address.
     #[wasm_bindgen(js_name = "hash")]
     pub fn hash(&self) -> Vec<u8> {
         self.0.hash().to_vec()
@@ -348,19 +336,15 @@ impl PlatformAddressWasm {
             .map_err(|e| WasmDppError::invalid_argument(e.to_string()))
     }
 
-    /// Creates a PlatformAddress from raw bytes (21 bytes: type byte + 20-byte hash).
+    /// Creates a PlatformAddress from raw bytes: the type byte and the hash, 21 bytes for a
+    /// P2PKH or a P2SH address and 33 for a P2PQKH or a P2PQSH address.
     #[wasm_bindgen(js_name = "fromBytes")]
     pub fn from_bytes(bytes: Vec<u8>) -> WasmDppResult<PlatformAddressWasm> {
-        // Exactly 21 bytes; reject over-length input that bincode would silently truncate. Since
-        // surplus_output is part of the signed transition body, a truncated address would route
-        // funds to a different destination than submitted (see the TryFrom impls / the C FFI).
-        if bytes.len() != 21 {
-            return Err(WasmDppError::invalid_argument(format!(
-                "PlatformAddress must be exactly 21 bytes, got {}",
-                bytes.len()
-            )));
-        }
-        PlatformAddress::from_bytes(&bytes)
+        // The bytes of one address and nothing more; reject over-length input that bincode
+        // would silently truncate. Since surplus_output is part of the signed transition body, a
+        // truncated address would route funds to a different destination than submitted (see the
+        // TryFrom impls / the C FFI).
+        PlatformAddress::from_bytes_exact(&bytes)
             .map(PlatformAddressWasm)
             .map_err(|e| WasmDppError::invalid_argument(e.to_string()))
     }
@@ -372,15 +356,9 @@ impl PlatformAddressWasm {
     ) -> WasmDppResult<PlatformAddressWasm> {
         let bytes = hex::decode(hex_string)
             .map_err(|e| WasmDppError::invalid_argument(format!("Invalid hex: {}", e)))?;
-        // Exactly 21 bytes; reject over-length input that bincode would silently truncate (same
-        // truncated-surplus_output signing hazard as fromBytes).
-        if bytes.len() != 21 {
-            return Err(WasmDppError::invalid_argument(format!(
-                "PlatformAddress must be exactly 21 bytes, got {}",
-                bytes.len()
-            )));
-        }
-        PlatformAddress::from_bytes(&bytes)
+        // The bytes of one address and nothing more (same truncated-surplus_output signing
+        // hazard as fromBytes).
+        PlatformAddress::from_bytes_exact(&bytes)
             .map(PlatformAddressWasm)
             .map_err(|e| WasmDppError::invalid_argument(e.to_string()))
     }
@@ -411,6 +389,21 @@ impl PlatformAddressWasm {
         let mut arr = [0u8; 20];
         arr.copy_from_slice(&hash);
         Ok(PlatformAddressWasm(PlatformAddress::P2sh(arr)))
+    }
+
+    /// Creates a P2PQKH address (protocol version 16) from a post-quantum public key: the
+    /// address is the hash of the key type and the key.
+    ///
+    /// @param keyType - The type of the key: ML_DSA_65 or SLH_DSA_SHA2_128S
+    /// @param publicKey - The encoded public key
+    #[wasm_bindgen(js_name = "fromP2pqkhPublicKey")]
+    pub fn from_p2pqkh_public_key(
+        #[wasm_bindgen(js_name = "keyType")] key_type: KeyTypeLikeJs,
+        #[wasm_bindgen(js_name = "publicKey")] public_key: Vec<u8>,
+    ) -> WasmDppResult<PlatformAddressWasm> {
+        let public_key = AddressPublicKey::new(key_type.try_into()?, public_key)
+            .map_err(|e| WasmDppError::invalid_argument(e.to_string()))?;
+        Ok(PlatformAddressWasm(public_key.address()))
     }
 }
 

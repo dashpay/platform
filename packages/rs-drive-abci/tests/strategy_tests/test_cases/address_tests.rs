@@ -881,11 +881,12 @@ mod tests {
         // The root hash should be valid (32 bytes)
         assert_eq!(root_hash.len(), 32, "root hash should be 32 bytes");
 
-        // Verify trunk query results
+        // Verify trunk query results: every address the seeded run funded by the checkpoint,
+        // in one chunk as deep as their tree
         assert_eq!(
             trunk_result.elements.len(),
-            32,
-            "trunk query should return 32 elements"
+            47,
+            "trunk query should return 47 elements"
         );
         assert_eq!(
             trunk_result.leaf_keys.len(),
@@ -894,8 +895,8 @@ mod tests {
         );
         assert_eq!(
             trunk_result.chunk_depths,
-            vec![6],
-            "trunk query should have chunk_depths [6]"
+            vec![7],
+            "trunk query should have chunk_depths [7]"
         );
     }
 
@@ -1094,11 +1095,12 @@ mod tests {
         // The root hash should be valid (32 bytes)
         assert_eq!(root_hash.len(), 32, "root hash should be 32 bytes");
 
-        // Verify trunk query results match expected values
+        // Verify trunk query results match expected values: every address the seeded run
+        // funded by the checkpoint, in one chunk as deep as their tree
         assert_eq!(
             trunk_result.elements.len(),
-            32,
-            "trunk query should return 32 elements after restart"
+            47,
+            "trunk query should return 47 elements after restart"
         );
         assert_eq!(
             trunk_result.leaf_keys.len(),
@@ -1107,8 +1109,8 @@ mod tests {
         );
         assert_eq!(
             trunk_result.chunk_depths,
-            vec![6],
-            "trunk query should have chunk_depths [6] after restart"
+            vec![7],
+            "trunk query should have chunk_depths [7] after restart"
         );
     }
 
@@ -2268,11 +2270,12 @@ mod tests {
             "trunk query should use checkpoint at height 12"
         );
 
-        // Verify trunk query results
+        // Verify trunk query results: every address the seeded run funded by the checkpoint,
+        // in one chunk as deep as their tree
         assert_eq!(
             trunk_result.elements.len(),
-            32,
-            "trunk query should return 32 elements"
+            47,
+            "trunk query should return 47 elements"
         );
         assert_eq!(
             trunk_result.leaf_keys.len(),
@@ -2281,8 +2284,8 @@ mod tests {
         );
         assert_eq!(
             trunk_result.chunk_depths,
-            vec![6],
-            "trunk query should have chunk_depths [6]"
+            vec![7],
+            "trunk query should have chunk_depths [7]"
         );
 
         // Verify the proof has valid quorum info
@@ -3937,10 +3940,11 @@ mod tests {
             Drive::verify_address_funds_trunk_query(&trunk_proof.grovedb_proof, platform_version)
                 .expect("phase 1: trunk proof verification should succeed");
         assert_eq!(root_hash.len(), 32, "root hash should be 32 bytes");
+        // Every address the seeded run funded by the checkpoint
         assert_eq!(
             trunk_data.elements.len(),
-            32,
-            "phase 1: trunk should return 32 elements"
+            35,
+            "phase 1: trunk should return 35 elements"
         );
 
         // Record addresses known so far from state transitions

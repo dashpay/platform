@@ -91,3 +91,9 @@ pub const ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
 /// schemas (format versions 0 and 1) only before it: a transition carrying a format outside its
 /// range is not active, as software that predates format version 3 cannot decode one.
 pub const CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// Post-quantum platform addresses exist from protocol version 16: the `P2pqkh` address type
+/// (the hash of a key type and a post-quantum public key) and the witnesses that spend from
+/// one. A transition that names such an address or carries such a witness is not active before
+/// it, as software that predates them cannot decode one, so no address of the type holds
+/// credits earlier.
+pub const POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;

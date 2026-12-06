@@ -511,6 +511,16 @@ impl Signer<IdentityPublicKey> for VTableSigner {
 // the `Callback` variant (the iOS production path) or supply a separate
 // signer.
 
+/// The error a signer returns for a `P2pqkh` or `P2pqsh` address: no wallet
+/// derives post-quantum address keys yet.
+pub(crate) fn post_quantum_address_signing_not_supported() -> ProtocolError {
+    ProtocolError::Generic(
+        "post-quantum platform address (P2PQKH or P2PQSH) signing is not supported by this \
+         signer yet"
+            .to_string(),
+    )
+}
+
 #[async_trait]
 impl Signer<PlatformAddress> for VTableSigner {
     async fn sign(
@@ -537,6 +547,9 @@ impl Signer<PlatformAddress> for VTableSigner {
                 let hash: &[u8; 20] = match platform_address {
                     PlatformAddress::P2pkh(h) => h,
                     PlatformAddress::P2sh(h) => h,
+                    PlatformAddress::P2pqkh(_) | PlatformAddress::P2pqsh(_) => {
+                        return Err(post_quantum_address_signing_not_supported());
+                    }
                 };
 
                 let (tx, rx) = oneshot::channel::<SignResult>();
@@ -598,6 +611,9 @@ impl Signer<PlatformAddress> for VTableSigner {
             PlatformAddress::P2sh(_) => Err(ProtocolError::Generic(
                 "FFI signer does not yet support P2SH platform-address witnesses".to_string(),
             )),
+            PlatformAddress::P2pqkh(_) | PlatformAddress::P2pqsh(_) => {
+                Err(post_quantum_address_signing_not_supported())
+            }
         }
     }
 
@@ -610,6 +626,9 @@ impl Signer<PlatformAddress> for VTableSigner {
                 let hash: &[u8; 20] = match platform_address {
                     PlatformAddress::P2pkh(h) => h,
                     PlatformAddress::P2sh(h) => h,
+                    // The vtable carries a 20-byte hash and no wallet holds a
+                    // post-quantum address key yet.
+                    PlatformAddress::P2pqkh(_) | PlatformAddress::P2pqsh(_) => return false,
                 };
                 // SAFETY: vtable is non-null for the Callback variant.
                 unsafe {
@@ -1525,6 +1544,37 @@ mod tests {
         let (key_type, bytes) = observed.expect("can_sign_with must invoke the trampoline");
         assert_eq!(key_type, SIGNER_KEY_TYPE_PLATFORM_ADDRESS_HASH);
         assert_eq!(bytes.as_slice(), &hash);
+    }
+
+    #[tokio::test]
+    async fn should_refuse_post_quantum_addresses_without_calling_the_vtable() {
+        let (signer, cap) = make_dispatch_signer();
+        for address in [
+            PlatformAddress::P2pqkh([0xDDu8; 32]),
+            PlatformAddress::P2pqsh([0xEEu8; 32]),
+        ] {
+            let sign_error =
+                <VTableSigner as Signer<PlatformAddress>>::sign(&signer, &address, &[1, 2, 3])
+                    .await
+                    .expect_err("sign must refuse a post-quantum address");
+            assert!(sign_error.to_string().contains("post-quantum"));
+
+            let witness_error = <VTableSigner as Signer<PlatformAddress>>::sign_create_witness(
+                &signer,
+                &address,
+                &[1, 2, 3],
+            )
+            .await
+            .expect_err("sign_create_witness must refuse a post-quantum address");
+            assert!(witness_error.to_string().contains("post-quantum"));
+
+            assert!(!<VTableSigner as Signer<PlatformAddress>>::can_sign_with(
+                &signer, &address
+            ));
+        }
+
+        let observed = unsafe { (*cap).observed.lock().unwrap().clone() };
+        assert!(observed.is_none(), "the vtable must not be called");
     }
 
     #[tokio::test]
