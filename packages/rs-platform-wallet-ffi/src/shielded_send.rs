@@ -1220,7 +1220,7 @@ fn catch_plan_panic(
 ///   floor. Do not surface "try a smaller amount" for the drain form.
 ///   `AssetLockFundsAwaitingFinality` shares code 29, as it does on the
 ///   non-shielded entry points.
-/// - `AssetLockFeeAboveCeiling` -> `ErrorAssetLockFeeAboveCeiling` (93). The
+/// - `AssetLockFeeAboveCeiling` -> `ErrorAssetLockFeeAboveCeiling` (94). The
 ///   build would pay more than the approved fee and was abandoned before it
 ///   was tracked or broadcast; the message carries the fee as JSON.
 ///
@@ -6477,6 +6477,31 @@ mod tests {
         assert_eq!(
             too_many_inputs.code,
             PlatformWalletFFIResultCode::ErrorAssetLockTooManyInputs
+        );
+
+        // The fee refusal of a lock built under a ceiling crosses with its own
+        // code, the fee and the ceiling as JSON, and as not sent, so the host
+        // can show the fee and fund again with it.
+        let fee_above_ceiling = map_asset_lock_funding_result(
+            Err(PlatformWalletError::AssetLockFeeAboveCeiling {
+                fee_duffs: 37_400,
+                max_fee_duffs: 22_600,
+            }),
+            "shielded fund-from-asset-lock",
+        );
+        assert_eq!(
+            fee_above_ceiling.code,
+            PlatformWalletFFIResultCode::ErrorAssetLockFeeAboveCeiling
+        );
+        assert_eq!(
+            fee_above_ceiling.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        let detail: serde_json::Value =
+            serde_json::from_str(&message_of(&fee_above_ceiling)).expect("JSON detail");
+        assert_eq!(
+            detail,
+            serde_json::json!({"feeDuffs": 37_400, "maxFeeDuffs": 22_600})
         );
 
         // The resume endpoint is where the double-spend screen fires, and

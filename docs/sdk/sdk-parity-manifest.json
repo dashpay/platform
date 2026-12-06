@@ -179,7 +179,12 @@
     "dash_sdk_emergency_switch_vote_with_signer": "packages/rs-sdk-ffi/src/emergency_switch/transitions.rs",
     "platform_wallet_manager_platform_address_sync_sync_now": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs",
     "platform_wallet_manager_platform_address_sync_is_syncing": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs",
-    "platform_wallet_manager_platform_address_sync_last_sync_unix_seconds": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs"
+    "platform_wallet_manager_platform_address_sync_last_sync_unix_seconds": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs",
+    "platform_wallet_manager_shielded_fund_from_asset_lock": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+    "platform_address_wallet_fund_from_asset_lock_signer": "packages/rs-platform-wallet-ffi/src/platform_addresses/fund_from_asset_lock.rs",
+    "platform_address_wallet_fund_from_asset_lock_external_signer": "packages/rs-platform-wallet-ffi/src/platform_addresses/fund_from_asset_lock.rs",
+    "platform_address_wallet_fund_from_asset_lock_signer_typed": "packages/rs-platform-wallet-ffi/src/platform_addresses/fund_from_asset_lock.rs",
+    "platform_address_wallet_fund_from_asset_lock_external_signer_typed": "packages/rs-platform-wallet-ffi/src/platform_addresses/fund_from_asset_lock.rs"
   },
   "capabilities": [
     {
@@ -6485,6 +6490,75 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/PlatformAddressSyncNowBindingTest.kt",
           "id": "shouldStampTheLastSyncTimeWithoutStartingTheLoop",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.wallet.PlatformAddressSyncNowBindingTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "assetlock.fee_ceiling",
+      "title": "Fund a fixed-amount asset lock with a ceiling on its Core miner fee, refused before broadcast when the selection would pay more",
+      "area": "shared_policy",
+      "shared_apis": [
+        "platform_wallet_manager_shielded_fund_from_asset_lock",
+        "platform_address_wallet_fund_from_asset_lock_signer",
+        "platform_address_wallet_fund_from_asset_lock_external_signer",
+        "platform_address_wallet_fund_from_asset_lock_signer_typed",
+        "platform_address_wallet_fund_from_asset_lock_external_signer_typed"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "PlatformWalletManager.shieldedFundFromAssetLock and ManagedPlatformAddressWallet.fundFromAssetLock / fundFromAssetLockExternal (recipients: and destinations: overloads) take maxFeeDuffs:, and code 94 decodes to PlatformWalletError.assetLockFeeAboveCeiling(feeDuffs:maxFeeDuffs:payment:). SwiftExampleApp passes no ceiling and shows no Core miner fee before funding."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "The JNI bridge passes u64::MAX (no ceiling) to every funding export, and Kotlin has no maxFeeDuffs parameter or typed mirror of code 94, which reaches it as PlatformWallet.Generic. Port the maxFeeDuffs parameter of the Swift wrappers through rs-unified-sdk-jni and type code 94 in DashSdkError."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/asset_lock/build.rs",
+          "id": "should_refuse_a_lock_whose_fee_is_above_the_ceiling",
+          "command": "cargo test -p platform-wallet --lib asset_lock::build",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/asset_lock/build.rs",
+          "id": "should_refuse_a_fee_ceiling_in_the_build_only_form",
+          "command": "cargo test -p platform-wallet --lib asset_lock::build",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/asset_lock/mod.rs",
+          "id": "should_read_every_fee_ceiling_but_max_as_a_ceiling",
+          "command": "cargo test -p platform-wallet-ffi --lib asset_lock",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+          "id": "map_asset_lock_funding_result_preserves_typed_funding_codes",
+          "command": "cargo test -p platform-wallet-ffi --lib map_asset_lock_funding_result",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ErrorHandlingTests.swift",
+          "id": "testShouldReportAnAssetLockFeeAboveTheCeilingWithBothFees",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/ErrorHandlingTests",
           "covers_restart": false
         }
       ]

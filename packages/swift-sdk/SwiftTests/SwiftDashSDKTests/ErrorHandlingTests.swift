@@ -395,7 +395,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Swift mapping: one that starts folding into `errorUnknown` fails.
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
-        var known: Set<Int> = [29, 31, 91, 92, 93, 98, 99]
+        var known: Set<Int> = [29, 31, 91, 92, 94, 98, 99]
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
@@ -1119,7 +1119,7 @@ final class ErrorHandlingTests: XCTestCase {
             ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_FEE_ABOVE_CEILING
         )
         XCTAssertEqual(code, .errorAssetLockFeeAboveCeiling)
-        XCTAssertEqual(code.rawValue, 93)
+        XCTAssertEqual(code.rawValue, 94)
         guard case .assetLockFeeAboveCeiling(let feeDuffs, let maxFeeDuffs, _) =
             PlatformWalletError(code: code, message: #"{"feeDuffs":37400,"maxFeeDuffs":22600}"#) else {
             return XCTFail("lost typed asset-lock fee-above-ceiling error")

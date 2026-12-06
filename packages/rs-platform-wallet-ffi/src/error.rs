@@ -993,7 +993,7 @@ pub enum PlatformWalletFFIResultCode {
     /// `{"feeDuffs":<u64>,"maxFeeDuffs":<u64>}` (the fee the build would pay,
     /// the ceiling it was given). Swift mirror:
     /// `PlatformWalletError.assetLockFeeAboveCeiling`.
-    ErrorAssetLockFeeAboveCeiling = 93,
+    ErrorAssetLockFeeAboveCeiling = 94,
 
     /// The named thing does not exist.
     ///
@@ -2550,7 +2550,7 @@ mod tests {
     }
 
     /// A fee above the ceiling crosses with its own code and the fee and the
-    /// ceiling as a JSON detail object, and as not sent. Code 93 is ABI,
+    /// ceiling as a JSON detail object, and as not sent. Code 94 is ABI,
     /// mirrored by hand in the Swift host enum.
     #[test]
     fn asset_lock_fee_above_ceiling_carries_the_fee_as_json() {
@@ -2565,7 +2565,7 @@ mod tests {
         );
         assert_eq!(
             PlatformWalletFFIResultCode::ErrorAssetLockFeeAboveCeiling as i32,
-            93
+            94
         );
         assert_eq!(
             result.payment_delivery,

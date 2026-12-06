@@ -430,7 +430,7 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// Core miner fee than the one the user approved. Abandoned before it was
     /// tracked or broadcast, with its inputs released: nothing was sent. The
     /// message is JSON (`feeDuffs`, `maxFeeDuffs`); the typed case decodes it.
-    case errorAssetLockFeeAboveCeiling = 93
+    case errorAssetLockFeeAboveCeiling = 94
     /// The named thing does not exist. Besides the handle/lookup failures this
     /// has always covered, BOTH deferred-send paths report the
     /// wallet-was-REMOVED case here.
@@ -1890,7 +1890,7 @@ private enum TradeErrorDetail {
     }
 }
 
-/// Decoder for the JSON detail FFI result code 93 puts in the result
+/// Decoder for the JSON detail FFI result code 94 puts in the result
 /// `message`: `{"feeDuffs":<u64>,"maxFeeDuffs":<u64>}`.
 private struct AssetLockFeeDetail: Decodable {
     let feeDuffs: UInt64

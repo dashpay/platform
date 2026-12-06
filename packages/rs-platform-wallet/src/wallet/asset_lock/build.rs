@@ -2889,8 +2889,9 @@ mod tests {
 
     /// A fixed-amount lock whose selection pays more than the fee ceiling is
     /// abandoned BEFORE tracking or broadcast with the typed fee refusal, which
-    /// carries the fee the build would pay, and its inputs come back: the same
-    /// lock with that fee as its ceiling then builds and broadcasts.
+    /// carries the fee the build would pay, and its inputs and funding-key index
+    /// come back: the same lock with that fee as its ceiling then builds and
+    /// broadcasts on the first index.
     #[tokio::test]
     async fn should_refuse_a_lock_whose_fee_is_above_the_ceiling() {
         let broadcaster = Arc::new(CountingOkBroadcaster::default());
@@ -2930,10 +2931,15 @@ mod tests {
         assert!(manager.list_tracked_locks().await.is_empty());
         assert!(persistence.removed_outpoints().is_empty());
 
-        fund(fee_duffs)
+        let (path, _) = fund(fee_duffs)
             .await
             .expect("the refused build released its inputs, and its fee is now approved");
         assert_eq!(broadcaster.calls(), 1);
+        assert_eq!(
+            path.into_iter().last(),
+            Some(&ChildNumber::Normal(ChildIndex::ZERO)),
+            "the lock reuses the funding index the refusal handed back"
+        );
     }
 
     /// The build-only form returns no fee, so it refuses a fee ceiling before
