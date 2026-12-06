@@ -345,12 +345,12 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       ENCRYPTION or DECRYPTION, which DashPay contact requests use for their key exchange
 ///       until a post-quantum one replaces it.
 ///     - A new identity's master key is therefore of a post-quantum type: ML_DSA_65,
-///       SLH_DSA_SHA2_128S, ML_DSA_65_HASH256 or ML_DSA_65_ECDSA_P384 (note 12).
+///       SLH_DSA_SHA2_128S, ML_DSA_65_HASH256 or ML_DSA_65_ECDSA_P384 (note 13).
 ///     - Keys the system writes are not in a transition and are not checked: the keys of
 ///       masternode identities, which follow Core's masternode list (BLS12_381, ECDSA_HASH160,
 ///       EDDSA_25519_HASH160), and the identities of a devnet's genesis test data.
 ///
-/// 12. **ML_DSA_65_ECDSA_P384 identity keys**: the composite of an ML-DSA-65 key and an ECDSA
+/// 13. **ML_DSA_65_ECDSA_P384 identity keys**: the composite of an ML-DSA-65 key and an ECDSA
 ///     P-384 key, `id-MLDSA65-ECDSA-P384-SHA512` of RFC 10073, exists from this version
 ///     (`ML_DSA_65_ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION`). A signature verifies only if
 ///     both halves do, so the key holds while either scheme holds. Like note 4 it names no
@@ -372,7 +372,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     - It is a post-quantum key and is allowed wherever an ML_DSA_65 key is: every purpose
 ///       and security level a key that signs may have, a MASTER key included; not ENCRYPTION
 ///       or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540). Key
-///       structure validation 2 (note 11) allows it.
+///       structure validation 2 (note 12) allows it.
 ///     - Checking one signature costs `verify_signature_ml_dsa_65_ecdsa_p384`, 500,000
 ///       credits, the sum of the ML_DSA_65 and ECDSA_P384 entries, a new entry of the
 ///       signature fee table that no earlier version reads.
