@@ -78,14 +78,26 @@ runs migrations and migrating a structurally corrupt file only deepens the
 damage. Recovery also refuses `auto_backup_dir = None`, so the rescue
 attempt always keeps a rollback point.
 
-Four sites degrade under *both* policies: unavailable address owners
+Both policies report unavailable address owners
 (`OrphanedUtxoOwner`), addresses unresolved by the bounded funds-account
 search (`UnresolvedUtxoAddress`), pool rows above their derivation budget
 (`PoolRowBeyondDerivationBudget`), and stored reservations no restored pool
 took back (`UnrestoredPoolReservation`). A used or reserved one-time funding
 key above that budget or without a matching restored pool instead fails
 the wallet: Strict aborts the load; Recovery drops that wallet and reports
-`WalletRehydration`.
+`WalletRehydration`. A live standard BIP44 reservation under a nonzero key
+class also fails its wallet.
+
+An external DashPay pool row that no longer matches the contact's current
+key is reported as `UnverifiedContactPoolRow`. An address known at a different
+index in that contact pool fails validation. If no other restored pool holds
+the stale address, the loader reports its unspent outputs as
+`UnverifiedContactUtxo` and excludes them from the balance while the stale row
+survives. Persisting the first new-key address issued at that index overwrites
+the row. On the next load, `fallback_account`
+places the old coin in the first funds account and the loader reports
+`UnresolvedUtxoAddress`. The balance then includes a coin the wallet cannot
+sign for. [Pool restore rules and known limitation](SCHEMA.md#core_address_pool)
 
 `LoadDegradation` also reports `unimplemented_rows`: rows sitting in tables
 `load()` has no reader for. Those are intact, merely unread, so they never
