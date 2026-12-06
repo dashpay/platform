@@ -136,3 +136,10 @@ dashmate:
 '@dashevo/evo-sdk': &evo-sdk
   - packages/js-evo-sdk/**
   - *wasm-sdk
+
+# Its tests check the package as npm publishes it: the bundle, its entry points and their
+# declarations. The bindings are in the package itself, so the Rust crates it builds on are
+# left out, as `yarn build` compiles it on every run regardless.
+wasm-drive-verify:
+  - packages/wasm-drive-verify/**
+  - packages/scripts/build-wasm.sh
