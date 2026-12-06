@@ -2,22 +2,27 @@
 """Fetch a network's contract and document history from the public Platform explorer.
 
 `packages/rs-dpp/tests/legacy_schema_history.rs` replays it. For each network named, writes
-under the output directory:
+under the output directory a snapshot of the history up to one block height, the tip the
+explorer served when the fetch began:
 
+- `<network>/protocol_versions.json`: that height (`latest_height`) and the first block height
+  of each protocol version up to it, found by bisecting the blocks' `appVersion`, then
+  confirmed on exact heights;
 - `<network>/transactions.jsonl`: every data contract create, data contract update and batch
-  transition the explorer lists, one per line, ascending by block height and position, with
-  the transition's bytes (`data`, base64), its block height and its status;
-- `<network>/protocol_versions.json`: the first block height of each protocol version,
-  found by bisecting the blocks' `appVersion`.
+  transition the explorer lists up to that height, one per line, ascending by block height
+  and position, with the transition's bytes (`data`, base64), its block height and its status.
 
 The explorer serves only transitions included in a block, which are the ones a block's
 results hash covers. It serves at most 100 rows a page and takes seconds a page, so testnet
-takes hours. Each page is kept under `<network>/pages/` as it arrives, and a run started
-again fetches only the pages it does not hold yet, plus the last, partly filled one.
+takes hours. Each page is kept under `<network>/pages/` as it arrives, and the height the
+fetch began at under `<network>/pinned_height.json`; a run started again fetches only the
+pages it does not hold yet, plus the last, partly filled one, up to the same height. To fetch
+a later history, delete the network's directory.
 
     python3 scripts/fetch_platform_history.py <output directory> mainnet testnet
 """
 import json
+import os
 import pathlib
 import sys
 import time
@@ -49,6 +54,21 @@ def get(url, attempts=8):
     raise RuntimeError(f'giving up on {url}')
 
 
+def write_atomically(path, text):
+    """Writes `text` to `path` whole or not at all: an interrupted write leaves no part."""
+    partial = path.with_name(path.name + '.partial')
+    partial.write_text(text)
+    os.replace(partial, path)
+
+
+def read_json(path):
+    """The JSON at `path`, or `None` when there is none or it does not parse."""
+    try:
+        return json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
 def block_at(base, height):
     """The header of the block at `height`, or of the next block the explorer serves: it
     fails some heights (the genesis block among them), and the protocol version changes only
@@ -63,19 +83,24 @@ def block_at(base, height):
     raise RuntimeError(f'no block served near height {height}')
 
 
-def runs_version(base, height, version):
-    """Whether the block at exactly `height` runs `version` or later. Raises when the
-    explorer does not serve that block, so that no other block decides a boundary."""
+def header_at(base, height):
+    """The header of the block at exactly `height`. Raises when the explorer does not serve
+    it, so that no other block stands in for it."""
     rows = get(f'{base}/blocks?height_min={height}&height_max={height}')
     time.sleep(PAUSE_SECONDS)
     if not rows['resultSet']:
         raise RuntimeError(f'no block served at height {height}')
-    return rows['resultSet'][0]['header']['appVersion'] >= version
+    return rows['resultSet'][0]['header']
 
 
-def protocol_versions(base):
-    latest = get(f'{base}/blocks?page=1&limit=1&order=desc')['resultSet'][0]['header']
-    top, top_version = latest['height'], latest['appVersion']
+def runs_version(base, height, version):
+    """Whether the block at exactly `height` runs `version` or later."""
+    return header_at(base, height)['appVersion'] >= version
+
+
+def protocol_versions(base, top):
+    """The first height of each protocol version up to the block at `top`."""
+    top_version = header_at(base, top)['appVersion']
     # Every block runs protocol version 1 or later, and the chain starts at height 1, a
     # height the explorer does not serve.
     first = {1: 1}
@@ -101,25 +126,40 @@ def protocol_versions(base):
     return {'latest_height': top, 'latest_version': top_version, 'first_height': first}
 
 
-def fetch_pages(base, network, type_number, name, pages):
-    """Every page of transitions of one type, each written to `pages` as it arrives. Pages
-    in ascending order only grow at the end, so a full page already held is kept."""
+def pinned_height(base, directory):
+    """The height this network's fetch runs up to: the explorer's tip when it first began,
+    kept so that a fetch started again runs up to the same height."""
+    path = directory / 'pinned_height.json'
+    held = read_json(path)
+    if held is not None:
+        return held['height']
+    height = get(f'{base}/blocks?page=1&limit=1&order=desc')['resultSet'][0]['header']['height']
+    write_atomically(path, json.dumps({'height': height}))
+    return height
+
+
+def fetch_pages(base, network, type_number, name, pages, top):
+    """Every page of transitions of one type up to height `top`, each written to `pages` as
+    it arrives. Pages in ascending order only grow at the end, so a full page already held is
+    kept; one that does not read is fetched again."""
     pages.mkdir(parents=True, exist_ok=True)
     page = 1
     while True:
         path = pages / f'{page:06d}.json'
-        held = json.loads(path.read_text()) if path.exists() else None
+        held = read_json(path)
         if held is not None and len(held) == PAGE:
+            if int(held[-1]['blockHeight']) > top:
+                return
             page += 1
             continue
         url = f'{base}/transactions?page={page}&limit={PAGE}&order=asc&transaction_type={type_number}'
         body = get(url)
         batch = [{key: item.get(key) for key in KEEP} for item in body['resultSet']]
-        path.write_text(json.dumps(batch))
+        write_atomically(path, json.dumps(batch))
         total = body['pagination']['total']
         if page % 50 == 0 or len(batch) < PAGE:
             print(f'  {network} {name} page {page}: total {total}', file=sys.stderr)
-        if len(batch) < PAGE or page * PAGE >= total:
+        if len(batch) < PAGE or page * PAGE >= total or int(batch[-1]['blockHeight']) > top:
             return
         page += 1
         time.sleep(PAUSE_SECONDS)
@@ -128,21 +168,24 @@ def fetch_pages(base, network, type_number, name, pages):
 def fetch(network, out):
     base = NETWORKS[network]
     directory = out / network
+    directory.mkdir(parents=True, exist_ok=True)
+    top = pinned_height(base, directory)
     for type_number, name in TYPES.items():
-        fetch_pages(base, network, type_number, name, directory / 'pages' / name)
+        fetch_pages(base, network, type_number, name, directory / 'pages' / name, top)
     rows = {}
     for path in sorted((directory / 'pages').glob('*/*.json')):
-        for row in json.loads(path.read_text()):
-            rows[row['hash']] = row
+        for row in read_json(path) or []:
+            if int(row['blockHeight']) <= top:
+                rows[row['hash']] = row
     ordered = sorted(rows.values(), key=lambda row: (int(row['blockHeight']), int(row['index'])))
-    with (directory / 'transactions.jsonl').open('w') as handle:
-        for row in ordered:
-            handle.write(json.dumps(row) + '\n')
-    print(network, 'wrote', len(ordered), 'transactions', file=sys.stderr)
-    # Last, so that the protocol versions cover every transition fetched
-    versions = protocol_versions(base)
-    (directory / 'protocol_versions.json').write_text(json.dumps(versions, indent=2))
+    versions = protocol_versions(base, top)
     print(network, 'protocol versions', versions, file=sys.stderr)
+    # The version map first: transactions an older snapshot left beside it are all below its
+    # height, so a fetch stopped between the two writes leaves a history the map covers
+    write_atomically(directory / 'protocol_versions.json', json.dumps(versions, indent=2))
+    write_atomically(directory / 'transactions.jsonl',
+                     ''.join(json.dumps(row) + '\n' for row in ordered))
+    print(network, 'wrote', len(ordered), 'transactions up to height', top, file=sys.stderr)
 
 
 if __name__ == '__main__':
