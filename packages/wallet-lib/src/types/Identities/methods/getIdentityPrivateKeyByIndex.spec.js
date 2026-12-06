@@ -7,7 +7,7 @@ const {
 
 const { Wallet, Identities } = require('../../../index');
 const { bip39SeedOf } = require('../../Wallet/bip39Seed');
-const { mnemonicToHDPrivateKey } = require('../../../utils/mnemonic');
+const { mnemonicToHDPrivateKey, mnemonicToWalletId } = require('../../../utils/mnemonic');
 
 // key-wallet's `derivation_hardened` test mnemonic, with no passphrase.
 const MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
@@ -213,8 +213,6 @@ describe('Identities#getIdentityPrivateKeyByIndex', function suite() {
   });
 
   it('should derive the same keys for a generated mainnet wallet and its mnemonic imported on mainnet', async () => {
-    // A generated mnemonic's HD root is made for testnet whatever the wallet's network; the
-    // post-quantum keys follow the network the wallet is configured for
     const generated = identitiesOf({ network: 'mainnet' });
     const imported = identitiesOf({ mnemonic: generated.wallet.mnemonic, network: 'mainnet' });
 
@@ -229,6 +227,32 @@ describe('Identities#getIdentityPrivateKeyByIndex', function suite() {
       0,
       0,
     )));
+  });
+
+  it('should restore a generated mainnet wallet from its seed backup', async () => {
+    const generated = identitiesOf({ network: 'mainnet' });
+    const classicalMasterKey = generated.getIdentityHDKeyByIndex(0, 0).privateKey.toString();
+    const mlDsaKey = await generated.getIdentityPrivateKeyByIndex(0, 0, KeyType.ML_DSA_65);
+    const { walletId } = generated.wallet;
+
+    // The mnemonic cleared, the seed backup the default export asks for
+    generated.wallet.mnemonic = null;
+    const seed = generated.wallet.exportWallet('seed');
+    const restored = identitiesOf({ seed, network: 'mainnet' });
+
+    expect(restored.getIdentityHDKeyByIndex(0, 0).privateKey.toString())
+      .to.equal(classicalMasterKey);
+    expect(await restored.getIdentityPrivateKeyByIndex(0, 0, KeyType.ML_DSA_65))
+      .to.deep.equal(mlDsaKey);
+    expect(restored.wallet.walletId).to.equal(walletId);
+  });
+
+  it('should build a generated testnet wallet as before', () => {
+    const { wallet } = identitiesOf({ network: 'testnet' });
+    const root = mnemonicToHDPrivateKey(wallet.mnemonic, 'testnet', '');
+
+    expect(wallet.HDPrivateKey.toString()).to.equal(root.toString());
+    expect(wallet.walletId).to.equal(mnemonicToWalletId(root));
   });
 
   it('should derive the keys of an identity stored after an unused slot at its own slot', async () => {
