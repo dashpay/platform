@@ -419,23 +419,64 @@ describe('Dash - Client', function suite() {
       // Another account object of the same wallet: it shares the wallet's identity slots (and,
       // in this mocked wallet, its funds) but is not the account the first registration uses
       const secondAccount = Object.create(account);
-
-      // The client's default account changes between the two registrations
       const getWalletAccount = this.sinon.stub(client, 'getWalletAccount');
-      getWalletAccount.onFirstCall().resolves(account);
-      getWalletAccount.onSecondCall().resolves(secondAccount);
+      getWalletAccount.withArgs({ index: 0 }).resolves(account);
+      getWalletAccount.withArgs({ index: 1 }).resolves(secondAccount);
 
-      const [first, second] = await Promise.all([
-        client.platform.identities.register(200000),
-        client.platform.identities.register(200000),
-      ]);
+      // The default account switches right after each call, before either has awaited anything
+      const first = client.platform.identities.register(200000);
+      client.defaultAccountIndex = 1;
+      const second = client.platform.identities.register(200000);
+      client.defaultAccountIndex = 0;
 
-      // Each registration resolved its account once
-      expect(getWalletAccount).to.have.been.calledTwice();
+      const [firstIdentity, secondIdentity] = await Promise.all([first, second]);
+
+      // Each registration funded from the account that was the default when it was called, and
+      // resolved it once
+      expect(getWalletAccount.args).to.deep.equal([[{ index: 0 }], [{ index: 1 }]]);
       const identityIds = account.identities.getIdentityIds();
-      expect(identityIds).to.include.members([first.getId().toString(), second.getId().toString()]);
-      expect(first.getPublicKeyById(0).getData())
-        .to.not.deep.equal(second.getPublicKeyById(0).getData());
+      expect(identityIds).to.include.members([
+        firstIdentity.getId().toString(),
+        secondIdentity.getId().toString(),
+      ]);
+      expect(firstIdentity.getPublicKeyById(0).getData())
+        .to.not.deep.equal(secondIdentity.getPublicKeyById(0).getData());
+    });
+
+    it('should refuse to choose an identity index when discovery does not complete', async function it() {
+      // Slot 0's secp256k1 master key finds an identity, and the lookup of its ML_DSA_65 master
+      // key fails
+      const classicalHash = account.identities.getIdentityHDKeyByIndex(0, 0)
+        .privateKey.toPublicKey().hash.toString('hex');
+      transportMock.getIdentityByPublicKeyHash.callsFake(async (publicKeyHash) => {
+        if (Buffer.from(publicKeyHash).toString('hex') === classicalHash) {
+          return identityFixture.toBuffer();
+        }
+        const unavailable: any = new Error('DAPI unavailable');
+        unavailable.code = 14;
+        throw unavailable;
+      });
+      const createAssetLockTransaction = this.sinon.spy(
+        client.platform.identities.utils,
+        'createAssetLockTransaction',
+      );
+      // An application that logs client errors: a background sync reports the failed lookup
+      // there and carries on, which must not count as a completed discovery
+      const reportedErrors: Error[] = [];
+      client.on('error', (e) => { reportedErrors.push(e); });
+
+      let error;
+      try {
+        await client.platform.identities.register(200000);
+      } catch (e) {
+        error = e;
+      }
+
+      expect(error).to.be.an.instanceOf(Error);
+      expect(error.message).to.equal('DAPI unavailable');
+      // No slot chosen, nothing funded
+      expect(createAssetLockTransaction).to.not.have.been.called();
+      expect(transportMock.sendTransaction).to.not.have.been.called();
     });
 
     it('should give concurrent registrations of one account their own identity indexes', async () => {

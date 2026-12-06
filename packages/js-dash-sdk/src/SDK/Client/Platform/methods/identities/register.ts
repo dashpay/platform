@@ -94,8 +94,10 @@ function withAssetLock(error: unknown, assetLock: RegistrationAssetLock): unknow
  * option when given, otherwise what the network reports (`getStatus`), which no proof backs: pin
  * `driveProtocolVersion` to rely on a version you trust. Registrations of one wallet, through any
  * of its accounts, run one after another until each stores its identity's id, so that two of them
- * do not take the same identity index. The account is the client's default account when the
- * registration starts, and funds the whole registration.
+ * do not take the same identity index. The account is the client's default account when
+ * `register` is called (a later switch of the default does not change it), and funds the whole
+ * registration. The identity index is chosen only after a discovery pass completed: a failed
+ * identity lookup refuses the registration before anything is funded.
  *
  * Once the asset lock is broadcast, its funds can only be spent with the one-time private key
  * made for it, which is not persisted. Errors fall into two kinds:
@@ -124,10 +126,15 @@ export default async function register(
   this: Platform,
   fundingAmount : number = 1000000,
 ): Promise<any> {
+  const { client } = this;
+
+  // The account to fund the registration from: the client's default account when register is
+  // called, read before the first await so that a switch of the default afterwards does not
+  // change it
+  const accountIndex = client.defaultAccountIndex;
+
   this.logger.debug(`[Identity#register] Register identity with funding amount ${fundingAmount}`);
   await this.initialize();
-
-  const { client } = this;
 
   // The identity create's broadcast needs a proof verifier: refused here, before anything is
   // funded, rather than after the asset lock is.
@@ -135,9 +142,8 @@ export default async function register(
     throw new PlatformProofVerificationUnavailableError('Identity registration');
   }
 
-  // Resolved once: the account that funds the registration, whatever the client's default
-  // account becomes meanwhile
-  const account = await client.getWalletAccount();
+  // Resolved once: the account that funds the whole registration
+  const account = await client.getWalletAccount({ index: accountIndex });
   const walletStore = account.storage.getWalletStore(account.walletId);
 
   let identity;
