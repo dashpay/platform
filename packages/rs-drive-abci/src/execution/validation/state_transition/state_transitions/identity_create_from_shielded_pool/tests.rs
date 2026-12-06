@@ -1288,9 +1288,14 @@ fn should_refuse_a_hash_key_of_the_wrong_size_before_verifying_the_proof() {
 
     // A 20 byte hash key gets past the check, and so does a key of the wrong size at protocol
     // version 13, which does not check the size of a hash key's data: the transition fails
-    // later, on the placeholder proof of possession of its master key.
+    // later, on the placeholder proof of possession of its master key. The 20 byte key runs at
+    // protocol version 15, the last that lets an ECDSA_HASH160 key be added; from 16 it is
+    // refused as a key of a classical type.
     for (data_len, version) in [
-        (20, PlatformVersion::latest()),
+        (
+            20,
+            PlatformVersion::get(15).expect("expected protocol version 15"),
+        ),
         (
             19,
             PlatformVersion::get(13).expect("expected protocol version 13"),

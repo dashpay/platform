@@ -271,7 +271,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(
+            IdentityPublicKey::random_addable_master_authentication_key(
                 0,
                 Some(58),
                 platform_version,
@@ -280,12 +280,13 @@ mod tests {
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(999),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(999),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -366,9 +367,10 @@ mod tests {
     async fn test_identity_create_validation_latest_protocol_version() {
         run_test_identity_create_validation_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            // PROTOCOL_VERSION_14: 4,960 credits less, see the protocol version 13 twin
-            1914580,
-            99913872420,
+            // From protocol version 16 the identity's keys are ML_DSA_65 keys (a new classical key
+            // is refused), whose proofs of possession and 1,952 byte data cost more to process.
+            3976780,
+            99807914220,
         )
         .await;
     }
@@ -414,7 +416,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(
+            IdentityPublicKey::random_addable_master_authentication_key(
                 0,
                 Some(58),
                 platform_version,
@@ -423,12 +425,13 @@ mod tests {
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(999),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(999),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -552,7 +555,7 @@ mod tests {
             let mut rng = StdRng::seed_from_u64(567);
 
             let (master_key, master_private_key) =
-                IdentityPublicKey::random_ecdsa_master_authentication_key(
+                IdentityPublicKey::random_addable_master_authentication_key(
                     0,
                     Some(58),
                     platform_version,
@@ -705,7 +708,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(
+            IdentityPublicKey::random_addable_master_authentication_key(
                 0,
                 Some(58),
                 platform_version,
@@ -714,12 +717,13 @@ mod tests {
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(999),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(999),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -858,7 +862,7 @@ mod tests {
             let mut rng = StdRng::seed_from_u64(567);
 
             let (master_key, master_private_key) =
-                IdentityPublicKey::random_ecdsa_master_authentication_key(
+                IdentityPublicKey::random_addable_master_authentication_key(
                     0,
                     Some(58),
                     platform_version,
@@ -868,7 +872,7 @@ mod tests {
             signer.add_identity_public_key(master_key.clone(), master_private_key);
 
             let (mut key, private_key) =
-                IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+                IdentityPublicKey::random_addable_critical_level_authentication_key(
                     1,
                     Some(999),
                     platform_version,
@@ -1038,7 +1042,7 @@ mod tests {
             let mut rng = StdRng::seed_from_u64(567);
 
             let (master_key, master_private_key) =
-                IdentityPublicKey::random_ecdsa_master_authentication_key(
+                IdentityPublicKey::random_addable_master_authentication_key(
                     0,
                     Some(58),
                     platform_version,
@@ -1048,7 +1052,7 @@ mod tests {
             signer.add_identity_public_key(master_key.clone(), master_private_key);
 
             let (mut key, private_key) =
-                IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+                IdentityPublicKey::random_addable_critical_level_authentication_key(
                     1,
                     Some(999),
                     platform_version,
@@ -1229,7 +1233,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(
+            IdentityPublicKey::random_addable_master_authentication_key(
                 0,
                 Some(58),
                 platform_version,
@@ -1239,7 +1243,7 @@ mod tests {
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
         let (critical_public_key_that_is_already_in_system, private_key) =
-            IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
                 1,
                 Some(999),
                 platform_version,
@@ -1248,7 +1252,7 @@ mod tests {
 
         // Let's start by adding this critical key to another identity
 
-        let (another_master_key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key(
+        let (another_master_key, _) = IdentityPublicKey::random_addable_master_authentication_key(
             0,
             Some(53),
             platform_version,
@@ -1359,7 +1363,7 @@ mod tests {
         // Okay now let us try to reuse the asset lock
 
         let (new_public_key, new_private_key) =
-            IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
                 1,
                 Some(13),
                 platform_version,
@@ -1434,9 +1438,13 @@ mod tests {
     async fn test_identity_create_asset_lock_reuse_after_issue_latest_protocol_version() {
         run_test_identity_create_asset_lock_reuse_after_issue_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            // PROTOCOL_VERSION_14: 4,960 credits less, see the protocol version 13 twin
-            2190240,
-            99909267060,
+            // 10,000,000 penalty + 555,700 processing: from protocol version 16 the keys are
+            // ML_DSA_65 keys, whose proofs of possession and larger data cost more to check
+            10555700,
+            // From protocol version 16 the identity's keys are ML_DSA_65 keys (a new classical key
+            // is refused), whose proofs of possession and 1,952 byte data cost more to process.
+            4182800,
+            99802903500,
         )
         .await;
     }
@@ -1451,6 +1459,7 @@ mod tests {
     async fn test_identity_create_asset_lock_reuse_after_issue_protocol_version_13() {
         run_test_identity_create_asset_lock_reuse_after_issue_at_protocol_version(
             13,
+            10080700, // 10000000 penalty + 80700 processing
             2195200,
             99909262100,
         )
@@ -1461,6 +1470,7 @@ mod tests {
     /// version, asserting the processing fee and the resulting identity balance.
     async fn run_test_identity_create_asset_lock_reuse_after_issue_at_protocol_version(
         protocol_version: dpp::version::ProtocolVersion,
+        expected_failure_processing_fee: dpp::fee::Credits,
         expected_processing_fee: dpp::fee::Credits,
         expected_identity_balance: dpp::fee::Credits,
     ) {
@@ -1487,7 +1497,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(
+            IdentityPublicKey::random_addable_master_authentication_key(
                 0,
                 Some(58),
                 platform_version,
@@ -1497,7 +1507,7 @@ mod tests {
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
         let (critical_public_key_that_is_already_in_system, private_key) =
-            IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
                 1,
                 Some(999),
                 platform_version,
@@ -1506,7 +1516,7 @@ mod tests {
 
         // Let's start by adding this critical key to another identity
 
-        let (another_master_key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key(
+        let (another_master_key, _) = IdentityPublicKey::random_addable_master_authentication_key(
             0,
             Some(53),
             platform_version,
@@ -1605,7 +1615,10 @@ mod tests {
 
         assert_eq!(processing_result.valid_count(), 0);
 
-        assert_eq!(processing_result.aggregated_fees().processing_fee, 10080700); // 10000000 penalty + 80700 processing
+        assert_eq!(
+            processing_result.aggregated_fees().processing_fee,
+            expected_failure_processing_fee
+        );
 
         platform
             .drive
@@ -1617,7 +1630,7 @@ mod tests {
         // Okay now let us try to reuse the asset lock
 
         let (new_public_key, new_private_key) =
-            IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
                 1,
                 Some(13),
                 platform_version,
@@ -1714,7 +1727,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(
+            IdentityPublicKey::random_addable_master_authentication_key(
                 0,
                 Some(58),
                 platform_version,
@@ -1724,7 +1737,7 @@ mod tests {
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
         let (critical_public_key_that_is_already_in_system, private_key) =
-            IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
                 1,
                 Some(999),
                 platform_version,
@@ -1733,7 +1746,7 @@ mod tests {
 
         // Let's start by adding this critical key to another identity
 
-        let (another_master_key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key(
+        let (another_master_key, _) = IdentityPublicKey::random_addable_master_authentication_key(
             0,
             Some(53),
             platform_version,
@@ -1785,7 +1798,7 @@ mod tests {
 
         for i in 0..16 {
             let (new_master_key, new_master_private_key) =
-                IdentityPublicKey::random_ecdsa_master_authentication_key(
+                IdentityPublicKey::random_addable_master_authentication_key(
                     0,
                     Some(58 + i),
                     platform_version,
@@ -1843,7 +1856,7 @@ mod tests {
 
             assert_eq!(processing_result.valid_count(), 0);
 
-            assert_eq!(processing_result.aggregated_fees().processing_fee, 10080700); // 10000000 penalty + 80700 processing
+            assert_eq!(processing_result.aggregated_fees().processing_fee, 10555700); // 10000000 penalty + 555700 processing (ML_DSA_65 keys from protocol version 16)
 
             platform
                 .drive
@@ -1856,7 +1869,7 @@ mod tests {
         // Okay now let us try to reuse the asset lock, there should be no balance
 
         let (new_public_key, new_private_key) =
-            IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
                 1,
                 Some(13),
                 platform_version,
@@ -1944,7 +1957,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(
+            IdentityPublicKey::random_addable_master_authentication_key(
                 0,
                 Some(58),
                 platform_version,
@@ -1954,7 +1967,7 @@ mod tests {
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
         let (critical_public_key_that_is_already_in_system, private_key) =
-            IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
                 1,
                 Some(999),
                 platform_version,
@@ -1963,7 +1976,7 @@ mod tests {
 
         // Let's start by adding this critical key to another identity
 
-        let (another_master_key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key(
+        let (another_master_key, _) = IdentityPublicKey::random_addable_master_authentication_key(
             0,
             Some(53),
             platform_version,
@@ -2021,7 +2034,7 @@ mod tests {
         // this should work for 2 times only
         for i in 0..2 {
             let (new_master_key, new_master_private_key) =
-                IdentityPublicKey::random_ecdsa_master_authentication_key(
+                IdentityPublicKey::random_addable_master_authentication_key(
                     0,
                     Some(58 + i),
                     platform_version,
@@ -2079,7 +2092,7 @@ mod tests {
 
             assert_eq!(processing_result.valid_count(), 0);
 
-            assert_eq!(processing_result.aggregated_fees().processing_fee, 10080700); // 10000000 penalty + 13800 processing
+            assert_eq!(processing_result.aggregated_fees().processing_fee, 10555700); // 10000000 penalty + 555700 processing (ML_DSA_65 keys from protocol version 16)
 
             platform
                 .drive
@@ -2092,7 +2105,7 @@ mod tests {
         // Okay now let us try to reuse the asset lock, there should be no balance
 
         let (new_public_key, new_private_key) =
-            IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
                 1,
                 Some(13),
                 platform_version,
@@ -2181,7 +2194,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(
+            IdentityPublicKey::random_addable_master_authentication_key(
                 0,
                 Some(58),
                 platform_version,
@@ -2191,7 +2204,7 @@ mod tests {
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
         let (critical_public_key_that_is_already_in_system, private_key) =
-            IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
                 1,
                 Some(999),
                 platform_version,
@@ -2200,7 +2213,7 @@ mod tests {
 
         // Let's start by adding this critical key to another identity
 
-        let (another_master_key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key(
+        let (another_master_key, _) = IdentityPublicKey::random_addable_master_authentication_key(
             0,
             Some(53),
             platform_version,
@@ -2336,7 +2349,7 @@ mod tests {
         // Okay now let us try to reuse the asset lock
 
         let (new_public_key, new_private_key) =
-            IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
                 1,
                 Some(13),
                 platform_version,
@@ -2411,9 +2424,13 @@ mod tests {
     async fn test_identity_create_asset_lock_replay_attack_latest_protocol_version() {
         run_test_identity_create_asset_lock_replay_attack_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            // PROTOCOL_VERSION_14: 4,960 credits less, see the protocol version 13 twin
-            2190240,
-            99909267060,
+            // 10,000,000 penalty + 555,700 processing: from protocol version 16 the keys are
+            // ML_DSA_65 keys, whose proofs of possession and larger data cost more to check
+            10555700,
+            // From protocol version 16 the identity's keys are ML_DSA_65 keys (a new classical key
+            // is refused), whose proofs of possession and 1,952 byte data cost more to process.
+            4182800,
+            99802903500,
         )
         .await;
     }
@@ -2428,6 +2445,7 @@ mod tests {
     async fn test_identity_create_asset_lock_replay_attack_protocol_version_13() {
         run_test_identity_create_asset_lock_replay_attack_at_protocol_version(
             13,
+            10080700, // 10000000 penalty + 80700 processing
             2195200,
             99909262100,
         )
@@ -2438,6 +2456,7 @@ mod tests {
     /// version, asserting the processing fee and the resulting identity balance.
     async fn run_test_identity_create_asset_lock_replay_attack_at_protocol_version(
         protocol_version: dpp::version::ProtocolVersion,
+        expected_failure_processing_fee: dpp::fee::Credits,
         expected_processing_fee: dpp::fee::Credits,
         expected_identity_balance: dpp::fee::Credits,
     ) {
@@ -2464,7 +2483,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(
+            IdentityPublicKey::random_addable_master_authentication_key(
                 0,
                 Some(58),
                 platform_version,
@@ -2474,7 +2493,7 @@ mod tests {
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
         let (critical_public_key_that_is_already_in_system, private_key) =
-            IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
                 1,
                 Some(999),
                 platform_version,
@@ -2483,7 +2502,7 @@ mod tests {
 
         // Let's start by adding this critical key to another identity
 
-        let (another_master_key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key(
+        let (another_master_key, _) = IdentityPublicKey::random_addable_master_authentication_key(
             0,
             Some(53),
             platform_version,
@@ -2582,7 +2601,10 @@ mod tests {
 
         assert_eq!(processing_result.valid_count(), 0);
 
-        assert_eq!(processing_result.aggregated_fees().processing_fee, 10080700); // 10000000 penalty + 80700 processing
+        assert_eq!(
+            processing_result.aggregated_fees().processing_fee,
+            expected_failure_processing_fee
+        );
 
         platform
             .drive
@@ -2619,7 +2641,7 @@ mod tests {
         // Okay now let us try to reuse the asset lock
 
         let (new_public_key, new_private_key) =
-            IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
                 1,
                 Some(13),
                 platform_version,
@@ -2778,9 +2800,13 @@ mod tests {
                         error,
                         ConsensusError::BasicError(BasicError::InvalidIdentifierError(_))
                     ),
+                    // The first key is an ECDSA_SECP256K1 key before protocol version 16
+                    // and an ML_DSA_65 key from it, where a new classical key is refused.
                     Fault::InvalidKeyProofOfPossession => matches!(
                         error,
-                        ConsensusError::SignatureError(SignatureError::BasicECDSAError(_))
+                        ConsensusError::SignatureError(
+                            SignatureError::BasicECDSAError(_) | SignatureError::BasicMLDSAError(_)
+                        )
                     ),
                     Fault::SignatureOnAHashKey => matches!(
                         error,
@@ -2829,7 +2855,7 @@ mod tests {
                         let key = v0
                             .public_keys
                             .iter_mut()
-                            .find(|key| key.key_type() == ECDSA_HASH160)
+                            .find(|key| !key.key_type().is_unique_key_type())
                             .expect("expected a hash key");
                         key.set_signature(vec![1u8; 65].into());
                     }
@@ -2934,13 +2960,15 @@ mod tests {
                 | Keys::WithAHashKeyOfSize(_)
                 | Keys::WithAKeyBoundToContract(_)
                 | Keys::MlKem(_)
-                | Keys::EcdsaP384(_) => IdentityPublicKey::random_ecdsa_master_authentication_key(
-                    0,
-                    Some(58),
-                    platform_version,
-                ),
+                | Keys::EcdsaP384(_) => {
+                    IdentityPublicKey::random_addable_master_authentication_key(
+                        0,
+                        Some(58),
+                        platform_version,
+                    )
+                }
                 Keys::WithoutAMasterKey => {
-                    IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+                    IdentityPublicKey::random_addable_critical_level_authentication_key(
                         0,
                         Some(58),
                         platform_version,
@@ -2986,7 +3014,7 @@ mod tests {
                 | Keys::WithAKeyBoundToContract(_)
                 | Keys::MlKem(_)
                 | Keys::EcdsaP384(_) => {
-                    IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+                    IdentityPublicKey::random_addable_critical_level_authentication_key(
                         1,
                         Some(999),
                         platform_version,
@@ -3032,13 +3060,11 @@ mod tests {
             }
             signer.add_identity_public_key(second_key.clone(), second_private_key);
 
-            let (mut hash_key, _) = IdentityPublicKey::random_key_with_known_attributes(
+            let (mut hash_key, _) = IdentityPublicKey::random_addable_hash_key_with_rng(
                 2,
                 &mut rng,
                 Purpose::AUTHENTICATION,
                 SecurityLevel::HIGH,
-                ECDSA_HASH160,
-                None,
                 platform_version,
             )
             .expect("expected to get key pair");

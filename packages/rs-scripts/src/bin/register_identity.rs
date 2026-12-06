@@ -66,6 +66,19 @@
 //! without `--resume-txid` would broadcast a second asset lock and strand
 //! the first, so the resume path exists precisely to avoid that.
 //!
+//! # Keys the network accepts
+//!
+//! Before it spends anything, the tool learns the network's protocol version
+//! from a proof-verified answer and runs Platform's key structure check of that
+//! version on the generated keys. A registration whose keys the network
+//! refuses is charged to the asset lock, so the tool stops there instead. From
+//! protocol version 16 a new identity's keys must be post-quantum (only a
+//! temporary or an encryption secp256k1 key is still accepted); this tool
+//! generates secp256k1 keys and writes them as WIF, so it refuses to register
+//! on such a network until it can generate and export post-quantum keys. The
+//! check also runs on `--resume-txid`, so a resumed lock is not spent on a
+//! refused registration either.
+//!
 //! # Endpoints
 //!
 //! It needs a Platform DAPI endpoint and a Dash Core RPC endpoint whose
@@ -100,6 +113,7 @@ use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProo
 use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::AssetLockProof;
+use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use platform_version::version::PlatformVersion;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -468,6 +482,15 @@ async fn run() -> Result<(), String> {
         }
     };
 
+    // --- Check the keys against the network's rules, BEFORE any funds are locked ---
+    // A registration whose keys the network refuses is charged to the asset
+    // lock, on the fresh path and on a resume alike.
+    let network_platform_version = network_platform_version(&sdk)
+        .await
+        .map_err(|e| format!("{e}. Nothing was broadcast by this run."))?;
+    keys_network_accepts(&identity, network_platform_version)
+        .map_err(|e| format!("{e}. Nothing was broadcast by this run."))?;
+
     // Encode the identity key material for the credentials file.
     let mut identity_creds: Vec<(String, String)> = Vec::new();
     for (pk, secret) in &key_material {
@@ -677,6 +700,19 @@ async fn run() -> Result<(), String> {
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
 
+    // The wait's proved queries raise the SDK's verified protocol version, so
+    // an upgrade the network made meanwhile shows here: check the keys again
+    // before signing anything.
+    verified_platform_version(&sdk)
+        .and_then(|platform_version| keys_network_accepts(&identity, platform_version))
+        .map_err(|e| {
+            format!(
+                "{e}. The asset lock {txid} exists and its one-time key is saved in {}; no \
+                 registration was submitted.",
+                args.out_env
+            )
+        })?;
+
     let asset_lock_proof = AssetLockProof::Chain(ChainAssetLockProof {
         core_chain_locked_height,
         out_point: OutPoint { txid, vout: 0 },
@@ -763,6 +799,64 @@ async fn run() -> Result<(), String> {
     println!("{identity_id_b58}");
 
     Ok(())
+}
+
+/// The rules of the network's protocol version, learned from a proof-verified
+/// answer (the current epoch, whose proof also raises the SDK's verified
+/// version). Refused when the query fails, when no verified answer shows the
+/// version, or when this build has no rules for it: the keys cannot be checked
+/// then.
+async fn network_platform_version(sdk: &Sdk) -> Result<&'static PlatformVersion, String> {
+    Epoch::fetch_current(sdk)
+        .await
+        .map_err(|e| format!("could not learn the network's protocol version: {e}"))?;
+    verified_platform_version(sdk)
+}
+
+/// The rules of the highest protocol version the SDK has seen in a
+/// proof-verified answer so far, without a new query.
+fn verified_platform_version(sdk: &Sdk) -> Result<&'static PlatformVersion, String> {
+    let info = sdk.protocol_version_info();
+    let verified = info.verified_version.ok_or_else(|| {
+        "the network's protocol version was not verified, so the identity keys cannot be checked"
+            .to_string()
+    })?;
+    PlatformVersion::get(verified).map_err(|_| {
+        format!(
+            "the network runs protocol version {verified}, newer than this tool knows (up to {}), \
+             so the identity keys cannot be checked",
+            info.maximum_supported_version
+        )
+    })
+}
+
+/// Runs Platform's key structure check of `platform_version` on `identity`'s
+/// keys, as an identity create would. From protocol version 16 it refuses the
+/// secp256k1 master and transfer keys this tool generates.
+fn keys_network_accepts(
+    identity: &Identity,
+    platform_version: &PlatformVersion,
+) -> Result<(), String> {
+    let keys: Vec<IdentityPublicKeyInCreation> = identity
+        .public_keys()
+        .values()
+        .map(IdentityPublicKeyInCreation::from)
+        .collect();
+    let result = IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
+        &keys,
+        true,
+        platform_version,
+    )
+    .map_err(|e| format!("could not check the identity keys: {e}"))?;
+    match result.errors.first() {
+        None => Ok(()),
+        Some(error) => Err(format!(
+            "the network runs protocol version {}, which would refuse this identity's keys \
+             ({error}); this tool generates secp256k1 keys only, so it cannot register an \
+             identity there yet",
+            platform_version.protocol_version
+        )),
+    }
 }
 
 /// Build an unsigned asset-lock funding transaction: select faucet
@@ -909,6 +1003,25 @@ mod tests {
         assert!(key_type_is_signable(KeyType::ECDSA_HASH160));
         assert!(!key_type_is_signable(KeyType::BIP13_SCRIPT_HASH));
         assert!(!key_type_is_signable(KeyType::EDDSA_25519_HASH160));
+    }
+
+    /// The keys this tool generates pass the key structure check of protocol
+    /// version 15 and are refused by the latest, before any funds are locked.
+    #[test]
+    fn generated_keys_are_checked_against_the_networks_rules() {
+        let version_15 = PlatformVersion::get(15).unwrap();
+        let mut rng = StdRng::seed_from_u64(7);
+        let (identity, _): (Identity, Vec<(IdentityPublicKey, [u8; 32])>) =
+            Identity::random_identity_with_main_keys_with_private_key(3, &mut rng, version_15)
+                .unwrap();
+        assert_eq!(keys_network_accepts(&identity, version_15), Ok(()));
+
+        let latest = PlatformVersion::latest();
+        let error = keys_network_accepts(&identity, latest).unwrap_err();
+        assert!(
+            error.contains("would refuse this identity's keys"),
+            "{error}"
+        );
     }
 
     #[test]

@@ -91,7 +91,7 @@ mod tests {
 
         // Create a master authentication key
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+            IdentityPublicKey::random_addable_master_authentication_key_with_rng(
                 0,
                 rng,
                 platform_version,
@@ -102,7 +102,7 @@ mod tests {
 
         // Create a critical authentication key
         let (critical_key, critical_private_key) =
-            IdentityPublicKey::random_ecdsa_critical_level_authentication_key_with_rng(
+            IdentityPublicKey::random_addable_critical_level_authentication_key_with_rng(
                 1,
                 rng,
                 platform_version,
@@ -305,7 +305,7 @@ mod tests {
         rng: &mut StdRng,
         platform_version: &PlatformVersion,
     ) -> Vec<IdentityPublicKeyInCreation> {
-        let (master_key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+        let (master_key, _) = IdentityPublicKey::random_addable_master_authentication_key_with_rng(
             0,
             rng,
             platform_version,
@@ -2486,12 +2486,13 @@ mod tests {
             // Create more than max allowed public keys
             let mut public_keys_in_creation = Vec::new();
             for i in 0..(max_keys + 1) {
-                let (key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
-                    i as u32,
-                    &mut rng,
-                    platform_version,
-                )
-                .expect("should create key");
+                let (key, _) =
+                    IdentityPublicKey::random_addable_master_authentication_key_with_rng(
+                        i as u32,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("should create key");
                 public_keys_in_creation.push(key.into());
             }
 
@@ -2951,15 +2952,17 @@ mod tests {
             let (identity, identity_signer) =
                 create_identity_with_keys([57u8; 32], &mut rng, platform_version);
 
-            // Create inputs that would overflow when summed
+            // Create inputs that would overflow when summed, each leaving its address enough for
+            // the fee: about 209,000,000 credits from protocol version 16, where the identity's
+            // keys are ML_DSA_65 keys of 1,952 bytes
             let mut inputs = BTreeMap::new();
             inputs.insert(
                 address1,
-                (1 as AddressNonce, i64::MAX as u64 / 2 - 200_000_000),
+                (1 as AddressNonce, i64::MAX as u64 / 2 - 1_000_000_000),
             );
             inputs.insert(
                 address2,
-                (1 as AddressNonce, i64::MAX as u64 / 2 - 200_000_000),
+                (1 as AddressNonce, i64::MAX as u64 / 2 - 1_000_000_000),
             );
 
             let transition = create_signed_identity_create_from_addresses_transition(
@@ -2976,7 +2979,7 @@ mod tests {
             let raw_tx = transition.serialize_to_bytes().expect("should serialize");
             let check_result = run_check_tx(&platform, &raw_tx, platform_version);
 
-            assert!(check_result.is_valid());
+            assert!(check_result.is_valid(), "{:?}", check_result.errors);
         }
 
         #[tokio::test]
@@ -5042,7 +5045,7 @@ mod tests {
             let mut rng = StdRng::seed_from_u64(1802);
 
             let (ecdsa_key, _) =
-                IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+                IdentityPublicKey::random_addable_master_authentication_key_with_rng(
                     0,
                     &mut rng,
                     platform_version,
@@ -6017,12 +6020,13 @@ mod tests {
             // Create multiple master level keys
             let mut public_keys = Vec::new();
             for i in 0..3 {
-                let (key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
-                    i,
-                    &mut rng,
-                    platform_version,
-                )
-                .expect("should create key");
+                let (key, _) =
+                    IdentityPublicKey::random_addable_master_authentication_key_with_rng(
+                        i,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("should create key");
                 public_keys.push(key.into());
             }
 
@@ -6061,7 +6065,7 @@ mod tests {
 
             // Create keys at different security levels
             let (master_key, _) =
-                IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+                IdentityPublicKey::random_addable_master_authentication_key_with_rng(
                     0,
                     &mut rng,
                     platform_version,
@@ -6069,7 +6073,7 @@ mod tests {
                 .expect("should create key");
 
             let (high_key, _) =
-                IdentityPublicKey::random_ecdsa_high_level_authentication_key_with_rng(
+                IdentityPublicKey::random_addable_high_level_authentication_key_with_rng(
                     1,
                     &mut rng,
                     platform_version,
@@ -6898,7 +6902,7 @@ mod tests {
             let mut rng = StdRng::seed_from_u64(4200);
 
             let (key, private_key) =
-                IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+                IdentityPublicKey::random_addable_master_authentication_key_with_rng(
                     0,
                     &mut rng,
                     platform_version,
@@ -6935,12 +6939,13 @@ mod tests {
             let platform_version = PlatformVersion::latest();
             let mut rng = StdRng::seed_from_u64(4201);
 
-            let (mut key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
-                0,
-                &mut rng,
-                platform_version,
-            )
-            .expect("should create key");
+            let (mut key, _) =
+                IdentityPublicKey::random_addable_master_authentication_key_with_rng(
+                    0,
+                    &mut rng,
+                    platform_version,
+                )
+                .expect("should create key");
 
             // Create key in creation with invalid signature
             let mut key_in_creation: IdentityPublicKeyInCreation = key.into();
@@ -6978,12 +6983,13 @@ mod tests {
 
             // Create multiple keys
             for i in 0..3 {
-                let (key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
-                    i,
-                    &mut rng,
-                    platform_version,
-                )
-                .expect("should create key");
+                let (key, _) =
+                    IdentityPublicKey::random_addable_master_authentication_key_with_rng(
+                        i,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("should create key");
                 public_keys.push(key.into());
             }
 
@@ -8018,14 +8024,14 @@ mod tests {
             );
 
             // Create two keys with same ID (both ID 0)
-            let (key1, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+            let (key1, _) = IdentityPublicKey::random_addable_master_authentication_key_with_rng(
                 0, // ID 0
                 &mut rng,
                 platform_version,
             )
             .expect("should create key");
 
-            let (key2, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+            let (key2, _) = IdentityPublicKey::random_addable_master_authentication_key_with_rng(
                 0, // Also ID 0 - duplicate!
                 &mut rng,
                 platform_version,
@@ -8106,7 +8112,9 @@ mod tests {
         async fn test_invalid_key_data_for_ecdsa() {
             use dpp::serialization::Signable;
 
-            let platform_version = PlatformVersion::latest();
+            // Protocol version 15, the last that lets a key of this classical type be added: from
+            // 16 key structure validation 2 refuses it before its data is looked at.
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
                     disable_instant_lock_signature_verification: true,
@@ -8117,7 +8125,7 @@ mod tests {
 
             let mut platform = TestPlatformBuilder::new()
                 .with_config(platform_config)
-                .with_latest_protocol_version()
+                .with_initial_protocol_version(15)
                 .build_with_mock_rpc()
                 .set_genesis_state();
 
@@ -8219,7 +8227,9 @@ mod tests {
         async fn test_invalid_key_data_for_bls() {
             use dpp::serialization::Signable;
 
-            let platform_version = PlatformVersion::latest();
+            // Protocol version 15, the last that lets a key of this classical type be added: from
+            // 16 key structure validation 2 refuses it before its data is looked at.
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
                     disable_instant_lock_signature_verification: true,
@@ -8230,7 +8240,7 @@ mod tests {
 
             let mut platform = TestPlatformBuilder::new()
                 .with_config(platform_config)
-                .with_latest_protocol_version()
+                .with_initial_protocol_version(15)
                 .build_with_mock_rpc()
                 .set_genesis_state();
 
@@ -8380,7 +8390,7 @@ mod tests {
 
             // Create only non-master keys
             let (high_key, _) =
-                IdentityPublicKey::random_ecdsa_high_level_authentication_key_with_rng(
+                IdentityPublicKey::random_addable_high_level_authentication_key_with_rng(
                     0,
                     &mut rng,
                     platform_version,
@@ -8419,12 +8429,13 @@ mod tests {
             let platform_version = PlatformVersion::latest();
             let mut rng = StdRng::seed_from_u64(4704);
 
-            let (mut key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
-                0,
-                &mut rng,
-                platform_version,
-            )
-            .expect("should create key");
+            let (mut key, _) =
+                IdentityPublicKey::random_addable_master_authentication_key_with_rng(
+                    0,
+                    &mut rng,
+                    platform_version,
+                )
+                .expect("should create key");
 
             // Try to create with disabled timestamp set (key already disabled)
             // Note: IdentityPublicKeyInCreation might not have disabled_at field
@@ -9801,7 +9812,7 @@ mod tests {
             let mut rng = StdRng::seed_from_u64(6201);
 
             // 1 public key
-            let (key1, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+            let (key1, _) = IdentityPublicKey::random_addable_master_authentication_key_with_rng(
                 0,
                 &mut rng,
                 platform_version,
@@ -9828,12 +9839,13 @@ mod tests {
             // 5 public keys
             let mut public_keys2 = Vec::new();
             for i in 0..5 {
-                let (key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
-                    i,
-                    &mut rng,
-                    platform_version,
-                )
-                .expect("should create key");
+                let (key, _) =
+                    IdentityPublicKey::random_addable_master_authentication_key_with_rng(
+                        i,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("should create key");
                 public_keys2.push(key.into());
             }
 
@@ -10237,14 +10249,14 @@ mod tests {
 
             // Create two keys with SAME ID (both ID 0)
             let (key1, signer1) =
-                IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+                IdentityPublicKey::random_addable_master_authentication_key_with_rng(
                     0,
                     &mut rng,
                     platform_version,
                 )
                 .expect("should create key");
             let (key2, _signer2) =
-                IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+                IdentityPublicKey::random_addable_master_authentication_key_with_rng(
                     0, // Same ID!
                     &mut rng,
                     platform_version,
@@ -10850,12 +10862,13 @@ mod tests {
 
             let mut public_keys = Vec::new();
             for i in 0..max_keys {
-                let (key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
-                    i,
-                    &mut rng,
-                    platform_version,
-                )
-                .expect("should create key");
+                let (key, _) =
+                    IdentityPublicKey::random_addable_master_authentication_key_with_rng(
+                        i,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("should create key");
                 public_keys.push(key.into());
             }
 
@@ -11961,13 +11974,13 @@ mod tests {
             rng: &mut StdRng,
             platform_version: &PlatformVersion,
         ) -> StateTransition {
-            let (key1, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+            let (key1, _) = IdentityPublicKey::random_addable_master_authentication_key_with_rng(
                 0,
                 rng,
                 platform_version,
             )
             .expect("should create key");
-            let (key2, _) = IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+            let (key2, _) = IdentityPublicKey::random_addable_master_authentication_key_with_rng(
                 0,
                 rng,
                 platform_version,
@@ -12399,7 +12412,12 @@ mod tests {
         #[tokio::test]
         async fn should_create_an_identity_with_a_hash_key_of_20_bytes_at_protocol_versions_13_and_14(
         ) {
-            for platform_version in platform_versions() {
+            // From protocol version 16 a new ECDSA_HASH160 key is refused whatever its size, as
+            // a key of a classical type.
+            for platform_version in [
+                PlatformVersion::get(14).expect("expected protocol version 14"),
+                PlatformVersion::get(13).expect("expected protocol version 13"),
+            ] {
                 let mut platform = setup_platform(platform_version);
                 let mut rng = StdRng::seed_from_u64(9900);
                 let mut address_signer = TestAddressSigner::new();

@@ -265,6 +265,34 @@ added with a proof of possession. Checking one signature costs 400,000 credits: 
 that measured it a check took about 390 microseconds, against 16 for `ECDSA_SECP256K1` and 97
 for `ML_DSA_65`. The key type has its own emergency switch, `KeyTypeEcdsaP384`.
 
+### No new classical keys from protocol version 16
+
+From protocol version 16 a key of a classical type, one a quantum computer breaks
+(`ECDSA_SECP256K1`, `BLS12_381`, `ECDSA_HASH160`, `BIP13_SCRIPT_HASH`, `EDDSA_25519_HASH160`
+and `ECDSA_P384`), can no longer be added to an identity, and a new identity cannot be
+registered with one. Keys already registered keep working: they sign and are read as before.
+Every transition that carries keys in creation is held to the rule: identity create, identity
+create from addresses, identity create from the shielded pool, and identity update. A refused
+key is `ClassicalIdentityPublicKeyNotAllowedError` (10541). It is unpaid in an identity update
+and in an identity create from the shielded pool, which is refused before any note is spent, and
+charged to the asset lock or the input addresses in the other two kinds of identity create, as
+every key structure failure there is.
+
+Three kinds of classical key may still be added:
+
+- a temporary key: an `ECDSA_SECP256K1` or `ECDSA_P384` key with an expiry, which only an
+  `AUTHENTICATION` key below `MASTER` may carry. An identity created from the shielded pool
+  cannot register a key with limits at all, so it cannot register a temporary key either;
+- an `ECDSA_P384` key at the `MEDIUM` security level;
+- an `ECDSA_SECP256K1` key for `ENCRYPTION` or `DECRYPTION`, which DashPay contact requests use
+  for their key exchange until a post-quantum one replaces it.
+
+A new identity's master key is therefore an `ML_DSA_65`, `SLH_DSA_SHA2_128S` or
+`ML_DSA_65_HASH256` key. Its transfer keys are post-quantum too, so a withdrawal names its output
+script: one without takes its address from an `ECDSA_HASH160` or `BIP13_SCRIPT_HASH` transfer
+key, which a new identity cannot have. Keys the system writes are not in a transition and are
+not held to the rule: the keys of masternode identities follow Core's masternode list.
+
 ### Unique vs Non-Unique Keys
 
 This distinction is critical for understanding how keys are stored and enforced:
