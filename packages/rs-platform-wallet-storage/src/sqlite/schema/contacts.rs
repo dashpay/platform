@@ -452,8 +452,10 @@ pub fn apply(
             "INSERT INTO contacts \
                 (wallet_id, owner_id, contact_id, state, \
                  alias, note, is_hidden, accepted_accounts, payment_channel_broken, \
+                 external_account_reference, contact_shielded_address, \
                  {outgoing_columns}, {incoming_columns}) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, {outgoing_values}, {incoming_values}) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, \
+                     {outgoing_values}, {incoming_values}) \
              ON CONFLICT(wallet_id, owner_id, contact_id) DO UPDATE SET \
                 state = excluded.state, \
                 alias = excluded.alias, \
@@ -461,11 +463,13 @@ pub fn apply(
                 is_hidden = excluded.is_hidden, \
                 accepted_accounts = excluded.accepted_accounts, \
                 payment_channel_broken = excluded.payment_channel_broken, \
+                external_account_reference = excluded.external_account_reference, \
+                contact_shielded_address = excluded.contact_shielded_address, \
                 {outgoing_assignments}, {incoming_assignments}",
             outgoing_columns = outgoing.column_list(),
             incoming_columns = incoming.column_list(),
-            outgoing_values = placeholders(10, REQUEST_COLUMN_COUNT),
-            incoming_values = placeholders(10 + REQUEST_COLUMN_COUNT, REQUEST_COLUMN_COUNT),
+            outgoing_values = placeholders(12, REQUEST_COLUMN_COUNT),
+            incoming_values = placeholders(12 + REQUEST_COLUMN_COUNT, REQUEST_COLUMN_COUNT),
             outgoing_assignments = outgoing.excluded_assignments(),
             incoming_assignments = incoming.excluded_assignments(),
         ))?;
@@ -476,6 +480,21 @@ pub fn apply(
                 Value::Integer(i64::from(established.is_hidden)),
                 Value::Blob(blob::encode(&established.accepted_accounts)?),
                 Value::Integer(i64::from(established.payment_channel_broken)),
+                // Written as handed. `WalletPersister::store` strips it on a
+                // backend that cannot keep it beside its account
+                // (`persists_outbound_account_markers`), and the manager's
+                // load clears any restored marker it cannot trust, so a
+                // direct caller of this store is covered on the way back.
+                established
+                    .external_account_reference
+                    .map_or(Value::Null, |reference| {
+                        Value::Integer(i64::from(reference))
+                    }),
+                // Restored beside the marker: a restored marker spares the
+                // rebuild that would read the address from the request again.
+                established
+                    .contact_shielded_address
+                    .map_or(Value::Null, |address| Value::Blob(address.to_vec())),
             ];
             stmt.execute(params_from_iter(upsert_params(
                 wallet_id,
@@ -548,12 +567,13 @@ pub(crate) fn load_state(
 ) -> Result<ContactsRecords, WalletStorageError> {
     let mut state = ContactsRecords::default();
 
-    // Result columns: 8 fixed ones, then each side's request columns.
-    const OUTGOING_FIRST: usize = 8;
+    // Result columns: 10 fixed ones, then each side's request columns.
+    const OUTGOING_FIRST: usize = 10;
     const INCOMING_FIRST: usize = OUTGOING_FIRST + REQUEST_COLUMN_COUNT;
     let mut stmt = conn.prepare(&format!(
         "SELECT owner_id, contact_id, state, alias, note, is_hidden, accepted_accounts, \
-                payment_channel_broken, {outgoing}, {incoming} \
+                payment_channel_broken, external_account_reference, contact_shielded_address, \
+                {outgoing}, {incoming} \
          FROM contacts WHERE wallet_id = ?1",
         outgoing = RequestSide::Outgoing.column_list(),
         incoming = RequestSide::Incoming.column_list(),
@@ -575,6 +595,8 @@ pub(crate) fn load_state(
             is_hidden: row.get::<_, Option<i64>>(5)?.unwrap_or(0) != 0,
             accepted_accounts: row.get(6)?,
             payment_channel_broken: row.get::<_, Option<i64>>(7)?.unwrap_or(0) != 0,
+            external_account_reference: row.get(8)?,
+            contact_shielded_address: row.get(9)?,
             outgoing: read_request_values(row, OUTGOING_FIRST)?,
             incoming: read_request_values(row, INCOMING_FIRST)?,
         };
@@ -596,6 +618,8 @@ struct ContactRowColumns {
     is_hidden: bool,
     accepted_accounts: Option<Vec<u8>>,
     payment_channel_broken: bool,
+    external_account_reference: Option<i64>,
+    contact_shielded_address: Option<Vec<u8>>,
     outgoing: RequestValues,
     incoming: RequestValues,
 }
@@ -617,6 +641,8 @@ fn bucket_contact_row(
         is_hidden,
         accepted_accounts,
         payment_channel_broken,
+        external_account_reference,
+        contact_shielded_address,
         outgoing,
         incoming,
     } = columns;
@@ -667,15 +693,24 @@ fn bucket_contact_row(
                     // no column for it, so it restores empty and re-derives
                     // on the next contact-info sweep.
                     contact_account_label: None,
-                    // Rotation self-heal marker; this backend has no column
-                    // for it, so it restores `None` — which conservatively
-                    // forces the next sweep to re-verify (tear down + rebuild)
-                    // the external account once, then re-stamp it.
-                    external_account_reference: None,
-                    // Read from the incoming request when its external
-                    // account is built; this backend has no column for it,
-                    // and the rebuild the marker above forces reads it again.
-                    contact_shielded_address: None,
+                    // Rotation self-heal marker. `None` (a row written before
+                    // the column existed, or by a backend that could not keep
+                    // it) conservatively forces the next sweep to re-verify
+                    // (tear down + rebuild) the external account once.
+                    external_account_reference: external_account_reference
+                        .map(|value| i64_to_u32("contacts.external_account_reference", value))
+                        .transpose()?,
+                    // What the wallet read from the incoming request when it
+                    // built the external account. Restored so a restored
+                    // marker, which spares that rebuild, does not leave the
+                    // contact without its shielded address.
+                    contact_shielded_address: contact_shielded_address
+                        .map(|bytes| {
+                            <[u8; 43]>::try_from(bytes.as_slice()).map_err(|_| {
+                                WalletStorageError::blob_decode("contacts.contact_shielded_address")
+                            })
+                        })
+                        .transpose()?,
                 },
             );
         }
