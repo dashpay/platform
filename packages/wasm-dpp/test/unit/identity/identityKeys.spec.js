@@ -6,6 +6,7 @@ const {
   publicKeyDataFromPrivateKey,
   getKeyTypeInitialProtocolVersion,
   getLatestProtocolVersion,
+  isUniqueKeyType,
   validateIdentityPublicKeysStructure,
 } = require('@dashevo/wasm-dpp');
 
@@ -79,7 +80,7 @@ describe('identity keys', () => {
 
     it('should refuse an index of a hardened child', () => {
       expect(() => deriveHardenedIdentityPrivateKey(seed, 'testnet', TYPES.ML_DSA_65, 2 ** 31, 0))
-        .to.throw('invalid identityIndex');
+        .to.throw('invalid identity index');
     });
 
     // A number outside the u32 range is refused, not reduced modulo 2^32 to another index
@@ -128,6 +129,18 @@ describe('identity keys', () => {
     });
   });
 
+  describe('isUniqueKeyType', () => {
+    // dpp's rule for which added keys carry a proof of possession
+    it('should name the key types an identity adds with a proof of possession', () => {
+      expect(isUniqueKeyType(TYPES.ECDSA_SECP256K1)).to.equal(true);
+      expect(isUniqueKeyType(TYPES.ML_DSA_65)).to.equal(true);
+      expect(isUniqueKeyType(TYPES.SLH_DSA_SHA2_128S)).to.equal(true);
+      expect(isUniqueKeyType(TYPES.ECDSA_HASH160)).to.equal(false);
+      expect(isUniqueKeyType(TYPES.ML_DSA_65_HASH256)).to.equal(false);
+      expect(isUniqueKeyType(TYPES.ML_KEM_768)).to.equal(false);
+    });
+  });
+
   describe('validateIdentityPublicKeysStructure', () => {
     function keysOfType(keyType, securityLevels) {
       return securityLevels.map((securityLevel, keyId) => {
@@ -149,17 +162,36 @@ describe('identity keys', () => {
         SECURITY_LEVELS.MASTER, SECURITY_LEVELS.HIGH, SECURITY_LEVELS.CRITICAL,
       ]);
 
-      const result = validateIdentityPublicKeysStructure(keys, true, getLatestProtocolVersion());
+      const result = validateIdentityPublicKeysStructure(
+        keys.map((key) => key.toBuffer()),
+        true,
+        getLatestProtocolVersion(),
+      );
 
       expect(result.isValid()).to.equal(true);
-      // The keys stay usable after the check
-      expect(keys[0].getData()).to.have.lengthOf(1952);
+    });
+
+    it('should refuse a key that is not given serialized', () => {
+      const keys = keysOfType(TYPES.ML_DSA_65, [SECURITY_LEVELS.MASTER]);
+
+      // A key object, of this module or of another, is not borrowed
+      expect(() => validateIdentityPublicKeysStructure(keys, true, getLatestProtocolVersion()))
+        .to.throw('public key 0 is not serialized key bytes');
+      expect(() => validateIdentityPublicKeysStructure(
+        [Buffer.from([1, 2, 3])],
+        true,
+        getLatestProtocolVersion(),
+      )).to.throw('public key 0 cannot be decoded');
     });
 
     it('should refuse the keys of a new identity without a master key', () => {
       const keys = keysOfType(TYPES.ML_DSA_65, [SECURITY_LEVELS.HIGH, SECURITY_LEVELS.CRITICAL]);
 
-      const result = validateIdentityPublicKeysStructure(keys, true, getLatestProtocolVersion());
+      const result = validateIdentityPublicKeysStructure(
+        keys.map((key) => key.toBuffer()),
+        true,
+        getLatestProtocolVersion(),
+      );
 
       expect(result.isValid()).to.equal(false);
       expect(result.getFirstError().getCode()).to.equal(10517);
