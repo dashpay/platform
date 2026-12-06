@@ -107,17 +107,17 @@ class WalletStorageOwnershipTest {
 
         assertEquals(
             WalletStorage.StoredPrivateKeyCheck.REFUSED,
-            deviceBound.checkStoredPrivateKey("racealias", walletA) {
+            deviceBound.checkStoredPrivateKey("racealias", ECDSA_SECP256K1, walletA) {
                 IdentityPrivateKeyMatch.DOES_NOT_MATCH
             },
         )
         assertFalse(deviceBound.ownedPrivateKeyAliases(walletA).contains("racealias"))
-        assertTrue(deviceBound.isPrivateKeyRejected("racealias"))
-        assertFalse(deviceBound.isPrivateKeyDecryptable("racealias"))
+        assertTrue(deviceBound.isPrivateKeyRejected("racealias", ECDSA_SECP256K1))
+        assertFalse(deviceBound.isPrivateKeyDecryptable("racealias", ECDSA_SECP256K1))
 
         assertEquals(
             WalletStorage.StoredPrivateKeyCheck.USABLE,
-            deviceBound.checkStoredPrivateKey("racealias", walletA) {
+            deviceBound.checkStoredPrivateKey("racealias", ECDSA_SECP256K1, walletA) {
                 if (it.contentEquals(stored)) {
                     IdentityPrivateKeyMatch.MATCHES
                 } else {
@@ -127,12 +127,14 @@ class WalletStorageOwnershipTest {
         )
         assertTrue(deviceBound.ownedPrivateKeyAliases(walletA).contains("racealias"))
         assertTrue(deviceBound.ownedPrivateKeyAliases(walletB).contains("racealias"))
-        assertFalse("a match clears the marker", deviceBound.isPrivateKeyRejected("racealias"))
+        assertFalse("a match clears the marker", deviceBound.isPrivateKeyRejected("racealias", ECDSA_SECP256K1))
         assertArrayEquals("the entry is never rewritten", stored, deviceBound.retrievePrivateKey("racealias"))
 
         assertEquals(
             WalletStorage.StoredPrivateKeyCheck.ABSENT,
-            deviceBound.checkStoredPrivateKey("neverstored", walletA) { IdentityPrivateKeyMatch.MATCHES },
+            deviceBound.checkStoredPrivateKey("neverstored", ECDSA_SECP256K1, walletA) {
+                IdentityPrivateKeyMatch.MATCHES
+            },
         )
     }
 
@@ -184,7 +186,7 @@ class WalletStorageOwnershipTest {
         )
 
         var keyChecks = 0
-        val check = storage.checkStoredPrivateKey("d15ca4d3", ownerWalletId = walletA) {
+        val check = storage.checkStoredPrivateKey("d15ca4d3", ECDSA_SECP256K1, ownerWalletId = walletA) {
             keyChecks++
             IdentityPrivateKeyMatch.MATCHES
         }
@@ -294,10 +296,17 @@ class WalletStorageOwnershipTest {
             }
             assertThrows(WalletTombstonedException::class.java) {
                 runBlocking {
-                    storage.checkStoredPrivateKey("11223344", walletB) { IdentityPrivateKeyMatch.MATCHES }
+                    storage.checkStoredPrivateKey("11223344", ECDSA_SECP256K1, walletB) {
+                        IdentityPrivateKeyMatch.MATCHES
+                    }
                 }
             }
             assertFalse(storage.hasPrivateKey("11223344"))
         }
+    }
+
+    private companion object {
+        /** The key type the stored-key checks here are made for. */
+        const val ECDSA_SECP256K1 = 0
     }
 }

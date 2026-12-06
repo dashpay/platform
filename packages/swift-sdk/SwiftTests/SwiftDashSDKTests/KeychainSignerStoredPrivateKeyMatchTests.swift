@@ -1,20 +1,25 @@
 import DashSDKFFI
+import Security
 import SwiftData
 import XCTest
 
 @testable import SwiftDashSDK
 
 /// `KeychainSigner.storedPrivateKeyMatch`, Rust's check of the private key
-/// stored on this device for an identity key, made without signing, for every
-/// key type a private key belongs to (EdDSA, BLS and ML-KEM included, which
-/// the signer does not sign with); and
-/// `deleteStoredPrivateKeyThatDoesNotMatch`, which deletes only a stored copy
-/// Rust refuses, and only that one Keychain item.
+/// stored on this device for one identity key (named by its identity and key
+/// id), made without signing, for every key type a private key belongs to
+/// (EdDSA, BLS and ML-KEM included, which the signer does not sign with); and
+/// `deleteStoredPrivateKeyThatDoesNotMatch`, which deletes only that key's own
+/// stored copy, only while Rust refuses it, and only that one Keychain item.
 @MainActor
 final class KeychainSignerStoredPrivateKeyMatchTests: XCTestCase {
 
     private let privateKey = Data(repeating: 0x21, count: 32)
     private let otherPrivateKey = Data(repeating: 0x22, count: 32)
+    private let walletId = Data(repeating: 0x7A, count: 32)
+    private let otherWalletId = Data(repeating: 0x7B, count: 32)
+    private let identityId = Data(repeating: 0x31, count: 32)
+    private let otherIdentityId = Data(repeating: 0x32, count: 32)
 
     private struct KeyDataError: Error {
         let message: String
@@ -39,22 +44,90 @@ final class KeychainSignerStoredPrivateKeyMatchTests: XCTestCase {
         return try XCTUnwrap(Data(hexString: String(cString: cString)))
     }
 
-    /// A row of `keyType` holding `data`, whose private key is the Keychain
-    /// item `identifier`.
+    /// The derivation path a test stores key `keyId` under; any distinct
+    /// string serves, the check does not derive.
+    private func path(_ keyId: UInt32, _ tag: String = "") -> String {
+        "m/9'/1'/5'/0'/0'/0'/\(keyId)'\(tag)"
+    }
+
+    /// A row of identity `identity`'s key `keyId`, of `keyType`, holding
+    /// `data`, whose private key is the Keychain item `identifier`, claimed
+    /// by `wallet` when one is given.
+    @discardableResult
     private func insertRow(
         _ keyType: KeyType,
         data: Data,
-        keyId: Int32,
+        keyId: UInt32,
+        identity: Data? = nil,
         identifier: String?,
+        wallet: Data? = nil,
         in container: ModelContainer
-    ) throws {
+    ) throws -> PersistentPublicKey {
         let context = ModelContext(container)
         let row = PersistentPublicKey(
-            keyId: keyId, purpose: .authentication, securityLevel: .high,
-            keyType: keyType, publicKeyData: data, identityId: "id1")
+            keyId: Int32(bitPattern: keyId), purpose: .authentication, securityLevel: .high,
+            keyType: keyType, publicKeyData: data, identityId: (identity ?? identityId).toBase58String())
         row.privateKeyKeychainIdentifier = identifier
+        row.walletId = wallet
+        row.identityDerivationPath = wallet.map { _ in path(keyId) }
         context.insert(row)
         try context.save()
+        return row
+    }
+
+    /// Stores `stored` as an identity private key item whose metadata names
+    /// identity `identityName` (Base58, or `pending`), key `keyId`, key data
+    /// `data` and wallet `wallet`, as registration and Add Key write it.
+    /// Returns its account.
+    @discardableResult
+    private func storeItem(
+        _ stored: Data,
+        keyType: KeyType,
+        data: Data,
+        keyId: UInt32,
+        identityName: String? = nil,
+        wallet: Data? = nil,
+        pathTag: String = "",
+        in keychain: KeychainManager
+    ) throws -> String {
+        let metadata = KeychainManager.IdentityPrivateKeyMetadata(
+            identityId: identityName ?? identityId.toBase58String(), keyId: keyId,
+            walletId: (wallet ?? walletId).toHexString(), identityIndex: 0, keyIndex: keyId,
+            derivationPath: path(keyId, pathTag), publicKey: data.toHexString(), publicKeyHash: "",
+            keyType: keyType.rawValue, purpose: 0, securityLevel: 2)
+        return try XCTUnwrap(keychain.storeIdentityPrivateKey(
+            stored, derivationPath: path(keyId, pathTag), metadata: metadata))
+    }
+
+    /// The account `storeItem` writes key `keyId` of `wallet` under.
+    private func account(_ keyId: UInt32, wallet: Data? = nil, pathTag: String = "") -> String {
+        "identity_privkey.\((wallet ?? walletId).toHexString()).\(path(keyId, pathTag))"
+    }
+
+    private func match(
+        _ signer: KeychainSigner,
+        _ keyType: KeyType,
+        _ data: Data,
+        keyId: UInt32,
+        identity: Data? = nil,
+        wallet: Data? = nil
+    ) -> KeychainSigner.StoredPrivateKeyMatch {
+        signer.storedPrivateKeyMatch(
+            identityId: identity ?? identityId, keyId: keyId, publicKey: data,
+            keyType: keyType.rawValue, walletId: wallet)
+    }
+
+    private func delete(
+        _ signer: KeychainSigner,
+        _ keyType: KeyType,
+        _ data: Data,
+        keyId: UInt32,
+        identity: Data? = nil,
+        wallet: Data? = nil
+    ) -> Bool {
+        signer.deleteStoredPrivateKeyThatDoesNotMatch(
+            identityId: identity ?? identityId, keyId: keyId, publicKey: data,
+            keyType: keyType.rawValue, walletId: wallet ?? walletId)
     }
 
     /// For every key type a private key belongs to, the key's own stored
@@ -68,18 +141,16 @@ final class KeychainSignerStoredPrivateKeyMatchTests: XCTestCase {
         ] {
             let container = try DashModelContainer.createInMemory()
             let keychain = makeKeychain()
-            let identifier = "identity_privkey.\(keyType.rawValue)"
             let data = try keyData(keyType, privateKey: privateKey)
-            try insertRow(keyType, data: data, keyId: 0, identifier: identifier, in: container)
+            try insertRow(keyType, data: data, keyId: 0, identifier: account(0), in: container)
             let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
-            defer { keychain.deleteKeyData(identifier: identifier) }
+            defer { keychain.deleteKeyData(identifier: account(0)) }
 
-            XCTAssertEqual(signer.storedPrivateKeyMatch(publicKey: data, keyType: keyType.rawValue), .absent, keyType.name)
-            XCTAssertNotNil(keychain.storeKeyData(privateKey, identifier: identifier))
-            XCTAssertEqual(signer.storedPrivateKeyMatch(publicKey: data, keyType: keyType.rawValue), .matches, keyType.name)
-            XCTAssertNotNil(keychain.storeKeyData(otherPrivateKey, identifier: identifier))
-            XCTAssertEqual(
-                signer.storedPrivateKeyMatch(publicKey: data, keyType: keyType.rawValue), .doesNotMatch, keyType.name)
+            XCTAssertEqual(match(signer, keyType, data, keyId: 0), .absent, keyType.name)
+            try storeItem(privateKey, keyType: keyType, data: data, keyId: 0, in: keychain)
+            XCTAssertEqual(match(signer, keyType, data, keyId: 0), .matches, keyType.name)
+            try storeItem(otherPrivateKey, keyType: keyType, data: data, keyId: 0, in: keychain)
+            XCTAssertEqual(match(signer, keyType, data, keyId: 0), .doesNotMatch, keyType.name)
         }
     }
 
@@ -93,102 +164,313 @@ final class KeychainSignerStoredPrivateKeyMatchTests: XCTestCase {
         let seed = Data(repeating: 0x21, count: 64)
         let mlKemData = try keyData(.mlKem768, privateKey: seed)
         let scriptHash = Data(repeating: 0x5C, count: 20)
-        try insertRow(.mlKem768, data: mlKemData, keyId: 0, identifier: "identity_privkey.kem", in: container)
-        try insertRow(.bip13ScriptHash, data: scriptHash, keyId: 1, identifier: "identity_privkey.p2sh", in: container)
+        try insertRow(.mlKem768, data: mlKemData, keyId: 0, identifier: account(0), wallet: walletId, in: container)
+        try insertRow(.bip13ScriptHash, data: scriptHash, keyId: 1, identifier: account(1), wallet: walletId, in: container)
         defer {
-            keychain.deleteKeyData(identifier: "identity_privkey.kem")
-            keychain.deleteKeyData(identifier: "identity_privkey.p2sh")
+            keychain.deleteKeyData(identifier: account(0))
+            keychain.deleteKeyData(identifier: account(1))
         }
         let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
 
-        XCTAssertNotNil(keychain.storeKeyData(seed, identifier: "identity_privkey.kem"))
-        XCTAssertEqual(signer.storedPrivateKeyMatch(publicKey: mlKemData, keyType: KeyType.mlKem768.rawValue), .matches)
-        XCTAssertNotNil(keychain.storeKeyData(privateKey, identifier: "identity_privkey.kem"))
-        XCTAssertEqual(
-            signer.storedPrivateKeyMatch(publicKey: mlKemData, keyType: KeyType.mlKem768.rawValue), .doesNotMatch)
+        try storeItem(seed, keyType: .mlKem768, data: mlKemData, keyId: 0, in: keychain)
+        XCTAssertEqual(match(signer, .mlKem768, mlKemData, keyId: 0), .matches)
+        try storeItem(privateKey, keyType: .mlKem768, data: mlKemData, keyId: 0, in: keychain)
+        XCTAssertEqual(match(signer, .mlKem768, mlKemData, keyId: 0), .doesNotMatch)
 
         let p384Scalar = Data(repeating: 0x21, count: 48)
         let p384Data = try keyData(.ecdsaP384, privateKey: p384Scalar)
-        try insertRow(.ecdsaP384, data: p384Data, keyId: 2, identifier: "identity_privkey.p384", in: container)
-        defer { keychain.deleteKeyData(identifier: "identity_privkey.p384") }
-        XCTAssertNotNil(keychain.storeKeyData(p384Scalar, identifier: "identity_privkey.p384"))
-        XCTAssertEqual(signer.storedPrivateKeyMatch(publicKey: p384Data, keyType: KeyType.ecdsaP384.rawValue), .matches)
-        XCTAssertNotNil(keychain.storeKeyData(privateKey, identifier: "identity_privkey.p384"))
-        XCTAssertEqual(
-            signer.storedPrivateKeyMatch(publicKey: p384Data, keyType: KeyType.ecdsaP384.rawValue), .doesNotMatch)
+        try insertRow(.ecdsaP384, data: p384Data, keyId: 2, identifier: account(2), in: container)
+        defer { keychain.deleteKeyData(identifier: account(2)) }
+        try storeItem(p384Scalar, keyType: .ecdsaP384, data: p384Data, keyId: 2, in: keychain)
+        XCTAssertEqual(match(signer, .ecdsaP384, p384Data, keyId: 2), .matches)
+        try storeItem(privateKey, keyType: .ecdsaP384, data: p384Data, keyId: 2, in: keychain)
+        XCTAssertEqual(match(signer, .ecdsaP384, p384Data, keyId: 2), .doesNotMatch)
 
-        XCTAssertNotNil(keychain.storeKeyData(privateKey, identifier: "identity_privkey.p2sh"))
-        XCTAssertEqual(
-            signer.storedPrivateKeyMatch(publicKey: scriptHash, keyType: KeyType.bip13ScriptHash.rawValue),
-            .cannotCheck
-        )
+        try storeItem(privateKey, keyType: .bip13ScriptHash, data: scriptHash, keyId: 1, in: keychain)
+        XCTAssertEqual(match(signer, .bip13ScriptHash, scriptHash, keyId: 1), .cannotCheck)
         XCTAssertFalse(
-            signer.deleteStoredPrivateKeyThatDoesNotMatch(
-                publicKey: scriptHash, keyType: KeyType.bip13ScriptHash.rawValue),
+            delete(signer, .bip13ScriptHash, scriptHash, keyId: 1),
             "a copy Rust cannot check is kept"
         )
-        XCTAssertTrue(keychain.hasKeyData(identifier: "identity_privkey.p2sh"))
+        XCTAssertTrue(keychain.hasKeyData(identifier: account(1)))
     }
 
-    /// The delete removes the one stored copy Rust refuses and nothing else:
-    /// a sibling key's matching copy (an imported EdDSA key) stays, a call for
-    /// that matching key deletes nothing, and a key with nothing stored
-    /// deletes nothing.
+    /// The delete removes the key's own stored copy Rust refuses and nothing
+    /// else: a sibling key's matching copy (an imported EdDSA key) stays, a
+    /// call for that matching key deletes nothing, and a key with nothing
+    /// stored deletes nothing.
     func testDeleteRemovesOnlyTheStoredCopyRustRefuses() throws {
         let container = try DashModelContainer.createInMemory()
         let keychain = makeKeychain()
         let eddsaData = try keyData(.eddsa25519Hash160, privateKey: privateKey)
         let mlDsaData = try keyData(.mlDsa65, privateKey: privateKey)
-        try insertRow(.eddsa25519Hash160, data: eddsaData, keyId: 0, identifier: "identity_privkey.ed", in: container)
-        try insertRow(.mlDsa65, data: mlDsaData, keyId: 1, identifier: "identity_privkey.ml", in: container)
-        XCTAssertNotNil(keychain.storeKeyData(privateKey, identifier: "identity_privkey.ed"))
-        XCTAssertNotNil(keychain.storeKeyData(otherPrivateKey, identifier: "identity_privkey.ml"))
+        try insertRow(.eddsa25519Hash160, data: eddsaData, keyId: 0, identifier: account(0), wallet: walletId, in: container)
+        try insertRow(.mlDsa65, data: mlDsaData, keyId: 1, identifier: account(1), wallet: walletId, in: container)
+        try storeItem(privateKey, keyType: .eddsa25519Hash160, data: eddsaData, keyId: 0, in: keychain)
+        try storeItem(otherPrivateKey, keyType: .mlDsa65, data: mlDsaData, keyId: 1, in: keychain)
         defer {
-            keychain.deleteKeyData(identifier: "identity_privkey.ed")
-            keychain.deleteKeyData(identifier: "identity_privkey.ml")
+            keychain.deleteKeyData(identifier: account(0))
+            keychain.deleteKeyData(identifier: account(1))
         }
         let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
 
-        XCTAssertFalse(signer.deleteStoredPrivateKeyThatDoesNotMatch(
-            publicKey: eddsaData, keyType: KeyType.eddsa25519Hash160.rawValue))
-        XCTAssertTrue(keychain.hasKeyData(identifier: "identity_privkey.ed"))
-        XCTAssertTrue(keychain.hasKeyData(identifier: "identity_privkey.ml"))
+        XCTAssertFalse(delete(signer, .eddsa25519Hash160, eddsaData, keyId: 0))
+        XCTAssertTrue(keychain.hasKeyData(identifier: account(0)))
+        XCTAssertTrue(keychain.hasKeyData(identifier: account(1)))
 
-        XCTAssertTrue(signer.deleteStoredPrivateKeyThatDoesNotMatch(
-            publicKey: mlDsaData, keyType: KeyType.mlDsa65.rawValue))
-        XCTAssertFalse(keychain.hasKeyData(identifier: "identity_privkey.ml"))
-        XCTAssertTrue(keychain.hasKeyData(identifier: "identity_privkey.ed"), "the sibling's copy stays")
-        XCTAssertEqual(signer.storedPrivateKeyMatch(publicKey: mlDsaData, keyType: KeyType.mlDsa65.rawValue), .absent)
-        XCTAssertEqual(
-            signer.storedPrivateKeyMatch(publicKey: eddsaData, keyType: KeyType.eddsa25519Hash160.rawValue), .matches)
+        XCTAssertFalse(
+            delete(signer, .mlDsa65, mlDsaData, keyId: 1, wallet: otherWalletId),
+            "the key's row is not that wallet's"
+        )
+        XCTAssertTrue(keychain.hasKeyData(identifier: account(1)))
 
-        XCTAssertFalse(signer.deleteStoredPrivateKeyThatDoesNotMatch(
-            publicKey: mlDsaData, keyType: KeyType.mlDsa65.rawValue), "nothing is stored any more")
+        XCTAssertTrue(delete(signer, .mlDsa65, mlDsaData, keyId: 1))
+        XCTAssertFalse(keychain.hasKeyData(identifier: account(1)))
+        XCTAssertTrue(keychain.hasKeyData(identifier: account(0)), "the sibling's copy stays")
+        XCTAssertEqual(match(signer, .mlDsa65, mlDsaData, keyId: 1), .absent)
+        XCTAssertEqual(match(signer, .eddsa25519Hash160, eddsaData, keyId: 0), .matches)
+
+        XCTAssertFalse(delete(signer, .mlDsa65, mlDsaData, keyId: 1), "nothing is stored any more")
     }
 
-    /// With no row yet (mid registration), the stored copy is the Keychain
-    /// item whose metadata names the key's bytes, found as signing finds it;
-    /// a refused one is deleted by its own account.
-    func testStoredPrivateKeyMatchFindsAMetadataItemWithoutARow() throws {
+    /// With no Keychain reference on the row (mid registration), the stored
+    /// copy is the identity private key item that names the key: a `pending`
+    /// item is the key's when the key is the only row holding its data with
+    /// its key id. A refused one is deleted, and only it.
+    func testARowWithoutAReferenceChecksThePendingItemThatNamesItsKey() throws {
         let container = try DashModelContainer.createInMemory()
         let keychain = makeKeychain()
         let data = try keyData(.ecdsaSecp256k1, privateKey: privateKey)
-        let path = "m/9'/1'/5'/0'/0'/0'/4'"
-        let metadata = KeychainManager.IdentityPrivateKeyMetadata(
-            identityId: "pending", keyId: 4, walletId: Data(repeating: 0x7A, count: 32).toHexString(),
-            identityIndex: 0, keyIndex: 4, derivationPath: path,
-            publicKey: data.toHexString(), publicKeyHash: "",
-            keyType: KeyType.ecdsaSecp256k1.rawValue, purpose: 0, securityLevel: 2)
-        let account = try XCTUnwrap(keychain.storeIdentityPrivateKey(
-            otherPrivateKey, derivationPath: path, metadata: metadata))
+        try insertRow(.ecdsaSecp256k1, data: data, keyId: 4, identifier: nil, wallet: walletId, in: container)
+        let account = try storeItem(
+            otherPrivateKey, keyType: .ecdsaSecp256k1, data: data, keyId: 4, identityName: "pending",
+            in: keychain)
         defer { keychain.deleteKeyData(identifier: account) }
         let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
 
-        XCTAssertEqual(
-            signer.storedPrivateKeyMatch(publicKey: data, keyType: KeyType.ecdsaSecp256k1.rawValue), .doesNotMatch)
-        XCTAssertTrue(signer.deleteStoredPrivateKeyThatDoesNotMatch(
-            publicKey: data, keyType: KeyType.ecdsaSecp256k1.rawValue))
+        XCTAssertEqual(match(signer, .ecdsaSecp256k1, data, keyId: 4), .doesNotMatch)
+        XCTAssertTrue(delete(signer, .ecdsaSecp256k1, data, keyId: 4))
         XCTAssertFalse(keychain.hasKeyData(identifier: account))
         XCTAssertNil(keychain.retrieveIdentityPrivateKey(publicKeyHex: data.toHexString()))
+    }
+
+    /// A private key Load Identity stored (`storePrivateKey`, account
+    /// `privkey_<identity hex>_<key id>`, metadata naming the identity and
+    /// key index) is the key's own copy.
+    func testAnItemLoadIdentityStoredIsTheKeysOwnCopy() throws {
+        let container = try DashModelContainer.createInMemory()
+        let keychain = makeKeychain()
+        let data = try keyData(.ecdsaSecp256k1, privateKey: privateKey)
+        let account = try XCTUnwrap(keychain.storePrivateKeyNonisolated(
+            otherPrivateKey, identityId: identityId, keyIndex: 2))
+        defer { keychain.deleteKeyData(identifier: account) }
+        try insertRow(.ecdsaSecp256k1, data: data, keyId: 2, identifier: account, wallet: walletId, in: container)
+        let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
+
+        XCTAssertEqual(match(signer, .ecdsaSecp256k1, data, keyId: 2), .doesNotMatch)
+        XCTAssertNotNil(keychain.storePrivateKeyNonisolated(privateKey, identityId: identityId, keyIndex: 2))
+        XCTAssertEqual(match(signer, .ecdsaSecp256k1, data, keyId: 2), .matches)
+
+        // The same item is not identity `otherIdentityId`'s key 2.
+        try insertRow(
+            .ecdsaSecp256k1, data: data, keyId: 2, identity: otherIdentityId, identifier: account,
+            wallet: walletId, in: container)
+        XCTAssertEqual(
+            match(signer, .ecdsaSecp256k1, data, keyId: 2, identity: otherIdentityId), .ownerUnconfirmed)
+    }
+
+    /// Two identities hold the same 20 bytes: identity A as an EdDSA key whose
+    /// slot this wallet claimed, identity B as an ECDSA_HASH160 key whose
+    /// stored scalar is valid. B's row comes first and B's item carries the
+    /// same label, so the signing lookup by bytes would read B's item. The
+    /// check and the delete for A's key read A's own item only: A's refused
+    /// copy is deleted and B's valid one stays. When A's row points to B's
+    /// item, that item is not A's: it is neither checked nor deleted.
+    func testTheDeleteIsBoundToTheClaimedKeyWhenAnotherIdentityHoldsItsBytes() throws {
+        let container = try DashModelContainer.createInMemory()
+        let keychain = makeKeychain()
+        let shared = try keyData(.ecdsaHash160, privateKey: privateKey)
+        XCTAssertEqual(shared.count, 20)
+
+        // B first: its row and its valid item.
+        let bAccount = try storeItem(
+            privateKey, keyType: .ecdsaHash160, data: shared, keyId: 5,
+            identityName: otherIdentityId.toBase58String(), wallet: otherWalletId, in: keychain)
+        try insertRow(
+            .ecdsaHash160, data: shared, keyId: 5, identity: otherIdentityId, identifier: bAccount,
+            in: container)
+        // A: the claimed EdDSA row and its own refused copy.
+        let aAccount = try storeItem(
+            otherPrivateKey, keyType: .eddsa25519Hash160, data: shared, keyId: 3, in: keychain)
+        let aRow = try insertRow(
+            .eddsa25519Hash160, data: shared, keyId: 3, identifier: aAccount, wallet: walletId,
+            in: container)
+        defer {
+            keychain.deleteKeyData(identifier: aAccount)
+            keychain.deleteKeyData(identifier: bAccount)
+        }
+        let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
+
+        XCTAssertEqual(match(signer, .ecdsaHash160, shared, keyId: 5, identity: otherIdentityId), .matches)
+        XCTAssertEqual(match(signer, .eddsa25519Hash160, shared, keyId: 3, wallet: walletId), .doesNotMatch)
+        XCTAssertFalse(
+            delete(signer, .eddsa25519Hash160, shared, keyId: 3, identity: otherIdentityId),
+            "B has no key 3"
+        )
+        XCTAssertTrue(delete(signer, .eddsa25519Hash160, shared, keyId: 3))
+        XCTAssertFalse(keychain.hasKeyData(identifier: aAccount), "A's refused copy is gone")
+        XCTAssertTrue(keychain.hasKeyData(identifier: bAccount), "B's valid copy stays")
+        XCTAssertEqual(match(signer, .ecdsaHash160, shared, keyId: 5, identity: otherIdentityId), .matches)
+
+        // A's row pointing to B's item (adopted by its bytes): not A's copy.
+        let context = ModelContext(container)
+        let rows = try context.fetch(FetchDescriptor<PersistentPublicKey>())
+        let adopted = try XCTUnwrap(rows.first { $0.keyId == aRow.keyId && $0.identityId == aRow.identityId })
+        adopted.privateKeyKeychainIdentifier = bAccount
+        try context.save()
+        XCTAssertEqual(match(signer, .eddsa25519Hash160, shared, keyId: 3, wallet: walletId), .ownerUnconfirmed)
+        XCTAssertFalse(delete(signer, .eddsa25519Hash160, shared, keyId: 3))
+        XCTAssertTrue(keychain.hasKeyData(identifier: bAccount))
+    }
+
+    /// The upgrade state `storeIdentityPrivateKey` documents: two wallets once
+    /// shared the legacy path-only account, and the newer wallet's write took
+    /// it over. The older wallet's row still points to it; the item names the
+    /// other wallet and identity, so it is not this key's copy and is kept,
+    /// though Rust refuses its bytes for this key.
+    func testALegacyAccountAnotherWalletTookOverIsKept() throws {
+        let container = try DashModelContainer.createInMemory()
+        let keychain = makeKeychain()
+        let data = try keyData(.ecdsaSecp256k1, privateKey: privateKey)
+        let legacyAccount = "identity_privkey.\(path(0))"
+        let metadata = KeychainManager.IdentityPrivateKeyMetadata(
+            identityId: otherIdentityId.toBase58String(), keyId: 0,
+            walletId: otherWalletId.toHexString(), identityIndex: 0, keyIndex: 0,
+            derivationPath: path(0), publicKey: data.toHexString(), publicKeyHash: "",
+            keyType: KeyType.ecdsaSecp256k1.rawValue, purpose: 0, securityLevel: 0)
+        let add: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychain.serviceName,
+            kSecAttrAccount as String: legacyAccount,
+            kSecValueData as String: otherPrivateKey,
+            kSecAttrGeneric as String: try JSONEncoder().encode(metadata),
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+        ]
+        XCTAssertEqual(SecItemAdd(add as CFDictionary, nil), errSecSuccess)
+        defer { keychain.deleteKeyData(identifier: legacyAccount) }
+        try insertRow(.ecdsaSecp256k1, data: data, keyId: 0, identifier: legacyAccount, wallet: walletId, in: container)
+        let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
+
+        XCTAssertEqual(match(signer, .ecdsaSecp256k1, data, keyId: 0, wallet: walletId), .ownerUnconfirmed)
+        XCTAssertFalse(delete(signer, .ecdsaSecp256k1, data, keyId: 0))
+        XCTAssertTrue(keychain.hasKeyData(identifier: legacyAccount), "the other wallet's item stays")
+    }
+
+    /// A valid key imported for the key while the delete runs, after the
+    /// copy was read and Rust refused it, is kept: the delete removes the
+    /// item only while it still holds the bytes Rust refused.
+    func testAReplacementWrittenAfterTheCheckIsNotDeleted() throws {
+        let container = try DashModelContainer.createInMemory()
+        let service = "org.dashfoundation.tests.\(UUID().uuidString)"
+        let writer = KeychainManager(serviceName: service)
+        let data = try keyData(.mlDsa65, privateKey: privateKey)
+        let account = try storeItem(otherPrivateKey, keyType: .mlDsa65, data: data, keyId: 1, in: writer)
+        defer { writer.deleteKeyData(identifier: account) }
+        try insertRow(.mlDsa65, data: data, keyId: 1, identifier: account, wallet: walletId, in: container)
+
+        // The first read of the secret (the check's) returns the refused
+        // copy, and a valid key is imported right after it.
+        final class Once: @unchecked Sendable {
+            private let lock = NSLock()
+            private var done = false
+            func first() -> Bool { lock.withLock { defer { done = true }; return !done } }
+        }
+        let once = Once()
+        let validKey = privateKey
+        let keyPath = path(1)
+        let metadata = KeychainManager.IdentityPrivateKeyMetadata(
+            identityId: identityId.toBase58String(), keyId: 1, walletId: walletId.toHexString(),
+            identityIndex: 0, keyIndex: 1, derivationPath: keyPath,
+            publicKey: data.toHexString(), publicKeyHash: "",
+            keyType: KeyType.mlDsa65.rawValue, purpose: 0, securityLevel: 2)
+        let importValid: @Sendable () -> Void = {
+            _ = KeychainManager(serviceName: service).storeIdentityPrivateKey(
+                validKey, derivationPath: keyPath, metadata: metadata)
+        }
+        let racing = KeychainManager(serviceName: service, copyMatching: { query, result in
+            let status = SecItemCopyMatching(query, result)
+            let readsSecret = (query as NSDictionary)[kSecReturnData as String] != nil
+            if readsSecret, status == errSecSuccess, once.first() {
+                importValid()
+            }
+            return status
+        })
+        let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: racing)
+
+        XCTAssertFalse(delete(signer, .mlDsa65, data, keyId: 1), "the replacement is not the refused copy")
+        XCTAssertEqual(writer.retrieveKeyData(identifier: account), privateKey, "the imported key stays")
+        XCTAssertEqual(match(signer, .mlDsa65, data, keyId: 1), .matches)
+    }
+
+    /// A Keychain that refuses the read (a locked device's
+    /// `errSecInteractionNotAllowed`) is never taken for a missing copy:
+    /// the check answers `unreadable` and the delete keeps the item, whether
+    /// every read fails or only the read of the secret does.
+    func testAKeychainThatCannotBeReadIsUnreadableNotAbsent() throws {
+        let container = try DashModelContainer.createInMemory()
+        let service = "org.dashfoundation.tests.\(UUID().uuidString)"
+        let writer = KeychainManager(serviceName: service)
+        let data = try keyData(.ecdsaSecp256k1, privateKey: privateKey)
+        let account = try storeItem(otherPrivateKey, keyType: .ecdsaSecp256k1, data: data, keyId: 0, in: writer)
+        defer { writer.deleteKeyData(identifier: account) }
+        try insertRow(.ecdsaSecp256k1, data: data, keyId: 0, identifier: account, wallet: walletId, in: container)
+        try insertRow(.ecdsaSecp256k1, data: data, keyId: 1, identifier: nil, wallet: walletId, in: container)
+
+        let locked = KeychainManager(serviceName: service, copyMatching: { _, _ in
+            errSecInteractionNotAllowed
+        })
+        let secretLocked = KeychainManager(serviceName: service, copyMatching: { query, result in
+            if (query as NSDictionary)[kSecReturnData as String] != nil {
+                return errSecInteractionNotAllowed
+            }
+            return SecItemCopyMatching(query, result)
+        })
+        for keychain in [locked, secretLocked] {
+            let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
+            XCTAssertEqual(match(signer, .ecdsaSecp256k1, data, keyId: 0), .unreadable)
+            XCTAssertFalse(delete(signer, .ecdsaSecp256k1, data, keyId: 0))
+            XCTAssertTrue(writer.hasKeyData(identifier: account))
+        }
+        // A key with no reference, found by the scan, is unreadable too when
+        // the scan is refused.
+        let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: locked)
+        XCTAssertEqual(match(signer, .ecdsaSecp256k1, data, keyId: 1), .unreadable)
+        XCTAssertEqual(
+            KeychainSigner(modelContainer: container, network: .testnet, keychain: writer)
+                .storedPrivateKeyMatch(
+                    identityId: identityId, keyId: 0, publicKey: data,
+                    keyType: KeyType.ecdsaSecp256k1.rawValue),
+            .doesNotMatch,
+            "readable, the same item is checked"
+        )
+    }
+
+    /// The check is bound to the row the caller saw: a key whose row holds
+    /// another type now, or no row for the identity and key id, is not
+    /// checked, and nothing is deleted for it.
+    func testAKeyWhoseRowChangedOrIsGoneIsNotChecked() throws {
+        let container = try DashModelContainer.createInMemory()
+        let keychain = makeKeychain()
+        let data = try keyData(.ecdsaSecp256k1, privateKey: privateKey)
+        let account = try storeItem(otherPrivateKey, keyType: .ecdsaSecp256k1, data: data, keyId: 0, in: keychain)
+        defer { keychain.deleteKeyData(identifier: account) }
+        try insertRow(.ecdsaSecp256k1, data: data, keyId: 0, identifier: account, wallet: walletId, in: container)
+        let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
+
+        XCTAssertEqual(match(signer, .ecdsaHash160, data, keyId: 0), .ownerUnconfirmed)
+        XCTAssertEqual(match(signer, .ecdsaSecp256k1, data, keyId: 9), .ownerUnconfirmed)
+        XCTAssertFalse(delete(signer, .ecdsaHash160, data, keyId: 0))
+        XCTAssertFalse(delete(signer, .ecdsaSecp256k1, data, keyId: 9))
+        XCTAssertTrue(keychain.hasKeyData(identifier: account))
     }
 }

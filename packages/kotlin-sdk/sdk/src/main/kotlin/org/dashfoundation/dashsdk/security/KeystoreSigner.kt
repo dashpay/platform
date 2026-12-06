@@ -466,10 +466,14 @@ class KeystoreSigner(
             // Ciphertext presence is not signing capability after Android
             // replaces KEYS_ALIAS: the stale blob remains in DataStore but
             // can never be decrypted by the replacement private key. Nor
-            // after Rust refused the stored private key as not this key's:
-            // the probe honors WalletStorage's rejected marker, so a key
-            // signing would refuse is not offered.
-            runBlocking { storage.isPrivateKeyDecryptable(storageKeyFor(pubkeyBytes)) }
+            // after Rust refused the stored private key as not the private
+            // key of a key of this type: the probe honors WalletStorage's
+            // rejected marker for [keyType], so a key signing would refuse is
+            // not offered. A refusal recorded for another key type with the
+            // same data (an EdDSA key sharing an ECDSA_HASH160 key's 20
+            // bytes) does not hide this one, and an entry whose check did not
+            // finish is still offered: Rust checks it at sign time.
+            runBlocking { storage.isPrivateKeyDecryptable(storageKeyFor(pubkeyBytes), keyType) }
         }
     } catch (_: Exception) {
         false

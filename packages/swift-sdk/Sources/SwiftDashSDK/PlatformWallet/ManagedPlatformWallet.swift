@@ -1787,11 +1787,16 @@ extension ManagedPlatformWallet {
         /// `m/9'/1'/5'/0'/5'/0'/0'` for an ML_DSA_65 key; the key's
         /// derivation breadcrumb.
         public let derivationPath: String
-        /// The key's data as an identity holds it: a 33-byte compressed
-        /// secp256k1 key for `ECDSA_SECP256K1`, its 20-byte HASH160 for
-        /// `ECDSA_HASH160`, the 20-byte HASH160 of an Ed25519 key for
-        /// `EDDSA_25519_HASH160`, the public key (or its hash) of a
-        /// post-quantum key.
+        /// The key's data as an identity holds it: the secp256k1 key for
+        /// `ECDSA_SECP256K1`, its 20-byte HASH160 for `ECDSA_HASH160`, the
+        /// 20-byte HASH160 of an Ed25519 key for `EDDSA_25519_HASH160`, the
+        /// public key (or its hash) of a post-quantum key.
+        ///
+        /// A checked derive (`expectedPublicKeyData` given) returns the
+        /// expected data verbatim, so an `ECDSA_SECP256K1` key comes back in
+        /// the encoding the identity holds it in: 33 bytes compressed, or the
+        /// 65-byte uncompressed form when the identity holds it so. An
+        /// unchecked derive returns the 33-byte compressed key.
         public let publicKeyData: Data
         /// The key's 20-byte public key hash as Rust defines it (dpp's
         /// `IdentityPublicKey::public_key_hash`), the hash an identity is found

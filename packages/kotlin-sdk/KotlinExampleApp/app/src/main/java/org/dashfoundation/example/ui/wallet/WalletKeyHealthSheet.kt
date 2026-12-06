@@ -117,8 +117,16 @@ fun WalletKeyHealthSheet(
                             // reported unrecoverable and gets the same repair as a
                             // truly-absent one (the cheap isPrivateKeyDecryptable
                             // is reserved for the signer's capability callback).
+                            // Asked for the row's key type: a refusal recorded
+                            // for another key type with the same data does not
+                            // make this key unrecoverable.
                             isRecoverable = runCatching {
-                                container.walletStorage.probeIdentityKeyRecoverability(pubkeyHex)
+                                val keyType = row.keyType.toIntOrNull()
+                                if (keyType != null) {
+                                    container.walletStorage.probeIdentityKeyRecoverability(pubkeyHex, keyType)
+                                } else {
+                                    container.walletStorage.probeIdentityKeyRecoverability(pubkeyHex)
+                                }
                             }.getOrDefault(false),
                         )
                     }

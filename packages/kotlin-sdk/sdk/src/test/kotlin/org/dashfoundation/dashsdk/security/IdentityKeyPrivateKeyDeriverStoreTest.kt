@@ -29,10 +29,12 @@ import org.robolectric.RobolectricTestRunner
  * entry for another key is replaced by the key Rust derived and checked
  * (never reported usable on its blob's shape and fingerprint); a valid
  * imported entry is kept when the slot derives another key, or when writing
- * the derived key fails; an entry Rust refuses is kept but marked rejected;
- * an entry Rust cannot check, or one that cannot be read now, is left
- * unresolved (not usable, not replaced, not deleted, not marked). Plus the
- * rollback signal: a replaced entry is never "newly created".
+ * the derived key fails; an entry Rust refuses is kept but marked rejected
+ * for the key's type; an entry Rust cannot check, or one that cannot be read
+ * now, is left unresolved (not usable, not replaced, not deleted, not marked
+ * rejected) and marked unverified for the key's type, so the key stays
+ * pending repair after a restart. Plus the rollback signal: a replaced entry
+ * is never "newly created".
  */
 @RunWith(RobolectricTestRunner::class)
 class IdentityKeyPrivateKeyDeriverStoreTest {
@@ -123,6 +125,10 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
         assertArrayEquals(importedKey, stored())
         assertEquals("the entry is not rewritten", writesBefore, keystore.writes)
         assertEquals(1, native.matchChecks)
+        // Rust is asked about this key: its own data, its type, the network.
+        assertArrayEquals(publicKey, native.lastMatchPublicKey)
+        assertEquals(keyType, native.lastMatchKeyType)
+        assertEquals(Network.TESTNET.ffiValue, native.lastMatchNetworkOrd)
         assertTrue(storage.ownedPrivateKeyAliases(walletId).contains(pubkeyHex))
     }
 
@@ -162,17 +168,20 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
         assertArrayEquals(wrongKey, stored())
         assertEquals(1, native.matchChecks)
         assertFalse(storage.ownedPrivateKeyAliases(walletId).contains(pubkeyHex))
-        assertTrue(storage.isPrivateKeyRejected(pubkeyHex))
-        assertFalse("the signer cannot sign with it", storage.isPrivateKeyDecryptable(pubkeyHex))
-        assertFalse(storage.probeIdentityKeyRecoverability(pubkeyHex))
+        assertTrue(storage.isPrivateKeyRejected(pubkeyHex, keyType))
+        assertFalse("the signer cannot sign with it", storage.isPrivateKeyDecryptable(pubkeyHex, keyType))
+        assertFalse(storage.probeIdentityKeyRecoverability(pubkeyHex, keyType))
+        assertFalse(storage.isPrivateKeyDecryptableAndResolved(pubkeyHex, keyType))
     }
 
     /**
      * A stored entry Rust cannot check is not reported usable either, but it
-     * is not a mismatch: no rejected marker is recorded and nothing changes.
+     * is not a mismatch: no rejected marker is recorded and the entry does
+     * not change. It is marked unverified for the key's type, so the restart
+     * reconstruction keeps the key pending, while the signer still offers it.
      */
     @Test
-    fun uncheckableEntryIsLeftUnresolvedWithoutAMarker() = runBlocking {
+    fun uncheckableEntryIsLeftUnresolvedAndMarkedUnverified() = runBlocking {
         val storedKey = ByteArray(32) { 0x45 }
         storage.storePrivateKey(pubkeyHex, storedKey)
         native.derive = { throw notFound() }
@@ -183,8 +192,10 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
 
         assertEquals(1, native.matchChecks)
         assertEquals("the entry is not rewritten", writesBefore, keystore.writes)
-        assertFalse(storage.isPrivateKeyRejected(pubkeyHex))
-        assertTrue(storage.isPrivateKeyDecryptable(pubkeyHex))
+        assertFalse(storage.isPrivateKeyRejected(pubkeyHex, keyType))
+        assertTrue(storage.isPrivateKeyUnverified(pubkeyHex, keyType))
+        assertTrue(storage.isPrivateKeyDecryptable(pubkeyHex, keyType))
+        assertFalse(storage.isPrivateKeyDecryptableAndResolved(pubkeyHex, keyType))
         assertFalse(storage.ownedPrivateKeyAliases(walletId).contains(pubkeyHex))
         assertArrayEquals(storedKey, stored())
     }
@@ -193,7 +204,7 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
      * An entry that cannot be read now (an auth-gated key with its
      * authentication window closed; a locked device reads alike) is left
      * unresolved: not reported usable, not replaced, not deleted, and its
-     * private key never reaches Rust.
+     * private key never reaches Rust. It is marked unverified, not rejected.
      */
     @Test
     fun unreadableEntryIsLeftUnresolved() = runBlocking {
@@ -210,7 +221,8 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
         assertEquals("the entry is not rewritten", writesBefore, keystore.writes)
         assertTrue(storage.hasPrivateKey(pubkeyHex))
         assertFalse(storage.ownedPrivateKeyAliases(walletId).contains(pubkeyHex))
-        assertFalse("an unreadable entry is not marked", storage.isPrivateKeyRejected(pubkeyHex))
+        assertFalse("an unreadable entry is not marked rejected", storage.isPrivateKeyRejected(pubkeyHex, keyType))
+        assertTrue(storage.isPrivateKeyUnverified(pubkeyHex, keyType))
         keystore.throwAuthOnDecrypt = false
         assertArrayEquals("the entry is unchanged", storedKey, stored())
     }
@@ -277,7 +289,7 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
         native.acceptedPrivateKey = null
         assertEquals(writeFailure, assertThrows(IllegalStateException::class.java) { store() })
         assertEquals(1, native.matchChecks)
-        assertTrue(storage.isPrivateKeyRejected(pubkeyHex))
+        assertTrue(storage.isPrivateKeyRejected(pubkeyHex, keyType))
 
         // An entry Rust cannot check.
         keystore.failEncryptWith = null
@@ -286,7 +298,8 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
         native.cannotCheck = true
         assertEquals(writeFailure, assertThrows(IllegalStateException::class.java) { store() })
         assertEquals(2, native.matchChecks)
-        assertFalse(storage.isPrivateKeyRejected(pubkeyHex))
+        assertFalse(storage.isPrivateKeyRejected(pubkeyHex, keyType))
+        assertTrue(storage.isPrivateKeyUnverified(pubkeyHex, keyType))
 
         // An entry that cannot be read now.
         keystore.throwAuthOnDecrypt = true
@@ -344,7 +357,9 @@ class IdentityKeyPrivateKeyDeriverStoreTest {
  * the stored-key match accepts exactly [acceptedPrivateKey]
  * ([IdentityPrivateKeyMatch.DOES_NOT_MATCH] for any other private key), or
  * answers [IdentityPrivateKeyMatch.CANNOT_CHECK] for every key while
- * [cannotCheck] is set.
+ * [cannotCheck] is set. The match records the key it was asked about
+ * ([lastMatchPublicKey], [lastMatchKeyType], [lastMatchNetworkOrd]), so a
+ * test can show the deriver forwards the key's own data, type and network.
  */
 private class FakeIdentityKeyNative : IdentityKeyNative {
     var derive: () -> Array<ByteArray> = { error("no derive expected") }
@@ -353,6 +368,9 @@ private class FakeIdentityKeyNative : IdentityKeyNative {
     var deriveCalls = 0
     var matchChecks = 0
     var lastExpectedData: ByteArray? = null
+    var lastMatchPublicKey: ByteArray? = null
+    var lastMatchKeyType: Int? = null
+    var lastMatchNetworkOrd: Int? = null
 
     override fun deriveIdentityKeyOfType(
         networkOrd: Int,
@@ -375,6 +393,9 @@ private class FakeIdentityKeyNative : IdentityKeyNative {
         networkOrd: Int,
     ): IdentityPrivateKeyMatch {
         matchChecks++
+        lastMatchPublicKey = publicKey.copyOf()
+        lastMatchKeyType = keyType
+        lastMatchNetworkOrd = networkOrd
         if (cannotCheck) return IdentityPrivateKeyMatch.CANNOT_CHECK
         return if (acceptedPrivateKey?.contentEquals(privateKey) == true) {
             IdentityPrivateKeyMatch.MATCHES

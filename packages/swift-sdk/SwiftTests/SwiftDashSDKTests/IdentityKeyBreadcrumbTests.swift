@@ -165,26 +165,35 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
     /// row is of the same type and so would pass the path check. An item that
     /// names no identity (`pending`) and fits more than one row writes
     /// nothing.
+    ///
+    /// The selector is asked with the rows in an explicit order, the other
+    /// identity's row first; the end-to-end backfill is checked on the saved
+    /// rows, whatever order the store returns them in.
     func testBackfillWritesTheRowTheMetadataNamesWhenIdentitiesShareKeyData() throws {
         let container = try DashModelContainer.createInMemory()
         let seed = ModelContext(container)
         let sharedHash = Data(repeating: 0x1A, count: 32)
-        // The other identity's row first, so it is the first row holding the
-        // bytes.
         seed.insert(makeRow(keyId: 1, publicKeyData: sharedHash, identityId: "idOther",
                             keychainId: "identity_privkey.other", keyType: .mlDsa65Hash256))
-        try seed.save()
         seed.insert(makeRow(keyId: 1, publicKeyData: sharedHash, identityId: "id1",
                             keychainId: "identity_privkey.mine", keyType: .mlDsa65Hash256))
         try seed.save()
-        let precondition = try ModelContext(container).fetch(FetchDescriptor<PersistentPublicKey>())
-        XCTAssertEqual(precondition.first?.identityId, "idOther", "the other identity's row comes first")
 
         let path = try KeyDerivation.identityKeyDerivationPath(
             network: .testnet, keyType: KeyType.mlDsa65Hash256.rawValue, identityIndex: 3, keyIndex: 1)
         let item = meta(keyId: 1, publicKey: sharedHash, identityIndex: 3, derivationPath: path,
                         keyType: .mlDsa65Hash256)
         XCTAssertEqual(item.identityId, "id1")
+
+        // The selector, the other identity's row first, then last: the row
+        // the metadata names is picked in either order.
+        let seeded = try ModelContext(container).fetch(FetchDescriptor<PersistentPublicKey>())
+        let seededMine = try XCTUnwrap(seeded.first { $0.identityId == "id1" })
+        let seededOther = try XCTUnwrap(seeded.first { $0.identityId == "idOther" })
+        XCTAssertTrue(
+            PlatformWalletPersistenceHandler.backfillRow(for: item, among: [seededOther, seededMine]) === seededMine)
+        XCTAssertTrue(
+            PlatformWalletPersistenceHandler.backfillRow(for: item, among: [seededMine, seededOther]) === seededMine)
 
         let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
         let result = handler.backfillIdentityKeyBreadcrumbs(walletId: walletId, items: [item])
@@ -205,7 +214,7 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
             identityIndex: 3, keyIndex: 1, derivationPath: path,
             publicKey: sharedHash.toHexString(), publicKeyHash: "",
             keyType: KeyType.mlDsa65Hash256.rawValue, purpose: 0, securityLevel: 2)
-        XCTAssertNil(PlatformWalletPersistenceHandler.backfillRow(for: pending, among: rows))
+        XCTAssertNil(PlatformWalletPersistenceHandler.backfillRow(for: pending, among: [other, mine]))
     }
 
     /// A row whose type the wallet does not derive gets no breadcrumb from

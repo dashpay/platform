@@ -17,6 +17,10 @@ struct WalletKeyHealth: Identifiable {
     let status: Status
     /// Held so the re-derive action can write the new pkid back.
     let row: PersistentPublicKey
+    /// What the check read of the key and judged: its identity and key id,
+    /// its data, its type and whether this wallet claimed its slot. A
+    /// stored-copy deletion asks for exactly this key.
+    let checked: WalletKeyHealthChecker.KeySnapshot
 
     enum Status: Equatable {
         /// Stored pubkey matches the wallet's derivation AND the
@@ -50,10 +54,12 @@ struct WalletKeyHealth: Identifiable {
         /// or added by another client. Offers neither repair nor deletion.
         case external(reason: String)
         /// The comparison could not run (the wallet's recovery phrase could
-        /// not be read, the derivation failed for another reason, or Rust
-        /// cannot check the stored private key against the key), so it
-        /// neither confirms nor rules out that the key belongs to this
-        /// wallet. No repair, no deletion.
+        /// not be read, the derivation failed for another reason, the
+        /// Keychain could not be read, the stored copy cannot be confirmed as
+        /// this key's own, Rust cannot check the stored private key against
+        /// the key, or the key changed while it was checked), so it neither
+        /// confirms nor rules out that the key belongs to this wallet. No
+        /// repair, no deletion.
         case unverified(reason: String)
         /// The key's type (or an unreadable stored type) is one the
         /// wallet does not derive (Rust refuses it: BLS, ML-KEM, ECDSA
@@ -214,6 +220,10 @@ enum WalletKeyHealthChecker {
     /// - `matches`: external, whatever the breadcrumb (a key the recovery
     ///   phrase cannot recreate, usable from its stored copy).
     /// - `cannotCheck`: not checked; nothing is offered.
+    /// - `unreadable`: not checked (the Keychain could not be read, so
+    ///   whether a copy is stored is unknown); nothing is offered.
+    /// - `ownerUnconfirmed`: not checked (no stored copy can be confirmed as
+    ///   this key's own); nothing is offered.
     /// - `doesNotMatch`: the stored copy is wrong. Its deletion is offered
     ///   only when this wallet claimed the slot; otherwise it is reported and
     ///   kept.
@@ -236,6 +246,17 @@ enum WalletKeyHealthChecker {
             return .unverified(
                 reason: "\(description); a private key is stored for it, but it can't be checked "
                     + "against the key"
+            )
+        case .unreadable:
+            return .unverified(
+                reason: "\(description); the Keychain could not be read (the device may be locked), "
+                    + "so whether a private key is stored for it is unknown"
+            )
+        case .ownerUnconfirmed:
+            return .unverified(
+                reason: "\(description); the private key stored where its row points can't be confirmed "
+                    + "as this key's own copy (it names another key or wallet, or no owner), so it is "
+                    + "neither checked nor offered for deletion"
             )
         case .doesNotMatch:
             return .storedKeyRefused(
@@ -261,13 +282,27 @@ enum WalletKeyHealthChecker {
 
     /// What the check reads of one key row, copied off the SwiftData row on
     /// the main actor so the derivation and the match check can run off it.
-    struct KeySnapshot: Sendable {
+    /// Its `id` (identity and key id) joins the check's outcome back to the
+    /// row; the other fields are what the outcome was judged on, and the
+    /// outcome is shown only while the row still holds them.
+    struct KeySnapshot: Sendable, Equatable {
+        /// A key's identity across the check: its identity and key id.
+        struct ID: Hashable, Sendable {
+            let identityId: Data
+            let keyId: UInt32
+        }
+
+        let identityId: Data
         let keyId: UInt32
         let keyType: KeyType?
+        /// The stored type as the row holds it.
+        let keyTypeRaw: String
         /// The stored type as text, for a type this build cannot read.
         let keyTypeLabel: String
         let publicKeyData: Data
         let walletClaimedSlot: Bool
+
+        var id: ID { ID(identityId: identityId, keyId: keyId) }
     }
 
     /// The keys of one identity, sorted by key id, and its identity index.
@@ -276,17 +311,19 @@ enum WalletKeyHealthChecker {
         let keys: [KeySnapshot]
     }
 
-    /// The check's verdict for one key, in snapshot order.
+    /// The check's verdict for one key, with the key as it was checked.
     struct KeyOutcome: Sendable, Equatable {
+        let key: KeySnapshot
         let status: WalletKeyHealth.Status
         let derivedPublicKeyHex: String
     }
 
     /// The calls the check makes: the wallet's typed, checked derive at a
     /// slot; Rust's verdict on the private key stored for a key; and the
-    /// Keychain bytes at an account. Each is synchronous and safe off the
-    /// main actor. `production(wallet:network:signer:)` wires the real ones;
-    /// tests inject their own.
+    /// Keychain bytes at an account, keeping a read the Keychain refused
+    /// apart from a missing item. Each is synchronous and safe off the main
+    /// actor. `production(wallet:walletId:network:signer:)` wires the real
+    /// ones; tests inject their own.
     struct Probes: Sendable {
         let deriveAtSlot: @Sendable (
             _ identityIndex: UInt32,
@@ -295,19 +332,20 @@ enum WalletKeyHealthChecker {
             _ expectedPublicKeyData: Data
         ) throws -> ManagedPlatformWallet.DerivedIdentityKey
         let storedPrivateKeyMatch: @Sendable (
-            _ publicKey: Data,
+            _ key: KeySnapshot,
             _ keyType: KeyType
         ) -> KeychainSigner.StoredPrivateKeyMatch
-        let keychainBytes: @Sendable (_ account: String) -> Data?
+        let keychainBytes: @Sendable (_ account: String) -> Result<Data?, KeychainError>
 
-        /// The wallet's derive, the signer's match check (which finds the
-        /// stored copy as signing does), and the shared Keychain. The wallet
-        /// and the signer are held by the closures for as long as the check
-        /// runs; each derive keeps its own mnemonic resolver alive across
-        /// its FFI call.
+        /// The wallet's derive, the signer's match check of the key's own
+        /// stored copy (bound to the key's identity and key id, and to this
+        /// wallet), and the shared Keychain. The wallet and the signer are
+        /// held by the closures for as long as the check runs; each derive
+        /// keeps its own mnemonic resolver alive across its FFI call.
         @MainActor
         static func production(
             wallet: ManagedPlatformWallet,
+            walletId: Data,
             network: Network,
             signer: KeychainSigner
         ) -> Probes {
@@ -322,11 +360,17 @@ enum WalletKeyHealthChecker {
                         network: network
                     )
                 },
-                storedPrivateKeyMatch: { publicKey, keyType in
-                    signer.storedPrivateKeyMatch(publicKey: publicKey, keyType: keyType.rawValue)
+                storedPrivateKeyMatch: { key, keyType in
+                    signer.storedPrivateKeyMatch(
+                        identityId: key.identityId,
+                        keyId: key.keyId,
+                        publicKey: key.publicKeyData,
+                        keyType: keyType.rawValue,
+                        walletId: walletId
+                    )
                 },
                 keychainBytes: { account in
-                    keychain.retrieveKeyData(identifier: account)
+                    keychain.readKeyData(identifier: account)
                 }
             )
         }
@@ -340,13 +384,7 @@ enum WalletKeyHealthChecker {
             IdentitySnapshot(
                 identityIndex: identity.identityIndex,
                 keys: identity.publicKeys.sorted { $0.keyId < $1.keyId }.map { row in
-                    KeySnapshot(
-                        keyId: UInt32(bitPattern: row.keyId),
-                        keyType: row.keyTypeEnum,
-                        keyTypeLabel: row.keyTypeEnum?.name ?? "type \(row.keyType)",
-                        publicKeyData: row.publicKeyData,
-                        walletClaimedSlot: walletClaimedSlot(of: row, walletId: walletId)
-                    )
+                    KeySnapshot(of: row, identityId: identity.identityId, walletId: walletId)
                 }
             )
         }
@@ -356,13 +394,13 @@ enum WalletKeyHealthChecker {
     /// against the stored row and the private key stored on this device.
     /// Pure read; runs off the main actor (the derivations, and for an
     /// SLH-DSA key the match check, are slow). Returns one outcome per key,
-    /// in snapshot order.
+    /// each carrying the key as it was checked.
     static func classify(
         _ identities: [IdentitySnapshot],
         walletIdHex: String,
         probes: Probes
-    ) -> [[KeyOutcome]] {
-        identities.map { identity in
+    ) -> [KeyOutcome] {
+        identities.flatMap { identity in
             identity.keys.map { key in
                 classify(key, identityIndex: identity.identityIndex, walletIdHex: walletIdHex, probes: probes)
             }
@@ -379,6 +417,7 @@ enum WalletKeyHealthChecker {
         // A stored type string this build cannot read names no type to derive.
         guard let keyType = key.keyType else {
             return KeyOutcome(
+                key: key,
                 status: .notSupported(
                     reason: "Key type \(label) can't be read, so it can't be compared with a derived key"
                 ),
@@ -397,8 +436,9 @@ enum WalletKeyHealthChecker {
         } catch PlatformWalletError.notFound {
             let storedHex = key.publicKeyData.toHexString()
             return KeyOutcome(
+                key: key,
                 status: statusForKeyNotDerivedAtItsSlot(
-                    storedCopy: probes.storedPrivateKeyMatch(key.publicKeyData, keyType),
+                    storedCopy: probes.storedPrivateKeyMatch(key, keyType),
                     walletClaimedSlot: key.walletClaimedSlot,
                     description: "Stored \(storedHex.prefix(12))… isn't the \(label) key this wallet derives at (\(identityIndex), \(key.keyId))"
                 ),
@@ -406,6 +446,7 @@ enum WalletKeyHealthChecker {
             )
         } catch PlatformWalletError.invalidParameter(let message, _) {
             return KeyOutcome(
+                key: key,
                 status: .notSupported(
                     reason: "The wallet does not derive \(label) keys, so this one can't be compared with a derived key: \(message)"
                 ),
@@ -415,6 +456,7 @@ enum WalletKeyHealthChecker {
             // The resolver could not read the recovery phrase, or the
             // derivation failed: nothing was compared.
             return KeyOutcome(
+                key: key,
                 status: .unverified(
                     reason: "The wallet could not derive the \(label) key to compare with: \(error.localizedDescription)"
                 ),
@@ -434,40 +476,64 @@ enum WalletKeyHealthChecker {
             derivationPath: derived.derivationPath
         )
         let status: WalletKeyHealth.Status
-        if let kcBytes = probes.keychainBytes(expectedAccount) {
+        switch probes.keychainBytes(expectedAccount) {
+        case .success(let kcBytes?):
             status = kcBytes == derived.privateKeyData
                 ? .healthy
                 : .needsRederive(
                     reason: "Keychain bytes at \(expectedAccount.suffix(40)) don't match the derived private key"
                 )
-        } else {
+        case .success(nil):
             status = .needsRederive(
                 reason: "No new-format Keychain entry (legacy-only entries don't count)"
             )
+        case .failure(let error):
+            // A Keychain that could not be read (a locked device) is not a
+            // missing entry: nothing is offered on it.
+            status = .unverified(
+                reason: "The Keychain entry at \(expectedAccount.suffix(40)) could not be read "
+                    + "(the device may be locked): \(error.localizedDescription)"
+            )
         }
-        return KeyOutcome(status: status, derivedPublicKeyHex: derived.publicKeyHex)
+        return KeyOutcome(key: key, status: status, derivedPublicKeyHex: derived.publicKeyHex)
     }
 
     /// The reports for `identities` from `outcomes`, which `classify` gave
-    /// for `snapshots(of: identities, ...)`. Main actor: the reports hold the
-    /// rows for the repair actions.
+    /// for `snapshots(of: identities, walletId: walletId)`. Main actor: the
+    /// reports hold the rows for the repair actions.
+    ///
+    /// Each outcome is joined to its row by the key's identity and key id,
+    /// never by position, and is shown only while the row still holds what
+    /// was checked: the same data, the same stored type and the same slot
+    /// claim. A row that changed while the check ran, or that the check did
+    /// not see, is shown as not checked, with nothing offered.
     @MainActor
     static func reports(
         identities: [PersistentIdentity],
-        outcomes: [[KeyOutcome]]
+        outcomes: [KeyOutcome],
+        walletId: Data
     ) -> [WalletIdentityKeyHealthReport] {
-        zip(identities, outcomes).map { identity, keyOutcomes in
+        var outcomesByKey: [KeySnapshot.ID: KeyOutcome] = [:]
+        for outcome in outcomes {
+            outcomesByKey[outcome.key.id] = outcome
+        }
+        return identities.map { identity in
             let rows = identity.publicKeys.sorted { $0.keyId < $1.keyId }
-            let keys = zip(rows, keyOutcomes).map { row, outcome in
-                WalletKeyHealth(
+            let keys = rows.map { row in
+                let current = KeySnapshot(of: row, identityId: identity.identityId, walletId: walletId)
+                let checked = outcomesByKey[current.id].flatMap { $0.key == current ? $0 : nil }
+                return WalletKeyHealth(
                     id: row.keyId,
-                    keyId: UInt32(bitPattern: row.keyId),
+                    keyId: current.keyId,
                     purposeRaw: UInt8(row.purpose) ?? 0,
                     securityLevelRaw: UInt8(row.securityLevel) ?? 0,
                     storedPublicKeyHex: row.publicKeyData.toHexString(),
-                    derivedPublicKeyHex: outcome.derivedPublicKeyHex,
-                    status: outcome.status,
-                    row: row
+                    derivedPublicKeyHex: checked?.derivedPublicKeyHex ?? "",
+                    status: checked?.status ?? .unverified(
+                        reason: "The key changed while it was being checked; check again"
+                    ),
+                    row: row,
+                    checked: current
                 )
             }
             return WalletIdentityKeyHealthReport(
@@ -480,20 +546,36 @@ enum WalletKeyHealthChecker {
         }
     }
 
-    /// What deleting `key`'s stored private key asks the signer for (the
-    /// key's data and type), or `nil` when the check offered no deletion for
-    /// it: only a key whose stored copy Rust refused, in a slot this wallet
-    /// claimed. The signer
-    /// (`KeychainSigner.deleteStoredPrivateKeyThatDoesNotMatch`) checks the
-    /// copy with Rust again and deletes that one Keychain item only while it
-    /// is still refused. Nothing else is touched: no row, no other key's
-    /// stored copy, no key Rust could not check. Main actor: it reads the row.
-    @MainActor
-    static func storedCopyDeletion(for key: WalletKeyHealth) -> (publicKey: Data, keyType: UInt8)? {
-        guard key.offersStoredCopyDeletion, let keyType = key.row.keyTypeEnum else {
+    /// The one key a stored-copy deletion is asked for: the key's identity
+    /// and key id, and the data and type the check judged.
+    struct StoredCopyDeletion: Equatable, Sendable {
+        let identityId: Data
+        let keyId: UInt32
+        let publicKey: Data
+        let keyType: UInt8
+    }
+
+    /// What deleting `key`'s stored private key asks the signer for, or `nil`
+    /// when the check offered no deletion for it: only a key whose stored copy
+    /// Rust refused, in a slot this wallet claimed. Taken from what the check
+    /// judged (`key.checked`), not from the row as it is now. The signer
+    /// (`KeychainSigner.deleteStoredPrivateKeyThatDoesNotMatch`) binds the
+    /// delete to that key's row and its own Keychain item, checks the copy
+    /// with Rust again, and deletes that one item only while it still holds
+    /// the refused bytes. Nothing else is touched: no row, no other key's
+    /// stored copy, no key Rust could not check.
+    static func storedCopyDeletion(for key: WalletKeyHealth) -> StoredCopyDeletion? {
+        guard key.offersStoredCopyDeletion, key.checked.walletClaimedSlot,
+            let keyType = key.checked.keyType
+        else {
             return nil
         }
-        return (key.row.publicKeyData, keyType.rawValue)
+        return StoredCopyDeletion(
+            identityId: key.checked.identityId,
+            keyId: key.checked.keyId,
+            publicKey: key.checked.publicKeyData,
+            keyType: keyType.rawValue
+        )
     }
 
     /// Per-key result of a rederive pass. `success` is the count of
@@ -598,6 +680,24 @@ enum WalletKeyHealthChecker {
     }
 }
 
+extension WalletKeyHealthChecker.KeySnapshot {
+    /// What the check reads of `row`, a key of the identity whose 32 bytes
+    /// are `identityId`, for the wallet `walletId`. Main actor: the row
+    /// belongs to the view's model context.
+    @MainActor
+    init(of row: PersistentPublicKey, identityId: Data, walletId: Data) {
+        self.init(
+            identityId: identityId,
+            keyId: UInt32(bitPattern: row.keyId),
+            keyType: row.keyTypeEnum,
+            keyTypeRaw: row.keyType,
+            keyTypeLabel: row.keyTypeEnum?.name ?? "type \(row.keyType)",
+            publicKeyData: row.publicKeyData,
+            walletClaimedSlot: WalletKeyHealthChecker.walletClaimedSlot(of: row, walletId: walletId)
+        )
+    }
+}
+
 // MARK: - View
 
 /// Modal sheet that runs the health check on appear and renders the
@@ -619,6 +719,13 @@ struct WalletKeyHealthSheet: View {
 
     @State private var reports: [WalletIdentityKeyHealthReport] = []
     @State private var isRunning = false
+    /// The newest scan's number. A scan publishes its report and ends
+    /// `isRunning` only while it is still the newest, so a scan that started
+    /// earlier never replaces a newer one's report, and none started before
+    /// a completed delete is shown (each delete starts a new scan).
+    @State private var scanGeneration = 0
+    /// A stored-copy delete is running; the delete controls are disabled.
+    @State private var isDeleting = false
     @State private var actionMessage: String?
     @State private var errorMessage: String?
     @State private var pendingStoredCopyDelete: WalletKeyHealth?
@@ -682,6 +789,7 @@ struct WalletKeyHealthSheet: View {
                         pendingStoredCopyDelete = nil
                     }
                 }
+                .disabled(storedCopyDeletionBlocked)
             } message: {
                 if let key = pendingStoredCopyDelete {
                     Text(
@@ -768,6 +876,7 @@ struct WalletKeyHealthSheet: View {
                                 .font(.caption)
                         }
                         .buttonStyle(.borderless)
+                        .disabled(storedCopyDeletionBlocked)
                     }
                 }
                 .padding(.vertical, 2)
@@ -813,23 +922,35 @@ struct WalletKeyHealthSheet: View {
 
     // MARK: Actions
 
-    /// The signer the app signs with: it finds a key's stored private key as
-    /// signing does, and asks Rust whether it is the key's.
+    /// The signer the app signs with: it finds a key's own stored private key
+    /// and asks Rust whether it is the key's.
     private func makeSigner() -> KeychainSigner {
         KeychainSigner(modelContainer: modelContext.container, network: network)
     }
 
+    /// The delete controls are off while a scan or a delete runs, so a delete
+    /// never starts from a report a running scan is about to replace, and
+    /// never overlaps another delete.
+    private var storedCopyDeletionBlocked: Bool {
+        isRunning || isDeleting
+    }
+
     /// Runs the check: snapshots the rows here, derives and asks Rust off the
-    /// main actor, and publishes the reports back here.
+    /// main actor, and publishes the reports back here, joined to the rows by
+    /// key (`WalletKeyHealthChecker.reports`). Only the newest scan publishes
+    /// and ends `isRunning`: one that a later scan overtook returns without
+    /// touching either.
     @MainActor
     private func runCheck() async {
+        scanGeneration += 1
+        let generation = scanGeneration
         isRunning = true
-        defer { isRunning = false }
         actionMessage = nil
         errorMessage = nil
         let snapshots = WalletKeyHealthChecker.snapshots(of: identities, walletId: walletId)
         let probes = WalletKeyHealthChecker.Probes.production(
             wallet: wallet,
+            walletId: walletId,
             network: network,
             signer: makeSigner()
         )
@@ -837,7 +958,13 @@ struct WalletKeyHealthSheet: View {
         let outcomes = await Task.detached(priority: .userInitiated) {
             WalletKeyHealthChecker.classify(snapshots, walletIdHex: walletIdHex, probes: probes)
         }.value
-        reports = WalletKeyHealthChecker.reports(identities: identities, outcomes: outcomes)
+        guard generation == scanGeneration else { return }
+        reports = WalletKeyHealthChecker.reports(
+            identities: identities,
+            outcomes: outcomes,
+            walletId: walletId
+        )
+        isRunning = false
     }
 
     private func rederive(_ report: WalletIdentityKeyHealthReport) {
@@ -870,19 +997,37 @@ struct WalletKeyHealthSheet: View {
     }
 
     /// Deletes `key`'s stored private key, off the main actor: the signer
-    /// checks the stored copy with Rust again and deletes that one Keychain
-    /// item only while Rust still refuses it. Then re-runs the check.
+    /// binds the delete to the key's identity, key id and this wallet, checks
+    /// the key's own stored copy with Rust again, and deletes that one
+    /// Keychain item only while it still holds the bytes Rust refused. Then
+    /// starts a new scan, which hides the report from before the delete
+    /// until it publishes. Nothing starts while a scan or another delete
+    /// runs.
     private func deleteStoredCopy(of key: WalletKeyHealth) {
-        guard let request = WalletKeyHealthChecker.storedCopyDeletion(for: key) else { return }
+        guard !storedCopyDeletionBlocked,
+            let request = WalletKeyHealthChecker.storedCopyDeletion(for: key)
+        else {
+            return
+        }
         let signer = makeSigner()
         let keyId = key.keyId
+        let walletId = walletId
+        isDeleting = true
         Task { @MainActor in
             let deleted = await Task.detached(priority: .userInitiated) {
                 signer.deleteStoredPrivateKeyThatDoesNotMatch(
+                    identityId: request.identityId,
+                    keyId: request.keyId,
                     publicKey: request.publicKey,
-                    keyType: request.keyType
+                    keyType: request.keyType,
+                    walletId: walletId
                 )
             }.value
+            // `runCheck` marks its scan running before its first suspension,
+            // so this and that run in one main-actor turn: no frame shows the
+            // delete controls on, or the report from before the delete,
+            // between the delete and the new scan.
+            isDeleting = false
             await runCheck()
             if deleted {
                 actionMessage = "Deleted the stored private key of key #\(keyId)"

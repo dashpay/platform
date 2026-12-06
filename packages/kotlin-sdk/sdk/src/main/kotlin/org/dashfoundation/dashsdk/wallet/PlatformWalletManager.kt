@@ -563,8 +563,8 @@ class PlatformWalletManager(
                 // runs on later sign attempts, never during this block.
                 onSigningKeyInvalidated = { pubkeyHex ->
                     try {
-                        persistenceHandler.recordSigningKeyInvalidated(pubkeyHex) {
-                            walletStorage.isPrivateKeyDecryptable(it)
+                        persistenceHandler.recordSigningKeyInvalidated(pubkeyHex) { hex, keyType ->
+                            walletStorage.isPrivateKeyDecryptableAndResolved(hex, keyType)
                         }
                     } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
                         // NEVER swallow structured-concurrency cancellation —
@@ -827,7 +827,8 @@ class PlatformWalletManager(
     /**
      * Derive the identity key of [keyType] at an identity key slot, as the
      * wallet derives that key type — the add-key path (AddIdentityKeyView
-     * parity, Swift's `ManagedPlatformWallet.deriveIdentityAuthKeyAtSlot`):
+     * parity, Swift's `ManagedPlatformWallet.deriveIdentityAuthKeyAtSlot` in
+     * `packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/ManagedPlatformWallet.swift`):
      * IdentityUpdateTransition rows need the key's data. Lock-free
      * (resolver-keyed), suspend on IO. Caller zeroes the private half.
      *
@@ -1553,7 +1554,9 @@ class PlatformWalletManager(
         // Keystore keypair replacement) resurfaces on every launch.
         try {
             persistenceHandler.reconstructPendingIdentityKeysFromPersistence(
-                isPrivateKeyDecryptable = { walletStorage.isPrivateKeyDecryptable(it) },
+                isStoredPrivateKeyUsable = { pubkeyHex, keyType ->
+                    walletStorage.isPrivateKeyDecryptableAndResolved(pubkeyHex, keyType)
+                },
             )
         } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
             // NEVER swallow structured-concurrency cancellation from the

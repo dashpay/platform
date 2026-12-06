@@ -42,9 +42,15 @@ pub struct DerivedIdentityKeyFFI {
     /// Number of bytes at `private_key`.
     pub private_key_len: usize,
     /// The key's data as an identity holds it (`IdentityPublicKey::data()`):
-    /// the compressed secp256k1 key, its HASH160, the HASH160 of an Ed25519
-    /// key, an ML-DSA-65 or SLH-DSA-SHA2-128s public key, or the SHA-256 of an
+    /// the secp256k1 key, its HASH160, the HASH160 of an Ed25519 key, an
+    /// ML-DSA-65 or SLH-DSA-SHA2-128s public key, or the SHA-256 of an
     /// ML-DSA-65 key.
+    ///
+    /// A checked derive (`expected_public_key_data` set) hands back the
+    /// expected data verbatim, so for an `ECDSA_SECP256K1` key it is in the
+    /// encoding the identity holds: the 33-byte compressed key, or the
+    /// 65-byte uncompressed one when the identity holds it so. An unchecked
+    /// derive (`(null, 0)`) hands back the compressed 33-byte key.
     pub public_key_data: *mut u8,
     /// Number of bytes at `public_key_data`.
     pub public_key_data_len: usize,

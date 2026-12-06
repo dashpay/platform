@@ -355,11 +355,10 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
     }
 
     /// A row of a type Rust refuses (EdDSA) that holds the same 20 bytes as a
-    /// restored `ECDSA_HASH160` key, and comes first, does not veto the HASH160
-    /// row's breadcrumb: the preflight answers as the sign path signs. With no
-    /// usable breadcrumb (the wallet's mnemonic is gone), the first row's
-    /// refusal of the stored-key path still stands, even with a stored item
-    /// behind the HASH160 row.
+    /// restored `ECDSA_HASH160` key does not veto the HASH160 row's
+    /// breadcrumb, whichever row the store returns first: the preflight
+    /// answers as the sign path signs. The row order is not asserted here;
+    /// `testThePreflightReadsTheRowsInTheOrderGiven` names it.
     func testAnUnsupportedRowFirstDoesNotVetoAMatchingBreadcrumb() throws {
         let walletId = Data(repeating: 0x72, count: 32)
         let seeded = InMemoryWalletStorage()
@@ -386,8 +385,6 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
         hash160Row.privateKeyKeychainIdentifier = identifier
         ctx.insert(hash160Row)
         try ctx.save()
-        let rows = try ModelContext(container).fetch(FetchDescriptor<PersistentPublicKey>())
-        XCTAssertEqual(rows.first?.keyType, String(KeyType.eddsa25519Hash160.rawValue), "the EdDSA row comes first")
 
         let hash160 = KeyType.ecdsaHash160.rawValue
         let signer = KeychainSigner(
@@ -400,13 +397,50 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
             return XCTFail("expected the HASH160 breadcrumb to sign")
         }
         XCTAssertEqual(signature.count, 65)
+    }
 
-        // No mnemonic for the breadcrumb's wallet: no usable breadcrumb, so
-        // the first row's refusal decides the stored-key path.
-        let noMnemonic = KeychainSigner(
-            modelContainer: container, network: .testnet, keychain: keychain, storage: InMemoryWalletStorage())
-        XCTAssertFalse(noMnemonic.canSign(publicKey: key.publicKeyData, keyType: hash160))
-        XCTAssertFalse(noMnemonic.canSign(identityPublicKey: key.publicKeyData))
+    /// The preflight's decision over the rows holding a key's data, with the
+    /// row order named: a usable breadcrumb answers in either order, and an
+    /// unsupported row first does not veto it. With no usable breadcrumb (no
+    /// mnemonic for its wallet), the first row decides the stored-key path:
+    /// the EdDSA row first refuses it, even with a stored item behind the
+    /// HASH160 row, and the HASH160 row first is signable from that item.
+    func testThePreflightReadsTheRowsInTheOrderGiven() throws {
+        let walletId = Data(repeating: 0x73, count: 32)
+        let data = Data(repeating: 0x5D, count: 20)
+        let identifier = "identity_privkey.hash160"
+        let container = try DashModelContainer.createInMemory()
+        let ctx = ModelContext(container)
+        let eddsaRow = PersistentPublicKey(
+            keyId: 7, purpose: .authentication, securityLevel: .high,
+            keyType: .eddsa25519Hash160, publicKeyData: data, identityId: "other")
+        let hash160Row = PersistentPublicKey(
+            keyId: 2, purpose: .authentication, securityLevel: .high,
+            keyType: .ecdsaHash160, publicKeyData: data, identityId: "id1")
+        hash160Row.walletId = walletId
+        hash160Row.identityDerivationPath = "m/9'/1'/5'/0'/0'/0'/2'"
+        hash160Row.privateKeyKeychainIdentifier = identifier
+        ctx.insert(eddsaRow)
+        ctx.insert(hash160Row)
+
+        func preflight(_ rows: [PersistentPublicKey], _ keyType: UInt8?, mnemonic: Bool) -> Bool? {
+            KeychainSigner.identityKeyPreflight(
+                rows: rows,
+                requestedKeyType: keyType,
+                hasMnemonic: { $0 == walletId && mnemonic },
+                hasStoredPrivateKey: { $0 == identifier }
+            )
+        }
+        let hash160 = KeyType.ecdsaHash160.rawValue
+        for order in [[eddsaRow, hash160Row], [hash160Row, eddsaRow]] {
+            let first = order[0].keyType
+            XCTAssertEqual(preflight(order, hash160, mnemonic: true), true, "first: \(first)")
+            XCTAssertEqual(preflight(order, nil, mnemonic: true), true, "bytes only, first: \(first)")
+        }
+        XCTAssertEqual(preflight([eddsaRow, hash160Row], hash160, mnemonic: false), false)
+        XCTAssertEqual(preflight([eddsaRow, hash160Row], nil, mnemonic: false), false)
+        XCTAssertEqual(preflight([hash160Row, eddsaRow], hash160, mnemonic: false), true)
+        XCTAssertEqual(preflight([hash160Row, eddsaRow], nil, mnemonic: false), true)
     }
 
     /// A breadcrumb whose wallet has no mnemonic stored reports

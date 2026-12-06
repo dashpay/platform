@@ -46,9 +46,11 @@ import kotlin.coroutines.cancellation.CancellationException
  * ([WalletStorage.checkStoredPrivateKey], checked with
  * [SignerNative.identityPrivateKeyMatch], which signs nothing): a valid
  * imported key the recovery phrase cannot recreate is kept that way. An
- * entry Rust refuses is kept, marked rejected so no usability probe reports
- * it usable; one Rust cannot check, or one that cannot be read now, is left
- * as it is. None of them is reported usable
+ * entry Rust refuses is kept, marked rejected for the key's type so no
+ * usability probe asking for that type reports it usable; one Rust cannot
+ * check, or one that cannot be read now, is kept as it is, marked
+ * unverified for the key's type so the key is still pending repair after a
+ * restart. None of them is reported usable
  * ([IdentityKeyStoredEntryUnresolvedException]). With no entry stored, Rust
  * deriving another key throws [IdentityKeyDerivationMismatchException], and
  * any other derive failure, or a failed write of the verified key,
@@ -230,7 +232,7 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
         pubkeyHex: String,
         keyType: Int,
     ): WalletStorage.StoredPrivateKeyCheck = runBlocking {
-        walletStorage.checkStoredPrivateKey(pubkeyHex, walletId) { storedPrivateKey ->
+        walletStorage.checkStoredPrivateKey(pubkeyHex, keyType, walletId) { storedPrivateKey ->
             native.identityPrivateKeyMatch(
                 keyType = keyType,
                 publicKey = publicKeyData,
@@ -290,7 +292,7 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
                     "the key type $keyType key $pubkeyHex was not derived at slot " +
                         "$identityIndex/$keyIndex (${deriveFailure.message}), and Rust cannot " +
                         "check whether the private key stored for it is this key's; the stored " +
-                        "entry is left as it is",
+                        "entry is left as it is, marked unverified",
                     deriveFailure,
                 )
             WalletStorage.StoredPrivateKeyCheck.UNREADABLE ->
@@ -298,7 +300,8 @@ class IdentityKeyPrivateKeyDeriver internal constructor(
                     "the key type $keyType key $pubkeyHex was not derived at slot " +
                         "$identityIndex/$keyIndex (${deriveFailure.message}), and the private " +
                         "key stored for it cannot be read now (device locked, authentication " +
-                        "needed, or its Keystore key is gone); the stored entry is left as it is",
+                        "needed, or its Keystore key is gone); the stored entry is left as it is, " +
+                        "marked unverified",
                     deriveFailure,
                 )
         }
@@ -464,22 +467,31 @@ internal interface IdentityKeyNative {
  * when nothing is stored for the key, so a mis-indexed derive persists
  * nothing and a repair never clears the pending-repair state
  * (dashpay/platform#4060 blocker 1).
+ *
+ * [cause] carries Rust's error when there is one. The one-argument
+ * constructor stays an explicit JVM constructor, so code compiled against
+ * the earlier `IdentityKeyDerivationMismatchException(String)` keeps linking.
  */
 class IdentityKeyDerivationMismatchException(
     message: String,
-    cause: Throwable? = null,
-) : RuntimeException(message, cause)
+    cause: Throwable?,
+) : RuntimeException(message, cause) {
+    constructor(message: String) : this(message, null)
+}
 
 /**
  * The store path derived no key for an identity key (Rust derives another key
  * at its slot, or the derive failed), and the entry already stored for it is
  * not shown usable: Rust refuses its private key for the key's type and data
- * (the entry is then marked rejected, see
+ * (the entry is then marked rejected for that type, see
  * [WalletStorage.StoredPrivateKeyCheck.REFUSED]), Rust cannot check it, or it
  * cannot be read now (a locked device, a closed authentication window, a lost
- * Keystore key). The entry is neither reported usable nor replaced nor
- * deleted; the persistence callback records the key with a pending repair
- * entry naming this, as for any failed derive.
+ * Keystore key; the entry is then marked unverified for that type, see
+ * [WalletStorage.StoredPrivateKeyCheck.UNCHECKED] and
+ * [WalletStorage.StoredPrivateKeyCheck.UNREADABLE]). The entry is neither
+ * reported usable nor replaced nor deleted; the persistence callback records
+ * the key with a pending repair entry naming this, as for any failed derive,
+ * and the marker keeps it pending after a restart.
  */
 internal class IdentityKeyStoredEntryUnresolvedException(
     message: String,

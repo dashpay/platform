@@ -257,6 +257,22 @@ mod tests {
         }
     }
 
+    /// A script hash key is not decided whatever the size of the private key
+    /// offered for it: a 31 or 16 byte one, which dpp refuses by its size
+    /// before it looks at the key type, is not a mismatch either.
+    #[test]
+    fn should_not_decide_a_script_hash_key_for_a_private_key_of_any_size() {
+        let script_hash = [0x5C; 20];
+        for private_key in [&PRIVATE_KEY[..31], &PRIVATE_KEY[..16]] {
+            assert_eq!(
+                check(KeyType::BIP13_SCRIPT_HASH as u8, &script_hash, private_key),
+                CannotCheck,
+                "a private key of {} bytes",
+                private_key.len()
+            );
+        }
+    }
+
     /// A null public key data or private key pointer is not a mismatch.
     #[test]
     fn should_not_decide_with_a_null_pointer() {

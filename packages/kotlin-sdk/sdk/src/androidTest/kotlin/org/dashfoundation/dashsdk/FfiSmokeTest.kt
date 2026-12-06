@@ -241,26 +241,25 @@ class FfiSmokeTest {
             "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
         ).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
         val privateKeyTwo = ByteArray(32).also { it[31] = 2 }
-        fun match(keyType: Int, publicKey: ByteArray, privateKey: ByteArray) =
-            IdentityPrivateKeyMatch.fromCode(
-                SignerNative.identityPrivateKeyMatch(keyType, publicKey, privateKey, 1),
-            )
+        // The raw code the bridge returns, asserted before it is decoded:
+        // IdentityPrivateKeyMatch.fromCode reads any unknown code as
+        // CANNOT_CHECK, so a decoded assertion alone would let a bridge that
+        // returns, say, 99 pass as CANNOT_CHECK. The codes are the bridge
+        // contract: 0 matches, 1 does not match, 2 cannot check.
+        fun match(keyType: Int, publicKey: ByteArray, privateKey: ByteArray, expectedCode: Int) {
+            val code = SignerNative.identityPrivateKeyMatch(keyType, publicKey, privateKey, 1)
+            assertEquals("raw verdict code for key type $keyType", expectedCode, code)
+            assertEquals(expectedCode, IdentityPrivateKeyMatch.fromCode(code).code)
+        }
 
-        assertEquals(IdentityPrivateKeyMatch.MATCHES, match(0, generator, privateKeyOne))
-        assertEquals(IdentityPrivateKeyMatch.DOES_NOT_MATCH, match(0, generator, privateKeyTwo))
-        assertEquals(
-            "a private key of the wrong size",
-            IdentityPrivateKeyMatch.DOES_NOT_MATCH,
-            match(0, generator, privateKeyOne.copyOf(31)),
-        )
+        match(0, generator, privateKeyOne, expectedCode = 0)
+        match(0, generator, privateKeyTwo, expectedCode = 1)
+        // A private key of the wrong size.
+        match(0, generator, privateKeyOne.copyOf(31), expectedCode = 1)
         // BIP13_SCRIPT_HASH, a number that names no key type, and a value
         // outside a byte: never a mismatch.
         for (keyType in listOf(3, 200, 256, -1)) {
-            assertEquals(
-                "key type $keyType",
-                IdentityPrivateKeyMatch.CANNOT_CHECK,
-                match(keyType, ByteArray(20) { 1 }, privateKeyOne),
-            )
+            match(keyType, ByteArray(20) { 1 }, privateKeyOne, expectedCode = 2)
         }
     }
 

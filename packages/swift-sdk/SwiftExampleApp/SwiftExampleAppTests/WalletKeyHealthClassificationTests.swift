@@ -53,6 +53,19 @@ final class WalletKeyHealthClassificationTests: XCTestCase {
         }
     }
 
+    /// A Keychain that could not be read, and a stored copy that can't be
+    /// confirmed as the key's own, are "not checked": never an absence (no
+    /// mismatch diagnosis) and never a deletion.
+    func testAnUnreadableKeychainOrAnUnconfirmedOwnerIsNotChecked() {
+        for storedCopy in [KeychainSigner.StoredPrivateKeyMatch.unreadable, .ownerUnconfirmed] {
+            for claimed in [true, false] {
+                guard case .unverified = status(storedCopy, claimed: claimed) else {
+                    return XCTFail("\(storedCopy), claimed \(claimed): got \(status(storedCopy, claimed: claimed))")
+                }
+            }
+        }
+    }
+
     func testNoStoredCopyIsAMismatchInAClaimedSlotAndExternalOtherwise() {
         guard case .slotMismatch = status(.absent, claimed: true) else {
             return XCTFail("expected slotMismatch, got \(status(.absent, claimed: true))")
@@ -118,7 +131,16 @@ final class WalletKeyHealthClassificationTests: XCTestCase {
                         storedPublicKeyHex: "",
                         derivedPublicKeyHex: "",
                         status: status,
-                        row: row
+                        row: row,
+                        checked: WalletKeyHealthChecker.KeySnapshot(
+                            identityId: identity.identityId,
+                            keyId: UInt32(index),
+                            keyType: .ecdsaSecp256k1,
+                            keyTypeRaw: row.keyType,
+                            keyTypeLabel: "ECDSA",
+                            publicKeyData: row.publicKeyData,
+                            walletClaimedSlot: true
+                        )
                     )
                 },
                 identityRow: identity
@@ -185,44 +207,58 @@ final class WalletKeyHealthClassificationTests: XCTestCase {
 
         let identity = PersistentIdentity(identityId: Data(repeating: 0x7F, count: 32), network: .testnet)
         context.insert(identity)
-        let keys: [(keyId: Int32, keyType: KeyType, data: Data, stored: Data, account: String)] = [
-            (0, .eddsa25519Hash160, eddsaData, privateKey, "identity_privkey.eddsa"),
-            (1, .ecdsaSecp256k1, ecdsaData, otherPrivateKey, "identity_privkey.ecdsa"),
-            (2, .bip13ScriptHash, scriptHash, privateKey, "identity_privkey.p2sh"),
+        let keys: [(keyId: Int32, keyType: KeyType, data: Data, stored: Data)] = [
+            (0, .eddsa25519Hash160, eddsaData, privateKey),
+            (1, .ecdsaSecp256k1, ecdsaData, otherPrivateKey),
+            (2, .bip13ScriptHash, scriptHash, privateKey),
         ]
+        var accounts: [Int32: String] = [:]
         for key in keys {
+            let path = "m/9'/1'/5'/0'/0'/0'/\(key.keyId)'"
+            // Each key's own stored copy: an identity private key item whose
+            // metadata names the identity, the key and this wallet.
+            let metadata = KeychainManager.IdentityPrivateKeyMetadata(
+                identityId: identity.identityIdBase58, keyId: UInt32(key.keyId),
+                walletId: walletId.toHexString(), identityIndex: 0, keyIndex: UInt32(key.keyId),
+                derivationPath: path, publicKey: key.data.toHexString(), publicKeyHash: "",
+                keyType: key.keyType.rawValue, purpose: 0, securityLevel: 2)
+            let account = try XCTUnwrap(
+                keychain.storeIdentityPrivateKey(key.stored, derivationPath: path, metadata: metadata))
+            accounts[key.keyId] = account
             let row = PersistentPublicKey(
                 keyId: key.keyId, purpose: .authentication, securityLevel: .high,
                 keyType: key.keyType, publicKeyData: key.data, identityId: identity.identityIdBase58)
             row.walletId = walletId
-            row.identityDerivationPath = "m/9'/1'/5'/0'/0'/0'/\(key.keyId)'"
-            row.privateKeyKeychainIdentifier = key.account
+            row.identityDerivationPath = path
+            row.privateKeyKeychainIdentifier = account
             row.identity = identity
             context.insert(row)
-            XCTAssertNotNil(keychain.storeKeyData(key.stored, identifier: key.account))
         }
         try context.save()
         defer {
-            for key in keys {
-                keychain.deleteKeyData(identifier: key.account)
+            for account in accounts.values {
+                keychain.deleteKeyData(identifier: account)
             }
         }
 
         let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
+        let thisWallet = walletId
         let probes = WalletKeyHealthChecker.Probes(
             deriveAtSlot: { _, _, _, _ in
                 throw PlatformWalletError.notFound("the wallet derives another key at the slot")
             },
-            storedPrivateKeyMatch: { publicKey, keyType in
-                signer.storedPrivateKeyMatch(publicKey: publicKey, keyType: keyType.rawValue)
+            storedPrivateKeyMatch: { key, keyType in
+                signer.storedPrivateKeyMatch(
+                    identityId: key.identityId, keyId: key.keyId, publicKey: key.publicKeyData,
+                    keyType: keyType.rawValue, walletId: thisWallet)
             },
-            keychainBytes: { _ in nil }
+            keychainBytes: { _ in .success(nil) }
         )
         let snapshots = WalletKeyHealthChecker.snapshots(of: [identity], walletId: walletId)
         let outcomes = WalletKeyHealthChecker.classify(
             snapshots, walletIdHex: walletId.toHexString(), probes: probes)
         let report = try XCTUnwrap(
-            WalletKeyHealthChecker.reports(identities: [identity], outcomes: outcomes).first)
+            WalletKeyHealthChecker.reports(identities: [identity], outcomes: outcomes, walletId: walletId).first)
 
         let byKeyId = Dictionary(uniqueKeysWithValues: report.keys.map { ($0.keyId, $0) })
         let eddsa = try XCTUnwrap(byKeyId[0])
@@ -242,16 +278,88 @@ final class WalletKeyHealthClassificationTests: XCTestCase {
         XCTAssertNil(WalletKeyHealthChecker.storedCopyDeletion(for: p2sh))
 
         let request = try XCTUnwrap(WalletKeyHealthChecker.storedCopyDeletion(for: ecdsa))
-        XCTAssertEqual(request.publicKey, ecdsaData)
-        XCTAssertEqual(request.keyType, KeyType.ecdsaSecp256k1.rawValue)
+        XCTAssertEqual(
+            request,
+            WalletKeyHealthChecker.StoredCopyDeletion(
+                identityId: identity.identityId, keyId: 1, publicKey: ecdsaData,
+                keyType: KeyType.ecdsaSecp256k1.rawValue)
+        )
         XCTAssertTrue(signer.deleteStoredPrivateKeyThatDoesNotMatch(
-            publicKey: request.publicKey, keyType: request.keyType))
+            identityId: request.identityId, keyId: request.keyId, publicKey: request.publicKey,
+            keyType: request.keyType, walletId: walletId))
 
-        XCTAssertFalse(keychain.hasKeyData(identifier: "identity_privkey.ecdsa"), "the refused copy is gone")
-        XCTAssertTrue(keychain.hasKeyData(identifier: "identity_privkey.eddsa"), "the imported key stays")
-        XCTAssertTrue(keychain.hasKeyData(identifier: "identity_privkey.p2sh"), "the unchecked copy stays")
+        XCTAssertFalse(keychain.hasKeyData(identifier: try XCTUnwrap(accounts[1])), "the refused copy is gone")
+        XCTAssertTrue(keychain.hasKeyData(identifier: try XCTUnwrap(accounts[0])), "the imported key stays")
+        XCTAssertTrue(keychain.hasKeyData(identifier: try XCTUnwrap(accounts[2])), "the unchecked copy stays")
         let fresh = ModelContext(container)
         XCTAssertEqual(try fresh.fetchCount(FetchDescriptor<PersistentPublicKey>()), 3, "no row is deleted")
         XCTAssertEqual(try fresh.fetchCount(FetchDescriptor<PersistentIdentity>()), 1, "the identity stays")
+    }
+
+    // MARK: - Joining outcomes back to the rows
+
+    /// The check's outcomes join to the rows by identity and key id, not by
+    /// position, and only while a row still holds what was checked. Key #0
+    /// leaving while the check ran does not hand #0's verdict (a deletable
+    /// refused copy) to #1; a key whose data, type or slot claim changed is
+    /// "not checked", with nothing offered; an unchanged key keeps its
+    /// verdict.
+    func testOutcomesJoinTheRowsByKeyAndOnlyWhileTheRowIsUnchanged() throws {
+        let container = try DashModelContainer.createInMemory()
+        let context = ModelContext(container)
+        let identity = PersistentIdentity(identityId: Data(repeating: 0x7D, count: 32), network: .testnet)
+        context.insert(identity)
+        for keyId in Int32(0)...3 {
+            let row = PersistentPublicKey(
+                keyId: keyId, purpose: .authentication, securityLevel: .high,
+                keyType: .ecdsaSecp256k1, publicKeyData: Data(repeating: UInt8(0x40 + keyId), count: 33),
+                identityId: identity.identityIdBase58)
+            row.walletId = walletId
+            row.identityDerivationPath = "m/9'/1'/5'/0'/0'/0'/\(keyId)'"
+            row.identity = identity
+            context.insert(row)
+        }
+        try context.save()
+
+        let checked = try XCTUnwrap(
+            WalletKeyHealthChecker.snapshots(of: [identity], walletId: walletId).first).keys
+        XCTAssertEqual(checked.map(\.keyId), [0, 1, 2, 3])
+        let verdicts: [UInt32: WalletKeyHealth.Status] = [
+            0: .storedKeyRefused(reason: "refused", canDeleteStoredCopy: true),
+            1: .external(reason: "imported"),
+            2: .healthy,
+            3: .healthy,
+        ]
+        let outcomes = try checked.map { key in
+            WalletKeyHealthChecker.KeyOutcome(
+                key: key, status: try XCTUnwrap(verdicts[key.keyId]), derivedPublicKeyHex: "")
+        }
+
+        // While the check ran: #0 left, #2 holds other data, #3 lost its
+        // slot claim.
+        let rows = identity.publicKeys
+        let row0 = try XCTUnwrap(rows.first { $0.keyId == 0 })
+        identity.removePublicKey(withId: 0)
+        context.delete(row0)
+        try XCTUnwrap(rows.first { $0.keyId == 2 }).publicKeyData = Data(repeating: 0x5F, count: 33)
+        try XCTUnwrap(rows.first { $0.keyId == 3 }).walletId = nil
+        try context.save()
+
+        let report = try XCTUnwrap(
+            WalletKeyHealthChecker.reports(identities: [identity], outcomes: outcomes, walletId: walletId).first)
+        XCTAssertEqual(report.keys.map(\.keyId), [1, 2, 3])
+        let byKeyId = Dictionary(uniqueKeysWithValues: report.keys.map { ($0.keyId, $0) })
+        let key1 = try XCTUnwrap(byKeyId[1])
+        guard case .external = key1.status else {
+            return XCTFail("key #1 keeps its own verdict, got \(key1.status)")
+        }
+        XCTAssertFalse(key1.offersStoredCopyDeletion, "#0's deletable verdict is not #1's")
+        for keyId: UInt32 in [2, 3] {
+            let key = try XCTUnwrap(byKeyId[keyId])
+            guard case .unverified = key.status else {
+                return XCTFail("key #\(keyId) changed during the check: expected unverified, got \(key.status)")
+            }
+            XCTAssertNil(WalletKeyHealthChecker.storedCopyDeletion(for: key))
+        }
     }
 }

@@ -77,8 +77,9 @@ data class PublicKeyEntity(
      * Where the key's private key ciphertext is stored
      * (`privkey.<pubkeyHex>`), or null when none was ever stored for this
      * row. A pointer, not a verdict: whether the stored private key can sign
-     * is `WalletStorage.isPrivateKeyDecryptable`'s answer, which also refuses
-     * an entry Rust found is not this key's private key.
+     * is `WalletStorage.isPrivateKeyDecryptable`'s answer for the row's
+     * [keyType], which also refuses an entry Rust found is not the private
+     * key of this type's key.
      */
     val privateKeyKeychainIdentifier: String? = null,
     /**
