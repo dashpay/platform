@@ -577,8 +577,8 @@ mod tests {
             .is_err());
     }
 
-    /// The escrow methods are active from protocol version 17: at 14 and 15 every one of them
-    /// refuses with `VersionNotActive` instead of building operations for trees that do not
+    /// The escrow methods are active from protocol version 17: at 14, 15 and 16 every one of
+    /// them refuses with `VersionNotActive` instead of building operations for trees that do not
     /// exist there.
     #[test]
     fn should_refuse_every_escrow_method_before_protocol_version_17() {
@@ -695,7 +695,7 @@ mod tests {
             ]
         };
 
-        for before in [14, 15] {
+        for before in [14, 15, 16] {
             let platform_version =
                 PlatformVersion::get(before).expect("expected the protocol version");
             for (name, result) in calls(platform_version) {
