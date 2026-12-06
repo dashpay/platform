@@ -10,7 +10,7 @@
   `P: OrchardProver + Copy + Send + 'static`: pass `&CachedOrchardProver`
   instead of a borrowed, non-`'static` prover.
 - **dpp (Rust API migration):** `TokenEvent` gains the token marketplace's events
-  (protocol version 16): `OrderPlaced(order_id, side, amount, price, decimals)`,
+  (protocol version 17): `OrderPlaced(order_id, side, amount, price, decimals)`,
   `OrderFilled(order_id, side, maker, amount, credits, decimals)` and
   `OrderCancelled(order_id, side)`. `TokenEvent` is not `#[non_exhaustive]`, so exhaustive
   matches need the new arms. `decimals` is the token's decimals when the order was placed,
@@ -22,28 +22,28 @@
   [#5529](https://github.com/dashpay/platform/pull/5529),
   [#5530](https://github.com/dashpay/platform/pull/5530) and
   [#5531](https://github.com/dashpay/platform/pull/5531).
-- **drive (breaking, protocol version 16):** the token history system contract is
+- **drive (breaking, protocol version 17):** the token history system contract is
   upgraded to v3, which adds the `orderPlaced`, `orderFilled` and `orderCancelled`
-  document types (the v2 types are unchanged). The upgrade to protocol version 16 applies
-  it keeping the stored contract's storage ownership, and a chain born at 16 stores v3 at
+  document types (the v2 types are unchanged). The upgrade to protocol version 17 applies
+  it keeping the stored contract's storage ownership, and a chain born at 17 stores v3 at
   genesis. A marketplace transition of a token that keeps transfer history writes one of
   these documents, owned by its signer, and pays for it. See
   [#5531](https://github.com/dashpay/platform/pull/5531).
 - **drive (Rust API migration):** destroying a frozen identity's funds also destroys
-  its escrowed token listings from protocol version 16.
+  its escrowed token listings from protocol version 17.
   `TokenTransitionAction::associated_token_event` returns `Result<TokenEvent, Error>`,
   failing only for a destroy whose total overflows. `TokenDestroyFrozenFundsTransitionActionV0`
   gains `frozen_listings: Option<FrozenListings>` (the listings and the token market
-  contract); struct literals set it to `None` before protocol version 16.
+  contract); struct literals set it to `None` before protocol version 17.
   `TokenOperationType` gains `TokenDestroyFrozenHolding`; it is not `#[non_exhaustive]`, so
   exhaustive matches need a new arm. See
   [#5532](https://github.com/dashpay/platform/pull/5532).
 - **platform-version (Rust API migration):** `DriveTokenOrderEscrowMethodVersions` gains
-  `fetch_frozen_listings` (`None` before protocol version 16, `Some(0)` from 16),
+  `fetch_frozen_listings` (`None` before protocol version 17, `Some(0)` from 17),
   `DriveBatchOperationsMethodVersion` gains `lower_document_operation` (0 before protocol
-  version 16, 1 from 16) and `SystemLimits` gains
+  version 17, 1 from 17) and `SystemLimits` gains
   `max_frozen_listings_destroyed_per_transition: Option<u16>` (`None` before protocol
-  version 16, `Some(16)` in `SYSTEM_LIMITS_V6`). Struct literals of any of them,
+  version 17, `Some(16)` in `SYSTEM_LIMITS_V6`). Struct literals of any of them,
   such as a custom or test `PlatformVersion`, need the new field. See
   [#5532](https://github.com/dashpay/platform/pull/5532).
 

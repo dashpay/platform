@@ -9,7 +9,7 @@ use grovedb::{Element, TransactionArg};
 use grovedb_path::SubtreePath;
 
 impl Drive {
-    /// Inserts the two escrow trees of the token marketplace (protocol version 16) if they do not
+    /// Inserts the two escrow trees of the token marketplace (protocol version 17) if they do not
     /// exist yet:
     ///
     /// - `[Tokens, TOKEN_ORDER_ESCROW_KEY]`, an empty BigSumTree that holds one SumTree per
@@ -22,7 +22,7 @@ impl Drive {
     ///   without a change.
     ///
     /// CONSENSUS-CRITICAL: the genesis path (`Drive::create_initial_state_structure_v5`) calls
-    /// this helper last, and the upgrade to protocol version 16 must call it too, in the same
+    /// this helper last, and the upgrade to protocol version 17 must call it too, in the same
     /// position, so a chain born at that version and a chain upgraded to it build
     /// byte-identical `[Tokens]` and `[PreFundedSpecializedBalances]` subtrees.
     pub fn insert_token_order_escrow_trees(

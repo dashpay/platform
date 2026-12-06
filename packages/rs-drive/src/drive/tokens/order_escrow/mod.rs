@@ -1,4 +1,4 @@
-//! The escrow of the token marketplace (protocol version 16).
+//! The escrow of the token marketplace (protocol version 17).
 //!
 //! An open listing holds the tokens it offers in `[Tokens, TOKEN_ORDER_ESCROW_KEY, token id,
 //! order id]`, a SumItem of the token's escrow SumTree, and an open offer holds the credits it
@@ -48,7 +48,7 @@ mod tests {
     use platform_version::version::feature_initial_protocol_versions::TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION;
     use std::collections::BTreeMap;
 
-    /// The token marketplace starts with protocol version 16.
+    /// The token marketplace starts with protocol version 17.
     fn token_marketplace_version() -> &'static PlatformVersion {
         PlatformVersion::get(TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION)
             .expect("expected the token marketplace's first protocol version")
@@ -167,7 +167,7 @@ mod tests {
     }
 
     /// Listing moves tokens from a balance into escrow: the supply is unchanged, and the token
-    /// conservation check of protocol version 16 counts the escrow. The calculator of protocol
+    /// conservation check of protocol version 17 counts the escrow. The calculator of protocol
     /// version 14, which reads no escrow, would see tokens missing.
     #[test]
     fn should_keep_the_token_supply_balanced_when_tokens_move_into_escrow() {
@@ -578,11 +578,11 @@ mod tests {
             .is_err());
     }
 
-    /// The escrow methods are active from protocol version 16: at 14 and 15 every one of them
-    /// refuses with `VersionNotActive` instead of building operations for trees that do not
+    /// The escrow methods are active from protocol version 17: at 14, 15 and 16 every one of
+    /// them refuses with `VersionNotActive` instead of building operations for trees that do not
     /// exist there.
     #[test]
-    fn should_refuse_every_escrow_method_before_protocol_version_16() {
+    fn should_refuse_every_escrow_method_before_protocol_version_17() {
         let latest = token_marketplace_version();
         let drive = setup_drive_with_initial_state_structure(Some(latest));
         let token_id = [5; 32];
@@ -696,7 +696,7 @@ mod tests {
             ]
         };
 
-        for before in [14, 15] {
+        for before in [14, 15, 16] {
             let platform_version =
                 PlatformVersion::get(before).expect("expected the protocol version");
             for (name, result) in calls(platform_version) {
@@ -835,7 +835,7 @@ mod tests {
     }
 
     /// The offers' escrow is described at its key's depth in the prefunded specialized balances
-    /// layer, and from protocol version 16 the voting balance and fee pot estimations of the
+    /// layer, and from protocol version 17 the voting balance and fee pot estimations of the
     /// same batch keep that deeper description, whichever registers first.
     #[test]
     fn should_keep_the_deeper_prefunded_balances_layer_estimate() {

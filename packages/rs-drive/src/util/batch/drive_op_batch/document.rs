@@ -569,7 +569,7 @@ impl DocumentOperationType<'_> {
         platform_version: &PlatformVersion,
     ) -> Result<Vec<LowLevelDriveOperation>, Error> {
         // Whether the adds, updates, deletes and force deletes are built against the batch's
-        // earlier operations (`lower_document_operation` 1, protocol version 16), or only a
+        // earlier operations (`lower_document_operation` 1, protocol version 17), or only a
         // delete of a type that keeps history (0). Every other arm is built against its own
         // operations alone at every version.
         let builds_against_batch = match platform_version

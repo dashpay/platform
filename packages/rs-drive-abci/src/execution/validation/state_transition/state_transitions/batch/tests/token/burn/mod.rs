@@ -3966,7 +3966,7 @@ mod token_burn_tests {
             // PROTOCOL_VERSION_15: -48_640: the decision proposals contract adds one
             // sibling to the genesis contracts tree, which reshapes the tree so the token
             // contract's node is billed fewer bytes to reach
-            // PROTOCOL_VERSION_16: +97_280: the token market contract joins the genesis
+            // PROTOCOL_VERSION_17: +97_280: the token market contract joins the genesis
             // contracts tree, which reshapes it so the token contract's node is billed more
             // bytes to reach; +180: the token history contract v3 at genesis has three more
             // document types, a deeper document type Merk for the history the burn writes

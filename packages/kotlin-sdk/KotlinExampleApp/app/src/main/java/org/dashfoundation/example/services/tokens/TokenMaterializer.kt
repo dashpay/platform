@@ -276,7 +276,7 @@ object TokenMaterializer {
 
     /**
      * rs-dpp writes `TokenTradeMode` externally tagged: `NotTradeable` as a
-     * bare string, and `Tradeable` (protocol version 16) as an object holding
+     * bare string, and `Tradeable` (protocol version 17) as an object holding
      * its fields, `{"Tradeable":{"minFill":1000}}`. The variant name, the
      * string or the object's single key, is the mode the column keeps;
      * `minFill` is not persisted. Any other name is refused (`null`, which

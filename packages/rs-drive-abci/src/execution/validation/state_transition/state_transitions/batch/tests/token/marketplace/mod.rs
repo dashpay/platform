@@ -1,4 +1,4 @@
-//! Token marketplace listings (protocol version 16): a holder of a tradeable token lists an
+//! Token marketplace listings (protocol version 17): a holder of a tradeable token lists an
 //! amount for sale (`PlaceAsk`), which moves the tokens into escrow and records an `ask` in the
 //! token market contract; a buyer takes part or all of it (`FillAsk`), paying the seller in
 //! credits; the seller withdraws what is left (`CancelOrder`).
@@ -3702,7 +3702,7 @@ mod history {
 }
 
 /// A frozen identity's open listings hold its tokens in escrow, out of its balance's reach: from
-/// protocol version 16 a `TokenDestroyFrozenFunds` destroys what they hold with the balance,
+/// protocol version 17 a `TokenDestroyFrozenFunds` destroys what they hold with the balance,
 /// at most `max_frozen_listings_destroyed_per_transition` of them, oldest first.
 mod frozen {
     use super::*;

@@ -220,10 +220,10 @@ pub struct SystemLimits {
     /// a single GroveDB batch. Within one such batch the ordinary document Add/Update/Delete
     /// conversions are blind to each other: the check that decides whether an index group tree
     /// has become empty and should be removed sees committed state plus only the operations of
-    /// its own conversion. From protocol version 16 (`lower_document_operation` 1) a document
+    /// its own conversion. From protocol version 17 (`lower_document_operation` 1) a document
     /// add, update, delete and force delete (`AddDocument`, `UpdateDocument`, `DeleteDocument`,
     /// `ForceDeleteDocument`, `ForceDeleteReadDocument`) is built against the batch's operations
-    /// built before it, so this blindness is gone there for those; protocol version 15 and
+    /// built before it, so this blindness is gone there for those; protocol version 16 and
     /// earlier keep it. The other document operations still see only their own conversion's
     /// operations at every version: a contested or withdrawal add, an add that deletes the
     /// documents it consumes, an erase, an index-only delete (`DeleteIndexOnlyDocument`) and a
@@ -289,7 +289,7 @@ pub struct SystemLimits {
     ///   then start refusing batches that fee validation would have executed. Recheck the
     ///   inequality rather than assuming it.
     ///
-    /// * A token marketplace fill or sale (protocol version 16) reads its order from state and writes
+    /// * A token marketplace fill or sale (protocol version 17) reads its order from state and writes
     ///   an absolute `remaining` and escrow. Two fills of one order in one batch would both read
     ///   the order as the batch found it, release more than its escrow held, and write a stale
     ///   `remaining`. Raising the cap needs fills transformed against a batch-local order state
@@ -300,9 +300,9 @@ pub struct SystemLimits {
     ///   write the same record; raising the cap needs the order id in that key.
     ///
     /// Five cases in `rs-drive`'s `batched_group_drain` suite specify the group drain this cap
-    /// guards against; they run at protocol version 16, whose `lower_document_operation` 1
+    /// guards against; they run at protocol version 17, whose `lower_document_operation` 1
     /// removes the hazard for documents, and the phantom group `lower_document_operation` 0
-    /// leaves is characterized at 15. The other dependencies above still stand: raising the cap
+    /// leaves is characterized at 16. The other dependencies above still stand: raising the cap
     /// needs them resolved, not just these five.
     pub max_transitions_in_documents_batch: u16,
     pub withdrawal_transactions_per_block_limit: u16,
@@ -483,7 +483,7 @@ pub struct SystemLimits {
     /// state validation v2 (protocol version 14) and never reached before.
     pub max_contenders_per_contest: u16,
     /// Most open listings of a frozen identity one `TokenDestroyFrozenFunds` destroys with its
-    /// balance, oldest first; another destroys the next ones. `None` before protocol version 16,
+    /// balance, oldest first; another destroys the next ones. `None` before protocol version 17,
     /// which reads it (`order_escrow.fetch_frozen_listings`).
     pub max_frozen_listings_destroyed_per_transition: Option<u16>,
     // This the max redemption cycles we can process if we don't use a constant distribution

@@ -13,12 +13,12 @@ mod token_destroy_frozen_funds_tests {
         destroy_frozen_funds_of_a_frozen_identity(PlatformVersion::latest()).await;
     }
 
-    /// The destroy at protocol versions 14 and 15, which the released lines run: the shared
+    /// The destroy at protocol versions 14, 15 and 16, which have no marketplace: the shared
     /// transformer reads no listings there (`fetch_frozen_listings` is `None`, and reading them
     /// would fail with `VersionNotActive`), and the frozen balance alone is burned.
     #[tokio::test]
-    async fn should_destroy_frozen_funds_through_the_transformer_before_protocol_version_16() {
-        for protocol_version in [14, 15] {
+    async fn should_destroy_frozen_funds_through_the_transformer_before_protocol_version_17() {
+        for protocol_version in [14, 15, 16] {
             destroy_frozen_funds_of_a_frozen_identity(
                 PlatformVersion::get(protocol_version).expect("expected the protocol version"),
             )

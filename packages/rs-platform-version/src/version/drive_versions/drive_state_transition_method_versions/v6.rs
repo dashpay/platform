@@ -4,7 +4,7 @@ use crate::version::drive_versions::drive_state_transition_method_versions::{
     DriveStateTransitionMethodVersions,
 };
 
-/// Introduced in protocol v16: `token_destroy_frozen_funds_transition` 1 destroys what a frozen
+/// Introduced in protocol v17: `token_destroy_frozen_funds_transition` 1 destroys what a frozen
 /// identity's open listings hold with its balance, deleting their `ask` documents. Every other
 /// selector matches v5.
 pub const DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6: DriveStateTransitionMethodVersions =

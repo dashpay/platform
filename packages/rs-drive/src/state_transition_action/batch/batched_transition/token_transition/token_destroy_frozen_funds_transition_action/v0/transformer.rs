@@ -334,7 +334,7 @@ impl TokenDestroyFrozenFundsTransitionActionV0 {
 
 /// The frozen identity's open listings a destroy takes with its balance, with the token market
 /// contract their `ask` documents are deleted from; `None` when there are none. From protocol
-/// version 16 the listings are destroyed with the balance, as what they hold sits in escrow, out
+/// version 17 the listings are destroyed with the balance, as what they hold sits in escrow, out
 /// of the balance's reach; earlier versions read none. The read is billed to `fee_result`.
 ///
 /// A group destroy reads them at the signature that proposes it, whose event records the amount,
@@ -355,7 +355,7 @@ fn read_frozen_listings(
     transaction: TransactionArg,
     platform_version: &PlatformVersion,
 ) -> Result<Option<FrozenListings>, Error> {
-    // Before protocol version 16 there are no listings to destroy, and nothing is read: the
+    // Before protocol version 17 there are no listings to destroy, and nothing is read: the
     // frozen balance alone is destroyed, as it always was.
     if platform_version
         .drive

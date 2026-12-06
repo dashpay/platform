@@ -21,7 +21,7 @@ pub enum TokenDestroyFrozenFundsTransitionAction {
 
 impl TokenDestroyFrozenFundsTransitionAction {
     /// Everything the transition destroys, which its history and group-action events record:
-    /// the frozen balance and what its listings hold in escrow. Before protocol version 16 the
+    /// the frozen balance and what its listings hold in escrow. Before protocol version 17 the
     /// transformer reads no listings, so it is the balance alone.
     ///
     /// # Returns

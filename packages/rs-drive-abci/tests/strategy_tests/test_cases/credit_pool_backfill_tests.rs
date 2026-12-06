@@ -50,7 +50,7 @@ mod tests {
     /// nullifiers and installs the token history contract v2 the assertions describe. Pinned,
     /// as from version 15 the upgrade stores the contract compiled, and the activation epoch is
     /// charged about 8000 bytes for its growth instead of the 108 the assertions expect, and from
-    /// version 16 it installs the token history contract v3.
+    /// version 17 it installs the token history contract v3.
     fn activation_target() -> &'static PlatformVersion {
         PlatformVersion::get(14).expect("expected protocol version 14")
     }

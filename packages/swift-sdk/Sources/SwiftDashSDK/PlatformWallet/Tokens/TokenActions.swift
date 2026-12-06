@@ -239,7 +239,7 @@ public enum TokenConfigChange: Sendable, Equatable {
     /// trading through Platform, a tradeable mode with its minimum fill.
     /// Changing it places no order. Platform decides whether the token may
     /// become tradeable (it must be transferable, and the network at
-    /// protocol version 16 or later) and which minimum fills it admits, and
+    /// protocol version 17 or later) and which minimum fills it admits, and
     /// refuses the update otherwise; setting `notTradeable` has neither
     /// condition.
     case marketplaceTradeMode(TokenTradeModeChange)
@@ -1013,8 +1013,8 @@ extension ManagedPlatformWallet {
     /// - Throws: a refusal by Platform as
     ///   `PlatformWalletError.consensusRejection`, with its consensus code
     ///   (for making a token tradeable: 10603 from software that decodes the
-    ///   minimum fill but runs below protocol version 16, while released
-    ///   5.1 software cannot decode it and refuses the update while
+    ///   minimum fill but runs below protocol version 17, while 5.1 and
+    ///   5.2 software cannot decode it and refuses the update while
     ///   decoding, neither changing state; 10281 for a token that is not
     ///   transferable); an update
     ///   that was broadcast and whose outcome is unknown as

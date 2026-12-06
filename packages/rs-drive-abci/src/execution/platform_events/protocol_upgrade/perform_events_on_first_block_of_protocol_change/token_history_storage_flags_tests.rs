@@ -28,15 +28,15 @@ use std::collections::BTreeMap;
 
 /// The protocol version whose upgrade these tests cover: the token history contract v2 is
 /// installed by `transition_to_version_14`. Pinned rather than the latest version, whose own
-/// upgrade replaces the contract again (v3 at protocol version 16).
+/// upgrade replaces the contract again (v3 at protocol version 17).
 fn pv14() -> &'static PlatformVersion {
     PlatformVersion::get(14).expect("PV14")
 }
 
 /// The protocol version that installs the token history contract v3. Pinned, so a later
 /// protocol version does not retarget the cases that describe this upgrade.
-fn pv16() -> &'static PlatformVersion {
-    PlatformVersion::get(16).expect("PV16")
+fn pv17() -> &'static PlatformVersion {
+    PlatformVersion::get(17).expect("PV17")
 }
 
 fn block(epoch: u16) -> BlockInfo {
@@ -371,11 +371,13 @@ fn insert_claim(platform: &TempPlatform<MockCoreRPCLike>) {
 fn should_preserve_token_history_flag_owners_and_allocation_epochs() {
     // The version 14 activation re-stores TokenHistory v2 in format version 1; a network jumping
     // from 13 to 15 re-stores it compiled (format version 2), which grows it more. A network
-    // jumping from 13 to 16 installs v3 (the marketplace's history types): on that jump
-    // `transition_to_version_14` already applies v3 (it loads the contract from the version 16
-    // tables) and `transition_to_version_16` applies it again, and v3 must then take its new
-    // types. It is stored as its typed definitions alone (format version 3), as a system
-    // contract is held from that version, which takes fewer bytes than it was stored in
+    // jumping from 13 to 16 re-stores v2 as its typed definitions alone (format version 3), as
+    // a system contract is held from that version, which takes fewer bytes than it was stored
+    // in. A network jumping from 13 to 17 installs v3 (the marketplace's history types): on
+    // that jump `transition_to_version_14` already applies v3 (it loads the contract from the
+    // version 17 tables), `transition_to_version_16` rewrites it as its definitions and
+    // `transition_to_version_17` applies it again, and v3 must then take its new types, stored
+    // as its definitions too
     for (pv, contract_version, grows) in [
         (pv14(), 2u32, Some((105, 156, 108))),
         (
@@ -383,7 +385,12 @@ fn should_preserve_token_history_flag_owners_and_allocation_epochs() {
             2u32,
             Some((8006, 8058, 8011)),
         ),
-        (pv16(), 3u32, None),
+        (
+            PlatformVersion::get(16).expect("expected protocol version 16"),
+            2u32,
+            None,
+        ),
+        (pv17(), 3u32, None),
     ] {
         for (flags, epoch) in [
             (StorageFlags::new_single_epoch(3, Some([0; 32])), 3),
@@ -556,7 +563,7 @@ fn should_preserve_token_history_flag_owners_and_allocation_epochs() {
                 &documents,
                 pv,
             );
-            if pv.protocol_version >= 16 {
+            if pv.protocol_version >= 17 {
                 assert_order_placed_writable(&platform, epoch, pv);
             }
         }
@@ -564,7 +571,7 @@ fn should_preserve_token_history_flag_owners_and_allocation_epochs() {
 }
 
 /// `after` holds every document element `before` held, unchanged, and nothing else but, from
-/// protocol version 16, the trees of the types token history v3 adds.
+/// protocol version 17, the trees of the types token history v3 adds.
 fn assert_legacy_documents_kept(
     after: &BTreeMap<Vec<Vec<u8>>, Vec<u8>>,
     before: &BTreeMap<Vec<Vec<u8>>, Vec<u8>>,
@@ -576,7 +583,7 @@ fn assert_legacy_documents_kept(
     let v3_types: [&[u8]; 3] = [b"orderPlaced", b"orderFilled", b"orderCancelled"];
     for path in after.keys().filter(|path| !before.contains_key(*path)) {
         assert!(
-            pv.protocol_version >= 16
+            pv.protocol_version >= 17
                 && path
                     .get(3)
                     .is_some_and(|document_type| v3_types.contains(&document_type.as_slice())),
@@ -906,14 +913,16 @@ fn should_leave_historical_pv13_dispatch_token_history_unchanged() {
 
 /// A token history contract installed by the historical upgrade path and flagged with an owner
 /// and earlier allocations keeps its owner and base epoch through the upgrade to protocol
-/// version 14 and then to 16 (a jump that runs the upgrades to 15 and 16), which replaces it
-/// with v3 and stores it as its typed definitions. Stored that way v3 takes fewer bytes than v2
-/// did: the bytes freed come off the epochs that paid for them, the latest first, which here
-/// frees every later allocation. The legacy documents are untouched, and a history document of
-/// a type v3 adds can be written afterwards.
+/// version 14 and then to 17 (a jump that runs the upgrades to 15, 16 and 17). The upgrade to
+/// 16 rewrites v2 as its typed definitions and keeps its storage flags as they are, refunding
+/// nothing for the bytes the rewrite frees; the upgrade to 17 then replaces it with v3, whose
+/// definitions take more bytes than v2's, and that growth is allocated at the epoch of the
+/// upgrade. v3 stored as its definitions still takes fewer bytes than v2 did at 14. The legacy
+/// documents are untouched, and a history document of a type v3 adds can be written
+/// afterwards.
 #[test]
-fn should_carry_flagged_token_history_through_the_upgrades_to_14_and_16() {
-    let pv16 = pv16();
+fn should_carry_flagged_token_history_through_the_upgrades_to_14_and_17() {
+    let pv17 = pv17();
     let flags = StorageFlags::MultiEpochOwned(3, BTreeMap::from([(5, 50)]), [99; 32]);
     let platform = historical_platform();
     insert_claim(&platform);
@@ -961,9 +970,8 @@ fn should_carry_flagged_token_history_through_the_upgrades_to_14_and_16() {
         .expect("decode flags")
         .expect("nonempty flags");
     let documents_at_14 = document_elements(&platform, documents_path(), None);
-    // An epoch that stored bytes had a block, which recorded its protocol version: bytes the
-    // upgrade to 16 frees, rewriting the contract as its typed definitions, are refunded at the
-    // rate of that version
+    // An epoch that stored bytes had a block, which recorded its protocol version: bytes an
+    // update frees are refunded at the rate of that version
     let mut epochs = GroveDbOpBatch::new();
     for (stored_in, protocol_version) in [(3, 13), (5, 13), (7, 14)] {
         epochs.push(
@@ -974,7 +982,7 @@ fn should_carry_flagged_token_history_through_the_upgrades_to_14_and_16() {
     }
     platform
         .drive
-        .grove_apply_batch(epochs, false, None, &pv16.drive)
+        .grove_apply_batch(epochs, false, None, &pv17.drive)
         .expect("record the protocol version of the epochs the flags name");
 
     let tx = platform.drive.grove.start_transaction();
@@ -985,34 +993,49 @@ fn should_carry_flagged_token_history_through_the_upgrades_to_14_and_16() {
             &block(9),
             &tx,
             14,
-            pv16,
+            pv17,
         )
-        .expect("upgrade to 16");
+        .expect("upgrade to 17");
     platform
         .drive
-        .commit_transaction(tx, &pv16.drive)
-        .expect("commit the upgrade to 16");
+        .commit_transaction(tx, &pv17.drive)
+        .expect("commit the upgrade to 17");
     platform
         .drive
         .cache
         .data_contracts
         .merge_and_clear_block_cache();
 
-    let Element::Item(bytes_at_16, Some(flags_at_16)) = contract_element(&platform, None) else {
-        panic!("flagged contract at 16")
+    let Element::Item(bytes_at_17, Some(flags_at_17)) = contract_element(&platform, None) else {
+        panic!("flagged contract at 17")
     };
-    let flags_at_16 = StorageFlags::from_element_flags_ref(&flags_at_16)
+    let flags_at_17 = StorageFlags::from_element_flags_ref(&flags_at_17)
         .expect("decode flags")
         .expect("nonempty flags");
     assert!(
-        bytes_at_16.len() < bytes_at_14.len(),
+        bytes_at_17.len() < bytes_at_14.len(),
         "v3 stored as its definitions takes fewer bytes than v2"
     );
-    assert_eq!(bytes_at_16.first(), Some(&3));
-    assert_eq!(flags_at_16.owner_id(), Some(&[99; 32]));
-    assert_eq!(flags_at_16.base_epoch(), flags_at_14.base_epoch());
-    assert!(flags_at_14.epoch_index_map().is_some());
-    assert_eq!(flags_at_16.epoch_index_map(), None);
+    assert_eq!(bytes_at_17.first(), Some(&3));
+    assert_eq!(flags_at_17.owner_id(), Some(&[99; 32]));
+    assert_eq!(flags_at_17.base_epoch(), flags_at_14.base_epoch());
+    // The rewrite at 16 keeps the allocations of 14; v3 grows the definitions v2 was rewritten
+    // to, and the growth is allocated at the upgrade's epoch (9): the bytes the definitions grow
+    // by, and the 4 the flags grow by to record that epoch (its index and its byte count).
+    let v2_as_definitions = load_system_data_contract(
+        SystemDataContract::TokenHistory,
+        PlatformVersion::get(16).expect("expected protocol version 16"),
+    )
+    .expect("token history contract v2")
+    .serialize_to_storage_bytes(PlatformVersion::get(16).expect("expected protocol version 16"))
+    .expect("v2 stored as its definitions");
+    assert!(bytes_at_17.len() > v2_as_definitions.len());
+    let mut expected_allocations = flags_at_14
+        .epoch_index_map()
+        .cloned()
+        .expect("allocations at 14");
+    expected_allocations.insert(9, (bytes_at_17.len() - v2_as_definitions.len() + 4) as u32);
+    assert_eq!(flags_at_17.epoch_index_map(), Some(&expected_allocations));
     let Element::Item(version, Some(version_flags)) = version_item(&platform, None) else {
         panic!("flagged version item")
     };
@@ -1026,12 +1049,12 @@ fn should_carry_flagged_token_history_through_the_upgrades_to_14_and_16() {
     );
 
     // The legacy documents and their index entries are untouched.
-    let documents_at_16 = document_elements(&platform, documents_path(), None);
+    let documents_at_17 = document_elements(&platform, documents_path(), None);
     for (path, element) in &documents_at_14 {
-        assert_eq!(documents_at_16.get(path), Some(element), "{path:?}");
+        assert_eq!(documents_at_17.get(path), Some(element), "{path:?}");
     }
 
-    assert_order_placed_writable(&platform, 9, pv16);
+    assert_order_placed_writable(&platform, 9, pv17);
 }
 
 /// The committed token history contract is v3, and a document of a type v3 adds is written to it

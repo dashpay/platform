@@ -509,7 +509,7 @@ mod tests {
         );
     }
 
-    /// `lower_document_operation` 1 (protocol version 16): every document operation of a batch
+    /// `lower_document_operation` 1 (protocol version 17): every document operation of a batch
     /// is built against the batch's earlier operations.
     mod batch_document_writes {
         use crate::drive::{Drive, RootTree};
@@ -661,7 +661,7 @@ mod tests {
 
         /// The deletions of `should_remove_a_tree_two_operations_of_one_batch_empty_together`
         /// through the converter that returns a batch instead of applying it
-        /// (`convert_drive_operations_to_grove_operations` 2 with `lower_document_operation` 1, protocol version 16): applied, its
+        /// (`convert_drive_operations_to_grove_operations` 2 with `lower_document_operation` 1, protocol version 17): applied, its
         /// batch leaves the trees deleting the two in two batches leaves. It sits here, beside
         /// the helpers it shares.
         #[test]

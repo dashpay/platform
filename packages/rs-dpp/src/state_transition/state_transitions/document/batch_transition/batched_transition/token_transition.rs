@@ -136,23 +136,23 @@ pub enum TokenTransition {
     #[display("TokenDirectPurchaseToPoolTransition({})", "_0")]
     DirectPurchaseToPool(TokenDirectPurchaseToPoolTransition),
 
-    /// Lists a tradeable token for sale (the token marketplace, protocol version 16).
+    /// Lists a tradeable token for sale (the token marketplace, protocol version 17).
     #[display("TokenPlaceAskTransition({})", "_0")]
     PlaceAsk(TokenPlaceAskTransition),
 
-    /// Buys from an open listing (the token marketplace, protocol version 16).
+    /// Buys from an open listing (the token marketplace, protocol version 17).
     #[display("TokenFillAskTransition({})", "_0")]
     FillAsk(TokenFillAskTransition),
 
-    /// Cancels one of the signer's open orders (the token marketplace, protocol version 16).
+    /// Cancels one of the signer's open orders (the token marketplace, protocol version 17).
     #[display("TokenCancelOrderTransition({})", "_0")]
     CancelOrder(TokenCancelOrderTransition),
 
-    /// Offers credits for a tradeable token (the token marketplace, protocol version 16).
+    /// Offers credits for a tradeable token (the token marketplace, protocol version 17).
     #[display("TokenPlaceBidTransition({})", "_0")]
     PlaceBid(TokenPlaceBidTransition),
 
-    /// Sells into an open offer (the token marketplace, protocol version 16).
+    /// Sells into an open offer (the token marketplace, protocol version 17).
     #[display("TokenFillBidTransition({})", "_0")]
     FillBid(TokenFillBidTransition),
 }
@@ -550,7 +550,7 @@ pub trait TokenTransitionV0Methods {
     fn shielded_pool_actions(&self) -> Option<&[SerializedAction]>;
 
     /// Whether this transition places, fills or cancels a token marketplace order, the kinds
-    /// protocol version 16 introduces. The match names all kinds, so a new kind has to declare
+    /// protocol version 17 introduces. The match names all kinds, so a new kind has to declare
     /// which side it is on before it compiles, and the batch's activation gate follows from it.
     fn is_marketplace_order(&self) -> bool;
 

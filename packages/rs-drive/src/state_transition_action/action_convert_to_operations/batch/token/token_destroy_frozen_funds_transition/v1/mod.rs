@@ -14,7 +14,7 @@ use crate::util::batch::DriveOperation::{DocumentOperation, GroupOperation, Iden
 use crate::util::object_size_info::{DataContractInfo, DocumentTypeInfo};
 
 impl TokenDestroyFrozenFundsTransitionAction {
-    /// Generation 1 (protocol version 16): generation 0's operations, and with them the
+    /// Generation 1 (protocol version 17): generation 0's operations, and with them the
     /// destruction of the frozen identity's open listings the transformer read. Without listings
     /// it is generation 0. With them, one `TokenDestroyFrozenHolding` burns the balance, empties
     /// each listing's escrow and lowers the supply by everything destroyed; a `DeleteDocument`

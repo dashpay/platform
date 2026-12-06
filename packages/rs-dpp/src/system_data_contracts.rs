@@ -2093,7 +2093,7 @@ mod token_market_tests {
     use crate::document::transfer::Transferable;
     use crate::nft::TradeMode;
     use crate::system_data_contracts::token_market_contract::v1::document_types::{ask, bid};
-    use platform_version::version::v16::PLATFORM_V16;
+    use platform_version::version::v17::PLATFORM_V17;
 
     /// The order types are what the marketplace transitions rely on: only they create orders,
     /// orders stay mutable and deletable so a partial fill can rewrite them and a close can
@@ -2101,8 +2101,8 @@ mod token_market_tests {
     /// `depth` index sums what the order holds in escrow.
     #[test]
     fn should_load_the_order_types_the_marketplace_writes() {
-        // The token marketplace starts with protocol version 16.
-        let contract = load_system_data_contract(SystemDataContract::TokenMarket, &PLATFORM_V16)
+        // The token marketplace starts with protocol version 17.
+        let contract = load_system_data_contract(SystemDataContract::TokenMarket, &PLATFORM_V17)
             .expect("the token market contract loads with full validation");
         assert_eq!(contract.id(), token_market_contract::ID);
         assert_eq!(contract.owner_id(), token_market_contract::OWNER_ID);
@@ -2185,8 +2185,8 @@ mod token_market_tests {
     }
 
     #[test]
-    fn should_not_exist_before_protocol_version_16() {
-        for protocol_version in [14, 15] {
+    fn should_not_exist_before_protocol_version_17() {
+        for protocol_version in [14, 15, 16] {
             let platform_version =
                 PlatformVersion::get(protocol_version).expect("expected the protocol version");
             assert!(

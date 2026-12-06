@@ -33,6 +33,7 @@ pub mod drive_vote_method_versions;
 pub mod v1;
 pub mod v10;
 pub mod v11;
+pub mod v12;
 pub mod v2;
 pub mod v3;
 pub mod v4;
@@ -195,7 +196,7 @@ pub struct DriveBatchOperationsMethodVersion {
     /// document operation of a batch that `apply_drive_operations` or
     /// `convert_drive_operations_to_grove_operations` lowers against the batch's earlier
     /// operations. 0: only a delete of a type that keeps history is built against them. 1
-    /// (protocol version 16): every `AddDocument`, `UpdateDocument`, `DeleteDocument`,
+    /// (protocol version 17): every `AddDocument`, `UpdateDocument`, `DeleteDocument`,
     /// `ForceDeleteDocument` and `ForceDeleteReadDocument` is, so a delete does not take a tree
     /// an earlier write of the batch fills for empty, two deletes that empty a tree together
     /// remove it, and an insert into a tree an earlier delete of the batch empties keeps the
