@@ -18,7 +18,7 @@ use secp256k1::{PublicKey as RawPublicKey, SecretKey as RawSecretKey};
 
 use crate::address_funds::{
     AddressKeySet, AddressPublicKey, AddressWitness, P2pqkhWitnessForm, P2pqshKeyWitness,
-    P2pqshSigningKey, PlatformAddress, P2PQSH_HASH_DOMAIN_TAG,
+    P2pqshSigningKey, PlatformAddress,
 };
 use crate::identity::signer::Signer;
 use crate::identity::KeyType;
@@ -91,7 +91,7 @@ fn p2pqsh_address_of_key_hashes(
     threshold: u8,
     key_hashes: &[(KeyType, [u8; 32])],
 ) -> PlatformAddress {
-    let tag_hash = hash_single(P2PQSH_HASH_DOMAIN_TAG);
+    let tag_hash = hash_single(b"DASH_PLATFORM_P2PQSH");
     let mut preimage = [tag_hash, tag_hash].concat();
     preimage.extend_from_slice(&[threshold, key_hashes.len() as u8]);
     for (key_type, key_hash) in key_hashes {

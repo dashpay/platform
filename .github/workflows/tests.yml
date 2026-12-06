@@ -142,6 +142,7 @@ jobs:
               - .github/workflows/tests-rs-wasm.yml
               - .github/workflows/tests.yml
               - .github/scripts/check-wallet-closure.py
+              - .github/scripts/check-crypto-wrappers.py
               - .github/runner-requirements.json
               - .github/runner-requirements.arm64.json
               - .github/scripts/runner-image.py

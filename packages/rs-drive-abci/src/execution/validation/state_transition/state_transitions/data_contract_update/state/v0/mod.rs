@@ -510,14 +510,28 @@ impl DataContractUpdateStateTransitionStateValidationV0 for DataContractUpdateTr
             validation_mode,
             platform_version,
         )
-        .and_then(|()| {
-            DataContractUpdateTransitionAction::try_from_borrowed_transition(
-                self,
-                block_info,
-                validation_mode.should_fully_validate_contract_on_transform_into_action(),
-                &mut validation_operations,
-                platform_version,
-            )
+        .and_then(|()| match validation_mode {
+            // A mempool builds the contract without validation, and stops once its document
+            // types compile past the cap a block holds it to, which a block refuses after
+            // building it whole. Edited in place: check_tx and recheck decide no block, and
+            // where a block holds no contract to a compiled size the build is whole, as before
+            ValidationMode::CheckTx | ValidationMode::RecheckTx => {
+                DataContractUpdateTransitionAction::try_from_borrowed_transition_for_mempool(
+                    self,
+                    block_info,
+                    &mut validation_operations,
+                    platform_version,
+                )
+            }
+            ValidationMode::Validator | ValidationMode::NoValidation => {
+                DataContractUpdateTransitionAction::try_from_borrowed_transition(
+                    self,
+                    block_info,
+                    validation_mode.should_fully_validate_contract_on_transform_into_action(),
+                    &mut validation_operations,
+                    platform_version,
+                )
+            }
         })
         .and_then(|action| {
             // A parse that does not validate (check tx) skips the cap on a private type's

@@ -54,6 +54,7 @@ use dpp::shielded::{
 };
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::ProtocolError;
+use key_wallet::bip32::ChildIndex;
 use platform_wallet::wallet::asset_lock::AssetLockFunding;
 use platform_wallet::wallet::shielded::note_selection::{
     compute_token_purchase_from_pool_fee, ShieldedSpendAmount, ShieldedSpendKind, ShieldedSpendPlan,
@@ -3213,6 +3214,15 @@ unsafe fn shielded_fund_from_asset_lock_coinjoin_drain_inner(
             return PlatformWalletFFIResult::err(
                 PlatformWalletFFIResultCode::ErrorInvalidParameter,
                 format!("invalid Orchard recipient address: {e}"),
+            );
+        }
+    };
+    let account_index = match ChildIndex::new(account_index) {
+        Ok(index) => index,
+        Err(e) => {
+            return PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
+                format!("invalid CoinJoin account index {account_index}: {e}"),
             );
         }
     };
