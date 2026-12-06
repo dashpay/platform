@@ -1,5 +1,6 @@
 use crate::util::estimated_layers::EstimatedLayers;
 use crate::drive::Drive;
+use crate::error::drive::DriveError;
 use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
 use crate::state_transition_action::batch::storage_sponsor_of_document_type;
@@ -567,6 +568,28 @@ impl DocumentOperationType<'_> {
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<LowLevelDriveOperation>, Error> {
+        // Whether the adds, updates, deletes and force deletes are built against the batch's
+        // earlier operations (`lower_document_operation` 1, protocol version 17), or only a
+        // delete of a type that keeps history (0). Every other arm is built against its own
+        // operations alone at every version.
+        let builds_against_batch = match platform_version
+            .drive
+            .methods
+            .batch_operations
+            .lower_document_operation
+        {
+            0 => false,
+            1 => true,
+            version => {
+                return Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                    method:
+                        "DocumentOperationType::into_low_level_drive_operations_after_ttl_drain"
+                            .to_string(),
+                    known_versions: vec![0, 1],
+                    received: version,
+                }))
+            }
+        };
         match self {
             DocumentOperationType::AddDocument {
                 owned_document_info,
@@ -594,7 +617,7 @@ impl DocumentOperationType<'_> {
                     document_and_contract_info,
                     override_document,
                     block_info,
-                    &mut None,
+                    &mut previous_batch_operations.filter(|_| builds_against_batch),
                     estimated_costs_only_with_layer_info,
                     transaction,
                     platform_version,
@@ -692,7 +715,7 @@ impl DocumentOperationType<'_> {
                     .update_document_for_contract_operations_without_ttl_drain(
                         document_and_contract_info,
                         block_info,
-                        &mut None,
+                        &mut previous_batch_operations.filter(|_| builds_against_batch),
                         estimated_costs_only_with_layer_info,
                         transaction,
                         platform_version,
@@ -847,11 +870,12 @@ impl DocumentOperationType<'_> {
                 )?;
                 let contract = contract_resolved_info.as_ref();
                 let document_type = document_type_info.resolve(contract)?;
-                let previous_batch_operations = if document_type.documents_keep_history() {
-                    previous_batch_operations
-                } else {
-                    None
-                };
+                let previous_batch_operations =
+                    if builds_against_batch || document_type.documents_keep_history() {
+                        previous_batch_operations
+                    } else {
+                        None
+                    };
 
                 let mut operations = drive
                     .delete_document_for_contract_operations_without_ttl_drain(
@@ -926,11 +950,12 @@ impl DocumentOperationType<'_> {
 
                 // Only history deletes use pending siblings to share the lazy lifecycle container.
                 // Released force-delete handlers refuse history types.
-                let previous_batch_operations = if document_type.documents_keep_history() {
-                    previous_batch_operations
-                } else {
-                    None
-                };
+                let previous_batch_operations =
+                    if builds_against_batch || document_type.documents_keep_history() {
+                        previous_batch_operations
+                    } else {
+                        None
+                    };
 
                 // The deletion a document's own owner runs, without its `canBeDeleted` guard;
                 // it removes the expirations tree entry of a type with a `ttl` itself.
@@ -966,11 +991,12 @@ impl DocumentOperationType<'_> {
 
                 // Only history deletes use pending siblings to share the lazy lifecycle container.
                 // Released force-delete handlers refuse history types.
-                let previous_batch_operations = if document_type.documents_keep_history() {
-                    previous_batch_operations
-                } else {
-                    None
-                };
+                let previous_batch_operations =
+                    if builds_against_batch || document_type.documents_keep_history() {
+                        previous_batch_operations
+                    } else {
+                        None
+                    };
 
                 force_delete_consumed_document_operations(
                     drive,
@@ -1025,6 +1051,9 @@ impl DocumentOperationType<'_> {
                     document_type,
                 } = document_operations;
 
+                // A group is built against its own operations alone, at every
+                // `lower_document_operation`: an insert built against the batch can rewrite the
+                // batch's earlier operations, so the group's could not be told apart from them.
                 let mut drive_operations = vec![];
                 for document_operation in operations {
                     match document_operation {

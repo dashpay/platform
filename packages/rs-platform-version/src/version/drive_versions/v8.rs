@@ -91,6 +91,7 @@ pub const DRIVE_VERSION_V8: DriveVersion = DriveVersion {
         batch_operations: DriveBatchOperationsMethodVersion {
             convert_drive_operations_to_grove_operations: 0,
             apply_drive_operations: 0,
+            lower_document_operation: 0,
         },
         platform_state: DrivePlatformStateMethodVersions {
             fetch_platform_state_bytes: 0,
