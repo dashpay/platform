@@ -16,13 +16,13 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
-/// DocumentType requires all fields to implement PartialEq and Clone
-/// JsonSchemaLazyValidator builds on demand with schema from DocumentType
-/// so there is no need to compare or clone it. We just reset it and it will
-/// re-build on the next validation
+/// What a document type's documents are checked against, built on demand from the type's
+/// schema, so there is no need to compare it.
 ///
-/// Beside the `jsonschema` validator it holds the native one, built on demand the same
-/// way, or the refusal of a document type's schema that has no validation schema, whose
+/// It holds the schema compiled as protocol versions 1 to 14 hold a document to it
+/// ([`LegacySchemaSlot`]): a clone resets it, and it is built again by the next document.
+/// Beside it, it holds the native validator of protocol version 15 and later, built on
+/// demand the same way, or the refusal of a document type's schema that has no validation schema, whose
 /// documents protocol version 15 refuses: one slot for each generation of the validation
 /// schema's builder (`validation_schema`). Registration fills the slot when it checks the
 /// schema, so the same build serves document validation and the type's stored form.
@@ -149,7 +149,7 @@ impl StatelessJsonSchemaLazyValidator {
     }
 }
 
-/// Prints the `jsonschema` validator alone, as before the native one was added: the native
+/// Prints the schema compiled for protocol versions 1 to 14 alone: the native
 /// validator is a cache of what the document type's schema builds, which `PartialEq` leaves
 /// out too, so a document type prints the same whether or not it is built.
 impl fmt::Debug for StatelessJsonSchemaLazyValidator {
@@ -170,8 +170,8 @@ impl PartialEq for StatelessJsonSchemaLazyValidator {
 }
 
 /// Keeps the native validators built so far, which share their validation schema, and the
-/// stored typed validation schema, which is data; resets the `jsonschema` validator, which
-/// rebuilds on first use. A clone holds the same schema, so what was built of it holds for the
+/// stored typed validation schema, which is data; resets the schema compiled for protocol
+/// versions 1 to 14, which is built again on first use. A clone holds the same schema, so what was built of it holds for the
 /// clone too; a document type whose schema changes in place drops what was built
 /// (`DocumentTypeV0MutGetters::schema_mut`).
 impl Clone for StatelessJsonSchemaLazyValidator {

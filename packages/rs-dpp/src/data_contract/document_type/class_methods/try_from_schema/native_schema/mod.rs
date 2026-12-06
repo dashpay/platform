@@ -31,7 +31,10 @@
 //! natively, and every `pattern` it holds to compile under the `regex` crate's default size
 //! limit, one only a `$ref` reaches included.
 //!
-//! [`check_document_type_schema_as_meta_schema_v3`] (`check_document_type_schema` 2) holds a
+//! [`check_document_type_schema_as_meta_schema`] is the schema check of
+//! `check_document_type_schema` 0 (protocol versions 1 to 14): document meta-schemas v0 to v2
+//! as the JSON Schema they are written in (`legacy_schema`), and meta-schema v3 by
+//! [`check_document_type_schema_as_meta_schema_v3`], which holds a
 //! schema to meta-schema v3's rules alone ([`SchemaRules::MetaSchemaV3`]): none of the four
 //! rules above, and none of the grammar protocol version 15 added to the checks (a `refersTo`
 //! naming its target through the referring document, `documentTypeRequirements`, a contest
@@ -39,8 +42,8 @@
 //! `sumOf` filter matching any element of an array (`{ "in": path }`) and the `canBeErased`
 //! key). Nor does it compile the patterns of a schema the meta-schema leaves unchecked, a
 //! `contains` or a system property's: it then refuses what compiling the schema refused
-//! ([`compile`]), which reaches a definition of the contract's `$defs` only through a
-//! reference an `unevaluatedProperties` follows.
+//! ([`refuse_what_compiling_refuses`]), which reaches a definition of the contract's `$defs`
+//! only through a reference an `unevaluatedProperties` follows.
 //!
 //! [`JsonSchemaError`]: crate::consensus::basic::json_schema_error::JsonSchemaError
 
@@ -257,7 +260,7 @@ fn first_repeated_key_within(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::data_contract) enum SchemaRules {
     /// The rules of document meta-schema v3, as the `jsonschema` crate read them
-    /// (`check_document_type_schema` 2).
+    /// (`check_document_type_schema` 0 at protocol version 14).
     MetaSchemaV3,
     /// Protocol version 15's (`check_document_type_schema` 1): meta-schema v3's, with the four
     /// rules of its own and the grammar it adds.

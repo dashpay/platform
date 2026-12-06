@@ -570,7 +570,7 @@ fn campaign(default: usize) -> usize {
 
 #[test]
 fn should_decide_generated_schemas_as_the_crate_did() {
-    let mut rng = StdRng::seed_from_u64(2020_12);
+    let mut rng = StdRng::seed_from_u64(202_012);
     let mut compiled = 0;
     let mut admitted = 0;
     let schemas = campaign(20_000);
@@ -698,7 +698,11 @@ fn should_read_a_byte_array_only_where_a_value_is_reported_on() {
         (json!({ "byteArray": false }), json!(1), false),
     ];
     for (schema, instance, admitted) in cases {
-        assert!(assert_decided_alike(&schema, &[instance.clone()], None));
+        assert!(assert_decided_alike(
+            &schema,
+            std::slice::from_ref(&instance),
+            None
+        ));
         let ours = LegacySchema::compile(schema.clone(), None).expect("expected it to compile");
         assert_eq!(
             ours.validate(&instance).is_ok(),
@@ -813,4 +817,36 @@ fn should_say_what_a_value_breaks_and_where() {
         unexpected.params.get("additionalProperties"),
         Some(&json!(["c", "d"]))
     );
+}
+
+/// Where the schemas of two `dependentSchemas` both say what evaluates a property, the first
+/// written decides.
+#[test]
+fn should_read_the_dependent_schemas_of_an_object_in_the_order_written() {
+    let dependent = |first: &str, second: &str| {
+        let mut schemas = JsonMap::new();
+        for name in [first, second] {
+            schemas.insert(
+                name.to_string(),
+                if name == "a" {
+                    json!({ "properties": { "x": {} } })
+                } else {
+                    json!({})
+                },
+            );
+        }
+        LegacySchema::compile(
+            json!({
+                "properties": { "a": {}, "b": {} },
+                "unevaluatedProperties": { "type": "integer" },
+                "dependentSchemas": schemas,
+            }),
+            None,
+        )
+        .expect("expected it to compile")
+    };
+    let document = json!({ "a": 1, "b": 1, "x": "not an integer" });
+    // `a` evaluates `x` and admits it; `b` leaves it to the unevaluated properties, which do not
+    assert!(dependent("a", "b").validate(&document).is_ok());
+    assert!(dependent("b", "a").validate(&document).is_err());
 }

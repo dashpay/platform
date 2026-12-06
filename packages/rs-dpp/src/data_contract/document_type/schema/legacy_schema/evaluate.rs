@@ -23,10 +23,11 @@ use std::sync::{PoisonError, RwLock};
 use url::Url;
 
 /// How deep the check of one value goes through schemas holding schemas, and through the
-/// references between them, before the value is refused. No schema a registration admits
-/// brings a value near it: it bounds the stack a schema whose references lead back to
-/// themselves would otherwise use without end.
-const MAX_DEPTH: usize = 2048;
+/// references between them, before the value is refused. Registration holds a schema, with
+/// the references it follows, to a depth of 256, so no value of a registered type is brought
+/// near this: it bounds the stack a schema whose references lead back to themselves on the
+/// same value would otherwise use without end.
+const MAX_DEPTH: usize = 1024;
 
 /// The way the validator checked a value against a schema: reporting what it breaks, as it
 /// checked the value it was given, or only deciding whether it follows it, as `anyOf`,
@@ -322,8 +323,8 @@ impl<'v, 'a> Run<'v, 'a> {
             "enum" => value
                 .as_array()
                 .is_some_and(|allowed| allowed.iter().any(|allowed| equal_json(instance, allowed))),
-            "exclusiveMaximum" => bound(value, instance, |item, limit| num_lt(item, limit)),
-            "exclusiveMinimum" => bound(value, instance, |item, limit| num_gt(item, limit)),
+            "exclusiveMaximum" => bound(value, instance, num_lt),
+            "exclusiveMinimum" => bound(value, instance, num_gt),
             "maximum" => bound(value, instance, |item, limit| !num_gt(item, limit)),
             "minimum" => bound(value, instance, |item, limit| !num_lt(item, limit)),
             "format" => match (value.as_str(), instance) {

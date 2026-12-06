@@ -243,7 +243,8 @@ abci = [
 ]
 cbor = ["ciborium"]
 validation = [
-  "json-schema-validation",
+  "platform-value-json",
+  "dep:json-schema-compatibility-validator",
   "validation-schema",
   "value-conversion",
   "ed25519-dalek",
@@ -253,13 +254,8 @@ create-contested-document = []
 json-conversion = ["value-conversion", "platform-value/json", "json-object"]
 platform-value-json = ["platform-value/json", "json-conversion"]
 platform-value-cbor = ["platform-value/cbor"]
-json-schema-validation = [
-  "platform-value-json",
-  "dep:json-schema-compatibility-validator",
-]
-# The typed validation schema of a document type and its native validator, apart from the
-# JSON Schema validator they mirror, whose URL, number comparison, fraction and time crates
-# they share
+# The typed validation schema of a document type and its native validator, with the URL, number
+# comparison, fraction and time crates the checks of a schema and of a document read
 validation-schema = [
   "platform-value-json",
   "dep:url",

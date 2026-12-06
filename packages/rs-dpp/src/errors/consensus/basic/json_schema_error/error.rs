@@ -43,7 +43,7 @@ impl From<JsonSchemaError> for ConsensusError {
 }
 
 impl JsonSchemaError {
-    /// A JSON Schema error from its parts, as a validator other than the `jsonschema` crate
+    /// A JSON Schema error from its parts, as each check of a schema or of a document
     /// reports one.
     pub fn new(
         error_summary: String,
