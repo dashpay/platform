@@ -195,7 +195,7 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
                 )
             }
 
-            FormSection(title = "Fee per byte") {
+            FormSection(title = "Core fee per byte: $coreFeePerByte duffs") {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -216,8 +216,14 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
                 when {
                     pf == null -> LabeledContent("Status", "Estimating…")
                     pf.canWithdraw -> {
-                        LabeledContent("Net withdrawable", formatCredits(pf.netWithdrawable))
-                        LabeledContent("Estimated fee", formatCredits(pf.estimatedFee))
+                        LabeledContent("Reserved for Core", formatCredits(pf.netWithdrawable))
+                        LabeledContent("Platform fee (estimated)", formatCredits(pf.estimatedFee))
+                        Text(
+                            "From protocol version 14 the Core fee at the rate above comes " +
+                                "out of the reserved amount, so the L1 payout is lower.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                     else -> {
                         LabeledContent("Status", "Cannot withdraw from this account right now")

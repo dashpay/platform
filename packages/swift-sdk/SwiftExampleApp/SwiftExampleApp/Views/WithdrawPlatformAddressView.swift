@@ -406,16 +406,18 @@ struct WithdrawPlatformAddressView: View {
                 }
                 .accessibilityIdentifier("withdrawPlatform.checkingPreflight")
             } else if let preflight, preflight.canWithdraw {
-                // Rust-owned figures: the net the chain actually pays out and
-                // the transition fee reserved on the fee-source input.
+                // Rust-owned figures: the amount that leaves Platform for Core
+                // and the transition fee reserved on the fee-source input.
+                // From protocol version 14 the Core fee comes out of the
+                // former, so neither is the L1 payout.
                 HStack {
-                    Label("Estimated Fee", systemImage: "minus.circle")
+                    Label("Platform Fee (est.)", systemImage: "minus.circle")
                     Spacer()
                     Text(formatCredits(preflight.estimatedFee))
                         .foregroundColor(.secondary)
                 }
                 HStack {
-                    Label("You Will Withdraw", systemImage: "dollarsign.circle")
+                    Label("Sent to Core", systemImage: "dollarsign.circle")
                     Spacer()
                     Text(formatCredits(preflight.netWithdrawable))
                         .fontWeight(.semibold)
@@ -447,7 +449,7 @@ struct WithdrawPlatformAddressView: View {
         } header: {
             Text("Summary")
         } footer: {
-            Text("The platform-side fee is deducted from these inputs. The remaining balance is converted to Core duffs and paid out on L1 (minus the L1 fee).")
+            Text("The platform-side fee is deducted from these inputs. The amount sent to Core is converted to duffs and paid out on L1; from protocol version 14 the Core fee at \(coreFeePerByte) duffs/byte comes out of it.")
         }
     }
 

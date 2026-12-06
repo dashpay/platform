@@ -58,6 +58,7 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.WithdrawalFees
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.QrScanner
@@ -786,6 +787,20 @@ fun SendTransactionScreen(
                         "Halo 2 prover",
                         if (proverReady) "Ready" else "Preparing…",
                     )
+                    if (flow == SendFlow.SHIELDED_TO_CORE) {
+                        // ← SendTransactionView's shielded→Core "Core fee rate"
+                        // row: the SDK default Rust owns; from protocol
+                        // version 14 that Core fee comes out of the amount.
+                        LabeledContent(
+                            "Core fee rate",
+                            "${WithdrawalFees.defaultCoreFeePerByte} duffs/byte",
+                        )
+                        Text(
+                            "From protocol version 14 the Core fee comes out of the amount.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 } else {
                     // Static Core fee estimate (← SendFlow.coreToCore.estimatedFee).
                     LabeledContent("Estimated fee", formatDuffs(500_000))
