@@ -5,11 +5,12 @@ use crate::consensus::signature::PublicKeyExpiredError;
 use crate::consensus::signature::PublicKeyWithLimitsCannotSignDataContractTransitionError;
 use crate::consensus::signature::PublicKeyWithLimitsCannotUpdateKeyLimitsError;
 use crate::consensus::signature::{
-    BasicBLSError, BasicECDSAError, BasicMLDSAError, BasicSLHDSAError, IdentityNotFoundError,
-    InvalidIdentityPublicKeyTypeError, InvalidSignaturePublicKeySecurityLevelError,
-    InvalidStateTransitionSignatureError, MissingPublicKeyError, PublicKeyIsDisabledError,
-    PublicKeySecurityLevelNotMetError, SignatureShouldNotBePresentError,
-    UncompressedPublicKeyNotAllowedError, WrongPublicKeyPurposeError,
+    BasicBLSError, BasicECDSAError, BasicECDSAP384Error, BasicMLDSAError, BasicSLHDSAError,
+    IdentityNotFoundError, InvalidIdentityPublicKeyTypeError,
+    InvalidSignaturePublicKeySecurityLevelError, InvalidStateTransitionSignatureError,
+    MissingPublicKeyError, PublicKeyIsDisabledError, PublicKeySecurityLevelNotMetError,
+    SignatureShouldNotBePresentError, UncompressedPublicKeyNotAllowedError,
+    WrongPublicKeyPurposeError,
 };
 use crate::consensus::ConsensusError;
 use bincode::{Decode, DecodeUntrusted, Encode};
@@ -107,6 +108,10 @@ pub enum SignatureError {
     // An SLH_DSA_SHA2_128S key's proof of possession does not verify (protocol version 16).
     #[error(transparent)]
     BasicSLHDSAError(BasicSLHDSAError),
+
+    // An ECDSA_P384 key's proof of possession does not verify (protocol version 16).
+    #[error(transparent)]
+    BasicECDSAP384Error(BasicECDSAP384Error),
 }
 
 impl From<SignatureError> for ConsensusError {
@@ -187,13 +192,19 @@ mod tests {
             ))),
             19
         );
-        // An SLH_DSA_SHA2_128S key's proof of possession (protocol version 16): the tail of
-        // the enum.
+        // An SLH_DSA_SHA2_128S key's proof of possession (protocol version 16).
         assert_eq!(
             discriminant_of(SignatureError::BasicSLHDSAError(BasicSLHDSAError::new(
                 "message".to_string()
             ))),
             20
+        );
+        // An ECDSA_P384 key's proof of possession (protocol version 16): the tail of the enum.
+        assert_eq!(
+            discriminant_of(SignatureError::BasicECDSAP384Error(
+                BasicECDSAP384Error::new("message".to_string())
+            )),
+            21
         );
     }
 }

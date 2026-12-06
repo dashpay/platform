@@ -170,6 +170,7 @@ pub fn add_staged_keys(signer: &mut SimpleSigner, staged: SimpleSigner) {
     let SimpleSigner {
         private_keys,
         private_keys_in_creation,
+        private_keys_of_other_sizes,
         address_private_keys,
         address_private_keys_in_creation,
         p2pqkh_address_private_keys,
@@ -179,6 +180,9 @@ pub fn add_staged_keys(signer: &mut SimpleSigner, staged: SimpleSigner) {
     signer
         .private_keys_in_creation
         .extend(private_keys_in_creation);
+    signer
+        .private_keys_of_other_sizes
+        .extend(private_keys_of_other_sizes);
     signer.address_private_keys.extend(address_private_keys);
     signer
         .address_private_keys_in_creation

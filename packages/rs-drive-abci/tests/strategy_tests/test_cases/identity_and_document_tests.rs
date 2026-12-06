@@ -187,11 +187,9 @@ mod tests {
             .expect("expected to fetch balances")
             .expect("expected to have an identity to get balance from");
 
-        // PROTOCOL_VERSION_14: the identity pays 41_080 credits more in fees than at protocol
-        // version 13. The documents expirations tree joins `Misc` (key `E`) beside the total
-        // system credits item an identity created from an asset lock rewrites, and the extra
-        // key reshapes the `Misc` Merk that write rehashes.
-        assert_eq!(balance, 99863968860)
+        // From protocol version 16 the identity registers post-quantum keys (ML_DSA_65_HASH256
+        // keys), which cost more than the ECDSA keys the protocol version 13 twin registers.
+        assert_eq!(balance, 99849473080)
     }
 
     #[tokio::test]
@@ -1710,7 +1708,9 @@ mod tests {
             &mut None,
         )
         .await;
-        assert_eq!(outcome.identities.len() as u64, 174);
+        // From protocol version 16 the identities register post-quantum keys, which draws
+        // differently from the seeded random number generator than ECDSA keys did.
+        assert_eq!(outcome.identities.len() as u64, 165);
         assert_eq!(outcome.masternode_identity_balances.len(), 100);
         let balance_count = outcome
             .masternode_identity_balances
@@ -1931,7 +1931,7 @@ mod tests {
         let start_identities = create_state_transitions_for_identities(
             vec![&mut identity1, &mut identity2],
             &(dash_to_duffs!(1)..=dash_to_duffs!(1)),
-            &simple_signer,
+            &mut simple_signer,
             &mut rng,
             platform_version,
         )
@@ -2166,7 +2166,9 @@ mod tests {
             &mut None,
         )
         .await;
-        assert_eq!(outcome.identities.len() as u64, 72);
+        // From protocol version 16 the identities register post-quantum keys, which draws
+        // differently from the seeded random number generator than ECDSA keys did.
+        assert_eq!(outcome.identities.len() as u64, 68);
         assert_eq!(outcome.masternode_identity_balances.len(), 100);
         let balance_count = outcome
             .masternode_identity_balances

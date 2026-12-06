@@ -1,6 +1,4 @@
 use async_trait::async_trait;
-use base64::prelude::BASE64_STANDARD;
-use base64::Engine;
 use dpp::address_funds::{
     AddressPublicKey, AddressWitness, P2pqkhWitnessForm, PlatformAddress, P2PQKH_HASH_SIZE,
 };
@@ -16,6 +14,7 @@ use dpp::identity::{IdentityPublicKey, KeyType};
 use dpp::platform_value::BinaryData;
 use dpp::state_transition::errors::InvalidIdentityPublicKeyTypeError;
 use dpp::util::ecdsa::random_secret_key;
+use dpp::util::ecdsa_p384;
 use dpp::util::hash::ripemd160_sha256;
 use dpp::util::ml_dsa_65;
 use dpp::util::slh_dsa_sha2_128s;
@@ -46,26 +45,31 @@ pub struct SimpleSigner {
     /// `P2pqkh` address private keys to be added at the end of a block
     pub p2pqkh_address_private_keys_in_creation:
         BTreeMap<[u8; P2PQKH_HASH_SIZE], (KeyType, [u8; 32])>,
+
+    /// Private keys that are not 32 bytes, by public key: the 48 byte scalar of an ECDSA_P384
+    /// key.
+    pub private_keys_of_other_sizes: BTreeMap<IdentityPublicKey, Vec<u8>>,
 }
 
+/// Prints the public keys the signer holds a private key for, never the private keys: a
+/// signer logged or printed inside a strategy would otherwise hand them to whoever reads the
+/// output.
 impl Debug for SimpleSigner {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        fn redacted<'a, K: Ord + 'a, V>(
+            keys: impl Iterator<Item = (&'a K, V)>,
+        ) -> BTreeMap<&'a K, &'static str> {
+            keys.map(|(key, _)| (key, "<private key>")).collect()
+        }
         f.debug_struct("SimpleSigner")
-            .field(
-                "private_keys",
-                &self
-                    .private_keys
-                    .iter()
-                    .map(|(k, v)| (k, format!("sk: {}", BASE64_STANDARD.encode(v))))
-                    .collect::<BTreeMap<_, _>>(),
-            )
+            .field("private_keys", &redacted(self.private_keys.iter()))
             .field(
                 "private_keys_in_creation",
-                &self
-                    .private_keys_in_creation
-                    .iter()
-                    .map(|(k, v)| (k, format!("sk: {}", BASE64_STANDARD.encode(v))))
-                    .collect::<BTreeMap<_, _>>(),
+                &redacted(self.private_keys_in_creation.iter()),
+            )
+            .field(
+                "private_keys_of_other_sizes",
+                &redacted(self.private_keys_of_other_sizes.iter()),
             )
             .finish()
     }
@@ -79,6 +83,17 @@ impl SimpleSigner {
         private_key: [u8; 32],
     ) {
         self.private_keys.insert(public_key, private_key);
+    }
+
+    /// Add a key whose private key is not 32 bytes to the signer: an ECDSA_P384 key and its 48
+    /// byte scalar.
+    pub fn add_identity_public_key_with_private_key_bytes(
+        &mut self,
+        public_key: IdentityPublicKey,
+        private_key: Vec<u8>,
+    ) {
+        self.private_keys_of_other_sizes
+            .insert(public_key, private_key);
     }
 
     /// Add keys to the signer
@@ -195,23 +210,37 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
         }
         // The error names the key asked for and never the signer: its `Debug` prints the
         // private keys it holds.
-        let private_key = self
+        let private_key: &[u8] = self
             .private_keys
             .get(identity_public_key)
             .or_else(|| self.private_keys_in_creation.get(identity_public_key))
+            .map(|private_key| private_key.as_slice())
+            .or_else(|| {
+                self.private_keys_of_other_sizes
+                    .get(identity_public_key)
+                    .map(Vec::as_slice)
+            })
             .ok_or(ProtocolError::Generic(format!(
                 "{:?} not found in the signer",
                 identity_public_key
             )))?;
+        // Every key type that signs but ECDSA_P384 has a 32 byte private key.
+        let private_key_of_32_bytes: Option<&[u8; 32]> = private_key.try_into().ok();
+        let wrong_size = || ProtocolError::PrivateKeySizeError {
+            got: private_key.len() as u32,
+        };
         match identity_public_key.key_type() {
             KeyType::ECDSA_SECP256K1 | KeyType::ECDSA_HASH160 => {
-                let signature = signer::sign(data, private_key)?;
+                let signature =
+                    signer::sign(data, private_key_of_32_bytes.ok_or_else(wrong_size)?)?;
                 Ok(signature.to_vec().into())
             }
             KeyType::BLS12_381 => {
-                let pk = bls::SecretKey::from_be_bytes(private_key).ok_or(
-                    ProtocolError::Generic("bls private key from bytes isn't correct".to_string()),
-                )?;
+                let pk =
+                    bls::SecretKey::from_be_bytes(private_key_of_32_bytes.ok_or_else(wrong_size)?)
+                        .ok_or(ProtocolError::Generic(
+                            "bls private key from bytes isn't correct".to_string(),
+                        ))?;
                 let signature = pk
                     .sign(data)
                     .map_err(|e| ProtocolError::Generic(format!("BLS signing failed {}", e)))?;
@@ -219,23 +248,41 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
             }
             KeyType::EDDSA_25519_HASH160 => {
                 #[allow(clippy::unnecessary_fallible_conversions)]
-                let pk = ed25519_dalek::SigningKey::try_from(private_key).map_err(|_e| {
+                let pk = ed25519_dalek::SigningKey::try_from(
+                    private_key_of_32_bytes.ok_or_else(wrong_size)?,
+                )
+                .map_err(|_e| {
                     ProtocolError::Generic(
                         "eddsa 25519 private key from bytes isn't correct".to_string(),
                     )
                 })?;
                 Ok(pk.sign(data).to_vec().into())
             }
-            KeyType::ML_DSA_65 => ml_dsa_65::sign(data, private_key)
-                .map(Into::into)
-                .map_err(|e| ProtocolError::Generic(e.to_string())),
-            KeyType::SLH_DSA_SHA2_128S => slh_dsa_sha2_128s::sign(data, private_key)
-                .map(Into::into)
-                .map_err(|e| ProtocolError::Generic(e.to_string())),
+            KeyType::ML_DSA_65 => {
+                ml_dsa_65::sign(data, private_key_of_32_bytes.ok_or_else(wrong_size)?)
+                    .map(Into::into)
+                    .map_err(|e| ProtocolError::Generic(e.to_string()))
+            }
+            KeyType::SLH_DSA_SHA2_128S => {
+                slh_dsa_sha2_128s::sign(data, private_key_of_32_bytes.ok_or_else(wrong_size)?)
+                    .map(Into::into)
+                    .map_err(|e| ProtocolError::Generic(e.to_string()))
+            }
             // The public key in front of the signature: the identity holds only its hash.
-            KeyType::ML_DSA_65_HASH256 => ml_dsa_65::sign_with_public_key(data, private_key)
-                .map(Into::into)
-                .map_err(|e| ProtocolError::Generic(e.to_string())),
+            KeyType::ML_DSA_65_HASH256 => ml_dsa_65::sign_with_public_key(
+                data,
+                private_key_of_32_bytes.ok_or_else(wrong_size)?,
+            )
+            .map(Into::into)
+            .map_err(|e| ProtocolError::Generic(e.to_string())),
+            // The 48 byte scalar.
+            KeyType::ECDSA_P384 => {
+                let private_key = ecdsa_p384::private_key_from_slice(private_key)
+                    .map_err(|e| ProtocolError::Generic(e.to_string()))?;
+                ecdsa_p384::sign(data, private_key)
+                    .map(Into::into)
+                    .map_err(|e| ProtocolError::Generic(e.to_string()))
+            }
             // the default behavior from
             // https://github.com/dashevo/platform/blob/6b02b26e5cd3a7c877c5fdfe40c4a4385a8dda15/packages/js-dpp/lib/stateTransition/AbstractStateTransition.js#L187
             // is to return the error for the BIP13_SCRIPT_HASH
@@ -302,14 +349,23 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
                     InvalidIdentityPublicKeyTypeError::new(key.key_type()),
                 ))
             }
+            KeyType::ECDSA_P384 => {
+                // A P-384 key alone gives no address witness
+                Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
+                    InvalidIdentityPublicKeyTypeError::new(key.key_type()),
+                ))
+            }
         }
     }
 
     fn can_sign_with(&self, identity_public_key: &IdentityPublicKey) -> bool {
-        self.private_keys
-            .get(identity_public_key)
-            .or_else(|| self.private_keys_in_creation.get(identity_public_key))
-            .is_some()
+        self.private_keys.contains_key(identity_public_key)
+            || self
+                .private_keys_in_creation
+                .contains_key(identity_public_key)
+            || self
+                .private_keys_of_other_sizes
+                .contains_key(identity_public_key)
     }
 }
 
@@ -405,6 +461,8 @@ fn missing_address_key(address: &PlatformAddress) -> ProtocolError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::prelude::BASE64_STANDARD;
+    use base64::Engine;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use rand::{rngs::StdRng, SeedableRng};
     use secp256k1::rand::{rngs::StdRng as LegacyRng, SeedableRng as _};
@@ -472,6 +530,62 @@ mod tests {
                 signer.add_identity_public_key(key.clone(), [0x11; 32]);
             }
         }
+    }
+
+    /// An ECDSA_P384 key signs with its 48 byte scalar, held apart from the 32 byte keys: the
+    /// signature verifies with the key, and a 32 byte private key under the key is refused.
+    #[test]
+    fn should_sign_with_an_ecdsa_p384_key_and_its_48_byte_private_key() {
+        let private_key = [0x21; ecdsa_p384::PRIVATE_KEY_SIZE];
+        let key = key_of(
+            KeyType::ECDSA_P384,
+            ecdsa_p384::public_key_from_private_key(&private_key).expect("expected a public key"),
+        );
+        let mut signer = signer_holding_a_private_key();
+        assert!(!signer.can_sign_with(&key));
+        signer.add_identity_public_key_with_private_key_bytes(key.clone(), private_key.to_vec());
+        assert!(signer.can_sign_with(&key));
+
+        let signature = sign_now(&signer, &key, b"message").expect("expected to sign");
+        assert_eq!(
+            ecdsa_p384::verify_data_signature(
+                b"message",
+                signature.as_slice(),
+                key.data().as_slice()
+            ),
+            Ok(())
+        );
+
+        let mut with_a_short_private_key = SimpleSigner::default();
+        with_a_short_private_key.add_identity_public_key(key.clone(), [0x21; 32]);
+        assert!(sign_now(&with_a_short_private_key, &key, b"message").is_err());
+    }
+
+    /// Printing a signer shows which public keys it holds and none of their private keys, of
+    /// any size.
+    #[test]
+    fn should_print_no_private_key_in_its_debug_output() {
+        let mut signer = signer_holding_a_private_key();
+        let p384_private_key = [0x21; ecdsa_p384::PRIVATE_KEY_SIZE];
+        signer.add_identity_public_key_with_private_key_bytes(
+            key_of(
+                KeyType::ECDSA_P384,
+                ecdsa_p384::public_key_from_private_key(&p384_private_key)
+                    .expect("expected a public key"),
+            ),
+            p384_private_key.to_vec(),
+        );
+        let printed = format!("{signer:?}");
+        assert!(printed.contains("<private key>"), "{printed}");
+        assert!(
+            !printed.contains(&BASE64_STANDARD.encode([0x5e; 32])),
+            "{printed}"
+        );
+        assert!(
+            !printed.contains(&BASE64_STANDARD.encode(p384_private_key)),
+            "{printed}"
+        );
+        assert!(!printed.contains("sk:"), "{printed}");
     }
 
     /// The error for a key the signer does not hold names that key and prints none of the

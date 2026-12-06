@@ -791,6 +791,15 @@ mod update_identity_tests {
         }
     }
 
+    /// The wallet derives no ECDSA_P384 key, so one an update added came from outside the
+    /// wallet and is stored without a derivation breadcrumb, while an ECDSA_SECP256K1 key keeps
+    /// its slot.
+    #[test]
+    fn should_give_an_ecdsa_p384_key_no_derivation_breadcrumb() {
+        assert!(!takes_a_derivation_breadcrumb(KeyType::ECDSA_P384));
+        assert!(takes_a_derivation_breadcrumb(KeyType::ECDSA_SECP256K1));
+    }
+
     /// The wallet derives no ML_DSA_65_HASH256 key either, so one an update
     /// added came from outside the wallet: it is stored without a derivation
     /// breadcrumb, and again when a later update disables it. With a slot, a

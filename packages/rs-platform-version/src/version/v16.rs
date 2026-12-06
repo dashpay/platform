@@ -1,4 +1,5 @@
 use crate::version::dpp_versions::dpp_contract_versions::v8::CONTRACT_VERSIONS_V8;
+use crate::version::dpp_versions::dpp_state_transition_method_versions::v4::STATE_TRANSITION_METHOD_VERSIONS_V4;
 use crate::version::dpp_versions::dpp_state_transition_versions::v6::STATE_TRANSITION_VERSIONS_V6;
 use crate::version::dpp_versions::dpp_validation_versions::v7::DPP_VALIDATION_VERSIONS_V7;
 use crate::version::dpp_versions::dpp_voting_versions::v4::VOTING_VERSION_V4;
@@ -415,6 +416,55 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       `deprecated_output_address_types` (`Some(0)`, `STATE_TRANSITION_VERSIONS_V6`; `None`
 ///       before, where every address type may be credited). Its match over the address types is
 ///       exhaustive, so a type added later has to say whether it may be credited.
+///
+/// 14. **ECDSA_P384 identity keys**: ECDSA on the NIST P-384 curve with SHA-384 (FIPS 186-5)
+///     exists from this version (`ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION`). It is a classical
+///     key, which a quantum computer breaks, on a larger curve than ECDSA_SECP256K1: a 49 byte
+///     key and a 96 byte signature, for uses where a post-quantum signature is too large. Like
+///     note 4 it names no table of its own: the key type is refused while a transition is
+///     decoded before this version.
+///     - `KeyType::ECDSA_P384` is 10. Its data is the compressed point; key structure
+///       validation 1 refuses data of another size, another encoding of the point and 49 bytes
+///       that are no point of the curve (`InvalidIdentityPublicKeyDataError`, 10511). It
+///       belongs to one identity, is found by `RIPEMD160(SHA256(data))` and is added with a
+///       proof of possession.
+///     - A signature is `r || s` over the SHA-384 of the signable bytes, with `s` in the lower
+///       half of its range so that one signature has one encoding. A proof of possession that
+///       does not verify is `BasicECDSAP384Error` (20021); a transition signature that does not
+///       is `InvalidStateTransitionSignatureError` (20002), unpaid.
+///     - By itself it is allowed for AUTHENTICATION only, and there at the MEDIUM security
+///       level or with an expiry (a temporary key, which the limit rule allows below MASTER
+///       only). Key structure validation 1 refuses one for another purpose
+///       (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540) and one above MEDIUM
+///       without an expiry, a MASTER key included (`ClassicalIdentityPublicKeyNotAllowedError`,
+///       10541, a new error appended to `BasicError`).
+///     - Checking one signature costs `verify_signature_ecdsa_p384`, 400,000 credits, a new
+///       entry of the signature fee table that no earlier version reads.
+///     - The key type has its own emergency switch, `KeyTypeEcdsaP384`, id 14 (note 2).
+///
+/// 15. **No new classical identity keys**: from this version a key of a classical type, one a
+///     quantum computer breaks (ECDSA_SECP256K1, BLS12_381, ECDSA_HASH160, BIP13_SCRIPT_HASH,
+///     EDDSA_25519_HASH160 and ECDSA_P384), cannot be added to an identity, and a new identity
+///     cannot be registered with one. Keys already registered keep working: they sign and are
+///     read as before, and their emergency switches are untouched.
+///     - Key structure validation 2 (`STATE_TRANSITION_METHOD_VERSIONS_V4`) refuses such a key
+///       in every transition that carries keys in creation (`IdentityCreate`,
+///       `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool`, `IdentityUpdate`)
+///       with `ClassicalIdentityPublicKeyNotAllowedError` (10541): unpaid in an identity
+///       update and in an identity create from the shielded pool (refused before any note is
+///       spent), charged to the asset lock or the input addresses in the other identity
+///       creates, as every key structure failure there is.
+///     - It is allowed as a temporary key, an ECDSA_SECP256K1 or ECDSA_P384 key with an expiry
+///       (which the limit rule allows for AUTHENTICATION below MASTER only, and an identity
+///       created from the shielded pool not at all); as an ECDSA_P384
+///       key at the MEDIUM security level (note 14); and as an ECDSA_SECP256K1 key for
+///       ENCRYPTION or DECRYPTION, which DashPay contact requests use for their key exchange
+///       until a post-quantum one replaces it.
+///     - A new identity's master key is therefore of a post-quantum type: ML_DSA_65,
+///       SLH_DSA_SHA2_128S or ML_DSA_65_HASH256.
+///     - Keys the system writes are not in a transition and are not checked: the keys of
+///       masternode identities, which follow Core's masternode list (BLS12_381, ECDSA_HASH160,
+///       EDDSA_25519_HASH160), and the identities of a devnet's genesis test data.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12)
@@ -427,6 +477,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values (note 11)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
+        state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions (note 15)
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13)
         ..PLATFORM_V15.dpp
     },
