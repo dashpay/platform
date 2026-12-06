@@ -508,9 +508,9 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
 
         return try await Task.detached(priority: .userInitiated) { () -> [UpdatedBalance] in
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
-            // `withExtendedLifetime(signer)` pins the resolver-backed signer for
-            // the entire FFI call, as in the fixed-size overload.
-            let result = withExtendedLifetime(signer) {
+            // `withExtendedLifetime((self, signer))` pins the wallet, whose handle the call
+            // uses, and the resolver-backed signer for the entire FFI call.
+            let result = withExtendedLifetime((self, signer)) {
                 PlatformAddressDestinationMarshalling.withCreditRows(rows) { outBp in
                     platform_address_wallet_transfer_typed(
                         handle,
@@ -1444,7 +1444,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         return try await Task.detached(priority: .userInitiated) {
             () -> [UpdatedBalance] in
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
-            let result = withExtendedLifetime((signer, coreSigner)) {
+            let result = withExtendedLifetime((self, signer, coreSigner)) {
                 withAssetLockBuiltCallback(onAssetLockBuilt) { builtFn, builtContext in
                     PlatformAddressDestinationMarshalling.withFundingRows(rows) { addrBp in
                         platform_address_wallet_fund_from_asset_lock_signer_typed(
@@ -1505,7 +1505,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
                 vout: outPointVout
             )
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
-            let result = withExtendedLifetime((signer, coreSigner)) {
+            let result = withExtendedLifetime((self, signer, coreSigner)) {
                 PlatformAddressDestinationMarshalling.withFundingRows(rows) { addrBp in
                     platform_address_wallet_resume_fund_from_asset_lock_signer_typed(
                         handle,
@@ -1556,7 +1556,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         return try await Task.detached(priority: .userInitiated) {
             () -> [UpdatedBalance] in
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
-            let result = withExtendedLifetime((signer, coreSigner)) {
+            let result = withExtendedLifetime((self, signer, coreSigner)) {
                 withAssetLockBuiltCallback(onAssetLockBuilt) { builtFn, builtContext in
                     PlatformAddressDestinationMarshalling.withFundingRows(rows) { addrBp in
                         platform_address_wallet_fund_from_asset_lock_external_signer_typed(
@@ -1617,7 +1617,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
                 vout: outPointVout
             )
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
-            let result = withExtendedLifetime((signer, coreSigner)) {
+            let result = withExtendedLifetime((self, signer, coreSigner)) {
                 PlatformAddressDestinationMarshalling.withFundingRows(rows) { addrBp in
                     platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed(
                         handle,
