@@ -18,10 +18,12 @@ use crate::data_contract::document_type::class_methods::first_index_listing_too_
 use crate::data_contract::document_type::definition::{
     ensure_read_from_its_own_bytes, DocumentTypeDefinition, SchemaDefinitions,
 };
-#[cfg(feature = "json-conversion")]
-use crate::data_contract::document_type::schema::validate_definition_max_depth;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::schema::validate_max_depth;
+#[cfg(feature = "json-conversion")]
+use crate::data_contract::document_type::schema::{
+    first_definition_max_depth_error, validate_definition_max_depth,
+};
 use crate::data_contract::document_type::schema::{
     DefinitionMemberPositionOrder, MemberPositionOrder, MemberPositionOrderError,
 };
@@ -677,6 +679,12 @@ impl DataContractInSerializationFormat {
     /// contract in another format, whose schemas are walked as they are
     /// ([`Self::schemas_for_depth_check`]).
     ///
+    /// The walk of one document type enters the contract's definitions whole. Here they are read
+    /// once for all the document types, and a document type they show the walk accepts is not
+    /// walked (`first_definition_max_depth_error`), so a contract does not cost the number of
+    /// its document types times the size of its definitions. Following a `$ref` still costs
+    /// what the maps on its way are wide. The walk still gives every refusal.
+    ///
     /// A definition that does not write back is refused first, with the error a block refuses it
     /// with, in the order [`Self::schemas_for_depth_check`] and
     /// [`Self::definitions_schema_for_depth_check`] refuse it. No schema is written for that:
@@ -706,13 +714,16 @@ impl DataContractInSerializationFormat {
             .definitions
             .as_ref()
             .map(|SchemaDefinitions::V0(definitions)| definitions);
-        for definition in v3.document_definitions.values() {
-            let DocumentTypeDefinition::V0(definition) = definition;
-            let result =
-                validate_definition_max_depth(Some(definition), definitions, platform_version)?;
-            if let Some(error) = result.errors.into_iter().next() {
-                return Ok(Some(error));
-            }
+        // Each document type in turn, with the contract's definitions read once for them all
+        let refusal = first_definition_max_depth_error(
+            v3.document_definitions
+                .values()
+                .map(|DocumentTypeDefinition::V0(definition)| definition),
+            definitions,
+            platform_version,
+        )?;
+        if refusal.is_some() {
+            return Ok(refusal);
         }
         // A contract with neither a document type nor a token is left to registration, which
         // refuses it as missing document types before it walks any definition

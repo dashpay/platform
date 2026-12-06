@@ -29,6 +29,11 @@ use super::{
 /// - `shielded_unshield_address_storage_bytes`, 246 rather than 222: the flat allowance of an
 ///   `Unshield` for the balance it writes covers a new `P2pqkh` address, whose key is 33
 ///   bytes where the earlier address types have 21.
+/// - `sha256_block_count`, 1 rather than 0: a hash is charged for the whole SHA-256 blocks of
+///   its full length, where version 0 narrowed the length to 16 bits first. The count is the
+///   same for every length up to 65,535 bytes. Past it version 0 counted a fraction of the
+///   blocks, or none: a transition is held within 16 bits, but a stored document a moderator's
+///   deletion or restore hashes is not.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         state_transitions: DriveAbciStateTransitionValidationVersions {
@@ -52,5 +57,6 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
             shielded_unshield_address_storage_bytes: 246,
             ..DRIVE_ABCI_VALIDATION_VERSIONS_V11.event_constants
         },
+        sha256_block_count: 1,
         ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
     };
