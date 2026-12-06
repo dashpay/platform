@@ -740,7 +740,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
     );
     // The root differs per protocol version: pinned at `PlatformVersion::latest()`. It moves
     // with what genesis stores at that version, such as the token history contract v3 of
-    // protocol version 16.
+    // protocol version 17.
     assert_eq!(
         hex::encode(
             pool.platform
@@ -750,7 +750,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "cf2f77f2bb3e3521795e025859fa200d7981ca507092c19eac2aca5b0e13c8f2"
+        "0793759d20b9b2051062dcc1a20f7b5fe62bb7d81e65586cee946d4ff786ae94"
     );
     assert_eq!(
         pool.platform
@@ -2250,44 +2250,46 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // document types is no longer stored. With that byte put back in the text they are the
         // hashes pinned before. The system contracts of a chain born at protocol version 16
         // are stored as typed definitions too, as a system contract is held from that version:
-        // that moved every root, and so every settled hash, and no validation hash. Genesis at
-        // that version stores the token history contract v3 too, which moves them again.
+        // that moved every root, and so every settled hash, and no validation hash. The
+        // latest version became 17, which the genesis epoch records: that moved every root
+        // again, and no validation hash. Genesis at 17 stores the token history contract v3
+        // too, which moves them again.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
-                "1b8ae5e1b25da8c959430fee8bf5ba625e6d00a037145b7ebc530a965fe9a444",
+                "aa6303cc1cb0d8c6875d06431f027f929b3369be82711666973b87268e8ca5c8",
             ),
             "valid-payment" => (
                 "c45968b193c120f67d1e9ff916dec97d4399b2fe6d2d3633d03dc80c50418a3a",
-                "79218f26a3c4575ef5a9036ab3acafb57b800ece534e8ba25f6c45ce2fa83097",
+                "44ecb822ef9da3c0f17c75be59773ff3d416cdddf4a2488ff027dce0a0ead673",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "29c3a496670bc78fc97f124176a91d600f65fc4416330b05df0bca5eb96d9925",
+                "c87afc0c72dcef0361766b341dea333771bcfea79c439c3d66f4365d8a7ee721",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "b5f9e907339f28db57a2df51411c08980346753013876557096810dafd94e952",
+                "d44043655b2abd3b66bc4bd214f0931f58abf70e39934f022cc7c8128b06b3dc",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "35b08cf702f4660ec490069a4b144999d2fe91852ea2819961283babcf3da41d",
+                "ef991f78c11be624eb5a8ee8445b0a5ed56e45d3b7d916d5c549a38dc47125b0",
             ),
             "open-mint-group" => (
                 "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
-                "f2e9714e70cedb8438c12b507bbfe70bb5fd48f810fc0fac6700d3655a8524ae",
+                "2d728f1e4b46ff842f131b0110f97d98492cfd4232d7474a1614de8de8c61a87",
             ),
             "closing-mint-group" => (
                 "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
-                "781329975b0c88d68e7199735983c4d476400d6a3bc86c8e4364cfdecffb0d6f",
+                "6faefa26216e9545704bd72ac4e89ffce9f0db97b82310b55cea082250bdca11",
             ),
             "open-burn-group" => (
                 "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
-                "de39275cb7c1216f894f2c09cfa1956076081cdd38a7d79c29181be5cfa8e370",
+                "5072ec4b7a33cb1c812125f6eaf590cdbed8cc5c75f1a3e8ca734c6b69b15651",
             ),
             "closing-burn-group" => (
                 "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
-                "bb33a92cd50c9d912e26440f1e258caa6a142f81fcdd1bcfe11fba31ea7ec236",
+                "6786cd75b56e2547d2d7c202119eab0e3dc774c2a84cbd364c6ec195f3becf64",
             ),
             _ => unreachable!("enumerated characterization case"),
         };

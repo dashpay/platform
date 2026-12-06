@@ -3,7 +3,7 @@ pub mod v1;
 /// Version 2 (protocol version 14): the `claim` document's `distributionType` admits the value 2
 /// (OncePerIdentity), written for once-per-identity distribution claims.
 pub mod v2;
-/// Version 3 (protocol version 16): the `orderPlaced`, `orderFilled` and `orderCancelled` document
+/// Version 3 (protocol version 17): the `orderPlaced`, `orderFilled` and `orderCancelled` document
 /// types record the token marketplace's events for a token that keeps transfer history.
 pub mod v3;
 
@@ -66,12 +66,12 @@ mod tests {
     }
 
     #[test]
-    fn protocol_version_16_loads_v3() {
-        let platform_version = PlatformVersion::get(16).expect("expected protocol version 16");
+    fn protocol_version_17_loads_v3() {
+        let platform_version = PlatformVersion::get(17).expect("expected protocol version 17");
         let schemas =
             load_documents_schemas(platform_version).expect("expected the v3 schemas to load");
         assert!(schemas.get("orderFilled").is_some());
-        for protocol_version in [14, 15] {
+        for protocol_version in [14, 15, 16] {
             let platform_version =
                 PlatformVersion::get(protocol_version).expect("expected the protocol version");
             let schemas =

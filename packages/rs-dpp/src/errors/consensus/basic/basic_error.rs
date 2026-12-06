@@ -923,15 +923,15 @@ pub enum BasicError {
     #[error(transparent)]
     DataContractMaxSerializedSizeExceededError(DataContractMaxSerializedSizeExceededError),
 
-    // A token order's structure (protocol version 16).
+    // A token order's structure (protocol version 17).
     #[error(transparent)]
     InvalidTokenOrderPriceError(InvalidTokenOrderPriceError),
 
-    // A token order's structure (protocol version 16).
+    // A token order's structure (protocol version 17).
     #[error(transparent)]
     InvalidTokenOrderFillRangeError(InvalidTokenOrderFillRangeError),
 
-    // A token order's structure (protocol version 16).
+    // A token order's structure (protocol version 17).
     #[error(transparent)]
     InvalidTokenOrderValueError(InvalidTokenOrderValueError),
 }
@@ -1231,21 +1231,21 @@ mod tests {
             )),
             216
         );
-        // A token order's structure (protocol version 16).
+        // A token order's structure (protocol version 17).
         assert_eq!(
             discriminant_of(BasicError::InvalidTokenOrderPriceError(
                 InvalidTokenOrderPriceError::new(0, 1)
             )),
             217
         );
-        // A token order's structure (protocol version 16).
+        // A token order's structure (protocol version 17).
         assert_eq!(
             discriminant_of(BasicError::InvalidTokenOrderFillRangeError(
                 InvalidTokenOrderFillRangeError::new(0, 1)
             )),
             218
         );
-        // A token order's structure (protocol version 16): the tail of the enum.
+        // A token order's structure (protocol version 17): the tail of the enum.
         assert_eq!(
             discriminant_of(BasicError::InvalidTokenOrderValueError(
                 InvalidTokenOrderValueError::new(u64::MAX, u64::MAX, 0)

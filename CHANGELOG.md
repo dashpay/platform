@@ -10,7 +10,7 @@
   `P: OrchardProver + Copy + Send + 'static`: pass `&CachedOrchardProver`
   instead of a borrowed, non-`'static` prover.
 - **dpp (Rust API migration):** `TokenEvent` gains the token marketplace's events
-  (protocol version 16): `OrderPlaced(order_id, side, amount, price, decimals)`,
+  (protocol version 17): `OrderPlaced(order_id, side, amount, price, decimals)`,
   `OrderFilled(order_id, side, maker, amount, credits, decimals)` and
   `OrderCancelled(order_id, side)`. `TokenEvent` is not `#[non_exhaustive]`, so exhaustive
   matches need the new arms. `decimals` is the token's decimals when the order was placed,
@@ -22,10 +22,10 @@
   [#5529](https://github.com/dashpay/platform/pull/5529),
   [#5530](https://github.com/dashpay/platform/pull/5530) and
   [#5531](https://github.com/dashpay/platform/pull/5531).
-- **drive (breaking, protocol version 16):** the token history system contract is
+- **drive (breaking, protocol version 17):** the token history system contract is
   upgraded to v3, which adds the `orderPlaced`, `orderFilled` and `orderCancelled`
-  document types (the v2 types are unchanged). The upgrade to protocol version 16 applies
-  it keeping the stored contract's storage ownership, and a chain born at 16 stores v3 at
+  document types (the v2 types are unchanged). The upgrade to protocol version 17 applies
+  it keeping the stored contract's storage ownership, and a chain born at 17 stores v3 at
   genesis. A marketplace transition of a token that keeps transfer history writes one of
   these documents, owned by its signer, and pays for it. See
   [#5531](https://github.com/dashpay/platform/pull/5531).

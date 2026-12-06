@@ -325,7 +325,7 @@ impl TokenTransitionAction {
             | TokenTransitionAction::ClaimToPoolAction(_)
             | TokenTransitionAction::DirectPurchaseToPoolAction(_) => Ok(false),
             // The marketplace's events are a token's transfers, recorded in the token history
-            // contract (v3, protocol version 16) when the token keeps transfer history.
+            // contract (v3, protocol version 17) when the token keeps transfer history.
             TokenTransitionAction::PlaceAskAction(_)
             | TokenTransitionAction::FillAskAction(_)
             | TokenTransitionAction::CancelOrderAction(_)

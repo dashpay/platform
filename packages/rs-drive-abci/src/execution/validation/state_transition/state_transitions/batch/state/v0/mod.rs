@@ -417,7 +417,7 @@ impl DocumentsBatchStateTransitionStateValidationV0 for BatchTransition {
                         transaction,
                         platform_version,
                     )?,
-                    // The token marketplace arms are reached only from protocol version 16: the
+                    // The token marketplace arms are reached only from protocol version 17: the
                     // batch's `is_allowed` gate refuses every order kind before it.
                     TokenTransitionAction::PlaceAskAction(place_ask_action) => place_ask_action
                         .validate_state(

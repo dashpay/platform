@@ -28,17 +28,17 @@ pub enum TokenTradeMode {
     /// Holders cannot list the token for sale or make offers for it through the platform.
     #[default]
     NotTradeable,
-    /// The fieldless tradeable mode protocol version 15 (the 5.1 line) decodes, at tag 1. It is
-    /// never admitted: below protocol version 16 a tradeable mode is refused as not active, as
-    /// 5.1 refuses it, and from 16 it names no minimum fill, so it is refused as a minimum of 0
-    /// (`InvalidTokenOrderFillRangeError`). It keeps tag 1 so this software and 5.1 read the
-    /// same bytes alike, and so a 5.1 decoder fails on `Tradeable` (tag 2) instead of reading
-    /// its minimum fill as the next field of the transition.
+    /// The fieldless tradeable mode protocol versions 15 and 16 (the 5.1 and 5.2 lines) decode,
+    /// at tag 1. It is never admitted: below protocol version 17 a tradeable mode is refused as
+    /// not active, and from 17 it names no minimum fill, so it is refused as a minimum of 0
+    /// (`InvalidTokenOrderFillRangeError`). It keeps tag 1 so this software, 5.1 and 5.2 read
+    /// the same bytes alike, and so a 5.1 or 5.2 decoder fails on `Tradeable` (tag 2) instead of
+    /// reading its minimum fill as the next field of the transition.
     #[serde(rename = "TradeableWithoutMinFill")]
     TradeableWithoutMinFill,
     /// Holders may list the token at a price and make offers for it: listed tokens and offered
     /// credits are held in escrow until the order is filled or cancelled. Admitted from protocol
-    /// version 16 (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`), and only on a transferable
+    /// version 17 (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`), and only on a transferable
     /// token, since every fill moves the token from one identity to another.
     Tradeable {
         /// The smallest amount, in base units, a fill of a listing or an offer of the token

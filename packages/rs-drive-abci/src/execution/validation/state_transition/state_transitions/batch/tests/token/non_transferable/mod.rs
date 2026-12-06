@@ -722,29 +722,32 @@ mod tradeable {
         (check_tx_errors, result, is_tradeable)
     }
 
-    /// Before protocol version 16 nothing can trade a token, so an update that makes one tradeable
+    /// Before protocol version 17 nothing can trade a token, so an update that makes one tradeable
     /// is refused unpaid as not active, in the mempool and in a block, whether or not the token
     /// is transferable: the refusal comes before the transferable rule (10281), which the update
-    /// first reaches at protocol version 16.
+    /// first reaches at protocol version 17.
     #[tokio::test]
-    async fn should_refuse_making_a_token_tradeable_unpaid_as_not_active_at_protocol_version_15() {
-        for non_transferable in [false, true] {
+    async fn should_refuse_making_a_token_tradeable_unpaid_as_not_active_before_protocol_version_17(
+    ) {
+        for (protocol_version, non_transferable) in
+            [(15, false), (15, true), (16, false), (16, true)]
+        {
             let (check_tx_errors, result, is_tradeable) =
-                make_tradeable(15, non_transferable).await;
+                make_tradeable(protocol_version, non_transferable).await;
             assert_matches!(
                 check_tx_errors.as_slice(),
                 [ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(error))]
                     if error.state_transition_type()
                         == "TokenConfigUpdateMarketplaceTradeModeTradeable"
-                        && error.required_protocol_version() == 16,
-                "non_transferable {non_transferable}: {check_tx_errors:?}"
+                        && error.required_protocol_version() == 17,
+                "protocol {protocol_version}, non_transferable {non_transferable}: {check_tx_errors:?}"
             );
             assert_matches!(
                 &result,
                 StateTransitionExecutionResult::UnpaidConsensusError(
                     error @ ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(_))
                 ) if error.code() == 10603,
-                "non_transferable {non_transferable}: {result:?}"
+                "protocol {protocol_version}, non_transferable {non_transferable}: {result:?}"
             );
             assert!(!is_tradeable);
         }
@@ -754,7 +757,7 @@ mod tradeable {
     /// structure and the mempool refuses the update too.
     #[tokio::test]
     async fn should_refuse_making_a_non_transferable_token_tradeable_with_a_paid_error_10281() {
-        let (check_tx_errors, result, is_tradeable) = make_tradeable(16, true).await;
+        let (check_tx_errors, result, is_tradeable) = make_tradeable(17, true).await;
         assert_matches!(
             check_tx_errors.as_slice(),
             [ConsensusError::BasicError(
@@ -774,8 +777,8 @@ mod tradeable {
     }
 
     #[tokio::test]
-    async fn should_make_a_transferable_token_tradeable_from_protocol_version_16() {
-        let (check_tx_errors, result, is_tradeable) = make_tradeable(16, false).await;
+    async fn should_make_a_transferable_token_tradeable_from_protocol_version_17() {
+        let (check_tx_errors, result, is_tradeable) = make_tradeable(17, false).await;
         assert!(check_tx_errors.is_empty(), "{check_tx_errors:?}");
         assert_matches!(
             result,

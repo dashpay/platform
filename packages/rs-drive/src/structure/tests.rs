@@ -1978,7 +1978,7 @@ mod fixtures {
         conformance_of(&drive, "token_shielded_pool", run);
     }
     /// The token marketplace escrow: two listings of one token holding tokens, and two offers
-    /// holding credits. The marketplace starts with protocol version 16.
+    /// holding credits. The marketplace starts with protocol version 17.
     fn token_order_escrow(run: &mut FixtureRun) {
         let platform_version = PlatformVersion::get(TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION)
             .expect("expected the token marketplace's first protocol version");

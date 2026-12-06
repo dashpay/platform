@@ -588,7 +588,7 @@ pub trait DocumentsBatchTransitionMethodsV1: DocumentsBatchTransitionAccessorsV0
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError>;
 
-    /// Lists `amount` of a tradeable token for sale at `price` credits per whole token. (The token marketplace, protocol version 16.)
+    /// Lists `amount` of a tradeable token for sale at `price` credits per whole token. (The token marketplace, protocol version 17.)
     #[cfg(feature = "state-transition-signing")]
     #[allow(clippy::too_many_arguments)]
     async fn new_token_place_ask_transition<S: Signer<IdentityPublicKey>>(
@@ -606,7 +606,7 @@ pub trait DocumentsBatchTransitionMethodsV1: DocumentsBatchTransitionAccessorsV0
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError>;
 
-    /// Buys between `min_amount` and `max_amount` from the open listing `order_id`, paying at most `max_total_price`. (The token marketplace, protocol version 16.)
+    /// Buys between `min_amount` and `max_amount` from the open listing `order_id`, paying at most `max_total_price`. (The token marketplace, protocol version 17.)
     #[cfg(feature = "state-transition-signing")]
     #[allow(clippy::too_many_arguments)]
     async fn new_token_fill_ask_transition<S: Signer<IdentityPublicKey>>(
@@ -626,7 +626,7 @@ pub trait DocumentsBatchTransitionMethodsV1: DocumentsBatchTransitionAccessorsV0
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError>;
 
-    /// Offers `price` credits per whole token for `amount` of a tradeable token, holding what the offer is worth in escrow, at most `max_total_price`. (The token marketplace, protocol version 16.)
+    /// Offers `price` credits per whole token for `amount` of a tradeable token, holding what the offer is worth in escrow, at most `max_total_price`. (The token marketplace, protocol version 17.)
     #[cfg(feature = "state-transition-signing")]
     #[allow(clippy::too_many_arguments)]
     async fn new_token_place_bid_transition<S: Signer<IdentityPublicKey>>(
@@ -645,7 +645,7 @@ pub trait DocumentsBatchTransitionMethodsV1: DocumentsBatchTransitionAccessorsV0
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError>;
 
-    /// Sells between `min_amount` and `max_amount` into the open offer `order_id`, receiving at least `min_total_received`. (The token marketplace, protocol version 16.)
+    /// Sells between `min_amount` and `max_amount` into the open offer `order_id`, receiving at least `min_total_received`. (The token marketplace, protocol version 17.)
     #[cfg(feature = "state-transition-signing")]
     #[allow(clippy::too_many_arguments)]
     async fn new_token_fill_bid_transition<S: Signer<IdentityPublicKey>>(
@@ -665,7 +665,7 @@ pub trait DocumentsBatchTransitionMethodsV1: DocumentsBatchTransitionAccessorsV0
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError>;
 
-    /// Cancels the signer's own open order `order_id`. (The token marketplace, protocol version 16.)
+    /// Cancels the signer's own open order `order_id`. (The token marketplace, protocol version 17.)
     #[cfg(feature = "state-transition-signing")]
     #[allow(clippy::too_many_arguments)]
     async fn new_token_cancel_order_transition<S: Signer<IdentityPublicKey>>(

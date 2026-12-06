@@ -36,7 +36,7 @@ use dpp::version::PlatformVersion;
 use std::sync::Arc;
 
 /// Whether `id` names a system data contract that does not exist yet at
-/// `platform_version`: the token market contract before protocol version 16. A
+/// `platform_version`: the token market contract before protocol version 17. A
 /// provider serves no contract under such an id, neither one preloaded into its
 /// known contracts nor one its build loads, whichever contract features it has, so
 /// each provider asks this before its known contracts.
@@ -233,7 +233,7 @@ pub(crate) fn system_data_contract(
         }
 
         #[cfg(any(feature = "token-market-contract", feature = "all-system-contracts"))]
-        // Below protocol version 16 the token market contract is absent
+        // Below protocol version 17 the token market contract is absent
         // (`is_inactive_system_contract`).
         if *id == SystemDataContract::TokenMarket.id()
             && !is_inactive_system_contract(id, platform_version)
@@ -254,18 +254,18 @@ pub(crate) fn system_data_contract(
 
 #[cfg(test)]
 mod tests {
-    /// The token marketplace starts with protocol version 16.
+    /// The token marketplace starts with protocol version 17.
     fn token_marketplace_version() -> &'static dpp::version::PlatformVersion {
-        &dpp::version::v16::PLATFORM_V16
+        &dpp::version::v17::PLATFORM_V17
     }
 
     use super::*;
 
-    /// The shared loader serves the token market contract only from protocol version 16,
+    /// The shared loader serves the token market contract only from protocol version 17,
     /// whatever its caller checked: before, none, without an error.
     #[cfg(any(feature = "token-market-contract", feature = "all-system-contracts"))]
     #[test]
-    fn should_load_no_token_market_contract_before_protocol_16() {
+    fn should_load_no_token_market_contract_before_protocol_17() {
         let id = data_contracts::SystemDataContract::TokenMarket.id();
         assert!(
             system_data_contract(&id, PlatformVersion::get(15).expect("protocol version 15"))
@@ -273,12 +273,12 @@ mod tests {
                 .is_none()
         );
         assert!(system_data_contract(&id, token_marketplace_version())
-            .expect("the load succeeds at protocol version 16")
+            .expect("the load succeeds at protocol version 17")
             .is_some());
     }
 
     #[test]
-    fn should_mark_only_the_token_market_inactive_before_protocol_16() {
+    fn should_mark_only_the_token_market_inactive_before_protocol_17() {
         let pv15 = PlatformVersion::get(15).expect("protocol version 15");
         let marketplace_version = token_marketplace_version();
         let token_market = data_contracts::SystemDataContract::TokenMarket.id();

@@ -161,7 +161,8 @@ mod json_convertible_tests {
                 .expect("expected to encode the trade mode")
         };
         assert_eq!(tag_of(TokenTradeMode::NotTradeable), vec![0]);
-        // The fieldless form keeps the tag protocol version 15 (5.1) decodes `Tradeable` at.
+        // The fieldless form keeps the tag protocol versions 15 and 16 (5.1 and 5.2) decode
+        // `Tradeable` at.
         assert_eq!(tag_of(TokenTradeMode::TradeableWithoutMinFill), vec![1]);
         assert_eq!(
             tag_of(TokenTradeMode::Tradeable { min_fill: 5 }),

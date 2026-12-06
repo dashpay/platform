@@ -365,7 +365,7 @@ pub struct DriveAbciDocumentsStateTransitionValidationVersions {
     pub token_unshield_transition_state_validation: FeatureVersion,
     pub token_shielded_transfer_transition_structure_validation: FeatureVersion,
     pub token_shielded_transfer_transition_state_validation: FeatureVersion,
-    /// The token marketplace transitions (protocol version 16), refused before their
+    /// The token marketplace transitions (protocol version 17), refused before their
     /// activation by the `is_allowed` gate, so these are 0 in every table.
     pub token_place_ask_transition_structure_validation: FeatureVersion,
     pub token_place_ask_transition_state_validation: FeatureVersion,
@@ -373,10 +373,10 @@ pub struct DriveAbciDocumentsStateTransitionValidationVersions {
     pub token_fill_ask_transition_state_validation: FeatureVersion,
     pub token_cancel_order_transition_structure_validation: FeatureVersion,
     pub token_cancel_order_transition_state_validation: FeatureVersion,
-    /// An offer for a tradeable token (the token marketplace, protocol version 16)
+    /// An offer for a tradeable token (the token marketplace, protocol version 17)
     pub token_place_bid_transition_structure_validation: FeatureVersion,
     pub token_place_bid_transition_state_validation: FeatureVersion,
-    /// A sale into an open offer (the token marketplace, protocol version 16)
+    /// A sale into an open offer (the token marketplace, protocol version 17)
     pub token_fill_bid_transition_structure_validation: FeatureVersion,
     pub token_fill_bid_transition_state_validation: FeatureVersion,
 }
