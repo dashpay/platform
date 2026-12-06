@@ -850,3 +850,345 @@ fn should_read_the_dependent_schemas_of_an_object_in_the_order_written() {
     assert!(dependent("a", "b").validate(&document).is_ok());
     assert!(dependent("b", "a").validate(&document).is_err());
 }
+
+/// A pattern, a name of `patternProperties` and a `format: regex` value compile under the size
+/// limit the schema is compiled under, where the schema holds them and where a reference
+/// reaches them: patterns of a size on either side of each limit.
+#[test]
+fn should_compile_a_pattern_under_the_size_limit_of_the_schema() {
+    for repeats in [150, 250, 400] {
+        let pattern = format!("^\\p{{L}}{{{repeats}}}$");
+        for limit in [None, Some(REGISTRATION_PATTERN_SIZE_LIMIT)] {
+            let schemas = [
+                json!({ "pattern": pattern }),
+                json!({ "properties": { "a": { "pattern": pattern } } }),
+                json!({ "patternProperties": { pattern.as_str(): {} } }),
+                json!({ "properties": { "a": { "format": "regex" } } }),
+                json!({
+                    "$defs": { "held": { "pattern": pattern } },
+                    "properties": { "a": { "$ref": "#/$defs/held" } },
+                }),
+            ];
+            for schema in schemas {
+                assert_decided_alike(
+                    &schema,
+                    &[
+                        json!({ "a": pattern }),
+                        json!({ "a": "x" }),
+                        json!({}),
+                        json!("x"),
+                    ],
+                    limit,
+                );
+            }
+        }
+    }
+}
+
+/// The patterns of the test below that the root of a schema is not held to as the crate held
+/// it: the crate read a root `pattern`, and the names of a root `patternProperties`, in a
+/// second dialect before it compiled them, which refuses these two forms where the compile
+/// admits them, and [`root_follows_the_draft_meta_schema`] reads neither keyword. From
+/// document meta-schema v1 (protocol version 12) the root of a document schema holds neither.
+///
+/// [`root_follows_the_draft_meta_schema`]: super::root_keys
+const ROOT_PATTERNS_NOT_READ_ALIKE: [&str; 2] = ["\\b{start}a", "(?-u:a)"];
+
+/// Patterns in the dialects a pattern may be written in, as a `pattern`, as a name of
+/// `patternProperties` and as a `format: regex` value, at the root of a schema and below it.
+#[test]
+fn should_read_patterns_of_every_dialect_as_the_crate_did() {
+    let patterns = [
+        "\\<a",
+        "\\b{start}a",
+        "(?P<n>a)",
+        "(?<n>a)",
+        "\\p{Greek}",
+        "\\p{Foobar}",
+        "[[:alpha:]]",
+        "(?x) a b",
+        "\\x{41}",
+        "\\x41",
+        "\\u{41}",
+        "\\u0041",
+        "\\U00000041",
+        "a{,3}",
+        "a{3,}",
+        "[a&&b]",
+        "[a--b]",
+        "[a~~b]",
+        "\\Aa\\z",
+        "a\\Z",
+        "(?i)a",
+        "(?s:.)",
+        "(?U)a+",
+        "\\pL",
+        "\\N",
+        "\\h",
+        "\\e",
+        "\\K",
+        "\\G",
+        "a++",
+        "a*+",
+        "(?>a)",
+        "(a)\\1",
+        "(?<n>a)\\k<n>",
+        "(?#comment)a",
+        "[\\w&&[^\\d]]",
+        "\\Qab\\E",
+        "\\cA",
+        "\\ca",
+        "\\c1",
+        "(?!a)",
+        "(?<=a)b",
+        "(?<!a)b",
+        "\\d\\D\\w\\W\\s\\S",
+        "[\\d\\s]",
+        "\\",
+        "a\\",
+        "[",
+        "a]",
+        "{",
+        "a{",
+        "a{1",
+        "a{1}{2}",
+        "(?",
+        "\\8",
+        "\\0",
+        "\\07",
+        "\\a\\f\\t\\n\\r\\v",
+        "\\-\\#\\ \\/",
+        "\\_",
+        "\\y",
+        "\\b\\B",
+        ".",
+        "",
+        "^$",
+        "a|",
+        "|",
+        "()",
+        "é+",
+        "[é-ü]",
+        "\\p{L}+",
+        "\\P{L}",
+        "\\X",
+        "\\R",
+        "(?m)^a$",
+        "(?-u:\\xFF)",
+        "(?-u:a)",
+        "(?u)a",
+        "(?i-s:a)",
+        "(?^a)",
+        "a{2}?",
+        "a??",
+        "\\z",
+    ];
+    let instances = [
+        json!("a"),
+        json!("ab"),
+        json!({ "a": 1, "ab": "a" }),
+        json!(1),
+    ];
+    for pattern in patterns {
+        for limit in [None, Some(REGISTRATION_PATTERN_SIZE_LIMIT)] {
+            let mut schemas = vec![
+                json!({ "properties": { "ab": { "pattern": pattern } } }),
+                json!({ "additionalProperties": { "patternProperties": { pattern: false } } }),
+            ];
+            if !ROOT_PATTERNS_NOT_READ_ALIKE.contains(&pattern) {
+                schemas.push(json!({ "pattern": pattern }));
+                schemas.push(json!({ "patternProperties": { pattern: { "type": "integer" } } }));
+            }
+            for schema in schemas {
+                assert_decided_alike(&schema, &instances, limit);
+            }
+            assert_decided_alike(
+                &json!({ "properties": { "ab": { "format": "regex" } } }),
+                &[json!({ "ab": pattern })],
+                limit,
+            );
+        }
+    }
+}
+
+/// A `const` number admits a number within `f64::EPSILON` of it, whatever the reading of
+/// either; an `enum` of one number, and a number in a `const` list, only an equal one.
+#[test]
+fn should_compare_a_const_number_as_the_crate_did() {
+    let numbers = [
+        json!(0),
+        json!(0.0),
+        json!(-0.0),
+        json!(1e-17),
+        json!(-1e-17),
+        json!(0.3),
+        json!(0.30000000000000004),
+        json!(1),
+        json!(1.0),
+        json!(1.0000000000000002),
+        json!(9007199254740992_u64),
+        json!(9007199254740993_u64),
+        json!(9007199254740992.0),
+        json!(u64::MAX),
+        json!(18446744073709551615.0),
+        json!(i64::MIN),
+        json!(-9223372036854775808.0),
+        json!("1"),
+        json!(null),
+    ];
+    for constant in &numbers {
+        for schema in [
+            json!({ "const": constant }),
+            json!({ "const": [constant] }),
+            json!({ "const": { "a": constant } }),
+            json!({ "enum": [constant] }),
+            json!({ "enum": [constant, "other"] }),
+        ] {
+            let mut instances = numbers.to_vec();
+            instances.extend(numbers.iter().map(|number| json!([number])));
+            instances.extend(numbers.iter().map(|number| json!({ "a": number })));
+            assert!(assert_decided_alike(&schema, &instances, None));
+        }
+    }
+}
+
+/// An object holding `unevaluatedProperties`, with keywords that evaluate a property beside
+/// it: what a generated one makes of generated objects, where the object is reported on (at
+/// the root, in a property, in an `allOf`) and where it is decided (in an `anyOf`, a `oneOf`,
+/// a `not`, an `if`).
+#[test]
+fn should_evaluate_properties_as_the_crate_did() {
+    fn member(rng: &mut StdRng, depth: usize) -> JsonValue {
+        let mut map = JsonMap::new();
+        let names = ["a", "b", "c"];
+        let leaves = [
+            json!({}),
+            json!(true),
+            json!(false),
+            json!({ "type": "integer" }),
+            json!({ "type": "string" }),
+            json!({ "minimum": 2 }),
+        ];
+        let leaf = |rng: &mut StdRng| leaves[rng.gen_range(0..leaves.len())].clone();
+        if rng.gen_bool(0.5) {
+            let mut properties = JsonMap::new();
+            for _ in 0..rng.gen_range(1..3) {
+                properties.insert(names[rng.gen_range(0..3)].to_string(), leaf(rng));
+            }
+            map.insert("properties".into(), JsonValue::Object(properties));
+        }
+        if rng.gen_ratio(1, 4) {
+            let pattern = ["^a", "b", "^[bc]$"][rng.gen_range(0..3)];
+            map.insert("patternProperties".into(), json!({ pattern: leaf(rng) }));
+        }
+        if rng.gen_ratio(1, 5) {
+            map.insert("additionalProperties".into(), leaf(rng));
+        }
+        if rng.gen_ratio(1, 3) {
+            map.insert("unevaluatedProperties".into(), leaf(rng));
+        }
+        if rng.gen_ratio(1, 4) {
+            map.insert("required".into(), json!([names[rng.gen_range(0..3)]]));
+        }
+        if depth > 0 {
+            for combinator in ["allOf", "anyOf", "oneOf"] {
+                if rng.gen_ratio(1, 4) {
+                    let members: Vec<JsonValue> = (0..rng.gen_range(1..4))
+                        .map(|_| {
+                            if rng.gen_ratio(1, 8) {
+                                json!(rng.gen_bool(0.7))
+                            } else {
+                                member(rng, depth - 1)
+                            }
+                        })
+                        .collect();
+                    map.insert(combinator.into(), JsonValue::Array(members));
+                }
+            }
+            if rng.gen_ratio(1, 5) {
+                map.insert("if".into(), member(rng, depth - 1));
+                if rng.gen_bool(0.7) {
+                    map.insert("then".into(), member(rng, depth - 1));
+                }
+                if rng.gen_bool(0.5) {
+                    map.insert("else".into(), member(rng, depth - 1));
+                }
+            }
+            // One at most: which of several evaluates a property first has its own test
+            if rng.gen_ratio(1, 5) {
+                let name = names[rng.gen_range(0..3)];
+                map.insert(
+                    "dependentSchemas".into(),
+                    json!({ name: member(rng, depth - 1) }),
+                );
+            }
+            if rng.gen_ratio(1, 6) {
+                map.insert(
+                    "$ref".into(),
+                    json!(["#/$defs/x", "#/$defs/y"][rng.gen_range(0..2)]),
+                );
+            }
+        }
+        JsonValue::Object(map)
+    }
+
+    let mut rng = StdRng::seed_from_u64(2019);
+    let mut admitted = 0;
+    let mut compiled = 0;
+    let rounds = campaign(20_000);
+    for round in 0..rounds {
+        let mut holder = member(&mut rng, 2);
+        holder["unevaluatedProperties"] = match rng.gen_range(0..4) {
+            0 => json!({ "type": "string" }),
+            1 => json!({ "type": "integer" }),
+            2 => json!({}),
+            _ => json!(false),
+        };
+        // The definitions refer to nothing, so no reference leads back
+        let definitions = json!({ "x": member(&mut rng, 0), "y": member(&mut rng, 0) });
+        let mut schema = match round % 7 {
+            0 | 1 => holder,
+            2 => json!({ "properties": { "a": holder } }),
+            3 => json!({ "allOf": [holder, {}] }),
+            4 => json!({ "anyOf": [holder] }),
+            5 => json!({ "oneOf": [holder, false] }),
+            _ => json!({ "if": holder, "then": { "required": ["a"] } }),
+        };
+        schema["$defs"] = definitions;
+        let instances: Vec<JsonValue> = (0..8)
+            .map(|_| {
+                let mut object = JsonMap::new();
+                for name in ["a", "b", "c", "ab"] {
+                    if rng.gen_bool(0.5) {
+                        object.insert(
+                            name.to_string(),
+                            match rng.gen_range(0..4) {
+                                0 => json!(1),
+                                1 => json!(5),
+                                2 => json!("text"),
+                                _ => json!({ "a": 1, "b": "text" }),
+                            },
+                        );
+                    }
+                }
+                JsonValue::Object(object)
+            })
+            .collect();
+        if let Some(values) = admitted_alike(&schema, &instances, None) {
+            compiled += 1;
+            admitted += values;
+        }
+    }
+    assert!(
+        compiled * 2 > rounds,
+        "only {compiled} of {rounds} schemas compiled"
+    );
+    assert!(
+        admitted * 20 > compiled * 8,
+        "only {admitted} values admitted"
+    );
+    assert!(
+        admitted * 10 < compiled * 8 * 9,
+        "{admitted} values admitted"
+    );
+}
