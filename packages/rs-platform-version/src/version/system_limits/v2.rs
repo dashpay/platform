@@ -129,4 +129,5 @@ pub const SYSTEM_LIMITS_V2: SystemLimits = SystemLimits {
     max_choose_first_candidates: 1_000, // read only by document reference validation 0 at v14
     max_rekey_batch_moves: None,        // read only by the protocol version 14 upgrade
     max_history_migration_batch_operations: None, // read only by the protocol version 15 upgrade
+    max_p2pqsh_keys: None,              // read only from protocol version 16
 };

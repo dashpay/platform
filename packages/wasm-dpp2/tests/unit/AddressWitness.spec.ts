@@ -80,4 +80,42 @@ describe('AddressWitness', () => {
       expect(wasm.AddressWitness.fromJSON(json).kind).to.equal('p2pqkhStoredKey');
     });
   });
+
+  describe('p2pqsh', () => {
+    it('should be built from its object form and round-trip through JSON', () => {
+      const witness = wasm.AddressWitness.fromObject({
+        $type: 'p2pqsh',
+        threshold: 1,
+        keys: [
+          { $type: 'hash', keyType: wasm.KeyType.ML_DSA_65, keyHash: new Uint8Array(32).fill(4) },
+          {
+            $type: 'signature',
+            keyType: wasm.KeyType.SLH_DSA_SHA2_128S,
+            publicKey: new Uint8Array(32).fill(5),
+            signature: new Uint8Array(8).fill(6),
+          },
+        ],
+      });
+      expect(witness.kind).to.equal('p2pqsh');
+      expect(witness.isP2pqsh).to.be.true();
+      expect(witness.isP2pqkh).to.be.false();
+      expect(witness.threshold).to.equal(1);
+      expect(witness.signature).to.be.undefined();
+      expect(witness.publicKey).to.be.undefined();
+
+      const json = witness.toJSON();
+      expect(json.$type).to.equal('p2pqsh');
+      expect(json.threshold).to.equal(1);
+      expect(json.keys.length).to.equal(2);
+      expect(json.keys[0].$type).to.equal('hash');
+      expect(json.keys[0].keyType).to.equal(5);
+      expect(json.keys[1].$type).to.equal('signature');
+      const again = wasm.AddressWitness.fromJSON(json);
+      expect(again.kind).to.equal('p2pqsh');
+      expect(again.threshold).to.equal(1);
+
+      // The other kinds have no threshold
+      expect(wasm.AddressWitness.p2pkh(new Uint8Array(65)).threshold).to.be.undefined();
+    });
+  });
 });

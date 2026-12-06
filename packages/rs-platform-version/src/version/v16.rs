@@ -1,4 +1,5 @@
 use crate::version::dpp_versions::dpp_contract_versions::v8::CONTRACT_VERSIONS_V8;
+use crate::version::dpp_versions::dpp_state_transition_versions::v6::STATE_TRANSITION_VERSIONS_V6;
 use crate::version::dpp_versions::dpp_validation_versions::v7::DPP_VALIDATION_VERSIONS_V7;
 use crate::version::dpp_versions::dpp_voting_versions::v4::VOTING_VERSION_V4;
 use crate::version::dpp_versions::DPPVersion;
@@ -323,8 +324,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - Nothing else changes: a value is still paid per byte stored, and the whole transition
 ///      is still held to `max_state_transition_size` (note 9).
 ///
-/// 12. **Post-quantum platform addresses**: a platform address type whose spends stay secure
-///     against a quantum computer exists from this version
+/// 12. **Post-quantum platform addresses**: two platform address types whose spends stay
+///     secure against a quantum computer exist from this version
 ///     (`POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION`). A transition that names
 ///     such an address, as an input or as anything it pays to, or that carries a witness of
 ///     one, is refused while it is decoded before this version
@@ -372,9 +373,48 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       versions have 222 (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`): a balance written to a new
 ///       `P2pqkh` address takes 6,723,000 credits of storage, and one written to a new
 ///       address of the earlier types 6,075,000. An unshield costs 657,600 credits more.
-///     - Emergency switches (note 2): a spend from a `P2pqkh` address is gated by the switch
-///       of the key type its witness names, and `PlatformAddressSpends` gates a spend from a
-///       `P2pkh` or a `P2sh` address alone.
+///     - `PlatformAddress::P2pqsh` holds 32 bytes: the BIP-340 tagged hash, under the tag
+///       `DASH_PLATFORM_P2PQSH`, of a threshold, a number of keys, and for each key its key
+///       type and the tagged hash of its public key under `DASH_PLATFORM_P2PQSH_KEY`. It is
+///       stored under type byte 3 and written `dash1m…` (bech32m type byte 0xd8). A set
+///       holds from 1 to `max_p2pqsh_keys` keys (16, `SYSTEM_LIMITS_V6`, `None` before) of
+///       type `ML_DSA_65` or `SLH_DSA_SHA2_128S`, no key twice, and a threshold from 1 to its
+///       number of keys. No other key type is taken: a key of a set is post-quantum. Its
+///       largest witness, the `threshold` keys with the largest key and signature signing
+///       and the others given by their hashes, encoded exactly, is at most
+///       `max_state_transition_size` (note 9), so that any `threshold` of its keys can spend
+///       the credits sent to it: at 65,535 bytes a threshold of up to 12 ML-DSA-65 keys or
+///       8 SLH-DSA-SHA2-128s keys.
+///     - `AddressWitness::P2pqsh` lists every key of the set in order, each with its public
+///       key and signature when it signs or the hash of its public key when it does not. It
+///       verifies when the set is within those rules, hashes to the address, and exactly
+///       `threshold` keys sign. A key of a set signs under the context
+///       `DASH_PLATFORM_ADDRESS_SET` followed by the hash of the set's address, so its
+///       signature is not a witness of the `P2pqkh` address of the same key, nor a signature
+///       for another set holding the key. A set has no stored key. Each signature is charged
+///       at the verification fee of its key type, and each revealed key and the set by their
+///       SHA-256 blocks.
+///     - Emergency switches (note 2): a spend from a `P2pqkh` or a `P2pqsh` address is gated
+///       by the switch of each key type that signs it, and
+///       `PlatformAddressSpends` gates a spend from a `P2pkh` or a `P2sh` address alone.
+///
+/// 13. **ECDSA platform addresses take no more credits**: from this version a state transition
+///     may not credit a `PlatformAddress::P2pkh` or a `PlatformAddress::P2sh`, the two address
+///     types spent with an ECDSA signature, which a quantum computer could forge. An address of
+///     either type stays spendable as an input, so the credits it holds can move to a `P2pqkh`
+///     or a `P2pqsh` address (note 12); nothing held in state changes.
+///     - Basic structure validation refuses, without a fee, in check tx and in a block, a
+///       transition that names such an address where it pays to: an output of
+///       `AddressFundsTransfer` or of `AddressFundingFromAssetLock`, the change output of
+///       `AddressCreditWithdrawal`, `IdentityCreateFromAddresses` or
+///       `IdentityTopUpFromAddresses`, a recipient of `IdentityCreditTransferToAddresses`, the
+///       output of `Unshield`, the surplus output of `ShieldFromAssetLock`, and the address
+///       `IdentityCreateFromShieldedPool` credits when the identity cannot be created
+///       (`DeprecatedPlatformAddressTypeError`, 10830).
+///     - DPP holds the rule once, `validate_credited_address_types`, which reads
+///       `deprecated_output_address_types` (`Some(0)`, `STATE_TRANSITION_VERSIONS_V6`; `None`
+///       before, where every address type may be credited). Its match over the address types is
+///       exhaustive, so a type added later has to say whether it may be credited.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12)
@@ -387,9 +427,10 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values (note 11)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
+        state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13)
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12)
     ..PLATFORM_V15
 };

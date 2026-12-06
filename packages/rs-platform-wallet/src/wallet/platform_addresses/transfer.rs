@@ -1197,6 +1197,12 @@ mod auto_select_tests {
         PlatformAddress::P2pkh([byte; 20])
     }
 
+    /// A transfer target the latest protocol version may credit: from protocol version 16 a
+    /// P2PKH or a P2SH address may not be paid to.
+    fn p2pqkh(byte: u8) -> PlatformAddress {
+        PlatformAddress::P2pqkh([byte; 32])
+    }
+
     fn outputs_for(target: PlatformAddress, amount: Credits) -> BTreeMap<PlatformAddress, Credits> {
         std::iter::once((target, amount)).collect()
     }
@@ -1239,7 +1245,7 @@ mod auto_select_tests {
     #[test]
     fn single_input_oversized_balance_trims_to_output_amount() {
         let addr = p2pkh(0x11);
-        let target = p2pkh(0x22);
+        let target = p2pqkh(0x22);
         let outputs = outputs_for(target, 10_000_000);
         let total_output = 10_000_000u64;
         let candidates = vec![(addr, 100_000_000u64)];
@@ -1264,7 +1270,7 @@ mod auto_select_tests {
     fn descending_order_picks_single_largest_when_sufficient() {
         let addr_small = p2pkh(0x01);
         let addr_large = p2pkh(0xFE);
-        let target = p2pkh(0xCC);
+        let target = p2pqkh(0xCC);
         let total_output = 30_000_000u64;
         let outputs = outputs_for(target, total_output);
         let candidates = vec![(addr_large, 100_000_000), (addr_small, 5_000_000)];
@@ -1295,7 +1301,7 @@ mod auto_select_tests {
 
         let addr_a = p2pkh(0x01);
         let addr_b = p2pkh(0x02);
-        let target = p2pkh(0xFF);
+        let target = p2pqkh(0xFF);
         let total_output = 30_000_000u64;
         let addr_a_balance = 20_000_000u64;
         let addr_b_balance = 50_000_000u64;
@@ -1396,7 +1402,7 @@ mod auto_select_tests {
         let addr_x = p2pkh(0x01); // lex-smallest → fee target
         let addr_y = p2pkh(0x02); // sub-min peer; folds into fee target
         let addr_z = p2pkh(0x03); // large peer; absorbs the bulk
-        let target = p2pkh(0x99);
+        let target = p2pqkh(0x99);
         let pv = LATEST_PLATFORM_VERSION;
         let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
 
@@ -1449,7 +1455,7 @@ mod auto_select_tests {
         let addr_x = p2pkh(0x01); // lex-smallest → fee target
         let addr_y = p2pkh(0x02); // sub-min residue, folds away
         let addr_z = p2pkh(0x03); // peer
-        let target = p2pkh(0x99);
+        let target = p2pqkh(0x99);
         let pv = LATEST_PLATFORM_VERSION;
         let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
 
@@ -1597,7 +1603,7 @@ mod auto_select_tests {
     #[test]
     fn reduce_output_happy_path_single_input() {
         let addr = p2pkh(0x11);
-        let target = p2pkh(0x22);
+        let target = p2pqkh(0x22);
         let total_output = 10_000_000u64;
         let outputs = outputs_for(target, total_output);
         let candidates = vec![(addr, 100_000_000u64)];
@@ -1828,7 +1834,7 @@ mod auto_select_tests {
     fn reduce_output_phase3_donor_lift_success() {
         let addr_a = p2pkh(0xA1); // larger balance → donor
         let addr_b = p2pkh(0xB2); // smaller balance → last (gets trimmed)
-        let target = p2pkh(0x99);
+        let target = p2pqkh(0x99);
         let pv = LATEST_PLATFORM_VERSION;
         let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
 

@@ -128,8 +128,8 @@ impl Signer<PlatformAddress> for PlatformAddressSignerWasm {
                 "P2SH addresses not supported for signing".to_string(),
             )),
             // This signer holds ECDSA keys, which it derives P2PKH addresses from.
-            PlatformAddress::P2pqkh(_) => Err(ProtocolError::Generic(
-                "P2PQKH addresses not supported for signing".to_string(),
+            PlatformAddress::P2pqkh(_) | PlatformAddress::P2pqsh(_) => Err(ProtocolError::Generic(
+                "post-quantum addresses (P2PQKH, P2PQSH) not supported for signing".to_string(),
             )),
         }
     }

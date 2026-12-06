@@ -1,19 +1,20 @@
 # Platform Addresses
 
-Dash Platform has its own address system, independent of the legacy Base58Check addresses used on the Core chain. Platform addresses use **Bech32m** encoding (BIP-350), following the specification in **DIP-0018**. There are four address types: three transparent and one shielded. One of the transparent types, P2PQKH, is post-quantum and exists from protocol version 16.
+Dash Platform has its own address system, independent of the legacy Base58Check addresses used on the Core chain. Platform addresses use **Bech32m** encoding (BIP-350), following the specification in **DIP-0018**. There are five address types: four transparent and one shielded. Two of the transparent types, P2PQKH and P2PQSH, are post-quantum and exist from protocol version 16.
 
 If you are coming from Bitcoin or Dash Core, the key mental shift is this: platform addresses are not derived from a single private key via a single algorithm. They are typed containers for a hash or a public key, unified under a single encoding scheme with a shared human-readable prefix.
 
-## The Four Address Types
+## The Five Address Types
 
 | Type | Inner Data | Bech32m Type Byte | Prefix (mainnet) | Prefix (testnet) |
 |------|-----------|-------------------|-------------------|-------------------|
 | P2PKH | 20-byte pubkey hash | `0xb0` | `dash1k...` | `tdash1k...` |
 | P2SH | 20-byte script hash | `0x80` | `dash1s...` | `tdash1s...` |
 | P2PQKH | 32-byte hash of a post-quantum key | `0x00` | `dash1q...` | `tdash1q...` |
+| P2PQSH | 32-byte hash of a key set | `0xd8` | `dash1m...` | `tdash1m...` |
 | Orchard | 43-byte shielded address | `0x10` | `dash1z...` | `tdash1z...` |
 
-The type byte is the first byte of the Bech32m data payload. It determines how the rest of the payload is interpreted, including how long it is. The type bytes were chosen so that the first character after `dash1` (or `tdash1`) is a memorable letter: **k** for keys (P2PKH), **s** for scripts (P2SH), **q** for quantum (P2PQKH), **z** for zero-knowledge (Orchard).
+The type byte is the first byte of the Bech32m data payload. It determines how the rest of the payload is interpreted, including how long it is. The type bytes were chosen so that the first character after `dash1` (or `tdash1`) is a memorable letter: **k** for keys (P2PKH), **s** for scripts (P2SH), **q** for quantum (P2PQKH), **m** for multiple keys (P2PQSH), **z** for zero-knowledge (Orchard).
 
 ## PlatformAddress
 
@@ -24,10 +25,11 @@ pub enum PlatformAddress {
     P2pkh([u8; 20]),
     P2sh([u8; 20]),
     P2pqkh([u8; 32]),   // protocol version 16
+    P2pqsh([u8; 32]),   // protocol version 16
 }
 ```
 
-A `P2pkh` address contains a `Hash160(compressed_pubkey)`, just like on Core. A `P2sh` address contains a `Hash160(redeem_script)`, supporting standard multisig scripts. Both rest on secp256k1. A `P2pqkh` address contains the SHA-256 of a post-quantum public key and is described in [Post-Quantum Addresses](#post-quantum-addresses) below.
+A `P2pkh` address contains a `Hash160(compressed_pubkey)`, just like on Core. A `P2sh` address contains a `Hash160(redeem_script)`, supporting standard multisig scripts. Both rest on secp256k1. A `P2pqkh` address contains a tagged SHA-256 hash of a post-quantum public key, and a `P2pqsh` address one of a threshold and a set of keys; both are described in [Post-Quantum Addresses](#post-quantum-addresses) below.
 
 The variants are appended and never reordered: the enum is encoded by the position of its variant, in storage keys and in state transitions alike.
 
@@ -44,16 +46,16 @@ Encoding produces addresses like:
 - `dash1krma5z3ttj75la4m93xcndna9ullamq9y5e9n5rs` (P2PKH, mainnet)
 - `tdash1sppl5xpu70aka8nacc4kj2htflydspzkc8jtru5` (P2SH, testnet)
 
-The wire format is `type_byte || hash`, then Bech32m-encoded with the appropriate HRP: 21 bytes for P2PKH and P2SH, and 33 bytes for P2PQKH. The type byte says which, and a hash of another size than its type's is refused.
+The wire format is `type_byte || hash`, then Bech32m-encoded with the appropriate HRP: 21 bytes for P2PKH and P2SH, and 33 bytes for P2PQKH and P2PQSH. The type byte says which, and a hash of another size than its type's is refused.
 
 ### Storage vs. Bech32m: Two Byte Schemes
 
 There is an important distinction between how addresses are encoded for users and how they are serialized for storage. The Bech32m type bytes (`0xb0`, `0x80`) are *not* the same as the bincode variant indices (`0x00`, `0x01`) used in GroveDB keys:
 
-| Context | P2PKH byte | P2SH byte | P2PQKH byte |
-|---------|-----------|-----------|-------------|
-| Bech32m (user-facing) | `0xb0` | `0x80` | `0x00` |
-| Bincode (storage/wire) | `0x00` | `0x01` | `0x02` |
+| Context | P2PKH byte | P2SH byte | P2PQKH byte | P2PQSH byte |
+|---------|-----------|-----------|-------------|-------------|
+| Bech32m (user-facing) | `0xb0` | `0x80` | `0x00` | `0xd8` |
+| Bincode (storage/wire) | `0x00` | `0x01` | `0x02` | `0x03` |
 
 This matters when you encounter raw bytes, because `0x00` means P2PQKH in one scheme and P2PKH in the other: bytes do not say which scheme they are in, so know where they came from. The `to_bytes()` method produces bincode format; `to_bech32m_string()` produces the user-facing string.
 
@@ -61,11 +63,13 @@ This matters when you encounter raw bytes, because `0x00` means P2PQKH in one sc
 
 ### Conversion to Core Addresses
 
-A P2PKH or a P2SH `PlatformAddress` can be converted to and from `dashcore::Address`, the type used by the Core chain RPC client. This allows the platform layer to interoperate with Core's address format when needed -- for example, when processing withdrawals that ultimately create Core chain transactions. Dash Core has no address of a post-quantum key, so `to_address_with_network()` returns `None` for a P2PQKH address.
+A P2PKH or a P2SH `PlatformAddress` can be converted to and from `dashcore::Address`, the type used by the Core chain RPC client. This allows the platform layer to interoperate with Core's address format when needed -- for example, when processing withdrawals that ultimately create Core chain transactions. Dash Core has no address of a post-quantum key, so `to_address_with_network()` returns `None` for a P2PQKH or a P2PQSH address.
 
 ## Post-Quantum Addresses
 
 A platform address is a reusable account: a balance and a nonce. After its first spend its public key is known, and from then on everything a P2PKH or P2SH address holds or later receives rests on secp256k1 alone. Their 20-byte hash also gives only about 80 bits against a quantum preimage search. From protocol version 16 the `P2pqkh` address type has neither weakness.
+
+From protocol version 16 a state transition may also no longer credit a P2PKH or a P2SH address. An output, a change output, a recipient, the output of an unshield, the surplus of an asset lock and the address credited when a shielded identity creation fails are refused without a fee, in check tx and in a block, when they are of either type (`DeprecatedPlatformAddressTypeError`, 10830). Both types stay spendable as inputs, so a balance of at least `min_input_amount` (100,000 credits at protocol version 16) can move to a P2PQKH or a P2PQSH address. A smaller balance on an address of either type cannot be spent from protocol version 16: no input may take less than `min_input_amount`, and the address can no longer be credited up to it. It could only ever be recovered by topping the address up first, which costs more in fees than it recovers, and from protocol version 16 not even that. A wallet migrating should therefore spend each old address's whole balance, with the fee taken from an output, so that no remainder is left behind on it. DPP holds the rule (`validate_credited_address_types`, selected by `deprecated_output_address_types`); every structure validation of a transition that pays to a platform address calls it.
 
 ### The address
 
@@ -171,9 +175,88 @@ A witness that carries an ML-DSA-65 key therefore costs 255,100 credits to check
 
 A spend from a `P2pqkh` address is gated by the switch of the key type its witness names (`KeyTypeMlDsa65`, `KeyTypeSlhDsaSha2128s`), the same switch that gates identity keys of that type. `PlatformAddressSpends` gates spends from P2PKH and P2SH addresses alone, so the ECDSA addresses can be stopped while their credits move to post-quantum ones. See [Emergency Switches](../architecture/emergency-switches.md).
 
+### Key sets: P2PQSH
+
+`P2sh` on Platform only ever means a multisig: there is no script. `P2pqsh` is what replaces it, a threshold and a set of keys:
+
+```
+key_hash = tagged_hash("DASH_PLATFORM_P2PQSH_KEY", key_type || public_key)
+P2pqsh   = tagged_hash("DASH_PLATFORM_P2PQSH", threshold || key_count
+                       || (key_type || key_hash) for each key)
+```
+
+Both are tagged hashes as BIP-340 defines them, like the hash of a `P2pqkh` address, each under a tag of its own. Two vectors, pinned in the tests:
+
+| What is hashed | Hash |
+|---|---|
+| The key hash of an `SLH_DSA_SHA2_128S` public key of 32 bytes `0x09` | `03a8b9c07280e92334f6400293c9456050df5c0286250a70dc8a6c0437cd057f` |
+| The set of threshold 1 with an `ML_DSA_65` key of key hash 32 bytes `0x01` and an `SLH_DSA_SHA2_128S` key of key hash 32 bytes `0x02` | `659c3bde28fefe32627e3732f52083836de8e382f51a7e3def3eeee63d13ce04` |
+
+The address commits to the hash of each key and not to the key, so a spend reveals only the keys that sign it. `AddressKeySet` in `packages/rs-dpp/src/address_funds/address_key_set.rs` is the one place that holds a set to its rules:
+
+- from 1 to `max_p2pqsh_keys` keys (16, in `SystemLimits`), and a threshold from 1 to the number of keys;
+- key types `ML_DSA_65` and `SLH_DSA_SHA2_128S` only, so every key that signs is post-quantum;
+- no key twice: the same key type and key hash listed twice would sign twice, so one signer would meet a threshold of two. The keys are not reordered to find one, since their order is part of the address;
+- a largest witness that fits in a state transition (`max_state_transition_size`), so that any `threshold` of its keys can spend the credits sent to the set.
+
+| Set | Allowed | Why |
+|-----|---------|-----|
+| 2 of 3 ML-DSA-65 keys | yes | a multisig |
+| 1 of 2: an ML-DSA-65 key and an SLH-DSA key | yes | a key with a backup of another scheme |
+| 2 of 2: an ML-DSA-65 key and an SLH-DSA key | yes | both schemes are required |
+| any set with an `ECDSA_SECP256K1` key | no | a set holds post-quantum keys only |
+| 2 of 2: the same key twice | no | a key counts once |
+| a set whose largest witness is larger than `max_state_transition_size` | no | some `threshold` of its keys could never spend its credits |
+
+The largest witness of a set is the one in which the `threshold` keys with the largest public key and signature sign and the others are given by their hashes. A threshold promises that any `threshold` keys of the set can spend, so the check is on the costliest of them: a set whose cheapest signers fit and whose costliest do not would strand its credits once one of the cheaper keys is lost. Its size is computed exactly from the sizes of the schemes and the encoding of the witness: a key that signs takes 5,269 bytes for ML-DSA-65 and 7,894 for SLH-DSA-SHA2-128s (its variant and its key type, a byte each, then its public key and its signature, each behind its length), a key that does not sign takes 34 (its variant, its key type and its hash), and the witness adds 2 bytes (its kind and its threshold) and the length of its key list. A witness that verifies has exactly `threshold` keys that sign, and a public key and a signature of each scheme have one size, so no witness of the set that verifies is larger, and the check never refuses a set every witness of which would fit.
+
+The sets the check takes follow `max_state_transition_size`. At 65,535 bytes, its value from protocol version 16:
+
+| Set | Largest witness | Allowed |
+|---|---|---|
+| 12 of 12 ML-DSA-65 keys | 63,231 bytes | yes |
+| 13 of 13 ML-DSA-65 keys | 68,500 bytes | no |
+| 8 of 8 SLH-DSA-SHA2-128s keys | 63,155 bytes | yes |
+| 9 of 9 SLH-DSA-SHA2-128s keys | 71,049 bytes | no |
+| 12 of 13: twelve ML-DSA-65 keys and an SLH-DSA-SHA2-128s key | 65,890 bytes | no |
+
+A threshold of up to 12 ML-DSA-65 keys, or up to 8 SLH-DSA-SHA2-128s keys, fits with as many keys as a set holds: 12 of 16 ML-DSA-65 keys is 63,367 bytes and 8 of 16 SLH-DSA-SHA2-128s keys 63,427. The last set fits when its twelve ML-DSA-65 keys sign (63,265 bytes), but not when one of them is lost and the SLH-DSA-SHA2-128s key signs with the other eleven, so it is refused.
+
+The check is on the witness alone. A set that passes it can still be too large to spend once the rest of a transfer is added, its inputs, its outputs and the witnesses of its other inputs, so a wallet that builds a set leaves room for those.
+
+An address cannot be held to these rules when it is paid, as it is only a hash; it is held to them when it is spent. Credits paid to the hash of a set that breaks them cannot be spent, as with a `P2sh` address of a script Platform does not take. A client that derives the address through `AddressKeySet::new` cannot build such a set.
+
+The witness lists every key of the set, in the order the address commits to them:
+
+```rust
+AddressWitness::P2pqsh {
+    threshold: u8,
+    keys: Vec<P2pqshKeyWitness>,
+}
+
+pub enum P2pqshKeyWitness {
+    Hash { key_type: KeyType, key_hash: Bytes32 },                                // does not sign
+    Signature { key_type: KeyType, public_key: BinaryData, signature: BinaryData }, // signs
+}
+```
+
+It verifies when the set is within the rules, the threshold and the keys hash to the address, and exactly `threshold` keys sign with valid signatures.
+
+A key of a set signs the signable bytes under a context string that names the set, as the context string of its scheme:
+
+```
+context = "DASH_PLATFORM_ADDRESS_SET" || P2pqsh     57 bytes, within the 255 of FIPS 204 and FIPS 205
+```
+
+where `P2pqsh` is the 32-byte hash of the address. A signature made for a set is therefore not a witness of the `P2pqkh` address of the same key, nor a signature for another set holding the key, and a witness of that address is not a signature for a set. Without the first, a co-signer who builds a transition that also spends from a signer's own address could reuse the signature it was handed. Without the second, a key held by two sets that are both inputs of one transition would sign for both with one signature. `AddressKeySet::sign` and `AddressKeySet::verify_signature` take the hash of the address, and `AddressWitness::p2pqsh_from_keys` computes it from the threshold and the keys it is given.
+
+Each signature is charged at the verification fee of its key type, and each revealed key and the set are hashed by their SHA-256 blocks. No hash of the signable bytes is charged: these schemes hash the message themselves. There is no stored key for a set: its witness is checked from the transition alone.
+
+A spend from a `P2pqsh` address is gated by the emergency switch of the key type of each key that signs it. A key that does not sign gates nothing, so a set with a backup key of another scheme spends through the backup while the first scheme is switched off.
+
 ### Before protocol version 16
 
-A transition that names a `P2pqkh` address, as an input or as anything it pays to, or that carries one of the two witnesses, is not active before protocol version 16 (`StateTransition::active_version_range`): it is refused while it is decoded, without a fee, as software that predates the address type refuses bytes it cannot decode. That is also what keeps the address type out of state before 16.
+A transition that names a `P2pqkh` or a `P2pqsh` address, as an input or as anything it pays to, or that carries a witness of one, is not active before protocol version 16 (`StateTransition::active_version_range`): it is refused while it is decoded, without a fee, as software that predates the address type refuses bytes it cannot decode. That is also what keeps the address type out of state before 16.
 
 ## OrchardAddress
 
@@ -246,6 +329,7 @@ pub enum AddressWitness {
     },
     P2pqkh { /* ... */ },          // protocol version 16, see Post-Quantum Addresses
     P2pqkhStoredKey { /* ... */ }, // protocol version 16
+    P2pqsh { /* ... */ },          // protocol version 16
 }
 ```
 
@@ -450,8 +534,8 @@ The nullifier is stored alongside the note (rather than separately) specifically
 - Always bind transparent fields into the platform sighash. Forgetting to include the output address in an unshield transition would be a critical vulnerability.
 
 **Do not:**
-- Mix up Bech32m type bytes (`0xb0`, `0x80`, `0x00`, `0x10`) with bincode variant bytes (`0x00`, `0x01`, `0x02`). They serve different purposes and are not interchangeable, and `0x00` appears in both with a different meaning.
-- Assume an address is 21 bytes. A P2PQKH address is 33. Read bytes from outside with `from_bytes_exact()`.
+- Mix up Bech32m type bytes (`0xb0`, `0x80`, `0x00`, `0xd8`, `0x10`) with bincode variant bytes (`0x00`, `0x01`, `0x02`, `0x03`). They serve different purposes and are not interchangeable, and `0x00` appears in both with a different meaning.
+- Assume an address is 21 bytes. A P2PQKH or a P2PQSH address is 33. Read bytes from outside with `from_bytes_exact()`.
 - Sign a P2PQKH witness under another context string than its form's, or reuse a signature made for one form in another. It will not verify.
 - Assume Orchard addresses are interoperable with Zcash. The encoding differs (no F4Jumble, no Unified Address wrapper).
 - Use non-standard scripts in P2SH addresses. Only bare multisig (`OP_M ... OP_N OP_CHECKMULTISIG`) is supported.

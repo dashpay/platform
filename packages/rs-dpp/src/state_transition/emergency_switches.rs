@@ -31,10 +31,12 @@ impl StateTransition {
     ///   address as an input, and so carries the ECDSA witness that spends from it.
     /// - the switch of a key type: a transition signed with an identity key of that type
     ///   (`signing_key_type`), a transition that adds an identity key of that type, and a
-    ///   transition that spends from a `P2pqkh` platform address with a key of that type. A
-    ///   `P2pqkh` witness names its key type in both of its forms, so the switch is known
-    ///   without reading the stored key. `PlatformAddressSpends` does not gate such a spend:
-    ///   turning the ECDSA addresses off must not also stop the addresses they move to.
+    ///   transition that spends from a `P2pqkh` or a `P2pqsh` platform address with a
+    ///   post-quantum key of that type. A `P2pqkh` witness names its key type in both of its
+    ///   forms, so the switch is known without reading the stored key. A `P2pqsh` witness
+    ///   names the type of each key that signs, and the switch of each of them gates the
+    ///   spend. `PlatformAddressSpends` does not gate such a spend: turning the ECDSA
+    ///   addresses off must not also stop the addresses they move to.
     /// - `ShieldedPools`: a transition that carries a shielded bundle, for the credit pool or
     ///   for a token's pool, whichever way the value moves.
     /// - `AssetLockFunding`: a transition funded by an asset lock, whatever the credits it
@@ -77,15 +79,16 @@ impl StateTransition {
                     PlatformAddress::P2pkh(_) | PlatformAddress::P2sh(_) => {
                         switches.insert(EmergencySwitch::PlatformAddressSpends);
                     }
-                    // Gated by the switch of the key type its witness names, below.
-                    PlatformAddress::P2pqkh(_) => {}
+                    // Gated by the switches of the post-quantum key types that sign its
+                    // witness, below.
+                    PlatformAddress::P2pqkh(_) | PlatformAddress::P2pqsh(_) => {}
                 }
             }
         }
         switches.extend(
             self.address_witnesses()
                 .iter()
-                .filter_map(AddressWitness::p2pqkh_key_type)
+                .flat_map(AddressWitness::post_quantum_signing_key_types)
                 .map(EmergencySwitch::for_key_type),
         );
         if self.transfers_credits_to_core() {
@@ -276,7 +279,7 @@ impl StateTransition {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::address_funds::PlatformAddress;
+    use crate::address_funds::{P2pqshKeyWitness, PlatformAddress};
     use crate::state_transition::address_funding_from_asset_lock_transition::v0::AddressFundingFromAssetLockTransitionV0;
     use crate::state_transition::address_funding_from_asset_lock_transition::AddressFundingFromAssetLockTransition;
     use crate::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
@@ -298,6 +301,7 @@ mod tests {
     use crate::state_transition::masternode_vote_transition::MasternodeVoteTransition;
     use crate::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
     use crate::voting::votes::emergency_switch_vote::EmergencySwitchVote;
+    use platform_value::Bytes32;
     use platform_version::version::PlatformVersion;
 
     fn switches(
@@ -652,6 +656,77 @@ mod tests {
         assert_eq!(
             switches(&paying, None),
             vec![EmergencySwitch::PlatformAddressSpends]
+        );
+    }
+
+    /// A spend from a `P2pqsh` address is gated by the switch of the key type of each key that
+    /// signs it. A key of the set that does not sign gates nothing, so a set with a backup key
+    /// of another scheme spends through the backup while the first scheme is off.
+    #[test]
+    fn should_gate_a_spend_from_a_p2pqsh_address_by_the_keys_that_sign() {
+        let signing = |key_type| P2pqshKeyWitness::Signature {
+            key_type,
+            public_key: vec![].into(),
+            signature: vec![].into(),
+        };
+        let not_signing = |key_type| P2pqshKeyWitness::Hash {
+            key_type,
+            key_hash: Bytes32::new([1; 32]),
+        };
+        let spend = |keys: Vec<P2pqshKeyWitness>| {
+            StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(
+                AddressFundsTransferTransitionV0 {
+                    inputs: [(PlatformAddress::P2pqsh([1; 32]), (1, 1000))].into(),
+                    input_witnesses: vec![AddressWitness::P2pqsh { threshold: 1, keys }],
+                    ..Default::default()
+                },
+            ))
+        };
+        // A key with a backup of another scheme, spent with each.
+        assert_eq!(
+            switches(
+                &spend(vec![
+                    signing(KeyType::ML_DSA_65),
+                    not_signing(KeyType::SLH_DSA_SHA2_128S)
+                ]),
+                None
+            ),
+            vec![EmergencySwitch::KeyTypeMlDsa65]
+        );
+        assert_eq!(
+            switches(
+                &spend(vec![
+                    not_signing(KeyType::ML_DSA_65),
+                    signing(KeyType::SLH_DSA_SHA2_128S)
+                ]),
+                None
+            ),
+            vec![EmergencySwitch::KeyTypeSlhDsaSha2128s]
+        );
+        // A key of each scheme, both signing: the switch of each gates the spend.
+        assert_eq!(
+            switches(
+                &spend(vec![
+                    signing(KeyType::ML_DSA_65),
+                    signing(KeyType::SLH_DSA_SHA2_128S)
+                ]),
+                None
+            ),
+            vec![
+                EmergencySwitch::KeyTypeMlDsa65,
+                EmergencySwitch::KeyTypeSlhDsaSha2128s
+            ]
+        );
+        // A key of a type a set may not hold adds no switch: the witness does not verify.
+        assert_eq!(
+            switches(
+                &spend(vec![
+                    signing(KeyType::ECDSA_SECP256K1),
+                    signing(KeyType::ML_DSA_65)
+                ]),
+                None
+            ),
+            vec![EmergencySwitch::KeyTypeMlDsa65]
         );
     }
 

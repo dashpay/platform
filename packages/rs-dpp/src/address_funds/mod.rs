@@ -1,4 +1,6 @@
+mod address_key_set;
 mod address_public_key;
+mod credited_address_types;
 pub mod fee_strategy;
 #[cfg(feature = "shielded-client")]
 mod orchard_address;
@@ -8,7 +10,9 @@ pub mod serde_helpers;
 mod witness;
 mod witness_verification_operations;
 
+pub use address_key_set::*;
 pub use address_public_key::*;
+pub use credited_address_types::*;
 pub use fee_strategy::*;
 #[cfg(feature = "shielded-client")]
 pub use orchard_address::*;

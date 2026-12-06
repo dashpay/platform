@@ -13,7 +13,8 @@ use crate::platform_types::state_transitions_processing_result::StateTransitions
 use crate::rpc::core::MockCoreRPCLike;
 use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
 use dpp::address_funds::{
-    AddressPublicKey, AddressWitness, OrchardAddress, P2pqkhWitnessForm, PlatformAddress,
+    AddressKeySet, AddressKeySetKey, AddressPublicKey, AddressWitness, OrchardAddress,
+    P2pqkhWitnessForm, P2pqshSigningKey, PlatformAddress,
 };
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::ConsensusError;
@@ -41,6 +42,7 @@ use grovedb_commitment_tree::{
     Anchor, Authorized as OrchardAuthorized, Builder, Bundle, BundleType, DashMemo,
     Flags as OrchardFlags, FullViewingKey, NoteValue, ProvingKey, Scope, SpendingKey,
 };
+use platform_version::version::feature_initial_protocol_versions::POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION;
 use platform_version::version::PlatformVersion;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -84,9 +86,19 @@ pub struct P2pqkhKeyEntry {
     pub witness_form: P2pqkhWitnessForm,
 }
 
-/// A test signer that can sign for P2PKH, P2SH multisig and P2PQKH addresses
+/// A P2PQSH key set: its threshold, the key type and the 32 byte private key of each key,
+/// and which of the keys sign the witnesses the signer makes for it
+#[derive(Debug, Clone)]
+pub struct P2pqshEntry {
+    pub threshold: u8,
+    pub keys: Vec<(KeyType, [u8; 32])>,
+    pub signers: Vec<usize>,
+}
+
+/// A test signer that can sign for P2PKH, P2SH multisig, P2PQKH and P2PQSH addresses
 #[derive(Debug, Default)]
 pub struct TestAddressSigner {
+    pub p2pqsh_entries: HashMap<[u8; 32], P2pqshEntry>,
     pub p2pkh_keys: HashMap<[u8; 20], P2pkhKeyEntry>,
     pub p2sh_entries: HashMap<[u8; 20], P2shMultisigEntry>,
     pub p2pqkh_keys: HashMap<[u8; 32], P2pqkhKeyEntry>,
@@ -200,6 +212,46 @@ impl TestAddressSigner {
             .expect("expected a P2PQKH key for the address");
         AddressPublicKey::from_private_key(entry.key_type, &entry.private_key)
             .expect("expected a public key")
+    }
+
+    /// Adds the P2PQSH address of the set of `threshold` and `keys`, each a key type and a
+    /// seed. Its witnesses are signed by the first `threshold` keys, until
+    /// [`Self::set_p2pqsh_signers`] says otherwise.
+    pub fn add_p2pqsh(&mut self, threshold: u8, keys: &[(KeyType, [u8; 32])]) -> PlatformAddress {
+        let set_keys = keys
+            .iter()
+            .map(|(key_type, seed)| {
+                let public_key = AddressKeySet::public_key_from_private_key(*key_type, seed)
+                    .expect("expected a key type a set may hold");
+                AddressKeySetKey {
+                    key_type: *key_type,
+                    key_hash: AddressKeySet::key_hash(*key_type, &public_key)
+                        .expect("expected a key hash"),
+                }
+            })
+            .collect();
+        let key_set = AddressKeySet::new(threshold, set_keys, PlatformVersion::latest())
+            .expect("expected a set an address can be spent from");
+        self.p2pqsh_entries.insert(
+            key_set.hash(),
+            P2pqshEntry {
+                threshold,
+                keys: keys.to_vec(),
+                signers: (0..usize::from(threshold)).collect(),
+            },
+        );
+        key_set.address()
+    }
+
+    /// Sets which keys of a P2PQSH set sign the witnesses this signer makes from now on.
+    pub fn set_p2pqsh_signers(&mut self, address: &PlatformAddress, signers: &[usize]) {
+        let PlatformAddress::P2pqsh(hash) = address else {
+            panic!("expected a P2PQSH address");
+        };
+        self.p2pqsh_entries
+            .get_mut(hash)
+            .expect("expected a P2PQSH key set for the address")
+            .signers = signers.to_vec();
     }
 
     fn p2pqkh_entry(&self, hash: &[u8; 32]) -> Result<&P2pqkhKeyEntry, ProtocolError> {
@@ -345,6 +397,9 @@ impl Signer<PlatformAddress> for TestAddressSigner {
                 )
                 .map(BinaryData::new)
             }
+            PlatformAddress::P2pqsh(_) => Err(ProtocolError::Generic(
+                "a P2PQSH key set signs through sign_create_witness".to_string(),
+            )),
         }
     }
 
@@ -411,6 +466,35 @@ impl Signer<PlatformAddress> for TestAddressSigner {
                     }
                 }
             }
+            PlatformAddress::P2pqsh(hash) => {
+                let entry = self.p2pqsh_entries.get(hash).ok_or_else(|| {
+                    ProtocolError::Generic(format!(
+                        "No P2PQSH key set found for address hash {}",
+                        hex::encode(hash)
+                    ))
+                })?;
+                let public_keys = entry
+                    .keys
+                    .iter()
+                    .map(|(key_type, seed)| {
+                        AddressKeySet::public_key_from_private_key(*key_type, seed)
+                    })
+                    .collect::<Result<Vec<_>, ProtocolError>>()?;
+                let keys: Vec<(KeyType, P2pqshSigningKey)> = entry
+                    .keys
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (key_type, seed))| {
+                        let key = if entry.signers.contains(&index) {
+                            P2pqshSigningKey::PrivateKey(seed)
+                        } else {
+                            P2pqshSigningKey::PublicKey(&public_keys[index])
+                        };
+                        (*key_type, key)
+                    })
+                    .collect();
+                AddressWitness::p2pqsh_from_keys(entry.threshold, &keys, data)
+            }
         }
     }
 
@@ -419,6 +503,7 @@ impl Signer<PlatformAddress> for TestAddressSigner {
             PlatformAddress::P2pkh(hash) => self.p2pkh_keys.contains_key(hash),
             PlatformAddress::P2sh(hash) => self.p2sh_entries.contains_key(hash),
             PlatformAddress::P2pqkh(hash) => self.p2pqkh_keys.contains_key(hash),
+            PlatformAddress::P2pqsh(hash) => self.p2pqsh_entries.contains_key(hash),
         }
     }
 }
@@ -433,6 +518,28 @@ pub fn create_platform_address(seed: u8) -> PlatformAddress {
     hash[0] = seed;
     hash[19] = seed;
     PlatformAddress::P2pkh(hash)
+}
+
+/// A P2PQKH address from a seed, for an output that is never spent. From protocol version 16
+/// a transition may not credit a P2PKH or a P2SH address, so an output is of this type.
+pub fn create_p2pqkh_address(seed: u8) -> PlatformAddress {
+    let mut hash = [0u8; 32];
+    hash[0] = seed;
+    hash[31] = seed;
+    PlatformAddress::P2pqkh(hash)
+}
+
+/// An address a transition may credit at `platform_version`, from a seed, for an output that is
+/// never spent: a P2PQKH address from the version the post-quantum address types exist from,
+/// where a P2PKH address may no longer be credited, and a P2PKH address before it, where a
+/// P2PQKH address is not active yet.
+pub fn create_output_address_for(seed: u8, platform_version: &PlatformVersion) -> PlatformAddress {
+    if platform_version.protocol_version >= POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION
+    {
+        create_p2pqkh_address(seed)
+    } else {
+        create_platform_address(seed)
+    }
 }
 
 /// Helper function to create a dummy P2PKH witness for testing structure validation

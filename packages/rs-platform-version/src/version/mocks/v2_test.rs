@@ -726,6 +726,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_choose_first_candidates: 1_000, // read only by document reference validation 0 at v14
         max_rekey_batch_moves: None,
         max_history_migration_batch_operations: None,
+        max_p2pqsh_keys: None, // read only from protocol version 16
     },
     consensus: ConsensusVersions {
         tenderdash_consensus_version: 0,

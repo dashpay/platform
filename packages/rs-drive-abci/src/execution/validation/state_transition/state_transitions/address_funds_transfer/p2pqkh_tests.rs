@@ -463,13 +463,14 @@ async fn should_pay_a_p2pqkh_address_from_a_p2pkh_address_and_spend_it_on() {
     apply(&platform, funding);
     assert_eq!(balance_and_nonce(&platform, &p2pqkh), Some((0, paid)));
 
-    // And back, the two address types side by side as inputs of one transfer.
-    let back = PlatformAddress::P2pkh([9; 20]);
+    // And on, the two address types side by side as inputs of one transfer. The P2PKH
+    // address stays spendable, though it may no longer be paid to.
+    let onward = PlatformAddress::P2pqkh([9; 32]);
     apply(
         &platform,
-        transfer(&signer, &[(p2pkh, 2), (p2pqkh, 1)], back).await,
+        transfer(&signer, &[(p2pkh, 2), (p2pqkh, 1)], onward).await,
     );
-    assert_eq!(balance_and_nonce(&platform, &back), Some((0, 2 * AMOUNT)));
+    assert_eq!(balance_and_nonce(&platform, &onward), Some((0, 2 * AMOUNT)));
     assert_eq!(
         balance_and_nonce(&platform, &p2pqkh),
         Some((1, paid - AMOUNT))

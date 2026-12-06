@@ -54,6 +54,20 @@ describe('PlatformAddress', () => {
         .to.deep.equal(Array.from(p2pqkhBytes));
     });
 
+    it('should create P2PQSH address from bytes', () => {
+      // Storage format: 0x03 = P2PQSH variant index, followed by a 32-byte hash
+      const p2pqshBytes = new Uint8Array(33).fill(7);
+      p2pqshBytes[0] = 0x03;
+      const addr = wasm.PlatformAddress.fromBytes(p2pqshBytes);
+      expect(addr.addressType).to.equal('P2PQSH');
+      expect(addr.isP2pqsh).to.be.true();
+      expect(addr.isP2pqkh).to.be.false();
+      expect(addr.hash().length).to.equal(32);
+      expect(addr.toBech32m('mainnet').startsWith('dash1m')).to.be.true();
+      const parsed = wasm.PlatformAddress.fromBech32m(addr.toBech32m('testnet'));
+      expect(Array.from(parsed.toBytes())).to.deep.equal(Array.from(p2pqshBytes));
+    });
+
     it('should reject bytes that are not the length of their address type', () => {
       // 33 bytes under the P2PKH variant index would decode to a P2PKH address of the
       // first 21, and a P2PQKH variant index needs its 32-byte hash
@@ -69,9 +83,9 @@ describe('PlatformAddress', () => {
     });
 
     it('should reject invalid address type', () => {
-      // 0x03 is not a valid variant index (0x00, 0x01 and 0x02 are)
+      // 0x04 is not a valid variant index (0x00 to 0x03 are)
       const invalidBytes = new Uint8Array([
-        0x03, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+        0x04, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
       ]);
       try {
         wasm.PlatformAddress.fromBytes(invalidBytes);

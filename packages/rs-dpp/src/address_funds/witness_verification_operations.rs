@@ -60,6 +60,16 @@ impl AddressWitnessVerificationOperations {
         Self::default()
     }
 
+    /// Counts one signature of a key of a `P2pqsh` set, by its key type. The keys of a set
+    /// sign the signable bytes as they are, so no hash of the message is counted.
+    pub(crate) fn count_key_set_signature(&mut self, key_type: KeyType) {
+        let count = self
+            .keyed_signature_verifications
+            .entry(key_type)
+            .or_default();
+        *count = count.saturating_add(1);
+    }
+
     /// Operations for a single P2PKH witness verification
     ///
     /// # Arguments

@@ -1,4 +1,4 @@
-use crate::address_funds::{AddressPublicKey, P2pqkhWitnessForm};
+use crate::address_funds::{AddressKeySet, AddressKeySetKey, AddressPublicKey, P2pqkhWitnessForm};
 use crate::identity::KeyType;
 #[cfg(feature = "json-conversion")]
 use crate::serialization::json_safe_fields;
@@ -10,8 +10,9 @@ use crate::ProtocolError;
 use bincode::de::BorrowDecoder;
 use bincode::enc::Encoder;
 use bincode::error::{DecodeError, EncodeError};
-use bincode::Encode;
-use platform_value::BinaryData;
+use bincode::{Decode, DecodeUntrusted, Encode};
+use core::fmt;
+use platform_value::{BinaryData, Bytes32};
 use platform_version::version::feature_initial_protocol_versions::{
     ADDRESS_FUNDS_INITIAL_PROTOCOL_VERSION,
     POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION,
@@ -19,10 +20,69 @@ use platform_version::version::feature_initial_protocol_versions::{
 use platform_version::version::ProtocolVersion;
 #[cfg(feature = "serde-conversion")]
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 /// Maximum number of entries in a P2SH signatures vector.
 /// This is 16 (max keys from OP_PUSHNUM_16) + 1 (CHECKMULTISIG dummy byte).
 pub const MAX_P2SH_SIGNATURES: usize = 17;
+
+/// One key of the set a `P2pqsh` witness spends from, as the witness hands it in.
+///
+/// A witness lists every key of the set, in the order the address commits to them. A key that
+/// signs gives its public key and its signature; a key that does not gives the hash of its
+/// public key, so its key is not revealed.
+///
+/// Wire shape (internally tagged on `$type`, camelCase fields):
+///   `{ "$type": "hash", "keyType": <number>, "keyHash": <Bytes32> }`
+///   `{ "$type": "signature", "keyType": <number>, "publicKey": <BinaryData>, "signature": <BinaryData> }`
+#[cfg_attr(feature = "json-conversion", json_safe_fields)]
+#[derive(Debug, Clone, PartialEq, Ord, PartialOrd, Eq, Encode, Decode, DecodeUntrusted)]
+#[cfg_attr(
+    feature = "serde-conversion",
+    derive(Serialize, Deserialize),
+    serde(tag = "$type")
+)]
+pub enum P2pqshKeyWitness {
+    /// A key of the set that does not sign this spend
+    #[cfg_attr(feature = "serde-conversion", serde(rename = "hash"))]
+    Hash {
+        /// The type of the key
+        #[cfg_attr(feature = "serde-conversion", serde(rename = "keyType"))]
+        key_type: KeyType,
+        /// The hash of its public key (`AddressKeySet::key_hash`)
+        #[cfg_attr(feature = "serde-conversion", serde(rename = "keyHash"))]
+        key_hash: Bytes32,
+    },
+    /// A key of the set that signs this spend
+    #[cfg_attr(feature = "serde-conversion", serde(rename = "signature"))]
+    Signature {
+        /// The type of the key
+        #[cfg_attr(feature = "serde-conversion", serde(rename = "keyType"))]
+        key_type: KeyType,
+        /// The encoded public key
+        #[cfg_attr(feature = "serde-conversion", serde(rename = "publicKey"))]
+        public_key: BinaryData,
+        /// The signature over the signable bytes, under the context string that names the
+        /// set: `P2PQSH_SIGNING_CONTEXT` followed by the hash of its address
+        /// (`AddressKeySet::sign`)
+        signature: BinaryData,
+    },
+}
+
+impl P2pqshKeyWitness {
+    /// The type of the key.
+    pub fn key_type(&self) -> KeyType {
+        match self {
+            P2pqshKeyWitness::Hash { key_type, .. }
+            | P2pqshKeyWitness::Signature { key_type, .. } => *key_type,
+        }
+    }
+
+    /// Whether the key signs the spend.
+    pub fn signs(&self) -> bool {
+        matches!(self, P2pqshKeyWitness::Signature { .. })
+    }
+}
 
 /// The input witness data required to spend from a PlatformAddress.
 ///
@@ -33,6 +93,7 @@ pub const MAX_P2SH_SIGNATURES: usize = 17;
 ///   `{ "$type": "p2sh", "signatures": [<BinaryData>, ...], "redeemScript": <BinaryData> }`
 ///   `{ "$type": "p2pqkh", "keyType": <number>, "publicKey": <BinaryData>, "signature": <BinaryData>, "storePublicKey": <bool> }`
 ///   `{ "$type": "p2pqkhStoredKey", "keyType": <number>, "signature": <BinaryData> }`
+///   `{ "$type": "p2pqsh", "threshold": <number>, "keys": [<P2pqshKeyWitness>, ...] }`
 ///
 /// Note: `MAX_P2SH_SIGNATURES` is enforced by the bincode `Decode` path (the
 /// load-bearing wire format). The serde JSON/Value deserialize path does not
@@ -111,6 +172,20 @@ pub enum AddressWitness {
         /// The signature over the signable bytes, under the context string of the form
         signature: BinaryData,
     },
+    /// P2PQSH witness: the key set and the signatures of `threshold` of its keys (protocol
+    /// version 16)
+    ///
+    /// Used for spending from a pay-to-post-quantum-script-hash address, the hash of a
+    /// threshold and a set of keys. The witness lists every key of the set in the order the
+    /// address commits to them: the threshold and the keys hash to the address, and exactly
+    /// `threshold` of the keys sign.
+    #[cfg_attr(feature = "serde-conversion", serde(rename = "p2pqsh"))]
+    P2pqsh {
+        /// The number of keys that sign
+        threshold: u8,
+        /// Every key of the set, each with its signature or with the hash of its public key
+        keys: Vec<P2pqshKeyWitness>,
+    },
 }
 
 impl Encode for AddressWitness {
@@ -147,6 +222,11 @@ impl Encode for AddressWitness {
                 3u8.encode(encoder)?;
                 key_type.encode(encoder)?;
                 signature.encode(encoder)?;
+            }
+            AddressWitness::P2pqsh { threshold, keys } => {
+                4u8.encode(encoder)?;
+                threshold.encode(encoder)?;
+                keys.encode(encoder)?;
             }
         }
         Ok(())
@@ -200,6 +280,11 @@ macro_rules! impl_address_witness_decode {
                             key_type,
                             signature,
                         })
+                    }
+                    4 => {
+                        let threshold = u8::$method(decoder)?;
+                        let keys = Vec::<P2pqshKeyWitness>::$method(decoder)?;
+                        Ok(AddressWitness::P2pqsh { threshold, keys })
                     }
                     _ => Err(DecodeError::OtherString(format!(
                         "Invalid AddressWitness discriminant: {}",
@@ -259,10 +344,41 @@ impl<'de, C> bincode::BorrowDecode<'de, C> for AddressWitness {
                     signature,
                 })
             }
+            4 => {
+                let threshold = u8::borrow_decode(decoder)?;
+                let keys = Vec::<P2pqshKeyWitness>::borrow_decode(decoder)?;
+                Ok(AddressWitness::P2pqsh { threshold, keys })
+            }
             _ => Err(DecodeError::OtherString(format!(
                 "Invalid AddressWitness discriminant: {}",
                 discriminant
             ))),
+        }
+    }
+}
+
+/// What the builder of a `P2pqsh` witness holds of one key of the set
+/// ([`AddressWitness::p2pqsh_from_keys`]).
+///
+/// Its `Debug` form does not print a private key: `PrivateKey(<redacted>)`.
+#[derive(Clone, Copy)]
+pub enum P2pqshSigningKey<'a> {
+    /// The 32 byte private key of a key that signs
+    PrivateKey(&'a [u8]),
+    /// The encoded public key of a key that does not sign
+    PublicKey(&'a [u8]),
+}
+
+impl fmt::Debug for P2pqshSigningKey<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            P2pqshSigningKey::PrivateKey(_) => f
+                .debug_tuple("PrivateKey")
+                .field(&format_args!("<redacted>"))
+                .finish(),
+            P2pqshSigningKey::PublicKey(public_key) => {
+                f.debug_tuple("PublicKey").field(public_key).finish()
+            }
         }
     }
 }
@@ -312,6 +428,29 @@ impl AddressWitness {
                 data.push(*key_type as u8);
                 data.extend_from_slice(signature.as_slice());
             }
+            AddressWitness::P2pqsh { threshold, keys } => {
+                data.push(4u8);
+                data.push(*threshold);
+                for key in keys {
+                    match key {
+                        P2pqshKeyWitness::Hash { key_type, key_hash } => {
+                            data.push(0u8);
+                            data.push(*key_type as u8);
+                            data.extend_from_slice(key_hash.as_slice());
+                        }
+                        P2pqshKeyWitness::Signature {
+                            key_type,
+                            public_key,
+                            signature,
+                        } => {
+                            data.push(1u8);
+                            data.push(*key_type as u8);
+                            data.extend_from_slice(public_key.as_slice());
+                            data.extend_from_slice(signature.as_slice());
+                        }
+                    }
+                }
+            }
         }
 
         BASE64_STANDARD.encode(&data)
@@ -322,13 +461,15 @@ impl AddressWitness {
         match self {
             AddressWitness::P2pkh { .. }
             | AddressWitness::P2pqkh { .. }
-            | AddressWitness::P2pqkhStoredKey { .. } => None,
+            | AddressWitness::P2pqkhStoredKey { .. }
+            | AddressWitness::P2pqsh { .. } => None,
             AddressWitness::P2sh { redeem_script, .. } => Some(redeem_script),
         }
     }
 
     /// The protocol version the kind of witness exists from: 11, with platform addresses, for
-    /// the two kinds they started with, and 16 for the two that spend from a `P2pqkh` address.
+    /// the two kinds they started with, and 16 for those that spend from a `P2pqkh` or a
+    /// `P2pqsh` address.
     /// A transition that carries one is not active before it. The match is exhaustive on
     /// purpose: a kind added later does not compile until it says when it starts.
     pub fn initial_protocol_version(&self) -> ProtocolVersion {
@@ -336,9 +477,42 @@ impl AddressWitness {
             AddressWitness::P2pkh { .. } | AddressWitness::P2sh { .. } => {
                 ADDRESS_FUNDS_INITIAL_PROTOCOL_VERSION
             }
-            AddressWitness::P2pqkh { .. } | AddressWitness::P2pqkhStoredKey { .. } => {
+            AddressWitness::P2pqkh { .. }
+            | AddressWitness::P2pqkhStoredKey { .. }
+            | AddressWitness::P2pqsh { .. } => {
                 POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION
             }
+        }
+    }
+
+    /// The name of the kind of witness, by the address type it spends from: "P2pkh", "P2sh",
+    /// "P2pqkh" (for both forms) or "P2pqsh".
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            AddressWitness::P2pkh { .. } => "P2pkh",
+            AddressWitness::P2sh { .. } => "P2sh",
+            AddressWitness::P2pqkh { .. } | AddressWitness::P2pqkhStoredKey { .. } => "P2pqkh",
+            AddressWitness::P2pqsh { .. } => "P2pqsh",
+        }
+    }
+
+    /// The post-quantum key types that sign this witness: the key type a `P2pqkh` witness
+    /// names, in either form, and the type of each key of a `P2pqsh` witness that signs.
+    /// Empty for a witness of the earlier address types, which are signed with ECDSA keys
+    /// alone. The emergency switch of each of these key types gates the spend.
+    ///
+    /// A key of a `P2pqsh` witness of a type a set may not hold is not listed: the witness
+    /// does not verify.
+    pub fn post_quantum_signing_key_types(&self) -> Vec<KeyType> {
+        match self {
+            AddressWitness::P2pkh { .. } | AddressWitness::P2sh { .. } => Vec::new(),
+            AddressWitness::P2pqkh { key_type, .. }
+            | AddressWitness::P2pqkhStoredKey { key_type, .. } => vec![*key_type],
+            AddressWitness::P2pqsh { keys, .. } => keys
+                .iter()
+                .filter(|key| key.signs() && AddressKeySet::is_allowed_key_type(key.key_type()))
+                .map(P2pqshKeyWitness::key_type)
+                .collect(),
         }
     }
 
@@ -346,7 +520,9 @@ impl AddressWitness {
     /// witness of the earlier address types, which are signed with ECDSA keys.
     pub fn p2pqkh_key_type(&self) -> Option<KeyType> {
         match self {
-            AddressWitness::P2pkh { .. } | AddressWitness::P2sh { .. } => None,
+            AddressWitness::P2pkh { .. }
+            | AddressWitness::P2sh { .. }
+            | AddressWitness::P2pqsh { .. } => None,
             AddressWitness::P2pqkh { key_type, .. }
             | AddressWitness::P2pqkhStoredKey { key_type, .. } => Some(*key_type),
         }
@@ -356,7 +532,9 @@ impl AddressWitness {
     /// signature is made under. `None` for a witness of the earlier address types.
     pub fn p2pqkh_form(&self) -> Option<P2pqkhWitnessForm> {
         match self {
-            AddressWitness::P2pkh { .. } | AddressWitness::P2sh { .. } => None,
+            AddressWitness::P2pkh { .. }
+            | AddressWitness::P2sh { .. }
+            | AddressWitness::P2pqsh { .. } => None,
             AddressWitness::P2pqkh {
                 store_public_key: false,
                 ..
@@ -395,7 +573,8 @@ impl AddressWitness {
             }
             | AddressWitness::P2pkh { .. }
             | AddressWitness::P2sh { .. }
-            | AddressWitness::P2pqkhStoredKey { .. } => None,
+            | AddressWitness::P2pqkhStoredKey { .. }
+            | AddressWitness::P2pqsh { .. } => None,
         }
     }
 
@@ -465,6 +644,78 @@ impl AddressWitness {
             self,
             AddressWitness::P2pqkh { .. } | AddressWitness::P2pqkhStoredKey { .. }
         )
+    }
+
+    /// Returns true if this is a witness of a P2PQSH address
+    pub fn is_p2pqsh(&self) -> bool {
+        matches!(self, AddressWitness::P2pqsh { .. })
+    }
+
+    /// A `P2pqsh` witness for the set of `threshold` and `keys`, signed over `signable_bytes`
+    /// by the keys given with a private key, which must number `threshold`. Each key is its
+    /// key type with either its 32 byte private key, when it signs, or its encoded public
+    /// key, when it does not. Each signature names the set: it is made under the context
+    /// string built from the hash of the set's address (`AddressKeySet::sign`), which is
+    /// computed here from `threshold` and the keys.
+    ///
+    /// # Errors
+    /// As `AddressKeySet::public_key_from_private_key`, `AddressKeySet::key_hash` and
+    /// `AddressKeySet::sign`, and `AddressWitnessError` for more than 255 keys, which have no
+    /// address. The set is not held to its rules here: a witness of a set that breaks them
+    /// does not verify.
+    pub fn p2pqsh_from_keys(
+        threshold: u8,
+        keys: &[(KeyType, P2pqshSigningKey<'_>)],
+        signable_bytes: &[u8],
+    ) -> Result<Self, ProtocolError> {
+        // The public key of each key, and the hash the set commits to it by. The public key of
+        // a key that signs is derived from its private key and goes into the witness; the one
+        // given for a key that does not sign is only hashed, so it is borrowed, not copied.
+        let public_keys = keys
+            .iter()
+            .map(|(key_type, key)| match key {
+                P2pqshSigningKey::PrivateKey(private_key) => {
+                    AddressKeySet::public_key_from_private_key(*key_type, private_key)
+                        .map(Cow::Owned)
+                }
+                P2pqshSigningKey::PublicKey(public_key) => Ok(Cow::Borrowed(*public_key)),
+            })
+            .collect::<Result<Vec<Cow<'_, [u8]>>, ProtocolError>>()?;
+        let set_keys = keys
+            .iter()
+            .zip(&public_keys)
+            .map(|((key_type, _), public_key)| {
+                Ok(AddressKeySetKey {
+                    key_type: *key_type,
+                    key_hash: AddressKeySet::key_hash(*key_type, public_key)?,
+                })
+            })
+            .collect::<Result<Vec<_>, ProtocolError>>()?;
+        let address_hash = AddressKeySet::hash_of_keys(threshold, &set_keys)?;
+        let keys = keys
+            .iter()
+            .zip(public_keys)
+            .zip(&set_keys)
+            .map(|(((key_type, key), public_key), set_key)| match key {
+                // The public key was derived, so it is owned and moves into the witness.
+                P2pqshSigningKey::PrivateKey(private_key) => Ok(P2pqshKeyWitness::Signature {
+                    key_type: *key_type,
+                    public_key: public_key.into_owned().into(),
+                    signature: AddressKeySet::sign(
+                        *key_type,
+                        private_key,
+                        &address_hash,
+                        signable_bytes,
+                    )?
+                    .into(),
+                }),
+                P2pqshSigningKey::PublicKey(_) => Ok(P2pqshKeyWitness::Hash {
+                    key_type: *key_type,
+                    key_hash: Bytes32::new(set_key.key_hash),
+                }),
+            })
+            .collect::<Result<Vec<_>, ProtocolError>>()?;
+        Ok(AddressWitness::P2pqsh { threshold, keys })
     }
 }
 
@@ -989,6 +1240,103 @@ mod tests {
         .is_err());
     }
 
+    // --- P2PQSH witnesses ---
+
+    fn p2pqsh_witness() -> AddressWitness {
+        AddressWitness::P2pqsh {
+            threshold: 1,
+            keys: vec![
+                P2pqshKeyWitness::Hash {
+                    key_type: KeyType::ML_DSA_65,
+                    key_hash: Bytes32::new([0xDD; 32]),
+                },
+                P2pqshKeyWitness::Signature {
+                    key_type: KeyType::SLH_DSA_SHA2_128S,
+                    public_key: BinaryData::new(vec![0xEE; 32]),
+                    signature: BinaryData::new(vec![0xFF; 7856]),
+                },
+            ],
+        }
+    }
+
+    /// The bytes of a P2PQSH witness on the wire: discriminant 4, the threshold, the number
+    /// of keys, and each key as 0 with its key type and hash, or 1 with its key type, its
+    /// public key and its signature, each behind their length.
+    #[test]
+    fn should_encode_the_p2pqsh_witness_as_discriminant_4() {
+        let witness = p2pqsh_witness();
+        let encoded = bincode::encode_to_vec(&witness, config::standard()).unwrap();
+        let mut expected = vec![4u8, 1, 2];
+        expected.extend_from_slice(&[0, 5]);
+        expected.extend_from_slice(&[0xDD; 32]);
+        expected.extend_from_slice(&[1, 8, 32]);
+        expected.extend_from_slice(&[0xEE; 32]);
+        expected.extend_from_slice(&[251, 0xB0, 0x1E]);
+        expected.extend_from_slice(&[0xFF; 7856]);
+        assert_eq!(encoded, expected);
+        let (decoded, read): (AddressWitness, usize) =
+            bincode::decode_from_slice(&encoded, config::standard()).unwrap();
+        assert_eq!(read, encoded.len());
+        assert_eq!(decoded, witness);
+        let (decoded, read): (AddressWitness, usize) =
+            bincode::decode_from_slice_untrusted(&encoded, config::standard()).unwrap();
+        assert_eq!(read, encoded.len());
+        assert_eq!(decoded, witness);
+    }
+
+    #[test]
+    fn should_tell_a_p2pqsh_witness_from_the_others() {
+        let witness = p2pqsh_witness();
+        assert!(witness.is_p2pqsh());
+        assert!(!witness.is_p2pqkh());
+        assert!(!witness.is_p2pkh());
+        assert!(!witness.is_p2sh());
+        assert_eq!(witness.kind_name(), "P2pqsh");
+        assert_eq!(witness.initial_protocol_version(), 16);
+        assert_eq!(witness.redeem_script(), None);
+        assert_eq!(witness.p2pqkh_key_type(), None);
+        assert_eq!(witness.p2pqkh_form(), None);
+        assert!(!witness.uses_stored_public_key());
+        assert_eq!(witness.public_key_to_store(), None);
+        // Only the key that signs names a key type that gates the spend.
+        assert_eq!(
+            witness.post_quantum_signing_key_types(),
+            [KeyType::SLH_DSA_SHA2_128S]
+        );
+        assert_ne!(witness.unique_id(), p2pqkh_stored_key_witness().unique_id());
+
+        assert_eq!(p2pqkh_witness(false).kind_name(), "P2pqkh");
+        assert_eq!(p2pqkh_stored_key_witness().kind_name(), "P2pqkh");
+        assert_eq!(
+            p2pqkh_witness(true).post_quantum_signing_key_types(),
+            [KeyType::ML_DSA_65]
+        );
+        let p2pkh = AddressWitness::P2pkh {
+            signature: BinaryData::new(vec![0x30; 65]),
+        };
+        assert_eq!(p2pkh.kind_name(), "P2pkh");
+        assert!(p2pkh.post_quantum_signing_key_types().is_empty());
+    }
+
+    /// A private key handed to the builder of a witness is not printed by `Debug`, in any of
+    /// its forms; a public key is.
+    #[test]
+    fn should_not_print_a_private_key_in_debug() {
+        let private_key: [u8; 32] = core::array::from_fn(|index| 200 + index as u8);
+        let signing_key = P2pqshSigningKey::PrivateKey(&private_key);
+        assert_eq!(format!("{signing_key:?}"), "PrivateKey(<redacted>)");
+        assert_eq!(format!("{signing_key:x?}"), "PrivateKey(<redacted>)");
+        let pretty = format!("{signing_key:#?}");
+        assert!(pretty.starts_with("PrivateKey("), "{pretty}");
+        assert!(pretty.contains("<redacted>"), "{pretty}");
+        // `Debug` writes a byte as a number, and the pretty form has none.
+        assert!(!pretty.chars().any(|c| c.is_ascii_digit()), "{pretty}");
+        assert_eq!(
+            format!("{:?}", P2pqshSigningKey::PublicKey(&[1, 2, 3])),
+            "PublicKey([1, 2, 3])"
+        );
+    }
+
     #[test]
     fn should_tell_the_p2pqkh_witness_forms_apart() {
         let carrying = p2pqkh_witness(false);
@@ -1159,6 +1507,56 @@ mod json_convertible_tests {
             })
         );
         let recovered = AddressWitness::from_json(json).expect("from_json");
+        assert_eq!(original, recovered);
+    }
+
+    #[test]
+    fn json_round_trip_p2pqsh_with_full_wire_shape() {
+        use crate::address_funds::P2pqshKeyWitness;
+        use crate::identity::KeyType;
+        use crate::serialization::JsonConvertible;
+        use platform_value::Bytes32;
+        let original = AddressWitness::P2pqsh {
+            threshold: 1,
+            keys: vec![
+                P2pqshKeyWitness::Hash {
+                    key_type: KeyType::ML_DSA_65,
+                    key_hash: Bytes32::new([0xf6; 32]),
+                },
+                P2pqshKeyWitness::Signature {
+                    key_type: KeyType::SLH_DSA_SHA2_128S,
+                    public_key: BinaryData::new(vec![0xd4; 3]),
+                    signature: BinaryData::new(vec![0xe5; 3]),
+                },
+            ],
+        };
+        let json = original.to_json().expect("to_json");
+        assert_eq!(
+            json,
+            json!({
+                "$type": "p2pqsh",
+                "threshold": 1,
+                "keys": [
+                    {
+                        "$type": "hash",
+                        "keyType": 5,
+                        "keyHash": "9vb29vb29vb29vb29vb29vb29vb29vb29vb29vb29vY=",
+                    },
+                    {
+                        "$type": "signature",
+                        "keyType": 8,
+                        "publicKey": "1NTU",
+                        "signature": "5eXl",
+                    },
+                ],
+            })
+        );
+        let recovered = AddressWitness::from_json(json).expect("from_json");
+        assert_eq!(original, recovered);
+
+        use crate::serialization::ValueConvertible;
+        let value = original.to_object().expect("to_object");
+        let recovered = AddressWitness::from_object(value).expect("from_object");
         assert_eq!(original, recovered);
     }
 
