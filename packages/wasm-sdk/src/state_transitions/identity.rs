@@ -10,7 +10,7 @@ use crate::settings::PutSettingsInput;
 use dash_sdk::dpp::identity::accessors::IdentityGettersV0;
 use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dash_sdk::dpp::identity::signer::Signer;
-use dash_sdk::dpp::identity::{Identity, IdentityPublicKey, KeyID, Purpose, SecurityLevel};
+use dash_sdk::dpp::identity::{Identity, IdentityPublicKey, KeyID};
 use dash_sdk::dpp::platform_value::Identifier;
 use dash_sdk::dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
 use dash_sdk::dpp::voting::vote_choices::yes_no_abstain_vote_choice::YesNoAbstainVoteChoice;
@@ -22,6 +22,7 @@ use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_identity::PutIdentity;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::top_up_identity::TopUpIdentity;
+use dash_sdk::platform::transition::update_identity::{update_signing_key, UpdateSigningKey};
 use dash_sdk::platform::transition::update_identity_key_limits::{
     raised_key_limits, UpdateIdentityKeyLimits,
 };
@@ -946,39 +947,22 @@ impl WasmSdk {
     }
 }
 
-/// The id of the MASTER key an identity update of `identity` is signed with: an enabled
-/// AUTHENTICATION key at MASTER, of a type a private key signs for (dpp's
-/// `KeyType::signs_with_private_key`: both ECDSA forms and the post-quantum signature types),
-/// that `signer` can sign with, the first in key id order. A disabled key cannot sign a
-/// transition.
+/// The id of the MASTER key an identity update of `identity` is signed with: the SDK's rule
+/// every client follows (`update_signing_key`), so this SDK and the wallet sign the same update
+/// with the same key.
 fn update_master_key_id(
     identity: &Identity,
     signer: &impl Signer<IdentityPublicKey>,
 ) -> Result<KeyID, WasmSdkError> {
-    let master_keys: Vec<&IdentityPublicKey> = identity
-        .public_keys()
-        .values()
-        .filter(|key| {
-            key.purpose() == Purpose::AUTHENTICATION
-                && key.security_level() == SecurityLevel::MASTER
-                && key.key_type().signs_with_private_key()
-                && !key.is_disabled()
-        })
-        .collect();
-    if master_keys.is_empty() {
-        return Err(WasmSdkError::invalid_argument(
+    match update_signing_key(identity, signer) {
+        UpdateSigningKey::Signable(key) => Ok(key.id()),
+        UpdateSigningKey::NotSignable(_) => Err(WasmSdkError::invalid_argument(
+            "Signer does not have a private key for any of the identity's master keys",
+        )),
+        UpdateSigningKey::NoEligibleKey => Err(WasmSdkError::invalid_argument(
             "Identity does not have an enabled master key of a type a private key signs for",
-        ));
+        )),
     }
-    master_keys
-        .into_iter()
-        .find(|key| signer.can_sign_with(key))
-        .map(|key| key.id())
-        .ok_or_else(|| {
-            WasmSdkError::invalid_argument(
-                "Signer does not have a private key for any of the identity's master keys",
-            )
-        })
 }
 
 #[cfg(test)]
@@ -988,7 +972,7 @@ mod update_master_key_tests {
     use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
     use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dash_sdk::dpp::identity::v0::IdentityV0;
-    use dash_sdk::dpp::identity::KeyType;
+    use dash_sdk::dpp::identity::{KeyType, Purpose, SecurityLevel};
     use wasm_dpp2::IdentitySignerWasm;
 
     fn master(id: KeyID, key_type: KeyType, data: Vec<u8>) -> IdentityPublicKey {
