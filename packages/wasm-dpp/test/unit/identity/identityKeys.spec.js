@@ -79,7 +79,26 @@ describe('identity keys', () => {
 
     it('should refuse an index of a hardened child', () => {
       expect(() => deriveHardenedIdentityPrivateKey(seed, 'testnet', TYPES.ML_DSA_65, 2 ** 31, 0))
-        .to.throw('invalid identity index');
+        .to.throw('invalid identityIndex');
+    });
+
+    // A number outside the u32 range is refused, not reduced modulo 2^32 to another index
+    // (2^32 would be 0, -1 would be 2^32 - 1)
+    it('should refuse an index that is not an integer from 0 to 2^32 - 1', () => {
+      [2 ** 32, -1, 1.5, NaN].forEach((index) => {
+        expect(() => deriveHardenedIdentityPrivateKey(seed, 'testnet', TYPES.ML_DSA_65, index, 0))
+          .to.throw('identityIndex must be an integer from 0 to 4294967295');
+        expect(() => deriveHardenedIdentityPrivateKey(seed, 'testnet', TYPES.ML_DSA_65, 0, index))
+          .to.throw('keyIndex must be an integer from 0 to 4294967295');
+      });
+    });
+
+    it('should refuse a key type number that is not a key type', () => {
+      // 261 would be ML_DSA_65 reduced modulo 256
+      expect(() => deriveHardenedIdentityPrivateKey(seed, 'testnet', 261, 0, 0))
+        .to.throw('unrecognized key type: 261');
+      expect(() => publicKeyDataFromPrivateKey(-1, Buffer.alloc(32, 1)))
+        .to.throw('keyType must be an integer from 0 to 4294967295');
     });
 
     it('should refuse an unknown network', () => {

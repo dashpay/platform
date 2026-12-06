@@ -24,8 +24,29 @@ use crate::validation::ValidationResultWasm;
 /// same public key on every network, so the result does not depend on it.
 const PUBLIC_KEY_DATA_NETWORK: Network = Network::Mainnet;
 
-fn key_type_from_number(key_type: u8) -> Result<KeyType, JsValue> {
-    KeyType::try_from(key_type).map_err(|e| JsError::new(&e.to_string()).into())
+/// The JavaScript number `value` as a `u32`. The numbers these bindings take are `f64` at the
+/// boundary: wasm-bindgen would reduce a number passed as a `u32` modulo 2^32 (`4294967296`
+/// becomes `0`, `-1` becomes `4294967295`), so an out-of-range index would select another key
+/// instead of being refused.
+fn u32_from_number(value: f64, name: &str) -> Result<u32, JsValue> {
+    if value.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&value) {
+        // In range and whole, so the conversion is exact.
+        Ok(value as u32)
+    } else {
+        Err(JsError::new(&format!(
+            "{name} must be an integer from 0 to {}, got {value}",
+            u32::MAX
+        ))
+        .into())
+    }
+}
+
+fn key_type_from_number(key_type: f64) -> Result<KeyType, JsValue> {
+    let number = u32_from_number(key_type, "keyType")?;
+    u8::try_from(number)
+        .map_err(|_| anyhow::anyhow!("unrecognized key type: {number}"))
+        .and_then(KeyType::try_from)
+        .map_err(|e| JsError::new(&e.to_string()).into())
 }
 
 fn network_from_name(network: &str) -> Result<Network, JsValue> {
@@ -59,7 +80,8 @@ fn hardened_key_type(key_type: KeyType) -> Option<HardenedKeyType> {
     }
 }
 
-fn child_index(value: u32, name: &str) -> Result<ChildIndex, JsValue> {
+fn child_index(value: f64, name: &str) -> Result<ChildIndex, JsValue> {
+    let value = u32_from_number(value, name)?;
     ChildIndex::new(value).map_err(|e| JsError::new(&format!("invalid {name} {value}: {e}")).into())
 }
 
@@ -82,9 +104,9 @@ fn child_index(value: u32, name: &str) -> Result<ChildIndex, JsValue> {
 pub fn derive_hardened_identity_private_key(
     seed: &[u8],
     network: &str,
-    #[wasm_bindgen(js_name = "keyType")] key_type: u8,
-    #[wasm_bindgen(js_name = "identityIndex")] identity_index: u32,
-    #[wasm_bindgen(js_name = "keyIndex")] key_index: u32,
+    #[wasm_bindgen(js_name = "keyType")] key_type: f64,
+    #[wasm_bindgen(js_name = "identityIndex")] identity_index: f64,
+    #[wasm_bindgen(js_name = "keyIndex")] key_index: f64,
 ) -> Result<Vec<u8>, JsValue> {
     let seed: &[u8; 64] = seed.try_into().map_err(|_| {
         JsError::new(&format!(
@@ -102,8 +124,8 @@ pub fn derive_hardened_identity_private_key(
     let path = HardenedKeyPath::identity_authentication(
         network,
         hardened_type,
-        child_index(identity_index, "identity index")?,
-        child_index(key_index, "key index")?,
+        child_index(identity_index, "identityIndex")?,
+        child_index(key_index, "keyIndex")?,
     );
     let private_key = derivation_hardened::derive_private_key(seed, &path)
         .map_err(|e| JsError::new(&format!("could not derive the {key_type} key: {e}")))?;
@@ -120,7 +142,7 @@ pub fn derive_hardened_identity_private_key(
 /// @param privateKey - The private key: 32 bytes, or the 64 byte seed of an ML-KEM key
 #[wasm_bindgen(js_name = publicKeyDataFromPrivateKey)]
 pub fn public_key_data_from_private_key(
-    #[wasm_bindgen(js_name = "keyType")] key_type: u8,
+    #[wasm_bindgen(js_name = "keyType")] key_type: f64,
     #[wasm_bindgen(js_name = "privateKey")] private_key: &[u8],
 ) -> Result<Vec<u8>, JsValue> {
     let key_type = key_type_from_number(key_type)?;
@@ -141,7 +163,7 @@ pub fn public_key_data_from_private_key(
 /// @param keyType - The key type
 #[wasm_bindgen(js_name = getKeyTypeInitialProtocolVersion)]
 pub fn get_key_type_initial_protocol_version(
-    #[wasm_bindgen(js_name = "keyType")] key_type: u8,
+    #[wasm_bindgen(js_name = "keyType")] key_type: f64,
 ) -> Result<u32, JsValue> {
     Ok(key_type_from_number(key_type)?.initial_protocol_version())
 }
@@ -158,8 +180,9 @@ pub fn get_key_type_initial_protocol_version(
 pub fn validate_identity_public_keys_structure(
     #[wasm_bindgen(js_name = "publicKeys")] public_keys: js_sys::Array,
     #[wasm_bindgen(js_name = "inCreateIdentity")] in_create_identity: bool,
-    #[wasm_bindgen(js_name = "protocolVersion")] protocol_version: u32,
+    #[wasm_bindgen(js_name = "protocolVersion")] protocol_version: f64,
 ) -> Result<ValidationResultWasm, JsValue> {
+    let protocol_version = u32_from_number(protocol_version, "protocolVersion")?;
     let platform_version =
         PlatformVersion::get(protocol_version).map_err(|e| JsError::new(&e.to_string()))?;
     let keys = public_keys
