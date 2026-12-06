@@ -2,6 +2,7 @@ import chalk from 'chalk';
 import semver from 'semver';
 import { SEVERITY } from '../Prescription.js';
 import Problem from '../Problem.js';
+import { isShellQuotable } from '../../util/quoteShellArgument.js';
 import renderConfigFlag from '../../util/renderConfigFlag.js';
 import { ACTIVATION_REASON, ACTIVATION_STATE } from '../../update/probeActivationState.js';
 
@@ -109,6 +110,15 @@ function isWellFormed(activation) {
       sampledConfig !== null
       && typeof sampledConfig === 'object'
       && isNonEmptyString(sampledConfig.name)
+      && isShellQuotable(sampledConfig.name)
+      && (
+        sampledConfig.state !== ACTIVATION_STATE.PENDING
+        || (
+          isNonEmptyString(sampledConfig.reason)
+          && sampledConfig.helper !== null
+          && typeof sampledConfig.helper === 'object'
+        )
+      )
     ));
 }
 
@@ -184,14 +194,14 @@ Run the newer dashmate that wrote the config file, or upgrade this one to it.`,
         ? sampledConfig.message
         : 'no explanation was recorded';
 
+      // A stopped node runs nothing an earlier dashmate started, and starts on this one.
+      if (sampledConfig.nodeRunning === false) {
+        continue;
+      }
+
       // Only when the missing helper is what decided the verdict: definite evidence from the
       // config file outranks it.
       if (sampledConfig.reason === ACTIVATION_REASON.HELPER_NOT_RUNNING) {
-        // A stopped node runs nothing an earlier dashmate started, and starts on this one.
-        if (sampledConfig.nodeRunning === false) {
-          continue;
-        }
-
         problems.push(unknownProblem(
           sampledConfig,
           version,

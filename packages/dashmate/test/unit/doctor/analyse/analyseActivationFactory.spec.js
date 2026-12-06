@@ -210,6 +210,17 @@ describe('analyseActivationFactory', () => {
     expect(analyse([helperDownConfig('testnet', false)])).to.be.empty();
   });
 
+  // A stopped node with an older config format still has no running services to restart.
+  it('should report nothing for a stopped config even when its config format is behind', () => {
+    const [stoppedBehind] = [helperDownConfig('testnet', false)].map((sampled) => ({
+      ...sampled,
+      reason: ACTIVATION_REASON.CONFIG_FORMAT_BEHIND,
+      message: 'Config file is in format 5.1.0 and has not been migrated to 5.2.0',
+    }));
+
+    expect(analyse([stoppedBehind])).to.be.empty();
+  });
+
   // The rest of the node may still run what the previous dashmate started.
   it('should report unknown for a config whose helper is down while the node runs', () => {
     const problems = analyse([helperDownConfig('testnet', true)]);
@@ -309,6 +320,8 @@ describe('analyseActivationFactory', () => {
       { dashmateVersion: '5.2.0', configs: 'not a list' },
       { dashmateVersion: '5.2.0', configs: [null] },
       { dashmateVersion: '5.2.0', configs: [{ state: ACTIVATION_STATE.PENDING }] },
+      { dashmateVersion: '5.2.0', configs: [{ name: 'mainnet', state: ACTIVATION_STATE.PENDING }] },
+      { dashmateVersion: '5.2.0', configs: [pendingConfig('bad\nname')] },
     ]) {
       samples.setActivation(activation);
 
