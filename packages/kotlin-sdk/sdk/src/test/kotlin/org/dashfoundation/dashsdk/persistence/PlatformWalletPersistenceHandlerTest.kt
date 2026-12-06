@@ -1506,10 +1506,41 @@ class PlatformWalletPersistenceHandlerTest {
         )
         handler.onChangesetEnd(walletId, success = true)
 
-        // No breadcrumb + read-only ⇒ deriver never consulted.
+        // No breadcrumb ⇒ deriver never consulted (the key's read-only flag
+        // plays no part; see the next test).
         assertTrue(deriver.calls.isEmpty())
         val row = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)
         assertNull(row!!.privateKeyKeychainIdentifier)
+    }
+
+    /**
+     * A key's on-chain `readOnly` flag does not stop its private key from
+     * being derived and stored: a read-only key still signs (dpp's
+     * `test_read_only_transfer_key_can_sign`), so a read-only key with a
+     * breadcrumb goes to the deriver, by its type, like any other.
+     */
+    @Test
+    fun readOnlyIdentityKeyWithABreadcrumbIsDerivedAndStored() = runTest {
+        val deriver = FakeDeriver()
+        handler = newHandler(deriver)
+        val identityId = ByteArray(32) { 25 }
+        seedIdentity(identityId)
+        val pubkey = ByteArray(33) { 26 }
+
+        handler.onChangesetBegin(walletId)
+        handler.onPersistIdentityKeyUpsert(
+            walletId, identityId, 0, 3, 0, 5, /* readOnly = */ true, false, 0,
+            pubkey, ByteArray(20), true, walletId,
+            /* derivationIndicesIsSome = */ true, 3, 5, 0, ByteArray(32), null,
+        )
+        handler.onChangesetEnd(walletId, success = true)
+
+        assertEquals(1, deriver.calls.size)
+        assertEquals(listOf(5), deriver.keyTypes)
+        val row = db.publicKeyDao().getByIdentityAndKeyId(identityId.toBase58String(), 0)!!
+        assertTrue(row.readOnly)
+        assertEquals("privkey.deadbeef", row.privateKeyKeychainIdentifier)
+        assertTrue(handler.pendingIdentityKeys.value.isEmpty())
     }
 
     @Test
@@ -2015,6 +2046,37 @@ class PlatformWalletPersistenceHandlerTest {
             isPrivateKeyDecryptable = { false }, // blob stranded
         )
         assertNotNull(restarted.pendingIdentityKeys.value[pubkey.toHex()])
+    }
+
+    /**
+     * A read-only key with breadcrumbs whose private key is not usable seeds
+     * a pending repair after restart like any other: the on-chain flag does
+     * not forbid signing, so it is no reason to leave the key unrepaired.
+     */
+    @Test
+    fun reconstructionSeedsAReadOnlyBreadcrumbRowLikeAnyOther() = runTest {
+        handler = newHandler(ThrowingDeriver())
+        val identityId = ByteArray(32) { 27 }
+        seedIdentity(identityId)
+        val pubkey = ByteArray(33) { 28 }
+        handler.onChangesetBegin(walletId)
+        handler.onPersistIdentityKeyUpsert(
+            walletId, identityId, 0, 3, 0, 0, /* readOnly = */ true, false, 0,
+            pubkey, ByteArray(20), true, walletId,
+            true, 3, 5, 0, ByteArray(32), null,
+        )
+        handler.onChangesetEnd(walletId, success = true)
+        // The failed derive already records it in this process.
+        assertNotNull(handler.pendingIdentityKeys.value[pubkey.toHex()])
+
+        val restarted = newHandler()
+        restarted.reconstructPendingIdentityKeysFromPersistence(
+            isPrivateKeyDecryptable = { false },
+        )
+        val entry = restarted.pendingIdentityKeys.value[pubkey.toHex()]
+        assertNotNull("a read-only breadcrumb row must re-seed", entry)
+        assertEquals(3, entry!!.identityIndex)
+        assertEquals(5, entry.keyIndex)
     }
 
     @Test

@@ -14,6 +14,8 @@ use std::ffi::CString;
 use std::os::raw::c_char;
 use std::ptr;
 
+use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
+use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::KeyType;
 use platform_wallet::wallet::identity::network::{
     derive_identity_key_from_seed, derive_identity_key_from_seed_for_key,
@@ -48,6 +50,12 @@ pub struct DerivedIdentityKeyFFI {
     /// NUL-terminated derivation path of the key, as the wallet keeps it for
     /// the key's breadcrumb (`identity_key_derivation_path`).
     pub derivation_path: *mut c_char,
+    /// The key's public key hash as dpp defines it
+    /// (`IdentityPublicKey::public_key_hash`), the 20 bytes an identity is
+    /// found by: the key's data itself for `ECDSA_HASH160`, RIPEMD160(SHA256)
+    /// of the data for every other type the wallet derives. All zero in an
+    /// empty struct.
+    pub public_key_hash: [u8; 20],
 }
 
 impl DerivedIdentityKeyFFI {
@@ -59,6 +67,7 @@ impl DerivedIdentityKeyFFI {
             public_key_data: ptr::null_mut(),
             public_key_data_len: 0,
             derivation_path: ptr::null_mut(),
+            public_key_hash: [0; 20],
         }
     }
 }
@@ -190,11 +199,34 @@ pub unsafe extern "C" fn dash_sdk_derive_identity_key_of_type_at_slot_with_resol
         }
     };
 
-    // The only fallible step comes first, while `derived` still wipes its
-    // private key on drop.
+    // The fallible steps come first, while `derived` still wipes its private
+    // key on drop.
+    let public_key_hash =
+        unwrap_result_or_return!(public_key_hash_of(key_type, &derived.public_key_data));
     let path = unwrap_result_or_return!(CString::new(path.to_string()));
-    *out_key = into_ffi(derived, path);
+    *out_key = into_ffi(derived, path, public_key_hash);
     PlatformWalletFFIResult::ok()
+}
+
+/// dpp's public key hash (`IdentityPublicKey::public_key_hash`) of the key of
+/// `key_type` whose data is `public_key_data`. Only the key type and the data
+/// take part in it; the other fields are placeholders.
+fn public_key_hash_of(
+    key_type: KeyType,
+    public_key_data: &[u8],
+) -> Result<[u8; 20], PlatformWalletFFIResult> {
+    IdentityPublicKeyV0 {
+        key_type,
+        data: public_key_data.to_vec().into(),
+        ..Default::default()
+    }
+    .public_key_hash()
+    .map_err(|e| {
+        PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorWalletOperation,
+            format!("Failed to hash the derived {key_type} key: {e}"),
+        )
+    })
 }
 
 /// Moves `derived` and `path` into Rust-owned allocations for the host.
@@ -203,7 +235,11 @@ pub unsafe extern "C" fn dash_sdk_derive_identity_key_of_type_at_slot_with_resol
 /// zeroizing original is wiped when it drops here. Converting the original
 /// `Vec` itself could reallocate it (a capacity above its length), leaving an
 /// unwiped copy in freed memory.
-fn into_ffi(derived: DerivedIdentityKey, path: CString) -> DerivedIdentityKeyFFI {
+fn into_ffi(
+    derived: DerivedIdentityKey,
+    path: CString,
+    public_key_hash: [u8; 20],
+) -> DerivedIdentityKeyFFI {
     let DerivedIdentityKey {
         private_key,
         public_key_data,
@@ -224,6 +260,7 @@ fn into_ffi(derived: DerivedIdentityKey, path: CString) -> DerivedIdentityKeyFFI
         public_key_data,
         public_key_data_len,
         derivation_path: path.into_raw(),
+        public_key_hash,
     }
 }
 
@@ -278,6 +315,7 @@ pub unsafe extern "C" fn dash_sdk_derived_identity_key_free(key: *mut DerivedIde
 mod tests {
     use super::*;
     use crate::test_fixtures::{missing_mnemonic_resolver, test_mnemonic_resolver};
+    use dashcore::hashes::hash160;
     use platform_wallet::seed_for_mnemonic;
     use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
     use rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy;
@@ -324,6 +362,7 @@ mod tests {
             public_key_data: ptr::NonNull::dangling().as_ptr(),
             public_key_data_len: 3,
             derivation_path: ptr::NonNull::dangling().as_ptr(),
+            public_key_hash: [0xEE; 20],
         };
         let result = unsafe {
             dash_sdk_derive_identity_key_of_type_at_slot_with_resolver(
@@ -347,6 +386,7 @@ mod tests {
         assert!(key.public_key_data.is_null(), "{context}");
         assert_eq!(key.public_key_data_len, 0, "{context}");
         assert!(key.derivation_path.is_null(), "{context}");
+        assert_eq!(key.public_key_hash, [0; 20], "{context}");
     }
 
     fn private_key_of(key: &DerivedIdentityKeyFFI) -> &[u8] {
@@ -386,6 +426,11 @@ mod tests {
                 );
                 let path = unsafe { CStr::from_ptr(key.derivation_path) };
                 assert_eq!(path.to_str().unwrap(), expected_path, "{context}");
+                assert_eq!(
+                    key.public_key_hash,
+                    canonical_hash(key_type, &expected_key.public_key_data),
+                    "{context}"
+                );
 
                 unsafe { dash_sdk_derived_identity_key_free(&mut key) };
                 assert_empty(&key, &context);
@@ -394,6 +439,45 @@ mod tests {
             }
         }
         unsafe { dash_sdk_derived_identity_key_free(ptr::null_mut()) };
+        unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    /// The hash an identity is found by, by dpp's rule written out here: the
+    /// 20 bytes of an `ECDSA_HASH160` key are its hash, every other type's data
+    /// is hashed with RIPEMD160(SHA256).
+    fn canonical_hash(key_type: KeyType, public_key_data: &[u8]) -> [u8; 20] {
+        if key_type == KeyType::ECDSA_HASH160 {
+            public_key_data.try_into().expect("a 20-byte HASH160 key")
+        } else {
+            hash160::Hash::hash(public_key_data).to_byte_array()
+        }
+    }
+
+    /// The hash handed back is dpp's (`IdentityPublicKey::public_key_hash`),
+    /// not a hash of the data whatever the type: for an `ECDSA_HASH160` key it
+    /// is the key's data, which is already the hash of the compressed key, and
+    /// for an `ECDSA_SECP256K1` key at the same slot it is that same hash.
+    #[test]
+    fn should_hand_back_the_hash_an_identity_is_found_by() {
+        let resolver = test_mnemonic_resolver();
+        let (code, mut hash160_key) = derive(resolver, KeyType::ECDSA_HASH160 as u8, 0, 3, None);
+        assert_eq!(code, Success);
+        let (code, mut ecdsa_key) = derive(resolver, KeyType::ECDSA_SECP256K1 as u8, 0, 3, None);
+        assert_eq!(code, Success);
+
+        assert_eq!(
+            &hash160_key.public_key_hash[..],
+            public_key_data_of(&hash160_key)
+        );
+        assert_eq!(hash160_key.public_key_hash, ecdsa_key.public_key_hash);
+        assert_ne!(
+            hash160_key.public_key_hash,
+            hash160::Hash::hash(public_key_data_of(&hash160_key)).to_byte_array(),
+            "the HASH160 key's data is not hashed again"
+        );
+
+        unsafe { dash_sdk_derived_identity_key_free(&mut hash160_key) };
+        unsafe { dash_sdk_derived_identity_key_free(&mut ecdsa_key) };
         unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
     }
 

@@ -1792,6 +1792,11 @@ extension ManagedPlatformWallet {
         /// `ECDSA_HASH160`, the public key (or its hash) of a post-quantum
         /// key.
         public let publicKeyData: Data
+        /// The key's 20-byte public key hash as Rust defines it (dpp's
+        /// `IdentityPublicKey::public_key_hash`), the hash an identity is found
+        /// by: ``publicKeyData`` itself for `ECDSA_HASH160`, RIPEMD160(SHA256)
+        /// of it for every other type. Do not hash ``publicKeyData`` again.
+        public let publicKeyHash: Data
         /// The private key in the form the key's type signs with: a
         /// secp256k1 scalar or a post-quantum key's seed. Its length is
         /// whatever Rust handed back for the type. Sensitive material:
@@ -1800,6 +1805,9 @@ extension ManagedPlatformWallet {
 
         /// ``publicKeyData`` as lowercase hex.
         public var publicKeyHex: String { publicKeyData.toHexString() }
+
+        /// ``publicKeyHash`` as lowercase hex.
+        public var publicKeyHashHex: String { publicKeyHash.toHexString() }
     }
 
     /// Derive the identity key of `keyType` at an arbitrary
@@ -1925,6 +1933,7 @@ extension ManagedPlatformWallet {
             keyIndex: keyId,
             derivationPath: String(cString: pathPtr),
             publicKeyData: Data(bytes: publicPtr, count: Int(key.public_key_data_len)),
+            publicKeyHash: withUnsafeBytes(of: key.public_key_hash) { Data($0) },
             privateKeyData: Data(bytes: privatePtr, count: Int(key.private_key_len))
         )
     }

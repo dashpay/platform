@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.security
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -73,23 +74,19 @@ class WalletStorageOwnershipTest {
     }
 
     @Test
-    fun storeIfAbsentDerivesOnceThenOnlyRecordsOwnershipForASibling() = runBlocking {
-        var deriveCalls = 0
-        val scalar = ByteArray(32) { 3 }
+    fun storeVerifiedPrivateKeyTellsWhetherAnEntryExistedAndRecordsEveryOwner() = runBlocking {
+        val privateKey = ByteArray(32) { 3 }
+        // The shared DataStore outlives a run: start from no entry and no claims.
+        storage.deletePrivateKeys(listOf("beefcafe"))
 
-        val firstResult = storage.storeIfAbsent("beefcafe", ownerWalletId = walletA) {
-            deriveCalls++
-            scalar
-        }
-        assertTrue("first call has nothing stored yet, must derive", firstResult)
-        assertEquals(1, deriveCalls)
-
-        val secondResult = storage.storeIfAbsent("beefcafe", ownerWalletId = walletB) {
-            deriveCalls++
-            scalar
-        }
-        assertFalse("second call finds an existing decryptable entry", secondResult)
-        assertEquals("derive must not run again", 1, deriveCalls)
+        assertFalse(
+            "nothing was stored for the alias before the first store",
+            storage.storeVerifiedPrivateKey("beefcafe", walletA, privateKey),
+        )
+        assertTrue(
+            "the second store replaces an entry that existed",
+            storage.storeVerifiedPrivateKey("beefcafe", walletB, privateKey),
+        )
 
         // Both wallets are now discoverable owners of the shared alias.
         assertTrue(storage.ownedPrivateKeyAliases(walletA).contains("beefcafe"))
@@ -97,31 +94,42 @@ class WalletStorageOwnershipTest {
     }
 
     @Test
-    fun storeIfAbsentDiscardsTheLosingDerivationWhenAnotherWriterWinsTheRace() = runBlocking {
-        // storeIfAbsent's own derive lambda stores the SAME alias for a
-        // different owner before returning — simulates a second caller
-        // winning the derive race while this one was still deriving. The
-        // second store's recheck must see it and discard this call's bytes.
-        storage.storePrivateKey("racealias", ByteArray(32) { 8 }, ownerWalletId = walletB)
+    fun checkStoredPrivateKeyRecordsAClaimOnlyForAKeyTheCheckAccepts() = runBlocking {
+        // Decrypting needs the DEVICE_BOUND policy: the auth-gated alias
+        // would ask for a user authentication no test can give.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val deviceBound = WalletStorage(context, KeySecurityPolicy.DEVICE_BOUND)
+        val stored = ByteArray(32) { 8 }
+        // The shared DataStore outlives a run: start from no entry and no claims.
+        deviceBound.deletePrivateKeys(listOf("racealias", "neverstored"))
+        deviceBound.storePrivateKey("racealias", stored, ownerWalletId = walletB)
 
-        val result = storage.storeIfAbsent("racealias", ownerWalletId = walletA) {
-            ByteArray(32) { 9 } // would-be derived bytes, never actually stored
-        }
+        assertEquals(
+            WalletStorage.StoredPrivateKeyCheck.REFUSED,
+            deviceBound.checkStoredPrivateKey("racealias", walletA) { false },
+        )
+        assertFalse(deviceBound.ownedPrivateKeyAliases(walletA).contains("racealias"))
 
-        assertFalse("the winner's copy stands; this call only records ownership", result)
-        assertTrue(storage.ownedPrivateKeyAliases(walletA).contains("racealias"))
-        assertTrue(storage.ownedPrivateKeyAliases(walletB).contains("racealias"))
+        assertEquals(
+            WalletStorage.StoredPrivateKeyCheck.USABLE,
+            deviceBound.checkStoredPrivateKey("racealias", walletA) { it.contentEquals(stored) },
+        )
+        assertTrue(deviceBound.ownedPrivateKeyAliases(walletA).contains("racealias"))
+        assertTrue(deviceBound.ownedPrivateKeyAliases(walletB).contains("racealias"))
+        assertArrayEquals("the entry is never rewritten", stored, deviceBound.retrievePrivateKey("racealias"))
+
+        assertEquals(
+            WalletStorage.StoredPrivateKeyCheck.ABSENT,
+            deviceBound.checkStoredPrivateKey("neverstored", walletA) { true },
+        )
     }
 
-    // NOTE: the "present but undecryptable legacy blob → treated as absent,
-    // re-derived" branch of storeIfAbsent (addOwnerIfUsableLocked's
-    // isPrivateKeyDecryptable check) is intentionally NOT covered here.
-    // WalletStorage's public API has no seam to plant a raw legacy-shaped
-    // blob (storePrivateKeyEntryLocked hardcodes the current RSA scheme) —
-    // exercising it would need a test-only internal hook into fund/key-
-    // custody code, which wasn't added without a sync. The boundary this
-    // branch relies on (KeystoreManager.isKeysBlobDecryptable's structural
-    // shape check) is covered directly by KeystoreManagerTest instead.
+    // NOTE: a present-but-undecryptable legacy blob is not planted here.
+    // WalletStorage's public API has no seam to write a raw legacy-shaped
+    // blob (storePrivateKeyEntryLocked hardcodes the current RSA scheme), so
+    // checkStoredPrivateKey's UNREADABLE outcome for it is covered on the JVM
+    // tier (WalletStorageUpgradeMatrixTest, with a fake Keystore) and for a
+    // replaced keypair below.
 
     @Test
     fun storePrivateKeyRejectsATombstonedWalletUntilCleared() = runBlocking {
@@ -144,7 +152,7 @@ class WalletStorageOwnershipTest {
     }
 
     @Test
-    fun storeIfAbsentRederivesWhenTheKeysAliasKeypairWasReplaced() = runBlocking {
+    fun checkStoredPrivateKeyLeavesAnEntryOfAReplacedKeysAliasUnresolved() = runBlocking {
         storage.storePrivateKey("d15ca4d3", ByteArray(32) { 4 }, ownerWalletId = walletA)
         assertTrue(storage.isPrivateKeyDecryptable("d15ca4d3"))
 
@@ -163,13 +171,19 @@ class WalletStorageOwnershipTest {
             storage.isPrivateKeyDecryptable("d15ca4d3"),
         )
 
-        var deriveCalls = 0
-        val stored = storage.storeIfAbsent("d15ca4d3", ownerWalletId = walletA) {
-            deriveCalls++
-            ByteArray(32) { 6 }
+        var keyChecks = 0
+        val check = storage.checkStoredPrivateKey("d15ca4d3", ownerWalletId = walletA) {
+            keyChecks++
+            true
         }
-        assertTrue("the stale blob must be treated as absent and re-derived", stored)
-        assertEquals(1, deriveCalls)
+        assertEquals(WalletStorage.StoredPrivateKeyCheck.UNREADABLE, check)
+        assertEquals("nothing decrypted, nothing to check", 0, keyChecks)
+        assertTrue("an unreadable entry is left as it is", storage.hasPrivateKey("d15ca4d3"))
+
+        // A key Rust derived and checked replaces it, and the store reports
+        // that an entry existed.
+        assertTrue(storage.storeVerifiedPrivateKey("d15ca4d3", walletA, ByteArray(32) { 6 }))
+        assertTrue(storage.isPrivateKeyDecryptable("d15ca4d3"))
     }
 
     @Test
@@ -252,7 +266,7 @@ class WalletStorageOwnershipTest {
     }
 
     @Test
-    fun storeIfAbsentRejectsATombstonedWallet() {
+    fun verifiedStoreAndStoredKeyCheckRejectATombstonedWallet() {
         // Block body, not `= runBlocking { ... }`: assertThrows returns the
         // caught exception (not Unit), so an expression-body function ending
         // in it infers a non-Unit return type — JUnit's runtime validator
@@ -263,9 +277,15 @@ class WalletStorageOwnershipTest {
 
             assertThrows(WalletTombstonedException::class.java) {
                 runBlocking {
-                    storage.storeIfAbsent("11223344", ownerWalletId = walletB) { ByteArray(32) { 2 } }
+                    storage.storeVerifiedPrivateKey("11223344", walletB, ByteArray(32) { 2 })
                 }
             }
+            assertThrows(WalletTombstonedException::class.java) {
+                runBlocking {
+                    storage.checkStoredPrivateKey("11223344", walletB) { true }
+                }
+            }
+            assertFalse(storage.hasPrivateKey("11223344"))
         }
     }
 }

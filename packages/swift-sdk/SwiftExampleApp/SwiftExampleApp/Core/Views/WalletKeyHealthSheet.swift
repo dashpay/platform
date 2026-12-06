@@ -25,11 +25,27 @@ struct WalletKeyHealth: Identifiable {
         /// entry is missing or holds different bytes — a re-derive
         /// will repair it.
         case needsRederive(reason: String)
-        /// Stored pubkey doesn't match what this wallet's mnemonic
-        /// derives at `(identityIndex, keyId)`. The identity row
-        /// belongs to a different wallet (or a stale mnemonic).
-        /// Repair is destructive — only delete-identity.
+        /// The wallet derives another key of the key's type at
+        /// `(identityIndex, keyId)`, this wallet claimed that slot (the row
+        /// carries this wallet's derivation breadcrumb: its `walletId` and a
+        /// derivation path), and no private key stored on this device signs
+        /// for the key. The identity row belongs to a different wallet (or a
+        /// stale mnemonic). Repair is destructive: only delete-identity.
         case orphan(reason: String)
+        /// A key the recovery phrase cannot recreate: the wallet derives
+        /// another key of its type at the slot, but a private key stored on
+        /// this device signs for it (Rust accepts it as the key's), or this
+        /// wallet never claimed the slot (no breadcrumb of this wallet), for
+        /// example a key imported with its private key or added by another
+        /// client. Proves nothing against the identity, so it never raises
+        /// the identity's severity and offers neither repair nor deletion.
+        case external(reason: String)
+        /// The comparison could not run (the wallet's recovery phrase could
+        /// not be read, or the derivation failed for another reason), so it
+        /// neither confirms nor rules out that the key belongs to this
+        /// wallet. Non-destructive like `external`: no repair, no deletion,
+        /// no effect on the identity's severity.
+        case unverified(reason: String)
         /// The key's type (or an unreadable stored type) is one the
         /// wallet does not derive (Rust refuses it: BLS, ML-KEM, a
         /// script hash), so the diagnostic can neither confirm nor rule
@@ -47,6 +63,8 @@ struct WalletKeyHealth: Identifiable {
         case .healthy: return "checkmark.circle.fill"
         case .needsRederive: return "exclamationmark.triangle.fill"
         case .orphan: return "xmark.circle.fill"
+        case .external: return "key.fill"
+        case .unverified: return "exclamationmark.circle"
         case .notSupported: return "questionmark.circle.fill"
         }
     }
@@ -56,6 +74,8 @@ struct WalletKeyHealth: Identifiable {
         case .healthy: return .green
         case .needsRederive: return .orange
         case .orphan: return .red
+        case .external: return .blue
+        case .unverified: return .secondary
         case .notSupported: return .secondary
         }
     }
@@ -65,8 +85,18 @@ struct WalletKeyHealth: Identifiable {
         case .healthy: return "Healthy"
         case .needsRederive(let reason): return "Needs re-derive — \(reason)"
         case .orphan(let reason): return "Orphan — \(reason)"
+        case .external(let reason): return "External key: \(reason)"
+        case .unverified(let reason): return "Not checked: \(reason)"
         case .notSupported(let reason): return "Not verified: \(reason)"
         }
+    }
+
+    var isExternal: Bool {
+        if case .external = status { true } else { false }
+    }
+
+    var isUnverified: Bool {
+        if case .unverified = status { true } else { false }
     }
 
     var purposeName: String {
@@ -80,10 +110,11 @@ struct WalletKeyHealth: Identifiable {
 
 /// Per-identity rollup. Severity is the highest-severity child key
 /// status; drives which repair action is offered (re-derive vs
-/// delete-identity). A `notSupported` key has nothing to repair and
-/// does not raise the severity: an identity whose other keys are
-/// healthy reads as healthy, and the unverified key stays visible in
-/// its per-key row with the reason.
+/// delete-identity). Only an `orphan` key makes the identity an orphan.
+/// An `external`, `unverified` or `notSupported` key has nothing to repair
+/// and does not raise the severity: an identity whose other keys are
+/// healthy reads as healthy, and such a key stays visible in its per-key
+/// row with the reason (and external keys in the summary's own count).
 struct WalletIdentityKeyHealthReport: Identifiable {
     let id: Data  // identity id bytes
     let identityIdBase58: String
@@ -139,15 +170,62 @@ fileprivate func cleanupLegacyKeychainEntry(walletIdHex: String, derivationPath:
 /// background context.
 enum WalletKeyHealthChecker {
 
+    /// Whether this wallet claimed the key's slot: the row carries this
+    /// wallet's derivation breadcrumb (its `walletId` and a derivation path).
+    /// Registration and identity updates stamp the slot of an ECDSA key they
+    /// added; a post-quantum key has one only once Rust derived it there and
+    /// found it is the key (discovery, loading).
+    static func walletClaimedSlot(of row: PersistentPublicKey, walletId: Data) -> Bool {
+        guard let rowWalletId = row.walletId, rowWalletId == walletId,
+              let path = row.identityDerivationPath, !path.isEmpty
+        else {
+            return false
+        }
+        return true
+    }
+
+    /// The status of a key whose slot derivation answered `notFound` (the
+    /// wallet derives another key of its type at the slot). That alone does
+    /// not make the identity an orphan: a key with a usable stored private
+    /// key (`hasUsableStoredPrivateKey`, Rust accepts it as the key's) is
+    /// external, and so is one whose slot the wallet never claimed. Only a
+    /// key in a slot this wallet claimed, with no usable stored private key,
+    /// is an orphan. `description` says which key and slot.
+    static func statusForKeyNotDerivedAtItsSlot(
+        hasUsableStoredPrivateKey: Bool,
+        walletClaimedSlot: Bool,
+        description: String
+    ) -> WalletKeyHealth.Status {
+        if hasUsableStoredPrivateKey {
+            return .external(
+                reason: "\(description); a private key stored on this device signs for it, "
+                    + "so it is a key the recovery phrase cannot recreate"
+            )
+        }
+        if walletClaimedSlot {
+            return .orphan(reason: description)
+        }
+        return .external(
+            reason: "\(description); this wallet never claimed the slot, so it is a key the "
+                + "recovery phrase cannot recreate (no private key stored on this device signs for it)"
+        )
+    }
+
     /// Derive each PersistentPublicKey's canonical key from the
     /// wallet's mnemonic and classify against the stored row +
     /// Keychain bytes. Pure read — does not mutate state.
+    ///
+    /// `storedPrivateKeySigns` answers whether a private key stored on this
+    /// device signs for a key of the given type (production:
+    /// `KeychainSigner.hasUsableStoredPrivateKey(publicKey:keyType:)`); it
+    /// is asked only for a key the wallet derives another key in place of.
     @MainActor
     static func runCheck(
         wallet: ManagedPlatformWallet,
         walletId: Data,
         identities: [PersistentIdentity],
-        network: Network
+        network: Network,
+        storedPrivateKeySigns: (PersistentPublicKey, KeyType) -> Bool
     ) -> [WalletIdentityKeyHealthReport] {
         var reports: [WalletIdentityKeyHealthReport] = []
         for identity in identities {
@@ -213,8 +291,10 @@ enum WalletKeyHealthChecker {
                         }
                     } catch PlatformWalletError.notFound {
                         derivedHex = ""
-                        status = .orphan(
-                            reason: "Stored \(storedHex.prefix(12))… isn't the \(label) key this wallet derives at (\(identity.identityIndex), \(kid))"
+                        status = statusForKeyNotDerivedAtItsSlot(
+                            hasUsableStoredPrivateKey: storedPrivateKeySigns(row, keyType),
+                            walletClaimedSlot: walletClaimedSlot(of: row, walletId: walletId),
+                            description: "Stored \(storedHex.prefix(12))… isn't the \(label) key this wallet derives at (\(identity.identityIndex), \(kid))"
                         )
                     } catch PlatformWalletError.invalidParameter(let message, _) {
                         derivedHex = ""
@@ -222,9 +302,11 @@ enum WalletKeyHealthChecker {
                             reason: "The wallet does not derive \(label) keys, so this one can't be compared with a derived key: \(message)"
                         )
                     } catch {
+                        // The resolver could not read the recovery phrase,
+                        // or the derivation failed: nothing was compared.
                         derivedHex = ""
-                        status = .orphan(
-                            reason: "Derivation failed: \(error.localizedDescription)"
+                        status = .unverified(
+                            reason: "The wallet could not derive the \(label) key to compare with: \(error.localizedDescription)"
                         )
                     }
                 } else {
@@ -317,7 +399,11 @@ enum WalletKeyHealthChecker {
                 failures.append((key.keyId, "derivation failed: \(error.localizedDescription)"))
                 continue
             }
-            let pubkeyHashHex = SwiftDashSDK.KeychainManager.computePublicKeyHashHex(preview.publicKeyData)
+            // Rust's hash of the key (dpp's `public_key_hash`), the one the
+            // identity is found by: the typed preview's data is already the
+            // HASH160 for an `ECDSA_HASH160` key, so hashing it here would
+            // store a hash of the hash.
+            let pubkeyHashHex = preview.publicKeyHashHex
             let metadata = IdentityPrivateKeyMetadata(
                 identityId: report.identityIdBase58,
                 keyId: key.keyId,
@@ -547,6 +633,8 @@ struct WalletKeyHealthSheet: View {
             let healthy = reports.filter { $0.severity == .healthy }.count
             let needs = reports.filter { $0.severity == .needsRederive }.count
             let orphans = reports.filter { $0.severity == .orphan }.count
+            let externalKeys = reports.reduce(0) { $0 + $1.keys.filter(\.isExternal).count }
+            let uncheckedKeys = reports.reduce(0) { $0 + $1.keys.filter(\.isUnverified).count }
             HStack {
                 Label("Healthy", systemImage: "checkmark.circle.fill")
                     .foregroundColor(.green)
@@ -564,6 +652,22 @@ struct WalletKeyHealthSheet: View {
                     .foregroundColor(.red)
                 Spacer()
                 Text("\(orphans)").foregroundColor(.secondary)
+            }
+            // Keys, not identities: an external key never makes its
+            // identity an orphan, so it is counted on its own.
+            HStack {
+                Label("External keys", systemImage: "key.fill")
+                    .foregroundColor(.blue)
+                Spacer()
+                Text("\(externalKeys)").foregroundColor(.secondary)
+            }
+            if uncheckedKeys > 0 {
+                HStack {
+                    Label("Keys not checked", systemImage: "exclamationmark.circle")
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Text("\(uncheckedKeys)").foregroundColor(.secondary)
+                }
             }
         }
     }
@@ -642,11 +746,18 @@ struct WalletKeyHealthSheet: View {
         defer { isRunning = false }
         actionMessage = nil
         errorMessage = nil
+        // The signer the app signs with: a key whose stored private key it
+        // signs with is one this device can use, whatever the recovery
+        // phrase derives at its slot.
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
         reports = WalletKeyHealthChecker.runCheck(
             wallet: wallet,
             walletId: walletId,
             identities: identities,
-            network: network
+            network: network,
+            storedPrivateKeySigns: { row, keyType in
+                signer.hasUsableStoredPrivateKey(publicKey: row.publicKeyData, keyType: keyType.rawValue)
+            }
         )
     }
 

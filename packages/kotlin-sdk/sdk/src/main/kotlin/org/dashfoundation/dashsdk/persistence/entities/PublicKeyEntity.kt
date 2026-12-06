@@ -75,15 +75,22 @@ data class PublicKeyEntity(
     val contractBoundsKind: Int? = null,
     val privateKeyKeychainIdentifier: String? = null,
     /**
-     * Derivation breadcrumb (DIP-9 identity index) captured from the
-     * persist-callback payload whenever Rust supplied derivation indices —
-     * on SUCCESSFUL derives too, not just failures (the breadcrumb is not a
-     * failure marker; a null [privateKeyKeychainIdentifier] is). Makes the
-     * "keys pending repair" state reconstructible after process restart:
-     * a row with breadcrumbs whose private half is missing or undecryptable
+     * Derivation breadcrumb (identity index of the key's wallet slot)
+     * captured from the persist-callback payload whenever Rust supplied
+     * derivation indices, on SUCCESSFUL derives too, not just failures (the
+     * breadcrumb is not a failure marker; a null [privateKeyKeychainIdentifier]
+     * is). The slot names no derivation: the key is derived there by its
+     * [keyType] (DIP-9's ECDSA identity path for an ECDSA key, the hardened
+     * tree for a post-quantum one), through Rust's typed derive with
+     * [publicKeyData] as the expected data. Registration and identity
+     * updates give an ECDSA key the slot they added it at, by its type
+     * alone; a post-quantum key gets one only from discovery and loading,
+     * once Rust derived it there and found it is the key. Makes the "keys
+     * pending repair" state reconstructible after process restart: a row
+     * with breadcrumbs whose private half is missing or undecryptable
      * re-seeds `PlatformWalletPersistenceHandler.pendingIdentityKeys`
      * (dashpay/platform#4060 finding 5). Null for rows persisted without
-     * derivation indices (read-only / foreign keys).
+     * derivation indices (keys the wallet holds no slot for).
      */
     val derivationIdentityIndex: Int? = null,
     /** Derivation breadcrumb (key index) — see [derivationIdentityIndex]. */

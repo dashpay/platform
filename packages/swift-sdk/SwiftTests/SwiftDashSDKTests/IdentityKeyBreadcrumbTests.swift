@@ -346,8 +346,9 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
     // MARK: - Signer context resolution
 
     /// A row with a 32-byte walletId + a non-empty path resolves to that
-    /// breadcrumb; one without a breadcrumb, and one with a non-32-byte
-    /// walletId, both resolve to nil (so the signer falls back to the scalar).
+    /// breadcrumb for a request of its own key type; one without a
+    /// breadcrumb, and one with a non-32-byte walletId, both resolve to nil
+    /// (so the signer falls back to the scalar).
     func testResolveIdentityKeyContextHonorsBreadcrumbAndWidGuard() throws {
         let container = try DashModelContainer.createInMemory()
         let seed = ModelContext(container)
@@ -365,13 +366,15 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
 
         let signer = KeychainSigner(modelContainer: container, network: .testnet)
 
-        let resolved = signer.resolveIdentityKeyContext(publicKey: good)
-        XCTAssertEqual(resolved?.walletId, walletId)
-        XCTAssertEqual(resolved?.derivationPath, path)
+        let ecdsa = KeyType.ecdsaSecp256k1.rawValue
+        XCTAssertEqual(
+            signer.resolveIdentityKeyContext(publicKey: good, keyType: ecdsa),
+            .breadcrumb(walletId: walletId, derivationPath: path)
+        )
 
-        XCTAssertNil(signer.resolveIdentityKeyContext(publicKey: noCrumb),
+        XCTAssertNil(signer.resolveIdentityKeyContext(publicKey: noCrumb, keyType: ecdsa),
                      "no breadcrumb → nil → caller falls back to the stored scalar")
-        XCTAssertNil(signer.resolveIdentityKeyContext(publicKey: badWid),
+        XCTAssertNil(signer.resolveIdentityKeyContext(publicKey: badWid, keyType: ecdsa),
                      "non-32-byte walletId must not resolve (FFI reads 32 bytes)")
     }
 
@@ -396,7 +399,12 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
 
         let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
 
-        XCTAssertNil(signer.resolveIdentityKeyContext(publicKey: eddsaKey))
+        for requested in [KeyType.eddsa25519Hash160, .ecdsaSecp256k1] {
+            XCTAssertNil(
+                signer.resolveIdentityKeyContext(publicKey: eddsaKey, keyType: requested.rawValue),
+                requested.name
+            )
+        }
         XCTAssertFalse(
             signer.canSign(publicKey: eddsaKey, keyType: KeyType.eddsa25519Hash160.rawValue),
             "a breadcrumb-only EdDSA key must not preflight as signable"
@@ -420,9 +428,11 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
         XCTAssertEqual(refused, KeyType.eddsa25519Hash160.rawValue)
     }
 
-    /// A breadcrumb-only post-quantum row now resolves to its breadcrumb,
-    /// carrying the row's key type for the sign call.
-    func testResolveIdentityKeyContextCarriesAPostQuantumRowsKeyType() throws {
+    /// A breadcrumb-only post-quantum row resolves to its breadcrumb for a
+    /// request of its own key type. Asked for another key type with the same
+    /// bytes, it serves nothing: the resolver context names the row's type
+    /// only to refuse.
+    func testResolveIdentityKeyContextServesOnlyARequestOfThePostQuantumRowsKeyType() throws {
         let container = try DashModelContainer.createInMemory()
         let seed = ModelContext(container)
         let path = "m/9'/1'/5'/0'/5'/0'/0'"
@@ -433,10 +443,17 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
         try seed.save()
 
         let signer = KeychainSigner(modelContainer: container, network: .testnet)
-        let resolved = try XCTUnwrap(signer.resolveIdentityKeyContext(publicKey: mlDsaKey))
-        XCTAssertEqual(resolved.walletId, walletId)
-        XCTAssertEqual(resolved.derivationPath, path)
-        XCTAssertEqual(resolved.keyType, KeyType.mlDsa65.rawValue)
+        XCTAssertEqual(
+            signer.resolveIdentityKeyContext(publicKey: mlDsaKey, keyType: KeyType.mlDsa65.rawValue),
+            .breadcrumb(walletId: walletId, derivationPath: path)
+        )
+        for requested in [KeyType.ecdsaSecp256k1, .ecdsaHash160, .slhDsaSha2128s, .mlDsa65Hash256] {
+            XCTAssertEqual(
+                signer.resolveIdentityKeyContext(publicKey: mlDsaKey, keyType: requested.rawValue),
+                .keyTypeDiffers(storedKeyType: KeyType.mlDsa65.rawValue),
+                requested.name
+            )
+        }
     }
 
     /// The stored-key branch signs only key types Rust signs with a stored

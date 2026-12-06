@@ -5855,12 +5855,14 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         let publicKeyHash: Data
         /// Owning wallet if this key is derivable from one we control.
         let walletId: Data?
-        /// `(identity_index, key_index)` slot. Present iff the key is
-        /// wallet-derivable (its type is one the wallet derives, ECDSA or
-        /// post-quantum); the breadcrumb path for the slot comes from Rust by
-        /// key type, and the client derives the key on demand from the
-        /// Keychain seed at that path when it needs to sign (no secret
-        /// crosses the FFI).
+        /// `(identity_index, key_index)` slot, present when Rust gives the key
+        /// one: registration and identity updates give an ECDSA key the slot
+        /// they added it at, by its type alone; a post-quantum key gets one
+        /// only from discovery and loading, after Rust derived the key of its
+        /// type there and found it is the key. The breadcrumb path for the
+        /// slot comes from Rust by key type, and the signer signs at it
+        /// through Rust, which derives the key of the requested type there
+        /// and signs only when it is the key (no secret crosses the FFI).
         let derivationIndices: (identityIndex: UInt32, keyIndex: UInt32)?
         /// Full ContractBounds projection mirrored from Rust:
         /// `nil` when the key has no bounds; `.singleContract` for

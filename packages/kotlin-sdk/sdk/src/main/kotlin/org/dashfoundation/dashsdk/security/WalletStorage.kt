@@ -116,7 +116,7 @@ class WalletStorage(
     private val privateKeyMutex = Mutex()
 
     /**
-     * Deleted-wallet ids rejected by [storePrivateKey] / [storeIfAbsent]
+     * Deleted-wallet ids rejected by [storePrivateKey] / [storeVerifiedPrivateKey]
      * until [clearTombstone] un-marks them — guarded by [privateKeyMutex]
      * like every other mutation here. Process-lifetime only: NOT persisted
      * across process restart, and deliberately cleared on (re-)creation
@@ -150,7 +150,8 @@ class WalletStorage(
 
         /**
          * Mark [walletId] as deleted. Subsequent [storePrivateKey] /
-         * [storeIfAbsent] calls for it are rejected (thrown as
+         * [storeVerifiedPrivateKey] / [checkStoredPrivateKey] calls for it
+         * are rejected (thrown as
          * [WalletTombstonedException]) until [clearTombstone] un-marks it —
          * closes the window where an app-level coroutine that started
          * before deletion (e.g. an in-flight identity-key preview/derive)
@@ -876,7 +877,8 @@ class WalletStorage(
      * check — a rolled-back changeset round's cleanup needs this, not two
      * separate calls (a check via [PrivateKeyExclusion.isOwnedByAnotherWallet]
      * then a delete via [deletePrivateKeys]): a sibling wallet's
-     * [storeIfAbsent] could adopt one of these aliases in the window
+     * [storeVerifiedPrivateKey] or [checkStoredPrivateKey] could adopt one
+     * of these aliases in the window
      * between two separately-locked calls and lose its just-adopted key
      * to this delete anyway. Returns the hexes actually deleted (a subset
      * of [pubkeyHexes] — the rest are retained because another wallet
@@ -886,7 +888,8 @@ class WalletStorage(
      * removed from ITS OWN owner-index entry for that alias — this is a
      * rollback: [excludingWalletId]'s round that created the alias failed,
      * so it never legitimately owned it, only the OTHER wallet that
-     * adopted it via [storeIfAbsent] does. Leaving [excludingWalletId]'s
+     * adopted it via [storeVerifiedPrivateKey] / [checkStoredPrivateKey]
+     * does. Leaving [excludingWalletId]'s
      * claim in place would strand a phantom owner: a later delete of the
      * real owner would see [excludingWalletId] still listed, wrongly
      * retain the ciphertext, and never clean up either index.
@@ -926,62 +929,134 @@ class WalletStorage(
     }
 
     /**
-     * If [pubkeyHex] has no *usable* stored ciphertext — absent, or present
-     * but not [isPrivateKeyDecryptable] (a legacy pre-RSA blob) — derive it
-     * via [derive] and store it; either way record [ownerWalletId] in the
-     * owner index. Returns whether a derive+store actually happened (the
-     * "existed before" complement the identity-key persist callback needs).
+     * Store [privateKey], which Rust derived and checked to be the private key
+     * of the identity key [pubkeyHex] names (its typed derive, given the key's
+     * data as the expected data, hands a key back only when it is that key),
+     * REPLACING whatever entry is stored for it, and record [ownerWalletId]'s
+     * ownership in the same atomic edit. Returns whether an entry was stored
+     * for [pubkeyHex] before this write, read under the private-key lock in
+     * the same critical section as the write: the "existed before" signal a
+     * changeset round needs so that its rollback deletes only an entry it
+     * created, never one it replaced.
      *
-     * [derive] runs OUTSIDE the private-key lock (it's a native FFI call —
-     * [withPrivateKeyExclusion]'s own contract forbids native calls while
-     * holding it, since a callback parked on this lock can be holding
-     * native locks), so this isn't one atomic transaction: a concurrent
-     * caller can derive the same alias in parallel. The lock is retaken
-     * before the write and the existence check re-run — the loser's
-     * derived bytes are discarded and only its ownership is recorded, so
-     * two racing derivations settle on one stored copy either way.
+     * Replacing is safe because the bytes are the key's: a stale entry (one
+     * an older, unchecked derive wrote for another key) is overwritten with
+     * the right one, and a correct entry with the same key. The write is a
+     * public-key encrypt, which is never auth-gated under either
+     * [KeySecurityPolicy] (see [storePrivateKey]), so it never prompts.
      *
-     * This function does NOT scrub the bytes [derive] returns — on every
-     * path (stored, discarded as the race loser, or a
-     * [WalletTombstonedException] thrown before either) the caller still
-     * holds the array `derive` returned and owns zeroing it.
-     * [IdentityKeyPrivateKeyDeriver.deriveAndStore], the only caller today,
-     * does this in a `finally`; a future second caller must too.
+     * This function does NOT scrub [privateKey]; the caller owns it.
      *
      * Throws [WalletTombstonedException] if [ownerWalletId] was deleted.
      */
-    suspend fun storeIfAbsent(
+    suspend fun storeVerifiedPrivateKey(
         pubkeyHex: String,
         ownerWalletId: ByteArray,
-        derive: suspend () -> ByteArray,
-    ): Boolean {
-        if (privateKeyMutex.withLock { addOwnerIfUsableLocked(pubkeyHex, ownerWalletId) }) {
-            return false
-        }
-        val derived = derive()
-        return privateKeyMutex.withLock {
-            if (addOwnerIfUsableLocked(pubkeyHex, ownerWalletId)) {
-                false // another writer won the race while this derived
-            } else {
-                storePrivateKeyEntryLocked(pubkeyHex, derived, ownerWalletId)
-                true
-            }
-        }
+        privateKey: ByteArray,
+    ): Boolean = privateKeyMutex.withLock {
+        rejectIfTombstonedLocked(ownerWalletId)
+        val existed = store.data.first().contains(privateKeyKey(pubkeyHex))
+        storePrivateKeyEntryLocked(pubkeyHex, privateKey, ownerWalletId)
+        existed
+    }
+
+    /** Outcome of [checkStoredPrivateKey]. */
+    enum class StoredPrivateKeyCheck {
+        /** No entry is stored for the key. */
+        ABSENT,
+
+        /**
+         * The stored private key is the key's: the check accepted it, and the
+         * owner's claim on it is recorded.
+         */
+        USABLE,
+
+        /**
+         * The stored entry decrypts, but the check refused it: it is not the
+         * key's private key. Left as it is.
+         */
+        REFUSED,
+
+        /**
+         * The stored entry could not be read now: a closed auth window, a
+         * locked device, an invalidated or replaced Keystore key, or an entry
+         * rewritten while it was checked. Left as it is.
+         */
+        UNREADABLE,
     }
 
     /**
-     * FORCED variant of [storeIfAbsent] for the repair path
-     * (dashpay/platform#4060 finding 6): derive and store [pubkeyHex]'s
-     * private key UNCONDITIONALLY, replacing whatever entry exists — never
-     * the [addOwnerIfUsableLocked] short-circuit, whose shape+fingerprint
-     * usability check can be satisfied by a blob that does not actually
-     * decrypt (a stale-but-matching corner) and would silently skip the
-     * re-derive a repair exists to perform. Blob, fingerprint, and alias tag
-     * are replaced in ONE atomic edit; ownership is recorded like any store.
+     * Whether the entry stored for [pubkeyHex] is usable, as [isTheKey]
+     * decides it for the decrypted private key (a Rust check of the private
+     * key against the key's type and data); on [StoredPrivateKeyCheck.USABLE]
+     * also record [ownerWalletId]'s ownership. Nothing is replaced or deleted
+     * on any outcome, so a valid key the recovery phrase cannot recreate (an
+     * imported one) is kept, and an entry that cannot be read now is left
+     * for a later check.
      *
-     * Same outside-the-lock derive discipline as [storeIfAbsent] ([derive]
-     * is a native FFI call — never run it holding [privateKeyMutex]), and
-     * the same scrubbing contract: this function does NOT zero the bytes
+     * The entry is decrypted with [retrievePrivateKey], which never prompts:
+     * under [KeySecurityPolicy.AUTH_GATED] a closed auth window throws there,
+     * which is [StoredPrivateKeyCheck.UNREADABLE] here, as is a device-locked
+     * denial, an invalidated key or a blob no present key opens. [isTheKey]
+     * runs OUTSIDE the private-key lock (it is a native call; see
+     * [withPrivateKeyExclusion]), and the plaintext is zeroed once it
+     * returns. Ownership is recorded only while the entry still holds the
+     * blob that was checked, in one DataStore edit; an entry rewritten in
+     * between (a read can migrate a legacy blob forward) is checked once
+     * more, then reported [StoredPrivateKeyCheck.UNREADABLE].
+     *
+     * Throws [WalletTombstonedException] if [ownerWalletId] was deleted, and
+     * whatever [isTheKey] throws.
+     */
+    suspend fun checkStoredPrivateKey(
+        pubkeyHex: String,
+        ownerWalletId: ByteArray,
+        isTheKey: suspend (privateKey: ByteArray) -> Boolean,
+    ): StoredPrivateKeyCheck {
+        repeat(STORED_KEY_CHECK_ATTEMPTS) {
+            val checked = privateKeyMutex.withLock {
+                rejectIfTombstonedLocked(ownerWalletId)
+                store.data.first()[privateKeyKey(pubkeyHex)]
+            } ?: return StoredPrivateKeyCheck.ABSENT
+            val plain = try {
+                retrievePrivateKey(pubkeyHex)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (e: Exception) {
+                Log.i(TAG, "checkStoredPrivateKey: the stored key cannot be read now", e)
+                null
+            } ?: return StoredPrivateKeyCheck.UNREADABLE
+            val accepted = try {
+                isTheKey(plain)
+            } finally {
+                plain.fill(0)
+            }
+            if (!accepted) return StoredPrivateKeyCheck.REFUSED
+            var recorded = false
+            privateKeyMutex.withLock {
+                rejectIfTombstonedLocked(ownerWalletId)
+                store.edit { prefs ->
+                    if (prefs[privateKeyKey(pubkeyHex)] == checked) {
+                        val indexKey = ownerIndexKey(ownerWalletId.toHex())
+                        prefs[indexKey] = (prefs[indexKey] ?: emptySet()) + pubkeyHex.lowercase()
+                        recorded = true
+                    }
+                }
+            }
+            if (recorded) return StoredPrivateKeyCheck.USABLE
+        }
+        return StoredPrivateKeyCheck.UNREADABLE
+    }
+
+    /**
+     * The repair path's store (dashpay/platform#4060 finding 6): derive and
+     * store [pubkeyHex]'s private key UNCONDITIONALLY, replacing whatever
+     * entry exists, with no check of the stored entry first. Blob,
+     * fingerprint, and alias tag are replaced in ONE atomic edit; ownership is
+     * recorded like any store.
+     *
+     * [derive] is a native FFI call, so it runs outside [privateKeyMutex]
+     * (see [withPrivateKeyExclusion]). This function does NOT zero the bytes
      * [derive] returns; the caller owns that on every path. The tombstone
      * check runs both before the derive (fail fast) and again under the
      * write lock (a deletion can win the race while deriving).
@@ -999,22 +1074,6 @@ class WalletStorage(
             rejectIfTombstonedLocked(ownerWalletId)
             storePrivateKeyEntryLocked(pubkeyHex, derived, ownerWalletId)
         }
-    }
-
-    /**
-     * If [pubkeyHex] already has a decryptable ciphertext entry (under any
-     * owner), record [ownerWalletId]'s ownership and return `true`;
-     * otherwise leave everything untouched and return `false`. Lock must
-     * already be held.
-     */
-    private suspend fun addOwnerIfUsableLocked(pubkeyHex: String, ownerWalletId: ByteArray): Boolean {
-        rejectIfTombstonedLocked(ownerWalletId)
-        val prefs = store.data.first()
-        val encoded = prefs[privateKeyKey(pubkeyHex)] ?: return false
-        if (!isCurrentKeysBlob(pubkeyHex, encoded, prefs)) return false
-        val indexKey = ownerIndexKey(ownerWalletId.toHex())
-        store.edit { it[indexKey] = (it[indexKey] ?: emptySet()) + pubkeyHex.lowercase() }
-        return true
     }
 
     /**
@@ -1379,7 +1438,7 @@ class WalletStorage(
                     it[key] = encode(migrated.blob)
                     // Keep the write-time fingerprint + alias tag coherent
                     // with the re-encrypted blob, so [isCurrentKeysBlob] (the
-                    // storeIfAbsent usability check) and the read fast path
+                    // cheap capability check) and the read fast path
                     // recognize the migrated entry instead of re-deriving it.
                     it[privateKeyFingerprintKey(pubkeyHex)] = migrated.keyFingerprint
                     it[privateKeyAliasKey(pubkeyHex)] = migrated.alias
@@ -1715,6 +1774,13 @@ class WalletStorage(
 
         /** Durable wallet → alias-hex-set owner index (string-set entries). */
         const val PRIVKEY_OWNERS_PREFIX = "privkeyowners."
+
+        /**
+         * How often [checkStoredPrivateKey] checks an entry: once, and once
+         * more when the entry was rewritten while it was checked (the read can
+         * migrate the blob it reads).
+         */
+        const val STORED_KEY_CHECK_ATTEMPTS = 2
 
         /** Identity-key aliases an identity removal has yet to delete. */
         private val PENDING_IDENTITY_KEY_DELETES =

@@ -293,8 +293,10 @@ final class SlhDsaSha2128sKeyTypeTests: XCTestCase {
         let publicKey = try identityKeyData(privateKey: storedSeed, keyType: .slhDsaSha2128s)
         let signer = try signerWithStoredSlhDsaSha2128sSeed(publicKeyData: publicKey, breadcrumb: true)
 
-        let resolved = try XCTUnwrap(signer.resolveIdentityKeyContext(publicKey: publicKey))
-        XCTAssertEqual(resolved.keyType, KeyType.slhDsaSha2128s.rawValue)
+        XCTAssertEqual(
+            signer.resolveIdentityKeyContext(publicKey: publicKey, keyType: KeyType.slhDsaSha2128s.rawValue),
+            .breadcrumb(walletId: walletId, derivationPath: "m/9'/1'/5'/0'/0'/0'/2'")
+        )
         let resolverResult = signer.signIdentityKeyOnDemand(
             publicKey: publicKey,
             keyType: KeyType.slhDsaSha2128s.rawValue,
@@ -311,13 +313,20 @@ final class SlhDsaSha2128sKeyTypeTests: XCTestCase {
         ).get()
         XCTAssertEqual(signature.count, 7856)
 
-        // The same row stored as ECDSA secp256k1 resolves to the same
-        // breadcrumb, with its own key type.
+        // The same row stored as ECDSA secp256k1 serves an ECDSA request
+        // with the same breadcrumb, and refuses an SLH-DSA-SHA2-128s one.
         let ecdsaSigner = try signerWithStoredSlhDsaSha2128sSeed(keyType: .ecdsaSecp256k1, breadcrumb: true)
-        let ecdsaResolved = ecdsaSigner.resolveIdentityKeyContext(publicKey: slhDsaPublicKey)
-        XCTAssertEqual(ecdsaResolved?.walletId, walletId)
-        XCTAssertEqual(ecdsaResolved?.derivationPath, "m/9'/1'/5'/0'/0'/0'/2'")
-        XCTAssertEqual(ecdsaResolved?.keyType, KeyType.ecdsaSecp256k1.rawValue)
+        XCTAssertEqual(
+            ecdsaSigner.resolveIdentityKeyContext(publicKey: slhDsaPublicKey, keyType: ecdsa),
+            .breadcrumb(walletId: walletId, derivationPath: "m/9'/1'/5'/0'/0'/0'/2'")
+        )
+        XCTAssertEqual(
+            ecdsaSigner.resolveIdentityKeyContext(
+                publicKey: slhDsaPublicKey,
+                keyType: KeyType.slhDsaSha2128s.rawValue
+            ),
+            .keyTypeDiffers(storedKeyType: ecdsa)
+        )
     }
 
     /// Rust decides which identity key types a stored private key signs. A

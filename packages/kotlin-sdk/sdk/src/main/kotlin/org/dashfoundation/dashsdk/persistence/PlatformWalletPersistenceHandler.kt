@@ -383,13 +383,14 @@ class PlatformWalletPersistenceHandler(
      * `privkey.*` entry) are RETAINED and leave tracking: they are
      * legitimately discoverable through that committed row, and deleting
      * them would break its signing. Aliases a SIBLING wallet's durable
-     * owner index claims (via [WalletStorage.storeIfAbsent], no committed
+     * owner index claims (via [WalletStorage.storeVerifiedPrivateKey] or
+     * [WalletStorage.checkStoredPrivateKey], no committed
      * row needed) are retained for the same reason, checked ATOMICALLY
      * with the delete by [PrivateKeyDeriver.deleteUnownedStored] — mirrors
      * the cross-wallet check `PlatformWalletManager.removeWallet` runs
      * (there, in the SAME lock hold as its own alias delete; a plain
      * check-then-delete pair here would leave a window for a sibling's
-     * [WalletStorage.storeIfAbsent] to adopt an alias between them and
+     * [WalletStorage.storeVerifiedPrivateKey] to adopt an alias between them and
      * lose it to this delete anyway). Caller must hold [callbackExclusion].
      */
     private fun scrubAliases(hexes: Set<String>, walletId: ByteArray): MutableSet<String> {
@@ -3436,8 +3437,13 @@ class PlatformWalletPersistenceHandler(
         // rollback-deletion candidate; a failed derive/store is treated as
         // "not newly created" (never wrongly delete; at worst the
         // wallet-deletion sweep still reaches it through the committed row).
+        //
+        // The breadcrumb and Rust's checked derive decide, not the key's
+        // on-chain `readOnly` flag: a read-only key still signs (dpp's
+        // `test_read_only_transfer_key_can_sign`), so a read-only key the
+        // wallet holds a slot for gets its private key like any other.
         val deriveResult: DerivedKeyStoreResult? =
-            if (derivationIndicesIsSome && deriver != null && !readOnly && walletStillPersisted) {
+            if (derivationIndicesIsSome && deriver != null && walletStillPersisted) {
                 val keyOwnerWalletId = if (walletIdIsSome) keyWalletId else walletId
                 val outcome = runCatching {
                     deriver.deriveAndStore(
@@ -5765,8 +5771,10 @@ class PlatformWalletPersistenceHandler(
      * but [isPrivateKeyDecryptable] (the CHEAP capability check — no
      * decrypt, no prompt, no key generation) rejects the stored blob — the
      * second disjunct resurrects the repair slot for blobs stranded by a
-     * Keystore keypair replacement, not just never-derived ones. Read-only
-     * keys are never seeded (they are not ours to derive).
+     * Keystore keypair replacement, not just never-derived ones. A key's
+     * on-chain `readOnly` flag does not exclude it: a read-only key still
+     * signs, and the breadcrumb, not the flag, says the wallet holds its
+     * slot.
      *
      * Seeding is ONE atomic [MutableStateFlow.update]; live entries (from
      * callbacks that already fired this process) are never overwritten —
@@ -5787,7 +5795,6 @@ class PlatformWalletPersistenceHandler(
         if (rows.isEmpty()) return
         val entries = mutableListOf<PendingIdentityKey>()
         for (row in rows) {
-            if (row.readOnly) continue
             val identityIndex = row.derivationIdentityIndex ?: continue
             val keyIndex = row.derivationKeyIndex ?: continue
             val identityIdData = row.identityIdData ?: continue
@@ -6114,19 +6121,29 @@ class PlatformWalletPersistenceHandler(
  */
 interface PrivateKeyDeriver {
     /**
-     * Derive the private key of the identity key of [keyType] at
-     * ([identityIndex], [keyIndex]) on the wallet named by [walletId] and
-     * store it under the key's public-key hex — ATOMICALLY with the
-     * "did this already exist" check ([DerivedKeyStoreResult.wasNewlyCreated]),
-     * so a sibling wallet's concurrent store of the same alias can't land
-     * between a separate check and this store and be mis-classified.
+     * Make sure a usable private key is stored for the identity key of
+     * [keyType] whose data is [publicKeyData], whose wallet slot is
+     * ([identityIndex], [keyIndex]) on the wallet named by [walletId], and
+     * return its storage identifier. The production deriver first has Rust
+     * derive the key of [keyType] at the slot with [publicKeyData] as the
+     * expected data; the key Rust hands back is the key's, so it is stored,
+     * replacing any entry. When Rust derives another key there (or the
+     * derive fails), an entry already stored is reported usable only when
+     * Rust accepts its private key for the key's type and data; an entry
+     * Rust refuses, or one that cannot be read now, is left as it is and
+     * NOT reported usable (this throws). "Did an entry already exist" is
+     * decided ATOMICALLY with the store
+     * ([DerivedKeyStoreResult.wasNewlyCreated]), so a sibling wallet's
+     * concurrent store of the same alias can't land between a separate
+     * check and this store and be mis-classified, and a replaced entry is
+     * never reported newly created.
      * Returns `null` if the key could not be derived/stored (leaving it
      * watch-only), or throws: the persist callback treats both alike, and
      * the repair path propagates the throw. A key Rust derives at the slot
      * that is not the key whose data is [publicKeyData] is never stored; the
      * production deriver throws
      * [org.dashfoundation.dashsdk.security.IdentityKeyDerivationMismatchException]
-     * for it.
+     * for it when nothing is stored for the key.
      *
      * @param publicKeyData the key's data as the identity holds it (the
      *   compressed pubkey, its 20-byte HASH160, a post-quantum public key or
@@ -6136,12 +6153,12 @@ interface PrivateKeyDeriver {
      *   the key's row: Rust derives the key as the wallet derives that type
      *   (the ECDSA identity path, or the hardened tree for a post-quantum
      *   signature type), on both the store and the [force] repair path.
-     * @param force when true, skip the "already usable" short-circuit and
-     *   REPLACE the stored entry unconditionally — the repair path
-     *   (dashpay/platform#4060 finding 6), where a shape+fingerprint-valid
-     *   but undecryptable blob must not suppress the re-derive. The
-     *   persistence-callback call site keeps the default `false` (idempotent
-     *   upserts must not re-derive on every sync).
+     * @param force when true, never fall back to the stored entry: the key
+     *   Rust derives and checks REPLACES it, and a derive failure throws:
+     *   the repair path (dashpay/platform#4060 finding 6), which exists to
+     *   re-derive. The persistence-callback call site keeps the default
+     *   `false`, where an entry Rust accepts (an imported key the slot does
+     *   not derive) is kept.
      */
     fun deriveAndStore(
         walletId: ByteArray,
@@ -6158,8 +6175,9 @@ interface PrivateKeyDeriver {
      * check — the rollback counterpart of [deriveAndStore], used when a
      * changeset round that wrote aliases fails (their rows never commit,
      * so the ciphertext would otherwise be stranded undiscoverably). A
-     * sibling wallet can have already called [WalletStorage.storeIfAbsent]
-     * and adopted one of these (shared, deterministic) aliases while its
+     * sibling wallet can have already called
+     * [WalletStorage.storeVerifiedPrivateKey] or
+     * [WalletStorage.checkStoredPrivateKey] and adopted one of these (shared, deterministic) aliases while its
      * own row is still uncommitted — checking ownership and deleting in
      * one atomic step (not two separate calls) is what stops that
      * sibling's adopted key from being deleted anyway in the window
@@ -6173,11 +6191,11 @@ interface PrivateKeyDeriver {
  * Outcome of [PrivateKeyDeriver.deriveAndStore].
  *
  * @param identifier the stored identifier (to record on the persisted row).
- * @param wasNewlyCreated false if a scalar already existed under
+ * @param wasNewlyCreated false if an entry already existed under
  *   [identifier]'s alias (under any owner) at the time of the atomic
  *   check-and-store — distinguishes a round that CREATES an alias
- *   (rollback must delete it) from one that confirms/overwrites an
- *   already-valid scalar (rollback must leave it alone).
+ *   (rollback must delete it) from one that confirms, adopts or replaces
+ *   an existing entry (rollback must leave it alone).
  */
 data class DerivedKeyStoreResult(val identifier: String, val wasNewlyCreated: Boolean)
 

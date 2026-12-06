@@ -537,10 +537,11 @@ class WalletStorageUpgradeMatrixTest {
     /**
      * Finding 6 (forced replacement): a blob that passes the shape +
      * fingerprint usability check but does not actually decrypt must NOT
-     * short-circuit the repair path. replacePrivateKey overwrites the entry
-     * unconditionally (blob + fingerprint + alias tag in one edit), while
-     * storeIfAbsent — the idempotent persist path — keeps its short-circuit
-     * and would have skipped the re-derive.
+     * count as usable. checkStoredPrivateKey (the persist path's check of
+     * an entry it did not derive) decrypts it, finds nothing opens it, and
+     * reports it UNREADABLE without asking the key check or touching it;
+     * replacePrivateKey overwrites the entry unconditionally (blob +
+     * fingerprint + alias tag in one edit).
      */
     @Test
     fun forcedReplaceOverwritesAFingerprintValidButUndecryptableBlob() = runBlocking {
@@ -554,14 +555,15 @@ class WalletStorageUpgradeMatrixTest {
         assertTrue(storage.isPrivateKeyDecryptable(pub)) // cheap check fooled
         assertFalse(storage.probeIdentityKeyRecoverability(pub)) // probe not fooled
 
-        // storeIfAbsent short-circuits on the fingerprint match — no derive.
-        var storeIfAbsentDerives = 0
-        val skipped = storage.storeIfAbsent(pub, ownerWalletId = owner) {
-            storeIfAbsentDerives++
-            secret
+        // The stored-key check is not fooled by the fingerprint match.
+        var keyChecks = 0
+        val check = storage.checkStoredPrivateKey(pub, ownerWalletId = owner) {
+            keyChecks++
+            true
         }
-        assertFalse(skipped)
-        assertEquals(0, storeIfAbsentDerives)
+        assertEquals(WalletStorage.StoredPrivateKeyCheck.UNREADABLE, check)
+        assertEquals(0, keyChecks)
+        assertTrue(storage.hasPrivateKey(pub)) // left as it is
 
         // replacePrivateKey derives unconditionally and replaces the entry.
         val replacement = ByteArray(32) { (it + 100).toByte() }

@@ -233,6 +233,78 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
         }
     }
 
+    /// The resolver signs only for the key type it was asked to sign for. An
+    /// SLH-DSA-SHA2-128s row whose path and data are the ones Rust derives
+    /// (a valid breadcrumb, no stored private key) signs an SLH-DSA request
+    /// in its scheme, but a request of another type the resolver signs for,
+    /// with the same 32 bytes, gets no signature from the resolver path: the
+    /// row's type differs, so Swift asks Rust for nothing, the preflight does
+    /// not report the request signable, and the fallback (no stored key)
+    /// fails too. Before, the resolver substituted the row's type and
+    /// returned a 7,856-byte SLH-DSA signature for the other type's request.
+    func testResolverNeverSignsInTheRowsSchemeForARequestOfAnotherKeyType() throws {
+        let container = try DashModelContainer.createInMemory()
+        let walletId = Data(repeating: 0x7F, count: 32)
+        let storage = InMemoryWalletStorage()
+        try storage.storeMnemonic(mnemonic, for: walletId)
+        let key = try deriveKey(
+            keyType: .slhDsaSha2128s, identityIndex: 0, keyIndex: 4, walletId: walletId, storage: storage)
+        XCTAssertEqual(key.publicKeyData.count, 32)
+
+        let ctx = ModelContext(container)
+        let row = PersistentPublicKey(
+            keyId: 4, purpose: .authentication, securityLevel: .high,
+            keyType: .slhDsaSha2128s, publicKeyData: key.publicKeyData, identityId: "id1")
+        row.walletId = walletId
+        row.identityDerivationPath = key.path
+        ctx.insert(row)
+        try ctx.save()
+
+        let signer = KeychainSigner(modelContainer: container, network: .testnet, storage: storage)
+        let message = Data("identity state transition".utf8)
+
+        // The row's own type: the resolver signs, in the SLH-DSA scheme.
+        let slhDsa = KeyType.slhDsaSha2128s.rawValue
+        XCTAssertTrue(signer.canSign(publicKey: key.publicKeyData, keyType: slhDsa))
+        guard case .success(let signature)? =
+            signer.signIdentityKeyOnDemand(publicKey: key.publicKeyData, keyType: slhDsa, data: message)
+        else {
+            return XCTFail("expected the resolver to sign the SLH-DSA-SHA2-128s request")
+        }
+        XCTAssertEqual(signature.count, 7_856)
+
+        for requested in [KeyType.mlDsa65Hash256, .ecdsaSecp256k1, .ecdsaHash160] {
+            XCTAssertTrue(KeychainSigner.resolverCanDeriveSign(keyType: requested.rawValue), requested.name)
+            XCTAssertFalse(
+                signer.canSign(publicKey: key.publicKeyData, keyType: requested.rawValue),
+                "\(requested.name): the SLH-DSA row must not preflight another type's request"
+            )
+            let resolverResult = signer.signIdentityKeyOnDemand(
+                publicKey: key.publicKeyData, keyType: requested.rawValue, data: message)
+            guard case .failure(.breadcrumbKeyTypeDiffers(let requestedKeyType, let storedKeyType))? =
+                resolverResult
+            else {
+                XCTFail("\(requested.name): expected breadcrumbKeyTypeDiffers, got \(String(describing: resolverResult))")
+                continue
+            }
+            XCTAssertEqual(requestedKeyType, requested.rawValue)
+            XCTAssertEqual(storedKeyType, slhDsa)
+            XCTAssertEqual(
+                keychainSignerCompletionErrorCode(for: .breadcrumbKeyTypeDiffers(
+                    requestedKeyType: requestedKeyType, storedKeyType: storedKeyType)),
+                KeychainSignerCompletionErrorCode.signingKeyUnavailable
+            )
+
+            // The whole sign path: no stored key to fall back to, so no
+            // signature at all, and never an SLH-DSA one.
+            let result = signer.signOnDemand(
+                publicKey: key.publicKeyData, keyType: requested.rawValue, data: message)
+            if case .success(let other) = result {
+                XCTFail("\(requested.name): signed \(other.count) bytes for another key type's request")
+            }
+        }
+    }
+
     /// A breadcrumb whose wallet has no mnemonic stored reports
     /// `mnemonicMissing` (Rust's `signingKeyUnavailable` for a resolver that
     /// holds none), which the trampoline falls back from.
