@@ -26,10 +26,9 @@ PRIMITIVES = {"ml-dsa", "ml-kem", "slh-dsa", "p384"}
 # The crates allowed to depend on them directly.
 WRAPPERS = {"dashcore-crypto"}
 
-# (dependent, primitive) pairs allowed for now, each with its reason.
-ALLOWED = {
-    ("dpp", "ml-kem"): "until dashcore-crypto has ML-KEM; dpp's util/ml_kem.rs then moves onto it",
-}
+# (dependent, primitive) pairs allowed for now, each with its reason. The check fails once a
+# pair is no longer in the graph, so an allowance is removed with what it was for.
+ALLOWED = {}
 
 
 def violations(metadata):
