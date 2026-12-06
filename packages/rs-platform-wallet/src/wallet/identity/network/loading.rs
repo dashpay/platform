@@ -583,7 +583,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
 mod tests {
     use super::super::identity_handle::{
         derive_ecdsa_identity_auth_keypair_from_master, derive_identity_auth_key_hash,
-        derive_identity_auth_key_hash_from_master, MASTER_KEY_INDEX,
+        derive_identity_auth_key_hash_from_master, derive_identity_key_from_seed, MASTER_KEY_INDEX,
     };
     use super::super::signing_key::tests::CapturingStore;
     use super::{derive_load_probe_hash, ResolvedLoadKeyHashSource};
@@ -773,7 +773,9 @@ mod tests {
     /// and its keys, each with the breadcrumb verified against the seed, as
     /// one changeset. No snapshot of the identity or its keys reaches the
     /// store ahead of the breadcrumbs, so a store that fails between two
-    /// writes cannot leave watch-only key rows behind.
+    /// writes cannot leave watch-only key rows behind. A post-quantum key the
+    /// wallet derives at its slot gets its breadcrumb through the production
+    /// derivation; a valid post-quantum key of another slot stays watch-only.
     #[tokio::test]
     async fn should_store_a_newly_loaded_identity_with_its_keys_in_one_changeset() {
         struct Events;
@@ -791,7 +793,7 @@ mod tests {
             SecurityLevel::HIGH,
             SecurityLevel::CRITICAL,
         ];
-        let public_keys = (0u32..)
+        let mut public_keys: std::collections::BTreeMap<_, IdentityPublicKey> = (0u32..)
             .zip(levels)
             .map(|(key_id, security_level)| {
                 let derived =
@@ -811,6 +813,26 @@ mod tests {
                 (key_id, key)
             })
             .collect();
+        // Key 3: the ML_DSA_65 key the wallet derives at (0, 3). Key 4: a valid
+        // SLH_DSA_SHA2_128S key of the wallet, but the one of slot (0, 9).
+        for (key_id, key_type, slot) in [
+            (3, KeyType::ML_DSA_65, 3),
+            (4, KeyType::SLH_DSA_SHA2_128S, 9),
+        ] {
+            let derived = derive_identity_key_from_seed(&SEED, network, key_type, 0, slot).unwrap();
+            let key: IdentityPublicKey = IdentityPublicKeyV0 {
+                id: key_id,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                contract_bounds: None,
+                key_type,
+                read_only: false,
+                data: BinaryData::new(derived.public_key_data),
+                disabled_at: None,
+            }
+            .into();
+            public_keys.insert(key_id, key);
+        }
         let on_chain = Identity::V0(IdentityV0 {
             id: identity_id,
             public_keys,
@@ -869,8 +891,13 @@ mod tests {
             .as_ref()
             .expect("the changeset carries the keys")
             .upserts;
-        assert_eq!(upserts.len(), 3);
-        for key_id in 0..3 {
+        assert_eq!(upserts.len(), 5);
+        assert_eq!(
+            upserts[&(identity_id, 4)].derivation_indices,
+            None,
+            "another slot's post-quantum key stays watch-only"
+        );
+        for key_id in 0..4 {
             let row = &upserts[&(identity_id, key_id)];
             assert_eq!(row.wallet_id, Some(wallet_id));
             assert_eq!(

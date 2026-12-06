@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::{Identity, KeyID};
+use zeroize::Zeroizing;
 
 use crate::changeset::KeyWithBreadcrumb;
 use crate::error::PlatformWalletError;
@@ -12,7 +14,7 @@ use crate::wallet::identity::crypto::signs_with_derived_identity_key;
 use crate::wallet::identity::network::contact_requests::budget_spent;
 use crate::BlockTime;
 
-use super::identity_handle::{derive_identity_key_from_seed, master_key_from_seed};
+use super::identity_handle::{derive_identity_private_key_from_seed, master_key_from_seed};
 use super::*;
 
 /// Where the per-index MASTER auth pubkey hash for the discovery scan, and
@@ -41,48 +43,51 @@ enum KeyHashSource<'a> {
 }
 
 /// For each on-chain key of `identity`, decide its derivation breadcrumb:
-/// `Some((wallet_id, identity_index, key_id))` when `candidate_key_data`
-/// holds, for the key's id, the public key data of the key of its type the
-/// wallet derives at `(identity_index, key_id)`, and that data is the key's
-/// own (`IdentityPublicKey::data()`), so the client can re-derive that key's
-/// private material from the wallet seed; else `None`, a watch-only key the
-/// wallet cannot sign with.
+/// `Some((wallet_id, identity_index, key_id))` when `candidate_private_keys`
+/// holds, for the key's id, the private key of the key of its type the wallet
+/// derives at `(identity_index, key_id)`, and that private key is the key's,
+/// so the client can re-derive that key's private material from the wallet
+/// seed; else `None`, a watch-only key the wallet cannot sign with.
 ///
 /// The candidates are derived by key type with the one derivation rule
 /// (`identity_key_derivation`): an ECDSA key's on the DIP-9 ECDSA path, a
-/// post-quantum key's in the hardened tree. Comparing the public key data the
-/// derived private key gives (`KeyType::public_key_data_from_private_key_slice`)
-/// with the key's data is what `IdentityPublicKey::validate_private_key_bytes`
-/// does, so the decision is the protocol's. A key that is NOT reproducible
-/// from this wallet's seed stays watch-only: a foreign key, a BLS key (the
-/// wallet derives none), or an uncompressed externally-registered ECDSA key
-/// (Platform's signature checks accept uncompressed keys, but the wallet only
-/// ever derives the compressed form). So a non-reproducible key is never
-/// handed a (wrong) breadcrumb, the load-bearing guard that stops the client
-/// from materializing and signing with a key the identity does not authorize
-/// on-chain. A key of a type the wallet signs for with a derived key that
-/// fails to verify at its `key_id` candidate is logged at `warn` so a
-/// still-unsignable import is diagnosable in the field (no key material is
-/// logged).
+/// post-quantum key's in the hardened tree. Whether a candidate is the key is
+/// dpp's decision (`IdentityPublicKey::validate_private_key_slice`), the rule
+/// the hosts' derive export checks with too, so a change to it reaches both.
+/// A key that is NOT reproducible from this wallet's seed stays watch-only: a
+/// foreign key, a BLS key (the wallet derives none), or an uncompressed
+/// externally-registered ECDSA key (Platform's signature checks accept
+/// uncompressed keys, but the wallet only ever derives the compressed form).
+/// So a non-reproducible key is never handed a (wrong) breadcrumb, the
+/// load-bearing guard that stops the client from materializing and signing
+/// with a key the identity does not authorize on-chain. A key of a type the
+/// wallet signs for with a derived key that fails to verify at its `key_id`
+/// candidate is logged at `warn` so a still-unsignable import is diagnosable
+/// in the field (no key material is logged).
 fn breadcrumb_decisions(
     identity: &Identity,
     identity_index: u32,
     wallet_id: [u8; 32],
-    candidate_key_data: &BTreeMap<KeyID, Vec<u8>>,
+    network: key_wallet::Network,
+    candidate_private_keys: &BTreeMap<KeyID, Zeroizing<Vec<u8>>>,
 ) -> Vec<KeyWithBreadcrumb> {
     identity
         .public_keys()
         .iter()
         .map(|(key_id, on_chain_key)| {
-            let reproduces = candidate_key_data
+            let reproduces = candidate_private_keys
                 .get(key_id)
-                .is_some_and(|data| data.as_slice() == on_chain_key.data().as_slice());
+                .is_some_and(|private_key| {
+                    on_chain_key
+                        .validate_private_key_slice(private_key, network)
+                        .unwrap_or(false)
+                });
             let breadcrumb = if reproduces {
                 // The key the wallet derives at this slot is the on-chain key,
-                // so this wallet owns it: emit the coordinates. Only public
-                // data was compared; the derived private key was wiped. The
-                // client re-derives the key on demand from the Keychain seed at
-                // this breadcrumb when it needs to sign.
+                // so this wallet owns it: emit the coordinates. The candidate
+                // was verified here and is wiped with the map, never carried
+                // out. The client re-derives the key on demand from the
+                // Keychain seed at this breadcrumb when it needs to sign.
                 Some((wallet_id, identity_index, *key_id))
             } else {
                 if signs_with_derived_identity_key(on_chain_key.key_type()) {
@@ -239,8 +244,8 @@ impl IdentityWallet {
             .await
     }
 
-    /// Derive, for every on-chain key of a just-found `identity`, the public
-    /// key data of the key of its type the wallet derives at
+    /// Derive, for every on-chain key of a just-found `identity`, the private
+    /// key of the key of its type the wallet derives at
     /// `(identity_index, key_id)`, and return the per-key
     /// derivation-breadcrumb decisions (see [`breadcrumb_decisions`]). Shared
     /// by the discovery scan and the index-load path so both materialize the
@@ -248,14 +253,17 @@ impl IdentityWallet {
     /// just the MASTER key, letting an imported identity sign with its HIGH /
     /// CRITICAL keys.
     ///
-    /// `seed == Some(..)` derives lock-free from the resolved seed
-    /// (external-signable wallets, [`derive_identity_key_from_seed`]); `None`
-    /// derives from the resident in-memory wallet under a brief read lock that
-    /// is dropped before the caller takes the write lock to emit (a resident
-    /// wallet made from an extended private key derives no post-quantum key,
-    /// so those stay watch-only). A key of a type the wallet does not derive
-    /// gets no candidate. `key_index == key_id` mirrors the registration path;
-    /// the per-key verify makes a wrong assumption fail safe (watch-only).
+    /// `seed == Some(..)` derives from the resolved seed (external-signable
+    /// wallets). `None` derives from the resident in-memory wallet: its seed
+    /// is read once under a brief read lock that is released before any key
+    /// is derived, so the key generation (an SLH-DSA key pair takes
+    /// milliseconds) never holds the wallet manager. A resident wallet made
+    /// from an extended private key has no seed: its ECDSA keys are derived
+    /// under the lock (cheap), and its post-quantum keys, which the hardened
+    /// tree derives from the seed only, stay watch-only. A key of a type the
+    /// wallet does not derive gets no candidate. `key_index == key_id` mirrors
+    /// the registration path; the per-key verify makes a wrong assumption fail
+    /// safe (watch-only).
     pub(crate) async fn derive_key_breadcrumbs(
         &self,
         identity: &Identity,
@@ -263,21 +271,9 @@ impl IdentityWallet {
         network: key_wallet::Network,
         seed: Option<&[u8; 64]>,
     ) -> Result<Vec<KeyWithBreadcrumb>, PlatformWalletError> {
-        let mut candidate_key_data: BTreeMap<KeyID, Vec<u8>> = BTreeMap::new();
-        match seed {
-            Some(seed) => {
-                for (key_id, key) in identity.public_keys() {
-                    if let Ok(derived) = derive_identity_key_from_seed(
-                        seed,
-                        network,
-                        key.key_type(),
-                        identity_index,
-                        *key_id,
-                    ) {
-                        candidate_key_data.insert(*key_id, derived.public_key_data);
-                    }
-                }
-            }
+        let mut candidate_private_keys: BTreeMap<KeyID, Zeroizing<Vec<u8>>> = BTreeMap::new();
+        let resident_seed: Option<Zeroizing<[u8; 64]>> = match seed {
+            Some(_) => None,
             None => {
                 let wm_read = self.wallet_manager.read().await;
                 // The wallet was present for the master probe one step
@@ -289,18 +285,34 @@ impl IdentityWallet {
                         "Wallet not found in wallet manager".to_string(),
                     )
                 })?;
-                for (key_id, key) in identity.public_keys() {
-                    let Ok(private_key) =
-                        Self::derive_identity_key_bytes(wallet, network, identity_index, key)
-                    else {
-                        continue;
-                    };
-                    if let Ok(data) = key
-                        .key_type()
-                        .public_key_data_from_private_key_slice(private_key.as_slice(), network)
-                    {
-                        candidate_key_data.insert(*key_id, data);
+                let resident_seed = wallet.wallet_seed_bytes();
+                if resident_seed.is_none() {
+                    // No seed: the ECDSA keys from the extended private key,
+                    // under the lock; `derive_identity_key_bytes` refuses the
+                    // post-quantum ones.
+                    for (key_id, key) in identity.public_keys() {
+                        if let Ok(private_key) =
+                            Self::derive_identity_key_bytes(wallet, network, identity_index, key)
+                        {
+                            candidate_private_keys
+                                .insert(*key_id, Zeroizing::new(private_key.to_vec()));
+                        }
                     }
+                }
+                resident_seed
+            }
+        };
+        // The lock above is released here; the seed derivation runs without it.
+        if let Some(seed) = seed.or(resident_seed.as_deref()) {
+            for (key_id, key) in identity.public_keys() {
+                if let Ok(private_key) = derive_identity_private_key_from_seed(
+                    seed,
+                    network,
+                    key.key_type(),
+                    identity_index,
+                    *key_id,
+                ) {
+                    candidate_private_keys.insert(*key_id, private_key);
                 }
             }
         }
@@ -309,7 +321,8 @@ impl IdentityWallet {
             identity,
             identity_index,
             self.wallet_id,
-            &candidate_key_data,
+            network,
+            &candidate_private_keys,
         ))
     }
 
@@ -831,7 +844,9 @@ impl ScanTally {
 
 #[cfg(test)]
 mod tests {
-    use super::super::identity_handle::derive_identity_key_from_seed;
+    use super::super::identity_handle::{
+        derive_identity_key_from_seed, derive_identity_private_key_from_seed,
+    };
     use super::{breadcrumb_decisions, PlatformWalletError, ScanTally};
     use crate::changeset::KeyWithBreadcrumb;
     use dpp::identity::accessors::IdentityGettersV0;
@@ -894,14 +909,18 @@ mod tests {
         })
     }
 
-    /// The candidates `derive_key_breadcrumbs` builds from a seed: each key's
-    /// data as the wallet derives a key of its type at `(identity_index, key_id)`.
-    fn seed_candidates(identity: &Identity, identity_index: u32) -> BTreeMap<KeyID, Vec<u8>> {
+    /// The candidates `derive_key_breadcrumbs` builds from a seed: for each
+    /// key, the private key the wallet derives for a key of its type at
+    /// `(identity_index, key_id)`.
+    fn seed_candidates(
+        identity: &Identity,
+        identity_index: u32,
+    ) -> BTreeMap<KeyID, Zeroizing<Vec<u8>>> {
         identity
             .public_keys()
             .iter()
             .filter_map(|(key_id, key)| {
-                derive_identity_key_from_seed(
+                derive_identity_private_key_from_seed(
                     &test_seed(),
                     Network::Testnet,
                     key.key_type(),
@@ -909,7 +928,7 @@ mod tests {
                     *key_id,
                 )
                 .ok()
-                .map(|derived| (*key_id, derived.public_key_data))
+                .map(|private_key| (*key_id, private_key))
             })
             .collect()
     }
@@ -942,6 +961,7 @@ mod tests {
             &identity,
             identity_index,
             wallet_id,
+            Network::Testnet,
             &seed_candidates(&identity, identity_index),
         );
         assert_eq!(decisions.len(), 5);
@@ -996,6 +1016,7 @@ mod tests {
             &identity,
             identity_index,
             wallet_id,
+            Network::Testnet,
             &seed_candidates(&identity, identity_index),
         );
         let by_id = by_id(&decisions);
@@ -1022,7 +1043,8 @@ mod tests {
         )]);
         let candidates = seed_candidates(&identity, 0);
         assert!(candidates.is_empty());
-        let decisions = breadcrumb_decisions(&identity, 0, wallet_id, &candidates);
+        let decisions =
+            breadcrumb_decisions(&identity, 0, wallet_id, Network::Testnet, &candidates);
         assert_eq!(decisions[0].breadcrumb, None);
     }
 
@@ -1046,8 +1068,13 @@ mod tests {
                 derived_key_data(KeyType::ECDSA_SECP256K1, 9, 9),
             ),
         ]);
-        let decisions =
-            breadcrumb_decisions(&identity, 0, wallet_id, &seed_candidates(&identity, 0));
+        let decisions = breadcrumb_decisions(
+            &identity,
+            0,
+            wallet_id,
+            Network::Testnet,
+            &seed_candidates(&identity, 0),
+        );
         let by_id = by_id(&decisions);
         assert_eq!(
             by_id[&0].breadcrumb,
@@ -1072,8 +1099,13 @@ mod tests {
         let hash = ripemd160_sha256(&derived_key_data(KeyType::ECDSA_SECP256K1, 0, 0)).to_vec();
         let identity = identity_with_keys(vec![auth_key(0, KeyType::ECDSA_HASH160, hash)]);
 
-        let decisions =
-            breadcrumb_decisions(&identity, 0, wallet_id, &seed_candidates(&identity, 0));
+        let decisions = breadcrumb_decisions(
+            &identity,
+            0,
+            wallet_id,
+            Network::Testnet,
+            &seed_candidates(&identity, 0),
+        );
         assert_eq!(
             decisions[0].breadcrumb,
             Some((wallet_id, 0, 0)),

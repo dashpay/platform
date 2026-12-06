@@ -25,8 +25,11 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use dashcore::crypto::ecdsa::EcdsaPublicKey as PublicKey;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::{IdentityPublicKey, KeyType};
+use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
+use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::prelude::Identifier;
+use dpp::ProtocolError;
 use key_wallet::bip32::{
     ApplicationKeyPurpose, ChildIndex, ChildNumber, DerivationPath, Error as Bip32Error,
     ExtendedPrivKey, KeyDerivationType,
@@ -523,18 +526,19 @@ pub struct DerivedIdentityKey {
     pub public_key_data: Vec<u8>,
 }
 
-/// The identity key of `key_type` at `(identity_index, key_index)` of the wallet whose BIP39
-/// seed is `seed`, as [`identity_key_derivation`] derives it. Pure, so it serves wallets whose
-/// seed is resolved outside the wallet manager. A key type the wallet does not derive (BLS,
-/// ML-KEM, a script hash) is refused.
-pub fn derive_identity_key_from_seed(
+/// The private key of the identity key of `key_type` at `(identity_index, key_index)` of the
+/// wallet whose BIP39 seed is `seed`, as [`identity_key_derivation`] derives it: a secp256k1
+/// scalar on DIP-9's ECDSA identity path, or a post-quantum key's seed from the hardened tree.
+/// Derives the slot's key only; it does not compute its public key. A key type the wallet does
+/// not derive (BLS, ML-KEM, a script hash) is refused.
+pub(crate) fn derive_identity_private_key_from_seed(
     seed: &[u8; 64],
     network: Network,
     key_type: KeyType,
     identity_index: u32,
     key_index: u32,
-) -> Result<DerivedIdentityKey, PlatformWalletError> {
-    let private_key = match identity_key_derivation(key_type) {
+) -> Result<Zeroizing<Vec<u8>>, PlatformWalletError> {
+    match identity_key_derivation(key_type) {
         Some(IdentityKeyDerivation::Secp256k1Bip32) => {
             let master = master_key_from_seed(network, seed)?;
             let derived = derive_ecdsa_identity_auth_keypair_from_master(
@@ -543,7 +547,7 @@ pub fn derive_identity_key_from_seed(
                 identity_index,
                 key_index,
             )?;
-            Zeroizing::new(derived.private_key.to_vec())
+            Ok(Zeroizing::new(derived.private_key.to_vec()))
         }
         Some(IdentityKeyDerivation::Hardened(hardened_type)) => {
             let path =
@@ -553,14 +557,45 @@ pub fn derive_identity_key_from_seed(
                     "Failed to derive the {key_type} key at (identity={identity_index}, \
                      key={key_index}): {e}"
                 ))
-            })?
+            })
         }
-        None => {
-            return Err(PlatformWalletError::InvalidIdentityData(format!(
-                "{key_type} keys are not derived from the wallet"
-            )));
-        }
-    };
+        None => Err(PlatformWalletError::InvalidIdentityData(format!(
+            "{key_type} keys are not derived from the wallet"
+        ))),
+    }
+}
+
+/// An identity key of `key_type` whose data is `public_key_data`, for dpp's checks of a private
+/// key against a key (`IdentityPublicKey::validate_private_key_slice`) and its signing
+/// (`IdentityPublicKey::sign_with_private_key`). Only the key type and the data take part in
+/// either; the other fields are placeholders.
+fn identity_key_with_data(key_type: KeyType, public_key_data: &[u8]) -> IdentityPublicKey {
+    IdentityPublicKeyV0 {
+        id: 0,
+        key_type,
+        purpose: Purpose::AUTHENTICATION,
+        security_level: SecurityLevel::HIGH,
+        data: public_key_data.to_vec().into(),
+        read_only: false,
+        disabled_at: None,
+        contract_bounds: None,
+    }
+    .into()
+}
+
+/// The identity key of `key_type` at `(identity_index, key_index)` of the wallet whose BIP39
+/// seed is `seed`, as [`identity_key_derivation`] derives it, with its public key data. Pure, so
+/// it serves wallets whose seed is resolved outside the wallet manager. A key type the wallet
+/// does not derive (BLS, ML-KEM, a script hash) is refused.
+pub fn derive_identity_key_from_seed(
+    seed: &[u8; 64],
+    network: Network,
+    key_type: KeyType,
+    identity_index: u32,
+    key_index: u32,
+) -> Result<DerivedIdentityKey, PlatformWalletError> {
+    let private_key =
+        derive_identity_private_key_from_seed(seed, network, key_type, identity_index, key_index)?;
     let public_key_data = key_type
         .public_key_data_from_private_key_slice(&private_key, network)
         .map_err(|e| {
@@ -579,8 +614,11 @@ pub fn derive_identity_key_from_seed(
 /// derives another key of `key_type` at the slot. A host that keeps or signs with a key it
 /// derives at a breadcrumb asks this, so the slot of another key, or a breadcrumb stored
 /// against a key of a type the derivation does not reproduce, never puts a private key under
-/// this key's name. An `ECDSA_SECP256K1` key is matched by its compressed form, the form the
-/// wallet derives. A key type the wallet does not derive is refused, as
+/// this key's name.
+///
+/// dpp decides whether the private key is the key's
+/// (`IdentityPublicKey::validate_private_key_slice`, the rule discovery uses too), so a change
+/// to that rule reaches every caller. A key type the wallet does not derive is refused, as
 /// [`derive_identity_key_from_seed`] refuses it.
 pub fn derive_identity_key_from_seed_for_key(
     seed: &[u8; 64],
@@ -590,9 +628,19 @@ pub fn derive_identity_key_from_seed_for_key(
     key_index: u32,
     public_key_data: &[u8],
 ) -> Result<Option<DerivedIdentityKey>, PlatformWalletError> {
-    let derived =
-        derive_identity_key_from_seed(seed, network, key_type, identity_index, key_index)?;
-    Ok((derived.public_key_data == public_key_data).then_some(derived))
+    let private_key =
+        derive_identity_private_key_from_seed(seed, network, key_type, identity_index, key_index)?;
+    let is_the_key = identity_key_with_data(key_type, public_key_data)
+        .validate_private_key_slice(&private_key, network)
+        .map_err(|e| {
+            PlatformWalletError::InvalidIdentityData(format!(
+                "Failed to check the derived {key_type} key against the identity key: {e}"
+            ))
+        })?;
+    Ok(is_the_key.then(|| DerivedIdentityKey {
+        private_key,
+        public_key_data: public_key_data.to_vec(),
+    }))
 }
 
 /// The derivation path of the identity key of `key_type` at `(identity_index, key_index)`, as
@@ -650,16 +698,16 @@ pub fn identity_key_slot_from_derivation_path(
 }
 
 /// Signs `data` for the identity key of `key_type` whose data is `public_key_data`, with the
-/// key the wallet whose BIP39 seed is `seed` derives at `path`, in the scheme of the key's type
-/// (`KeyType::sign_with_private_key`): a 65 byte ECDSA signature, or an ML-DSA-65 or
-/// SLH-DSA-SHA2-128s one.
+/// key the wallet whose BIP39 seed is `seed` derives at `path`, in the scheme of the key's type:
+/// a 65 byte ECDSA signature, or an ML-DSA-65 or SLH-DSA-SHA2-128s one.
 ///
 /// `path` is the key's derivation breadcrumb as [`identity_key_derivation_path`] gives it.
 /// `Ok(None)`, and no signature, when the wallet derives no private key of this key there:
 /// `path` is not the identity key path of `key_type` at any slot, or the key derived at it is
-/// another key ([`derive_identity_key_from_seed_for_key`]). A key type the wallet does not sign
-/// for with a key it derives ([`signs_with_derived_identity_key`]) is refused before anything
-/// is derived. The derived private key is wiped before this returns.
+/// another key. dpp checks that and signs in one step (`IdentityPublicKey::sign_with_private_key`,
+/// which generates an SLH-DSA key pair once for both). A key type the wallet does not sign for
+/// with a key it derives ([`signs_with_derived_identity_key`]) is refused before anything is
+/// derived. The derived private key is wiped before this returns.
 pub fn sign_with_identity_key_at_path_from_seed(
     seed: &[u8; 64],
     network: Network,
@@ -678,25 +726,23 @@ pub fn sign_with_identity_key_at_path_from_seed(
     else {
         return Ok(None);
     };
-    let Some(derived) = derive_identity_key_from_seed_for_key(
-        seed,
+    let private_key =
+        derive_identity_private_key_from_seed(seed, network, key_type, identity_index, key_index)?;
+    match identity_key_with_data(key_type, public_key_data).sign_with_private_key(
+        &private_key,
+        data,
         network,
-        key_type,
-        identity_index,
-        key_index,
-        public_key_data,
-    )?
-    else {
-        return Ok(None);
-    };
-    key_type
-        .sign_with_private_key(&derived.private_key, data)
-        .map(Some)
-        .map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to sign for the {key_type} key: {e}"
-            ))
-        })
+    ) {
+        Ok(signature) => Ok(Some(signature.to_vec())),
+        // The key derived at the path is not this key.
+        Err(
+            ProtocolError::InvalidSignaturePublicKeyError(_)
+            | ProtocolError::PrivateKeySizeError { .. },
+        ) => Ok(None),
+        Err(e) => Err(PlatformWalletError::InvalidIdentityData(format!(
+            "Failed to sign for the {key_type} key: {e}"
+        ))),
+    }
 }
 
 /// Identity + DashPay wallet facade.

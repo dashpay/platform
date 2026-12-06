@@ -103,8 +103,8 @@ impl IdentityManager {
     ///
     /// The identity is stored first, with its keys and no breadcrumbs, as
     /// [`Self::add_identity`] stores it. Each key is then stored on its own, with
-    /// its slot's breadcrumb when it takes one (a key of a type the wallet derives,
-    /// `takes_a_derivation_breadcrumb`), and that store carries the identity snapshot
+    /// its slot's breadcrumb when it takes one (a key a host re-derives from its
+    /// slot, `takes_a_derivation_breadcrumb`), and that store carries the identity snapshot
     /// again, so the identity reaches the store when any one of these
     /// stores succeeds. An identity none of them stored stays in memory for
     /// this session only: an identity discovery scan finds it again, and a
@@ -563,34 +563,27 @@ mod tests {
         assert_breadcrumbs_stored(&stores, identity_id, &[0, 1]);
     }
 
-    /// A new identity's post-quantum key takes its slot's breadcrumb, as its ECDSA keys take
-    /// theirs: the wallet derives it in the hardened tree, and a host derives the key of its
-    /// type at the breadcrumb. A BLS key takes none: the wallet derives no BLS key. Every key is
-    /// stored again on its own, so a later store still puts each key on file when the first
-    /// store failed.
+    /// A new identity's post-quantum key takes no breadcrumb here: the caller supplied it, and
+    /// nothing here derives the key at its slot and compares it. Discovery and loading give it
+    /// one once they have. Its ECDSA keys take theirs by type. Every key is stored again on its
+    /// own, so a later store still puts the post-quantum key on file when the first store
+    /// failed.
     #[test]
-    fn should_store_a_breadcrumb_for_a_new_identitys_post_quantum_key_and_none_for_bls() {
+    fn should_store_no_breadcrumb_for_a_new_identitys_post_quantum_key() {
         let mut manager = IdentityManager::new();
         let (backend, recording) = persister(false);
         let mut identity = identity_with_keys([9u8; 32], &[0, 1]);
-        let key_of_type = |id: KeyID, key_type: KeyType| {
-            IdentityPublicKey::V0(IdentityPublicKeyV0 {
-                id,
-                purpose: Purpose::AUTHENTICATION,
-                security_level: SecurityLevel::HIGH,
-                contract_bounds: None,
-                key_type,
-                read_only: false,
-                data: BinaryData::new(vec![0x05; key_type.default_size()]),
-                disabled_at: None,
-            })
-        };
-        identity
-            .public_keys_mut()
-            .insert(2, key_of_type(2, KeyType::ML_DSA_65));
-        identity
-            .public_keys_mut()
-            .insert(3, key_of_type(3, KeyType::BLS12_381));
+        let post_quantum = IdentityPublicKey::V0(IdentityPublicKeyV0 {
+            id: 2,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::HIGH,
+            contract_bounds: None,
+            key_type: KeyType::ML_DSA_65,
+            read_only: false,
+            data: BinaryData::new(vec![0x05; KeyType::ML_DSA_65.default_size()]),
+            disabled_at: None,
+        });
+        identity.public_keys_mut().insert(2, post_quantum);
         let identity_id = identity.id();
 
         manager.record_new_identity(
@@ -603,15 +596,15 @@ mod tests {
         );
 
         let stores = backend.stores.lock().unwrap();
-        assert_eq!(stores.len(), 5, "the identity, then one store per key");
-        assert_breadcrumbs_stored(&stores, identity_id, &[0, 1, 2]);
-        let bls_row = stores
+        assert_eq!(stores.len(), 4, "the identity, then one store per key");
+        assert_breadcrumbs_stored(&stores, identity_id, &[0, 1]);
+        let post_quantum_row = stores
             .iter()
-            .find_map(|store| store.identity_keys.as_ref()?.upserts.get(&(identity_id, 3)))
-            .expect("the BLS key's row is stored");
-        assert_eq!(bls_row.derivation_indices, None);
+            .find_map(|store| store.identity_keys.as_ref()?.upserts.get(&(identity_id, 2)))
+            .expect("the post-quantum key's row is stored");
+        assert_eq!(post_quantum_row.derivation_indices, None);
         let managed = manager.identity(&identity_id).expect("held in memory");
-        assert_eq!(managed.identity.public_keys().len(), 4);
+        assert_eq!(managed.identity.public_keys().len(), 3);
     }
 
     /// A host whose store fails once and then recovers must not lose the
