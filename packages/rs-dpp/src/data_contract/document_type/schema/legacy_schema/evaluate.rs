@@ -24,8 +24,8 @@ use url::Url;
 /// How deep the check of one value goes through schemas holding schemas, and through the
 /// references between them, before the value is refused. Registration holds a schema, with
 /// the references it follows, to a depth of 256, so no value of a registered type is brought
-/// near this: it bounds the stack a schema whose references lead back to themselves on the
-/// same value would otherwise use without end.
+/// near this: it bounds the work and the stack of a schema whose references lead back to
+/// themselves on the same value.
 const MAX_DEPTH: usize = 1024;
 
 /// The way the validator checked a value against a schema: reporting what it breaks, as it
