@@ -545,7 +545,7 @@ mod update_revision_tests {
 mod update_identity_tests {
     use super::super::signing_key::tests::{wallet_with_signing_keys_on, CapturingStore};
     use super::*;
-    use crate::changeset::PlatformWalletPersistence;
+    use crate::changeset::{IdentityKeyDerivationIndices, PlatformWalletPersistence};
     use crate::wallet::persister::NoPlatformPersistence;
     use crate::PlatformWallet;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
@@ -728,14 +728,13 @@ mod update_identity_tests {
         assert!(stored.derivation_indices.is_some());
     }
 
-    /// The wallet derives no SLH_DSA_SHA2_128S key either, so one an update
-    /// added came from outside the wallet: it is stored without a derivation
-    /// breadcrumb, and again when a later update disables it. With a slot, a
-    /// host would derive that slot's ECDSA key, keep it under the
-    /// SLH_DSA_SHA2_128S key's name and report the key as one it can sign
-    /// with. An ECDSA key added in the same update keeps its slot.
+    /// An added post-quantum key takes its wallet slot's breadcrumb, as an ECDSA key does: the
+    /// wallet derives a key of each post-quantum signature type in the hardened tree, and a host
+    /// derives the key of the key's type at the breadcrumb and keeps it only when its public key
+    /// data is the key's. A later update that disables the key stores it without one (the
+    /// persisters keep what the row holds). An ECDSA key added in the same update keeps its slot.
     #[tokio::test]
-    async fn should_store_an_slh_dsa_sha2_128s_key_without_a_derivation_breadcrumb() {
+    async fn should_store_an_added_post_quantum_key_with_its_derivation_breadcrumb() {
         let identity_id = Identifier::default();
         let key_of_type = |id: u32, key_type: KeyType| -> IdentityPublicKey {
             IdentityPublicKeyV0 {
@@ -748,107 +747,58 @@ mod update_identity_tests {
             }
             .into()
         };
-        let slh_dsa_key = key_of_type(3, KeyType::SLH_DSA_SHA2_128S);
         let ecdsa_key = key_of_type(4, KeyType::ECDSA_SECP256K1);
 
-        // The cache is behind the update (4), and already at it (5).
-        for cached in [4, 5] {
-            let store = Arc::new(CapturingStore::default());
-            let wallet = wallet_at_revision_on(cached, store.clone()).await;
-            let wallet = wallet.identity();
-            wallet
-                .apply_landed_update(
-                    &identity_id,
-                    Some(0),
-                    5,
-                    vec![slh_dsa_key.clone(), ecdsa_key.clone()],
-                    vec![],
-                )
-                .await
-                .unwrap();
-            let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
-            assert_eq!(stored.public_key, slh_dsa_key);
-            assert_eq!(stored.derivation_indices, None, "cached at {cached}");
-            assert!(
-                store
-                    .stored_key(identity_id, 4)
-                    .expect("key 4 stored")
-                    .derivation_indices
-                    .is_some(),
-                "cached at {cached}"
-            );
-
-            // A later update disables the key: still no breadcrumb.
-            if cached == 4 {
+        for key_type in [
+            KeyType::ML_DSA_65,
+            KeyType::SLH_DSA_SHA2_128S,
+            KeyType::ML_DSA_65_HASH256,
+        ] {
+            let post_quantum_key = key_of_type(3, key_type);
+            // The cache is behind the update (4), and already at it (5).
+            for cached in [4, 5] {
+                let store = Arc::new(CapturingStore::default());
+                let wallet = wallet_at_revision_on(cached, store.clone()).await;
+                let wallet = wallet.identity();
                 wallet
-                    .apply_landed_update(&identity_id, Some(0), 6, vec![], vec![3])
+                    .apply_landed_update(
+                        &identity_id,
+                        Some(0),
+                        5,
+                        vec![post_quantum_key.clone(), ecdsa_key.clone()],
+                        vec![],
+                    )
                     .await
                     .unwrap();
                 let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
-                assert!(stored.public_key.disabled_at().is_some());
-                assert_eq!(stored.derivation_indices, None, "disabled");
-            }
-        }
-    }
+                assert_eq!(stored.public_key, post_quantum_key);
+                assert_eq!(
+                    stored.derivation_indices,
+                    Some(IdentityKeyDerivationIndices {
+                        identity_index: 0,
+                        key_index: 3,
+                    }),
+                    "{key_type} cached at {cached}"
+                );
+                assert!(
+                    store
+                        .stored_key(identity_id, 4)
+                        .expect("key 4 stored")
+                        .derivation_indices
+                        .is_some(),
+                    "{key_type} cached at {cached}"
+                );
 
-    /// The wallet derives no ML_DSA_65_HASH256 key either, so one an update
-    /// added came from outside the wallet: it is stored without a derivation
-    /// breadcrumb, and again when a later update disables it. With a slot, a
-    /// host would derive that slot's ECDSA key and keep it under the hashed
-    /// key's name. An ECDSA key added in the same update keeps its slot.
-    #[tokio::test]
-    async fn should_store_an_ml_dsa_65_hash256_key_without_a_derivation_breadcrumb() {
-        let identity_id = Identifier::default();
-        let key_of_type = |id: u32, key_type: KeyType| -> IdentityPublicKey {
-            IdentityPublicKeyV0 {
-                id,
-                purpose: Purpose::TRANSFER,
-                security_level: SecurityLevel::CRITICAL,
-                key_type,
-                data: vec![3; key_type.default_size()].into(),
-                ..Default::default()
-            }
-            .into()
-        };
-        let hashed_key = key_of_type(3, KeyType::ML_DSA_65_HASH256);
-        let ecdsa_key = key_of_type(4, KeyType::ECDSA_SECP256K1);
-
-        // The cache is behind the update (4), and already at it (5).
-        for cached in [4, 5] {
-            let store = Arc::new(CapturingStore::default());
-            let wallet = wallet_at_revision_on(cached, store.clone()).await;
-            let wallet = wallet.identity();
-            wallet
-                .apply_landed_update(
-                    &identity_id,
-                    Some(0),
-                    5,
-                    vec![hashed_key.clone(), ecdsa_key.clone()],
-                    vec![],
-                )
-                .await
-                .unwrap();
-            let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
-            assert_eq!(stored.public_key, hashed_key);
-            assert_eq!(stored.derivation_indices, None, "cached at {cached}");
-            assert!(
-                store
-                    .stored_key(identity_id, 4)
-                    .expect("key 4 stored")
-                    .derivation_indices
-                    .is_some(),
-                "cached at {cached}"
-            );
-
-            // A later update disables the key: still no breadcrumb.
-            if cached == 4 {
-                wallet
-                    .apply_landed_update(&identity_id, Some(0), 6, vec![], vec![3])
-                    .await
-                    .unwrap();
-                let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
-                assert!(stored.public_key.disabled_at().is_some());
-                assert_eq!(stored.derivation_indices, None, "disabled");
+                // A later update disables the key: no breadcrumb.
+                if cached == 4 {
+                    wallet
+                        .apply_landed_update(&identity_id, Some(0), 6, vec![], vec![3])
+                        .await
+                        .unwrap();
+                    let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
+                    assert!(stored.public_key.disabled_at().is_some());
+                    assert_eq!(stored.derivation_indices, None, "{key_type} disabled");
+                }
             }
         }
     }
@@ -967,12 +917,12 @@ mod update_identity_tests {
         );
     }
 
-    /// An added key takes its wallet slot's breadcrumb only when a host can re-derive it from
-    /// one, on the BIP32 identity path (`takes_a_derivation_breadcrumb`). A post-quantum key,
-    /// which the wallet derives in the hardened tree, takes none yet, nor does a key of a type
-    /// the wallet does not derive (a script hash key).
+    /// An added key takes its wallet slot's breadcrumb exactly when the wallet derives a key of
+    /// its type (`takes_a_derivation_breadcrumb`): an ECDSA key on the BIP32 identity path, a
+    /// post-quantum key in the hardened tree. A key of a type the wallet does not derive (a
+    /// script hash key, a BLS key) takes none.
     #[tokio::test]
-    async fn should_store_a_key_of_a_type_the_wallet_does_not_derive_without_a_breadcrumb() {
+    async fn should_store_a_key_with_a_breadcrumb_only_when_the_wallet_derives_its_type() {
         let identity_id = Identifier::default();
         for key_type in KeyType::all_key_types() {
             let key: IdentityPublicKey = IdentityPublicKeyV0 {
@@ -997,8 +947,11 @@ mod update_identity_tests {
                 takes_a_derivation_breadcrumb(key_type),
                 "{key_type}"
             );
-            if matches!(key_type, KeyType::ML_DSA_65 | KeyType::BIP13_SCRIPT_HASH) {
+            if matches!(key_type, KeyType::BLS12_381 | KeyType::BIP13_SCRIPT_HASH) {
                 assert_eq!(stored.derivation_indices, None, "{key_type}");
+            }
+            if key_type == KeyType::ML_DSA_65 {
+                assert!(stored.derivation_indices.is_some(), "{key_type}");
             }
         }
     }

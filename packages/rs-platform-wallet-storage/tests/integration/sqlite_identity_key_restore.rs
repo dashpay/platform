@@ -414,7 +414,7 @@ async fn should_not_leave_watch_only_key_rows_when_the_disk_fills_during_a_resto
         .await
         .unwrap()
         .identity()
-        .discover_from_master(scan_from_zero(), &master(MNEMONIC_A))
+        .discover_from_seed(scan_from_zero(), &seed(MNEMONIC_A))
         .await
         .expect_err("the key write fails");
     assert!(
@@ -457,7 +457,7 @@ async fn should_not_leave_watch_only_key_rows_when_the_disk_fills_during_a_resto
         .await
         .unwrap()
         .identity()
-        .discover_from_master(scan_from_zero(), &master(MNEMONIC_A))
+        .discover_from_seed(scan_from_zero(), &seed(MNEMONIC_A))
         .await
         .expect("startup's discovery");
     assert_eq!(
@@ -501,7 +501,7 @@ async fn should_store_a_key_a_refresh_finds_so_it_survives_a_restart() {
     .await;
     let iw = manager.get_wallet(&w).await.unwrap();
     iw.identity()
-        .discover_from_master(scan_from_zero(), &master(MNEMONIC_A))
+        .discover_from_seed(scan_from_zero(), &seed(MNEMONIC_A))
         .await
         .expect("restore");
     iw.identity().refresh_identity(&id).await.expect("refresh");
@@ -569,7 +569,7 @@ async fn should_store_a_key_core_re_enabled_so_it_survives_a_restart() {
     .await;
     let iw = manager.get_wallet(&w).await.unwrap();
     iw.identity()
-        .discover_from_master(scan_from_zero(), &master(MNEMONIC_A))
+        .discover_from_seed(scan_from_zero(), &seed(MNEMONIC_A))
         .await
         .expect("restore");
     assert!(disk.key_rows(&w, &id)[&2].public_key.is_disabled());
@@ -627,7 +627,7 @@ async fn should_store_a_key_a_load_at_index_finds_with_its_breadcrumb() {
         .await
         .unwrap()
         .identity()
-        .discover_from_master(scan_from_zero(), &master(MNEMONIC_A))
+        .discover_from_seed(scan_from_zero(), &seed(MNEMONIC_A))
         .await
         .expect("restore");
     end_process(manager, &disk).await;
@@ -644,7 +644,7 @@ async fn should_store_a_key_a_load_at_index_finds_with_its_breadcrumb() {
         .await
         .unwrap()
         .identity()
-        .load_identity_by_index_from_master(0, &master(MNEMONIC_A))
+        .load_identity_by_index_from_seed(0, &seed(MNEMONIC_A))
         .await
         .expect("load at index 0")
         .expect("found");

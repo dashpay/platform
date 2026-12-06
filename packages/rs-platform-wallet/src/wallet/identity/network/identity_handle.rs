@@ -47,7 +47,9 @@ use crate::broadcaster::{SpvBroadcaster, TransactionBroadcaster};
 use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::core::WalletGeneration;
-use crate::wallet::identity::crypto::{identity_key_derivation, IdentityKeyDerivation};
+use crate::wallet::identity::crypto::{
+    identity_key_derivation, signs_with_derived_identity_key, IdentityKeyDerivation,
+};
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 
 /// Default gap limit for identity discovery scanning.
@@ -500,6 +502,17 @@ fn hardened_identity_key_path(
     ))
 }
 
+/// The BIP32 master key of the wallet whose BIP39 seed is `seed`, on `network`. Its secret
+/// scalar is wiped on drop.
+pub(crate) fn master_key_from_seed(
+    network: Network,
+    seed: &[u8; 64],
+) -> Result<ExtendedPrivKey, PlatformWalletError> {
+    ExtendedPrivKey::new_master(network, seed).map_err(|e| {
+        PlatformWalletError::InvalidIdentityData(format!("Failed to make the master key: {e}"))
+    })
+}
+
 /// An identity key derived from a wallet's seed at a slot.
 pub struct DerivedIdentityKey {
     /// The private key, in the form dpp signs with (`KeyType::sign_with_private_key`): a
@@ -523,11 +536,7 @@ pub fn derive_identity_key_from_seed(
 ) -> Result<DerivedIdentityKey, PlatformWalletError> {
     let private_key = match identity_key_derivation(key_type) {
         Some(IdentityKeyDerivation::Secp256k1Bip32) => {
-            let master = ExtendedPrivKey::new_master(network, seed).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to make the master key: {e}"
-                ))
-            })?;
+            let master = master_key_from_seed(network, seed)?;
             let derived = derive_ecdsa_identity_auth_keypair_from_master(
                 &master,
                 network,
@@ -563,6 +572,131 @@ pub fn derive_identity_key_from_seed(
         private_key,
         public_key_data,
     })
+}
+
+/// [`derive_identity_key_from_seed`], keeping the derived key only when it is the identity key
+/// whose data is `public_key_data` (`IdentityPublicKey::data()`): `Ok(None)` when the wallet
+/// derives another key of `key_type` at the slot. A host that keeps or signs with a key it
+/// derives at a breadcrumb asks this, so the slot of another key, or a breadcrumb stored
+/// against a key of a type the derivation does not reproduce, never puts a private key under
+/// this key's name. An `ECDSA_SECP256K1` key is matched by its compressed form, the form the
+/// wallet derives. A key type the wallet does not derive is refused, as
+/// [`derive_identity_key_from_seed`] refuses it.
+pub fn derive_identity_key_from_seed_for_key(
+    seed: &[u8; 64],
+    network: Network,
+    key_type: KeyType,
+    identity_index: u32,
+    key_index: u32,
+    public_key_data: &[u8],
+) -> Result<Option<DerivedIdentityKey>, PlatformWalletError> {
+    let derived =
+        derive_identity_key_from_seed(seed, network, key_type, identity_index, key_index)?;
+    Ok((derived.public_key_data == public_key_data).then_some(derived))
+}
+
+/// The derivation path of the identity key of `key_type` at `(identity_index, key_index)`, as
+/// [`identity_key_derivation`] derives it: DIP-9's ECDSA identity authentication path for a
+/// secp256k1 key, the hardened tree's path (the key type's number at the key type level) for a
+/// post-quantum one. A host that keeps a key's breadcrumb as a path keeps this one, and signs
+/// at it with [`sign_with_identity_key_at_path_from_seed`]. A key type the wallet does not
+/// derive (BLS, ML-KEM, a script hash) has no path and is refused.
+pub fn identity_key_derivation_path(
+    network: Network,
+    key_type: KeyType,
+    identity_index: u32,
+    key_index: u32,
+) -> Result<DerivationPath, PlatformWalletError> {
+    match identity_key_derivation(key_type) {
+        Some(IdentityKeyDerivation::Secp256k1Bip32) => identity_auth_derivation_path_for_type(
+            network,
+            KeyDerivationType::ECDSA,
+            identity_index,
+            key_index,
+        ),
+        Some(IdentityKeyDerivation::Hardened(hardened_type)) => {
+            Ok(
+                hardened_identity_key_path(network, hardened_type, identity_index, key_index)?
+                    .path()
+                    .clone(),
+            )
+        }
+        None => Err(PlatformWalletError::InvalidIdentityData(format!(
+            "{key_type} keys are not derived from the wallet"
+        ))),
+    }
+}
+
+/// The `(identity_index, key_index)` slot at which [`identity_key_derivation_path`] gives
+/// `path` for `key_type` on `network`, or `None` when `path` is that path at no slot (another
+/// network's, another key type's, or no identity key path at all).
+pub fn identity_key_slot_from_derivation_path(
+    network: Network,
+    key_type: KeyType,
+    path: &DerivationPath,
+) -> Option<(u32, u32)> {
+    let hardened_index = |child: &ChildNumber| match child {
+        ChildNumber::Hardened(index) => Some(index.get()),
+        _ => None,
+    };
+    let [.., identity_child, key_child] = path.as_ref() else {
+        return None;
+    };
+    let identity_index = hardened_index(identity_child)?;
+    let key_index = hardened_index(key_child)?;
+    let expected =
+        identity_key_derivation_path(network, key_type, identity_index, key_index).ok()?;
+    (&expected == path).then_some((identity_index, key_index))
+}
+
+/// Signs `data` for the identity key of `key_type` whose data is `public_key_data`, with the
+/// key the wallet whose BIP39 seed is `seed` derives at `path`, in the scheme of the key's type
+/// (`KeyType::sign_with_private_key`): a 65 byte ECDSA signature, or an ML-DSA-65 or
+/// SLH-DSA-SHA2-128s one.
+///
+/// `path` is the key's derivation breadcrumb as [`identity_key_derivation_path`] gives it.
+/// `Ok(None)`, and no signature, when the wallet derives no private key of this key there:
+/// `path` is not the identity key path of `key_type` at any slot, or the key derived at it is
+/// another key ([`derive_identity_key_from_seed_for_key`]). A key type the wallet does not sign
+/// for with a key it derives ([`signs_with_derived_identity_key`]) is refused before anything
+/// is derived. The derived private key is wiped before this returns.
+pub fn sign_with_identity_key_at_path_from_seed(
+    seed: &[u8; 64],
+    network: Network,
+    key_type: KeyType,
+    path: &DerivationPath,
+    public_key_data: &[u8],
+    data: &[u8],
+) -> Result<Option<Vec<u8>>, PlatformWalletError> {
+    if !signs_with_derived_identity_key(key_type) {
+        return Err(PlatformWalletError::InvalidIdentityData(format!(
+            "{key_type} keys are not signed with a key the wallet derives"
+        )));
+    }
+    let Some((identity_index, key_index)) =
+        identity_key_slot_from_derivation_path(network, key_type, path)
+    else {
+        return Ok(None);
+    };
+    let Some(derived) = derive_identity_key_from_seed_for_key(
+        seed,
+        network,
+        key_type,
+        identity_index,
+        key_index,
+        public_key_data,
+    )?
+    else {
+        return Ok(None);
+    };
+    key_type
+        .sign_with_private_key(&derived.private_key, data)
+        .map(Some)
+        .map_err(|e| {
+            PlatformWalletError::InvalidIdentityData(format!(
+                "Failed to sign for the {key_type} key: {e}"
+            ))
+        })
 }
 
 /// Identity + DashPay wallet facade.
@@ -1028,6 +1162,281 @@ mod tests {
         ] {
             assert!(
                 derive_identity_key_from_seed(&seed, network, key_type, 0, 0).is_err(),
+                "{key_type}"
+            );
+        }
+    }
+
+    /// A key's derivation path is DIP-9's ECDSA identity path for a secp256k1 key and the
+    /// hardened tree's path, with the key type's number at the key type level, for a
+    /// post-quantum one; the slot is read back from the path only for the key type and network
+    /// it was made for. A key type the wallet does not derive has no path.
+    #[test]
+    fn should_give_each_derived_key_type_its_path_and_read_its_slot_back() {
+        for (network, key_type, path) in [
+            (
+                Network::Testnet,
+                KeyType::ECDSA_SECP256K1,
+                "m/9'/1'/5'/0'/0'/1'/2'",
+            ),
+            (
+                Network::Mainnet,
+                KeyType::ECDSA_HASH160,
+                "m/9'/5'/5'/0'/0'/1'/2'",
+            ),
+            (
+                Network::Testnet,
+                KeyType::ML_DSA_65,
+                "m/9'/1'/5'/0'/5'/1'/2'",
+            ),
+            (
+                Network::Mainnet,
+                KeyType::SLH_DSA_SHA2_128S,
+                "m/9'/5'/5'/0'/8'/1'/2'",
+            ),
+            (
+                Network::Testnet,
+                KeyType::ML_DSA_65_HASH256,
+                "m/9'/1'/5'/0'/9'/1'/2'",
+            ),
+        ] {
+            let derived = identity_key_derivation_path(network, key_type, 1, 2)
+                .expect("the wallet derives the key type");
+            assert_eq!(derived.to_string(), path, "{key_type}");
+            assert_eq!(
+                identity_key_slot_from_derivation_path(network, key_type, &derived),
+                Some((1, 2)),
+                "{key_type}"
+            );
+        }
+
+        let ml_dsa = identity_key_derivation_path(Network::Testnet, KeyType::ML_DSA_65, 1, 2)
+            .expect("an ML_DSA_65 path");
+        // Another key type's path, another network's, and paths of no identity key.
+        assert_eq!(
+            identity_key_slot_from_derivation_path(
+                Network::Testnet,
+                KeyType::SLH_DSA_SHA2_128S,
+                &ml_dsa
+            ),
+            None
+        );
+        assert_eq!(
+            identity_key_slot_from_derivation_path(
+                Network::Testnet,
+                KeyType::ECDSA_SECP256K1,
+                &ml_dsa
+            ),
+            None
+        );
+        assert_eq!(
+            identity_key_slot_from_derivation_path(Network::Mainnet, KeyType::ML_DSA_65, &ml_dsa),
+            None
+        );
+        for other in [
+            "m/9'/1'/5'/0'/5'/1/2'",
+            "m/9'/1'/5'/0'/5'/1'",
+            "m/1'/2'",
+            "m",
+        ] {
+            let other: DerivationPath = other.parse().expect("a path");
+            assert_eq!(
+                identity_key_slot_from_derivation_path(
+                    Network::Testnet,
+                    KeyType::ML_DSA_65,
+                    &other
+                ),
+                None,
+                "{other}"
+            );
+        }
+
+        for key_type in [
+            KeyType::BLS12_381,
+            KeyType::BIP13_SCRIPT_HASH,
+            KeyType::ML_KEM_768,
+        ] {
+            assert!(
+                identity_key_derivation_path(Network::Testnet, key_type, 0, 0).is_err(),
+                "{key_type}"
+            );
+        }
+    }
+
+    /// The key derived for an identity key is kept only when its public key data is the key's:
+    /// the slot of another key gives nothing, and so does a BLS key's data at a slot whose ECDSA
+    /// key it is, because the wallet derives no BLS key.
+    #[test]
+    fn should_keep_a_derived_key_only_when_it_is_the_identity_key() {
+        let network = Network::Testnet;
+        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
+            .expect("valid English test mnemonic")
+            .to_seed("");
+        for key_type in [
+            KeyType::ECDSA_SECP256K1,
+            KeyType::ECDSA_HASH160,
+            KeyType::ML_DSA_65,
+            KeyType::SLH_DSA_SHA2_128S,
+            KeyType::ML_DSA_65_HASH256,
+        ] {
+            let derived = derive_identity_key_from_seed(&seed, network, key_type, 1, 2)
+                .expect("the wallet derives the key");
+            let kept = derive_identity_key_from_seed_for_key(
+                &seed,
+                network,
+                key_type,
+                1,
+                2,
+                &derived.public_key_data,
+            )
+            .expect("the wallet derives the key")
+            .expect("the derived key is the identity key");
+            assert_eq!(
+                &kept.private_key[..],
+                &derived.private_key[..],
+                "{key_type}"
+            );
+            assert!(
+                derive_identity_key_from_seed_for_key(
+                    &seed,
+                    network,
+                    key_type,
+                    1,
+                    3,
+                    &derived.public_key_data
+                )
+                .expect("the wallet derives the key")
+                .is_none(),
+                "{key_type} at another slot"
+            );
+        }
+
+        let ecdsa = derive_identity_key_from_seed(&seed, network, KeyType::ECDSA_SECP256K1, 0, 0)
+            .expect("an ECDSA key");
+        assert!(derive_identity_key_from_seed_for_key(
+            &seed,
+            network,
+            KeyType::BLS12_381,
+            0,
+            0,
+            &ecdsa.public_key_data
+        )
+        .is_err());
+    }
+
+    /// Signing at a key's path gives a signature Platform accepts for the key, for every type
+    /// the wallet signs for with a derived key. A path of another slot or another key type, and
+    /// the data of another key, give no signature; a key type the wallet does not sign for with
+    /// a derived key (BLS, EdDSA) is refused.
+    #[test]
+    fn should_sign_at_an_identity_key_path_only_for_the_key_derived_there() {
+        use dpp::serialization::PlatformMessageSignable;
+
+        let network = Network::Testnet;
+        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
+            .expect("valid English test mnemonic")
+            .to_seed("");
+        let data = b"identity state transition bytes".as_slice();
+        for key_type in [
+            KeyType::ECDSA_SECP256K1,
+            KeyType::ECDSA_HASH160,
+            KeyType::ML_DSA_65,
+            KeyType::SLH_DSA_SHA2_128S,
+            KeyType::ML_DSA_65_HASH256,
+        ] {
+            let derived = derive_identity_key_from_seed(&seed, network, key_type, 1, 2)
+                .expect("the wallet derives the key");
+            let path = identity_key_derivation_path(network, key_type, 1, 2).expect("a path");
+            let signature = sign_with_identity_key_at_path_from_seed(
+                &seed,
+                network,
+                key_type,
+                &path,
+                &derived.public_key_data,
+                data,
+            )
+            .expect("signing runs")
+            .expect("the key derived at the path is the key");
+            // dpp checks no message signature by a hash key (it would reveal the key), so a
+            // HASH160 key's signature is checked against the compressed key it hashes, and an
+            // ML_DSA_65_HASH256 key's (the public key, then the signature) as a state
+            // transition's is.
+            match key_type {
+                KeyType::ML_DSA_65_HASH256 => {
+                    dpp::util::ml_dsa_65::verify_data_signature_with_public_key(
+                        data,
+                        &signature,
+                        &derived.public_key_data,
+                    )
+                    .expect("the signature verifies against the hashed key");
+                }
+                KeyType::ECDSA_HASH160 => {
+                    let ecdsa = derive_identity_key_from_seed(
+                        &seed,
+                        network,
+                        KeyType::ECDSA_SECP256K1,
+                        1,
+                        2,
+                    )
+                    .expect("the wallet derives the key");
+                    let verified = data.verify_signature(
+                        KeyType::ECDSA_SECP256K1,
+                        &ecdsa.public_key_data,
+                        &signature,
+                    );
+                    assert!(verified.is_valid(), "{key_type}: {:?}", verified.errors);
+                }
+                _ => {
+                    let verified =
+                        data.verify_signature(key_type, &derived.public_key_data, &signature);
+                    assert!(verified.is_valid(), "{key_type}: {:?}", verified.errors);
+                }
+            }
+
+            let other_slot = identity_key_derivation_path(network, key_type, 1, 3).expect("a path");
+            assert_eq!(
+                sign_with_identity_key_at_path_from_seed(
+                    &seed,
+                    network,
+                    key_type,
+                    &other_slot,
+                    &derived.public_key_data,
+                    data,
+                )
+                .expect("signing runs"),
+                None,
+                "{key_type} at another slot's path"
+            );
+            let other_type = if key_type == KeyType::ML_DSA_65 {
+                KeyType::SLH_DSA_SHA2_128S
+            } else {
+                KeyType::ML_DSA_65
+            };
+            let other_type_path =
+                identity_key_derivation_path(network, other_type, 1, 2).expect("a path");
+            assert_eq!(
+                sign_with_identity_key_at_path_from_seed(
+                    &seed,
+                    network,
+                    key_type,
+                    &other_type_path,
+                    &derived.public_key_data,
+                    data,
+                )
+                .expect("signing runs"),
+                None,
+                "{key_type} at the {other_type} path"
+            );
+        }
+
+        let path =
+            identity_key_derivation_path(network, KeyType::ECDSA_SECP256K1, 0, 0).expect("a path");
+        for key_type in [KeyType::BLS12_381, KeyType::EDDSA_25519_HASH160] {
+            assert!(
+                sign_with_identity_key_at_path_from_seed(
+                    &seed, network, key_type, &path, &[0; 48], data
+                )
+                .is_err(),
                 "{key_type}"
             );
         }

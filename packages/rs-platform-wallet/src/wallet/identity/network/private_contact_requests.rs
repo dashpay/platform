@@ -12077,7 +12077,6 @@ mod tests {
         };
         use dash_sdk::platform::types::identity::PublicKeyHash;
         use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
-        use key_wallet::bip32::ExtendedPrivKey;
 
         let alice = identity(ALICE_PHRASE, ALICE);
         let bob = identity(BOB_PHRASE, BOB);
@@ -12252,11 +12251,7 @@ mod tests {
         fixture
             .wallet
             .identity()
-            .load_identity_by_index_from_master(
-                0,
-                &ExtendedPrivKey::new_master(Network::Testnet, &seed(ALICE_PHRASE))
-                    .expect("the master key"),
-            )
+            .load_identity_by_index_from_seed(0, &seed(ALICE_PHRASE))
             .await
             .expect("loaded")
             .expect("found at index 0");
