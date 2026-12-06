@@ -7,8 +7,8 @@
  */
 async function getUnusedIdentityIndex() {
   // A discovery pass that must complete: `execWorker` reports a failed pass as an 'error' event
-  // and resolves anyway (and skips the pass while a background one runs), which suits background
-  // syncs but not choosing a slot to fund
+  // and resolves anyway, which suits background syncs but not choosing a slot to fund. `execute`
+  // joins the pass a background sync is running, if any, and rejects when it fails.
   await this.getWorker('IdentitySyncWorker').execute();
 
   // The lowest slot no identity is stored at: the stored ids' positions are not their slots

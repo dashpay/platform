@@ -25,6 +25,9 @@ class IdentitySyncWorker extends Worker {
       ],
       ...options,
     });
+
+    // The discovery pass running now, which every caller of `execute` joins
+    this.discovery = null;
   }
 
   // eslint-disable-next-line
@@ -33,7 +36,31 @@ class IdentitySyncWorker extends Worker {
     await loadDpp();
   }
 
-  async execute() {
+  /**
+   * Runs a discovery pass, or joins the one that is running, so that callers asking at once (the
+   * periodic sync, an allocation) share one set of lookups. Every caller gets the pass's result or
+   * rejection: `execWorker` reports a rejection as an 'error' event, an allocation
+   * (`Account#getUnusedIdentityIndex`) propagates it.
+   *
+   * @return {Promise<void>}
+   */
+  execute() {
+    if (!this.discovery) {
+      this.discovery = this.discover().finally(() => {
+        this.discovery = null;
+      });
+    }
+
+    return this.discovery;
+  }
+
+  /**
+   * One discovery pass: stores the id of every identity found by the master key of an identity
+   * index, until `gapLimit` indexes in a row hold none.
+   *
+   * @return {Promise<void>}
+   */
+  async discover() {
     const walletStore = this.storage.getWalletStore(this.walletId);
     const indexedIds = await walletStore.getIndexedIdentityIds();
 

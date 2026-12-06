@@ -82,6 +82,56 @@ describe('IdentitySyncWorker#findIdentityByMasterKey', function suite() {
       .to.be.rejectedWith('Identity index 0 is in conflict');
   });
 
+  it('should run one discovery pass for callers that ask at once', async () => {
+    if (!wallet.storage.getWalletStore(wallet.walletId)) {
+      wallet.storage.createWalletStore(wallet.walletId);
+    }
+    worker.storage = wallet.storage;
+    worker.walletId = wallet.walletId;
+    let lookups = 0;
+    const lookUp = worker.transport.getIdentityByPublicKeyHash;
+    worker.transport.getIdentityByPublicKeyHash = async (publicKeyHash) => {
+      lookups += 1;
+      await new Promise((resolve) => { setImmediate(resolve); });
+      return lookUp(publicKeyHash);
+    };
+
+    await worker.execute();
+    const onePass = lookups;
+    // Ten empty identity indexes, two master keys each
+    expect(onePass).to.equal(20);
+
+    lookups = 0;
+    const first = worker.execute();
+    const second = worker.execute();
+    expect(second).to.equal(first);
+    await Promise.all([first, second]);
+    expect(lookups).to.equal(onePass);
+
+    // A pass that has settled is not joined again
+    lookups = 0;
+    await worker.execute();
+    expect(lookups).to.equal(onePass);
+  });
+
+  it('should give a failed discovery pass to every caller that joined it', async () => {
+    if (!wallet.storage.getWalletStore(wallet.walletId)) {
+      wallet.storage.createWalletStore(wallet.walletId);
+    }
+    worker.storage = wallet.storage;
+    worker.walletId = wallet.walletId;
+    worker.transport.getIdentityByPublicKeyHash = async () => {
+      await new Promise((resolve) => { setImmediate(resolve); });
+      throw new Error('DAPI unavailable');
+    };
+
+    const results = await Promise.allSettled([worker.execute(), worker.execute()]);
+
+    expect(results.map(({ status }) => status)).to.deep.equal(['rejected', 'rejected']);
+    expect(results.map(({ reason }) => reason.message))
+      .to.deep.equal(['DAPI unavailable', 'DAPI unavailable']);
+  });
+
   it('should accept a slot whose two master keys belong to the same identity', async () => {
     const identity = identityWithId(1);
     identitiesByHash.set(secp256k1Hash, identity);
