@@ -22,6 +22,7 @@ use dpp::platform_value::BinaryData;
 use dpp::prelude::{AssetLockProof, Identifier};
 use dpp::ProtocolError;
 use key_wallet::account::account_collection::PlatformPaymentAccountKey;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
 use crate::error::{PlatformWalletError, SIGNER_KEY_UNAVAILABLE_PREFIX};
@@ -259,8 +260,8 @@ async fn should_name_no_lock_when_a_resumed_address_funding_may_have_reached_pla
     let address = wallet
         .platform()
         .next_unused_receive_address(PlatformPaymentAccountKey {
-            account: 0,
-            key_class: 0,
+            account: ChildIndex::ZERO,
+            key_class: ChildIndex::ZERO,
         })
         .await
         .expect("owned platform payment address");

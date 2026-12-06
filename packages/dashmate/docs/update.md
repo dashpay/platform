@@ -2,20 +2,49 @@
 
 This guide explains how to update Dashmate and your node to the latest version.
 
+For a dashnet-managed host, follow dashnet's update procedure.
+
 ## Basic Update
 
-The `update` command is used to quickly get the latest patches for dashmate components. It is necessary to restart the node after the update is complete.
+Run `dashmate update` to check the gateway certificate where applicable and pull images for the selected configuration. This preserves the running services. To apply a newly installed Dashmate version to a running node, use `dashmate update --apply`.
 
-```
-USAGE
-  $ dashmate update [-v] [--config <value>]
+### Install and apply while the node is running
 
-FLAGS
-  -v, --verbose     use verbose mode for output
-  --config=<value>  configuration name to use
-  --format=<option>  [default: plain] display output format
-                   <options: json|plain>
+For 5.1 → 5.2 and later upgrades within the same major version, install the new release using the same channel as your current installation. On a Debian package installation with the Dash apt repository configured, use apt.
+
+```bash
+sudo apt update && sudo apt install --only-upgrade dashmate
 ```
+
+On an npm installation, use npm.
+
+```bash
+npm install -g dashmate
+```
+
+Confirm the new version with `dashmate --version`, then apply it as the user who owns the Dashmate home directory.
+
+```bash
+dashmate update --apply
+```
+
+When applying as root, use a root-owned Dashmate home with root-owned files and directories that only root can write. Set `DASHMATE_HOME_DIR` in the environment to use a custom location. Apply as root ignores the working directory's `.env` file.
+
+If the running helper is missing or uses a different release, Dashmate pulls the images, renders the service files, and waits for a DKG-safe window before restarting the node. The wait can take minutes and has no upper bound. Use tmux or screen for remote sessions and avoid wrapping the command in `timeout`. If you interrupt the restart and the node is down, run `dashmate start`.
+
+For a host with multiple configs, run the command once per config using `--config=<name>`. Stopped nodes stay stopped. Helpers built from local sources skip the restart. For a local network, follow [Local Network Updates](#local-network-updates).
+
+### Apply from cron
+
+Have the package owner's automation install Dashmate first. For an apt installation with a dedicated node user, root's cron or unattended-upgrades can install the package, and the node user's cron can apply it. For a root-owned Dashmate home, run the apply job as root. This cron command uses `flock` to prevent overlapping invocations and logs both output streams.
+
+```bash
+flock -n "$HOME/.dashmate-update.cron.lock" dashmate update --apply --config=mainnet >> "$HOME/dashmate-update.log" 2>&1
+```
+
+For several configs, use one cron job with `flock` wrapping a script that applies each config in sequence. See [the command reference](commands/update.md) for JSON output and exit status.
+
+## Update with the node stopped
 
 ### Installing the new dashmate version
 
@@ -57,7 +86,7 @@ else
 fi
 ```
 
-Use these commands rather than `sudo apt upgrade`, which installs the new dashmate as well, but while the node is still running.
+Use these commands to download the package before stopping the node and install only Dashmate.
 If the download step prints `No new dashmate package`, there is no dashmate package to install, so leave the node running and skip the install step: a prerelease is offered only if you [follow prereleases](installation.md#prereleases). The component images can still have updates, so go on with `dashmate update` (see the [example update process](#example-update-process)).
 Without `--error-on=any`, `apt update` succeeds even when it cannot reach a repository and goes on with the indexes it already has, so the block could miss a new release or report one apt can no longer download. With it, an error in any configured repository stops the block, so fix or disable a failing repository of another vendor before you update.
 

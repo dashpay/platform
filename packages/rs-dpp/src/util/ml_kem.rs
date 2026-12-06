@@ -15,11 +15,21 @@
 //! uses it to encrypt for an identity must bind the identities and the purpose itself, for
 //! example in the key derivation that follows: an ML-KEM identity key carries no proof of
 //! possession, so the same encapsulation key can be registered by more than one identity.
+//!
+//! The scheme comes from `dashcore-crypto` (`dashcore_crypto::ml_kem`), the crypto library Dash
+//! Core's Rust crates share, so a wallet encapsulates with the code a node checks keys with.
+//! What is Platform's stays here: the sizes key data must have and the errors a consensus error
+//! is built from. Which key data is an encapsulation key decides consensus from protocol
+//! version 16, so the tests below pin keys, ciphertexts, secrets and refusals at this level: a
+//! release of the library that behaved otherwise fails them.
 
 use crate::ProtocolError;
-use ml_kem::array::Array;
-use ml_kem::kem::{Decapsulate, KeyExport};
-use ml_kem::{Ciphertext, DecapsulationKey, EncapsulationKey, Key, MlKem1024, MlKem768, Seed};
+use dashcore_crypto::ml_kem::{
+    self as library, MlKemError as LibraryError, MlKemParameterSet as LibraryParameterSet,
+    ML_KEM_1024_CIPHERTEXT_LEN, ML_KEM_1024_ENCAPSULATION_KEY_LEN, ML_KEM_768_CIPHERTEXT_LEN,
+    ML_KEM_768_ENCAPSULATION_KEY_LEN, ML_KEM_ENCAPSULATION_RANDOMNESS_LEN, ML_KEM_SEED_LEN,
+    ML_KEM_SHARED_SECRET_LEN,
+};
 use rand::{CryptoRng, RngCore};
 use thiserror::Error;
 
@@ -45,6 +55,17 @@ pub const SEED_SIZE: usize = 64;
 /// The size of the randomness one encapsulation consumes.
 pub const ENCAPSULATION_RANDOMNESS_SIZE: usize = 32;
 
+// The sizes above are Platform's: key data of any other size is refused. They are written out
+// here rather than taken from `dashcore-crypto`, so a release of it with other sizes fails to
+// build instead of changing what Platform accepts.
+const _: () = assert!(ML_KEM_768_ENCAPSULATION_KEY_SIZE == ML_KEM_768_ENCAPSULATION_KEY_LEN);
+const _: () = assert!(ML_KEM_1024_ENCAPSULATION_KEY_SIZE == ML_KEM_1024_ENCAPSULATION_KEY_LEN);
+const _: () = assert!(ML_KEM_768_CIPHERTEXT_SIZE == ML_KEM_768_CIPHERTEXT_LEN);
+const _: () = assert!(ML_KEM_1024_CIPHERTEXT_SIZE == ML_KEM_1024_CIPHERTEXT_LEN);
+const _: () = assert!(SHARED_SECRET_SIZE == ML_KEM_SHARED_SECRET_LEN);
+const _: () = assert!(SEED_SIZE == ML_KEM_SEED_LEN);
+const _: () = assert!(ENCAPSULATION_RANDOMNESS_SIZE == ML_KEM_ENCAPSULATION_RANDOMNESS_LEN);
+
 /// Which ML-KEM parameter set a key belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MlKemParameterSet {
@@ -68,6 +89,14 @@ impl MlKemParameterSet {
         match self {
             MlKemParameterSet::MlKem768 => ML_KEM_768_CIPHERTEXT_SIZE,
             MlKemParameterSet::MlKem1024 => ML_KEM_1024_CIPHERTEXT_SIZE,
+        }
+    }
+
+    /// The library's name for the parameter set.
+    const fn to_library(self) -> LibraryParameterSet {
+        match self {
+            MlKemParameterSet::MlKem768 => LibraryParameterSet::MlKem768,
+            MlKemParameterSet::MlKem1024 => LibraryParameterSet::MlKem1024,
         }
     }
 }
@@ -101,35 +130,20 @@ pub enum MlKemError {
     },
 }
 
-/// Runs `$body` with `$P` naming the `ml-kem` type of `$parameter_set`.
-macro_rules! with_parameter_set {
-    ($parameter_set:expr, $P:ident => $body:expr) => {
-        match $parameter_set {
-            MlKemParameterSet::MlKem768 => {
-                type $P = MlKem768;
-                $body
+impl From<LibraryError> for MlKemError {
+    /// The error dpp reports for an error of `dashcore-crypto`, so a consensus error built from
+    /// one has the text it had before the scheme moved there.
+    fn from(error: LibraryError) -> Self {
+        match error {
+            LibraryError::InvalidEncapsulationKeyLength { expected, got } => {
+                MlKemError::InvalidEncapsulationKeySize { expected, got }
             }
-            MlKemParameterSet::MlKem1024 => {
-                type $P = MlKem1024;
-                $body
+            LibraryError::InvalidEncapsulationKey => MlKemError::InvalidEncapsulationKey,
+            LibraryError::InvalidCiphertextLength { expected, got } => {
+                MlKemError::InvalidCiphertextSize { expected, got }
             }
         }
-    };
-}
-
-/// Decodes an encapsulation key, which runs both checks of FIPS 203 section 7.2.
-macro_rules! decode_encapsulation_key {
-    ($parameter_set:expr, $P:ident, $encapsulation_key:expr) => {
-        Key::<EncapsulationKey<$P>>::try_from($encapsulation_key)
-            .map_err(|_| MlKemError::InvalidEncapsulationKeySize {
-                expected: $parameter_set.encapsulation_key_size(),
-                got: $encapsulation_key.len(),
-            })
-            .and_then(|encoded| {
-                EncapsulationKey::<$P>::new(&encoded)
-                    .map_err(|_| MlKemError::InvalidEncapsulationKey)
-            })
-    };
+    }
 }
 
 /// Reads `private_key` as the seed of an ML-KEM key. The one place that decides what size a
@@ -154,9 +168,8 @@ pub fn validate_encapsulation_key(
     parameter_set: MlKemParameterSet,
     encapsulation_key: &[u8],
 ) -> Result<(), MlKemError> {
-    with_parameter_set!(parameter_set, P => {
-        decode_encapsulation_key!(parameter_set, P, encapsulation_key).map(|_| ())
-    })
+    library::validate_encapsulation_key(parameter_set.to_library(), encapsulation_key)
+        .map_err(MlKemError::from)
 }
 
 /// The encoded encapsulation key of the key pair `seed` expands into.
@@ -164,12 +177,7 @@ pub fn encapsulation_key_from_seed(
     parameter_set: MlKemParameterSet,
     seed: &[u8; SEED_SIZE],
 ) -> Vec<u8> {
-    with_parameter_set!(parameter_set, P => {
-        DecapsulationKey::<P>::from_seed(Seed::from(*seed))
-            .encapsulation_key()
-            .to_bytes()
-            .to_vec()
-    })
+    library::encapsulation_key_from_seed(parameter_set.to_library(), seed)
 }
 
 /// Makes a shared secret for the holder of `encapsulation_key`, with randomness drawn from
@@ -199,12 +207,12 @@ pub fn encapsulate_deterministic(
     encapsulation_key: &[u8],
     randomness: &[u8; ENCAPSULATION_RANDOMNESS_SIZE],
 ) -> Result<(Vec<u8>, [u8; SHARED_SECRET_SIZE]), MlKemError> {
-    with_parameter_set!(parameter_set, P => {
-        let (ciphertext, shared_secret) =
-            decode_encapsulation_key!(parameter_set, P, encapsulation_key)?
-                .encapsulate_deterministic(&Array::from(*randomness));
-        Ok((ciphertext.to_vec(), shared_secret.into()))
-    })
+    let (ciphertext, shared_secret) = library::encapsulate_deterministic(
+        parameter_set.to_library(),
+        encapsulation_key,
+        randomness,
+    )?;
+    Ok((ciphertext, *shared_secret))
 }
 
 /// The shared secret `ciphertext` carries for the key pair `seed` expands into:
@@ -219,17 +227,8 @@ pub fn decapsulate(
     ciphertext: &[u8],
     seed: &[u8; SEED_SIZE],
 ) -> Result<[u8; SHARED_SECRET_SIZE], MlKemError> {
-    with_parameter_set!(parameter_set, P => {
-        let ciphertext = Ciphertext::<P>::try_from(ciphertext).map_err(|_| {
-            MlKemError::InvalidCiphertextSize {
-                expected: parameter_set.ciphertext_size(),
-                got: ciphertext.len(),
-            }
-        })?;
-        Ok(DecapsulationKey::<P>::from_seed(Seed::from(*seed))
-            .decapsulate(&ciphertext)
-            .into())
-    })
+    let shared_secret = library::decapsulate(parameter_set.to_library(), ciphertext, seed)?;
+    Ok(*shared_secret)
 }
 
 #[cfg(test)]
@@ -460,7 +459,8 @@ mod tests {
     /// `ML-KEM-1024`), and the shared secret is the one `openssl pkeyutl -decap` gives for the
     /// ciphertext with that private key. A release of `ml-kem` that derived, encapsulated or
     /// decapsulated differently would leave wallets unable to read each other's ciphertexts,
-    /// and one that checked a key differently would fork the chain.
+    /// and one that checked a key differently would fork the chain: that covers a release of
+    /// `dashcore-crypto` as much as one of the `ml-kem` crate under it.
     #[test]
     fn should_keep_the_key_pair_the_ciphertext_and_the_secret_openssl_agrees_with() {
         for (parameter_set, encapsulation_key_hash, ciphertext_hash, shared_secret) in [
@@ -512,4 +512,50 @@ mod tests {
         "c747fcb26581df10a5ea0784f1e862e180aecb75c95851f18bc0a8140d99ccba";
     const ML_KEM_1024_SHARED_SECRET: &str =
         "a6b0741c68de147722d30abc60415c846f7130a51611c0de65cfe019cd9913f4";
+
+    /// Each error of the library becomes the dpp error a consensus error is built from.
+    #[test]
+    fn should_read_each_library_error_as_the_error_dpp_reports() {
+        assert_eq!(
+            MlKemError::from(LibraryError::InvalidEncapsulationKeyLength {
+                expected: 1184,
+                got: 5
+            }),
+            MlKemError::InvalidEncapsulationKeySize {
+                expected: 1184,
+                got: 5
+            }
+        );
+        assert_eq!(
+            MlKemError::from(LibraryError::InvalidEncapsulationKey),
+            MlKemError::InvalidEncapsulationKey
+        );
+        assert_eq!(
+            MlKemError::from(LibraryError::InvalidCiphertextLength {
+                expected: 1088,
+                got: 6
+            }),
+            MlKemError::InvalidCiphertextSize {
+                expected: 1088,
+                got: 6
+            }
+        );
+    }
+
+    /// The text of each error is what a consensus error for refused key data carries.
+    #[test]
+    fn should_keep_the_text_of_each_error() {
+        assert_eq!(
+            MlKemError::InvalidEncapsulationKeySize {
+                expected: 1184,
+                got: 5
+            }
+            .to_string(),
+            "the encapsulation key is 5 bytes, an encapsulation key of the parameter set is 1184 bytes"
+        );
+        assert_eq!(
+            MlKemError::InvalidEncapsulationKey.to_string(),
+            "the encapsulation key holds a coefficient that is not below the modulus"
+        );
+    }
 }

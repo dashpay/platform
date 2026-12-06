@@ -20,19 +20,28 @@
 //!   stored as, not what they take in memory, and the document type that takes the sum over
 //!   the cap is built whole before it is counted.
 //!
-//! The walk itself visits the contract's definitions once for each document type, so it
-//! costs the number of document types times the size of the definitions, both within
-//! `max_serialized_size`, and keeps nothing.
+//! The walk itself reads the contract's definitions once for all its document types, and each
+//! document type once: it no longer costs the number of document types times the size of the
+//! definitions. Its cost is not the size of the contract alone. Each distinct `$ref` is
+//! followed through the names of the maps on its way, so it costs what those maps are wide,
+//! and many `$ref`s into a wide map cost their number times its width. Both are within what
+//! the caller held the bytes to, `max_serialized_size`. A contract the walk refuses costs one
+//! walk more, of the document type at fault with the definitions.
 //!
-//! A mempool and a block build a transition's contract, and a node reads its state, through
-//! [`DataContract::try_from_platform_versioned`], as before.
+//! A block builds a transition's contract, and a node reads its state, through
+//! [`DataContract::try_from_platform_versioned`], as before. A mempool builds a transition's
+//! contract without validation too, before a block has validated it, and under the same
+//! bound on what it compiles to ([`DataContract::try_from_carried_format_for_mempool`]).
 
+#[cfg(feature = "validation")]
+use crate::consensus::basic::data_contract::DataContractCompiledMaxSizeExceededError;
 use crate::data_contract::document_type::definition::v0::index::MAX_INDEX_PROPERTIES;
 use crate::data_contract::document_type::definition::DocumentTypeDefinition;
 use crate::data_contract::document_type::serialized_version::CompiledSizeFloorBudget;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::data_contract::v1::DataContractV1;
 use crate::data_contract::DataContract;
+use crate::validation::operations::ProtocolValidationOperation;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
 use thiserror::Error;
@@ -98,7 +107,8 @@ impl DataContract {
     ///
     /// A contract in format version 0, 1 or 2 is built as it always was: 0 and 1 parse their
     /// schemas, and 2 reads its document types back from their compiled forms, which are in
-    /// the bytes and so bounded by them.
+    /// the bytes and so bounded by them. A contract of schemas stored before protocol version
+    /// 15 was held to no compiled size, so it is not held to one here either.
     ///
     /// A contract in format version 3 holds typed definitions alone, and its build is bounded
     /// in four ways:
@@ -110,11 +120,11 @@ impl DataContract {
     ///    through however many definitions it reaches it, so no definition is built into
     ///    one document type twice and one document type builds no more properties than the
     ///    definitions declare. That counts properties, not bytes: a nested property is also
-    ///    kept under its whole dotted path. The walk visits the
-    ///    contract's definitions once for each document type, whether or not the document
-    ///    type refers to any: the number of document types times the size of the
-    ///    definitions, both held by the size the caller held the bytes to. It runs before
-    ///    the budget of the next step and is not counted by it.
+    ///    kept under its whole dotted path. The contract's definitions are read once for
+    ///    all its document types, and each document type once; each distinct `$ref` is
+    ///    followed through the names of the maps on its way, and costs what they are wide.
+    ///    All of it is within the size the caller held the bytes to. It runs before the
+    ///    budget of the next step and is not counted by it.
     /// 2. The document types are built one at a time, and a lower bound of what each
     ///    compiles to is added to a running sum ([`CompiledSizeFloorBudget`]). Once the sum
     ///    is over `max_compiled_contract_size` the build stops, after the document type that
@@ -182,6 +192,77 @@ impl DataContract {
         Self::built_within_the_compiled_size_cap(value, true, platform_version)
     }
 
+    /// The contract a transition carries, built as a mempool builds it before a block has
+    /// validated it: without the rules of registration, as
+    /// [`Self::try_from_platform_versioned`] builds it without full validation, and stopped
+    /// once the document types built compile to more than a block holds the contract to
+    /// ([`Self::compiled_size_cap`]).
+    ///
+    /// A definition shared through `$defs`, or a `$ref` in a schema, is built into every
+    /// document type that refers to it, so a contract within `max_serialized_size` can build to
+    /// far more than its cap. A block builds such a contract whole and then refuses it
+    /// (`DataContract::validate_compiled_size`); here the build stops after the first document
+    /// type that takes a lower bound of the compiled size over the cap
+    /// ([`CompiledSizeFloorBudget`]), and the contract is refused with the error the block
+    /// refuses it with, a `DataContractCompiledMaxSizeExceededError`, carrying that lower bound
+    /// as its size. The bound never exceeds the compiled size, so nothing a block accepts is
+    /// refused. At a protocol version whose blocks hold no contract to a compiled size the
+    /// contract is built whole, as a block builds it, with nothing counted.
+    ///
+    /// The bound counts what a document type's properties are stored as, not its indexes, rules
+    /// or validation schema. A contract whose compiled size is mostly what it does not count
+    /// is built whole, and the caller's exact check refuses it, as before.
+    ///
+    /// A contract over `max_serialized_size` and the compiled cap both is refused here for its
+    /// compiled size where the build stops early; where it does not, the caller's exact check
+    /// refuses it for what it finds first, its serialized size at protocol version 16. A block
+    /// refuses it for its serialized size.
+    ///
+    /// For a contract carried as typed definitions, a pattern of a contested index is compiled
+    /// on its first match, not as the contract is built, so an invalid one is not refused here.
+    /// The schema parser compiles them as it builds the indexes, so for a contract carried as
+    /// schemas an invalid one is. A caller that must refuse patterns before either format is
+    /// built calls [`DataContractInSerializationFormat::validate_schema_patterns_for_mempool`]
+    /// first, as `check_tx` does.
+    ///
+    /// Compiled with the `validation` feature, as the check of a block it stands in for is.
+    #[cfg(feature = "validation")]
+    pub fn try_from_carried_format_for_mempool(
+        value: DataContractInSerializationFormat,
+        validation_operations: &mut Vec<ProtocolValidationOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        // Where blocks hold no contract to a compiled size there is nothing to stop the build
+        // for, and nothing to count
+        let Some(max_compiled_size) = Self::compiled_size_cap(platform_version)? else {
+            return Self::try_from_platform_versioned(
+                value,
+                false,
+                validation_operations,
+                platform_version,
+            );
+        };
+        let budget = CompiledSizeFloorBudget::with_cap(Some(max_compiled_size));
+        let (built, budget) = Self::built_counting_compiled_size(
+            value,
+            false,
+            CountedFormats::DefinitionsAndSchemas,
+            budget,
+            validation_operations,
+            platform_version,
+        );
+        built.map_err(|error| match budget.exceeded_cap() {
+            Some(max_compiled_size) => ProtocolError::ConsensusError(Box::new(
+                DataContractCompiledMaxSizeExceededError::new(
+                    budget.compiled_size_floor(),
+                    max_compiled_size,
+                )
+                .into(),
+            )),
+            None => error,
+        })
+    }
+
     /// `value` built, a contract of typed definitions one document type at a time under the
     /// compiled size budget, and any other as it always was.
     fn built_within_the_compiled_size_cap(
@@ -189,7 +270,41 @@ impl DataContract {
         full_validation: bool,
         platform_version: &PlatformVersion,
     ) -> Result<Self, UnauthenticatedContractError> {
-        match (
+        let (built, budget) = Self::built_counting_compiled_size(
+            value,
+            full_validation,
+            CountedFormats::Definitions,
+            CompiledSizeFloorBudget::new(platform_version),
+            &mut vec![],
+            platform_version,
+        );
+        built.map_err(|error| match budget.exceeded_cap() {
+            Some(max_compiled_size) => UnauthenticatedContractError::BuildsPastCompiledSizeCap {
+                document_types_built: budget.document_types_built(),
+                compiled_size_floor: budget.compiled_size_floor(),
+                max_compiled_size,
+            },
+            None => UnauthenticatedContractError::Build(error),
+        })
+    }
+
+    /// `value` built, each document type counted against `budget` as it is built where `value`
+    /// is in one of the formats `counted`, at the contract structure that builds one document
+    /// type at a time. The build stops once the budget is over its cap, and the budget is
+    /// given back with what it counted, so that refusal can be told from the build's own. Any
+    /// other contract is built as it always was, with nothing counted: one read back from its
+    /// compiled document types (format version 2), whose bytes bound it, and any at a contract
+    /// structure that builds no contract this way.
+    fn built_counting_compiled_size(
+        value: DataContractInSerializationFormat,
+        full_validation: bool,
+        counted: CountedFormats,
+        mut budget: CompiledSizeFloorBudget,
+        validation_operations: &mut Vec<ProtocolValidationOperation>,
+        platform_version: &PlatformVersion,
+    ) -> (Result<Self, ProtocolError>, CompiledSizeFloorBudget) {
+        let counts_schemas = counted == CountedFormats::DefinitionsAndSchemas;
+        let built = match (
             value,
             platform_version
                 .dpp
@@ -197,37 +312,56 @@ impl DataContract {
                 .contract_structure_version,
         ) {
             (DataContractInSerializationFormat::V3(definitions), 1) => {
-                let mut budget = CompiledSizeFloorBudget::new(platform_version);
                 DataContractV1::try_from_platform_versioned_v3(
                     definitions,
                     full_validation,
                     Some(&mut budget),
-                    &mut vec![],
+                    validation_operations,
                     platform_version,
                 )
-                .map(DataContract::from)
-                .map_err(|error| match budget.exceeded_cap() {
-                    Some(max_compiled_size) => {
-                        UnauthenticatedContractError::BuildsPastCompiledSizeCap {
-                            document_types_built: budget.document_types_built(),
-                            compiled_size_floor: budget.compiled_size_floor(),
-                            max_compiled_size,
-                        }
-                    }
-                    None => UnauthenticatedContractError::Build(error),
-                })
             }
-            // Any other format, and a contract structure that builds no contract from
-            // definitions and refuses format version 3 itself
-            (value, _) => Self::try_from_platform_versioned(
-                value,
-                full_validation,
-                &mut vec![],
-                platform_version,
-            )
-            .map_err(UnauthenticatedContractError::Build),
-        }
+            (DataContractInSerializationFormat::V1(schemas), 1) if counts_schemas => {
+                DataContractV1::try_from_platform_versioned_v1(
+                    schemas,
+                    full_validation,
+                    Some(&mut budget),
+                    validation_operations,
+                    platform_version,
+                )
+            }
+            (DataContractInSerializationFormat::V0(schemas), 1) if counts_schemas => {
+                DataContractV1::try_from_platform_versioned_v0(
+                    schemas,
+                    full_validation,
+                    Some(&mut budget),
+                    validation_operations,
+                    platform_version,
+                )
+            }
+            (value, _) => {
+                let built = Self::try_from_platform_versioned(
+                    value,
+                    full_validation,
+                    validation_operations,
+                    platform_version,
+                );
+                return (built, budget);
+            }
+        };
+        (built.map(DataContract::from), budget)
     }
+}
+
+/// The formats a build counts against the compiled size budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CountedFormats {
+    /// Typed definitions (format version 3) alone: the readers of stored bytes. A contract of
+    /// schemas stored before protocol version 15 was held to no compiled size, and is read
+    /// whole, as it always was.
+    Definitions,
+    /// Typed definitions and JSON schemas (format versions 0 and 1): a mempool, which builds a
+    /// contract a block will hold to the compiled size cap where the version has one.
+    DefinitionsAndSchemas,
 }
 
 /// The refusal of the first index of `value`'s typed definitions, in the order of the document

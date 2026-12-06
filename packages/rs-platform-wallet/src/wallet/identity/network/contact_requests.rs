@@ -1,7 +1,7 @@
 //! DashPay contact request lifecycle: send, sync, accept, reject.
 
-use super::signing_key::AvailableSigningKey;
 use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::document::DocumentV0Getters;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -51,7 +51,7 @@ use dpp::document::Document;
 use dpp::identity::KeyID;
 use dpp::platform_value::BinaryData;
 use dpp::state_transition::StateTransition;
-use key_wallet::bip32::ExtendedPubKey;
+use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
 use std::collections::BTreeMap;
 
 /// The `contactRequest` property that carries the sender's shielded payment
@@ -619,12 +619,18 @@ impl SeedCryptoProvider {
             PRIVATE_DATA_CHILD
         };
         let path = root_path.clone().extend([
-            ChildNumber::from_hardened_idx(feature).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("test contactInfo feature: {e}"))
-            })?,
-            ChildNumber::from_hardened_idx(derivation_index).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("test contactInfo index: {e}"))
-            })?,
+            ChildIndex::new(feature)
+                .map(ChildNumber::Hardened)
+                .map_err(|e| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "test contactInfo feature: {e}"
+                    ))
+                })?,
+            ChildIndex::new(derivation_index)
+                .map(ChildNumber::Hardened)
+                .map_err(|e| {
+                    PlatformWalletError::InvalidIdentityData(format!("test contactInfo index: {e}"))
+                })?,
         ]);
         let xprv = self
             .wallet
@@ -1224,25 +1230,26 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .await?;
 
         // 5. Build the signing key reference for document signing.
-        let identity_public_key = sender_identity
-            // Contact-request send writes a document state transition,
-            // which DPP requires to be signed by a HIGH-or-stricter
-            // authentication key. MASTER is rejected on document writes.
-            .available_signing_key(
-                signer,
-                Purpose::AUTHENTICATION,
-                &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
-                &[KeyType::ECDSA_SECP256K1],
-                false,
-            )?
-            .cloned()
-            .ok_or_else(|| {
-                PlatformWalletError::InvalidIdentityData(
-                    "Sender identity has no HIGH or CRITICAL authentication key \
+        // Contact-request send writes a document state transition, which
+        // DPP requires to be signed by a HIGH-or-stricter authentication key
+        // whose contract bounds allow a DashPay `contactRequest`. MASTER is
+        // rejected on document writes.
+        let identity_public_key = usable_authentication_key(
+            &sender_identity,
+            signer,
+            dashpay_contract()?.id(),
+            "contactRequest",
+            &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
+            &SIGNING_KEY_TYPES,
+        )?
+        .cloned()
+        .ok_or_else(|| {
+            PlatformWalletError::InvalidIdentityData(
+                "Sender identity has no HIGH or CRITICAL authentication key \
                      (required for document state transitions)"
-                        .to_string(),
-                )
-            })?;
+                    .to_string(),
+            )
+        })?;
 
         // 6. Client-side ECDH via the signer: the shared secret is derived in
         //    the signer (scalar at `sender_enc_path`) against the recipient's
@@ -2549,7 +2556,7 @@ pub(super) fn tear_down_stale_external_accounts(
 ) {
     use key_wallet::account::account_collection::DashpayAccountKey;
     let key_for = |contact_id: &Identifier| DashpayAccountKey {
-        index: 0,
+        index: ChildIndex::ZERO,
         user_identity_id: identity_id.to_buffer(),
         friend_identity_id: contact_id.to_buffer(),
     };
@@ -3328,7 +3335,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let mut out = Vec::new();
         for contact_id in managed.dashpay().sent_contact_requests().keys() {
             let key = DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: identity_id.to_buffer(),
                 friend_identity_id: contact_id.to_buffer(),
             };
@@ -3346,7 +3353,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
         for (contact_id, contact) in managed.dashpay().established_contacts() {
             let key = DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: identity_id.to_buffer(),
                 friend_identity_id: contact_id.to_buffer(),
             };
@@ -3704,20 +3711,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     // Build the friendship path in Rust; the provider derives
                     // our receiving xpub at it via the Keychain signer.
                     let account_type = key_wallet::account::AccountType::DashpayReceivingFunds {
-                        index: 0,
+                        index: ChildIndex::ZERO,
                         user_identity_id: entry.owner_identity_id.to_buffer(),
                         friend_identity_id: entry.contact_id.to_buffer(),
                     };
-                    let path = match account_type.derivation_path(self.sdk.network) {
-                        Ok(p) => p,
-                        Err(e) => {
-                            tracing::warn!(
-                                owner = %entry.owner_identity_id, contact = %entry.contact_id,
-                                error = %e, "drain: receiving path build failed; leaving queued"
-                            );
-                            continue;
-                        }
-                    };
+                    let path = account_type.derivation_path(self.sdk.network);
                     // Bounded: the derive is the last step before this entry
                     // commits anything, so abandoning it changes no state.
                     let Some(xpub) = bounded(deadline, provider.receiving_xpub(&path)).await else {
@@ -5536,18 +5534,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         account_index: u32,
         crypto: &C,
     ) -> Result<key_wallet::bip32::ExtendedPubKey, PlatformWalletError> {
+        let account_index = ChildIndex::new(account_index).map_err(|e| {
+            PlatformWalletError::InvalidIdentityData(format!(
+                "Failed to build DashPay derivation path: {e}"
+            ))
+        })?;
         let account_type = key_wallet::account::AccountType::DashpayReceivingFunds {
             index: account_index,
             user_identity_id: our_identity_id.to_buffer(),
             friend_identity_id: contact_id.to_buffer(),
         };
-        let path = account_type
-            .derivation_path(self.sdk.network)
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to build DashPay derivation path: {e}"
-                ))
-            })?;
+        let path = account_type.derivation_path(self.sdk.network);
         crypto.receiving_xpub(&path).await
     }
 }
@@ -8601,7 +8598,7 @@ mod receiving_restore_tests {
             }
             if has_external {
                 let account_type = AccountType::DashpayExternalAccount {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     user_identity_id: owner.to_buffer(),
                     friend_identity_id: contact.to_buffer(),
                 };
@@ -8705,7 +8702,7 @@ mod receiving_restore_tests {
             .accounts
             .dashpay_receival_accounts
             .contains_key(&DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: owner.to_buffer(),
                 friend_identity_id: contact.to_buffer(),
             }));

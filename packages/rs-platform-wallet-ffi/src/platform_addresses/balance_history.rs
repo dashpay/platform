@@ -189,6 +189,7 @@ mod tests {
     use std::ffi::CStr;
 
     use dpp::address_funds::PlatformAddress;
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::Network;
     use platform_wallet::wallet::platform_addresses::{
         AddressBalanceChange, AddressBalanceChangeEntry, CompactedAddressBalanceChange,
@@ -413,8 +414,8 @@ mod tests {
             runtime()
                 .block_on(wallet.platform().next_unused_receive_address(
                     PlatformPaymentAccountKey {
-                        account: 0,
-                        key_class: 0,
+                        account: ChildIndex::ZERO,
+                        key_class: ChildIndex::ZERO,
                     },
                 ))
                 .expect("an address of platform payment account 0");
