@@ -101,6 +101,17 @@ pub struct SystemLimits {
     /// once and built into every document type that refers to it. Proof verification stops
     /// building such a contract once its document types provably compile to more.
     pub max_compiled_contract_size: Option<u32>,
+    /// Most bytes the typed definitions of a contract's document types may expand to, every
+    /// `$ref` to one of the contract's definitions counted at the size that definition expands
+    /// to (`expanded_definitions_size`): 262,144 from `SYSTEM_LIMITS_V6` (protocol version 16),
+    /// `None` in the earlier tables, which build no document type from a definition. A
+    /// definition shared through `$defs` is written once and built into every document type
+    /// that refers to it, so a contract within `max_serialized_size` can be built into far
+    /// more: registration and update refuse a contract over it before anything is built
+    /// (`DataContractExpandedDefinitionsSizeExceededError`), and so does a mempool. Four times
+    /// `max_serialized_size`, and about seventeen times what the largest contract registered on
+    /// mainnet and testnet expands to.
+    pub max_expanded_definitions_size: Option<u32>,
     /// Most bytes an entry of a private document type may take (`private.entrySize`, protocol
     /// version 15): 4096 from `SYSTEM_LIMITS_V5`, `None` in the earlier tables, which admit no
     /// private document type. Read by `parse_private_document` 0 of parser generation 3

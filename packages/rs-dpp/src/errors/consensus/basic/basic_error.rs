@@ -19,21 +19,22 @@ use crate::consensus::basic::contract_moderation::{
 use crate::consensus::basic::data_contract::data_contract_max_depth_exceed_error::DataContractMaxDepthExceedError;
 use crate::consensus::basic::data_contract::{
     ContestedUniqueIndexOnMutableDocumentTypeError, ContestedUniqueIndexWithUniqueIndexError,
-    DataContractCompiledMaxSizeExceededError, DataContractHaveNewUniqueIndexError,
-    DataContractImmutablePropertiesUpdateError, DataContractInvalidIndexDefinitionUpdateError,
-    DataContractInvalidRequiredFieldsUpdateError, DataContractMaxSerializedSizeExceededError,
-    DataContractTokenConfigurationUpdateError, DataContractUniqueIndicesChangedError,
-    DecimalsOverLimitError, DuplicateIndexError, DuplicateIndexNameError,
-    GroupExceedsMaxMembersError, GroupHasTooFewMembersError, GroupMemberHasPowerOfZeroError,
-    GroupMemberHasPowerOverLimitError, GroupNonUnilateralMemberPowerHasLessThanRequiredPowerError,
-    GroupPositionDoesNotExistError, GroupRequiredPowerIsInvalidError,
-    GroupTotalPowerLessThanRequiredError, IncompatibleDataContractSchemaError,
-    IncompatibleDocumentTypeSchemaError, IncompatibleRe2PatternError, InvalidCompoundIndexError,
-    InvalidDataContractIdError, InvalidDataContractVersionError,
-    InvalidDocumentTypeDefinitionError, InvalidDocumentTypeNameError,
-    InvalidDocumentTypeRequiredSecurityLevelError, InvalidIndexPropertyTypeError,
-    InvalidIndexedPropertyConstraintError, InvalidKeywordCharacterError,
-    InvalidTokenBaseSupplyError, InvalidTokenDistributionFunctionDivideByZeroError,
+    DataContractCompiledMaxSizeExceededError, DataContractExpandedDefinitionsSizeExceededError,
+    DataContractHaveNewUniqueIndexError, DataContractImmutablePropertiesUpdateError,
+    DataContractInvalidIndexDefinitionUpdateError, DataContractInvalidRequiredFieldsUpdateError,
+    DataContractMaxSerializedSizeExceededError, DataContractTokenConfigurationUpdateError,
+    DataContractUniqueIndicesChangedError, DecimalsOverLimitError, DuplicateIndexError,
+    DuplicateIndexNameError, GroupExceedsMaxMembersError, GroupHasTooFewMembersError,
+    GroupMemberHasPowerOfZeroError, GroupMemberHasPowerOverLimitError,
+    GroupNonUnilateralMemberPowerHasLessThanRequiredPowerError, GroupPositionDoesNotExistError,
+    GroupRequiredPowerIsInvalidError, GroupTotalPowerLessThanRequiredError,
+    IncompatibleDataContractSchemaError, IncompatibleDocumentTypeSchemaError,
+    IncompatibleRe2PatternError, InvalidCompoundIndexError, InvalidDataContractIdError,
+    InvalidDataContractVersionError, InvalidDocumentTypeDefinitionError,
+    InvalidDocumentTypeNameError, InvalidDocumentTypeRequiredSecurityLevelError,
+    InvalidIndexPropertyTypeError, InvalidIndexedPropertyConstraintError,
+    InvalidKeywordCharacterError, InvalidTokenBaseSupplyError,
+    InvalidTokenDistributionFunctionDivideByZeroError,
     InvalidTokenDistributionFunctionIncoherenceError,
     InvalidTokenDistributionFunctionInvalidParameterError,
     InvalidTokenDistributionFunctionInvalidParameterTupleError, InvalidTokenLanguageCodeError,
@@ -921,6 +922,13 @@ pub enum BasicError {
     #[error(transparent)]
     DataContractMaxSerializedSizeExceededError(DataContractMaxSerializedSizeExceededError),
 
+    // A contract whose document types expand past the most a contract's may, every reference
+    // to one of its definitions written out (protocol version 16).
+    #[error(transparent)]
+    DataContractExpandedDefinitionsSizeExceededError(
+        DataContractExpandedDefinitionsSizeExceededError,
+    ),
+
     // A key of a classical key type registered where its type is not allowed (protocol
     // version 16).
     #[error(transparent)]
@@ -1216,12 +1224,21 @@ mod tests {
             215
         );
         // A contract over the size Drive stores a contract at, in schema form (protocol
-        // version 16).
+        // version 16)
         assert_eq!(
             discriminant_of(BasicError::DataContractMaxSerializedSizeExceededError(
                 DataContractMaxSerializedSizeExceededError::new(65_001, 65_000)
             )),
             216
+        );
+        // A contract whose document types expand past the cap (protocol version 16).
+        assert_eq!(
+            discriminant_of(
+                BasicError::DataContractExpandedDefinitionsSizeExceededError(
+                    DataContractExpandedDefinitionsSizeExceededError::new(262_145, 262_144)
+                )
+            ),
+            217
         );
         // A key of a classical key type registered where its type is not allowed (protocol
         // version 16): the tail of the enum.
@@ -1234,7 +1251,7 @@ mod tests {
                     SecurityLevel::HIGH
                 )
             )),
-            217
+            218
         );
     }
 
