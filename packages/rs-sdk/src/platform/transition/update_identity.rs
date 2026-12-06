@@ -14,10 +14,12 @@ use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel
 pub enum UpdateSigningKey<'a> {
     /// The MASTER key to sign the update with.
     Signable(&'a IdentityPublicKey),
-    /// The identity has MASTER keys that may sign the update, but the signer can sign with
-    /// none of them: the first of them, for the caller to name in its error.
+    /// The identity has MASTER keys this rule chooses among, but the signer can sign with none
+    /// of them: the first of them, for the caller to name in its error.
     NotSignable(&'a IdentityPublicKey),
-    /// The identity has no MASTER key that may sign the update.
+    /// The identity has no MASTER key this rule chooses among: none that is enabled, unbound
+    /// and of a type a private key signs for. That is not to say no key of it may sign the
+    /// update: a `BLS12_381` MASTER key may, and this rule never chooses one.
     NoEligibleKey,
 }
 
@@ -26,6 +28,11 @@ pub enum UpdateSigningKey<'a> {
 /// order of dpp's `KeyType::PRIVATE_KEY_SIGNING_TYPES` (smallest signature first) and then by
 /// key id, the first `signer` can sign with. A disabled key cannot sign a transition. A MASTER
 /// key carries no budget or expiry, so none is spent or expired.
+///
+/// A `BLS12_381` MASTER key is never chosen, whatever the signer holds: Platform accepts an
+/// update it signs, but no client that uses this rule signs BLS. A caller whose signer does
+/// names that key itself (`IdentityUpdateTransition::try_from_identity_with_signer` takes the
+/// key id).
 pub fn update_signing_key<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
@@ -143,8 +150,9 @@ mod tests {
         assert_eq!(picked(vec![1]), Some(1));
     }
 
-    /// No MASTER key of a type a private key signs for, or only disabled ones: no eligible
-    /// key, whatever the signer holds.
+    /// No enabled MASTER key of a type a private key signs for: no key the rule chooses among,
+    /// whatever the signer holds, a BLS12_381 master it signs for included (Platform would take
+    /// an update that key signs, but the rule never chooses one).
     #[test]
     fn should_answer_no_eligible_key_without_an_enabled_master_key_a_private_key_signs() {
         let mut disabled = master(0, KeyType::ML_DSA_65);
