@@ -1,4 +1,4 @@
-//! V5 (PV16): V4 plus random token amounts.
+//! V5 (PV17): V4 plus random token amounts.
 //!
 //! `random_token_amount` is `Some(0)`: a batch carrying a version 1 token transfer or mint,
 //! which can move a random amount, is active, as block execution settles the amounts from the

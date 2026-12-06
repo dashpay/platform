@@ -35,7 +35,10 @@ client = ["platform"]
 # slice, but its hyper/rustls transport stack is not enabled. Native
 # networked consumers enable this explicitly (rs-dapi-client does so through
 # its non-wasm dependency); the wasm codegen path never emits `connect()`.
+# `tonic/gzip` lets native clients and the DAPI server negotiate gzip
+# per-message compression; browsers rely on HTTP Content-Encoding instead.
 transport = [
+  "tonic/gzip",
   "tonic/channel",
   "tonic/transport",
   "tonic/tls-native-roots",
@@ -53,13 +56,14 @@ server = [
   "tonic/router",
 ]
 
-serde = ["dep:serde", "dep:serde_bytes", "tenderdash-proto/serde"]
+serde = ["dep:serde", "dep:serde_bytes", "tenderdash-proto/serde", "bytes/serde"]
 mocks = ["serde", "dep:serde_json"]
 
 [dependencies]
 tenderdash-proto = { git = "https://github.com/dashpay/rs-tenderdash-abci", rev = "7da53f92fd659619cd75ea79774e6b3ee2391f2b", default-features = false }
 
 prost = { version = "0.14" }
+bytes = "1"
 futures-core = "0.3.30"
 serde = { version = "1.0.219", optional = true, features = ["derive"] }
 serde_bytes = { version = "0.11.12", optional = true }

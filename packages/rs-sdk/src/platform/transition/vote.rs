@@ -113,7 +113,12 @@ impl<S: Signer<IdentityPublicKey>> PutVote<S> for Vote {
 
         let settings = settings.unwrap_or_default();
 
-        let vote_poll_id = self.vote_poll_unique_id(sdk.version())?;
+        // Only a resource vote is read back by its poll below; a vote on an emergency switch
+        // answers no poll at all.
+        let resource_vote_poll_id = match self {
+            Vote::ResourceVote(_) => Some(self.vote_poll_unique_id(sdk.version())?),
+            Vote::YesNoVote(_) | Vote::EmergencySwitchVote(_) => None,
+        };
 
         let masternode_vote_transition = MasternodeVoteTransition::try_from_vote_with_signer(
             self.clone(),
@@ -135,7 +140,9 @@ impl<S: Signer<IdentityPublicKey>> PutVote<S> for Vote {
             .is_some_and(Error::is_already_exists);
         wait_after_broadcast(broadcast, async move {
             if duplicate {
-                if let Vote::ResourceVote(resource_vote) = self {
+                if let (Vote::ResourceVote(resource_vote), Some(vote_poll_id)) =
+                    (self, resource_vote_poll_id)
+                {
                     let vote =
                         Vote::fetch(sdk, VoteQuery::new(voter_pro_tx_hash, vote_poll_id)).await?;
                     let vote = vote.ok_or(Error::Generic(
@@ -152,6 +159,9 @@ impl<S: Signer<IdentityPublicKey>> PutVote<S> for Vote {
                     let proved_choice = match &vote {
                         Vote::ResourceVote(proved) => proved.resource_vote_choice().to_string(),
                         Vote::YesNoVote(proved) => proved.vote_choice().to_string(),
+                        Vote::EmergencySwitchVote(proved) => {
+                            format!("flipped: {}", proved.flipped())
+                        }
                     };
                     return Err(Error::InvalidProvedResponse(format!(
                         "vote was said to exist, but the vote proved on its poll is \
@@ -161,7 +171,8 @@ impl<S: Signer<IdentityPublicKey>> PutVote<S> for Vote {
                     )));
                 }
             }
-            // VoteQuery only reads resource votes; yes/no votes retain their own proof wait.
+            // VoteQuery only reads resource votes; yes/no votes and votes on emergency
+            // switches retain their own proof wait.
             Self::wait_for_response(sdk, masternode_vote_transition, Some(settings)).await
         })
         .await

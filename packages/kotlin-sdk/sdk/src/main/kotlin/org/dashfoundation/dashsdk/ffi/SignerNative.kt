@@ -42,6 +42,16 @@ internal object SignerNative {
     )
 
     /**
+     * Whether [signWithPrivateKey] gives a signature of the key's own scheme
+     * for an identity key of the DPP [keyType]: Rust's answer
+     * (`dash_sdk_signer_from_private_key_supports_key_type`), true for the
+     * ECDSA key types only. The helper signs ECDSA whatever it is handed, so
+     * a stored key of any other type must not be signed through it. Needs no
+     * private key, so it is asked before one is decrypted.
+     */
+    external fun storedKeySignerSupportsKeyType(keyType: Int): Boolean
+
+    /**
      * One-shot ECDSA sign: raw 32-byte private key + payload → signature,
      * entirely inside Rust (`dash_sdk_signer_create_from_private_key` +
      * `dash_sdk_signer_sign`). Caller zeroes [privateKey] after the call.

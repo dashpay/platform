@@ -510,7 +510,7 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
             }
         }
 
-        // From Tenderdash consensus version 3 (protocol version 16) the round's prevotes
+        // From Tenderdash consensus version 3 (protocol version 17) the round's prevotes
         // combine into the block's random beacon, which Tenderdash hands to Drive before the
         // precommit, and the precommits sign the app hash Drive returns: the state after the
         // block's random draws. The commit carries both.

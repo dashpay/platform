@@ -68,6 +68,7 @@ pub mod manager_diagnostics;
 pub mod masternode_locator;
 pub mod masternode_update_registrar;
 pub mod masternode_update_service;
+pub mod masternode_vote;
 pub mod masternode_withdrawal;
 pub mod memory_explorer;
 pub mod mnemonic_words;
@@ -93,6 +94,8 @@ pub mod shielded_send;
 pub mod shielded_sync;
 #[cfg(feature = "shielded")]
 pub mod shielded_tip;
+#[cfg(feature = "shielded")]
+pub mod shielded_token_deposit;
 #[cfg(feature = "shielded")]
 pub mod shielded_token_pools;
 pub mod shielded_types;
@@ -190,6 +193,8 @@ pub use shielded_send::*;
 pub use shielded_sync::*;
 #[cfg(feature = "shielded")]
 pub use shielded_tip::*;
+#[cfg(feature = "shielded")]
+pub use shielded_token_deposit::*;
 #[cfg(feature = "shielded")]
 pub use shielded_token_pools::*;
 pub use shielded_types::*;

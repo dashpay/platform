@@ -301,7 +301,7 @@ mod tests {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 100,
-                    "generatedFrom": { "function": "sys.random.uniform" },
+                    "generatedFrom": { "function": "sys.random.uniform", "params": [] },
                     "position": 1
                 }
             },

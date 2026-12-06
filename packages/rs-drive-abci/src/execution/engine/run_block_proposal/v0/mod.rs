@@ -295,6 +295,26 @@ where
         #[cfg(debug_assertions)]
         phases.end_phase("update_validator_proposed_app_version");
 
+        // Advance the emergency switches from the share of the evonodes that have each one
+        // flipped, against the masternode list `update_core_info` just brought up to date and
+        // before anything a switch gates: the withdrawal steps and the state transitions of
+        // this block.
+        //
+        // Every protocol version selects this generation, so the call has to be inert at the
+        // ones that predate the switches, and it is: `evaluate_emergency_switches` is an
+        // optional versioned method, and its dispatcher returns `Ok(())` without reading or
+        // writing state when the feature version is `None`, which is what every
+        // `DRIVE_ABCI_METHOD_VERSIONS_V*` below protocol version 16 sets it to.
+        self.evaluate_emergency_switches(
+            &mut block_platform_state,
+            &block_info,
+            Some(transaction),
+            platform_version,
+        )?;
+
+        #[cfg(debug_assertions)]
+        phases.end_phase("evaluate_emergency_switches");
+
         // Rebroadcast expired withdrawals if they exist
         // We do that before we mark withdrawals as expired
         // to rebroadcast them on the next block but not the same
@@ -303,6 +323,7 @@ where
         self.rebroadcast_expired_withdrawal_documents(
             &block_info,
             last_committed_platform_state,
+            &block_platform_state,
             transaction,
             platform_version,
         )?;
@@ -340,6 +361,7 @@ where
             .dequeue_and_build_unsigned_withdrawal_transactions(
                 validator_set_quorum_hash,
                 &block_info,
+                &block_platform_state,
                 Some(transaction),
                 platform_version,
             )?;
@@ -445,6 +467,7 @@ where
         self.pool_withdrawals_into_transactions_queue(
             &block_info,
             last_committed_platform_state,
+            &block_platform_state,
             Some(transaction),
             platform_version,
         )?;
@@ -479,7 +502,7 @@ where
                 proposer_results: None,
                 // Kept for `ApplyBlockRandomness` and `FinalizeBlock`, which draw them from the
                 // block's random beacon. Added in place to this shipped generation: the list is
-                // empty at every protocol version before 16, where `process_raw_state_transitions`
+                // empty at every protocol version before 17, where `process_raw_state_transitions`
                 // collects nothing (`apply_random_beacon` is `None`), and the context is neither
                 // serialized nor hashed.
                 random_requests: state_transitions_result.take_random_requests(),

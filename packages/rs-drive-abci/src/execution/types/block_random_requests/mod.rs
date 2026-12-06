@@ -8,7 +8,7 @@ use drive::drive::tokens::settle_random_token_amounts::RandomTokenRequest;
 /// `process_raw_state_transitions` collects them from the transitions the block executed
 /// successfully, in the order it executed them, and the block execution context keeps them
 /// until `ApplyBlockRandomness`, or `FinalizeBlock` with the commit's beacon, hands the beacon
-/// over. Empty before protocol version 16, where nothing is collected.
+/// over. Empty before protocol version 17, where nothing is collected.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BlockRandomRequests {
     /// The documents the block created, whose `sys.random` properties are drawn; a document

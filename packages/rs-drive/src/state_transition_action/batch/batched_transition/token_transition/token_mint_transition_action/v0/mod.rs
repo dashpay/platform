@@ -18,7 +18,7 @@ pub struct TokenMintTransitionActionV0 {
     pub identity_balance_holder_id: Identifier,
     /// A public note
     pub public_note: Option<String>,
-    /// The least the mint issues when its amount is random (protocol version 16): the
+    /// The least the mint issues when its amount is random (protocol version 17): the
     /// recipient receives an amount drawn from this to `mint_amount` from the block's random
     /// beacon, and the rest is taken off the total supply again
     /// (`Drive::settle_random_token_amounts`)

@@ -7,6 +7,7 @@ use drive::grovedb::Transaction;
 use dpp::block::block_info::BlockInfo;
 use dpp::block::extended_block_info::v0::ExtendedBlockInfoV0;
 use dpp::version::PlatformVersion;
+use dpp::voting::emergency_switch::EmergencySwitch;
 
 use tenderdash_abci::{
     proto::{
@@ -135,7 +136,7 @@ where
         // The state the block commits: after the block's random draws when its random beacon
         // was applied (`ApplyBlockRandomness`, or the commit's beacon in `FinalizeBlock`), which
         // is the state the precommits sign; the header's, the state before them, otherwise.
-        // Added in place to this shipped generation: before protocol version 16 Tenderdash runs
+        // Added in place to this shipped generation: before protocol version 17 Tenderdash runs
         // a consensus version below 3, whose commits carry neither a beacon nor an app hash, so nothing
         // is applied, the app hash is the header's as before, and the check below never runs.
         let committed_app_hash = block_execution_context
@@ -158,7 +159,7 @@ where
             // The precommits sign the block id, whose state id must be the header's with the
             // app hash after the draws: what binds that app hash to the commit's signature.
             // Same justification as above: only a consensus version 3 commit carries an app
-            // hash, so this never runs before protocol version 16.
+            // hash, so this never runs before protocol version 17.
             let signed_state_id = StateId {
                 height: block_header.height,
                 app_hash: commit_app_hash.to_vec(),
@@ -271,6 +272,7 @@ where
             .map_err(|e| AbciError::BadRequest(format!("invalid block time: {}", e)))?;
 
         to_commit_block_info.core_height = block_header.core_chain_locked_height;
+        let block_time_ms = to_commit_block_info.time_ms;
 
         let broadcast_withdrawals = !transaction_to_extension_matches.is_empty();
         if broadcast_withdrawals {
@@ -311,6 +313,11 @@ where
 
         let block_platform_state = block_execution_context.block_platform_state_owned();
 
+        // Whether the emergency switch that stops transfers to Core is paused or off in this
+        // block, read before the state is handed over: the hint below needs it.
+        let transfers_to_core_stopped = block_platform_state
+            .emergency_switch_blocks_at(EmergencySwitch::StopTransfersToCore, block_time_ms);
+
         self.update_state_cache(
             extended_block_info,
             block_platform_state,
@@ -331,8 +338,13 @@ where
         // after the empty-block interval. Added in place to this shipped generation: the read
         // is unbilled and only sets a hint for Tenderdash, so it changes no fee, state or app
         // hash at any protocol version.
-        let propose_next_block_immediately =
-            self.has_pending_withdrawal_work(Some(transaction), platform_version)?;
+        //
+        // While the emergency switch that stops transfers to Core is paused or off, the next
+        // block signs nothing however many transactions wait, so there is nothing to hurry
+        // for: without this the hint would be given on every block for as long as the pause
+        // lasts. No switch exists before protocol version 16, where this is always false.
+        let propose_next_block_immediately = !transfers_to_core_stopped
+            && self.has_pending_withdrawal_work(Some(transaction), platform_version)?;
 
         Ok(block_execution_outcome::v0::BlockFinalizationOutcome {
             validation_result,

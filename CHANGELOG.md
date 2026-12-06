@@ -11,13 +11,14 @@
   instead of a borrowed, non-`'static` prover.
 
 - **dpp (Rust API):** `GeneratedFrom` gains a public `range: Option<RandomRange>` field, and
-  `SystemFunction` a `Random(RandomFunction)` variant, for `sys.random.uniform` (not active at
-  any protocol version yet). This is a source change for Rust code whichever protocol version
-  it runs: a `GeneratedFrom` literal sets `range: None` for every function but a random one,
-  and an exhaustive match on `SystemFunction` needs a `Random` arm.
-
-- **dpp, drive, rs-sdk (Rust API):** random token transfer and mint amounts (not active at
-  any protocol version yet) change these items for Rust code whichever protocol version it
+  `SystemFunction` a `Random(RandomFunction)` variant, for `sys.random.uniform` (protocol
+  version 17). The typed definitions' own `SystemFunction` gains a
+  `RandomUniform` name, which a contract's definitions may use from protocol version 17. This
+  is a source change for Rust code whichever protocol version it runs: a `GeneratedFrom`
+  literal sets `range: None` for every function but a random one, and an exhaustive match on
+  either `SystemFunction` needs an arm for the new function.
+- **dpp, drive, rs-sdk (Rust API):** random token transfer and mint amounts (protocol version
+  17) change these items for Rust code whichever protocol version it
   runs:
   - `TokenEvent::build_historical_document_owned` and
     `Drive::add_token_transaction_history_operations` take a `random_range` argument before
@@ -38,7 +39,7 @@
     `random_amount_range` method. An implementation outside these crates returns `None` for a
     fixed amount.
 - **platform-version, dpp, drive-abci (Rust API):** same-block randomness through
-  `ApplyBlockRandomness` (protocol version 15) changes these items for Rust code whichever
+  `ApplyBlockRandomness` (protocol version 17) changes these items for Rust code whichever
   protocol version it runs:
   - `DriveAbciBlockEndMethodVersions` gains a public `apply_random_beacon` field. A struct
     literal sets it to `None` in a table that does not draw from the beacon.
@@ -53,6 +54,68 @@
     methods `random_requests` and `applied_randomness`, and `BlockExecutionContextV0Setters`
     the required method `set_applied_randomness`. An implementation outside drive-abci
     returns `None`, an empty `BlockRandomRequests`, or ignores the value set.
+
+
+### [5.1.1](https://github.com/dashpay/platform/compare/v5.1.0...v5.1.1) (2026-11-27)
+
+
+### Bug Fixes
+
+* **dashmate:** keep a node's own ID out of its Tenderdash seeds ([#6349](https://github.com/dashpay/platform/issues/6349))
+* **release:** name the repository for changelog links ([#6348](https://github.com/dashpay/platform/issues/6348))
+
+## [5.1.0](https://github.com/dashpay/platform/compare/v5.1.0-rc.2...v5.1.0) (2026-11-26)
+
+
+### Build System
+
+* **dashmate:** upgrade Tenderdash to the 2.0 release line ([#6331](https://github.com/dashpay/platform/issues/6331))
+
+
+### Miscellaneous Chores
+
+* pin GroveDB and rust-dashcore by release tag ([#6332](https://github.com/dashpay/platform/issues/6332))
+
+
+### Continuous Integration
+
+* **release:** sign and notarize the macOS installer sooner ([#6329](https://github.com/dashpay/platform/issues/6329))
+
+
+### Documentation
+
+* **dashmate:** install and update the deb from Dash's apt repository ([#6338](https://github.com/dashpay/platform/issues/6338))
+
+## [5.1.0-rc.2](https://github.com/dashpay/platform/compare/v5.1.0-rc.1...v5.1.0-rc.2) (2026-11-26)
+
+
+### Features
+
+* **dashmate:** ship the apt repository's source file and keyring in the deb ([#6267](https://github.com/dashpay/platform/issues/6267))
+
+
+### Bug Fixes
+
+* **dashmate:** move every Core 23 image of dashpay/dashd to Core 24 ([#6209](https://github.com/dashpay/platform/issues/6209))
+* **dashmate:** redact container environment and known secrets in the doctor report ([#6316](https://github.com/dashpay/platform/issues/6316))
+* **dashmate:** refuse to overwrite a config a newer dashmate migrated ([#6301](https://github.com/dashpay/platform/issues/6301))
+
+
+### Miscellaneous Chores
+
+* add the qa-fix-loop skill for device QA, fix threads and retests ([#6279](https://github.com/dashpay/platform/issues/6279))
+
+
+### Continuous Integration
+
+* **dashmate:** ask the apt publisher to publish a release's debs ([#6289](https://github.com/dashpay/platform/issues/6289))
+* let QuantumExplorer sign dashmate release checksums ([#6274](https://github.com/dashpay/platform/issues/6274))
+
+
+### Documentation
+
+* **dashmate:** describe updating a Debian package installation ([#6210](https://github.com/dashpay/platform/issues/6210))
+* **dashmate:** drop the Platform reset from major updates ([#6315](https://github.com/dashpay/platform/issues/6315))
 
 ## [5.1.0-rc.1](https://github.com/dashpay/platform/compare/v5.1.0-dev.4...v5.1.0-rc.1) (2026-11-24)
 
@@ -3953,7 +4016,7 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
 * source shielded minimum-fee from compute_minimum_shielded_fee ([#3829](https://github.com/dashpay/platform/issues/3829))
 * **wallet-storage:** add missing wallet_group_id in test initializers ([#3833](https://github.com/dashpay/platform/issues/3833))
 
-## [4.0.0-beta.4](///compare/v4.0.0-beta.3...v4.0.0-beta.4) (2026-06-09)
+## [4.0.0-beta.4](https://github.com/dashpay/platform/compare/v4.0.0-beta.3...v4.0.0-beta.4) (2026-06-09)
 
 
 ### ⚠ BREAKING CHANGES
@@ -4000,7 +4063,7 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
 
 * **platform-version:** gate shielded-pool block methods to protocol v12 ([#3782](https://github.com/dashpay/platform/issues/3782))
 
-## [4.0.0-beta.1](///compare/v3.1.0-dev.8...v4.0.0-beta.1) (2026-06-02)
+## [4.0.0-beta.1](https://github.com/dashpay/platform/compare/v3.1.0-dev.8...v4.0.0-beta.1) (2026-06-02)
 
 
 ### Features

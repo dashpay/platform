@@ -11,4 +11,15 @@ pub trait IdentityPublicKeyHashMethodsV0 {
         private_key_bytes: &[u8; 32],
         network: Network,
     ) -> Result<bool, ProtocolError>;
+
+    /// Verifies that a private key of any key type, given as bytes of whatever length the
+    /// caller holds, matches this identity public key. An ML-KEM key is matched by its 64 byte
+    /// seed, every other key by its 32 byte private key as
+    /// [`Self::validate_private_key_bytes`] does. A private key of another size than the key
+    /// type takes is an error, not a mismatch.
+    fn validate_private_key_slice(
+        &self,
+        private_key: &[u8],
+        network: Network,
+    ) -> Result<bool, ProtocolError>;
 }

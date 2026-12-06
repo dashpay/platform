@@ -3,6 +3,7 @@ use versioned_feature_core::{FeatureVersion, OptionalFeatureVersion};
 pub mod v1;
 pub mod v2;
 pub mod v3;
+pub mod v4;
 
 #[derive(Clone, Debug, Default)]
 pub struct DriveTokenMethodVersions {
@@ -18,9 +19,9 @@ pub struct DriveTokenMethodVersions {
     /// from the block's random beacon, once every transition of the block is accepted, and
     /// `prepay_random_token_history_entries`, the same generation's price of the history index
     /// entries the settlement may create, which the transition's history write pays. `Some(0)`
-    /// from `DRIVE_TOKEN_METHOD_VERSIONS_V3`, with the token marketplace escrow the
-    /// reservations sit in (protocol version 16), `None` in every earlier table, whose protocol
-    /// versions decode no random token amount.
+    /// from `DRIVE_TOKEN_METHOD_VERSIONS_V4` (protocol version 17), whose reservations sit in
+    /// the token marketplace escrow of `DRIVE_TOKEN_METHOD_VERSIONS_V3`, `None` in every
+    /// earlier table, whose protocol versions decode no random token amount.
     pub settle_random_token_amounts: OptionalFeatureVersion,
 }
 

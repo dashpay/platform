@@ -247,10 +247,10 @@ impl BatchTransitionTransformerV0 for BatchTransition {
         let user_fee_increase = self.user_fee_increase();
         let platform_version = platform.state.current_platform_version()?;
 
-        // The block that switches to protocol version 16 receives no random beacon, so nothing
+        // The block that switches to protocol version 17 receives no random beacon, so nothing
         // would settle a random token amount there (`random_beacon_gate`): a batch moving one
         // is refused, unpaid, before anything is read. In place: `random_beacon_withheld` is
-        // false at every protocol version before 16, whose tables draw nothing
+        // false at every protocol version before 17, whose tables draw nothing
         if random_beacon_withheld(platform.state, platform_version)? {
             if let Some(refusal) = refuse_random_token_amount(
                 self.transitions_iter()
@@ -513,11 +513,11 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
             ));
         }
 
-        // The block that switches to protocol version 16 receives no random beacon, so a
+        // The block that switches to protocol version 17 receives no random beacon, so a
         // document created there with a `sys.random` property would keep its placeholder for
         // good (`random_beacon_gate`): the Batch is refused here, unpaid, before the contract
         // moderation gate reads state and before any document is read or written. In place:
-        // `random_beacon_withheld` is false at every protocol version before 16, whose tables
+        // `random_beacon_withheld` is false at every protocol version before 17, whose tables
         // draw nothing, and no type parsed there declares such a property
         if random_beacon_withheld(platform.state, platform_version)? {
             if let Some(refusal) = refuse_random_document(

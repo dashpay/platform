@@ -377,8 +377,11 @@ mod zero_amount_tests {
                 Spend::IdentityCreate => "denomination 0 is not a member",
                 _ => "amount must be > 0",
             };
+            // The transfer's reservation refusal comes wrapped as proven
+            // not sent; the diagnostic is the same.
+            let error = result.as_ref().expect_err("a zero amount is refused");
             assert!(
-                matches!(&result, Err(PlatformWalletError::ShieldedBuildError(message))
+                matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(message)
                     if message.starts_with(expected)),
                 "{spend:?} returned {result:?} while {held:?} was held"
             );
@@ -629,6 +632,7 @@ async fn bind_persists_viewing_keys_and_restart_rebinds_seedlessly() {
                 attempts: 0,
                 identity_nonce_finalized: false,
                 identity_user_abandoned: false,
+                spend_context: None,
                 anchor_height: None,
             },
         )
@@ -1669,6 +1673,7 @@ async fn should_keep_wallet_and_coordinator_keys_when_guarded_registration_is_re
                 attempts: 0,
                 identity_nonce_finalized: false,
                 identity_user_abandoned: false,
+                spend_context: None,
                 anchor_height: None,
             },
         )

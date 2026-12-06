@@ -167,6 +167,7 @@ impl From<PlatformStateForSavingV1> for PlatformState {
             validator_set_changes: EntryChanges::all(),
             // Never saved: a state read back is a committed one
             switched_from_protocol_version: None,
+            emergency_switch_statuses: Default::default(),
         }
     }
 }

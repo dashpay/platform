@@ -454,7 +454,12 @@ fn summarize_contract(
     contract: &DataContractInSerializationFormat,
     details: String,
 ) -> Result<DataContractSummary, PlatformWalletError> {
-    let document_type_names: Vec<String> = contract.document_schemas().keys().cloned().collect();
+    // Schemas or typed definitions (format version 3, from protocol version 16) alike
+    let document_type_names: Vec<String> = contract
+        .document_type_names()
+        .into_iter()
+        .cloned()
+        .collect();
     for name in &document_type_names {
         check_document_type_name(name)?;
     }
@@ -666,7 +671,7 @@ mod tests {
     use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
     use dpp::state_transition::data_contract_create_transition::DataContractCreateTransitionV0;
     use dpp::tests::fixtures::get_data_contract_fixture;
-    use dpp::version::{PlatformVersion, TryFromPlatformVersioned};
+    use dpp::version::PlatformVersion;
     use dpp::data_contract::associated_token::token_configuration_item::TokenConfigurationChangeItem;
     use dpp::data_contract::associated_token::token_distribution_key::TokenDistributionType;
     use dpp::data_contract::change_control_rules::authorized_action_takers::AuthorizedActionTakers;
@@ -1271,7 +1276,8 @@ mod tests {
             1,
             PlatformVersion::latest().protocol_version,
         );
-        let contract = DataContractInSerializationFormat::try_from_platform_versioned(
+        // The format a transition built at the latest protocol version carries
+        let contract = DataContractInSerializationFormat::try_from_data_contract_for_transition(
             created.data_contract(),
             PlatformVersion::latest(),
         )
@@ -1307,7 +1313,8 @@ mod tests {
             1,
             PlatformVersion::latest().protocol_version,
         );
-        let contract = DataContractInSerializationFormat::try_from_platform_versioned(
+        // The format a transition built at the latest protocol version carries
+        let contract = DataContractInSerializationFormat::try_from_data_contract_for_transition(
             created.data_contract(),
             PlatformVersion::latest(),
         )

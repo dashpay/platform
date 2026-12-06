@@ -32,18 +32,20 @@ use super::activity_recorder::{
 use super::anchor_cache::{fetch_recorded_anchor_set, RecordedAnchorCache};
 use super::keys::{AccountViewingKeys, OrchardKeySet};
 use super::note_selection::{
-    ensure_allowed_denomination, ensure_positive_amount, ensure_token_purchase_count,
-    ensure_token_unshield_amount, max_token_purchase_fee_notes, select_notes_for_denomination,
-    select_notes_with_fee, token_pool_spend_token_actions, ShieldedFeeKind, TokenPoolSpendKind,
+    ensure_allowed_denomination, ensure_plan_holds, ensure_positive_amount,
+    ensure_spend_kind_active, ensure_token_purchase_count, ensure_token_unshield_amount,
+    ensure_withdrawal_amount_in_range, max_token_purchase_fee_notes, select_notes_for_denomination,
+    select_notes_with_fee, token_pool_spend_token_actions, ShieldedFeeKind, ShieldedSpendAmount,
+    ShieldedSpendKind, ShieldedSpendPlan, TokenPoolSpendKind, SPEND_MIN_ACTIONS,
 };
 use super::store::{
     PendingRedrive, PrivateContactPayment, PrivatePaymentEntry, ShieldedNote, ShieldedStore,
-    SubwalletId,
+    SpendContext, SubwalletId,
 };
 use super::token_pool::{self, reserve_token_notes, TokenNoteReservation, TokenPoolConnection};
 use crate::broadcast_outcome::{
-    broadcast_tracking_delivery, broadcast_was_refused, carries_consensus_rejection,
-    BroadcastDelivery,
+    broadcast_tracking_delivery, broadcast_tracking_delivery_checked, broadcast_tracking_endpoint,
+    broadcast_was_refused, carries_consensus_rejection, BroadcastDelivery,
 };
 use crate::changeset::{PlatformWalletChangeSet, ShieldedChangeSet};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
@@ -66,6 +68,7 @@ use dash_sdk::platform::transition::broadcast::{
     BroadcastStateTransition,
 };
 use dash_sdk::platform::transition::identity_create_from_shielded_pool::IdentityCreateFromShieldedPool;
+use dash_sdk::platform::transition::outcome::{OutcomeEvidence, TransitionOutcome};
 use dash_sdk::platform::{ContextProvider, Fetch};
 use dash_sdk::query_types::{IdentityBalance, IdentityNonceFetcher};
 use dpp::address_funds::{
@@ -1124,6 +1127,7 @@ async fn arm_identity_shield_redrive<S: ShieldedStore>(
                 attempts: 0,
                 identity_nonce_finalized: false,
                 identity_user_abandoned: false,
+                spend_context: None,
                 anchor_height: None,
             },
         )
@@ -1240,11 +1244,14 @@ pub(in crate::wallet) async fn shield_from_identity_to<
         .await?
         .ok_or(PlatformWalletError::IdentityBalanceUnavailable(identity_id))?;
     if available < required {
+        // Refused before the guard is armed or anything is signed: `NotSent`,
+        // unlike the same verdict from Platform after a broadcast.
         return Err(PlatformWalletError::InsufficientIdentityCredits {
             identity_id,
             required,
             available,
-        });
+        }
+        .before_dispatch());
     }
 
     let nonce = sdk
@@ -1551,7 +1558,7 @@ mod identity_nonce_proves_unused_tests {
 /// FFI boundary restores code 31 (`ErrorSigningKeyUnavailable`) instead of
 /// flattening it into the generic build error. Every other failure keeps the
 /// protocol error's own rendering as a `ShieldedBuildError`.
-fn map_shield_from_identity_build_error(error: ProtocolError) -> PlatformWalletError {
+pub(super) fn map_shield_from_identity_build_error(error: ProtocolError) -> PlatformWalletError {
     preserve_signer_key_unavailable_or(dash_sdk::Error::Protocol(error), |e| match e {
         dash_sdk::Error::Protocol(protocol_error) => {
             PlatformWalletError::ShieldedBuildError(protocol_error.to_string())
@@ -1638,6 +1645,38 @@ pub async fn identity_top_up_from_pool<S: ShieldedStore, P: OrchardProver>(
     amount: u64,
     prover: &P,
 ) -> Result<Option<Credits>, PlatformWalletError> {
+    identity_top_up_from_pool_with_plan(
+        sdk,
+        store,
+        anchor_cache,
+        persister,
+        wallet_id,
+        keys,
+        account,
+        identity_id,
+        amount,
+        prover,
+        None,
+    )
+    .await
+}
+
+/// [`identity_top_up_from_pool`] against a plan, refused as [`transfer_with_plan`] is when it
+/// moved.
+#[allow(clippy::too_many_arguments)]
+pub async fn identity_top_up_from_pool_with_plan<S: ShieldedStore, P: OrchardProver>(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &Arc<RwLock<S>>,
+    anchor_cache: &RecordedAnchorCache,
+    persister: Option<&WalletPersister>,
+    wallet_id: WalletId,
+    keys: &OrchardKeySet,
+    account: u32,
+    identity_id: Identifier,
+    amount: u64,
+    prover: &P,
+    expected_plan: Option<&[u8; 32]>,
+) -> Result<Option<Credits>, PlatformWalletError> {
     identity_top_up_from_pool_with_metadata(
         sdk,
         store,
@@ -1649,6 +1688,7 @@ pub async fn identity_top_up_from_pool<S: ShieldedStore, P: OrchardProver>(
         identity_id,
         amount,
         prover,
+        expected_plan,
     )
     .await
     .map(|(result, _)| result)
@@ -1669,6 +1709,7 @@ pub(in crate::wallet) async fn identity_top_up_from_pool_with_metadata<
     identity_id: Identifier,
     amount: u64,
     prover: &P,
+    expected_plan: Option<&[u8; 32]>,
 ) -> Result<(Option<Credits>, ResponseMetadata), PlatformWalletError> {
     // A zero amount is refused before anything asks the network.
     ensure_positive_amount(amount)?;
@@ -1680,8 +1721,18 @@ pub(in crate::wallet) async fn identity_top_up_from_pool_with_metadata<
     let change_addr = default_orchard_address(&views)?;
     let id = SubwalletId::new(wallet_id, account);
 
-    let (selected_notes, total_input, exact_fee, mut reservation) =
-        reserve_unspent_notes(sdk, store, id, amount, 2, ShieldedFeeKind::IdentityTopUp).await?;
+    // One protocol version selects, checks the plan and builds: the SDK's may move meanwhile.
+    let platform_version = sdk.version();
+    let (selected_notes, total_input, exact_fee, mut reservation) = reserve_unspent_notes(
+        sdk,
+        store,
+        id,
+        amount,
+        ShieldedSpendKind::IdentityTopUp,
+        expected_plan,
+        platform_version,
+    )
+    .await?;
 
     info!(
         account,
@@ -1695,8 +1746,15 @@ pub(in crate::wallet) async fn identity_top_up_from_pool_with_metadata<
 
     let mut pending_entry = None;
     let result = async {
-        let (spends, anchor, anchor_height) =
-            extract_spends_and_cached_anchor(sdk, store, anchor_cache, &selected_notes).await?;
+        let (spends, anchor, anchor_height) = extract_spends_and_cached_anchor(
+            sdk,
+            store,
+            anchor_cache,
+            &selected_notes,
+            expected_plan,
+        )
+        .await?;
+        ensure_version_unchanged(sdk, platform_version, expected_plan)?;
         let anchor_bytes = anchor.to_bytes();
 
         let (state_transition, fee_used) = build_identity_top_up_from_shielded_pool_transition(
@@ -1709,13 +1767,21 @@ pub(in crate::wallet) async fn identity_top_up_from_pool_with_metadata<
             anchor,
             prover,
             [0u8; 36],
-            sdk.version(),
+            platform_version,
         )
         .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
-        debug_assert_eq!(
-            fee_used, exact_fee,
-            "builder fee must match the reserved identity top up fee"
-        );
+        // The fee the builder charged must be the selected one and the one the network applies
+        // at the SDK's version now; the same check runs again right before dispatch.
+        let dispatch_check = DispatchCheck {
+            sdk,
+            platform_version,
+            fee_kind: ShieldedSpendKind::IdentityTopUp.fee_kind(),
+            note_count: selected_notes.len(),
+            selected_fee: exact_fee,
+            built_fee: fee_used,
+            expected_plan,
+        };
+        dispatch_check.ensure_holds()?;
 
         pending_entry = record_pending_activity(
             store,
@@ -1747,6 +1813,7 @@ pub(in crate::wallet) async fn identity_top_up_from_pool_with_metadata<
         // identity-create paths accept the same class of outcome.
         broadcast_shielded_spend_with_redrive_with_metadata(
             sdk,
+            &dispatch_check,
             store,
             id,
             &pending_entry,
@@ -2108,12 +2175,15 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
             &mut reservation,
             &state_transition,
             TOKEN_PURCHASE_OPERATION,
+            None,
+            || Ok(()),
             || {
                 broadcast_shielded_spend_classified(
                     sdk,
                     &state_transition,
                     TOKEN_PURCHASE_OPERATION,
                     SpendResultWait::AffectedState,
+                    || Ok(()),
                 )
             },
         )
@@ -2266,6 +2336,8 @@ async fn purchase_token_with_outcome<S: ShieldedStore>(
         &mut reservation,
         &state_transition,
         TOKEN_PURCHASE_OPERATION,
+        None,
+        || Ok(()),
         move || std::future::ready(outcome),
     )
     .await;
@@ -2372,6 +2444,11 @@ pub struct ShieldedTokenSpendPreview {
 /// or more notes than fit ([`PlatformWalletError::ShieldedTooManyNotes`]).
 /// The spend itself may still be refused for what this does not read: the
 /// network, the token's configuration, the anchors.
+///
+/// Errors are the bare diagnostics, so their [`payment_delivery`](PlatformWalletError::payment_delivery)
+/// is the variant's own class: a zero amount or a failed store read reads
+/// `MaybeSent`, although a preview sends nothing.
+/// [`token_pool_spend_preview_for`] reports every failure as `NotSent`.
 pub async fn token_pool_spend_preview<S>(
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
@@ -2429,6 +2506,12 @@ where
 /// verified, with no network read: an SDK whose version is not that one is
 /// refused here as the spend refuses it
 /// ([`PlatformWalletError::ShieldedProtocolVersionMismatch`]).
+///
+/// A preview only reads, so every failure is `NotSent`. One whose variant is
+/// otherwise classed possibly sent (a zero amount, a failed store read)
+/// arrives wrapped in [`PlatformWalletError::RefusedBeforeDispatch`]: match
+/// the diagnostic on [`PlatformWalletError::dispatched_source`], and read
+/// delivery and retry from the outer error.
 pub async fn token_pool_spend_preview_for<S>(
     sdk: &dash_sdk::Sdk,
     store: &Arc<RwLock<S>>,
@@ -2443,8 +2526,11 @@ where
     let platform_version = token_pool_paid_signing_version(
         sdk.version(),
         sdk.protocol_version_info().verified_version,
-    )?;
-    token_pool_spend_preview(store, id, token_id, kind, amount, platform_version).await
+    )
+    .map_err(PlatformWalletError::before_dispatch)?;
+    token_pool_spend_preview(store, id, token_id, kind, amount, platform_version)
+        .await
+        .map_err(PlatformWalletError::before_dispatch)
 }
 
 /// The anchors `token_id`'s shielded pool records, read with a proof.
@@ -2830,12 +2916,15 @@ where
             &mut reservation,
             &state_transition,
             operation,
+            None,
+            || Ok(()),
             || {
                 broadcast_shielded_spend_classified(
                     sdk,
                     &state_transition,
                     operation,
                     SpendResultWait::AffectedState,
+                    || Ok(()),
                 )
             },
         )
@@ -3063,6 +3152,7 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
                 &state_transition,
                 "private document create from shielded pool",
                 SpendResultWait::AffectedState,
+                || Ok(()),
             )
             .await
         },
@@ -3583,20 +3673,61 @@ pub async fn unshield<S: ShieldedStore, P: OrchardProver>(
     amount: u64,
     prover: &P,
 ) -> Result<(), PlatformWalletError> {
+    unshield_with_plan(
+        sdk,
+        store,
+        anchor_cache,
+        persister,
+        wallet_id,
+        keys,
+        account,
+        to_address,
+        amount,
+        prover,
+        None,
+    )
+    .await
+}
+
+/// [`unshield`] against a plan, refused as [`transfer_with_plan`] is when it moved.
+#[allow(clippy::too_many_arguments)]
+pub async fn unshield_with_plan<S: ShieldedStore, P: OrchardProver>(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &Arc<RwLock<S>>,
+    anchor_cache: &RecordedAnchorCache,
+    persister: Option<&WalletPersister>,
+    wallet_id: WalletId,
+    keys: &OrchardKeySet,
+    account: u32,
+    to_address: &PlatformAddress,
+    amount: u64,
+    prover: &P,
+    expected_plan: Option<&[u8; 32]>,
+) -> Result<(), PlatformWalletError> {
     let views = keys.viewing_keys();
     let change_addr = default_orchard_address(&views)?;
     let id = SubwalletId::new(wallet_id, account);
 
+    // One protocol version selects, checks the plan and builds: the SDK's may move meanwhile.
+    let platform_version = sdk.version();
     // Reserve against the 2-action floor: Orchard's BundleType::DEFAULT pads single-spend
     // bundles to 2 actions, and the builder prices the fee at spends.len().max(2). Reserving
     // for 1 would under-fee a single-note transition and the builder would reject it locally.
     // Unshield is carved with `compute_shielded_unshield_fee` (the base fee PLUS the flat storage
     // cost of the single `AddBalanceToAddress` write crediting the net to the output address), so
     // reserve against `ShieldedFeeKind::Unshield` — reserving the base fee here would under-fund the
-    // address-write cost and the builder would reject the spend (and the `fee_used == exact_fee`
-    // debug assert below would fire).
-    let (selected_notes, total_input, exact_fee, mut reservation) =
-        reserve_unspent_notes(sdk, store, id, amount, 2, ShieldedFeeKind::Unshield).await?;
+    // address-write cost and the builder would reject the spend (and the built-fee check below
+    // would refuse it).
+    let (selected_notes, total_input, exact_fee, mut reservation) = reserve_unspent_notes(
+        sdk,
+        store,
+        id,
+        amount,
+        ShieldedSpendKind::Unshield,
+        expected_plan,
+        platform_version,
+    )
+    .await?;
 
     info!(
         account,
@@ -3617,8 +3748,15 @@ pub async fn unshield<S: ShieldedStore, P: OrchardProver>(
     // it. A build failure leaves it `None` and records nothing.
     let mut pending_entry = None;
     let result = async {
-        let (spends, anchor, anchor_height) =
-            extract_spends_and_cached_anchor(sdk, store, anchor_cache, &selected_notes).await?;
+        let (spends, anchor, anchor_height) = extract_spends_and_cached_anchor(
+            sdk,
+            store,
+            anchor_cache,
+            &selected_notes,
+            expected_plan,
+        )
+        .await?;
+        ensure_version_unchanged(sdk, platform_version, expected_plan)?;
         // Capture the recorded anchor before the builder consumes it, so a
         // broadcast-accepted-but-unconfirmed spend can be auto-released once
         // this anchor is pruned from Platform's recorded set.
@@ -3636,15 +3774,21 @@ pub async fn unshield<S: ShieldedStore, P: OrchardProver>(
             anchor,
             prover,
             [0u8; 36],
-            sdk.version(),
+            platform_version,
         )
         .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
-        // The builder's fee and the wallet's reserved `exact_fee` both come from
-        // compute_shielded_unshield_fee with the same action count; lock that they agree.
-        debug_assert_eq!(
-            fee_used, exact_fee,
-            "builder fee must match the reserved unshield fee"
-        );
+        // The fee the builder charged must be the selected one and the one the network applies
+        // at the SDK's version now; the same check runs again right before dispatch.
+        let dispatch_check = DispatchCheck {
+            sdk,
+            platform_version,
+            fee_kind: ShieldedSpendKind::Unshield.fee_kind(),
+            note_count: selected_notes.len(),
+            selected_fee: exact_fee,
+            built_fee: fee_used,
+            expected_plan,
+        };
+        dispatch_check.ensure_holds()?;
 
         // Live activity: a confirmed Unshield is `direction out`,
         // counterparty = the 21-byte serialized PlatformAddress, exact
@@ -3671,6 +3815,7 @@ pub async fn unshield<S: ShieldedStore, P: OrchardProver>(
         trace!("Unshield: state transition built, saving and broadcasting...");
         broadcast_shielded_spend_with_redrive(
             sdk,
+            &dispatch_check,
             store,
             id,
             &pending_entry,
@@ -3776,6 +3921,41 @@ pub async fn transfer<S: ShieldedStore, P: OrchardProver>(
     memo: [u8; 36],
     prover: &P,
 ) -> Result<(), PlatformWalletError> {
+    transfer_with_plan(
+        sdk,
+        store,
+        anchor_cache,
+        persister,
+        wallet_id,
+        keys,
+        account,
+        to_address,
+        amount,
+        memo,
+        prover,
+        None,
+    )
+    .await
+}
+
+/// [`transfer`], refused with [`PlatformWalletError::ShieldedPlanChanged`] before anything is
+/// reserved or built when `expected_plan` is given and its notes no longer select the
+/// [`ShieldedSpendPlan::digest`] it names ([`plan_spend`]).
+#[allow(clippy::too_many_arguments)]
+pub async fn transfer_with_plan<S: ShieldedStore, P: OrchardProver>(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &Arc<RwLock<S>>,
+    anchor_cache: &RecordedAnchorCache,
+    persister: Option<&WalletPersister>,
+    wallet_id: WalletId,
+    keys: &OrchardKeySet,
+    account: u32,
+    to_address: &PaymentAddress,
+    amount: u64,
+    memo: [u8; 36],
+    prover: &P,
+    expected_plan: Option<&[u8; 32]>,
+) -> Result<(), PlatformWalletError> {
     transfer_once_claimed(
         sdk,
         store,
@@ -3788,18 +3968,26 @@ pub async fn transfer<S: ShieldedStore, P: OrchardProver>(
         amount,
         memo,
         prover,
+        expected_plan,
         || async { Ok(()) },
     )
     .await
 }
 
-/// [`transfer`], with `once_claimed` run right after the notes are reserved
+/// [`transfer_with_plan`], with `once_claimed` run right after the notes are reserved
 /// and before anything is built, recorded or sent. The wait for the store
 /// that reserving takes can be as long as a scan, so a caller whose
 /// permission to spend the account can lapse meanwhile (a tip paid from an
 /// identity's account, [`PlatformWallet::send_shielded_tip`]) checks it
 /// here, with the notes already its own: an `Err` releases them and is
 /// returned, with nothing sent.
+///
+/// A refusal of the addresses, the note reservation or `once_claimed` is
+/// returned through [`PlatformWalletError::before_dispatch`]: `NotSent`, and
+/// one whose variant is otherwise classed possibly sent comes wrapped, with
+/// its diagnostic at [`PlatformWalletError::dispatched_source`]. A later
+/// failure keeps its own class, even one before the build: a failed
+/// recorded-anchor fetch is an SDK error, classed possibly sent.
 ///
 /// [`PlatformWallet::send_shielded_tip`]: crate::wallet::platform_wallet::PlatformWallet::send_shielded_tip
 #[allow(clippy::too_many_arguments)]
@@ -3815,6 +4003,7 @@ pub(crate) async fn transfer_once_claimed<S, P, C, CFut>(
     amount: u64,
     memo: [u8; 36],
     prover: &P,
+    expected_plan: Option<&[u8; 32]>,
     once_claimed: C,
 ) -> Result<(), PlatformWalletError>
 where
@@ -3823,20 +4012,45 @@ where
     C: FnOnce() -> CFut,
     CFut: Future<Output = Result<(), PlatformWalletError>>,
 {
-    let recipient_addr = payment_address_to_orchard(to_address)?;
     let views = keys.viewing_keys();
-    let change_addr = default_orchard_address(&views)?;
     let id = SubwalletId::new(wallet_id, account);
-
-    // ShieldedTransfer is carved with the base `compute_minimum_shielded_fee`, so reserve
-    // against `ShieldedFeeKind::Base`.
-    let (selected_notes, total_input, exact_fee, mut reservation) =
-        reserve_unspent_notes(sdk, store, id, amount, 2, ShieldedFeeKind::Base).await?;
-    // Nothing is built or recorded yet: a refusal only gives the notes back.
-    if let Err(refusal) = once_claimed().await {
-        reservation.cancel().await;
-        return Err(refusal);
-    }
+    // One protocol version selects, checks the plan and builds: the SDK's may move meanwhile.
+    let platform_version = sdk.version();
+    // Nothing is built, recorded or sent until this block returns, so each
+    // of its refusals (an address, the note reservation, `once_claimed`)
+    // is proven before the dispatch.
+    let (recipient_addr, change_addr, selected_notes, total_input, exact_fee, mut reservation) =
+        async {
+            let recipient_addr = payment_address_to_orchard(to_address)?;
+            let change_addr = default_orchard_address(&views)?;
+            // ShieldedTransfer is carved with the base `compute_minimum_shielded_fee`, so
+            // reserve against `ShieldedFeeKind::Base`.
+            let (selected_notes, total_input, exact_fee, reservation) = reserve_unspent_notes(
+                sdk,
+                store,
+                id,
+                amount,
+                ShieldedSpendKind::Transfer,
+                expected_plan,
+                platform_version,
+            )
+            .await?;
+            // A refusal only gives the notes back.
+            if let Err(refusal) = once_claimed().await {
+                reservation.cancel().await;
+                return Err(refusal);
+            }
+            Ok((
+                recipient_addr,
+                change_addr,
+                selected_notes,
+                total_input,
+                exact_fee,
+                reservation,
+            ))
+        }
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
 
     info!(
         account,
@@ -3849,8 +4063,15 @@ where
 
     let mut pending_entry = None;
     let result = async {
-        let (spends, anchor, anchor_height) =
-            extract_spends_and_cached_anchor(sdk, store, anchor_cache, &selected_notes).await?;
+        let (spends, anchor, anchor_height) = extract_spends_and_cached_anchor(
+            sdk,
+            store,
+            anchor_cache,
+            &selected_notes,
+            expected_plan,
+        )
+        .await?;
+        ensure_version_unchanged(sdk, platform_version, expected_plan)?;
         // Capture the recorded anchor before the builder consumes it, so a
         // broadcast-accepted-but-unconfirmed spend can be auto-released once
         // this anchor is pruned from Platform's recorded set.
@@ -3868,15 +4089,21 @@ where
             anchor,
             prover,
             memo,
-            sdk.version(),
+            platform_version,
         )
         .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
-        // The builder's fee and the wallet's reserved `exact_fee` both come from
-        // compute_minimum_shielded_fee with the same action count; lock that they agree.
-        debug_assert_eq!(
-            fee_used, exact_fee,
-            "builder fee must match the reserved minimum fee"
-        );
+        // The fee the builder charged must be the selected one and the one the network applies
+        // at the SDK's version now; the same check runs again right before dispatch.
+        let dispatch_check = DispatchCheck {
+            sdk,
+            platform_version,
+            fee_kind: ShieldedSpendKind::Transfer.fee_kind(),
+            note_count: selected_notes.len(),
+            selected_fee: exact_fee,
+            built_fee: fee_used,
+            expected_plan,
+        };
+        dispatch_check.ensure_holds()?;
 
         // Live activity: a confirmed transfer is a `Sent` (direction out),
         // counterparty = the recipient's 43-byte raw Orchard address, memo
@@ -3903,6 +4130,7 @@ where
         trace!("Shielded transfer: state transition built, saving and broadcasting...");
         broadcast_shielded_spend_with_redrive(
             sdk,
+            &dispatch_check,
             store,
             id,
             &pending_entry,
@@ -3990,21 +4218,67 @@ pub async fn withdraw<S: ShieldedStore, P: OrchardProver>(
     core_fee_per_byte: u32,
     prover: &P,
 ) -> Result<(), PlatformWalletError> {
+    withdraw_with_plan(
+        sdk,
+        store,
+        anchor_cache,
+        persister,
+        wallet_id,
+        keys,
+        account,
+        to_address,
+        amount,
+        core_fee_per_byte,
+        prover,
+        None,
+    )
+    .await
+}
+
+/// [`withdraw`] against a plan, refused as [`transfer_with_plan`] is when it moved.
+#[allow(clippy::too_many_arguments)]
+pub async fn withdraw_with_plan<S: ShieldedStore, P: OrchardProver>(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &Arc<RwLock<S>>,
+    anchor_cache: &RecordedAnchorCache,
+    persister: Option<&WalletPersister>,
+    wallet_id: WalletId,
+    keys: &OrchardKeySet,
+    account: u32,
+    to_address: &dashcore::Address,
+    amount: u64,
+    core_fee_per_byte: u32,
+    prover: &P,
+    expected_plan: Option<&[u8; 32]>,
+) -> Result<(), PlatformWalletError> {
     let views = keys.viewing_keys();
     let change_addr = default_orchard_address(&views)?;
     let id = SubwalletId::new(wallet_id, account);
     let output_script = CoreScript::from_bytes(to_address.script_pubkey().to_bytes());
 
+    // One protocol version selects, checks the plan and builds: the SDK's may move meanwhile.
+    let platform_version = sdk.version();
+    // The amount is the reserve for Core: `reserve_unspent_notes` refuses it outside the
+    // protocol bounds for this Core fee rate before any note is reserved.
+    let kind = ShieldedSpendKind::Withdrawal { core_fee_per_byte };
     // Reserve against the 2-action floor: Orchard's BundleType::DEFAULT pads single-spend
     // bundles to 2 actions, and the builder prices the fee at spends.len().max(2). Reserving
     // for 1 would under-fee a single-note transition and the builder would reject it locally.
     // ShieldedWithdrawal is carved with `compute_shielded_withdrawal_fee` (the base fee PLUS the
     // flat Core withdrawal-document storage cost), so reserve against
     // `ShieldedFeeKind::Withdrawal` — reserving the base fee here would under-fund the document
-    // cost and the builder would reject the spend (and the `fee_used == exact_fee` debug assert
-    // below would fire).
-    let (selected_notes, total_input, exact_fee, mut reservation) =
-        reserve_unspent_notes(sdk, store, id, amount, 2, ShieldedFeeKind::Withdrawal).await?;
+    // cost and the builder would reject the spend (and the built-fee check below would refuse
+    // it).
+    let (selected_notes, total_input, exact_fee, mut reservation) = reserve_unspent_notes(
+        sdk,
+        store,
+        id,
+        amount,
+        kind,
+        expected_plan,
+        platform_version,
+    )
+    .await?;
 
     info!(
         account,
@@ -4022,8 +4296,15 @@ pub async fn withdraw<S: ShieldedStore, P: OrchardProver>(
 
     let mut pending_entry = None;
     let result = async {
-        let (spends, anchor, anchor_height) =
-            extract_spends_and_cached_anchor(sdk, store, anchor_cache, &selected_notes).await?;
+        let (spends, anchor, anchor_height) = extract_spends_and_cached_anchor(
+            sdk,
+            store,
+            anchor_cache,
+            &selected_notes,
+            expected_plan,
+        )
+        .await?;
+        ensure_version_unchanged(sdk, platform_version, expected_plan)?;
         // Capture the recorded anchor before the builder consumes it, so a
         // broadcast-accepted-but-unconfirmed spend can be auto-released once
         // this anchor is pruned from Platform's recorded set.
@@ -4044,15 +4325,21 @@ pub async fn withdraw<S: ShieldedStore, P: OrchardProver>(
             anchor,
             prover,
             [0u8; 36],
-            sdk.version(),
+            platform_version,
         )
         .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
-        // The builder's fee and the wallet's reserved `exact_fee` both come from
-        // compute_shielded_withdrawal_fee with the same action count; lock that they agree.
-        debug_assert_eq!(
-            fee_used, exact_fee,
-            "builder fee must match the reserved withdrawal fee"
-        );
+        // The fee the builder charged must be the selected one and the one the network applies
+        // at the SDK's version now; the same check runs again right before dispatch.
+        let dispatch_check = DispatchCheck {
+            sdk,
+            platform_version,
+            fee_kind: kind.fee_kind(),
+            note_count: selected_notes.len(),
+            selected_fee: exact_fee,
+            built_fee: fee_used,
+            expected_plan,
+        };
+        dispatch_check.ensure_holds()?;
 
         // Live activity: a Withdrawal (direction out), counterparty = the
         // Core output script bytes, exact metered fee.
@@ -4078,6 +4365,7 @@ pub async fn withdraw<S: ShieldedStore, P: OrchardProver>(
         trace!("Shielded withdrawal: state transition built, saving and broadcasting...");
         broadcast_shielded_spend_with_redrive(
             sdk,
+            &dispatch_check,
             store,
             id,
             &pending_entry,
@@ -4237,7 +4525,8 @@ where
     let mut derived_identity_id = None;
     let result = async {
         let (spends, anchor, anchor_height) =
-            extract_spends_and_cached_anchor(sdk, store, anchor_cache, &selected_notes).await?;
+            extract_spends_and_cached_anchor(sdk, store, anchor_cache, &selected_notes, None)
+                .await?;
         // Capture the recorded anchor before the builder consumes it, so a
         // broadcast-accepted-but-unconfirmed create can be auto-released once
         // this anchor is pruned from Platform's recorded set.
@@ -4430,6 +4719,8 @@ async fn broadcast_identity_create_with_redrive<S: ShieldedStore>(
         reservation,
         st,
         IDENTITY_CREATE_OPERATION,
+        None,
+        || Ok(()),
         || broadcast_identity_create(sdk, st, identity_id, submitted_public_keys),
     )
     .await
@@ -4447,32 +4738,46 @@ const IDENTITY_CREATE_OPERATION: &str = "identity create from shielded pool";
 ///   - a transition that never left the wallet ([`BroadcastDelivery::NeverDelivered`]: refused
 ///     before anything was sent) can never execute, so its record is retired and its notes are
 ///     released ([`SpendFailure::never_delivered`]);
-///   - every other failure may have delivered it. It falls through to the result wait, and a
-///     wait that fails falls back to fetching the identity by its pre-derived id before the
-///     create is reported unconfirmed ([`PlatformWalletError::ShieldedBroadcastUnconfirmed`]),
-///     its notes and record kept. That includes a `StateTransitionBroadcastError` with a
+///   - every other failure may have delivered it. With a node known to hold it, it falls
+///     through to the result wait at that node, and a wait that fails falls back to fetching
+///     the identity there by its pre-derived id before the create is reported unconfirmed
+///     ([`PlatformWalletError::ShieldedBroadcastUnconfirmed`]), its notes and record kept.
+///     With none known, nothing is read and it is reported unconfirmed at once (see below). That includes a `StateTransitionBroadcastError` with a
 ///     consensus `cause`: the endpoint that reports it is unauthenticated, no proof or quorum
 ///     signature backs it, and one that kept or forwarded the transition can answer with any
 ///     verdict. It also includes cause-less ones, as DAPI encodes its own wait-side failures
 ///     (timeouts, internal errors) that way.
 ///
-/// Nothing here reports a failed create once a dispatch may have reached a node: a create
-/// reported failed while it may still execute is the orphaned-identity hazard this staging
-/// exists to avoid.
+///   - a wait that fails, with the identity not found, at the node a dispatch showed holds the
+///     transition ([`broadcast_tracking_endpoint`]), is judged by proven reads at that node
+///     ([`probe_identity_create`]): its nullifiers all spent and its identity absent at or above
+///     the height they were spent by is
+///     [`PlatformWalletError::ShieldedIdentityCreateInputsConsumed`]: it can never execute and
+///     did not create its identity. Its notes, record and pending row are kept as for an
+///     unconfirmed create ([`settle_failed_spend`]): the report describes what the reads proved,
+///     not what history shows, and the scan may still confirm the row from the outputs the paid
+///     failure path appends. Its paid failure path spends every nullifier it carries. For a
+///     create of two or more notes, this wallet's notes spent by another transition (another
+///     device with the same keys) read the same; a single-note create also publishes the
+///     nullifier of the dummy action that pads it, which no other transition spends, so such a
+///     spend leaves it [`IdentityCreateProbe::Unknown`] (unconfirmed).
+///
+/// Every read after the broadcast names the transition (its hash, its nullifiers, its identity
+/// id), so with a node known to hold it each goes only to that node, through an SDK scoped to it.
+/// With none known (a dispatch that timed out, or went through the shared SDK), nothing is read
+/// about it: it is reported unconfirmed at once, and the sync-time pass resolves it.
+///
+/// Nothing here reports a failed create once a dispatch may have reached a node, unless proven
+/// reads show it can no longer execute: a create reported failed while it may still execute is
+/// the orphaned-identity hazard this staging exists to avoid.
 async fn broadcast_identity_create(
     sdk: &Arc<dash_sdk::Sdk>,
     st: &StateTransition,
     identity_id: Identifier,
     submitted_public_keys: BTreeMap<u32, IdentityPublicKey>,
 ) -> Result<(Identifier, Identity), SpendFailure> {
-    let unconfirmed = |reason: String| {
-        SpendFailure::from(PlatformWalletError::ShieldedBroadcastUnconfirmed {
-            identity_id,
-            reason,
-        })
-    };
-
-    match broadcast_tracking_delivery(sdk, st, None).await {
+    let (delivery, endpoint) = broadcast_tracking_endpoint(sdk, st).await;
+    match delivery {
         BroadcastDelivery::Admitted => {}
         BroadcastDelivery::NeverDelivered(e) => {
             return Err(SpendFailure {
@@ -4489,12 +4794,53 @@ async fn broadcast_identity_create(
             );
         }
     }
+    await_identity_create(
+        sdk,
+        endpoint.as_ref(),
+        st,
+        identity_id,
+        submitted_public_keys,
+    )
+    .await
+}
+
+/// Wait for the result of the identity create `st`, broadcast and possibly delivered
+/// ([`broadcast_identity_create`]). `endpoint` is the node known to hold it, if any: every read
+/// goes only there. With none known, nothing is read and the create is unconfirmed.
+async fn await_identity_create(
+    sdk: &Arc<dash_sdk::Sdk>,
+    endpoint: Option<&dash_sdk::sdk::Address>,
+    st: &StateTransition,
+    identity_id: Identifier,
+    submitted_public_keys: BTreeMap<u32, IdentityPublicKey>,
+) -> Result<(Identifier, Identity), SpendFailure> {
+    let unconfirmed = |reason: String| {
+        SpendFailure::from(PlatformWalletError::ShieldedBroadcastUnconfirmed {
+            identity_id,
+            reason,
+        })
+    };
+    // Each read names the transition, so another node must not see it: with no node known to
+    // hold it, none is made.
+    let Some(endpoint) = endpoint else {
+        warn!(
+            derived_id = %identity_id,
+            "IdentityCreateFromShieldedPool: no node is known to hold the transition; reporting \
+             it unconfirmed without reading its result"
+        );
+        return Err(unconfirmed(
+            "no node is known to hold the transition, so its result was not read".to_string(),
+        ));
+    };
+    // The node known to hold the transition answers every read about it. A fresh scoped copy
+    // per read: a node a failed read banned is banned only in that read's copy.
+    let reader = || Arc::new(sdk.scoped_to_address(endpoint.clone()));
 
     // An identity-create-from-shielded-pool proof authenticates the spent
     // nullifiers and resulting identity as a snapshot; it cannot bind the
     // complete Orchard request, so accept the affected-state outcome.
     let proof_result = match st
-        .wait_for_affected_state::<StateTransitionProofResult>(sdk, None)
+        .wait_for_affected_state::<StateTransitionProofResult>(&reader(), None)
         .await
     {
         Ok(result) => result,
@@ -4511,7 +4857,32 @@ async fn broadcast_identity_create(
             // node we hit, so retry a few times with a short, fixed backoff before concluding
             // it's truly absent: long enough to ride out routine indexing/replica lag, short
             // enough not to wedge the caller's UI for minutes.
-            return match fetch_identity_with_retries(sdk, identity_id).await {
+            let found = match fetch_identity_with_retries(reader, identity_id).await {
+                Some(identity) => Some(identity),
+                // Not found: proven reads at its node tell a create that can no longer execute
+                // from an unknown outcome.
+                None => match probe_identity_create(&reader(), st, identity_id).await {
+                    IdentityCreateProbe::Created(identity) => Some(identity),
+                    IdentityCreateProbe::InputsConsumed { consumed_by_height } => {
+                        warn!(
+                            derived_id = %identity_id,
+                            consumed_by_height,
+                            error = %wait_err,
+                            "IdentityCreateFromShieldedPool: every nullifier proven spent and identity \
+                             proven absent; the create can no longer execute"
+                        );
+                        return Err(SpendFailure::from(
+                            PlatformWalletError::ShieldedIdentityCreateInputsConsumed {
+                                identity_id,
+                                consumed_by_height,
+                                reason: wait_err.to_string(),
+                            },
+                        ));
+                    }
+                    IdentityCreateProbe::Unknown => None,
+                },
+            };
+            return match found {
                 Some(mut identity) => {
                     info!(
                         derived_id = %identity_id,
@@ -4602,14 +4973,18 @@ const IDENTITY_CREATE_FETCH_RETRY_DELAY: std::time::Duration = std::time::Durati
 /// proof the transition landed. Returns `Some(identity)` on the first hit, or `None` if every
 /// attempt comes back empty or errors (transport hiccup, not-yet-indexed, …) — the caller then
 /// surfaces `ShieldedBroadcastUnconfirmed` rather than a hard failure.
+///
+/// `sdk` gives the SDK for each attempt: with a node known to hold the create, a fresh copy
+/// scoped to it, so a transport failure that bans the node in one attempt's copy does not end
+/// the later attempts.
 async fn fetch_identity_with_retries(
-    sdk: &Arc<dash_sdk::Sdk>,
+    sdk: impl Fn() -> Arc<dash_sdk::Sdk>,
     identity_id: Identifier,
 ) -> Option<Identity> {
     use dash_sdk::platform::Fetch;
 
     for attempt in 0..IDENTITY_CREATE_FETCH_RETRIES {
-        match Identity::fetch(sdk, identity_id).await {
+        match Identity::fetch(&sdk(), identity_id).await {
             Ok(Some(identity)) => return Some(identity),
             Ok(None) => {
                 trace!(
@@ -4635,12 +5010,86 @@ async fn fetch_identity_with_retries(
     None
 }
 
+/// What proven reads show about a shielded identity create (Type 20) whose outcome is not known.
+#[derive(Debug)]
+enum IdentityCreateProbe {
+    /// The identity exists: the create executed.
+    Created(Identity),
+    /// Every nullifier the create spends is spent at or before `consumed_by_height`, and its
+    /// identity is proven absent at a height at or above it: the create can no longer execute,
+    /// and did not create the identity. The reads do not show what spent the notes: Platform's
+    /// paid failure path for a Type 20 (a key-state check that fails in the block) does, and, for
+    /// a create of two or more notes, so does another transition spending the same notes (another
+    /// device with this wallet's keys). A single-note create also carries the nullifier of the
+    /// dummy action that pads it, which no other transition spends, so it reads as
+    /// [`Self::Unknown`] after such a spend.
+    InputsConsumed { consumed_by_height: u64 },
+    /// The reads prove neither: a read failed, a nullifier is still free, or the identity read
+    /// is older than the height the nullifiers were spent by.
+    Unknown,
+}
+
+/// Read, with proofs, whether the identity create `st` can still execute
+/// ([`dash_sdk::Sdk::state_transition_outcome`]), then whether its identity `identity_id`
+/// exists, and judge the two ([`judge_identity_create_reads`]). The outcome is read first: a
+/// nullifier spent at height `h` proves the create cannot execute after `h`, so only an identity
+/// read at or above `h` that misses the identity shows it never created it. An SDK that does not
+/// verify proofs gets no outcome, so the probe is [`IdentityCreateProbe::Unknown`] there.
+///
+/// `sdk` must send its requests only to a node that already holds the transition
+/// ([`dash_sdk::Sdk::scoped_to_address`]): the reads name its nullifiers and its identity.
+async fn probe_identity_create(
+    sdk: &dash_sdk::Sdk,
+    st: &StateTransition,
+    identity_id: Identifier,
+) -> IdentityCreateProbe {
+    let outcome = sdk
+        .state_transition_outcome(st, OutcomeEvidence::default())
+        .await;
+    let identity = Identity::fetch_with_metadata(sdk, identity_id, None)
+        .await
+        .map(|(identity, metadata)| (identity, metadata.height));
+    if let Err(e) = &outcome {
+        debug!(derived_id = %identity_id, error = %e, "identity create outcome read failed");
+    }
+    if let Err(e) = &identity {
+        debug!(derived_id = %identity_id, error = %e, "identity create identity read failed");
+    }
+    judge_identity_create_reads(outcome, identity)
+}
+
+/// Judge an identity create by its transition's proven `outcome` and the proven read of its
+/// identity, taken after it: the identity and the height it was read at.
+fn judge_identity_create_reads(
+    outcome: Result<TransitionOutcome, dash_sdk::Error>,
+    identity: Result<(Option<Identity>, u64), dash_sdk::Error>,
+) -> IdentityCreateProbe {
+    match (outcome, identity) {
+        (_, Ok((Some(identity), _))) => IdentityCreateProbe::Created(identity),
+        (
+            Ok(TransitionOutcome::ExecutedOrSuperseded { consumed_by_height }),
+            Ok((None, read_at)),
+        ) if read_at >= consumed_by_height => {
+            IdentityCreateProbe::InputsConsumed { consumed_by_height }
+        }
+        (
+            Ok(
+                TransitionOutcome::ExecutedOrSuperseded { .. }
+                | TransitionOutcome::CannotExecute(_)
+                | TransitionOutcome::StillPossible { .. },
+            )
+            | Err(_),
+            Ok((None, _)) | Err(_),
+        ) => IdentityCreateProbe::Unknown,
+    }
+}
+
 // -------------------------------------------------------------------------
 // Internal helpers (free fns)
 // -------------------------------------------------------------------------
 
 /// Convert `keys`'s default `PaymentAddress` to an `OrchardAddress`.
-fn default_orchard_address(
+pub(super) fn default_orchard_address(
     keys: &AccountViewingKeys,
 ) -> Result<OrchardAddress, PlatformWalletError> {
     payment_address_to_orchard(&keys.default_address)
@@ -4678,11 +5127,18 @@ const MAX_ANCHOR_PROBE_DEPTH: usize = 100;
 /// Returns the proved height of the recorded anchor set the anchor was chosen
 /// from too: the anchor was in the set at that height, so a set proved at or
 /// above it that lacks the anchor shows it pruned rather than newer.
+///
+/// A spend checked against a confirmed plan (`expected_plan`) never reuses a cached set: the
+/// fetch is the verified answer that teaches the SDK the network's current protocol version
+/// before the plan's version check runs. A set cached under an earlier version would let the
+/// spend build at the version, and so the fee, the plan was confirmed at after the network
+/// had already moved to another fee schedule.
 async fn extract_spends_and_cached_anchor<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
     anchor_cache: &RecordedAnchorCache,
     notes: &[ShieldedNote],
+    expected_plan: Option<&[u8; 32]>,
 ) -> Result<(Vec<SpendableNote>, Anchor, u64), PlatformWalletError> {
     // Nothing selected — fail before the network round-trip.
     if notes.is_empty() {
@@ -4693,10 +5149,11 @@ async fn extract_spends_and_cached_anchor<S: ShieldedStore>(
 
     // A cache bound to another SDK, or one that cannot reuse a set now (a
     // zero TTL, or a provider reporting no policy revision), is skipped
-    // without reading the tree size for it.
+    // without reading the tree size for it, and so is any cache for a
+    // plan-checked spend.
     let Some(anchor_cache) = anchor_cache
         .for_sdk(sdk)
-        .filter(|anchor_cache| anchor_cache.can_reuse())
+        .filter(|anchor_cache| expected_plan.is_none() && anchor_cache.can_reuse())
     else {
         return extract_spends_and_recorded_anchor(sdk, store, notes).await;
     };
@@ -4731,8 +5188,8 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<(HashSet<[u8; 32]>, u64), PlatformWalletError>>,
 {
-    // `try_read`, not `read().await`: when a sync holds the store, waiting
-    // here would serialize the lock wait in front of the fetch below, which
+    // `try_read`, not `read().await`: when a writer (a sync's append or
+    // commit, another spend) holds the store, waiting here would serialize the lock wait in front of the fetch below, which
     // otherwise overlaps it. A contended lock simply takes the fetch path
     // and leaves the cache untouched (no pre-fetch tree size to pin).
     let tree_size_before_fetch = match store.try_read() {
@@ -4852,9 +5309,13 @@ fn select_recorded_spends<S: ShieldedStore>(
     // Build every selected note's `SpendableNote` plus the shared anchor at a
     // single checkpoint `depth`.
     //
-    // `strict` (depth 0 only): a missing/failed witness is a hard
-    // `ShieldedMerkleWitnessUnavailable` (the note is expected to be witnessable
-    // at the current tip). At depth > 0, `Ok(None)` means the note post-dates
+    // `strict` (depth 0 only): a note no checkpoint covers yet (`Ok(None)`) is
+    // `ShieldedMerkleWitnessUnavailable`, which the next sync's checkpoint
+    // resolves; a store failure (`Err`: an unreadable store, a poisoned
+    // mutex, a position the tree does not hold, a tree that cannot produce a
+    // path for a covered position) is
+    // `ShieldedStoreError`, which no sync repairs. At depth > 0, `Ok(None)`
+    // means the note post-dates
     // this older checkpoint, so the depth is unusable — return `Ok(None)` and
     // let the caller stop probing deeper; a genuine store `Err` (poisoned mutex,
     // IO, tree corruption) is logged — the probe would otherwise discard the
@@ -4872,13 +5333,14 @@ fn select_recorded_spends<S: ShieldedStore>(
                 Ok(Some(path)) => path,
                 Ok(None) if strict => {
                     return Err(PlatformWalletError::ShieldedMerkleWitnessUnavailable(format!(
-                        "no witness available for note at position {position} (not marked, or pruned past this position)"
+                        "no checkpoint of the commitment tree covers the note at position {position} yet; \
+                         try again after the next shielded sync, which checkpoints the tree"
                     )));
                 }
                 Err(e) if strict => {
-                    return Err(PlatformWalletError::ShieldedMerkleWitnessUnavailable(
-                        e.to_string(),
-                    ));
+                    return Err(PlatformWalletError::ShieldedStoreError(format!(
+                        "witness for the note at position {position}: {e}"
+                    )));
                 }
                 // depth > 0: the note isn't witnessable at this older checkpoint
                 // (appended after it, or the depth doesn't exist).
@@ -4933,7 +5395,7 @@ fn select_recorded_spends<S: ShieldedStore>(
         // Unreachable — a strict build returns `Some` or errors — but stay
         // fund-safe (a clean error, never a panic) if that invariant breaks.
         None => {
-            return Err(PlatformWalletError::ShieldedMerkleWitnessUnavailable(
+            return Err(PlatformWalletError::ShieldedBuildError(
                 "depth-0 witness probe returned no witness for a selected note".to_string(),
             ));
         }
@@ -4970,7 +5432,26 @@ fn select_recorded_spends<S: ShieldedStore>(
 /// Also drops any matching pending reservation so the
 /// confirmed-spent state and the in-flight-spend state can't
 /// disagree.
-async fn mark_notes_spent<S: ShieldedStore>(
+///
+/// The changeset carries each note itself, marked spent, not only its
+/// nullifier. A note a sync pass just found can be spent before the
+/// pass's receipt round reaches the host; the host then has no row for
+/// `nullifiers_spent` to flip, and the receipt would land unspent. A
+/// spent row saved here is kept by the host whatever arrives later
+/// ([`ShieldedChangeSet::notes_saved`]). The saved copy is the store's,
+/// read under the same guard: a sync pass may have re-saved the note
+/// with newer metadata since `notes` were selected.
+///
+/// The round is queued before that guard drops, downgraded to a read guard
+/// so balance reads can run alongside the host I/O, unless a writer has
+/// queued ahead of them. Until the round has reached the host, no writer
+/// gets in:
+/// - a sync pass can't commit a newer copy of a note and have its round
+///   overtake this one, which would roll the host back to older metadata;
+/// - a Clear can't purge the store and return. The host deletes its rows
+///   once Clear returns, so a round landing after that would put a deleted
+///   note back.
+pub(super) async fn mark_notes_spent<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
     wallet_id: WalletId,
@@ -4978,19 +5459,41 @@ async fn mark_notes_spent<S: ShieldedStore>(
     notes: &[ShieldedNote],
 ) -> Result<(), PlatformWalletError> {
     let mut changeset = ShieldedChangeSet::default();
-    {
-        let mut store = store.write().await;
-        for note in notes {
-            if store
-                .mark_spent(id, &note.nullifier)
-                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?
-            {
-                changeset.record_nullifier_spent(id, note.nullifier);
+    let mut store = store.write().await;
+    for note in notes {
+        if store
+            .mark_spent(id, &note.nullifier)
+            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?
+        {
+            if let Some(stored) = stored_note_to_save(&*store, id, &note.nullifier) {
+                changeset.record_note(id, stored);
             }
+            changeset.record_nullifier_spent(id, note.nullifier);
         }
     }
+    let _round_guard = store.downgrade();
     queue_shielded_changeset(persister, wallet_id, changeset);
     Ok(())
+}
+
+/// `id`'s stored copy of the note with `nullifier`, for a spend's round to
+/// save. A failed read is logged and skipped rather than failing the spend:
+/// the note is already marked spent, and the round still carries its
+/// nullifier.
+fn stored_note_to_save<S: ShieldedStore>(
+    store: &S,
+    id: SubwalletId,
+    nullifier: &[u8; 32],
+) -> Option<ShieldedNote> {
+    store.get_note(id, nullifier).unwrap_or_else(|e| {
+        tracing::warn!(
+            wallet_id = %hex::encode(id.wallet_id),
+            account = id.account_index,
+            error = %e,
+            "Could not read a spent note to save it with its spend"
+        );
+        None
+    })
 }
 
 /// Select unspent notes and reserve them against an in-flight
@@ -5011,17 +5514,272 @@ async fn mark_notes_spent<S: ShieldedStore>(
 /// (on failure); until the notes are handed over
 /// ([`NoteReservation::hand_over`]), the returned guard releases them when
 /// the spend is dropped.
+///
+/// With `expected_plan`, a selection that does not match that [`ShieldedSpendPlan::digest`]
+/// is refused with [`PlatformWalletError::ShieldedPlanChanged`] before any note is reserved.
+///
+/// `platform_version` is the version the spend captured once: it selects here, checks the plan
+/// and builds the transition at it, so an SDK whose version moves meanwhile cannot change the fee.
+///
+/// A network whose protocol version `sdk` already verified and has no tables for is refused
+/// here with [`PlatformWalletError::NetworkProtocolVersionUnsupported`], first: before any
+/// check priced at `platform_version`, any note is reserved or the network is asked for
+/// anything; one learned later, during the anchor fetch, is refused by
+/// [`ensure_version_unchanged`].
 async fn reserve_unspent_notes<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
     amount: u64,
-    outputs: usize,
-    fee_kind: ShieldedFeeKind,
+    kind: ShieldedSpendKind,
+    expected_plan: Option<&[u8; 32]>,
+    platform_version: &PlatformVersion,
 ) -> Result<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>), PlatformWalletError> {
-    // All amount-based spends reject zero before waiting on a concurrent sync's store lock.
+    // An unsupported network version first: the checks below are priced at the SDK's version,
+    // which the network does not run, so their verdicts would be wrong.
+    ensure_verified_network_version_supported(sdk)?;
+    // All amount-based spends reject zero before waiting on a concurrent sync's store lock, and
+    // a transition their protocol version does not activate.
     ensure_positive_amount(amount)?;
-    reserve_notes_covering(sdk, store, id, amount, outputs, fee_kind).await
+    ensure_spend_kind_active(kind, platform_version)?;
+    // A withdrawal's amount is the reserve for Core: outside the protocol bounds for its Core
+    // fee rate consensus rejects the transition after the proof.
+    if let ShieldedSpendKind::Withdrawal { core_fee_per_byte } = kind {
+        ensure_withdrawal_amount_in_range(amount, core_fee_per_byte, platform_version)?;
+    }
+    reserve_notes_matching(
+        Some(sdk),
+        store,
+        id,
+        amount,
+        SPEND_MIN_ACTIONS,
+        kind.fee_kind(),
+        expected_plan.map(|digest| (kind, digest)),
+        usize::MAX,
+        platform_version,
+    )
+    .await
+}
+
+/// Refuse a spend when the network version `sdk` last verified is one this SDK has no tables
+/// for: it cannot be priced at that version, and a retry does not change that.
+fn ensure_verified_network_version_supported(
+    sdk: &Arc<dash_sdk::Sdk>,
+) -> Result<(), PlatformWalletError> {
+    match sdk.protocol_version_info().verified_version {
+        Some(network) if PlatformVersion::get(network).is_err() => {
+            Err(PlatformWalletError::NetworkProtocolVersionUnsupported {
+                network,
+                latest_supported: PlatformVersion::latest().protocol_version,
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Refuse a spend, before anything is built, saved or broadcast, when the protocol version
+/// the network applies is no longer `platform_version`, the one the spend captured to select
+/// its notes and check its plan: the SDK's own version moved (the anchor fetch that precedes
+/// the build can teach it a newer one), or the SDK's last verified network observation differs
+/// from it. The two are not the same: a version pinned with `SdkBuilder::with_version` never
+/// moves, while verified answers still advance the observation, and the network then applies
+/// its fee at its own version whatever the SDK builds at. The pin is never overridden; the
+/// spend is refused instead. With `expected_plan` the refusal is
+/// [`PlatformWalletError::ShieldedPlanChanged`] with no fresh selection: repricing the notes
+/// already selected is not what a new plan at that version would select. Without one, a build
+/// error naming both versions. A network
+/// version this SDK has no tables for is
+/// [`PlatformWalletError::NetworkProtocolVersionUnsupported`] either way: it cannot be priced.
+fn ensure_version_unchanged(
+    sdk: &Arc<dash_sdk::Sdk>,
+    platform_version: &PlatformVersion,
+    expected_plan: Option<&[u8; 32]>,
+) -> Result<(), PlatformWalletError> {
+    let captured = platform_version.protocol_version;
+    if network_applies_version(sdk, captured) {
+        return Ok(());
+    }
+    let current = sdk.version();
+    let network = sdk.protocol_version_info().verified_version;
+    // What the network applies: its verified version when the SDK has one, else the SDK's.
+    let applied_version = match network {
+        Some(n) => PlatformVersion::get(n).map_err(|_| {
+            PlatformWalletError::NetworkProtocolVersionUnsupported {
+                network: n,
+                latest_supported: PlatformVersion::latest().protocol_version,
+            }
+        })?,
+        None => current,
+    };
+    if expected_plan.is_none() {
+        return Err(PlatformWalletError::ShieldedBuildError(format!(
+            "the protocol version moved from {captured} to {} while the spend was prepared",
+            applied_version.protocol_version
+        )));
+    }
+    Err(PlatformWalletError::ShieldedPlanChanged {
+        fresh_selection: None,
+    })
+}
+
+/// Whether the protocol version the network applies is `captured`: the SDK builds at it, and
+/// the network version it last verified, if any, is it ([`ensure_version_unchanged`]).
+fn network_applies_version(sdk: &Arc<dash_sdk::Sdk>, captured: u32) -> bool {
+    sdk.version().protocol_version == captured
+        && !matches!(sdk.protocol_version_info().verified_version, Some(n) if n != captured)
+}
+
+/// Whether the `context` a saved spend of `note_count` notes was priced and built in still
+/// holds, for a recovery broadcast of it: the network applies the version it was built at
+/// ([`network_applies_version`]), the network version it was saved under was that one, and the
+/// fee at it is the planned one. A saved context is never overridden or repaired: a spend
+/// whose context does not hold is not broadcast.
+fn recovery_context_holds(
+    sdk: &Arc<dash_sdk::Sdk>,
+    context: &SpendContext,
+    note_count: usize,
+) -> bool {
+    network_applies_version(sdk, context.operation_version)
+        && !matches!(context.network_version, Some(n) if n != context.operation_version)
+        && context
+            .fee_kind
+            .compute(note_count.max(SPEND_MIN_ACTIONS), sdk.version())
+            .is_ok_and(|fee| fee == context.planned_fee)
+}
+
+/// Refuse to plan a spend, whose fee is priced at the `captured` version, when the SDK has
+/// verified a different network version or builds at another one now: the network would apply
+/// its fee at its own, and the SDK's version is a pin that is not overridden here. Plan again
+/// once the SDK builds at the version the network runs.
+fn ensure_plan_version_matches_network(
+    sdk: &Arc<dash_sdk::Sdk>,
+    captured: &PlatformVersion,
+) -> Result<(), PlatformWalletError> {
+    let version = captured.protocol_version;
+    let network = sdk
+        .protocol_version_info()
+        .verified_version
+        .filter(|network| *network != version)
+        .or_else(|| {
+            (sdk.version().protocol_version != version).then(|| sdk.version().protocol_version)
+        });
+    match network {
+        Some(network) if PlatformVersion::get(network).is_err() => {
+            Err(PlatformWalletError::NetworkProtocolVersionUnsupported {
+                network,
+                latest_supported: PlatformVersion::latest().protocol_version,
+            })
+        }
+        Some(network) => Err(PlatformWalletError::ShieldedBuildError(format!(
+            "the SDK builds at protocol version {version} but the network runs {network}, \
+             so a spend would be priced at a version the network does not apply"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Refuse, before it is broadcast, a built spend whose fee is not `selected_fee`, the fee its
+/// `note_count` notes were selected (and, with `expected_plan`, confirmed) for, or whose
+/// `applied_fee` is not: the fee the network carves from the signed gross amount at the SDK's
+/// version now, so that the recipient receives what was confirmed. With a plan the refusal is
+/// [`PlatformWalletError::ShieldedPlanChanged`] with no fresh selection (the same notes
+/// repriced are not a selection), without one a build error.
+fn ensure_built_fee(
+    built_fee: Credits,
+    selected_fee: Credits,
+    applied_fee: Credits,
+    expected_plan: Option<&[u8; 32]>,
+) -> Result<(), PlatformWalletError> {
+    if built_fee == selected_fee && applied_fee == selected_fee {
+        return Ok(());
+    }
+    Err(match expected_plan {
+        Some(_) => PlatformWalletError::ShieldedPlanChanged {
+            fresh_selection: None,
+        },
+        None => PlatformWalletError::ShieldedBuildError(format!(
+            "the built fee {built_fee} and the fee the network applies {applied_fee} are not \
+             the selected fee {selected_fee}"
+        )),
+    })
+}
+
+/// What a built shielded spend must still match when it is dispatched: the protocol version
+/// it captured, and the fee it was selected, confirmed and built at. Checked once the
+/// transition is built and again by [`save_spend_then_broadcast`] after every awaited write
+/// that follows, because the SDK's version can advance at any `.await` (a verified query of
+/// another task) while the build and the writes were made at the captured one.
+struct DispatchCheck<'a> {
+    sdk: &'a Arc<dash_sdk::Sdk>,
+    /// The version the spend captured to select its notes, check its plan and build.
+    platform_version: &'a PlatformVersion,
+    fee_kind: ShieldedFeeKind,
+    note_count: usize,
+    /// The fee the notes were selected (and, with a plan, confirmed) for.
+    selected_fee: Credits,
+    /// The fee the builder charged, which the signed gross amount carries.
+    built_fee: Credits,
+    expected_plan: Option<&'a [u8; 32]>,
+}
+
+impl DispatchCheck<'_> {
+    /// What the spend's recovery record keeps of this check, so that no recovery broadcast
+    /// dispatches the saved transition once it no longer holds ([`SpendContext`]).
+    fn spend_context(&self) -> SpendContext {
+        SpendContext {
+            operation_version: self.platform_version.protocol_version,
+            network_version: self.sdk.protocol_version_info().verified_version,
+            fee_kind: self.fee_kind,
+            planned_fee: self.selected_fee,
+        }
+    }
+
+    /// The SDK's version is the captured one, and the fee the network applies at it is the
+    /// selected and built one, so the recipient receives the amount that was confirmed.
+    fn ensure_holds(&self) -> Result<(), PlatformWalletError> {
+        ensure_version_unchanged(self.sdk, self.platform_version, self.expected_plan)?;
+        let applied_fee = self
+            .fee_kind
+            .compute(self.note_count.max(SPEND_MIN_ACTIONS), self.sdk.version())
+            .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+        ensure_built_fee(
+            self.built_fee,
+            self.selected_fee,
+            applied_fee,
+            self.expected_plan,
+        )
+    }
+}
+
+/// Plan a `kind` spend of `amount` from `account`'s notes: the notes the spend would select
+/// now and their exact fee ([`note_selection::plan_spend`](super::note_selection::plan_spend)).
+/// Reads the store only; nothing is reserved.
+///
+/// Errors are the bare diagnostics, so their [`payment_delivery`](PlatformWalletError::payment_delivery)
+/// is the variant's own class: a zero amount or a spend kind not active at this protocol version
+/// reads `MaybeSent`, although planning sends nothing. A caller that needs the operation's
+/// delivery class calls [`PlatformWallet::shielded_plan_spend`](crate::PlatformWallet::shielded_plan_spend),
+/// which reports every planning failure as `NotSent`.
+pub async fn plan_spend<S: ShieldedStore>(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &Arc<RwLock<S>>,
+    wallet_id: WalletId,
+    account: u32,
+    kind: ShieldedSpendKind,
+    amount: ShieldedSpendAmount,
+) -> Result<ShieldedSpendPlan, PlatformWalletError> {
+    // The pricing version is captured once; the store read is an await, during which another
+    // task can verify a different network version, so it is checked again right before the
+    // notes are planned at it.
+    let version = sdk.version();
+    ensure_plan_version_matches_network(sdk, version)?;
+    let unspent = store
+        .read()
+        .await
+        .get_unspent_notes(SubwalletId::new(wallet_id, account))
+        .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+    ensure_plan_version_matches_network(sdk, version)?;
+    super::note_selection::plan_spend(&unspent, kind, amount, version)
 }
 
 /// Select and reserve, in one write-locked critical section, notes covering
@@ -5038,12 +5796,14 @@ async fn reserve_notes_covering<S: ShieldedStore>(
     outputs: usize,
     fee_kind: ShieldedFeeKind,
 ) -> Result<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>), PlatformWalletError> {
-    reserve_notes_covering_at_most(
+    reserve_notes_matching(
+        None,
         store,
         id,
         amount,
         outputs,
         fee_kind,
+        None,
         usize::MAX,
         sdk.version(),
     )
@@ -5064,12 +5824,86 @@ async fn reserve_notes_covering_at_most<S: ShieldedStore>(
     max_notes: usize,
     platform_version: &PlatformVersion,
 ) -> Result<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>), PlatformWalletError> {
+    reserve_notes_matching(
+        None,
+        store,
+        id,
+        amount,
+        outputs,
+        fee_kind,
+        None,
+        max_notes,
+        platform_version,
+    )
+    .await
+}
+
+/// [`reserve_notes_covering`], refusing with [`PlatformWalletError::ShieldedPlanChanged`],
+/// before any note is reserved, a selection that does not match `expected_plan`: the plan
+/// digest of a spend of that kind. With a plan, a selection the notes can no longer make (they
+/// were spent or reserved since, no longer cover it, or no longer fit one transition) is a
+/// changed plan too.
+///
+/// With `network_version_gate` (the four spends [`reserve_unspent_notes`] serves, which gate
+/// on it before waiting too), a network version that SDK verified while the spend waited for
+/// the store, and has no tables for, is refused with
+/// [`PlatformWalletError::NetworkProtocolVersionUnsupported`] once the lock is held, before any
+/// note is selected or reserved. A selection needing more than `max_notes` notes is refused
+/// with [`PlatformWalletError::ShieldedTooManyNotes`] before anything is reserved.
+#[allow(clippy::too_many_arguments)]
+async fn reserve_notes_matching<S: ShieldedStore>(
+    network_version_gate: Option<&Arc<dash_sdk::Sdk>>,
+    store: &Arc<RwLock<S>>,
+    id: SubwalletId,
+    amount: u64,
+    outputs: usize,
+    fee_kind: ShieldedFeeKind,
+    expected_plan: Option<(ShieldedSpendKind, &[u8; 32])>,
+    max_notes: usize,
+    platform_version: &PlatformVersion,
+) -> Result<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>), PlatformWalletError> {
     let mut guard = store.write().await;
+    // A verified response can record another network version while the spend waits for the
+    // store: refuse it before selecting at the old tables or marking notes. A plan-checked
+    // spend refuses any move, as a changed plan with no fresh selection, so it never quotes a
+    // selection made at a version the network no longer applies; a spend without a plan only
+    // a version this SDK has no tables for.
+    if let Some(sdk) = network_version_gate {
+        match expected_plan {
+            Some((_, expected)) => ensure_version_unchanged(sdk, platform_version, Some(expected))?,
+            None => ensure_verified_network_version_supported(sdk)?,
+        }
+    }
     let unspent = guard
         .get_unspent_notes(id)
         .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
-    let (selected, total_input, exact_fee) =
-        select_notes_with_fee(&unspent, amount, outputs, fee_kind, platform_version)?.into_owned();
+    let selection =
+        match select_notes_with_fee(&unspent, amount, outputs, fee_kind, platform_version) {
+            // The notes no longer make the confirmed selection: spent or reserved since, no
+            // longer covering it, or now needing more actions than one transition fits.
+            Err(
+                PlatformWalletError::ShieldedNoUnspentNotes
+                | PlatformWalletError::ShieldedInsufficientBalance { .. }
+                | PlatformWalletError::ShieldedSpendTooManyNotes { .. },
+            ) if expected_plan.is_some() => {
+                return Err(PlatformWalletError::ShieldedPlanChanged {
+                    fresh_selection: None,
+                })
+            }
+            other => other?,
+        };
+    if let Some((kind, expected)) = expected_plan {
+        let (selected, _, exact_fee) = &selection;
+        ensure_plan_holds(
+            expected,
+            kind,
+            amount,
+            *exact_fee,
+            selected,
+            platform_version,
+        )?;
+    }
+    let (selected, total_input, exact_fee) = selection.into_owned();
     if selected.len() > max_notes {
         return Err(PlatformWalletError::ShieldedTooManyNotes {
             required_notes: selected.len(),
@@ -5387,6 +6221,7 @@ pub(super) const MAX_REDRIVE_ATTEMPTS: u32 = 3;
 #[allow(clippy::too_many_arguments)]
 async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
+    dispatch_check: &DispatchCheck<'_>,
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
     pending_entry: &Option<super::activity::ShieldedActivityEntry>,
@@ -5400,6 +6235,7 @@ async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
 ) -> Result<StateTransitionProofResult, SpendFailure> {
     broadcast_shielded_spend_with_redrive_with_metadata(
         sdk,
+        dispatch_check,
         store,
         id,
         pending_entry,
@@ -5429,6 +6265,7 @@ async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
 #[allow(clippy::too_many_arguments)]
 async fn broadcast_shielded_spend_with_redrive_with_metadata<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
+    dispatch_check: &DispatchCheck<'_>,
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
     pending_entry: &Option<super::activity::ShieldedActivityEntry>,
@@ -5450,7 +6287,13 @@ async fn broadcast_shielded_spend_with_redrive_with_metadata<S: ShieldedStore>(
         reservation,
         state_transition,
         operation,
-        || broadcast_shielded_spend_classified(sdk, state_transition, operation, wait),
+        Some(dispatch_check.spend_context()),
+        || dispatch_check.ensure_holds(),
+        || {
+            broadcast_shielded_spend_classified(sdk, state_transition, operation, wait, || {
+                dispatch_check.ensure_holds()
+            })
+        },
     )
     .await
 }
@@ -5468,13 +6311,21 @@ async fn broadcast_shielded_spend_with_redrive_with_metadata<S: ShieldedStore>(
 /// the caller releases them ([`settle_failed_spend`]), and so does a spend
 /// dropped while a save waits for the store.
 ///
-/// Once the record is saved the notes are handed over, with nothing awaited
+/// The record carries `context`, when the spend has one, so that a recovery broadcast of it
+/// ([`redrive_pending_spends`]) holds to the same check: it is dispatchable by recovery from
+/// the moment it is saved, before `still_dispatchable` has run, and after a restart.
+///
+/// Right after the record is saved, `still_dispatchable` is the last check before dispatch:
+/// a spend that no longer matches what it was built and confirmed for is refused with nothing
+/// broadcast, as one whose transition never left the wallet ([`settle_failed_spend`]).
+///
+/// Once the record is saved and checked the notes are handed over, with nothing awaited
 /// in between: from then on they belong to the spend's resolution, whatever
 /// happens to this call. An exit or a drop during the dispatches or the
 /// result wait leaves the reservation and the record, which a restart
 /// restores and the redrive pass resolves.
 #[allow(clippy::too_many_arguments)]
-async fn save_spend_then_broadcast<S, B, Fut, T>(
+async fn save_spend_then_broadcast<S, R, B, Fut, T>(
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
     pending_entry: &Option<super::activity::ShieldedActivityEntry>,
@@ -5484,15 +6335,18 @@ async fn save_spend_then_broadcast<S, B, Fut, T>(
     reservation: &mut NoteReservation<S>,
     state_transition: &StateTransition,
     operation: &'static str,
+    context: Option<SpendContext>,
+    still_dispatchable: R,
     broadcast: B,
 ) -> Result<T, SpendFailure>
 where
     S: ShieldedStore,
+    R: FnOnce() -> Result<(), PlatformWalletError>,
     B: FnOnce() -> Fut,
     Fut: Future<Output = Result<T, SpendFailure>>,
 {
     arm_pending_release(store, id, anchor, anchor_height, pending_entry, notes).await?;
-    arm_redrive_before_broadcast(
+    arm_redrive_with_context(
         store,
         id,
         pending_entry.as_ref().map(|entry| entry.id),
@@ -5503,8 +6357,19 @@ where
         None,
         None,
         anchor_height,
+        context,
     )
     .await?;
+    // The last check, after every write awaited above: what the spend was built and
+    // confirmed for (`still_dispatchable`) must still hold. When it does not, nothing is
+    // sent and the spend fails as one that never left the wallet, which retires the record
+    // just saved, releases the notes and fails the activity row.
+    if let Err(error) = still_dispatchable() {
+        return Err(SpendFailure {
+            error,
+            never_delivered: true,
+        });
+    }
     // Saved: the notes are the spend's resolution's from here on.
     reservation.hand_over();
     broadcast().await
@@ -5526,7 +6391,11 @@ where
 ///   [`save_spend_then_broadcast`]) and a dispatch may have reached a node:
 ///   it may execute. The notes stay reserved and the record stays, for the
 ///   scan and the redrive pass to resolve, and the activity row stays
-///   pending. It reads as unconfirmed, whatever error ended it.
+///   pending. It reads as unconfirmed, whatever error ended it, except an
+///   identity create proven unable to execute
+///   ([`PlatformWalletError::ShieldedIdentityCreateInputsConsumed`]): it is
+///   reported as such, and its notes, record and pending row are kept the
+///   same way.
 /// - It failed before its record was saved: nothing was broadcast. The notes
 ///   are released and the activity row reads failed.
 #[allow(clippy::too_many_arguments)]
@@ -5575,8 +6444,12 @@ async fn settle_failed_spend<S: ShieldedStore>(
     }
     if reservation.handed_over {
         return match error {
-            unconfirmed @ (PlatformWalletError::ShieldedSpendUnconfirmed { .. }
-            | PlatformWalletError::ShieldedBroadcastUnconfirmed { .. }) => unconfirmed,
+            // An identity create proven unable to execute is kept the same
+            // way: the report describes what its reads proved, not the row,
+            // which the scan resolves.
+            kept @ (PlatformWalletError::ShieldedSpendUnconfirmed { .. }
+            | PlatformWalletError::ShieldedBroadcastUnconfirmed { .. }
+            | PlatformWalletError::ShieldedIdentityCreateInputsConsumed { .. }) => kept,
             other => {
                 // The reported error keeps the cause's text alone: its type
                 // goes to the log.
@@ -5638,6 +6511,38 @@ pub(crate) async fn arm_redrive_before_broadcast<S: ShieldedStore>(
     payment_started: Option<&PaymentStarted>,
     anchor_recorded_at: u64,
 ) -> Result<(), PlatformWalletError> {
+    arm_redrive_with_context(
+        store,
+        id,
+        activity_id,
+        anchor,
+        nullifiers,
+        state_transition,
+        operation,
+        private_contact,
+        payment_started,
+        anchor_recorded_at,
+        None,
+    )
+    .await
+}
+
+/// [`arm_redrive_before_broadcast`], keeping `spend_context` with the record
+/// ([`PendingRedrive::spend_context`]).
+#[allow(clippy::too_many_arguments)]
+async fn arm_redrive_with_context<S: ShieldedStore>(
+    store: &Arc<RwLock<S>>,
+    id: SubwalletId,
+    activity_id: Option<[u8; 32]>,
+    anchor: [u8; 32],
+    nullifiers: Vec<[u8; 32]>,
+    state_transition: &StateTransition,
+    operation: &'static str,
+    private_contact: Option<PrivateContactPayment>,
+    payment_started: Option<&PaymentStarted>,
+    anchor_recorded_at: u64,
+    spend_context: Option<SpendContext>,
+) -> Result<(), PlatformWalletError> {
     use dpp::serialization::PlatformSerializable;
 
     let activity_id = activity_id.ok_or_else(|| {
@@ -5672,6 +6577,7 @@ pub(crate) async fn arm_redrive_before_broadcast<S: ShieldedStore>(
         attempts: 0,
         identity_nonce_finalized: false,
         identity_user_abandoned: false,
+        spend_context,
         anchor_height: Some(anchor_recorded_at),
     };
     let mut store = store.write().await;
@@ -5859,22 +6765,38 @@ async fn bump_redrive_attempts_logged<S: ShieldedStore>(
 /// since `redrive` was read is not claimed, and not broadcast. Returns the
 /// attempt count, or `None` when nothing was claimed: a counter that fails to
 /// persist claims nothing.
+///
+/// The live record's saved context is checked under the same lock, before the
+/// counter moves: a network version learned while the claim waited for the store
+/// claims nothing, so the record stays retirable by the spend that saved it
+/// (`attempts == 0`) instead of holding its notes until the prune backstop.
 async fn claim_redrive_attempt<S: ShieldedStore>(
+    sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
     redrive: &PendingRedrive,
 ) -> Option<u32> {
     let mut store = store.write().await;
-    let live = store.pending_redrives(id).is_ok_and(|current| {
-        current.iter().any(|record| {
+    let live = store.pending_redrives(id).ok().and_then(|current| {
+        current.into_iter().find(|record| {
             record.activity_id == redrive.activity_id
                 && record.st_bytes == redrive.st_bytes
                 && record.attempts < MAX_REDRIVE_ATTEMPTS
         })
     });
-    if !live {
+    let Some(live) = live else {
         debug!("redrive: the record was retired or changed since it was read; not re-broadcast");
         return None;
+    };
+    if let Some(context) = &live.spend_context {
+        if !recovery_context_holds(sdk, context, live.nullifiers.len()) {
+            warn!(
+                saved = ?context,
+                "redrive: the context the spend was priced in stopped holding while the claim \
+                 waited; claiming no attempt and keeping the record"
+            );
+            return None;
+        }
     }
     match store.bump_redrive_attempts(id, &redrive.activity_id) {
         Ok(attempts) if attempts > 0 => Some(attempts),
@@ -6088,6 +7010,21 @@ pub(super) async fn redrive_pending_spends<S: ShieldedStore>(
         if !recorded.contains(&redrive.anchor) || redrive.attempts >= MAX_REDRIVE_ATTEMPTS {
             continue;
         }
+        // A record saved with the context it was priced and built in is re-broadcast only
+        // while that still holds. It is kept, unclaimed, never retired from here: whether
+        // the foreground spend dispatched it before the context changed is not known, and
+        // the spend that saved it settles it as it ends, or the scan or the prune backstop
+        // resolves it.
+        if let Some(context) = &redrive.spend_context {
+            if !recovery_context_holds(sdk, context, redrive.nullifiers.len()) {
+                warn!(
+                    saved = ?context,
+                    "redrive: the context the spend was priced in no longer holds; keeping the \
+                     record without re-broadcasting it"
+                );
+                continue;
+            }
+        }
         let st = match StateTransition::deserialize_from_bytes_trusted(&redrive.st_bytes) {
             Ok(st) => st,
             Err(e) => {
@@ -6122,10 +7059,43 @@ pub(super) async fn redrive_pending_spends<S: ShieldedStore>(
                 Some(Ok(())) => {}
             }
         }
-        let Some(attempts) = claim_redrive_attempt(store, id, &redrive).await else {
+        let Some(attempts) = claim_redrive_attempt(sdk, store, id, &redrive).await else {
             continue;
         };
-        let broadcast_result = st.broadcast(sdk, None).await;
+        // The context is checked immediately before every dispatch, the first one included
+        // (the claim waited for the store, and another task can verify a newer network
+        // version meanwhile, or while an earlier dispatch is in flight), and the SDK's own
+        // retries are not used: no attempt is sent unchecked. A refusal sends nothing more.
+        // The claimed attempt stays counted and the record stays, unretired.
+        let broadcast_result = match broadcast_tracking_delivery_checked(sdk, &st, None, || {
+            match &redrive.spend_context {
+                Some(context)
+                    if !recovery_context_holds(sdk, context, redrive.nullifiers.len()) =>
+                {
+                    Err(())
+                }
+                _ => Ok(()),
+            }
+        })
+        .await
+        {
+            Ok(BroadcastDelivery::Admitted) => Ok(()),
+            // Recovery never retires a record from here: a spend that was never delivered is
+            // resolved by the spend that saved it, the scan or the prune backstop.
+            Ok(BroadcastDelivery::MaybeDelivered(e) | BroadcastDelivery::NeverDelivered(e)) => {
+                Err(e)
+            }
+            Err(stopped) => {
+                warn!(
+                    saved = ?redrive.spend_context,
+                    may_have_been_delivered = stopped.may_have_been_delivered,
+                    "redrive: the context the spend was priced in stopped holding before a \
+                     dispatch; not sending it again, keeping the record and its notes (an \
+                     earlier dispatch, if any, may have been delivered)"
+                );
+                continue;
+            }
+        };
         let err_display = broadcast_result
             .as_ref()
             .err()
@@ -6170,7 +7140,7 @@ pub(super) async fn redrive_pending_spends<S: ShieldedStore>(
 /// How [`broadcast_shielded_spend_classified`] waits for an already-broadcast
 /// spend's result, mirroring the verifier's classification of the family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SpendResultWait {
+pub(super) enum SpendResultWait {
     /// The family is classified execution-proving (transfer, unshield,
     /// withdrawal): a snapshot outcome is an error.
     ExecutionProved,
@@ -6185,12 +7155,12 @@ enum SpendResultWait {
 /// transition never left the wallet. Every failure before the broadcast, and
 /// every one after a dispatch that may have reached a node, is built from its
 /// error alone ([`From`]), with `never_delivered` false.
-struct SpendFailure {
-    error: PlatformWalletError,
+pub(super) struct SpendFailure {
+    pub(super) error: PlatformWalletError,
     /// The broadcast proved nothing was delivered
     /// ([`BroadcastDelivery::NeverDelivered`]): nothing holds the transition's
     /// bytes but the wallet, so it can never execute.
-    never_delivered: bool,
+    pub(super) never_delivered: bool,
 }
 
 impl From<PlatformWalletError> for SpendFailure {
@@ -6206,6 +7176,10 @@ impl From<PlatformWalletError> for SpendFailure {
 /// result, telling a failure whose transition never left the wallet from one
 /// that may have reached the network:
 ///
+/// - `still_dispatchable` runs immediately before every dispatch. When it refuses the first,
+///   nothing was sent and the spend never left the wallet (the check's error,
+///   [`SpendFailure::never_delivered`] set); when it refuses a later one, an earlier dispatch
+///   may have been delivered, so no further one is sent and the spend reads as unconfirmed;
 /// - refused before anything was sent ([`BroadcastDelivery::NeverDelivered`]):
 ///   [`PlatformWalletError::ShieldedBroadcastFailed`], with
 ///   [`SpendFailure::never_delivered`] set, so the caller retires the saved
@@ -6219,15 +7193,51 @@ impl From<PlatformWalletError> for SpendFailure {
 ///
 /// A spend leaves no artifact as cheaply queryable as the identity row
 /// [`broadcast_identity_create`] falls back to, so an unknown outcome is
-/// surfaced directly and resolved by the next nullifier sync and the redrive
-/// pass.
-async fn broadcast_shielded_spend_classified(
+/// surfaced directly. The scan, the redrive pass or the pruned-anchor check
+/// resolves it later; no single sync is sure to.
+pub(super) async fn broadcast_shielded_spend_classified(
     sdk: &Arc<dash_sdk::Sdk>,
     state_transition: &StateTransition,
     operation: &'static str,
     wait: SpendResultWait,
+    still_dispatchable: impl FnMut() -> Result<(), PlatformWalletError>,
 ) -> Result<(StateTransitionProofResult, ResponseMetadata), SpendFailure> {
-    match broadcast_tracking_delivery(sdk, state_transition, None).await {
+    let delivery =
+        match broadcast_tracking_delivery_checked(sdk, state_transition, None, still_dispatchable)
+            .await
+        {
+            Ok(delivery) => delivery,
+            // The check refused a dispatch: the transition is not sent again, whatever the
+            // build, the writes and the earlier dispatches were made under.
+            Err(stopped) if !stopped.may_have_been_delivered => {
+                return Err(SpendFailure {
+                    error: stopped.error,
+                    never_delivered: true,
+                });
+            }
+            // An earlier dispatch may have been delivered and may still execute: the outcome
+            // stays unconfirmed, with the notes reserved and the record saved, for the scan
+            // and the redrive pass (which holds to the same context) to resolve.
+            Err(stopped) => {
+                warn!(
+                    operation,
+                    error = %stopped.error,
+                    "Shielded spend not dispatched again: its context no longer holds, and an \
+                     earlier dispatch may have been delivered"
+                );
+                return Err(SpendFailure::from(
+                    PlatformWalletError::ShieldedSpendUnconfirmed {
+                        operation,
+                        reason: format!(
+                            "a later dispatch was not sent because its context no longer \
+                             holds ({}), and an earlier one may have been delivered",
+                            stopped.error
+                        ),
+                    },
+                ));
+            }
+        };
+    match delivery {
         BroadcastDelivery::Admitted => {}
         BroadcastDelivery::NeverDelivered(e) => {
             return Err(SpendFailure {
@@ -6627,14 +7637,21 @@ mod redrive_tests {
             identity_shield_on_mock(PlatformVersion::latest(), Some(amount + fee - 1), amount)
                 .await;
 
-        match result {
-            Err(PlatformWalletError::InsufficientIdentityCredits {
+        let error = result.expect_err("a short balance must be refused");
+        // Refused before anything was signed: `NotSent`, unlike the same
+        // verdict from Platform after a broadcast.
+        assert_eq!(
+            error.payment_delivery(),
+            crate::error::PaymentDelivery::NotSent
+        );
+        match error.dispatched_source() {
+            PlatformWalletError::InsufficientIdentityCredits {
                 required,
                 available,
                 ..
-            }) => {
-                assert_eq!(required, amount + fee);
-                assert_eq!(available, amount + fee - 1);
+            } => {
+                assert_eq!(*required, amount + fee);
+                assert_eq!(*available, amount + fee - 1);
             }
             other => panic!("expected InsufficientIdentityCredits, got {other:?}"),
         }
@@ -6812,6 +7829,7 @@ mod redrive_tests {
             .arm_redrive(
                 SubwalletId::new(wallet_id, 0),
                 PendingRedrive {
+                    spend_context: None,
                     activity_id: [0x77; 32],
                     anchor: [1; 32],
                     nullifiers: vec![],
@@ -6929,6 +7947,7 @@ mod redrive_tests {
             Identifier::from([0x74; 32]),
             1_000_000,
             &UnreachableIdentityProver,
+            None,
         )
         .await;
 
@@ -6968,6 +7987,7 @@ mod redrive_tests {
             attempts: 0,
             identity_nonce_finalized: false,
             identity_user_abandoned: true,
+            spend_context: None,
             anchor_height: None,
         };
         store.arm_redrive(id, archived.clone()).unwrap();
@@ -7019,6 +8039,7 @@ mod redrive_tests {
                     attempts: 0,
                     identity_nonce_finalized: false,
                     identity_user_abandoned: false,
+                    spend_context: None,
                     anchor_height: None,
                 },
             )
@@ -7092,6 +8113,7 @@ mod redrive_tests {
                     attempts: 0,
                     identity_nonce_finalized: false,
                     identity_user_abandoned: false,
+                    spend_context: None,
                     anchor_height: None,
                 },
             )
@@ -7121,6 +8143,7 @@ mod redrive_tests {
                     attempts: 0,
                     identity_nonce_finalized: false,
                     identity_user_abandoned: false,
+                    spend_context: None,
                     anchor_height: None,
                 },
             )
@@ -7233,6 +8256,7 @@ mod redrive_tests {
                     attempts: MAX_REDRIVE_ATTEMPTS,
                     identity_nonce_finalized: false,
                     identity_user_abandoned: false,
+                    spend_context: None,
                     anchor_height: None,
                 },
             )
@@ -7608,6 +8632,7 @@ mod redrive_tests {
                     attempts: 0,
                     identity_nonce_finalized: false,
                     identity_user_abandoned: false,
+                    spend_context: None,
                     anchor_height: None,
                 },
                 payment,
@@ -8352,6 +9377,7 @@ mod redrive_tests {
             .arm_redrive(
                 id,
                 PendingRedrive {
+                    spend_context: None,
                     activity_id: [0x7A; 32],
                     anchor,
                     nullifiers: vec![[1; 32]],
@@ -8445,6 +9471,7 @@ mod redrive_tests {
                     attempts: 0,
                     identity_nonce_finalized: false,
                     identity_user_abandoned: false,
+                    spend_context: None,
                     anchor_height: None,
                 },
             )
@@ -8482,6 +9509,7 @@ mod redrive_tests {
             attempts,
             identity_nonce_finalized: false,
             identity_user_abandoned: false,
+            spend_context: None,
             anchor_height: None,
         };
         {
@@ -8542,6 +9570,7 @@ mod redrive_tests {
             attempts: 0,
             identity_nonce_finalized: false,
             identity_user_abandoned: false,
+            spend_context: None,
             anchor_height: None,
         };
         {
@@ -8684,9 +9713,22 @@ mod redrive_tests {
             id: SubwalletId,
         ) -> Result<(), SpendFailure> {
             let transition = self.transition();
+            let fee = ShieldedFeeKind::Base
+                .compute(spend.notes.len().max(SPEND_MIN_ACTIONS), sdk.version())
+                .expect("a fee");
+            let dispatch_check = DispatchCheck {
+                sdk,
+                platform_version: sdk.version(),
+                fee_kind: ShieldedFeeKind::Base,
+                note_count: spend.notes.len(),
+                selected_fee: fee,
+                built_fee: fee,
+                expected_plan: None,
+            };
             match self {
                 Self::Shared => broadcast_shielded_spend_with_redrive_with_metadata(
                     sdk,
+                    &dispatch_check,
                     &spend.store,
                     id,
                     &spend.entry,
@@ -8900,6 +9942,8 @@ mod redrive_tests {
             &mut reservation,
             &transition,
             "transfer",
+            None,
+            || Ok(()),
             || {
                 // Nothing is dispatched before the record is on the file.
                 let durable =
@@ -9033,6 +10077,8 @@ mod redrive_tests {
                 &mut spend.reservation,
                 &transition,
                 "transfer",
+                None,
+                || Ok(()),
                 || async {
                     dispatched.store(true, Ordering::SeqCst);
                     Err(match outcome {
@@ -9157,6 +10203,18 @@ mod redrive_tests {
                 );
                 let saved = store.pending_redrives(id).expect("the records");
                 assert_eq!(saved.len(), 1, "{spend_path:?}");
+                assert_eq!(
+                    saved[0].spend_context.map(|context| context.planned_fee),
+                    match spend_path {
+                        SpendPath::Shared => Some(
+                            ShieldedFeeKind::Base
+                                .compute(SPEND_MIN_ACTIONS, sdk_handle.version())
+                                .expect("a fee")
+                        ),
+                        SpendPath::IdentityCreate => None,
+                    },
+                    "{spend_path:?}: the record keeps the context its spend was checked against"
+                );
                 assert_eq!(
                     saved[0].st_bytes,
                     transition.serialize_to_bytes().expect("serializes"),
@@ -9706,6 +10764,814 @@ mod redrive_tests {
             ShieldedActivityStatus::Failed
         );
     }
+
+    // ── Identity create: inputs consumed without the identity ──────────
+
+    /// The identity a mock read returns for the tests' identity create.
+    fn created_identity() -> Identity {
+        Identity::new_with_id_and_keys(
+            Identifier::from(CREATED_IDENTITY),
+            BTreeMap::new(),
+            PlatformVersion::latest(),
+        )
+        .expect("an identity")
+    }
+
+    /// An outcome read the SDK could not prove.
+    fn unproved() -> dash_sdk::Error {
+        dash_sdk::Error::Generic("no proof".to_string())
+    }
+
+    /// The identity create is settled as unable to execute only when every
+    /// nullifier is spent and the identity is proven absent at or above the
+    /// height they were spent by. An identity found means it executed,
+    /// whatever the outcome read says; anything else proves nothing.
+    #[test]
+    fn should_judge_an_identity_create_consumed_only_when_its_notes_are_spent_and_its_identity_absent(
+    ) {
+        let spent_by = |height| {
+            Ok(TransitionOutcome::ExecutedOrSuperseded {
+                consumed_by_height: height,
+            })
+        };
+        let absent_at = |height| Ok((None, height));
+
+        assert!(matches!(
+            judge_identity_create_reads(spent_by(10), absent_at(10)),
+            IdentityCreateProbe::InputsConsumed {
+                consumed_by_height: 10
+            }
+        ));
+        assert!(matches!(
+            judge_identity_create_reads(spent_by(10), absent_at(12)),
+            IdentityCreateProbe::InputsConsumed {
+                consumed_by_height: 10
+            }
+        ));
+        assert!(
+            matches!(
+                judge_identity_create_reads(spent_by(10), absent_at(9)),
+                IdentityCreateProbe::Unknown
+            ),
+            "an identity read older than the spend proves nothing"
+        );
+        assert!(
+            matches!(
+                judge_identity_create_reads(spent_by(10), Err(unproved())),
+                IdentityCreateProbe::Unknown
+            ),
+            "an identity read that failed proves nothing"
+        );
+        let still_possible = Ok(TransitionOutcome::StillPossible {
+            checked_at_height: 10,
+            anchors_recorded_at: None,
+            until_height: None,
+        });
+        assert!(
+            matches!(
+                judge_identity_create_reads(still_possible, absent_at(10)),
+                IdentityCreateProbe::Unknown
+            ),
+            "unspent notes: it may still execute"
+        );
+        assert!(
+            matches!(
+                judge_identity_create_reads(
+                    Ok(TransitionOutcome::CannotExecute(
+                        dash_sdk::platform::transition::outcome::CannotExecuteReason::InputUsed
+                    )),
+                    absent_at(10)
+                ),
+                IdentityCreateProbe::Unknown
+            ),
+            "a note left free: not this outcome"
+        );
+        assert!(
+            matches!(
+                judge_identity_create_reads(Err(unproved()), absent_at(10)),
+                IdentityCreateProbe::Unknown
+            ),
+            "no proven outcome"
+        );
+        assert!(matches!(
+            judge_identity_create_reads(spent_by(10), Ok((Some(created_identity()), 10))),
+            IdentityCreateProbe::Created(_)
+        ));
+        assert!(matches!(
+            judge_identity_create_reads(Err(unproved()), Ok((Some(created_identity()), 3))),
+            IdentityCreateProbe::Created(_)
+        ));
+    }
+
+    /// The nullifier of the explicit dummy spend that pads the tests'
+    /// identity create to the two actions a bundle carries at least.
+    const DUMMY_NULLIFIER: [u8; 32] = [0xD0; 32];
+
+    /// The node the tests' identity creates are delivered to.
+    const ENDPOINT: &str = "http://127.0.0.1:3010";
+
+    /// An identity create spending exactly `notes`: one action per note,
+    /// carrying its nullifier, padded with one dummy spend to two actions.
+    fn identity_create_spending(notes: &[ShieldedNote]) -> StateTransition {
+        let mut actions: Vec<SerializedAction> = notes
+            .iter()
+            .map(|note| SerializedAction {
+                nullifier: note.nullifier,
+                ..spend_action()
+            })
+            .collect();
+        while actions.len() < 2 {
+            actions.push(SerializedAction {
+                nullifier: DUMMY_NULLIFIER,
+                ..spend_action()
+            });
+        }
+        IdentityCreateFromShieldedPoolTransitionV0 {
+            public_keys: vec![],
+            denomination: 1_000_000,
+            actions,
+            anchor: SPEND_ANCHOR,
+            proof: vec![8; 64],
+            binding_signature: [9; 64],
+            send_to_address_on_creation_failure: PlatformAddress::P2pkh([7; 20]),
+            identity_id: Identifier::from(CREATED_IDENTITY),
+        }
+        .into()
+    }
+
+    /// The nullifiers `transition`'s actions carry, as its outcome read names them.
+    fn transition_nullifiers(transition: &StateTransition) -> Vec<[u8; 32]> {
+        shielded_actions(transition)
+            .iter()
+            .map(|action| action.nullifier)
+            .collect()
+    }
+
+    /// A mock SDK whose node `ENDPOINT` is in its address list, and whose
+    /// proven reads show `transition`'s anchor recorded, each of its
+    /// nullifiers spent where `spent` says so, and its identity absent, or
+    /// `created`. Every answer of
+    /// a mock SDK is at height 0.
+    async fn sdk_reading(
+        transition: &StateTransition,
+        spent: impl Fn(&[u8; 32]) -> bool,
+        created: bool,
+    ) -> dash_sdk::Sdk {
+        use dash_sdk::query_types::{
+            MostRecentShieldedAnchor, NoParamQuery, ShieldedAnchors, ShieldedNullifierStatus,
+            ShieldedNullifierStatuses, ShieldedNullifiersQuery,
+        };
+
+        let mut sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("mock sdk");
+        // The clone shares the SDK's list (`AddressList` holds it behind an `Arc`).
+        let mut addresses = sdk.address_list().clone();
+        addresses.add(ENDPOINT.parse().expect("an address"));
+        sdk.mock()
+            .expect_fetch(NoParamQuery {}, Some(ShieldedAnchors(vec![SPEND_ANCHOR])))
+            .await
+            .expect("the anchor set");
+        sdk.mock()
+            .expect_fetch(
+                NoParamQuery {},
+                Some(MostRecentShieldedAnchor(SPEND_ANCHOR)),
+            )
+            .await
+            .expect("the newest anchor");
+        let nullifiers = transition_nullifiers(transition);
+        let statuses = nullifiers
+            .iter()
+            .map(|nullifier| ShieldedNullifierStatus {
+                nullifier: *nullifier,
+                is_spent: spent(nullifier),
+            })
+            .collect();
+        sdk.mock()
+            .expect_fetch(
+                ShieldedNullifiersQuery(nullifiers),
+                Some(ShieldedNullifierStatuses(statuses)),
+            )
+            .await
+            .expect("the nullifier statuses");
+        sdk.mock()
+            .expect_fetch(
+                Identifier::from(CREATED_IDENTITY),
+                created.then(created_identity),
+            )
+            .await
+            .expect("the identity");
+        sdk
+    }
+
+    /// An identity create whose result wait fails, with its identity not
+    /// found, is probed at the node known to hold it: its notes spent and its
+    /// identity absent report inputs consumed. With no node known to hold it,
+    /// nothing naming it is read (its result, its identity, its outcome): it
+    /// stays unconfirmed.
+    #[tokio::test(start_paused = true)]
+    async fn should_report_inputs_consumed_only_from_reads_at_the_node_holding_the_create() {
+        use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
+        use dash_sdk::query_types::ShieldedNullifiersQuery;
+
+        let transition = identity_create_spending(&[spend_note()]);
+        let node: dash_sdk::sdk::Address = ENDPOINT.parse().expect("an address");
+        for known in [true, false] {
+            let mut sdk = sdk_reading(&transition, |_| true, false).await;
+            let failure = await_identity_create(
+                &Arc::new(sdk.clone()),
+                known.then_some(&node),
+                &transition,
+                Identifier::from(CREATED_IDENTITY),
+                BTreeMap::new(),
+            )
+            .await
+            .expect_err("the create did not execute");
+            let outcome_read: dash_sdk::dapi_grpc::platform::v0::GetShieldedNullifiersRequest =
+                dash_sdk::platform::Query::query(
+                    &ShieldedNullifiersQuery(transition_nullifiers(&transition)),
+                    &sdk.query_settings(),
+                )
+                .expect("a request");
+            let reads = sdk.mock().request_count(&outcome_read).await;
+            if !known {
+                assert_eq!(reads, 0, "no node holds it, so its outcome is not read");
+                let result_wait = transition
+                    .wait_for_state_transition_result_request()
+                    .expect("a request");
+                assert_eq!(
+                    sdk.mock().request_count(&result_wait).await,
+                    0,
+                    "no node holds it, so its result is not waited for"
+                );
+                let identity_read: dash_sdk::platform::types::identity::IdentityRequest =
+                    dash_sdk::platform::Query::query(
+                        &Identifier::from(CREATED_IDENTITY),
+                        &sdk.query_settings(),
+                    )
+                    .expect("a request");
+                assert_eq!(
+                    sdk.mock().request_count(&identity_read).await,
+                    0,
+                    "no node holds it, so its identity is not fetched"
+                );
+                assert!(
+                    matches!(
+                        failure.error,
+                        PlatformWalletError::ShieldedBroadcastUnconfirmed { .. }
+                    ),
+                    "{:?}",
+                    failure.error
+                );
+                continue;
+            }
+            assert!(reads > 0, "the outcome is read at the node");
+            assert!(
+                matches!(
+                    failure.error,
+                    PlatformWalletError::ShieldedIdentityCreateInputsConsumed {
+                        identity_id,
+                        consumed_by_height: 0,
+                        ..
+                    } if identity_id == Identifier::from(CREATED_IDENTITY)
+                ),
+                "{:?}",
+                failure.error
+            );
+        }
+    }
+
+    /// A delivered identity create reported as inputs consumed keeps its notes
+    /// reserved, its record and its pending row for the scan, as an
+    /// unconfirmed one does. The report keeps its type.
+    #[tokio::test(start_paused = true)]
+    async fn should_keep_an_identity_create_reported_inputs_consumed_for_the_scan() {
+        let wallet_id = [0x74; 32];
+        let id = SubwalletId::new(wallet_id, 0);
+        let activity_id = [0x7D; 32];
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = dir.path().join("tree.sqlite");
+        let mut spend = ReservedSpend::at(&path, id, activity_id).await;
+        let transition = identity_create_spending(&spend.notes);
+        // Saved and possibly delivered: the mock answers nothing.
+        broadcast_identity_create_with_redrive(
+            &Arc::new(dash_sdk::Sdk::new_mock()),
+            &spend.store,
+            id,
+            &spend.entry,
+            SPEND_ANCHOR,
+            SPEND_ANCHOR_HEIGHT,
+            &spend.notes,
+            &mut spend.reservation,
+            &transition,
+            Identifier::from(CREATED_IDENTITY),
+            BTreeMap::new(),
+        )
+        .await
+        .expect_err("the create did not execute");
+        let store = Arc::clone(&spend.store);
+        let consumed =
+            SpendFailure::from(PlatformWalletError::ShieldedIdentityCreateInputsConsumed {
+                identity_id: Identifier::from(CREATED_IDENTITY),
+                consumed_by_height: 0,
+                reason: "result wait failed".to_string(),
+            });
+        let settled = SpendPath::IdentityCreate
+            .settle(spend, wallet_id, id, consumed)
+            .await;
+
+        assert!(
+            matches!(
+                settled,
+                PlatformWalletError::ShieldedIdentityCreateInputsConsumed { .. }
+            ),
+            "{settled:?}"
+        );
+        let notes = store.read().await.get_all_notes(id).expect("notes");
+        assert_eq!(notes.len(), 1, "the input note stays in the store");
+        assert!(
+            !notes[0].is_spent,
+            "the scan marks the note spent, not the report"
+        );
+        assert_eq!(
+            spendable_and_status(&store, id, &activity_id).await,
+            (0, ShieldedActivityStatus::Pending),
+            "the input stays reserved and the report does not write the row"
+        );
+        drop(store);
+        let records = FileBackedShieldedStore::open_path(&path, 100)
+            .expect("reopened")
+            .pending_redrives(id)
+            .expect("records");
+        assert_eq!(records.len(), 1, "the record stays for the scan");
+    }
+
+    /// The probe reads the create's outcome and its identity with proofs: its
+    /// nullifiers spent and its identity absent is inputs consumed, its
+    /// identity found is created, its nullifiers free is not settled, and
+    /// reads that fail prove nothing. Its note spent while the dummy
+    /// nullifier that pads a single-note create stays free, as another
+    /// transition spending that note leaves it, is not settled either.
+    #[tokio::test]
+    async fn should_probe_an_identity_create_by_its_proven_nullifiers_and_identity() {
+        let transition = identity_create_spending(&[spend_note()]);
+        let identity_id = Identifier::from(CREATED_IDENTITY);
+
+        let spent = sdk_reading(&transition, |_| true, false).await;
+        assert!(matches!(
+            probe_identity_create(&spent, &transition, identity_id).await,
+            IdentityCreateProbe::InputsConsumed {
+                consumed_by_height: 0
+            }
+        ));
+        let created = sdk_reading(&transition, |_| true, true).await;
+        assert!(matches!(
+            probe_identity_create(&created, &transition, identity_id).await,
+            IdentityCreateProbe::Created(_)
+        ));
+        let free = sdk_reading(&transition, |_| false, false).await;
+        assert!(matches!(
+            probe_identity_create(&free, &transition, identity_id).await,
+            IdentityCreateProbe::Unknown
+        ));
+        let note_spent_elsewhere = sdk_reading(
+            &transition,
+            |nullifier| *nullifier != DUMMY_NULLIFIER,
+            false,
+        )
+        .await;
+        assert!(matches!(
+            probe_identity_create(&note_spent_elsewhere, &transition, identity_id).await,
+            IdentityCreateProbe::Unknown
+        ));
+        let unanswered = dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk");
+        assert!(matches!(
+            probe_identity_create(&unanswered, &transition, identity_id).await,
+            IdentityCreateProbe::Unknown
+        ));
+    }
+
+    // ── A saved spend is re-broadcast only while its captured context holds ──
+
+    /// A mock SDK pinned to v13, and a handle to it.
+    fn pinned_v13_sdk() -> (dash_sdk::Sdk, Arc<dash_sdk::Sdk>) {
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::get(13).expect("v13"))
+            .build()
+            .expect("mock sdk");
+        let handle = Arc::new(sdk.clone());
+        (sdk, handle)
+    }
+
+    /// The context of a one-note transfer priced and built at `version`, whose fee is the
+    /// fee at `version` plus `fee_drift`.
+    fn transfer_context(version: u32, network: Option<u32>, fee_drift: u64) -> SpendContext {
+        SpendContext {
+            operation_version: version,
+            network_version: network,
+            fee_kind: ShieldedFeeKind::Base,
+            planned_fee: ShieldedFeeKind::Base
+                .compute(
+                    SPEND_MIN_ACTIONS,
+                    PlatformVersion::get(version).expect("a version"),
+                )
+                .expect("a fee")
+                + fee_drift,
+        }
+    }
+
+    fn saved_transfer(
+        attempts: u32,
+        spend_context: Option<SpendContext>,
+    ) -> (StateTransition, PendingRedrive) {
+        let transition = SpendPath::Shared.transition();
+        let record = PendingRedrive {
+            activity_id: [0x7D; 32],
+            anchor: SPEND_ANCHOR,
+            nullifiers: vec![spend_note().nullifier],
+            st_bytes: transition.serialize_to_bytes().expect("serializes"),
+            attempts,
+            identity_nonce_finalized: false,
+            identity_user_abandoned: false,
+            spend_context,
+            anchor_height: Some(SPEND_ANCHOR_HEIGHT),
+        };
+        (transition, record)
+    }
+
+    /// The recovery pass re-broadcasts a saved spend only while the context it was priced and
+    /// built in still holds: the SDK builds at the captured version, the network it verified
+    /// runs that version, and the fee at it is the planned one. Otherwise (the network moved
+    /// to another version, the SDK's version differs from the captured one, or the fee is not
+    /// the planned one) nothing is sent, the attempt is not claimed and the record stays with
+    /// its notes, as a spend that was claimed before stays as it was. A record with no
+    /// context is re-broadcast as ever.
+    #[tokio::test]
+    async fn should_not_rebroadcast_a_saved_spend_whose_captured_context_no_longer_holds() {
+        use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
+
+        // The case, the saved context, the network version the SDK verified, the attempts
+        // already claimed, and whether recovery re-broadcasts.
+        #[allow(clippy::type_complexity)]
+        let cases: [(&str, Option<SpendContext>, Option<u32>, u32, bool); 7] = [
+            ("holds", Some(transfer_context(13, None, 0)), None, 0, true),
+            (
+                "holds, the network verified the same version",
+                Some(transfer_context(13, Some(13), 0)),
+                Some(13),
+                0,
+                true,
+            ),
+            ("no context", None, None, 0, true),
+            (
+                "the network verified another version",
+                Some(transfer_context(13, None, 0)),
+                Some(PlatformVersion::latest().protocol_version),
+                0,
+                false,
+            ),
+            (
+                "claimed before, the network verified another version",
+                Some(transfer_context(13, None, 0)),
+                Some(PlatformVersion::latest().protocol_version),
+                1,
+                false,
+            ),
+            (
+                "captured at another operation version",
+                Some(transfer_context(14, None, 0)),
+                None,
+                0,
+                false,
+            ),
+            (
+                "the fee is not the planned one",
+                Some(transfer_context(13, None, 1)),
+                None,
+                0,
+                false,
+            ),
+        ];
+        for (name, context, verified, attempts, rebroadcast) in cases {
+            let (mut sdk, handle) = pinned_v13_sdk();
+            if let Some(network) = verified {
+                handle
+                    .mock_verified_protocol_version(network)
+                    .expect("a mock SDK");
+            }
+            let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
+            let id = SubwalletId::new([0x5E; 32], 0);
+            let (transition, record) = saved_transfer(attempts, context);
+            store.write().await.arm_redrive(id, record).expect("armed");
+            let recorded = [SPEND_ANCHOR].into_iter().collect();
+
+            redrive_pending_spends(&handle, &store, id, &recorded, &CancellationToken::new()).await;
+
+            let request = transition
+                .broadcast_request_for_state_transition()
+                .expect("serializes");
+            let sent = sdk.mock().request_count(&request).await;
+            let left = store.read().await.pending_redrives(id).expect("records");
+            assert_eq!(left.len(), 1, "{name}: the record stays");
+            if rebroadcast {
+                assert!(sent > 0, "{name}: re-broadcast");
+                assert_eq!(left[0].attempts, attempts + 1, "{name}");
+            } else {
+                assert_eq!(sent, 0, "{name}: nothing is sent");
+                assert_eq!(left[0].attempts, attempts, "{name}: no attempt is claimed");
+            }
+        }
+    }
+
+    /// The network version another task verifies while the recovery pass waits for the claim
+    /// lock of a saved spend is not broadcast around: the context is checked again once the
+    /// claim is held, right before the broadcast, so the saved bytes are not sent under a fee
+    /// schedule the spend was not priced in.
+    #[tokio::test]
+    async fn should_not_rebroadcast_a_saved_spend_whose_context_moved_while_the_claim_waited() {
+        use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
+        use std::task::{Context, Poll, Waker};
+
+        let (mut sdk, handle) = pinned_v13_sdk();
+        let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
+        let id = SubwalletId::new([0x5F; 32], 0);
+        let (transition, record) = saved_transfer(0, Some(transfer_context(13, None, 0)));
+        store.write().await.arm_redrive(id, record).expect("armed");
+        let recorded = [SPEND_ANCHOR].into_iter().collect();
+
+        // A reader lets the pass load its records, and holds its claim (a write) back.
+        let reader = store.read().await;
+        let cancel = CancellationToken::new();
+        let mut recovery = Box::pin(redrive_pending_spends(
+            &handle, &store, id, &recorded, &cancel,
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(
+            recovery.as_mut().poll(&mut cx).is_pending(),
+            "the pass waits for the claim lock"
+        );
+        // Another task verifies a newer protocol version meanwhile.
+        handle
+            .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+            .expect("a mock SDK");
+        drop(reader);
+        let Poll::Ready(()) = recovery.as_mut().poll(&mut cx) else {
+            panic!("the pass finishes once the claim lock is free");
+        };
+
+        let request = transition
+            .broadcast_request_for_state_transition()
+            .expect("serializes");
+        assert_eq!(
+            sdk.mock().request_count(&request).await,
+            0,
+            "nothing is sent"
+        );
+        assert_eq!(
+            store
+                .read()
+                .await
+                .pending_redrives(id)
+                .expect("records")
+                .len(),
+            1,
+            "the record stays"
+        );
+        assert_eq!(
+            store.read().await.pending_redrives(id).expect("records")[0].attempts,
+            0,
+            "no attempt is claimed, so the spend that saved the record can still retire it"
+        );
+    }
+
+    /// Recovery re-broadcasts a saved spend in single dispatches, as the foreground spend
+    /// does, at the SDK's configured budget: none of them is left to the SDK's own retry
+    /// loop, which no check runs inside of.
+    #[tokio::test]
+    async fn should_rebroadcast_a_saved_spend_in_single_checked_dispatches() {
+        use crate::broadcast_outcome::spend_broadcast_dispatches;
+        use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
+
+        let (mut sdk, handle) = pinned_v13_sdk();
+        let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
+        let id = SubwalletId::new([0x60; 32], 0);
+        let (transition, record) = saved_transfer(0, Some(transfer_context(13, None, 0)));
+        store.write().await.arm_redrive(id, record).expect("armed");
+        let recorded = [SPEND_ANCHOR].into_iter().collect();
+
+        redrive_pending_spends(&handle, &store, id, &recorded, &CancellationToken::new()).await;
+
+        let request = transition
+            .broadcast_request_for_state_transition()
+            .expect("serializes");
+        assert_eq!(
+            sdk.mock().request_count(&request).await,
+            spend_broadcast_dispatches(&handle, None),
+            "every failed dispatch is followed by another, up to the budget"
+        );
+        let left = store.read().await.pending_redrives(id).expect("records");
+        assert_eq!(left.len(), 1, "the record stays");
+        assert_eq!(left[0].attempts, 1, "one attempt is claimed for the pass");
+    }
+
+    /// The SDK learns a newer verified network version during recovery's first, failed
+    /// transport attempt: no second attempt is sent under the fee schedule the spend was not
+    /// priced in, whatever the SDK's retry budget. The first attempt may have been delivered,
+    /// so the record stays with its notes reserved, and its attempt stays counted.
+    #[tokio::test]
+    async fn should_not_send_another_recovery_attempt_when_the_version_is_learned_during_the_first()
+    {
+        use crate::test_support::tracing_capture::{RecordedEvents, RecordingGuard};
+        use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
+
+        let (mut sdk, handle) = pinned_v13_sdk();
+        let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
+        let id = SubwalletId::new([0x61; 32], 0);
+        let (transition, record) = saved_transfer(0, Some(transfer_context(13, None, 0)));
+        store.write().await.arm_redrive(id, record).expect("armed");
+        let recorded = [SPEND_ANCHOR].into_iter().collect();
+
+        // The mock transport logs each execution after counting it and before it answers:
+        // the first one is where the SDK learns the newer version.
+        let learner = Arc::clone(&handle);
+        let learned = std::sync::atomic::AtomicBool::new(false);
+        let _recording = RecordingGuard::install(RecordedEvents::with_hook(move |message| {
+            if message == "mock execute" && !learned.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                learner
+                    .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+                    .expect("a mock SDK");
+            }
+        }));
+
+        redrive_pending_spends(&handle, &store, id, &recorded, &CancellationToken::new()).await;
+
+        let request = transition
+            .broadcast_request_for_state_transition()
+            .expect("serializes");
+        assert_eq!(
+            sdk.mock().request_count(&request).await,
+            1,
+            "the first attempt is the only one sent"
+        );
+        let left = store.read().await.pending_redrives(id).expect("records");
+        assert_eq!(left.len(), 1, "the record stays");
+        assert_eq!(left[0].attempts, 1, "the claimed attempt stays counted");
+    }
+
+    /// A shielded spend's dispatches check the context before each one, and a check that
+    /// refuses a later dispatch after an earlier one may have been delivered reads as an
+    /// unconfirmed spend, which keeps the notes reserved; refused before the first dispatch
+    /// it reads as a spend that never left the wallet.
+    #[tokio::test]
+    async fn should_report_a_spend_unconfirmed_when_the_context_moves_after_a_dispatch() {
+        let (_sdk, handle) = pinned_v13_sdk();
+        let transition = SpendPath::Shared.transition();
+        let moved = || PlatformWalletError::ShieldedBuildError("the context moved".to_string());
+
+        let calls = std::cell::Cell::new(0usize);
+        let failure = broadcast_shielded_spend_classified(
+            &handle,
+            &transition,
+            "transfer",
+            SpendResultWait::ExecutionProved,
+            || {
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 {
+                    Ok(())
+                } else {
+                    Err(moved())
+                }
+            },
+        )
+        .await
+        .expect_err("the second dispatch is refused");
+        assert_eq!(calls.get(), 2, "the check runs before each dispatch");
+        assert!(!failure.never_delivered);
+        assert!(
+            matches!(
+                failure.error,
+                PlatformWalletError::ShieldedSpendUnconfirmed {
+                    operation: "transfer",
+                    ..
+                }
+            ),
+            "{:?}",
+            failure.error
+        );
+
+        let failure = broadcast_shielded_spend_classified(
+            &handle,
+            &transition,
+            "transfer",
+            SpendResultWait::ExecutionProved,
+            || Err(moved()),
+        )
+        .await
+        .expect_err("the first dispatch is refused");
+        assert!(failure.never_delivered);
+        assert!(matches!(
+            failure.error,
+            PlatformWalletError::ShieldedBuildError(_)
+        ));
+    }
+
+    /// A spend whose context stopped holding right after its record was saved is refused as
+    /// never delivered, and the process exits before that settles it: the record is still in
+    /// the store a restart opens, with its context, and the redrive pass of the restarted
+    /// wallet does not broadcast it once the network it verifies runs another version.
+    #[tokio::test]
+    async fn should_not_redrive_after_a_restart_a_spend_refused_right_after_its_record_was_saved() {
+        use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
+        use std::task::{Context, Waker};
+
+        let id = SubwalletId::new([0x74; 32], 0);
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = dir.path().join("tree.sqlite");
+        let ReservedSpend {
+            store,
+            notes,
+            mut reservation,
+            entry,
+        } = ReservedSpend::at(&path, id, [0x7E; 32]).await;
+        let transition = SpendPath::Shared.transition();
+        let context = transfer_context(13, None, 0);
+        let moved = PlatformWalletError::ShieldedPlanChanged {
+            fresh_selection: None,
+        };
+
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut spend = Box::pin(save_spend_then_broadcast(
+            &store,
+            id,
+            &entry,
+            SPEND_ANCHOR,
+            SPEND_ANCHOR_HEIGHT,
+            &notes,
+            &mut reservation,
+            &transition,
+            "transfer",
+            Some(context),
+            // The network moved after the record was saved.
+            || Err(moved),
+            || async {
+                Err::<(), SpendFailure>(
+                    PlatformWalletError::ShieldedBuildError("dispatched".to_string()).into(),
+                )
+            },
+        ));
+        let std::task::Poll::Ready(Err(failure)) = spend.as_mut().poll(&mut cx) else {
+            panic!("the spend is refused when its record is saved");
+        };
+        assert!(failure.never_delivered);
+        // The process exits before the failure settles: nothing runs, not even the
+        // reservation's drop, which would release the notes and their record.
+        drop(spend);
+        std::mem::forget(reservation);
+        drop(store);
+
+        let (mut restarted_sdk, restarted_handle) = pinned_v13_sdk();
+        restarted_handle
+            .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+            .expect("a mock SDK");
+        let restarted = Arc::new(RwLock::new(restarted_store(&path, id)));
+        assert_eq!(
+            restarted
+                .read()
+                .await
+                .pending_redrives(id)
+                .expect("records")[0]
+                .spend_context,
+            Some(context),
+            "the record kept its context across the restart"
+        );
+
+        let recorded = [SPEND_ANCHOR].into_iter().collect();
+        redrive_pending_spends(
+            &restarted_handle,
+            &restarted,
+            id,
+            &recorded,
+            &CancellationToken::new(),
+        )
+        .await;
+
+        let request = transition
+            .broadcast_request_for_state_transition()
+            .expect("serializes");
+        assert_eq!(
+            restarted_sdk.mock().request_count(&request).await,
+            0,
+            "the redrive does not broadcast it"
+        );
+        let left = restarted
+            .read()
+            .await
+            .pending_redrives(id)
+            .expect("records");
+        assert_eq!((left.len(), left[0].attempts), (1, 0), "kept, unclaimed");
+    }
 }
 
 #[cfg(test)]
@@ -10189,7 +12055,7 @@ mod select_recorded_spends_tests {
     use std::time::Duration;
 
     /// Unique temp path for a test tree (no `tempfile` dev-dep).
-    fn temp_tree_path(tag: &str) -> std::path::PathBuf {
+    pub(super) fn temp_tree_path(tag: &str) -> std::path::PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -10213,7 +12079,12 @@ mod select_recorded_spends_tests {
     /// it, and `cmx` is the note's real extracted commitment so that appending
     /// `cmx` as the leaf at `position` makes `witness(position, d).root(cmx)`
     /// reproduce the tree's anchor at depth `d`.
-    fn real_note(position: u64) -> ShieldedNote {
+    pub(super) fn real_note(position: u64) -> ShieldedNote {
+        real_note_worth(position, 100_000)
+    }
+
+    /// [`real_note`] worth `value` credits.
+    pub(super) fn real_note_worth(position: u64, value: u64) -> ShieldedNote {
         let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, 0)
             .expect("ZIP-32 derivation from a fixed seed");
         let recipient = keys.default_address;
@@ -10236,7 +12107,7 @@ mod select_recorded_spends_tests {
             })
             .expect("a canonical rseed exists");
 
-        let value = NoteValue::from_raw(100_000);
+        let value = NoteValue::from_raw(value);
         let note = Note::from_parts(recipient, value, rho, rseed)
             .into_option()
             .expect("valid note parts");
@@ -10256,7 +12127,7 @@ mod select_recorded_spends_tests {
             nullifier: [0x07; 32],
             block_height: 1,
             is_spent: false,
-            value: 100_000,
+            value: note.value().inner(),
             note_data,
         }
     }
@@ -10423,6 +12294,97 @@ mod select_recorded_spends_tests {
             Err(PlatformWalletError::ShieldedNoRecordedAnchor(_)) => {}
             Err(other) => panic!("expected ShieldedNoRecordedAnchor, got error: {other:?}"),
             Ok(_) => panic!("expected ShieldedNoRecordedAnchor, got Ok"),
+        }
+    }
+
+    /// A selected note appended after the latest checkpoint (a sync pass that
+    /// appended and stopped before its checkpoint) is the one case the next
+    /// sync resolves: `ShieldedMerkleWitnessUnavailable`, which hosts get as
+    /// retryable code 88.
+    #[test]
+    fn should_refuse_a_note_past_the_latest_checkpoint_as_witness_unavailable() {
+        let path = temp_tree_path("past_checkpoint");
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+
+        store.append_commitment(&filler_cmx(0xA0), true).unwrap();
+        store.checkpoint_tree(1).unwrap();
+        let note = real_note(1);
+        store.append_commitment(&note.cmx, true).unwrap();
+
+        let result = select_recorded_spends(&store, std::slice::from_ref(&note), &HashSet::new());
+
+        let _ = std::fs::remove_file(&path);
+
+        match result {
+            Err(PlatformWalletError::ShieldedMerkleWitnessUnavailable(message)) => {
+                assert!(message.contains("position 1"), "{message}");
+                // Hosts show this text as is (code 88 has no prefix), so it
+                // carries its own way past the refusal.
+                assert!(
+                    message.contains("after the next shielded sync"),
+                    "{message}"
+                );
+            }
+            Err(other) => panic!("expected ShieldedMerkleWitnessUnavailable, got {other:?}"),
+            Ok(_) => panic!("expected ShieldedMerkleWitnessUnavailable, got Ok"),
+        }
+    }
+
+    /// A store that cannot produce the path of a covered note (here its shard
+    /// table is gone) is a store failure no sync repairs: `ShieldedStoreError`,
+    /// never the retryable `ShieldedMerkleWitnessUnavailable`.
+    #[test]
+    fn should_refuse_a_store_failure_at_depth_0_as_a_store_error() {
+        let path = temp_tree_path("store_failure");
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+
+        let note = real_note(0);
+        store.append_commitment(&note.cmx, true).unwrap();
+        store.checkpoint_tree(1).unwrap();
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("DROP TABLE commitment_tree_shards;")
+            .unwrap();
+
+        let result = select_recorded_spends(&store, std::slice::from_ref(&note), &HashSet::new());
+
+        let _ = std::fs::remove_file(&path);
+
+        match result {
+            Err(PlatformWalletError::ShieldedStoreError(message)) => {
+                assert!(message.contains("position 0"), "{message}");
+            }
+            Err(other) => panic!("expected ShieldedStoreError, got {other:?}"),
+            Ok(_) => panic!("expected ShieldedStoreError, got Ok"),
+        }
+    }
+
+    /// A selected note whose position the tree does not hold at all (notes
+    /// restored against a shorter tree, or a tree reset whose note purge
+    /// failed) is not something the next sync adds: `ShieldedStoreError`,
+    /// never the retryable `ShieldedMerkleWitnessUnavailable`. Its sibling, a
+    /// leaf the tree holds past the latest checkpoint, stays retryable
+    /// (`should_refuse_a_note_past_the_latest_checkpoint_as_witness_unavailable`).
+    #[test]
+    fn should_refuse_a_note_missing_from_the_tree_as_a_store_error() {
+        let path = temp_tree_path("missing_leaf");
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+
+        store.append_commitment(&filler_cmx(0xA0), true).unwrap();
+        store.checkpoint_tree(1).unwrap();
+        let note = real_note(5);
+
+        let result = select_recorded_spends(&store, std::slice::from_ref(&note), &HashSet::new());
+
+        let _ = std::fs::remove_file(&path);
+
+        match result {
+            Err(PlatformWalletError::ShieldedStoreError(message)) => {
+                assert!(message.contains("position 5"), "{message}");
+                assert!(message.contains("not in the commitment tree"), "{message}");
+            }
+            Err(other) => panic!("expected ShieldedStoreError, got {other:?}"),
+            Ok(_) => panic!("expected ShieldedStoreError, got Ok"),
         }
     }
 
@@ -10795,10 +12757,7 @@ mod select_recorded_spends_tests {
 
         let _ = std::fs::remove_file(&path);
         assert!(
-            matches!(
-                result,
-                Err(PlatformWalletError::ShieldedMerkleWitnessUnavailable(_))
-            ),
+            matches!(result, Err(PlatformWalletError::ShieldedStoreError(_))),
             "expected the anchor-selection failure, got {result:?}"
         );
         assert!(
@@ -10866,6 +12825,1683 @@ mod select_recorded_spends_tests {
             cache.get(size).is_some(),
             "the owner SDK's cached set is kept"
         );
+    }
+}
+
+#[cfg(test)]
+mod spend_plan_tests {
+    use super::*;
+    use crate::wallet::shielded::store::InMemoryShieldedStore;
+    use dashcore::Network;
+    use dpp::shielded::compute_minimum_shielded_fee;
+    use dpp::version::PlatformVersion;
+    use grovedb_commitment_tree::ProvingKey;
+
+    /// A note worth 1 DASH, so the fee never decides how many notes an amount needs.
+    const NOTE: u64 = 100_000_000_000;
+    const WALLET_ID: WalletId = [0x71; 32];
+    const ID: SubwalletId = SubwalletId {
+        wallet_id: WALLET_ID,
+        account_index: 0,
+    };
+
+    struct UnreachableProver;
+    impl OrchardProver for UnreachableProver {
+        fn proving_key(&self) -> &ProvingKey {
+            panic!("nothing is proved")
+        }
+    }
+
+    fn note(position: u8, value: u64) -> ShieldedNote {
+        ShieldedNote {
+            position: position.into(),
+            cmx: [position; 32],
+            nullifier: [position; 32],
+            block_height: 1,
+            is_spent: false,
+            value,
+            note_data: vec![],
+        }
+    }
+
+    fn sdk() -> Arc<dash_sdk::Sdk> {
+        Arc::new(
+            dash_sdk::SdkBuilder::new_mock()
+                .with_version(PlatformVersion::latest())
+                .build()
+                .expect("a mock SDK"),
+        )
+    }
+
+    async fn store_with(notes: &[ShieldedNote]) -> Arc<RwLock<InMemoryShieldedStore>> {
+        let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
+        for note in notes {
+            store.write().await.save_note(ID, note).expect("a note");
+        }
+        store
+    }
+
+    async fn unspent(store: &Arc<RwLock<InMemoryShieldedStore>>) -> usize {
+        store
+            .read()
+            .await
+            .get_unspent_notes(ID)
+            .expect("notes")
+            .len()
+    }
+
+    async fn plan(store: &Arc<RwLock<InMemoryShieldedStore>>, amount: u64) -> ShieldedSpendPlan {
+        plan_spend(
+            &sdk(),
+            store,
+            WALLET_ID,
+            0,
+            ShieldedSpendKind::Transfer,
+            ShieldedSpendAmount::Exact(amount),
+        )
+        .await
+        .expect("plans")
+    }
+
+    /// Planning an amount that needs five notes prices five actions and reserves nothing.
+    #[tokio::test]
+    async fn should_plan_five_notes_at_their_fee_without_reserving_them() {
+        let store = store_with(&(0..6).map(|i| note(i, NOTE)).collect::<Vec<_>>()).await;
+
+        let plan = plan(&store, 4 * NOTE + 1).await;
+
+        assert_eq!(plan.note_count(), 5);
+        assert_eq!(
+            plan.fee,
+            compute_minimum_shielded_fee(5, PlatformVersion::latest()).expect("fee")
+        );
+        assert_eq!(unspent(&store).await, 6, "a plan reserves nothing");
+    }
+
+    /// A spend whose notes did not move since the plan reserves exactly the planned notes.
+    #[tokio::test]
+    async fn should_reserve_the_planned_notes_when_nothing_moved() {
+        let store = store_with(&(0..6).map(|i| note(i, NOTE)).collect::<Vec<_>>()).await;
+        let amount = 4 * NOTE + 1;
+        let plan = plan(&store, amount).await;
+
+        let (selected, total_input, fee, reservation) = reserve_unspent_notes(
+            &sdk(),
+            &store,
+            ID,
+            amount,
+            ShieldedSpendKind::Transfer,
+            Some(&plan.digest),
+            PlatformVersion::latest(),
+        )
+        .await
+        .expect("the plan holds");
+
+        let mut nullifiers: Vec<[u8; 32]> = selected.iter().map(|n| n.nullifier).collect();
+        nullifiers.sort_unstable();
+        assert_eq!(
+            (nullifiers, total_input, fee),
+            (plan.nullifiers.clone(), plan.total_input, plan.fee)
+        );
+        assert_eq!(unspent(&store).await, 1, "the planned notes are reserved");
+        reservation.cancel().await;
+    }
+
+    /// A spend reserves nothing for a transition its protocol version does not activate: an
+    /// identity top-up from the pool is refused at 13 and reserves its notes at 14.
+    #[tokio::test]
+    async fn should_refuse_a_spend_of_a_transition_not_active_at_its_version_and_reserve_nothing() {
+        let store = store_with(&[note(0, NOTE)]).await;
+        let reserve_at = |version| {
+            let store = store.clone();
+            async move {
+                reserve_unspent_notes(
+                    &sdk(),
+                    &store,
+                    ID,
+                    NOTE / 2,
+                    ShieldedSpendKind::IdentityTopUp,
+                    None,
+                    PlatformVersion::get(version).expect("a version"),
+                )
+                .await
+            }
+        };
+
+        let refused = reserve_at(13).await;
+        assert!(
+            matches!(refused, Err(PlatformWalletError::ShieldedBuildError(_))),
+            "an identity top-up is not active at protocol 13, got {:?}",
+            refused.map(|(selected, ..)| selected.len())
+        );
+        assert_eq!(unspent(&store).await, 1, "nothing reserved at 13");
+
+        let (_, _, _, reservation) = reserve_at(14).await.expect("active at protocol 14");
+        assert_eq!(unspent(&store).await, 0, "the note is reserved at 14");
+        reservation.cancel().await;
+    }
+
+    /// A note added or spent after the plan moves the selection: the spend is refused and
+    /// no note is left reserved.
+    #[tokio::test]
+    async fn should_refuse_a_plan_whose_notes_moved_and_reserve_nothing() {
+        let amount = 4 * NOTE + 1;
+        for change in ["added", "spent"] {
+            let store = store_with(&(0..6).map(|i| note(i, NOTE)).collect::<Vec<_>>()).await;
+            let plan = plan(&store, amount).await;
+            match change {
+                "added" => store
+                    .write()
+                    .await
+                    .save_note(ID, &note(9, 10 * NOTE))
+                    .expect("a note"),
+                _ => {
+                    store
+                        .write()
+                        .await
+                        .mark_spent(ID, &plan.nullifiers[0])
+                        .expect("spent");
+                }
+            }
+            let before = unspent(&store).await;
+
+            let refused = reserve_unspent_notes(
+                &sdk(),
+                &store,
+                ID,
+                amount,
+                ShieldedSpendKind::Transfer,
+                Some(&plan.digest),
+                PlatformVersion::latest(),
+            )
+            .await;
+
+            assert!(
+                matches!(
+                    refused,
+                    Err(PlatformWalletError::ShieldedPlanChanged { .. })
+                ),
+                "a note {change} after the plan must refuse it, got {:?}",
+                refused.map(|(selected, ..)| selected.len())
+            );
+            assert_eq!(unspent(&store).await, before, "nothing reserved ({change})");
+        }
+    }
+
+    /// The spend itself runs the check before it builds anything: a moved plan is refused
+    /// with its notes left spendable, and a plan that holds goes on to build (here refused
+    /// later by the mock's anchor fetch, never by the plan check).
+    #[tokio::test]
+    async fn should_run_a_transfer_against_its_plan_or_refuse_it_unbuilt() {
+        let keys = OrchardKeySet::from_seed(&[0x42; 64], Network::Testnet, 0).expect("keys");
+        let store = store_with(&(0..3).map(|i| note(i, NOTE)).collect::<Vec<_>>()).await;
+        let amount = NOTE;
+        let plan = plan(&store, amount).await;
+        let transfer = |expected: [u8; 32]| {
+            let (store, keys) = (Arc::clone(&store), &keys);
+            async move {
+                transfer_with_plan(
+                    &sdk(),
+                    &store,
+                    &RecordedAnchorCache::with_ttl(std::time::Duration::ZERO),
+                    None,
+                    WALLET_ID,
+                    keys,
+                    0,
+                    &keys.default_address,
+                    amount,
+                    [0; 36],
+                    &UnreachableProver,
+                    Some(&expected),
+                )
+                .await
+            }
+        };
+
+        let held = transfer(plan.digest).await;
+        assert!(
+            matches!(held, Err(PlatformWalletError::Sdk(_))),
+            "an unchanged plan must reach the mocked anchor fetch, got {held:?}"
+        );
+
+        store
+            .write()
+            .await
+            .save_note(ID, &note(9, 10 * NOTE))
+            .expect("a note");
+        let moved = transfer(plan.digest).await;
+        assert!(
+            matches!(moved, Err(PlatformWalletError::ShieldedPlanChanged { .. })),
+            "got {moved:?}"
+        );
+        assert_eq!(unspent(&store).await, 4, "nothing reserved");
+    }
+
+    /// The spend selects and checks its plan at the protocol version it captured once: a plan
+    /// made at a version whose fee differs from the newest one holds while the network still
+    /// applies that version. Once the SDK reports another version, the plan-checked
+    /// reservation is a changed plan with no fresh selection, refused under the store lock
+    /// before any note is reserved, never a selection quoted at the captured version.
+    #[tokio::test]
+    async fn should_check_the_plan_at_the_spends_captured_protocol_version() {
+        let captured = PlatformVersion::get(13).expect("v13");
+        let notes: Vec<ShieldedNote> = (0..6).map(|i| note(i, NOTE)).collect();
+        let amount = 4 * NOTE + 1;
+        assert_ne!(
+            compute_minimum_shielded_fee(5, captured).expect("fee"),
+            compute_minimum_shielded_fee(5, sdk().version()).expect("fee"),
+            "the two versions price the spend differently"
+        );
+        let store = store_with(&notes).await;
+        let plan = super::super::note_selection::plan_spend(
+            &notes,
+            ShieldedSpendKind::Transfer,
+            ShieldedSpendAmount::Exact(amount),
+            captured,
+        )
+        .expect("plans");
+
+        let moved = reserve_unspent_notes(
+            &sdk(),
+            &store,
+            ID,
+            amount,
+            ShieldedSpendKind::Transfer,
+            Some(&plan.digest),
+            captured,
+        )
+        .await;
+        assert!(
+            matches!(
+                moved,
+                Err(PlatformWalletError::ShieldedPlanChanged {
+                    fresh_selection: None
+                })
+            ),
+            "the SDK moved past the captured version, got {:?}",
+            moved.map(|(selected, ..)| selected.len())
+        );
+        assert_eq!(unspent(&store).await, 6, "nothing reserved");
+
+        let pinned = Arc::new(
+            dash_sdk::SdkBuilder::new_mock()
+                .with_version(captured)
+                .build()
+                .expect("a mock SDK"),
+        );
+        let (_, _, fee, reservation) = reserve_unspent_notes(
+            &pinned,
+            &store,
+            ID,
+            amount,
+            ShieldedSpendKind::Transfer,
+            Some(&plan.digest),
+            captured,
+        )
+        .await
+        .expect("the plan holds at the captured version");
+
+        assert_eq!(fee, plan.fee);
+        reservation.cancel().await;
+    }
+
+    /// A plan commits to the protocol version it was priced at: a spend at another version
+    /// refuses it as a changed plan, with nothing reserved, even when the two versions price
+    /// the same notes at the same fee (an identity top-up from 14 to the newest).
+    #[tokio::test]
+    async fn should_refuse_a_plan_made_at_another_protocol_version_even_at_an_equal_fee() {
+        let kind = ShieldedSpendKind::IdentityTopUp;
+        let planned_at = PlatformVersion::get(14).expect("v14");
+        let spent_at = PlatformVersion::latest();
+        assert_ne!(planned_at.protocol_version, spent_at.protocol_version);
+        let notes: Vec<ShieldedNote> = (0..3).map(|i| note(i, NOTE)).collect();
+        let store = store_with(&notes).await;
+        let plan = super::super::note_selection::plan_spend(
+            &notes,
+            kind,
+            ShieldedSpendAmount::Exact(NOTE),
+            planned_at,
+        )
+        .expect("plans");
+        let at_spend = super::super::note_selection::plan_spend(
+            &notes,
+            kind,
+            ShieldedSpendAmount::Exact(NOTE),
+            spent_at,
+        )
+        .expect("plans");
+        assert_eq!(
+            (at_spend.fee, &at_spend.nullifiers),
+            (plan.fee, &plan.nullifiers),
+            "the same notes at the same fee"
+        );
+
+        let refused =
+            reserve_unspent_notes(&sdk(), &store, ID, NOTE, kind, Some(&plan.digest), spent_at)
+                .await;
+
+        assert!(
+            matches!(
+                refused,
+                Err(PlatformWalletError::ShieldedPlanChanged { .. })
+            ),
+            "got {:?}",
+            refused.map(|(selected, ..)| selected.len())
+        );
+        assert_eq!(unspent(&store).await, 3, "nothing reserved");
+    }
+
+    /// A pinned SDK that verifies a newer, supported network version while the spend waits
+    /// for the store, as the plan's notes also move, quotes no replacement selection: the
+    /// selection it would quote is priced at the pinned version, which a new plan on the same
+    /// SDK refuses. The version is checked under the store lock, so the spend is a changed plan
+    /// with no fresh selection, and nothing is reserved.
+    #[tokio::test]
+    async fn should_quote_no_fresh_selection_when_notes_and_network_version_both_moved() {
+        use std::task::{Context, Poll, Waker};
+
+        let kind = ShieldedSpendKind::Transfer;
+        let network = PlatformVersion::latest().protocol_version;
+        assert_ne!(start_version(kind), network);
+        let case = VersionMovesDuringAnchorFetch::serving_pinned(kind, start_version(kind)).await;
+        // Hold the store so that the reservation suspends at its write lock, after every
+        // check it runs before the lock.
+        let mut held = case.store.write().await;
+        let mut reserving = Box::pin(reserve_unspent_notes(
+            &case.sdk,
+            &case.store,
+            ID,
+            NOTE,
+            kind,
+            Some(&case.plan.digest),
+            PlatformVersion::get(start_version(kind)).expect("the pinned version"),
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(
+            reserving.as_mut().poll(&mut cx).is_pending(),
+            "the reservation waits for the store"
+        );
+        // Meanwhile the planned note is replaced and another task verifies a newer version.
+        held.mark_spent(ID, &case.plan.nullifiers[0])
+            .expect("spent");
+        held.save_note(ID, &note(9, 10 * NOTE)).expect("a note");
+        case.sdk
+            .mock_verified_protocol_version(network)
+            .expect("a mock SDK");
+        drop(held);
+
+        let Poll::Ready(refused) = reserving.as_mut().poll(&mut cx) else {
+            panic!("the reservation finishes once the store is free");
+        };
+
+        assert!(
+            matches!(
+                refused,
+                Err(PlatformWalletError::ShieldedPlanChanged {
+                    fresh_selection: None
+                })
+            ),
+            "got {:?}",
+            refused.map(|(selected, ..)| selected.len())
+        );
+        assert_eq!(
+            case.store
+                .read()
+                .await
+                .get_unspent_notes(ID)
+                .expect("notes")
+                .len(),
+            1,
+            "nothing reserved"
+        );
+        let _ = std::fs::remove_file(&case.path);
+    }
+
+    /// A built transition whose fee is not the planned one is refused before broadcast as a
+    /// changed plan; without a plan, as a build error. The planned fee passes.
+    #[test]
+    fn should_refuse_a_built_fee_other_than_the_planned_one() {
+        let digest = [7; 32];
+        ensure_built_fee(500, 500, 500, Some(&digest)).expect("the planned fee");
+        ensure_built_fee(500, 500, 500, None).expect("the selected fee");
+        assert!(
+            matches!(
+                ensure_built_fee(510, 500, 500, Some(&digest)),
+                Err(PlatformWalletError::ShieldedPlanChanged {
+                    fresh_selection: None
+                })
+            ),
+            "a planned spend"
+        );
+        assert!(
+            matches!(
+                ensure_built_fee(510, 500, 500, None),
+                Err(PlatformWalletError::ShieldedBuildError(_))
+            ),
+            "an unplanned spend"
+        );
+        // Built and selected at the old version, the network applies the new one's fee.
+        assert!(
+            matches!(
+                ensure_built_fee(500, 500, 530, Some(&digest)),
+                Err(PlatformWalletError::ShieldedPlanChanged {
+                    fresh_selection: None
+                })
+            ),
+            "a planned spend whose fee moved"
+        );
+        assert!(
+            matches!(
+                ensure_built_fee(500, 500, 530, None),
+                Err(PlatformWalletError::ShieldedBuildError(_))
+            ),
+            "an unplanned spend whose fee moved"
+        );
+    }
+
+    /// With a plan, notes another spend took or a balance that no longer covers it are a
+    /// changed plan, not a failed selection; without one the selection errors stay.
+    #[tokio::test]
+    async fn should_report_an_exhausted_selection_as_a_changed_plan() {
+        let amount = 4 * NOTE + 1;
+        for (left, unplanned) in [(0, "no unspent notes"), (2, "insufficient balance")] {
+            let store = store_with(&(0..6).map(|i| note(i, NOTE)).collect::<Vec<_>>()).await;
+            let plan = plan(&store, amount).await;
+            for position in left..6u8 {
+                store
+                    .write()
+                    .await
+                    .mark_spent(ID, &[position; 32])
+                    .expect("spent");
+            }
+            let reserve = |expected: Option<[u8; 32]>| {
+                let store = Arc::clone(&store);
+                async move {
+                    reserve_unspent_notes(
+                        &sdk(),
+                        &store,
+                        ID,
+                        amount,
+                        ShieldedSpendKind::Transfer,
+                        expected.as_ref(),
+                        PlatformVersion::latest(),
+                    )
+                    .await
+                    .map(|(selected, ..)| selected.len())
+                }
+            };
+
+            let planned = reserve(Some(plan.digest)).await;
+            assert!(
+                matches!(
+                    planned,
+                    Err(PlatformWalletError::ShieldedPlanChanged { .. })
+                ),
+                "{unplanned} with a plan: got {planned:?}"
+            );
+            let bare = reserve(None).await;
+            assert!(
+                matches!(
+                    bare,
+                    Err(PlatformWalletError::ShieldedNoUnspentNotes
+                        | PlatformWalletError::ShieldedInsufficientBalance { .. })
+                ),
+                "{unplanned} without a plan: got {bare:?}"
+            );
+        }
+    }
+
+    /// With a plan, notes that still cover it but no longer fit one transition (another spend
+    /// took the large note it used) are a changed plan; without one the size error stays.
+    #[tokio::test]
+    async fn should_report_a_selection_that_no_longer_fits_one_transition_as_a_changed_plan() {
+        let amount = 6 * NOTE;
+        let mut notes = vec![note(0, 10 * NOTE)];
+        notes.extend((1..=7).map(|i| note(i, NOTE)));
+        let store = store_with(&notes).await;
+        let plan = plan(&store, amount).await;
+        store.write().await.mark_spent(ID, &[0; 32]).expect("spent");
+        let reserve = |expected: Option<[u8; 32]>| {
+            let store = Arc::clone(&store);
+            async move {
+                reserve_unspent_notes(
+                    &sdk(),
+                    &store,
+                    ID,
+                    amount,
+                    ShieldedSpendKind::Transfer,
+                    expected.as_ref(),
+                    PlatformVersion::latest(),
+                )
+                .await
+                .map(|(selected, ..)| selected.len())
+            }
+        };
+
+        let planned = reserve(Some(plan.digest)).await;
+        assert!(
+            matches!(
+                planned,
+                Err(PlatformWalletError::ShieldedPlanChanged { .. })
+            ),
+            "with a plan: got {planned:?}"
+        );
+        let message = planned.unwrap_err().to_string();
+        assert!(
+            !message.contains("0 notes") && message.contains("plan the spend again"),
+            "no fresh selection is quoted as 0 notes for a fee of 0: {message}"
+        );
+        let bare = reserve(None).await;
+        assert!(
+            matches!(
+                bare,
+                Err(PlatformWalletError::ShieldedSpendTooManyNotes { needed: 7, max: 6 })
+            ),
+            "without a plan: got {bare:?}"
+        );
+    }
+
+    /// The public identity top-up runs against a plan as the other spends do: an unchanged
+    /// plan reaches the mocked anchor fetch, a moved one is refused with nothing reserved.
+    #[tokio::test]
+    async fn should_run_a_public_identity_top_up_against_its_plan() {
+        let keys = OrchardKeySet::from_seed(&[0x42; 64], Network::Testnet, 0).expect("keys");
+        let store = store_with(&(0..3).map(|i| note(i, NOTE)).collect::<Vec<_>>()).await;
+        let amount = NOTE;
+        let plan = plan_spend(
+            &sdk(),
+            &store,
+            WALLET_ID,
+            0,
+            ShieldedSpendKind::IdentityTopUp,
+            ShieldedSpendAmount::Exact(amount),
+        )
+        .await
+        .expect("plans");
+        let top_up = |expected: [u8; 32]| {
+            let (store, keys) = (Arc::clone(&store), &keys);
+            async move {
+                identity_top_up_from_pool_with_plan(
+                    &sdk(),
+                    &store,
+                    &RecordedAnchorCache::with_ttl(std::time::Duration::ZERO),
+                    None,
+                    WALLET_ID,
+                    keys,
+                    0,
+                    Identifier::new([5; 32]),
+                    amount,
+                    &UnreachableProver,
+                    Some(&expected),
+                )
+                .await
+            }
+        };
+
+        let held = top_up(plan.digest).await;
+        assert!(
+            matches!(held, Err(PlatformWalletError::Sdk(_))),
+            "an unchanged plan must reach the mocked anchor fetch, got {held:?}"
+        );
+
+        store
+            .write()
+            .await
+            .save_note(ID, &note(9, 10 * NOTE))
+            .expect("a note");
+        let moved = top_up(plan.digest).await;
+        assert!(
+            matches!(moved, Err(PlatformWalletError::ShieldedPlanChanged { .. })),
+            "got {moved:?}"
+        );
+        assert_eq!(unspent(&store).await, 4, "nothing reserved");
+    }
+
+    /// The protocol version a `kind` spend starts at in these fixtures: 13, or 14 for an
+    /// identity top-up, which activates there ([`ensure_spend_kind_active`]).
+    fn start_version(kind: ShieldedSpendKind) -> u32 {
+        match kind {
+            ShieldedSpendKind::IdentityTopUp => 14,
+            _ => 13,
+        }
+    }
+
+    /// The fee of a `kind` plan made at its start version moves with the network's newest
+    /// version, except for an identity top-up, whose fee is the same from 14 to the newest:
+    /// the spend is refused there on the version moving alone, with the plan's own fee.
+    fn assert_fee_moved_with_version(
+        kind: ShieldedSpendKind,
+        fee_at_newest: Credits,
+        planned_fee: Credits,
+        context: &str,
+    ) {
+        match kind {
+            ShieldedSpendKind::IdentityTopUp => assert_eq!(
+                fee_at_newest, planned_fee,
+                "the fee holds from 14 ({context})"
+            ),
+            _ => assert_ne!(fee_at_newest, planned_fee, "the fee moved ({context})"),
+        }
+    }
+
+    /// A spend whose version check is the only thing in its way: one real note in a real
+    /// tree, a plan made at the kind's start version ([`start_version`]), and a mocked anchor
+    /// fetch whose answer moves the SDK to the newest version.
+    struct VersionMovesDuringAnchorFetch {
+        sdk: Arc<dash_sdk::Sdk>,
+        store: Arc<RwLock<crate::wallet::shielded::file_store::FileBackedShieldedStore>>,
+        plan: ShieldedSpendPlan,
+        path: std::path::PathBuf,
+        /// The spend's recorded-anchor cache: a zero TTL (nothing reused) unless
+        /// [`Self::with_warm_cache`] filled it.
+        anchor_cache: RecordedAnchorCache,
+        anchor: [u8; 32],
+    }
+
+    impl VersionMovesDuringAnchorFetch {
+        async fn new(kind: ShieldedSpendKind) -> Self {
+            Self::serving(kind, PlatformVersion::latest().protocol_version).await
+        }
+
+        /// The mocked answers report protocol version `served`, so one at the SDK's own
+        /// version teaches it nothing until [`Self::move_version_now`].
+        async fn serving(kind: ShieldedSpendKind, served: u32) -> Self {
+            Self::serving_with(kind, served, false).await
+        }
+
+        /// [`Self::serving`] for an SDK whose operation version is pinned to the kind's start
+        /// version
+        /// (`SdkBuilder::with_version`): it still learns the verified network version from
+        /// the answers, but never moves its own.
+        async fn serving_pinned(kind: ShieldedSpendKind, served: u32) -> Self {
+            Self::serving_with(kind, served, true).await
+        }
+
+        async fn serving_with(kind: ShieldedSpendKind, served: u32, pinned: bool) -> Self {
+            use crate::wallet::shielded::file_store::FileBackedShieldedStore;
+            use dash_sdk::query_types::{NoParamQuery, ShieldedAnchors};
+
+            let path = select_recorded_spends_tests::temp_tree_path("version_moves");
+            let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("a store");
+            let owned = select_recorded_spends_tests::real_note_worth(0, 10 * NOTE);
+            store.append_commitment(&owned.cmx, true).expect("a leaf");
+            store.checkpoint_tree(1).expect("a checkpoint");
+            let anchor = store.tree_anchor().expect("an anchor");
+            store.save_note(ID, &owned).expect("a note");
+            let store = Arc::new(RwLock::new(store));
+
+            let start = PlatformVersion::get(start_version(kind)).expect("the start version");
+            let builder = dash_sdk::SdkBuilder::new_mock();
+            let mut sdk = if pinned {
+                builder.with_version(start)
+            } else {
+                builder.with_initial_version(start)
+            }
+            .build()
+            .expect("a mock SDK");
+            assert_eq!(
+                sdk.protocol_version_number(),
+                start.protocol_version,
+                "the spend starts at its start version"
+            );
+            sdk.mock().set_response_protocol_version(served);
+            sdk.mock()
+                .expect_fetch(NoParamQuery {}, Some(ShieldedAnchors(vec![anchor])))
+                .await
+                .expect("the anchor answer");
+            let sdk = Arc::new(sdk);
+            let plan = plan_spend(
+                &sdk,
+                &store,
+                WALLET_ID,
+                0,
+                kind,
+                ShieldedSpendAmount::Exact(NOTE),
+            )
+            .await
+            .expect("plans");
+            Self {
+                sdk,
+                store,
+                plan,
+                path,
+                anchor_cache: RecordedAnchorCache::with_ttl(std::time::Duration::ZERO),
+                anchor,
+            }
+        }
+
+        /// A cache that already holds the recorded set with the note's anchor, fetched at the
+        /// start version, as an earlier spend or the reservation-release pass leaves it.
+        async fn with_warm_cache(mut self) -> Self {
+            let size = self.store.read().await.tree_size().expect("a tree size");
+            let anchor_cache = RecordedAnchorCache::new();
+            let bound = anchor_cache
+                .for_sdk(&self.sdk)
+                .expect("a fresh cache binds");
+            bound.insert(
+                Arc::new([self.anchor].into_iter().collect()),
+                bound.stamp(),
+                size,
+                1,
+            );
+            assert!(bound.get(size).is_some(), "the cache serves the set");
+            self.anchor_cache = anchor_cache;
+            self
+        }
+
+        async fn run(
+            &self,
+            kind: ShieldedSpendKind,
+            expected_plan: Option<&[u8; 32]>,
+        ) -> Result<(), PlatformWalletError> {
+            self.run_with(kind, expected_plan, &UnreachableProver).await
+        }
+
+        /// The SDK learns the newest protocol version from the next answer it verifies, as
+        /// a verified query of another task would teach it.
+        fn move_version_now(sdk: &Arc<dash_sdk::Sdk>) {
+            use dash_sdk::platform::fetch_current_no_parameters::FetchCurrent;
+            use dash_sdk::query_types::ShieldedAnchors;
+
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    sdk.as_ref()
+                        .clone()
+                        .mock()
+                        .set_response_protocol_version(PlatformVersion::latest().protocol_version);
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .expect("a runtime")
+                        .block_on(ShieldedAnchors::fetch_current_with_metadata(sdk))
+                        .expect("an answer");
+                });
+            });
+            assert_eq!(
+                sdk.protocol_version_number(),
+                PlatformVersion::latest().protocol_version,
+                "the SDK learned the newest version"
+            );
+        }
+
+        async fn run_with<P: OrchardProver>(
+            &self,
+            kind: ShieldedSpendKind,
+            expected_plan: Option<&[u8; 32]>,
+            prover: &P,
+        ) -> Result<(), PlatformWalletError> {
+            let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, 0).expect("keys");
+            let (sdk, store) = (&self.sdk, &self.store);
+            match kind {
+                ShieldedSpendKind::Transfer => {
+                    transfer_with_plan(
+                        sdk,
+                        store,
+                        &self.anchor_cache,
+                        None,
+                        WALLET_ID,
+                        &keys,
+                        0,
+                        &keys.default_address,
+                        NOTE,
+                        [0; 36],
+                        prover,
+                        expected_plan,
+                    )
+                    .await
+                }
+                ShieldedSpendKind::Unshield => {
+                    unshield_with_plan(
+                        sdk,
+                        store,
+                        &self.anchor_cache,
+                        None,
+                        WALLET_ID,
+                        &keys,
+                        0,
+                        &PlatformAddress::P2pkh([9; 20]),
+                        NOTE,
+                        prover,
+                        expected_plan,
+                    )
+                    .await
+                }
+                ShieldedSpendKind::Withdrawal { core_fee_per_byte } => {
+                    withdraw_with_plan(
+                        sdk,
+                        store,
+                        &self.anchor_cache,
+                        None,
+                        WALLET_ID,
+                        &keys,
+                        0,
+                        &dashcore::Address::dummy(Network::Testnet, 1),
+                        NOTE,
+                        core_fee_per_byte,
+                        prover,
+                        expected_plan,
+                    )
+                    .await
+                }
+                ShieldedSpendKind::IdentityTopUp => identity_top_up_from_pool_with_plan(
+                    sdk,
+                    store,
+                    &self.anchor_cache,
+                    None,
+                    WALLET_ID,
+                    &keys,
+                    0,
+                    Identifier::new([5; 32]),
+                    NOTE,
+                    prover,
+                    expected_plan,
+                )
+                .await
+                .map(|_| ()),
+            }
+        }
+    }
+
+    /// The network's protocol version advances while the spend fetches the recorded anchors
+    /// (the SDK learns it from that answer): every spend kind refuses before it builds, saves
+    /// activity or broadcasts, as a changed plan priced at the new version when it had a plan
+    /// and as a build error when it had none, and leaves its note unreserved.
+    #[tokio::test]
+    async fn should_refuse_a_spend_when_the_protocol_version_moved_during_the_anchor_fetch() {
+        for kind in [
+            ShieldedSpendKind::Transfer,
+            ShieldedSpendKind::Unshield,
+            ShieldedSpendKind::Withdrawal {
+                core_fee_per_byte: 1,
+            },
+            ShieldedSpendKind::IdentityTopUp,
+        ] {
+            for planned in [true, false] {
+                let case = VersionMovesDuringAnchorFetch::new(kind).await;
+                let refused = case.run(kind, planned.then_some(&case.plan.digest)).await;
+
+                assert_eq!(
+                    case.sdk.protocol_version_number(),
+                    PlatformVersion::latest().protocol_version,
+                    "the anchor fetch moved the version ({kind:?})"
+                );
+                let fresh = plan_spend(
+                    &case.sdk,
+                    &case.store,
+                    WALLET_ID,
+                    0,
+                    kind,
+                    ShieldedSpendAmount::Exact(NOTE),
+                )
+                .await
+                .expect("plans at the new version");
+                assert_fee_moved_with_version(kind, fresh.fee, case.plan.fee, &format!("{kind:?}"));
+                match (planned, &refused) {
+                    (true, Err(PlatformWalletError::ShieldedPlanChanged { fresh_selection })) => {
+                        assert_eq!(
+                            *fresh_selection, None,
+                            "a moved version quotes no selection it did not make ({kind:?})"
+                        )
+                    }
+                    (false, Err(PlatformWalletError::ShieldedBuildError(message))) => {
+                        assert!(
+                            message.contains(&start_version(kind).to_string())
+                                && message.contains(
+                                    &PlatformVersion::latest().protocol_version.to_string()
+                                ),
+                            "the build error names both versions: {message}"
+                        )
+                    }
+                    _ => panic!("{kind:?} planned={planned}: got {refused:?}"),
+                }
+                let guard = case.store.read().await;
+                assert_eq!(
+                    guard.get_unspent_notes(ID).expect("notes").len(),
+                    1,
+                    "the note is released ({kind:?})"
+                );
+                assert!(
+                    guard.get_activity_ids(ID).expect("activity").is_empty(),
+                    "no activity row ({kind:?})"
+                );
+                drop(guard);
+                let _ = std::fs::remove_file(&case.path);
+            }
+        }
+    }
+
+    /// A plan-checked spend never builds from a cached recorded-anchor set: with a warm cache
+    /// from the start version and a node that already serves the newest one, every spend kind
+    /// fetches the set, learns the new version from that answer and is refused as a changed
+    /// plan before anything is proved (the prover here panics), with its note released and no
+    /// activity row. A cache hit would have let it build at the plan's old fee.
+    #[tokio::test]
+    async fn should_fetch_the_anchor_set_for_a_plan_checked_spend_despite_a_warm_cache() {
+        use dash_sdk::dapi_grpc::platform::v0::get_shielded_anchors_request::{
+            self, GetShieldedAnchorsRequestV0,
+        };
+        use dash_sdk::dapi_grpc::platform::v0::GetShieldedAnchorsRequest;
+
+        let anchors_request = GetShieldedAnchorsRequest {
+            version: Some(get_shielded_anchors_request::Version::V0(
+                GetShieldedAnchorsRequestV0 {
+                    prove: true,
+                    token_id: None,
+                },
+            )),
+        };
+        for kind in [
+            ShieldedSpendKind::Transfer,
+            ShieldedSpendKind::Unshield,
+            ShieldedSpendKind::Withdrawal {
+                core_fee_per_byte: 1,
+            },
+            ShieldedSpendKind::IdentityTopUp,
+        ] {
+            let case = VersionMovesDuringAnchorFetch::new(kind)
+                .await
+                .with_warm_cache()
+                .await;
+            let refused = case.run(kind, Some(&case.plan.digest)).await;
+
+            assert!(
+                matches!(
+                    refused,
+                    Err(PlatformWalletError::ShieldedPlanChanged {
+                        fresh_selection: None
+                    })
+                ),
+                "{kind:?}: got {refused:?}"
+            );
+            assert_eq!(
+                (*case.sdk)
+                    .clone()
+                    .mock()
+                    .request_count(&anchors_request)
+                    .await,
+                1,
+                "the spend fetched the recorded set ({kind:?})"
+            );
+            assert_eq!(
+                case.sdk.protocol_version_number(),
+                PlatformVersion::latest().protocol_version,
+                "the fetch taught the SDK the network's version ({kind:?})"
+            );
+            let guard = case.store.read().await;
+            assert_eq!(
+                guard.get_unspent_notes(ID).expect("notes").len(),
+                1,
+                "the note is released ({kind:?})"
+            );
+            assert!(
+                guard.get_activity_ids(ID).expect("activity").is_empty(),
+                "no activity row ({kind:?})"
+            );
+            drop(guard);
+            let _ = std::fs::remove_file(&case.path);
+        }
+    }
+
+    /// When, after the spend checked the version at the anchor, the SDK learns the newer one.
+    #[derive(Clone, Copy, Debug)]
+    enum LearnsVersion {
+        /// While the proof is made, as a verified query of another task answers meanwhile.
+        WhileProving,
+        /// While the spend waits for the store to record its activity row.
+        WhileRecordingActivity,
+        /// While the proof is made, a pinned SDK verifies an answer of the newest network
+        /// version: its own version never moves, only the verified network version does.
+        VerifiedNetworkWhileProving,
+    }
+
+    /// The real prover, which first does what `when` asks of the world.
+    struct VersionMovingProver {
+        when: LearnsVersion,
+        sdk: Arc<dash_sdk::Sdk>,
+        store: Arc<RwLock<crate::wallet::shielded::file_store::FileBackedShieldedStore>>,
+        held: std::sync::Mutex<
+            Option<
+                tokio::sync::OwnedRwLockWriteGuard<
+                    crate::wallet::shielded::file_store::FileBackedShieldedStore,
+                >,
+            >,
+        >,
+        key: &'static crate::wallet::shielded::prover::CachedOrchardProver,
+    }
+
+    impl OrchardProver for VersionMovingProver {
+        fn proving_key(&self) -> &ProvingKey {
+            match self.when {
+                LearnsVersion::WhileProving => {
+                    VersionMovesDuringAnchorFetch::move_version_now(&self.sdk)
+                }
+                LearnsVersion::VerifiedNetworkWhileProving => self
+                    .sdk
+                    .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+                    .expect("a mock SDK"),
+                // The store stays locked from here, so the spend parks at the write that
+                // records its activity row.
+                LearnsVersion::WhileRecordingActivity => {
+                    *self.held.lock().expect("the lock") = Some(
+                        self.store
+                            .clone()
+                            .try_write_owned()
+                            .expect("nobody holds the store while proving"),
+                    );
+                }
+            }
+            OrchardProver::proving_key(&self.key)
+        }
+    }
+
+    /// The version check at the anchor passed, and the SDK learns the newer version later,
+    /// while the spend is proved or while its activity row is recorded: every spend kind is
+    /// refused as a changed plan priced at the new version, nothing is broadcast, and no
+    /// note stays reserved, no activity row pending and no recovery record saved.
+    #[tokio::test]
+    async fn should_refuse_a_spend_when_the_protocol_version_moved_after_the_anchor_check() {
+        let key: &'static crate::wallet::shielded::prover::CachedOrchardProver =
+            Box::leak(Box::default());
+        for when in [
+            LearnsVersion::WhileProving,
+            LearnsVersion::WhileRecordingActivity,
+        ] {
+            for kind in [
+                ShieldedSpendKind::Transfer,
+                ShieldedSpendKind::Unshield,
+                ShieldedSpendKind::Withdrawal {
+                    core_fee_per_byte: 1,
+                },
+                ShieldedSpendKind::IdentityTopUp,
+            ] {
+                let case = VersionMovesDuringAnchorFetch::serving(kind, start_version(kind)).await;
+                let prover = VersionMovingProver {
+                    when,
+                    sdk: case.sdk.clone(),
+                    store: case.store.clone(),
+                    held: std::sync::Mutex::new(None),
+                    key,
+                };
+                let mut spend = Box::pin(case.run_with(kind, Some(&case.plan.digest), &prover));
+                let refused = match when {
+                    LearnsVersion::WhileProving | LearnsVersion::VerifiedNetworkWhileProving => {
+                        spend.await
+                    }
+                    LearnsVersion::WhileRecordingActivity => {
+                        // Poll until the spend parks on the held store lock.
+                        loop {
+                            let polled = std::future::poll_fn(|cx| {
+                                std::task::Poll::Ready(spend.as_mut().poll(cx))
+                            })
+                            .await;
+                            if let std::task::Poll::Ready(done) = polled {
+                                panic!("{kind:?} was not parked on the store: {done:?}");
+                            }
+                            if prover.held.lock().expect("the lock").is_some() {
+                                break;
+                            }
+                            tokio::task::yield_now().await;
+                        }
+                        VersionMovesDuringAnchorFetch::move_version_now(&case.sdk);
+                        drop(prover.held.lock().expect("the lock").take());
+                        spend.await
+                    }
+                };
+
+                assert!(
+                    matches!(
+                        refused,
+                        Err(PlatformWalletError::ShieldedPlanChanged { .. })
+                    ),
+                    "{when:?} {kind:?} is refused as a changed plan, got {refused:?}"
+                );
+                let fresh = plan_spend(
+                    &case.sdk,
+                    &case.store,
+                    WALLET_ID,
+                    0,
+                    kind,
+                    ShieldedSpendAmount::Exact(NOTE),
+                )
+                .await
+                .expect("plans at the new version");
+                assert_fee_moved_with_version(
+                    kind,
+                    fresh.fee,
+                    case.plan.fee,
+                    &format!("{when:?} {kind:?}"),
+                );
+                match &refused {
+                    Err(PlatformWalletError::ShieldedPlanChanged { fresh_selection }) => {
+                        assert_eq!(
+                            *fresh_selection, None,
+                            "a moved version quotes no selection it did not make \
+                             ({when:?} {kind:?})"
+                        )
+                    }
+                    other => panic!("{when:?} {kind:?}: got {other:?}"),
+                }
+                let guard = case.store.read().await;
+                assert_eq!(
+                    guard.get_unspent_notes(ID).expect("notes").len(),
+                    1,
+                    "the note is released ({when:?} {kind:?})"
+                );
+                assert!(
+                    guard
+                        .get_activity(ID, 0, 10)
+                        .expect("activity")
+                        .iter()
+                        .all(|row| row.status != ShieldedActivityStatus::Pending),
+                    "no activity row reads in flight ({when:?} {kind:?})"
+                );
+                assert!(
+                    guard.pending_redrives(ID).expect("records").is_empty(),
+                    "no recovery record stays ({when:?} {kind:?})"
+                );
+                drop(guard);
+                let _ = std::fs::remove_file(&case.path);
+            }
+        }
+    }
+
+    /// What a pinned SDK's spend leaves behind when it is refused as a changed plan priced
+    /// at the newest network version: the note released, no activity row, no recovery record.
+    async fn assert_pinned_spend_refused(
+        case: &VersionMovesDuringAnchorFetch,
+        kind: ShieldedSpendKind,
+        refused: Result<(), PlatformWalletError>,
+    ) {
+        let network = PlatformVersion::latest().protocol_version;
+        let info = case.sdk.protocol_version_info();
+        assert_eq!(info.verified_version, Some(network), "{kind:?}");
+        assert_eq!(
+            case.sdk.protocol_version_number(),
+            start_version(kind),
+            "the pin held ({kind:?})"
+        );
+        let at_network = kind
+            .fee_kind()
+            .compute(SPEND_MIN_ACTIONS, PlatformVersion::latest())
+            .expect("the fee at the network version");
+        assert_fee_moved_with_version(kind, at_network, case.plan.fee, &format!("{kind:?}"));
+        match refused {
+            Err(PlatformWalletError::ShieldedPlanChanged { fresh_selection }) => assert_eq!(
+                fresh_selection, None,
+                "a moved version quotes no selection it did not make ({kind:?})"
+            ),
+            other => panic!("{kind:?}: got {other:?}"),
+        }
+        let guard = case.store.read().await;
+        assert_eq!(
+            guard.get_unspent_notes(ID).expect("notes").len(),
+            1,
+            "the note is released ({kind:?})"
+        );
+        assert!(
+            guard
+                .get_activity(ID, 0, 10)
+                .expect("activity")
+                .iter()
+                .all(|row| row.status != ShieldedActivityStatus::Pending),
+            "no activity row reads in flight ({kind:?})"
+        );
+        assert!(
+            guard.pending_redrives(ID).expect("records").is_empty(),
+            "no recovery record ({kind:?})"
+        );
+    }
+
+    const EVERY_SPEND_KIND: [ShieldedSpendKind; 4] = [
+        ShieldedSpendKind::Transfer,
+        ShieldedSpendKind::Unshield,
+        ShieldedSpendKind::Withdrawal {
+            core_fee_per_byte: 1,
+        },
+        ShieldedSpendKind::IdentityTopUp,
+    ];
+
+    /// The SDK is pinned to the kind's start version and has verified an answer of the newest
+    /// network version: its operation version stays put, so only the verified network version shows the plan was
+    /// priced at a version the network no longer applies. Every spend kind is refused before
+    /// it builds.
+    #[tokio::test]
+    async fn should_refuse_a_pinned_sdk_spend_whose_verified_network_version_differs() {
+        for kind in EVERY_SPEND_KIND {
+            let case =
+                VersionMovesDuringAnchorFetch::serving_pinned(kind, start_version(kind)).await;
+            // The plan was made before the SDK verified anything newer.
+            case.sdk
+                .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+                .expect("a mock SDK");
+
+            let refused = case.run(kind, Some(&case.plan.digest)).await;
+
+            assert_pinned_spend_refused(&case, kind, refused).await;
+            let _ = std::fs::remove_file(&case.path);
+        }
+    }
+
+    /// The same, learned after the check at the anchor passed: while the spend is proved.
+    #[tokio::test]
+    async fn should_refuse_a_pinned_sdk_spend_when_the_network_version_is_verified_while_proving() {
+        let key: &'static crate::wallet::shielded::prover::CachedOrchardProver =
+            Box::leak(Box::default());
+        for kind in EVERY_SPEND_KIND {
+            let case =
+                VersionMovesDuringAnchorFetch::serving_pinned(kind, start_version(kind)).await;
+            let prover = VersionMovingProver {
+                when: LearnsVersion::VerifiedNetworkWhileProving,
+                sdk: case.sdk.clone(),
+                store: case.store.clone(),
+                held: std::sync::Mutex::new(None),
+                key,
+            };
+
+            let refused = case.run_with(kind, Some(&case.plan.digest), &prover).await;
+
+            assert_pinned_spend_refused(&case, kind, refused).await;
+            let _ = std::fs::remove_file(&case.path);
+        }
+    }
+
+    /// A pinned SDK that already verified a different network version plans nothing: the fee
+    /// would be priced at a version the network does not apply, and the pin is not overridden.
+    #[tokio::test]
+    async fn should_refuse_to_plan_with_a_pinned_sdk_whose_verified_network_version_differs() {
+        let network = PlatformVersion::latest().protocol_version;
+        let case =
+            VersionMovesDuringAnchorFetch::serving_pinned(ShieldedSpendKind::Unshield, 13).await;
+        case.sdk
+            .mock_verified_protocol_version(network)
+            .expect("a mock SDK");
+
+        let planned = plan_spend(
+            &case.sdk,
+            &case.store,
+            WALLET_ID,
+            0,
+            ShieldedSpendKind::Unshield,
+            ShieldedSpendAmount::Exact(NOTE),
+        )
+        .await;
+
+        assert!(
+            matches!(&planned, Err(PlatformWalletError::ShieldedBuildError(message))
+                if message.contains("13") && message.contains(&network.to_string())),
+            "got {planned:?}"
+        );
+        let _ = std::fs::remove_file(&case.path);
+    }
+
+    /// A network on a protocol version this SDK has no tables for plans nothing, and says so
+    /// with its own error rather than a build error, so a host can ask for an app update.
+    #[tokio::test]
+    async fn should_refuse_to_plan_when_the_verified_network_version_is_unsupported() {
+        let unsupported = PlatformVersion::latest().protocol_version + 1;
+        let case =
+            VersionMovesDuringAnchorFetch::serving_pinned(ShieldedSpendKind::Unshield, 13).await;
+        case.sdk
+            .mock_verified_protocol_version(unsupported)
+            .expect("a mock SDK");
+
+        let planned = plan_spend(
+            &case.sdk,
+            &case.store,
+            WALLET_ID,
+            0,
+            ShieldedSpendKind::Unshield,
+            ShieldedSpendAmount::Exact(NOTE),
+        )
+        .await;
+
+        assert!(
+            matches!(
+                &planned,
+                Err(PlatformWalletError::NetworkProtocolVersionUnsupported {
+                    network,
+                    latest_supported,
+                }) if *network == unsupported
+                    && *latest_supported == PlatformVersion::latest().protocol_version
+            ),
+            "got {planned:?}"
+        );
+        let _ = std::fs::remove_file(&case.path);
+    }
+
+    /// The network version another task verifies while the plan's store read is suspended is
+    /// not planned around: the plan would price a fee at the pinned version that the network
+    /// does not apply, which the host would display and confirm but could never use.
+    #[tokio::test]
+    async fn should_refuse_to_plan_when_the_network_version_is_verified_during_the_store_read() {
+        use std::task::{Context, Poll, Waker};
+
+        let network = PlatformVersion::latest().protocol_version;
+        let case =
+            VersionMovesDuringAnchorFetch::serving_pinned(ShieldedSpendKind::Unshield, 13).await;
+        // Hold the store so that the planner suspends at its read.
+        let held = case.store.write().await;
+        let mut planning = Box::pin(plan_spend(
+            &case.sdk,
+            &case.store,
+            WALLET_ID,
+            0,
+            ShieldedSpendKind::Unshield,
+            ShieldedSpendAmount::Exact(NOTE),
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(
+            planning.as_mut().poll(&mut cx).is_pending(),
+            "planning waits for the store"
+        );
+        // Another task verifies a newer protocol version meanwhile.
+        case.sdk
+            .mock_verified_protocol_version(network)
+            .expect("a mock SDK");
+        drop(held);
+
+        let Poll::Ready(planned) = planning.as_mut().poll(&mut cx) else {
+            panic!("planning finishes once the store is free");
+        };
+        assert!(
+            matches!(&planned, Err(PlatformWalletError::ShieldedBuildError(message))
+                if message.contains("13") && message.contains(&network.to_string())),
+            "got {planned:?}"
+        );
+        let _ = std::fs::remove_file(&case.path);
+    }
+
+    /// The network runs a protocol version this SDK has no tables for: the spend cannot be
+    /// priced at it, so it is refused with its own error, planned or not.
+    #[tokio::test]
+    async fn should_refuse_a_spend_when_the_verified_network_version_is_unsupported() {
+        let unsupported = PlatformVersion::latest().protocol_version + 1;
+        for planned in [true, false] {
+            let case =
+                VersionMovesDuringAnchorFetch::serving_pinned(ShieldedSpendKind::Unshield, 13)
+                    .await;
+            case.sdk
+                .mock_verified_protocol_version(unsupported)
+                .expect("a mock SDK");
+
+            let refused = case
+                .run(
+                    ShieldedSpendKind::Unshield,
+                    planned.then_some(&case.plan.digest),
+                )
+                .await;
+
+            assert!(
+                matches!(
+                    &refused,
+                    Err(PlatformWalletError::NetworkProtocolVersionUnsupported {
+                        network,
+                        latest_supported,
+                    }) if *network == unsupported
+                        && *latest_supported == PlatformVersion::latest().protocol_version
+                ),
+                "planned={planned}: got {refused:?}"
+            );
+            assert_eq!(
+                case.store
+                    .read()
+                    .await
+                    .get_unspent_notes(ID)
+                    .expect("notes")
+                    .len(),
+                1,
+                "the note is released"
+            );
+            let _ = std::fs::remove_file(&case.path);
+        }
+    }
+
+    /// A network version this SDK has no tables for, verified before the spend starts, refuses
+    /// every spend kind, planned or not, before it takes the store lock to reserve notes, so
+    /// before it reserves any note or fetches an anchor: the spend finishes while the test
+    /// holds the store.
+    #[tokio::test]
+    async fn should_refuse_every_spend_before_reserving_when_the_verified_network_version_is_unsupported(
+    ) {
+        use std::task::{Context, Poll, Waker};
+
+        let unsupported = PlatformVersion::latest().protocol_version + 1;
+        for kind in EVERY_SPEND_KIND {
+            for planned in [true, false] {
+                let case =
+                    VersionMovesDuringAnchorFetch::serving_pinned(kind, start_version(kind)).await;
+                case.sdk
+                    .mock_verified_protocol_version(unsupported)
+                    .expect("a mock SDK");
+                // Hold the store: a spend that tries to reserve a note waits here.
+                let held = case.store.read().await;
+
+                let mut spend = Box::pin(case.run(kind, planned.then_some(&case.plan.digest)));
+                let Poll::Ready(refused) =
+                    spend.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+                else {
+                    panic!("{kind:?} planned={planned} waited for the store to reserve notes");
+                };
+
+                assert!(
+                    matches!(
+                        &refused,
+                        Err(PlatformWalletError::NetworkProtocolVersionUnsupported {
+                            network,
+                            latest_supported,
+                        }) if *network == unsupported
+                            && *latest_supported == PlatformVersion::latest().protocol_version
+                    ),
+                    "{kind:?} planned={planned}: got {refused:?}"
+                );
+                assert_eq!(
+                    held.get_unspent_notes(ID).expect("notes").len(),
+                    1,
+                    "nothing reserved ({kind:?} planned={planned})"
+                );
+                drop(spend);
+                drop(held);
+                let _ = std::fs::remove_file(&case.path);
+            }
+        }
+    }
+
+    /// A network version this SDK has no tables for, verified by another task while a spend
+    /// waits for the store lock to reserve its notes, refuses every spend kind, planned or not,
+    /// once the lock is held: nothing is selected at the old tables or reserved, and the host
+    /// gets the app-update signal without an anchor request.
+    #[tokio::test]
+    async fn should_refuse_every_spend_when_the_network_version_turns_unsupported_while_it_waits_for_the_store(
+    ) {
+        use std::task::{Context, Poll, Waker};
+
+        let unsupported = PlatformVersion::latest().protocol_version + 1;
+        for kind in EVERY_SPEND_KIND {
+            for planned in [true, false] {
+                let case =
+                    VersionMovesDuringAnchorFetch::serving_pinned(kind, start_version(kind)).await;
+                // Hold the store: the spend passes its early gate and waits for the lock.
+                let held = case.store.read().await;
+                let mut spend = Box::pin(case.run(kind, planned.then_some(&case.plan.digest)));
+                let mut cx = Context::from_waker(Waker::noop());
+                assert!(
+                    spend.as_mut().poll(&mut cx).is_pending(),
+                    "{kind:?} planned={planned} waits for the store"
+                );
+                case.sdk
+                    .mock_verified_protocol_version(unsupported)
+                    .expect("a mock SDK");
+                drop(held);
+
+                let Poll::Ready(refused) = spend.as_mut().poll(&mut cx) else {
+                    panic!("{kind:?} planned={planned} went on to the anchor fetch");
+                };
+                assert!(
+                    matches!(
+                        &refused,
+                        Err(PlatformWalletError::NetworkProtocolVersionUnsupported { network, .. })
+                            if *network == unsupported
+                    ),
+                    "{kind:?} planned={planned}: got {refused:?}"
+                );
+                drop(spend);
+                assert_eq!(
+                    case.store
+                        .read()
+                        .await
+                        .get_unspent_notes(ID)
+                        .expect("notes")
+                        .len(),
+                    1,
+                    "nothing reserved ({kind:?} planned={planned})"
+                );
+                let _ = std::fs::remove_file(&case.path);
+            }
+        }
+    }
+
+    /// A spend whose verified network version this SDK has no tables for is refused as
+    /// unsupported before any check priced at the SDK's own version: a withdrawal amount out of
+    /// range at the SDK's version would otherwise be reported for a version the network does not
+    /// run. The SDK's own protocol gate on a transition (an identity top-up the SDK's version does
+    /// not activate) runs first and keeps its own not-sent refusal.
+    #[tokio::test]
+    async fn should_refuse_an_unsupported_network_version_before_any_check_priced_at_the_sdk_version(
+    ) {
+        let unsupported = PlatformVersion::latest().protocol_version + 1;
+        let is_unsupported = |result: &Result<(), PlatformWalletError>| {
+            matches!(
+                result,
+                Err(PlatformWalletError::NetworkProtocolVersionUnsupported { network, .. })
+                    if *network == unsupported
+            )
+        };
+        async fn withdraw_one_credit(
+            case: &VersionMovesDuringAnchorFetch,
+            plan: Option<&[u8; 32]>,
+        ) -> Result<(), PlatformWalletError> {
+            let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, 0).expect("keys");
+            withdraw_with_plan(
+                &case.sdk,
+                &case.store,
+                &RecordedAnchorCache::with_ttl(std::time::Duration::ZERO),
+                None,
+                WALLET_ID,
+                &keys,
+                0,
+                &dashcore::Address::dummy(Network::Testnet, 1),
+                1,
+                1,
+                &UnreachableProver,
+                plan,
+            )
+            .await
+        }
+        let withdrawal = ShieldedSpendKind::Withdrawal {
+            core_fee_per_byte: 1,
+        };
+
+        for planned in [true, false] {
+            // A one-credit withdrawal is out of range at the SDK's version...
+            let case = VersionMovesDuringAnchorFetch::serving_pinned(
+                withdrawal,
+                start_version(withdrawal),
+            )
+            .await;
+            let digest = planned.then_some(case.plan.digest);
+            let out_of_range = withdraw_one_credit(&case, digest.as_ref()).await;
+            assert!(
+                matches!(
+                    out_of_range,
+                    Err(PlatformWalletError::ShieldedWithdrawalAmountOutOfRange { .. })
+                ),
+                "planned={planned}: got {out_of_range:?}"
+            );
+            // ...but with an unsupported verified network version it is refused as that.
+            case.sdk
+                .mock_verified_protocol_version(unsupported)
+                .expect("a mock SDK");
+            let refused = withdraw_one_credit(&case, digest.as_ref()).await;
+            assert!(
+                is_unsupported(&refused),
+                "planned={planned}: got {refused:?}"
+            );
+            let _ = std::fs::remove_file(&case.path);
+
+            // An identity top-up is not active at 13, the SDK's pinned version: the SDK's own
+            // protocol gate refuses it first, before anything is reserved, with or without an
+            // unsupported verified network version.
+            let case =
+                VersionMovesDuringAnchorFetch::serving_pinned(ShieldedSpendKind::Transfer, 13)
+                    .await;
+            let digest = planned.then_some(case.plan.digest);
+            let is_not_active = |result: &Result<(), PlatformWalletError>| {
+                matches!(
+                    result,
+                    Err(PlatformWalletError::Sdk(
+                        dash_sdk::Error::ProtocolVersionNotActive { .. }
+                    ))
+                )
+            };
+            let inactive = case
+                .run(ShieldedSpendKind::IdentityTopUp, digest.as_ref())
+                .await;
+            assert!(
+                is_not_active(&inactive),
+                "planned={planned}: got {inactive:?}"
+            );
+            assert_eq!(
+                case.store
+                    .read()
+                    .await
+                    .get_unspent_notes(ID)
+                    .expect("notes")
+                    .len(),
+                1,
+                "nothing reserved (planned={planned})"
+            );
+            case.sdk
+                .mock_verified_protocol_version(unsupported)
+                .expect("a mock SDK");
+            let refused = case
+                .run(ShieldedSpendKind::IdentityTopUp, digest.as_ref())
+                .await;
+            assert!(
+                is_not_active(&refused),
+                "planned={planned}: got {refused:?}"
+            );
+            assert_eq!(
+                case.store
+                    .read()
+                    .await
+                    .get_unspent_notes(ID)
+                    .expect("notes")
+                    .len(),
+                1,
+                "nothing reserved (planned={planned})"
+            );
+            let _ = std::fs::remove_file(&case.path);
+
+            // A top-up the SDK's gate lets through (active at the SDK's version) is still
+            // refused as unsupported once the verified network version has no tables here.
+            let case = VersionMovesDuringAnchorFetch::serving_pinned(
+                ShieldedSpendKind::IdentityTopUp,
+                start_version(ShieldedSpendKind::IdentityTopUp),
+            )
+            .await;
+            let digest = planned.then_some(case.plan.digest);
+            case.sdk
+                .mock_verified_protocol_version(unsupported)
+                .expect("a mock SDK");
+            let refused = case
+                .run(ShieldedSpendKind::IdentityTopUp, digest.as_ref())
+                .await;
+            assert!(
+                is_unsupported(&refused),
+                "planned={planned}: got {refused:?}"
+            );
+            let _ = std::fs::remove_file(&case.path);
+        }
     }
 }
 
@@ -11269,6 +14905,8 @@ mod token_shielded_transfer_tests {
             &mut reservation,
             &placeholder_transfer(),
             TOKEN_SHIELDED_TRANSFER_OPERATION,
+            None,
+            || Ok(()),
             move || std::future::ready(outcome),
         )
         .await;
@@ -11524,6 +15162,55 @@ mod token_shielded_transfer_tests {
                 .await
                 .expect("a preview");
         assert_eq!(preview.fee, kind.fee(2, 2, latest).expect("fee"));
+        assert_nothing_held(&store, 1).await;
+    }
+
+    /// A preview through an SDK sends nothing, so a refusal whose variant is
+    /// otherwise classed possibly sent (a zero amount) reports `NotSent` with
+    /// its diagnostic kept, and a refusal already `NotSent` is unchanged.
+    #[tokio::test]
+    async fn should_class_every_token_spend_preview_refusal_as_never_sent() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = store_with(&dir, &[credit_note(1, 0)], &[token_note(10, 0)]).await;
+        let latest = PlatformVersion::latest();
+        let sdk = SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_version(latest)
+            .build()
+            .expect("mock sdk");
+        sdk.mock_verified_protocol_version(latest.protocol_version)
+            .expect("a mock SDK");
+        let kind = TokenPoolSpendKind::Unshield;
+
+        let zero = token_pool_spend_preview_for(&sdk, &store, subwallet(), token_id(), kind, 0)
+            .await
+            .expect_err("a zero amount is refused");
+        assert!(
+            matches!(
+                zero.dispatched_source(),
+                PlatformWalletError::ShieldedBuildError(_)
+            ),
+            "got {zero:?}"
+        );
+        assert_eq!(
+            zero.payment_delivery(),
+            crate::error::PaymentDelivery::NotSent
+        );
+
+        let short = token_pool_spend_preview_for(&sdk, &store, subwallet(), token_id(), kind, 5)
+            .await
+            .expect_err("one credit cannot pay the fee");
+        assert!(
+            matches!(
+                short,
+                PlatformWalletError::ShieldedInsufficientBalance { .. }
+            ),
+            "got {short:?}"
+        );
+        assert_eq!(
+            short.payment_delivery(),
+            crate::error::PaymentDelivery::NotSent
+        );
         assert_nothing_held(&store, 1).await;
     }
 

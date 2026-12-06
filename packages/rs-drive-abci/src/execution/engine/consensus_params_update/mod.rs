@@ -650,11 +650,10 @@ mod evidence_policy_tests {
         }
     }
 
-    /// Protocol version 16 keeps protocol version 15's evidence policy and raises Tenderdash
-    /// to consensus version 3, which recovers each block's random beacon from its prevotes and
-    /// calls `ApplyBlockRandomness`: the direct upgrade moves the app and consensus versions.
+    /// Protocol version 16 keeps protocol version 15's evidence policy and Tenderdash
+    /// consensus version: the direct upgrade moves the app version alone.
     #[test]
-    fn should_raise_tenderdash_to_consensus_version_3_from_protocol_version_15_to_16() {
+    fn should_move_only_the_app_version_from_protocol_version_15_to_16() {
         let v15 = PlatformVersion::get(15).unwrap();
         let v16 = PlatformVersion::get(16).unwrap();
         for network in [
@@ -669,6 +668,29 @@ mod evidence_policy_tests {
             assert!(response.evidence.is_none(), "{network:?}: {response:?}");
             let version = response.version.expect("version update");
             assert_eq!(version.app_version, 16);
+            assert_eq!(version.consensus_version, 2);
+        }
+    }
+
+    /// Protocol version 17 keeps protocol version 16's evidence policy and raises Tenderdash
+    /// to consensus version 3, which recovers each block's random beacon from its prevotes and
+    /// calls `ApplyBlockRandomness`: the direct upgrade moves the app and consensus versions.
+    #[test]
+    fn should_raise_tenderdash_to_consensus_version_3_from_protocol_version_16_to_17() {
+        let v16 = PlatformVersion::get(16).unwrap();
+        let v17 = PlatformVersion::get(17).unwrap();
+        for network in [
+            Network::Mainnet,
+            Network::Testnet,
+            Network::Regtest,
+            Network::Devnet,
+        ] {
+            let response = consensus_params_update(network, v16, v17, &epoch_info(true, 20))
+                .unwrap()
+                .expect("upgrade update");
+            assert!(response.evidence.is_none(), "{network:?}: {response:?}");
+            let version = response.version.expect("version update");
+            assert_eq!(version.app_version, 17);
             assert_eq!(version.consensus_version, 3);
         }
     }

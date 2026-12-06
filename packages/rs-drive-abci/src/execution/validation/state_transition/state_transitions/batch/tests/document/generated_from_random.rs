@@ -1,9 +1,9 @@
-//! End-to-end coverage for `generatedFrom` with `sys.random.uniform` (protocol version 16): an
+//! End-to-end coverage for `generatedFrom` with `sys.random.uniform` (protocol version 17): an
 //! integer property the platform writes with a placeholder, its range's minimum, when the
 //! document is created, and draws from the block's random beacon once the block's transitions
 //! are accepted (`Drive::draw_random_document_properties`). A client leaves the property out
 //! and takes the drawn value from the proof of its own transition; one that sends a value is
-//! refused, and a replace keeps the drawn value. The block that switches to protocol version 16
+//! refused, and a replace keeps the drawn value. The block that switches to protocol version 17
 //! receives no random beacon, so it refuses a create of such a type, which the next block
 //! accepts.
 
@@ -54,7 +54,7 @@ mod generated_from_random_tests {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 100,
-                    "generatedFrom": { "function": "sys.random.uniform" },
+                    "generatedFrom": { "function": "sys.random.uniform", "params": [] },
                     "position": 1
                 },
                 "note": { "type": "string", "maxLength": 32, "position": 2 }
@@ -491,21 +491,21 @@ mod generated_from_random_tests {
         assert_eq!(rarity_of(&fixture.stored_cards()[0]), Some(rarity));
     }
 
-    /// The block that switches to protocol version 16 still runs under Tenderdash consensus
+    /// The block that switches to protocol version 17 still runs under Tenderdash consensus
     /// version 2, which sends it no random beacon, so nothing would draw the rarity there and
     /// the card would keep its placeholder: the create is refused unpaid, before anything is
     /// written, and the same create is accepted in the next block, which receives a beacon.
     #[tokio::test]
-    async fn should_refuse_a_random_document_in_the_block_switching_to_protocol_version_15_and_accept_it_in_the_next(
+    async fn should_refuse_a_random_document_in_the_block_switching_to_protocol_version_17_and_accept_it_in_the_next(
     ) {
         let mut fixture = CardFixture::new();
         let transition = fixture
             .create_transition(CardFixture::card_data(None, None), 4)
             .await;
 
-        // The state of the block that switches from protocol version 15
+        // The state of the block that switches from protocol version 16
         let mut switching_block_state = PlatformState::clone(&fixture.platform.state.load());
-        switching_block_state.set_switched_from_protocol_version(Some(14));
+        switching_block_state.set_switched_from_protocol_version(Some(16));
         let result = fixture.process_in_block(&transition, &switching_block_state);
         let StateTransitionExecutionResult::UnpaidConsensusError(error) = result else {
             panic!("expected the create to be refused unpaid, got {result:?}");
@@ -513,7 +513,7 @@ mod generated_from_random_tests {
         assert_matches!(
             error,
             ConsensusError::BasicError(BasicError::RandomBeaconUnavailableError(e))
-                if e.protocol_version() == 16
+                if e.protocol_version() == 17
         );
         assert!(fixture.stored_cards().is_empty());
 

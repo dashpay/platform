@@ -803,7 +803,7 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
                                     .expect("expected document type");
                                 let serialized_document = serialized_document.unwrap();
 
-                                // A random transfer or mint (protocol version 16) writes its
+                                // A random transfer or mint (protocol version 17) writes its
                                 // history holding the range's minimum, and the block's
                                 // settlement rewrites the amount to the one drawn, which the
                                 // committed state proves: it must lie in the range
@@ -1040,6 +1040,18 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
                             )
                             .expect("expected to verify the masternode yes/no vote");
                             (root_hash, maybe_vote.map(Vote::YesNoVote))
+                        }
+                        ResolvedVote::EmergencySwitchVote(emergency_switch_vote) => {
+                            let (root_hash, maybe_vote) =
+                                Drive::verify_masternode_emergency_switch_vote(
+                                    &response_proof.grovedb_proof,
+                                    masternode_vote_action.pro_tx_hash().into_buffer(),
+                                    &(*emergency_switch_vote).into(),
+                                    false,
+                                    platform_version,
+                                )
+                                .expect("expected to verify the vote on an emergency switch");
+                            (root_hash, maybe_vote.map(Vote::EmergencySwitchVote))
                         }
                     };
 
@@ -1439,7 +1451,7 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
 }
 
 /// A `sys.random` property is drawn from the block's random beacon once the block's transitions
-/// ran (protocol version 16), so the create action this harness rebuilds holds the placeholder,
+/// ran (protocol version 17), so the create action this harness rebuilds holds the placeholder,
 /// the range's minimum, where the proved document holds the drawn value. Checks that the drawn
 /// value lies in the property's range and takes it into `expected`.
 fn adopt_drawn_random_properties(

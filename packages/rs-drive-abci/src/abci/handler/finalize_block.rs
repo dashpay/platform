@@ -172,12 +172,12 @@ where
 
     // A block that receives a random beacon (the gate the batch transformer applies: its
     // protocol version under the Tenderdash consensus version it runs under draws random
-    // values, from protocol version 16 on) must commit the state after its draws, so its commit
+    // values, from protocol version 17 on) must commit the state after its draws, so its commit
     // must carry both the beacon and the app hash the precommits sign. Without the beacon the
     // block would commit its placeholders and escrowed maximums, and without the app hash
     // nothing would check the state it commits against the block id the commit signs. Such a
     // commit is refused before anything is applied. The block that switches to protocol version
-    // 16 still runs under consensus version 2, and its commit carries neither.
+    // 17 still runs under consensus version 2, and its commit carries neither.
     let receives_random_beacon = block_execution_context
         .block_platform_state()
         .tenderdash_consensus_platform_version()?
@@ -206,7 +206,7 @@ where
         .into());
     }
 
-    // The commit's random beacon (Tenderdash consensus version 3, protocol version 16), unless
+    // The commit's random beacon (Tenderdash consensus version 3, protocol version 17), unless
     // this node applied it already when it voted in the commit round. A node finalizing a block
     // it did not vote on (block sync, replay, a node that was not voting), or that it had to
     // execute again above, applies it now in the block's transaction, so it commits the state
@@ -471,6 +471,7 @@ mod tests {
     use dpp::block::block_info::BlockInfo;
     use dpp::prelude::DataContract;
     use dpp::version::PlatformVersion;
+    use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchStatus};
     use drive::drive::tokens::settle_random_token_amounts::RandomTokenRequest;
     use drive::grovedb::Transaction;
     use std::sync::{Arc, Mutex, RwLock};
@@ -734,7 +735,7 @@ mod tests {
     }
 
     /// Gives `request` the commit of a block that receives a random beacon (protocol version
-    /// 16 on): the beacon, and `app_hash`, the state after the block's draws, which the state
+    /// 17 on): the beacon, and `app_hash`, the state after the block's draws, which the state
     /// id of its block id binds.
     fn commit_the_random_beacon(request: &mut proto::RequestFinalizeBlock, app_hash: [u8; 32]) {
         let state_id = signed_state_id(request, &app_hash);
@@ -1100,6 +1101,41 @@ mod tests {
         let response =
             finalize_real_block(&platform, &app, 2, first_time + 1_000, Some(first_time))
                 .expect("finalize block");
+        assert!(response.propose_next_block_immediately);
+
+        // The emergency switch that stops transfers to Core is off: the next block signs
+        // nothing, so the transaction that still waits is no reason to hurry.
+        let running = PlatformState::clone(&platform.state.load());
+        let mut stopped = running.clone();
+        stopped.set_emergency_switch_status(
+            EmergencySwitch::StopTransfersToCore,
+            EmergencySwitchStatus::default()
+                .advance(3, 4, first_time + 1_000, platform_version)
+                .expect("advances"),
+        );
+        platform.state.store(Arc::new(stopped));
+        let response = finalize_real_block(
+            &platform,
+            &app,
+            3,
+            first_time + 2_000,
+            Some(first_time + 1_000),
+        )
+        .expect("finalize block");
+        assert!(!response.propose_next_block_immediately);
+
+        // Without the switch the same queue asks for the next block again.
+        let mut resumed = PlatformState::clone(&platform.state.load());
+        resumed.set_emergency_switch_statuses(Default::default());
+        platform.state.store(Arc::new(resumed));
+        let response = finalize_real_block(
+            &platform,
+            &app,
+            4,
+            first_time + 3_000,
+            Some(first_time + 2_000),
+        )
+        .expect("finalize block");
         assert!(response.propose_next_block_immediately);
     }
 

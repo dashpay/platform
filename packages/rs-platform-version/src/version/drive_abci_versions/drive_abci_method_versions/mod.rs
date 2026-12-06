@@ -4,6 +4,7 @@ pub mod v1;
 pub mod v10;
 pub mod v11;
 pub mod v12;
+pub mod v13;
 pub mod v2;
 pub mod v3;
 pub mod v4;
@@ -169,7 +170,7 @@ pub struct DriveAbciBlockEndMethodVersions {
     pub record_token_shielded_pool_anchors: OptionalFeatureVersion,
     /// Fills a block's `sys.random` document properties and settles its random token amounts
     /// from the block's random beacon, which Tenderdash hands over in `ApplyBlockRandomness`
-    /// once the block's prevotes combine into it. `None` before protocol version 16, whose
+    /// once the block's prevotes combine into it. `None` before protocol version 17, whose
     /// Tenderdash consensus version 3 is the first to send a beacon; a block then collects no
     /// random requests and applies none.
     pub apply_random_beacon: OptionalFeatureVersion,
@@ -192,6 +193,10 @@ pub struct DriveAbciVotingMethodVersions {
     pub keep_record_of_finished_yes_no_vote_poll: OptionalFeatureVersion,
     pub clean_up_after_yes_no_vote_polls_end: OptionalFeatureVersion,
     pub on_yes_no_vote_poll_finished: OptionalFeatureVersion,
+    /// Advances every emergency switch from the share of the evonodes that flipped it, once per
+    /// block, before the block's withdrawal steps and state transitions. `None` (not active)
+    /// before protocol version 16.
+    pub evaluate_emergency_switches: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

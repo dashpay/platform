@@ -93,7 +93,7 @@ mod tests {
     }
 
     #[test]
-    fn should_refuse_a_protocol_version_before_15() {
+    fn should_refuse_a_protocol_version_before_17() {
         let platform = TestPlatformBuilder::new()
             .with_latest_protocol_version()
             .build_with_mock_rpc()
@@ -105,11 +105,11 @@ mod tests {
             &BlockRandomRequests::default(),
             &BlockInfo::default(),
             &transaction,
-            PlatformVersion::get(15).expect("protocol version 15"),
+            PlatformVersion::get(16).expect("protocol version 16"),
         );
         assert!(
             result.is_err(),
-            "the step is not active before protocol version 16"
+            "the step is not active before protocol version 17"
         );
     }
 }

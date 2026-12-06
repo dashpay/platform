@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.wallet
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,6 +23,7 @@ import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
+import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.DashpayNative
 import org.dashfoundation.dashsdk.ffi.DpnsMarketplaceNative
 import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
@@ -37,8 +39,10 @@ import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
 import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
 import org.dashfoundation.dashsdk.persistence.hexToByteArray
+import org.dashfoundation.dashsdk.persistence.logReference
 import org.dashfoundation.dashsdk.persistence.toBase58String
 import org.dashfoundation.dashsdk.persistence.toHex
+import org.dashfoundation.dashsdk.persistence.txoReconcileOrNull
 import org.json.JSONArray
 import org.dashfoundation.dashsdk.security.BiometricGate
 import org.dashfoundation.dashsdk.security.IdentityKeyPrivateKeyDeriver
@@ -310,7 +314,14 @@ class PlatformWalletManager(
         extraBufferCapacity = 256,
     )
 
-    /** Hot stream of Rust-owned sync events for the services to reduce. */
+    /**
+     * Hot stream of Rust-owned sync events for the services to reduce.
+     *
+     * A collector that runs inline on emission (for example on
+     * `Dispatchers.Unconfined`) runs on the native callback thread, so it
+     * must close this manager with [closeSuspending], never the blocking
+     * [close]; see [syncPlatformAddressNow].
+     */
     val syncEvents: SharedFlow<WalletSyncEvent> = _syncEvents.asSharedFlow()
 
     private val _shieldedBalances =
@@ -1374,6 +1385,12 @@ class PlatformWalletManager(
         _wallets.value[key]?.let { runCatching { it.close() } }
         _wallets.update { it - key }
         _dashPayUnlockStatus.update { it - key }
+        // A TXO-store reconcile in flight for any wallet stops at its next
+        // page or store step (each re-checks under the callback gate, so
+        // none writes after the cascade below). Coarse on purpose — the
+        // cadence re-runs the others. The native removal above already
+        // forgot the wallet's reconcile cadence and place.
+        txoReconcileEpoch.incrementAndGet()
 
         // 3. Snapshot → atomic secret delete → Room cascade, with both
         //    persistence callbacks and app-side key writers excluded.
@@ -1658,6 +1675,55 @@ class PlatformWalletManager(
     }
 
     /**
+     * Run one platform-address sync pass across all registered wallets now —
+     * port of Swift's `syncPlatformAddressNow()`
+     * (`PlatformWalletManagerAddressSync.swift`). Independent of the
+     * background loop: it never starts or stops it, so it is safe to call
+     * while the loop runs. Returns once the pass ends (network-bound,
+     * seconds); returns without doing anything when a pass is already in
+     * flight. Per-wallet failures do not throw; they arrive on [syncEvents]
+     * like the loop's, and the pass updates [lastPlatformAddressSyncUnixSeconds].
+     *
+     * Cancelling the caller does not interrupt a pass already started in
+     * native code; it finishes in the background.
+     *
+     * Do not call the blocking [close] from a [syncEvents] collector that
+     * runs inline on the event (for example one on `Dispatchers.Unconfined`).
+     * The pass's events are delivered while this call still holds the
+     * native manager registry, and [close] blocks that delivery until
+     * native teardown can take the registry, so neither returns. Use
+     * [closeSuspending] there instead: it suspends before the native
+     * teardown, so the event delivery returns and the pass can finish.
+     *
+     * @throws org.dashfoundation.dashsdk.errors.DashSdkError on a native failure
+     *   (for example after [close]).
+     */
+    suspend fun syncPlatformAddressNow() = withContext(Dispatchers.IO) {
+        mapNativeErrors { WalletManagerNative.platformAddressSyncNow(managerHandle) }
+    }
+
+    /**
+     * Whether a platform-address sync pass is in flight right now (from the
+     * loop or [syncPlatformAddressNow]) — port of Swift's
+     * `isPlatformAddressSyncing()` (`PlatformWalletManagerAddressSync.swift`).
+     * Distinct from
+     * [isPlatformAddressSyncRunning], which reports whether the loop is alive.
+     */
+    suspend fun isPlatformAddressSyncing(): Boolean = withContext(Dispatchers.IO) {
+        mapNativeErrors { WalletManagerNative.platformAddressSyncIsSyncing(managerHandle) }
+    }
+
+    /**
+     * Unix seconds of the last completed platform-address sync pass, or 0
+     * when none has run on this manager — port of Swift's
+     * `lastPlatformAddressSyncUnixSeconds()`
+     * (`PlatformWalletManagerAddressSync.swift`).
+     */
+    suspend fun lastPlatformAddressSyncUnixSeconds(): Long = withContext(Dispatchers.IO) {
+        mapNativeErrors { WalletManagerNative.platformAddressSyncLastSyncUnixSeconds(managerHandle) }
+    }
+
+    /**
      * Whether the native manager has frozen its durable sync watermark this
      * session (dashpay/platform#4069). `true` means the wallet-event adapter
      * had a persistence `store()` rejected — the one remaining fault trigger;
@@ -1697,6 +1763,242 @@ class PlatformWalletManager(
      */
     suspend fun accountBalances(walletId: ByteArray): String? = withContext(Dispatchers.IO) {
         mapNativeErrors { DashpayNative.walletManagerAccountBalances(managerHandle, walletId) }
+    }
+
+    /**
+     * Reconcile the Room `txos` mirror of [walletId] against the engine,
+     * once the SPV scan has reached a trustworthy steady state — the Kotlin
+     * port of Swift's `reconcileCoreTxoStore(for:)` (dashpay/platform#4638
+     * Part 2). The mirror is what the engine is restored from at every
+     * launch, so this inserts engine coins the store lacks and marks spent
+     * the rows the engine proves spent; it never deletes a row, never
+     * un-marks one, and never acts on absence. See
+     * [PlatformWalletPersistenceHandler.reconcileTxos] for the passes.
+     *
+     * Whether the run may start is the native start gate's decision
+     * ([WalletManagerNative.walletManagerTxoReconcileBegin], backed by
+     * `platform_wallet::manager::txo_reconcile`): one run per wallet at a
+     * time, SPV in steady state with a scan tip, no latched sync fault
+     * ([syncFaultDetected]), and the wallet's own scan watermark as the
+     * engine holds it within the native margin of the tip. Each refusal is a
+     * [TxoReconcileOutcome.Skipped], not an error; so is a closed manager or
+     * a wallet this manager has not loaded, checked here first.
+     *
+     * How much one run reads, and where it starts, are the native
+     * reconciler's decisions too: begin says where the run starts, every
+     * engine read is one page of the run's budget, and the handler reports
+     * each page it applied, which is what moves the wallet's place. A larger
+     * inventory is finished by the wallet's later runs, each picking up
+     * where the previous one stopped (the report's `stoppedOnBudget` and
+     * `resumedFromCheckpoint`).
+     *
+     * The run holds a [teardownGate] borrow, so the native manager is not
+     * destroyed under an engine read. A granted begin is always followed by
+     * the release of the last page's engine guard and then the native
+     * finish ([endTxoReconcileRun]) — after a completed run, a failed page,
+     * an exception or a cancelled caller alike: a claim left behind would
+     * refuse every later run of the wallet as
+     * [TxoReconcileSkipReason.ALREADY_RUNNING], and a guard left behind
+     * would hold the engine's writers off. [closeSuspending] and
+     * [removeWallet] move [txoReconcileEpoch] first, and the run stops
+     * between pages, reporting `completed = false`; such a run does not
+     * restart the wallet's cadence (the native removal already forgot the
+     * removed wallet's cadence and place).
+     *
+     * Runs automatically when the native schedule says so (see
+     * [maybeReconcileTxoStores]); hosts may also call it. Logs one skip
+     * line (reason and wallet reference) or the handler's summary line —
+     * counts and reference digests only.
+     */
+    suspend fun reconcileTxoStore(walletId: ByteArray): TxoReconcileOutcome {
+        val walletRef = logReference(walletId)
+        fun skip(reason: TxoReconcileSkipReason): TxoReconcileOutcome {
+            android.util.Log.d(
+                "PlatformWalletManager",
+                "txos reconcile: skipped reason=${reason.name} wallet=$walletRef",
+            )
+            return TxoReconcileOutcome.Skipped(reason)
+        }
+        if (isClosed) return skip(TxoReconcileSkipReason.MANAGER_CLOSED)
+        if (walletId.size != 32 || _wallets.value[walletId.toHex()] == null) {
+            return skip(TxoReconcileSkipReason.WALLET_UNKNOWN)
+        }
+        val generation = txoReconcileEpoch.get()
+        val isCancelled = { isClosed || txoReconcileEpoch.get() != generation }
+        // Closed, or a wallet was removed since this run was asked for: a
+        // removed and re-added wallet must not be claimed by a run of the
+        // lifecycle before it.
+        fun stale() = skip(
+            if (isClosed) TxoReconcileSkipReason.MANAGER_CLOSED else TxoReconcileSkipReason.WALLET_UNKNOWN,
+        )
+        return try {
+            teardownGate.withOp {
+                if (isCancelled()) return@withOp stale()
+                val startOut = IntArray(1)
+                val storeAfterOut = arrayOfNulls<ByteArray>(1)
+                // NonCancellable: a RUN return holds a native claim that only
+                // the `finally` below releases. A cancellable withContext would
+                // discard that result and throw before the `try` is entered,
+                // leaking the claim for the rest of the session. Cancellation
+                // is still observed at the first suspension inside the `try`.
+                val gate = withContext(NonCancellable + Dispatchers.IO) {
+                    mapNativeErrors {
+                        WalletManagerNative.walletManagerTxoReconcileBegin(
+                            managerHandle, walletId, startOut, storeAfterOut,
+                        )
+                    }
+                }
+                if (gate != WalletManagerNative.TXO_RECONCILE_GATE_RUN) {
+                    return@withOp skip(TxoReconcileSkipReason.fromGateCode(gate))
+                }
+                val engine = NativeTxoReconcileEngine(managerHandle, walletId, walletRef)
+                var ran = false
+                try {
+                    // Inside the `try`, so a start this build cannot read
+                    // still releases the claim.
+                    val start = txoReconcileStart(startOut[0], storeAfterOut[0])
+                    if (isCancelled()) return@withOp stale()
+                    val report = persistenceHandler.reconcileTxos(
+                        walletId = walletId,
+                        start = start,
+                        engine = engine,
+                        isCancelled = isCancelled,
+                    )
+                    // A run a close or a removal overtook stopped early, and
+                    // does not restart the cadence of a wallet that may be
+                    // gone or added again.
+                    ran = !isCancelled()
+                    TxoReconcileOutcome.Reconciled(report)
+                } finally {
+                    // The teardown borrow is still held, so the handle is live.
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        endTxoReconcileRun(
+                            walletRef = walletRef,
+                            freeHeldVerdicts = engine::releaseVerdicts,
+                            finish = {
+                                mapNativeErrors {
+                                    WalletManagerNative.walletManagerTxoReconcileFinish(managerHandle, walletId, ran)
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            // A subclass of IllegalStateException on the JVM: rethrow it
+            // before the catch below can turn a cancellation into a skip.
+            throw cancelled
+        } catch (closing: IllegalStateException) {
+            // The teardown gate refuses new borrows once close began.
+            if (isClosed) skip(TxoReconcileSkipReason.MANAGER_CLOSED) else throw closing
+        }
+    }
+
+    /**
+     * The handler's view of where a reconcile run starts, from what
+     * [WalletManagerNative.walletManagerTxoReconcileBegin] wrote to
+     * `outStart[0]` and `outStoreAfter[0]`. A code this build does not know,
+     * or a classify start with no store cursor, is a contract violation
+     * between the JNI layer and this reader and throws.
+     */
+    private fun txoReconcileStart(
+        code: Int,
+        storeAfter: ByteArray?,
+    ): PlatformWalletPersistenceHandler.TxoReconcileStart = when (code) {
+        WalletManagerNative.TXO_RECONCILE_START_HEAL ->
+            PlatformWalletPersistenceHandler.TxoReconcileStart.NewCycle
+        WalletManagerNative.TXO_RECONCILE_START_HEAL_RESUMED ->
+            PlatformWalletPersistenceHandler.TxoReconcileStart.HealResumed
+        WalletManagerNative.TXO_RECONCILE_START_CLASSIFY ->
+            PlatformWalletPersistenceHandler.TxoReconcileStart.Classify(
+                checkNotNull(storeAfter) { "a classify start carries no store cursor" },
+            )
+        else -> error("unknown reconcile start $code")
+    }
+
+    /**
+     * The engine side of one claimed reconcile run, over the native calls —
+     * the Kotlin twin of Swift's `NativeCoreTxoReconcileEngine`. Each call
+     * runs off the caller's thread; a native failure is logged by kind and
+     * exception type only (the message of a native error can echo the input
+     * it rejected) and becomes the null the handler's stop-and-report
+     * contract is written against.
+     *
+     * [held] is the engine guard the last heal page or classification is
+     * held under, 0 when none is. A held read keeps the guard it wrote to
+     * `outHeld` even when the call failed after writing it, and a guard the
+     * handler did not release is freed, never overwritten.
+     */
+    private class NativeTxoReconcileEngine(
+        private val managerHandle: Long,
+        private val walletId: ByteArray,
+        private val walletRef: String,
+    ) : PlatformWalletPersistenceHandler.TxoReconcileEngine {
+        private val held = AtomicLong(0L)
+
+        override suspend fun healPage(limit: Int): String? = call("engine inventory page") {
+            val outHeld = LongArray(1)
+            try {
+                WalletManagerNative.walletManagerTxoHealPageJson(managerHandle, walletId, limit, outHeld)
+            } finally {
+                keepHeld(outHeld)
+            }
+        }
+
+        override suspend fun healPageApplied(): Boolean? = call("heal page applied") {
+            WalletManagerNative.walletManagerTxoReconcileHealPageApplied(managerHandle, walletId)
+        }
+
+        override suspend fun classify(queriesJson: String): PlatformWalletPersistenceHandler.OutpointVerdicts? =
+            call("outpoint classification") {
+                val outHeld = LongArray(1)
+                val outBudgetSpent = BooleanArray(1)
+                try {
+                    WalletManagerNative.walletManagerTxoReconcileClassifyOutpoints(
+                        managerHandle, walletId, queriesJson, outBudgetSpent, outHeld,
+                    )?.let { classes ->
+                        PlatformWalletPersistenceHandler.OutpointVerdicts(classes, outBudgetSpent[0])
+                    }
+                } finally {
+                    keepHeld(outHeld)
+                }
+            }
+
+        override suspend fun classifyPageApplied(nextAfter: ByteArray?): Boolean? = call("classify page applied") {
+            WalletManagerNative.walletManagerTxoReconcileClassifyPageApplied(managerHandle, walletId, nextAfter)
+        }
+
+        override fun retryStalePage(staleInARow: Int): Boolean =
+            // A failed call stops the run: retrying is the engine's call,
+            // and an engine that cannot answer has not allowed it.
+            runCatching { WalletManagerNative.txoReconcileRetryStalePage(staleInARow) }.getOrDefault(false)
+
+        /**
+         * Release the guard [held] carries, at most once (the value is taken
+         * out before it is freed). The native free takes no manager handle
+         * and never waits: it must complete while a registry writer — a
+         * manager being created or destroyed — is queued behind a native
+         * read that waits on the engine behind a writer that waits on this
+         * guard.
+         */
+        override fun releaseVerdicts() {
+            val token = held.getAndSet(0L)
+            if (token != 0L) WalletManagerNative.txoReconcileHeldVerdictsFree(token)
+        }
+
+        private fun keepHeld(outHeld: LongArray) {
+            val previous = held.getAndSet(outHeld[0])
+            if (previous != 0L) WalletManagerNative.txoReconcileHeldVerdictsFree(previous)
+        }
+
+        private suspend fun <T> call(what: String, read: () -> T): T? =
+            withContext(Dispatchers.IO) {
+                txoReconcileOrNull(
+                    onFailure = { android.util.Log.w("PlatformWalletManager", it) },
+                    what = "$what failed",
+                    walletRef = walletRef,
+                ) { mapNativeErrors { read() } }
+            }
     }
 
     /**
@@ -2197,8 +2499,9 @@ class PlatformWalletManager(
      * [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed]
      * when the broadcast was accepted but its execution result couldn't be
      * confirmed. The shield may already be on chain, so the caller must NOT
-     * retry: a retry rebuilds the bundle and could double-pay. The next sync
-     * reconciles the outcome. A shield spends no notes, so nothing is
+     * retry: a retry rebuilds the bundle and could double-pay. A sync can
+     * confirm it, but one that does not show it yet does not prove it failed.
+     * A shield spends no notes, so nothing is
      * reserved wallet-side.
      *
      * Cancellation: if the caller is cancelled after the native call has
@@ -3563,7 +3866,61 @@ class PlatformWalletManager(
                     // SPV stopped — reset so the overlay clears.
                     _spvProgress.value = SpvSyncProgressData.EMPTY
                 }
+                // Every tick, running or not: the poll is the native
+                // reconcile schedule's clock, and a stopped client arms its
+                // next steady-state edge.
+                maybeReconcileTxoStores()
                 delay(POLL_INTERVAL_MS)
+            }
+        }
+    }
+
+    /**
+     * Cancellation generation of the TXO-store reconcile: moved by
+     * [closeSuspending] and [removeWallet]; a run captures it at start and
+     * stops between pages once it moves.
+     */
+    private val txoReconcileEpoch = AtomicLong()
+
+    /** The automatic runs [maybeReconcileTxoStores] launched that have not
+     *  ended yet: one per wallet ([TxoReconcileLaunches]). */
+    private val txoReconcileLaunches = TxoReconcileLaunches()
+
+    /**
+     * SDK-internal trigger for [reconcileTxoStore], called on every tick of
+     * the progress poll, SPV running or not: the poll is the native
+     * schedule's clock, and a stopped client arms its next steady-state
+     * edge. Launches a run for each loaded wallet the native schedule
+     * reports due ([WalletManagerNative.walletManagerTxoReconcileDueWallets],
+     * which owns the steady-state edge and the cadence) — never inline, so
+     * the poll tick stays cheap. A wallet the engine already holds but this
+     * manager has not wrapped yet (creation and restore publish the native
+     * wallet first) is skipped; being reported spends none of its cadence —
+     * only the native claim in [reconcileTxoStore] restarts it — so it is
+     * reported again on the next tick. A wallet whose launched run has not
+     * ended is not launched again ([txoReconcileLaunches]). Lives here
+     * rather than in the host apps so every host gets the repair without
+     * wiring anything. A run that throws is logged (exception type and
+     * wallet reference only) and retried when the schedule next reports it
+     * due — never allowed to kill the progress poll.
+     */
+    private suspend fun maybeReconcileTxoStores() {
+        if (isClosed) return
+        val due = runCatching {
+            withContext(Dispatchers.IO) {
+                mapNativeErrors { WalletManagerNative.walletManagerTxoReconcileDueWallets(managerHandle) }
+            }
+        }.getOrNull() ?: return
+        val loaded = wallets.value
+        for (id in splitIds(due)) {
+            val key = id.toHex()
+            val walletId = loaded[key]?.walletId ?: continue
+            txoReconcileLaunches.launch(scope, key) {
+                txoReconcileOrNull(
+                    onFailure = { android.util.Log.w("PlatformWalletManager", it) },
+                    what = "run failed",
+                    walletRef = logReference(walletId),
+                ) { reconcileTxoStore(walletId) }
             }
         }
     }
@@ -3994,6 +4351,10 @@ class PlatformWalletManager(
      * teardown hops to [Dispatchers.IO]).
      */
     suspend fun closeSuspending() {
+        // Stale any TXO-store reconcile in flight first: it stops at its next
+        // page or store step instead of holding teardown behind the rest of
+        // its walk.
+        txoReconcileEpoch.incrementAndGet()
         val bundle = bundleRef.getAndSet(0)
         if (bundle == 0L) return
         // NonCancellable from the moment the bundle is claimed: bundleRef
@@ -4178,34 +4539,61 @@ internal suspend fun isGenuineWatchOnly(
 
 /**
  * Decode the tagged shielded-create payload the JNI returns:
- * `[tag || identity_id[32] || diagnostic_utf8...]`.
+ * `[tag || identity_id[32] || delivery || retryable || diagnostic_utf8...]`.
  *
- * - tag 0 → returns the 32-byte identity id (success).
- * - tag != 0 → throws [DashSdkError.PlatformWallet.ShieldedCreateUnconfirmed]
- *   carrying the id AND the native diagnostic from bytes 33.. (the
+ * - tag 0 → returns the 32-byte identity id (success). An earlier native
+ *   library's 33-byte success (no delivery and retry bytes) is a success too.
+ * - any other tag than 0 and 2 is an earlier native library's unconfirmed
+ *   result, `[1 || identity_id[32] || diagnostic_utf8...]`: it throws
+ *   [DashSdkError.PlatformWallet.ShieldedCreateUnconfirmed] with the id, the
+ *   diagnostic from byte 33, no delivery class and no retry, so a stale
+ *   `.so` never turns diagnostic bytes into retry permission.
+ * - tag 2 → throws [DashSdkError.PlatformWallet.ShieldedCreateUnconfirmed]
+ *   carrying the id AND the native diagnostic from bytes 35.. (the
  *   underlying DAPI / result-proof confirmation failure); an empty
  *   diagnostic falls back to a generic message. The C ABI writes the id
  *   on the unconfirmed outcome too — the identity may already be live,
  *   so the caller must hold the derivation slot instead of retrying.
+ *   `delivery` is the native result's `PlatformWalletFFIPaymentDelivery`
+ *   discriminant and `retryable` its retry (`0|1`); both reach
+ *   [DashSdkError.delivery] and [DashSdkError.isRetryable] through a
+ *   [DashSDKException] cause built from the native values, as on every
+ *   other platform-wallet error.
  *
  * Extracted from [PlatformWalletManager.shieldedIdentityCreateFromPool]
  * so the codec boundary is unit-testable without the native library
- * (Rust encodes, Kotlin decodes — a silent drift would lose the id or
- * diagnostic on an ambiguous broadcast).
+ * (Rust encodes, Kotlin decodes — a silent drift would lose the id,
+ * delivery class or diagnostic on an ambiguous broadcast).
  */
 internal fun decodeShieldedCreatePayload(packed: ByteArray): ByteArray {
     check(packed.size >= 33) { "expected >=33-byte tagged identity id, got ${packed.size}" }
     val identityId = packed.copyOfRange(1, 33)
-    if (packed[0].toInt() != 0) {
-        val diagnostic = if (packed.size > 33) {
-            packed.copyOfRange(33, packed.size).decodeToString()
-        } else {
-            "shielded identity create broadcast unconfirmed"
-        }
-        throw DashSdkError.PlatformWallet.ShieldedCreateUnconfirmed(
-            identityId = identityId,
-            message = diagnostic,
-        )
+    val tag = packed[0].toInt()
+    if (tag == 0) return identityId
+    val current = tag == SHIELDED_CREATE_UNCONFIRMED_TAG
+    check(!current || packed.size >= 35) { "expected >=35-byte unconfirmed payload, got ${packed.size}" }
+    val diagnosticStart = if (current) 35 else 33
+    val diagnostic = if (packed.size > diagnosticStart) {
+        packed.copyOfRange(diagnosticStart, packed.size).decodeToString()
+    } else {
+        "shielded identity create broadcast unconfirmed"
     }
-    return identityId
+    throw DashSdkError.PlatformWallet.ShieldedCreateUnconfirmed(
+        identityId = identityId,
+        message = diagnostic,
+        cause = DashSDKException(
+            code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + SHIELDED_BROADCAST_UNCONFIRMED_CODE,
+            message = diagnostic,
+            consensusCode = 0,
+            consensusKind = 0,
+            paymentDelivery = if (current) packed[33].toInt() and 0xFF else 0,
+            retryable = current && packed[34].toInt() != 0,
+        ),
+    )
 }
+
+/** The unconfirmed tag of the payload that carries the delivery and retry bytes. */
+private const val SHIELDED_CREATE_UNCONFIRMED_TAG = 2
+
+/** `ErrorShieldedBroadcastUnconfirmed`, the native code the unconfirmed tag stands for. */
+private const val SHIELDED_BROADCAST_UNCONFIRMED_CODE = 17

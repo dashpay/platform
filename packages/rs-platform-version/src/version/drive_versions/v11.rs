@@ -1,11 +1,13 @@
 use crate::version::drive_versions::drive_contract_method_versions::{
-    DriveContractFeePotMethodVersions, DriveContractMethodVersions,
+    DriveContractApplyMethodVersions, DriveContractFeePotMethodVersions,
+    DriveContractMethodVersions,
 };
-use crate::version::drive_versions::drive_document_method_versions::DriveDocumentMethodVersions;
 use crate::version::drive_versions::drive_identity_method_versions::{
     DriveIdentityCostEstimationMethodVersions, DriveIdentityMethodVersions,
 };
 use crate::version::drive_versions::drive_token_method_versions::v3::DRIVE_TOKEN_METHOD_VERSIONS_V3;
+use crate::version::drive_versions::drive_verify_method_versions::v5::DRIVE_VERIFY_METHOD_VERSIONS_V5;
+use crate::version::drive_versions::drive_vote_method_versions::v5::DRIVE_VOTE_METHOD_VERSIONS_V5;
 use crate::version::drive_versions::v10::DRIVE_VERSION_V10;
 use crate::version::drive_versions::{
     DriveInitializationMethodVersions, DriveMethodVersions,
@@ -31,11 +33,18 @@ use crate::version::drive_versions::{
 ///   Likewise the listings' escrow key sits deeper in the Tokens layer than the balances key,
 ///   and both escrows sit deeper in the root tree than the identity and token balances, so
 ///   `for_balances` 1 and `for_token_balances` 1 keep a deeper description of those layers.
-/// * **Properties drawn at random** (protocol v16 note 2): `draw_random_document_properties`
-///   0 fills the `sys.random` properties of the documents a block created from the block's
-///   random beacon and prices the index entries a create prepays for them; `None` in every
-///   earlier Drive version. Nothing calls it while `random_generated_from` refuses the
-///   function.
+/// * **Contracts stored as typed definitions**: from protocol v16 a contract held as typed
+///   definitions is stored in format version 3, its typed definitions alone, with no compiled
+///   document type, and one held as JSON schemas in format version 2, as before.
+///   `apply_contract_with_serialization` 2 writes nothing for a contract applied again at its
+///   own version that is the stored contract in the form both are held in: two held as
+///   definitions when their typed definitions and other fields are the same, where
+///   generation 1 compared the two in format version 1, which writes every schema back, and
+///   two held as schemas when they are the same in format version 1, as in generation 1. A
+///   contract applied in the other form than the stored one is held in counts as changed, and
+///   goes through the rules of an update as any changed contract does: it is written in the
+///   form it is held in, unless the stored contract is read-only, which an update refuses to
+///   change (`UpdatingReadOnlyImmutableContract`), so that one stays stored as it was.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
@@ -44,14 +53,16 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
             create_initial_state_structure: 5, // changed in v11: the token order escrow trees
         },
         token: DRIVE_TOKEN_METHOD_VERSIONS_V3, // changed in v11: escrow methods, escrow in the token conservation check
-        document: DriveDocumentMethodVersions {
-            draw_random_document_properties: Some(0), // changed in v11: sys.random properties are drawn
-            ..DRIVE_VERSION_V10.methods.document
-        },
+        vote: DRIVE_VOTE_METHOD_VERSIONS_V5, // changed in v11: the emergency switches' flips and statuses; register_identity_vote 2 and remove_all_votes_given_by_identities 2 know a flip
+        verify: DRIVE_VERIFY_METHOD_VERSIONS_V5, // changed in v11: the emergency switch status and flip proof verifiers
         contract: DriveContractMethodVersions {
             fee_pots: DriveContractFeePotMethodVersions {
                 add_estimation_costs_for_contract_fee_pot_update: 1, // changed in v11: keeps a deeper layer description
                 ..DRIVE_VERSION_V10.methods.contract.fee_pots
+            },
+            apply: DriveContractApplyMethodVersions {
+                apply_contract_with_serialization: 2, // changed in v11: an unchanged contract is told by its typed definitions
+                ..DRIVE_VERSION_V10.methods.contract.apply
             },
             ..DRIVE_VERSION_V10.methods.contract
         },

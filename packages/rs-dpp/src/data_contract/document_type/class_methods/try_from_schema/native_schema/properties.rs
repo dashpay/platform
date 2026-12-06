@@ -6,10 +6,10 @@ use crate::data_contract::document_type::property::generated_from::SystemFunctio
 
 /// The regex size limit the meta-schema check read a `pattern` under, and the JSON Schema
 /// validator compiled the schema's patterns under at registration.
-const PATTERN_SIZE_LIMIT: usize = 5 * (1 << 20);
+pub(in super::super) const PATTERN_SIZE_LIMIT: usize = 5 * (1 << 20);
 
 /// The content media type of an identifier.
-pub(super) const IDENTIFIER_MEDIA_TYPE: &str = "application/x.dash.dpp.identifier";
+pub(in super::super) const IDENTIFIER_MEDIA_TYPE: &str = "application/x.dash.dpp.identifier";
 
 /// The keys of a property schema.
 const PROPERTY_SCHEMA_KEYS: [&str; 37] = [
@@ -53,7 +53,7 @@ const PROPERTY_SCHEMA_KEYS: [&str; 37] = [
 ];
 
 /// The keys of the element schema of a typed array.
-const ARRAY_ITEM_KEYS: [&str; 20] = [
+pub(in super::super) const ARRAY_ITEM_KEYS: [&str; 20] = [
     "$comment",
     "description",
     "type",
@@ -410,18 +410,14 @@ impl Checker<'_> {
     fn generated_from(&self, value: &JsonValue) -> Checked {
         let map = self.object(value)?;
         self.closed(map, &["function", "params"])?;
-        // `sys.random.uniform` takes no parameters, so it may leave `params` out
-        let takes_no_params =
-            map.get("function").and_then(JsonValue::as_str) == Some("sys.random.uniform");
-        if takes_no_params {
-            self.required(map, &["function"])?;
-        } else {
-            self.required(map, &["function", "params"])?;
-        }
+        self.required(map, &["function", "params"])?;
+        // `sys.random.uniform` takes no parameters. Where `random_generated_from` does not
+        // admit it the check does not know the name, as every version before it
+        let draws_at_random = self.admits_random_generated_from
+            && map.get("function").and_then(JsonValue::as_str) == Some("sys.random.uniform");
         self.member(map, "function", |c, value| {
             c.string(value)?;
-            c.one_of_strings(
-                value,
+            let functions: &[&str] = if c.admits_random_generated_from {
                 &[
                     "sys.random.uniform",
                     "sys.stringTransformations.camelCase",
@@ -431,12 +427,23 @@ impl Checker<'_> {
                     "sys.stringTransformations.snakeCase",
                     "sys.stringTransformations.uppercase",
                     "sys.tokens.decimals",
-                ],
-            )
+                ]
+            } else {
+                &[
+                    "sys.stringTransformations.camelCase",
+                    "sys.stringTransformations.capitalize",
+                    "sys.stringTransformations.homographSafeASCII",
+                    "sys.stringTransformations.lowercase",
+                    "sys.stringTransformations.snakeCase",
+                    "sys.stringTransformations.uppercase",
+                    "sys.tokens.decimals",
+                ]
+            };
+            c.one_of_strings(value, functions)
         })?;
         self.member(map, "params", |c, value| {
             let items = c.array(value)?;
-            if takes_no_params {
+            if draws_at_random {
                 c.item_count(items, Some(0), Some(0))?;
             } else {
                 c.item_count(items, Some(1), Some(16))?;

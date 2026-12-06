@@ -198,16 +198,16 @@ class WalletDrainFfiTest {
         val walletId = ByteArray(32) { 1 }
         val operationId = ByteArray(16) { 2 }
         assertThrows(DashSDKException::class.java) { WalletDrainNative.preview(0L, walletId, 0) }
-        assertThrows(DashSDKException::class.java) { WalletDrainNative.status(0L, walletId, operationId) }
+        assertThrows(DashSDKException::class.java) { WalletDrainNative.statusV2(0L, walletId, operationId) }
         // Arguments of the wrong size are refused before any wallet code runs.
         assertThrows(DashSDKException::class.java) { WalletDrainNative.preview(0L, ByteArray(31), 0) }
-        assertThrows(DashSDKException::class.java) { WalletDrainNative.status(0L, walletId, ByteArray(15)) }
+        assertThrows(DashSDKException::class.java) { WalletDrainNative.statusV2(0L, walletId, ByteArray(15)) }
         assertThrows(DashSDKException::class.java) { WalletDrainNative.preview(0L, walletId, -1) }
     }
 
     @Test
     fun shouldReturnAPendingOutcomeWithItsErrorWhenTheDrainCannotReachAWallet() {
-        val packed = WalletDrainNative.fundFromWalletDrain(
+        val packed = WalletDrainNative.fundFromWalletDrainV3(
             managerHandle = 0L,
             walletId = ByteArray(32) { 1 },
             operationId = ByteArray(16) { 2 },
@@ -215,6 +215,7 @@ class WalletDrainFfiTest {
             // Not a valid Orchard address either; whichever check fails first,
             // the failure is returned beside the outcome, never thrown.
             recipientRaw43 = ByteArray(43) { 3 },
+            minimumLockDuffs = 0L,
             coreSignerHandle = 1L,
         )
         val outcome = WalletDrainOutcome.decode(packed)
@@ -224,7 +225,7 @@ class WalletDrainFfiTest {
         assertNotNull(outcome.error)
 
         assertThrows(DashSDKException::class.java) {
-            WalletDrainNative.fundFromWalletDrain(0L, ByteArray(32), ByteArray(15), 0, ByteArray(43), 1L)
+            WalletDrainNative.fundFromWalletDrainV3(0L, ByteArray(32), ByteArray(15), 0, ByteArray(43), 0L, 1L)
         }
     }
 }

@@ -27,9 +27,9 @@ use dpp::ProtocolError;
 //     Scope, SpendAuthorizingKey, SpendingKey,
 // };
 
+use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey as SecretKey;
 use dpp::data_contract::document_type::random_document::CreateRandomDocument;
 use dpp::data_contract::{DataContract, DataContractFactory};
-use dpp::secp256k1::SecretKey;
 use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
 use strategy_tests::frequency::Frequency;
 use strategy_tests::operations::FinalizeBlockOperation::IdentityAddKeys;
@@ -364,7 +364,7 @@ pub struct NetworkStrategy {
     /// block is relative to the wall clock (checkpoints) set it near now.
     pub start_time_ms: u64,
     /// The least every token transfer and mint of the strategy moves when its amount is random
-    /// (protocol version 16): set, they move an amount drawn from this to the operation's
+    /// (protocol version 17): set, they move an amount drawn from this to the operation's
     /// amount from the block's random beacon; `None` keeps their fixed amounts.
     pub random_token_minimum_amount: Option<u64>,
 }
@@ -2262,9 +2262,9 @@ impl NetworkStrategy {
             .random_public_and_private_key_data(rng, platform_version)
             .unwrap();
         let sk: [u8; 32] = pk.try_into().unwrap();
-        let secret_key = SecretKey::from_str(hex::encode(sk).as_str()).unwrap();
+        let secret_key = SecretKey::from_bytes(&sk).unwrap();
         let mut asset_lock_proof = instant_asset_lock_proof_fixture_with_dynamic_range(
-            PrivateKey::from_byte_array(secret_key.as_secret_bytes(), Network::Mainnet)
+            PrivateKey::from_byte_array(&secret_key.to_bytes(), Network::Mainnet)
                 .expect("valid test secret key"),
             amount_range,
             rng,
@@ -2307,7 +2307,7 @@ impl NetworkStrategy {
         IdentityTopUpTransition::try_from_identity_with_private_key(
             identity,
             asset_lock_proof,
-            secret_key.as_secret_bytes(),
+            secret_key.to_bytes().as_ref(),
             0,
             platform_version,
             None,
@@ -2327,9 +2327,9 @@ impl NetworkStrategy {
             .random_public_and_private_key_data(rng, platform_version)
             .unwrap();
         let sk_bytes: [u8; 32] = pk.try_into().unwrap();
-        let secret_key = SecretKey::from_str(hex::encode(sk_bytes).as_str()).unwrap();
+        let secret_key = SecretKey::from_bytes(&sk_bytes).unwrap();
         let mut asset_lock_proof = instant_asset_lock_proof_fixture_with_dynamic_range(
-            PrivateKey::from_byte_array(secret_key.as_secret_bytes(), Network::Mainnet)
+            PrivateKey::from_byte_array(&secret_key.to_bytes(), Network::Mainnet)
                 .expect("valid test secret key"),
             amount_range,
             rng,
@@ -2382,7 +2382,7 @@ impl NetworkStrategy {
 
         (
             asset_lock_proof,
-            secret_key.to_secret_bytes().to_vec(),
+            secret_key.to_bytes().to_vec(),
             funded_amount,
         )
     }
@@ -3277,10 +3277,9 @@ fn create_signed_instant_asset_lock_proofs_for_identities(
                 .unwrap();
 
             let pk_fixed: [u8; 32] = pk.try_into().unwrap();
-            let secret_key = SecretKey::from_str(hex::encode(pk_fixed).as_str()).unwrap();
-            let private_key =
-                PrivateKey::from_byte_array(secret_key.as_secret_bytes(), Network::Mainnet)
-                    .expect("valid test secret key");
+            let secret_key = SecretKey::from_bytes(&pk_fixed).unwrap();
+            let private_key = PrivateKey::from_byte_array(&secret_key.to_bytes(), Network::Mainnet)
+                .expect("valid test secret key");
 
             let mut asset_lock_proof = instant_asset_lock_proof_fixture_with_dynamic_range(
                 private_key,

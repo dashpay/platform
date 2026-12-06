@@ -207,14 +207,136 @@ pub(crate) async fn broadcast_tracking_delivery(
     state_transition: &dpp::state_transition::StateTransition,
     settings: Option<PutSettings>,
 ) -> BroadcastDelivery {
+    broadcast_tracking_delivery_checked(sdk, state_transition, settings, || {
+        Ok::<(), std::convert::Infallible>(())
+    })
+    .await
+    .unwrap_or_else(|stopped| match stopped.error {})
+}
+
+/// A broadcast that `check` stopped before a dispatch
+/// ([`broadcast_tracking_delivery_checked`]).
+#[derive(Debug)]
+pub(crate) struct DispatchStopped<E> {
+    /// What the check refused with.
+    pub(crate) error: E,
+    /// An earlier dispatch was sent, so the transition may have been delivered and may still
+    /// execute. False when the check refused the very first dispatch: nothing was sent.
+    pub(crate) may_have_been_delivered: bool,
+}
+
+/// [`broadcast_tracking_delivery`], running `check` immediately before every single dispatch,
+/// the first one included. A refusal stops the dispatches: the transition is not sent again,
+/// and the [`DispatchStopped`] says whether an earlier dispatch may have delivered it, which
+/// the caller must not read as "never left the wallet".
+pub(crate) async fn broadcast_tracking_delivery_checked<E>(
+    sdk: &dash_sdk::Sdk,
+    state_transition: &dpp::state_transition::StateTransition,
+    settings: Option<PutSettings>,
+    check: impl FnMut() -> Result<(), E>,
+) -> Result<BroadcastDelivery, DispatchStopped<E>> {
     use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 
     let dispatches = spend_broadcast_dispatches(sdk, settings.as_ref());
     let single_dispatch = single_dispatch_settings(settings);
-    track_delivery(state_transition, dispatches, || {
+    track_delivery_checked(state_transition, dispatches, check, || {
         state_transition.broadcast(sdk, Some(single_dispatch))
     })
     .await
+}
+
+/// [`broadcast_tracking_delivery`], with each dispatch sent to one node the
+/// SDK's address list selects, through an SDK scoped to it
+/// ([`dash_sdk::Sdk::scoped_to_address`]). The node is returned only when it
+/// is known to hold the transition ([`dispatch_reached_node`]): it admitted
+/// it, or answered that it already holds it. That node alone may be asked
+/// about the transition afterwards (see the privacy note of
+/// `Sdk::state_transition_outcome`). A dispatch that may have been delivered
+/// without that answer (a transport failure, a timeout, a verdict) returns no
+/// node. The shared SDK's address list is not changed. With no live address
+/// to select, a dispatch goes through the shared SDK, which reports why, and
+/// keeps no node.
+pub(crate) async fn broadcast_tracking_endpoint(
+    sdk: &dash_sdk::Sdk,
+    state_transition: &dpp::state_transition::StateTransition,
+) -> (BroadcastDelivery, Option<dash_sdk::sdk::Address>) {
+    use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
+
+    let single_dispatch = single_dispatch_settings(None);
+    track_endpoint(sdk, state_transition, |address| async move {
+        match address {
+            // With no live address to select, the shared SDK reports why.
+            None => state_transition.broadcast(sdk, Some(single_dispatch)).await,
+            Some(address) => {
+                let scoped = sdk.scoped_to_address(address);
+                state_transition
+                    .broadcast(&scoped, Some(single_dispatch))
+                    .await
+            }
+        }
+    })
+    .await
+}
+
+/// The node selection and classification [`broadcast_tracking_endpoint`]
+/// makes, over the outcomes `dispatch` returns: one call per single
+/// dispatch, with the node it is sent to, or `None` when there is no live
+/// address to select and the dispatch goes through the shared SDK, which
+/// keeps no node.
+pub(crate) async fn track_endpoint<F, Fut>(
+    sdk: &dash_sdk::Sdk,
+    state_transition: &dpp::state_transition::StateTransition,
+    dispatch: F,
+) -> (BroadcastDelivery, Option<dash_sdk::sdk::Address>)
+where
+    F: Fn(Option<dash_sdk::sdk::Address>) -> Fut,
+    Fut: std::future::Future<Output = Result<(), dash_sdk::Error>>,
+{
+    let reached: std::sync::Mutex<Option<dash_sdk::sdk::Address>> = std::sync::Mutex::new(None);
+    let tried: std::sync::Mutex<Vec<dash_sdk::sdk::Address>> = std::sync::Mutex::new(Vec::new());
+    let (reached_ref, tried_ref, dispatch_ref) = (&reached, &tried, &dispatch);
+    let delivery = track_delivery(
+        state_transition,
+        spend_broadcast_dispatches(sdk, None),
+        || async move {
+            // A later dispatch goes to a node no earlier one went to, while
+            // there is one: a node that failed is banned only in its scoped
+            // copy, so the shared rotation could select it again.
+            let address = {
+                let mut tried = tried_ref.lock().unwrap_or_else(|e| e.into_inner());
+                let address = if tried.is_empty() {
+                    sdk.address_list().get_live_address()
+                } else {
+                    sdk.address_list()
+                        .get_live_addresses()
+                        .into_iter()
+                        .find(|address| !tried.contains(address))
+                        .or_else(|| sdk.address_list().get_live_address())
+                };
+                if let Some(address) = &address {
+                    tried.push(address.clone());
+                }
+                address
+            };
+            let result = dispatch_ref(address.clone()).await;
+            if let Some(address) = address {
+                if dispatch_reached_node(&result) {
+                    if let Ok(mut reached) = reached_ref.lock() {
+                        *reached = Some(address);
+                    }
+                }
+            }
+            result
+        },
+    )
+    .await;
+    let endpoint = match delivery {
+        BroadcastDelivery::NeverDelivered(_) => None,
+        BroadcastDelivery::Admitted | BroadcastDelivery::MaybeDelivered(_) => {
+            reached.into_inner().ok().flatten()
+        }
+    };
+    (delivery, endpoint)
 }
 
 /// The classification [`broadcast_tracking_delivery`] makes of
@@ -223,9 +345,32 @@ pub(crate) async fn broadcast_tracking_delivery(
 pub(crate) async fn track_delivery<F, Fut>(
     state_transition: &dpp::state_transition::StateTransition,
     dispatches: usize,
-    mut dispatch: F,
+    dispatch: F,
 ) -> BroadcastDelivery
 where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<(), dash_sdk::Error>>,
+{
+    track_delivery_checked(
+        state_transition,
+        dispatches,
+        || Ok::<(), std::convert::Infallible>(()),
+        dispatch,
+    )
+    .await
+    .unwrap_or_else(|stopped| match stopped.error {})
+}
+
+/// [`track_delivery`], running `check` before every dispatch
+/// ([`broadcast_tracking_delivery_checked`]).
+async fn track_delivery_checked<E, C, F, Fut>(
+    state_transition: &dpp::state_transition::StateTransition,
+    dispatches: usize,
+    mut check: C,
+    mut dispatch: F,
+) -> Result<BroadcastDelivery, DispatchStopped<E>>
+where
+    C: FnMut() -> Result<(), E>,
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<(), dash_sdk::Error>>,
 {
@@ -233,9 +378,18 @@ where
 
     let mut maybe_delivered: Option<dash_sdk::Error> = None;
     for _ in 0..dispatches.max(1) {
+        // Immediately before every dispatch, nothing awaited in between: the context the
+        // transition was built in must still hold. Any earlier dispatch that got here was
+        // sent and did not prove the transition left out of every mempool.
+        if let Err(error) = check() {
+            return Err(DispatchStopped {
+                error,
+                may_have_been_delivered: maybe_delivered.is_some(),
+            });
+        }
         let error = match dispatch().await {
-            Ok(()) => return BroadcastDelivery::Admitted,
-            Err(error) if node_holds_transition(&error) => return BroadcastDelivery::Admitted,
+            Ok(()) => return Ok(BroadcastDelivery::Admitted),
+            Err(error) if node_holds_transition(&error) => return Ok(BroadcastDelivery::Admitted),
             Err(error) => error,
         };
         // Refused before anything was sent: no address, or the SDK's own
@@ -253,26 +407,38 @@ where
                 )
         );
         if never_sent {
-            return match maybe_delivered {
+            return Ok(match maybe_delivered {
                 Some(_) => BroadcastDelivery::MaybeDelivered(error),
                 None => BroadcastDelivery::NeverDelivered(error),
-            };
+            });
         }
         // An endpoint's verdict ends the dispatches, and proves nothing. The
         // verdict of a node that is behind does not end them: the same bytes
         // go to the next dispatch's node.
         if carries_consensus_rejection(&error) && !is_address_nonce_ahead(state_transition, &error)
         {
-            return BroadcastDelivery::MaybeDelivered(error);
+            return Ok(BroadcastDelivery::MaybeDelivered(error));
         }
         maybe_delivered = Some(error);
     }
-    match maybe_delivered {
+    Ok(match maybe_delivered {
         Some(error) => BroadcastDelivery::MaybeDelivered(error),
         // Unreachable: every pass sets it or returns.
         None => BroadcastDelivery::MaybeDelivered(dash_sdk::Error::Generic(
             "no broadcast dispatch was made".to_string(),
         )),
+    })
+}
+
+/// Whether a single dispatch's `result` shows its node holds the transition:
+/// it admitted it, or answered that it already holds it
+/// ([`node_holds_transition`]). Only such a node may be asked about the
+/// transition. Every other outcome, a failed connection or a timeout
+/// included, does not show the node received it.
+pub(crate) fn dispatch_reached_node(result: &Result<(), dash_sdk::Error>) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(error) => node_holds_transition(error),
     }
 }
 
@@ -374,6 +540,17 @@ pub(crate) mod test_sdks {
     /// before anything is sent.
     pub(crate) fn sdk_without_addresses() -> dash_sdk::Sdk {
         sdk(AddressList::new())
+    }
+
+    /// A network SDK with `nodes` addresses, never connected to: for tests
+    /// that replace the dispatch.
+    pub(crate) fn sdk_with_nodes(nodes: usize) -> dash_sdk::Sdk {
+        sdk((0..nodes)
+            .map(|n| {
+                dash_sdk::sdk::Address::from_str(&format!("http://127.0.0.1:{}", 20_001 + n))
+                    .expect("an address")
+            })
+            .collect::<AddressList>())
     }
 
     /// A loopback port that refuses every connection for as long as this is
@@ -759,6 +936,175 @@ mod tests {
         );
     }
 
+    /// A broadcast that tracks its node returns a node only when one is known
+    /// to hold the transition: never for a broadcast never delivered, nor for
+    /// a dispatch whose connection failed. The shared SDK's list stays as it
+    /// was.
+    #[tokio::test]
+    async fn should_return_no_node_unless_a_dispatch_shows_it_holds_the_transition() {
+        let transition = withdrawal();
+
+        let (delivery, endpoint) =
+            broadcast_tracking_endpoint(&test_sdks::sdk_without_addresses(), &transition).await;
+        assert!(
+            matches!(delivery, BroadcastDelivery::NeverDelivered(_)),
+            "{delivery:?}"
+        );
+        assert!(endpoint.is_none());
+
+        let (refusing, _port) = test_sdks::sdk_refusing_connections();
+        let node = refusing.address_list().get_live_addresses();
+        let (delivery, endpoint) = broadcast_tracking_endpoint(&refusing, &transition).await;
+        assert!(
+            matches!(delivery, BroadcastDelivery::MaybeDelivered(_)),
+            "{delivery:?}"
+        );
+        assert!(endpoint.is_none(), "a failed connection delivered nothing");
+        assert_eq!(
+            refusing.address_list().get_live_addresses(),
+            node,
+            "the shared list neither loses nor bans the node"
+        );
+    }
+
+    /// The nodes [`track_endpoint`] sends `transition`'s dispatches to, in
+    /// order, the outcome `outcome` gives each by dispatch number, from 0,
+    /// and what it returns, over an SDK with `nodes` addresses.
+    async fn tracked_endpoint(
+        nodes: usize,
+        outcome: impl Fn(usize) -> Result<(), dash_sdk::Error>,
+    ) -> (
+        BroadcastDelivery,
+        Option<dash_sdk::sdk::Address>,
+        Vec<Option<dash_sdk::sdk::Address>>,
+    ) {
+        let sdk = test_sdks::sdk_with_nodes(nodes);
+        let sent = Mutex::new(Vec::new());
+        let (delivery, endpoint) = track_endpoint(&sdk, &withdrawal(), |address| {
+            let mut sent = sent.lock().expect("sent");
+            let result = outcome(sent.len());
+            sent.push(address);
+            std::future::ready(result)
+        })
+        .await;
+        (delivery, endpoint, sent.into_inner().expect("sent"))
+    }
+
+    /// A node that admits the first dispatch is the node returned: the
+    /// success path every identity create from the shielded pool reads its
+    /// outcome through.
+    #[tokio::test]
+    async fn should_return_the_node_that_admitted_the_transition() {
+        let (delivery, endpoint, sent) = tracked_endpoint(2, |_| Ok(())).await;
+        assert!(
+            matches!(delivery, BroadcastDelivery::Admitted),
+            "{delivery:?}"
+        );
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].is_some(), "the dispatch went to a selected node");
+        assert_eq!(endpoint, sent[0]);
+    }
+
+    /// A dispatch that may have been delivered without an answer keeps no
+    /// node; the next goes to a node not tried yet, and the node that admits
+    /// it, or answers that it already holds it, is the node returned.
+    #[tokio::test]
+    async fn should_return_the_later_node_that_admitted_after_an_ambiguous_dispatch() {
+        let admissions = [
+            || Ok(()),
+            || {
+                Err(dash_sdk::Error::AlreadyExists(
+                    "state transition already in mempool".to_string(),
+                ))
+            },
+        ];
+        for admission in admissions {
+            let (delivery, endpoint, sent) = tracked_endpoint(2, |dispatch| match dispatch {
+                0 => Err(grpc(Code::Unavailable)),
+                _ => admission(),
+            })
+            .await;
+            assert!(
+                matches!(delivery, BroadcastDelivery::Admitted),
+                "{delivery:?}"
+            );
+            assert_eq!(sent.len(), 2);
+            let (first, second) = (sent[0].clone(), sent[1].clone());
+            assert!(first.is_some() && second.is_some());
+            assert_ne!(first, second, "the second dispatch went to another node");
+            assert_eq!(endpoint, second, "the node that admitted it, not the first");
+        }
+    }
+
+    /// A later dispatch goes to a node no earlier one went to, while there is
+    /// one, wherever the shared rotation stands: other requests move it
+    /// between the dispatches, here back to the node of the first.
+    #[tokio::test]
+    async fn should_send_a_later_dispatch_to_a_node_not_tried_wherever_the_rotation_stands() {
+        const NODES: usize = 2;
+        let sdk = test_sdks::sdk_with_nodes(NODES);
+        let sent = Mutex::new(Vec::new());
+        let (delivery, endpoint) = track_endpoint(&sdk, &withdrawal(), |address| {
+            for _ in 1..NODES {
+                sdk.address_list().get_live_address();
+            }
+            sent.lock().expect("sent").push(address);
+            std::future::ready(Err(grpc(Code::Unavailable)))
+        })
+        .await;
+        assert!(
+            matches!(delivery, BroadcastDelivery::MaybeDelivered(_)),
+            "{delivery:?}"
+        );
+        assert!(endpoint.is_none());
+        let sent = sent.into_inner().expect("sent");
+        assert!(sent[0].is_some() && sent[1].is_some());
+        assert_ne!(
+            sent[0], sent[1],
+            "the second dispatch repeated a tried node"
+        );
+    }
+
+    /// With no live address, the dispatch goes through the shared SDK and
+    /// keeps no node, even when it is admitted.
+    #[tokio::test]
+    async fn should_keep_no_node_from_a_dispatch_through_the_shared_sdk() {
+        let (delivery, endpoint, sent) = tracked_endpoint(0, |_| Ok(())).await;
+        assert!(
+            matches!(delivery, BroadcastDelivery::Admitted),
+            "{delivery:?}"
+        );
+        assert_eq!(sent, vec![None]);
+        assert!(endpoint.is_none());
+    }
+
+    /// Only an admission or a node's answer that it already holds the
+    /// transition shows the node received it.
+    #[test]
+    fn should_read_only_an_admission_or_a_duplicate_as_the_node_holding_the_transition() {
+        use dash_sdk::dapi_client::DapiClientError;
+
+        assert!(dispatch_reached_node(&Ok(())));
+        assert!(dispatch_reached_node(&Err(dash_sdk::Error::AlreadyExists(
+            "held".to_string()
+        ))));
+        assert!(dispatch_reached_node(&Err(
+            dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(
+                dash_sdk::Error::AlreadyExists("held".to_string())
+            ))
+        )));
+        for not_received in [
+            dash_sdk::Error::DapiClientError(DapiClientError::NoAvailableAddresses),
+            dash_sdk::Error::TimeoutReached(std::time::Duration::from_secs(1), "wait".to_string()),
+            dash_sdk::Error::Generic("connection refused".to_string()),
+        ] {
+            assert!(
+                !dispatch_reached_node(&Err(not_received)),
+                "a dispatch that does not show the node holds it keeps no node"
+            );
+        }
+    }
+
     /// A node that reads an input address's nonce as ahead of its own state
     /// is behind the node the nonce was read from: the same signed
     /// transition goes to the next dispatch's node, as the SDK's own
@@ -894,5 +1240,77 @@ mod tests {
             matches!(delivery, BroadcastDelivery::Admitted),
             "{delivery:?}"
         );
+    }
+
+    /// What [`track_delivery_checked`] makes of dispatches that fail as `lost` says, when
+    /// `check` refuses once `moved` is set (which the first dispatch does), and how many
+    /// dispatches it made.
+    async fn tracked_with_moving_check(
+        lost: dash_sdk::Error,
+        moves_at_dispatch: usize,
+    ) -> (Result<BroadcastDelivery, DispatchStopped<String>>, usize) {
+        let dispatched = Mutex::new(0usize);
+        let lost = &lost;
+        let delivery = track_delivery_checked(
+            &withdrawal(),
+            BUDGET,
+            || {
+                if *dispatched.lock().expect("count") > moves_at_dispatch {
+                    Err("the context moved".to_string())
+                } else {
+                    Ok(())
+                }
+            },
+            || {
+                *dispatched.lock().expect("count") += 1;
+                std::future::ready(Err(copy(lost)))
+            },
+        )
+        .await;
+        let dispatched = *dispatched.lock().expect("count");
+        (delivery, dispatched)
+    }
+
+    /// The check runs before every dispatch: one that moves after a failed first dispatch stops
+    /// the second, which is not sent, and the stop says the first may have been delivered.
+    #[tokio::test]
+    async fn should_not_send_a_later_dispatch_the_check_stops_and_keep_the_earlier_one_maybe_delivered(
+    ) {
+        for lost in [grpc(Code::Unavailable), grpc(Code::DeadlineExceeded)] {
+            let (delivery, dispatched) = tracked_with_moving_check(lost, 0).await;
+            assert_eq!(dispatched, 1, "the second dispatch is not sent");
+            let Err(stopped) = delivery else {
+                panic!("the check stops the broadcast: {delivery:?}");
+            };
+            assert_eq!(stopped.error, "the context moved");
+            assert!(stopped.may_have_been_delivered);
+        }
+    }
+
+    /// A check that refuses before the first dispatch sends nothing, and the stop says nothing
+    /// could have been delivered.
+    #[tokio::test]
+    async fn should_not_send_anything_when_the_check_refuses_the_first_dispatch() {
+        let (delivery, dispatched) =
+            tracked_with_moving_check(grpc(Code::Unavailable), usize::MAX).await;
+        assert!(delivery.is_ok());
+        assert!(dispatched > 1, "a check that holds changes nothing");
+
+        let dispatched = Mutex::new(0usize);
+        let delivery = track_delivery_checked(
+            &withdrawal(),
+            BUDGET,
+            || Err::<(), _>("moved"),
+            || {
+                *dispatched.lock().expect("count") += 1;
+                std::future::ready(Err(grpc(Code::Unavailable)))
+            },
+        )
+        .await;
+        let Err(stopped) = delivery else {
+            panic!("the check stops the broadcast: {delivery:?}");
+        };
+        assert!(!stopped.may_have_been_delivered);
+        assert_eq!(*dispatched.lock().expect("count"), 0);
     }
 }
