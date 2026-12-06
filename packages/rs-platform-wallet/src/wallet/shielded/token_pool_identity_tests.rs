@@ -519,13 +519,17 @@ async fn should_keep_deposits_through_a_clear_and_drop_them_with_the_wallet() {
     assert!(recorded_nonces(&store, other_token).await.is_empty());
 
     on(&store, |conn| {
-        purge_all(conn).map_err(storage("test clear"))
+        let tx = conn.transaction().map_err(storage("test clear"))?;
+        purge_all(&tx).map_err(storage("test clear"))?;
+        tx.commit().map_err(storage("test clear"))
     })
     .await;
     assert_eq!(recorded_nonces(&store, depositor).await, vec![7]);
 
     on(&store, |conn| {
-        purge_wallet(conn, WALLET).map_err(storage("test removal"))
+        let tx = conn.transaction().map_err(storage("test removal"))?;
+        purge_wallet(&tx, WALLET).map_err(storage("test removal"))?;
+        tx.commit().map_err(storage("test removal"))
     })
     .await;
     assert!(recorded_nonces(&store, depositor).await.is_empty());

@@ -494,6 +494,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::TokenShieldedInsufficientBalance { .. }
         | E::TokenShieldedPoolSpendPending { .. }
         | E::ShieldedOperationInProgress
+        | E::ShieldedClearIncomplete
         | E::MasternodeVotingKeyNotInWallet { .. } => false,
     }
 }
