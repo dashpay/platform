@@ -433,6 +433,139 @@ describe('probeActivationState', () => {
       expect(probe.reason).to.equal(ACTIVATION_REASON.HELPER_IMAGE_UNREADABLE);
     });
 
+    it('should confirm activation through container inspection when compose reports an image ID', async function itFn() {
+      const expectedImageId = 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      const docker = {
+        getContainer: this.sinon.stub().withArgs('helper-1').returns({
+          inspect: this.sinon.stub().resolves({
+            Image: expectedImageId,
+            Config: { Image: HELPER_IMAGE },
+          }),
+        }),
+        getImage: this.sinon.stub().withArgs(HELPER_IMAGE).returns({
+          inspect: this.sinon.stub().resolves({ Id: expectedImageId }),
+        }),
+      };
+
+      dockerCompose.getContainersList.resolves([
+        { ...helperContainer('aaaaaaaaaaaa'), ID: 'helper-1' },
+      ]);
+
+      const probe = await probeHelper({ docker });
+
+      expect(probe.state).to.equal(ACTIVATION_STATE.ACTIVATED);
+      expect(probe.reason).to.equal(ACTIVATION_REASON.HELPER_IMAGE_MATCHES);
+      expect(probe.runningImage).to.equal(HELPER_IMAGE);
+    });
+
+    it('should confirm activation through container inspection when compose omits the helper image', async function itFn() {
+      const expectedImageId = 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+      const docker = {
+        getContainer: this.sinon.stub().withArgs('helper-2').returns({
+          inspect: this.sinon.stub().resolves({
+            Image: expectedImageId,
+            Config: { Image: HELPER_IMAGE },
+          }),
+        }),
+        getImage: this.sinon.stub().withArgs(HELPER_IMAGE).returns({
+          inspect: this.sinon.stub().resolves({ Id: expectedImageId }),
+        }),
+      };
+
+      dockerCompose.getContainersList.resolves([
+        { ...helperContainer(undefined), ID: 'helper-2' },
+      ]);
+
+      const probe = await probeHelper({ docker });
+
+      expect(probe.state).to.equal(ACTIVATION_STATE.ACTIVATED);
+      expect(probe.reason).to.equal(ACTIVATION_REASON.HELPER_IMAGE_MATCHES);
+      expect(probe.runningImage).to.equal(HELPER_IMAGE);
+    });
+
+    it('should confirm activation through container inspection when compose reports a digest reference', async function itFn() {
+      const expectedImageId = 'sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
+      const docker = {
+        getContainer: this.sinon.stub().withArgs('helper-3').returns({
+          inspect: this.sinon.stub().resolves({
+            Image: expectedImageId,
+            Config: { Image: HELPER_IMAGE },
+          }),
+        }),
+        getImage: this.sinon.stub().withArgs(HELPER_IMAGE).returns({
+          inspect: this.sinon.stub().resolves({ Id: expectedImageId }),
+        }),
+      };
+
+      dockerCompose.getContainersList.resolves([
+        { ...helperContainer(`dashpay/dashmate-helper@${expectedImageId}`), ID: 'helper-3' },
+      ]);
+
+      const probe = await probeHelper({ docker });
+
+      expect(probe.state).to.equal(ACTIVATION_STATE.ACTIVATED);
+      expect(probe.reason).to.equal(ACTIVATION_REASON.HELPER_IMAGE_MATCHES);
+    });
+
+    it('should report pending when an inspected image ID differs from the expected helper image', async function itFn() {
+      const docker = {
+        getContainer: this.sinon.stub().withArgs('helper-4').returns({
+          inspect: this.sinon.stub().resolves({
+            Image: 'sha256:1111111111111111111111111111111111111111111111111111111111111111',
+            Config: { Image: OLD_HELPER_IMAGE },
+          }),
+        }),
+        getImage: this.sinon.stub().withArgs(HELPER_IMAGE).returns({
+          inspect: this.sinon.stub().resolves({
+            Id: 'sha256:2222222222222222222222222222222222222222222222222222222222222222',
+          }),
+        }),
+      };
+
+      dockerCompose.getContainersList.resolves([
+        { ...helperContainer('111111111111'), ID: 'helper-4' },
+      ]);
+
+      const probe = await probeHelper({ docker });
+
+      expect(probe.state).to.equal(ACTIVATION_STATE.PENDING);
+      expect(probe.reason).to.equal(ACTIVATION_REASON.HELPER_IMAGE_MISMATCH);
+      expect(probe.runningImage).to.equal(OLD_HELPER_IMAGE);
+    });
+
+    it('should report locally built when an inspected image ID belongs to dashmate-helper:local', async function itFn() {
+      const docker = {
+        getContainer: this.sinon.stub().withArgs('helper-5').returns({
+          inspect: this.sinon.stub().resolves({
+            Image: 'sha256:3333333333333333333333333333333333333333333333333333333333333333',
+            Config: { Image: LOCAL_HELPER_IMAGE },
+          }),
+        }),
+        getImage: this.sinon.stub(),
+      };
+
+      dockerCompose.getContainersList.resolves([
+        { ...helperContainer('333333333333'), ID: 'helper-5' },
+      ]);
+
+      const probe = await probeHelper({ docker });
+
+      expect(probe.state).to.equal(ACTIVATION_STATE.UNKNOWN);
+      expect(probe.reason).to.equal(ACTIVATION_REASON.HELPER_BUILT_LOCALLY);
+      expect(probe.runningImage).to.equal(LOCAL_HELPER_IMAGE);
+    });
+
+    it('should report unreadable when compose reports an image ID without docker inspection available', async () => {
+      dockerCompose.getContainersList.resolves([
+        { ...helperContainer('444444444444'), ID: 'helper-6' },
+      ]);
+
+      const probe = await probeHelper();
+
+      expect(probe.state).to.equal(ACTIVATION_STATE.UNKNOWN);
+      expect(probe.reason).to.equal(ACTIVATION_REASON.HELPER_IMAGE_UNREADABLE);
+    });
+
     it('should report unknown when a helper with no image runs beside one on the expected tag', async () => {
       dockerCompose.getContainersList.resolves([
         helperContainer(HELPER_IMAGE),

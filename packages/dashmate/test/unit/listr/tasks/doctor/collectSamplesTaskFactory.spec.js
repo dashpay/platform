@@ -558,6 +558,49 @@ describe('collectSamplesTaskFactory', () => {
       expect(analyseActivationFactory()(samples)).to.be.empty();
     });
 
+    it('should resolve a helper image ID via docker inspection when collecting activation samples', async function itFn() {
+      const expectedImageId = 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      const docker = {
+        getContainer: this.sinon.stub().withArgs('helper-1').returns({
+          inspect: this.sinon.stub().resolves({
+            Image: expectedImageId,
+            Config: { Image: DASHMATE_HELPER_DOCKER_IMAGE },
+          }),
+        }),
+        getImage: this.sinon.stub().withArgs(DASHMATE_HELPER_DOCKER_IMAGE).returns({
+          inspect: this.sinon.stub().resolves({ Id: expectedImageId }),
+        }),
+      };
+
+      collectSamplesTask = collectSamplesTaskFactory(
+        dockerCompose,
+        this.sinon.stub().returns(rpcClient),
+        this.sinon.stub().resolves('127.0.0.1'),
+        this.sinon.stub().returns({ request: this.sinon.stub().resolves({}) }),
+        this.sinon.stub().resolves([]),
+        this.sinon.stub().resolves({}),
+        homeDir,
+        validateZeroSslCertificateFactory(homeDir, getCertificate),
+        this.sinon.stub().resolves({}),
+        checkGatewayCertificateFactory(homeDir),
+        new RenewalRecordRepository(homeDir),
+        configFile,
+        getConfigFileMigrations,
+        docker,
+      );
+
+      dockerCompose.getContainersList.callsFake(async (probed) => (
+        probed.getName() === mainnet.getName()
+          ? [{ ID: 'helper-1', State: 'running', Image: 'aaaaaaaaaaaa' }]
+          : []
+      ));
+
+      await collectSamples();
+
+      expect(sampledMainnet().state).to.equal(ACTIVATION_STATE.ACTIVATED);
+      expect(analyseActivationFactory()(samples)).to.be.empty();
+    });
+
     // Local presets are run and restarted through their group, and base is only a template.
     it('should probe every config except base and the local network ones', async () => {
       mainnetHelperRuns(DASHMATE_HELPER_DOCKER_IMAGE);

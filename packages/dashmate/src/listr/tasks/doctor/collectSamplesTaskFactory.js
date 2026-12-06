@@ -50,6 +50,7 @@ async function fetchTextOrError(url) {
  * @param {RenewalRecordRepository} renewalRecordRepository
  * @param {ConfigFile} configFile
  * @param {getConfigFileMigrations} getConfigFileMigrations
+ * @param {Docker} [docker]
  * @return {collectSamplesTask}
  */
 /**
@@ -249,6 +250,7 @@ export default function collectSamplesTaskFactory(
   renewalRecordRepository,
   configFile,
   getConfigFileMigrations,
+  docker,
 ) {
   /**
    * Whether a config is a node this host runs, and so one that has to be restarted after an
@@ -302,7 +304,11 @@ export default function collectSamplesTaskFactory(
       const configs = [];
 
       for (const nodeConfig of configFile.getAllConfigs().filter(isNodeConfig)) {
-        const verdict = await probeActivationState(nodeConfig, { migration, dockerCompose });
+        const verdict = await probeActivationState(nodeConfig, {
+          migration,
+          dockerCompose,
+          docker,
+        });
 
         const sampled = {
           name: nodeConfig.getName(),

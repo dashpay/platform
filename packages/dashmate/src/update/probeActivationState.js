@@ -82,6 +82,8 @@ const HELPER_SERVICE_NAME = 'dashmate_helper';
  * a previously released helper is still up, and it is the running container that decides.
  */
 const LOCALLY_BUILT_HELPER_IMAGE = 'dashmate-helper:local';
+const IMAGE_ID = /^(?:sha256:)?[a-f0-9]{12,64}$/i;
+const IMAGE_DIGEST_REF = /@sha256:[a-f0-9]{64}$/i;
 
 /**
  * @param {string} state
@@ -126,6 +128,83 @@ function describeError(caught) {
  */
 function isNonEmptyString(value) {
   return typeof value === 'string' && value.length > 0;
+}
+
+/**
+ * Whether an image reference is an ID or digest rather than a tag string.
+ *
+ * @param {string} image
+ * @return {boolean}
+ */
+function isOpaqueImageRef(image) {
+  return IMAGE_ID.test(image) || IMAGE_DIGEST_REF.test(image);
+}
+
+/**
+ * Classify a single running helper container, falling back to Docker container and
+ * image inspection when Compose omits the image name or reports an ID or digest.
+ *
+ * @param {Object} container
+ * @param {Object} context
+ * @param {string} context.expectedHelperImage
+ * @param {Object} [context.docker]
+ * @param {function(): Promise<string|null>} context.getExpectedImageId
+ * @return {Promise<{kind: string, runningImage: string|null}>}
+ */
+async function classifyRunningHelper(container, { expectedHelperImage, docker, getExpectedImageId }) {
+  const rawImage = isNonEmptyString(container?.Image) ? container.Image : null;
+
+  if (rawImage !== null && !isOpaqueImageRef(rawImage)) {
+    if (rawImage === expectedHelperImage) {
+      return { kind: 'match', runningImage: rawImage };
+    }
+    if (rawImage === LOCALLY_BUILT_HELPER_IMAGE) {
+      return { kind: 'local', runningImage: rawImage };
+    }
+    return { kind: 'mismatch', runningImage: rawImage };
+  }
+
+  if (typeof docker?.getContainer !== 'function'
+    || typeof docker?.getImage !== 'function'
+    || !isNonEmptyString(container?.ID)) {
+    return { kind: 'unreadable', runningImage: rawImage };
+  }
+
+  let inspected;
+  try {
+    inspected = await docker.getContainer(container.ID).inspect();
+  } catch {
+    return { kind: 'unreadable', runningImage: rawImage };
+  }
+
+  const configuredImage = isNonEmptyString(inspected?.Config?.Image)
+    ? inspected.Config.Image
+    : null;
+
+  if (configuredImage === LOCALLY_BUILT_HELPER_IMAGE) {
+    return { kind: 'local', runningImage: LOCALLY_BUILT_HELPER_IMAGE };
+  }
+
+  const expectedId = await getExpectedImageId();
+  if (isNonEmptyString(inspected?.Image) && isNonEmptyString(expectedId)) {
+    if (inspected.Image === expectedId) {
+      return { kind: 'match', runningImage: expectedHelperImage };
+    }
+    const mismatchImage = configuredImage !== null
+      && configuredImage !== expectedHelperImage
+      && !isOpaqueImageRef(configuredImage)
+      ? configuredImage
+      : (rawImage ?? inspected.Image);
+    return { kind: 'mismatch', runningImage: mismatchImage };
+  }
+
+  if (configuredImage !== null
+    && configuredImage !== expectedHelperImage
+    && !isOpaqueImageRef(configuredImage)) {
+    return { kind: 'mismatch', runningImage: configuredImage };
+  }
+
+  return { kind: 'unreadable', runningImage: rawImage };
 }
 
 /**
@@ -312,6 +391,7 @@ export async function probeConfigFormatMigrated(options) {
  * @param {Config} config
  * @param {Object} options
  * @param {DockerCompose} options.dockerCompose
+ * @param {Object} [options.docker]
  * @param {string} [options.expectedHelperImage] - injection seam for tests
  * @return {Promise<ActivationProbeResult>} with `expectedImage` and `runningImage`
  */
@@ -321,6 +401,7 @@ export async function probeHelperRestarted(config, options) {
   try {
     const {
       dockerCompose,
+      docker,
       expectedHelperImage = DASHMATE_HELPER_DOCKER_IMAGE,
     } = options ?? {};
 
@@ -377,32 +458,48 @@ export async function probeHelperRestarted(config, options) {
       );
     }
 
-    const images = runningHelpers.map((container) => container?.Image);
-    const readableImages = images.filter(isNonEmptyString);
+    let expectedImageIdPromise;
+    const getExpectedImageId = () => {
+      if (expectedImageIdPromise === undefined) {
+        expectedImageIdPromise = Promise.resolve()
+          .then(() => docker.getImage(expectedHelperImage).inspect())
+          .then((info) => (isNonEmptyString(info?.Id) ? info.Id : null))
+          .catch(() => null);
+      }
+      return expectedImageIdPromise;
+    };
 
-    [details.runningImage = null] = readableImages;
+    const classifications = await Promise.all(
+      runningHelpers.map((container) => classifyRunningHelper(container, {
+        expectedHelperImage,
+        docker,
+        getExpectedImageId,
+      })),
+    );
+
+    const firstReadable = classifications.find((entry) => isNonEmptyString(entry.runningImage));
+    details.runningImage = firstReadable?.runningImage ?? null;
 
     // Every running helper must be on the expected image, not merely one of them: a leftover
     // container on an older tag is exactly the state this probe exists to catch, and it stays
     // conclusive whatever the containers alongside it report.
-    const mismatched = readableImages
-      .find((image) => image !== expectedHelperImage && image !== LOCALLY_BUILT_HELPER_IMAGE);
+    const mismatched = classifications.find((entry) => entry.kind === 'mismatch');
 
     if (mismatched !== undefined) {
-      details.runningImage = mismatched;
+      details.runningImage = mismatched.runningImage;
 
       return result(
         ACTIVATION_STATE.PENDING,
         ACTIVATION_REASON.HELPER_IMAGE_MISMATCH,
-        `Helper container is running ${mismatched} instead of ${expectedHelperImage}`,
+        `Helper container is running ${mismatched.runningImage} instead of ${expectedHelperImage}`,
         details,
       );
     }
 
-    const locallyBuilt = readableImages.find((image) => image === LOCALLY_BUILT_HELPER_IMAGE);
+    const locallyBuilt = classifications.find((entry) => entry.kind === 'local');
 
     if (locallyBuilt !== undefined) {
-      details.runningImage = locallyBuilt;
+      details.runningImage = locallyBuilt.runningImage;
 
       return result(
         ACTIVATION_STATE.UNKNOWN,
@@ -412,11 +509,15 @@ export async function probeHelperRestarted(config, options) {
       );
     }
 
-    if (readableImages.length !== images.length) {
+    const unreadable = classifications.find((entry) => entry.kind === 'unreadable');
+
+    if (unreadable !== undefined) {
       return result(
         ACTIVATION_STATE.UNKNOWN,
         ACTIVATION_REASON.HELPER_IMAGE_UNREADABLE,
-        'A running helper container reported no image',
+        unreadable.runningImage !== null
+          ? `A running helper container image (${unreadable.runningImage}) could not be resolved`
+          : 'A running helper container reported no image',
         details,
       );
     }

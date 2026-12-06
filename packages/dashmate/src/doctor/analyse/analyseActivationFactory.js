@@ -99,26 +99,38 @@ ${message}`,
 }
 
 /**
+ * @param {*} probe
+ * @return {boolean}
+ */
+function isProbeWellFormed(probe) {
+  return probe !== null
+    && typeof probe === 'object'
+    && !Array.isArray(probe)
+    && isNonEmptyString(probe.state)
+    && isNonEmptyString(probe.reason)
+    && isNonEmptyString(probe.message);
+}
+
+/**
  * @param {*} activation
  * @return {boolean}
  */
 function isWellFormed(activation) {
   return activation !== null
     && typeof activation === 'object'
+    && !Array.isArray(activation)
+    && isProbeWellFormed(activation.migration)
     && Array.isArray(activation.configs)
     && activation.configs.every((sampledConfig) => (
       sampledConfig !== null
       && typeof sampledConfig === 'object'
+      && !Array.isArray(sampledConfig)
       && isNonEmptyString(sampledConfig.name)
       && isShellQuotable(sampledConfig.name)
-      && (
-        sampledConfig.state !== ACTIVATION_STATE.PENDING
-        || (
-          isNonEmptyString(sampledConfig.reason)
-          && sampledConfig.helper !== null
-          && typeof sampledConfig.helper === 'object'
-        )
-      )
+      && isNonEmptyString(sampledConfig.state)
+      && isNonEmptyString(sampledConfig.reason)
+      && isNonEmptyString(sampledConfig.message)
+      && isProbeWellFormed(sampledConfig.helper)
     ));
 }
 

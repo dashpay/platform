@@ -317,11 +317,17 @@ describe('analyseActivationFactory', () => {
   it('should report a malformed sample once instead of failing the analysis', () => {
     for (const activation of [
       'not an object',
+      [],
       { dashmateVersion: '5.2.0', configs: 'not a list' },
-      { dashmateVersion: '5.2.0', configs: [null] },
-      { dashmateVersion: '5.2.0', configs: [{ state: ACTIVATION_STATE.PENDING }] },
-      { dashmateVersion: '5.2.0', configs: [{ name: 'mainnet', state: ACTIVATION_STATE.PENDING }] },
-      { dashmateVersion: '5.2.0', configs: [pendingConfig('bad\nname')] },
+      { dashmateVersion: '5.2.0', configs: [pendingConfig('mainnet')] },
+      { dashmateVersion: '5.2.0', migration: {}, configs: [pendingConfig('mainnet')] },
+      { dashmateVersion: '5.2.0', migration: MIGRATED, configs: [null] },
+      { dashmateVersion: '5.2.0', migration: MIGRATED, configs: [{ state: ACTIVATION_STATE.PENDING }] },
+      { dashmateVersion: '5.2.0', migration: MIGRATED, configs: [{ name: 'mainnet', state: ACTIVATION_STATE.PENDING }] },
+      { dashmateVersion: '5.2.0', migration: MIGRATED, configs: [pendingConfig('mainnet', { helper: {} })] },
+      { dashmateVersion: '5.2.0', migration: MIGRATED, configs: [pendingConfig('mainnet', { helper: [] })] },
+      { dashmateVersion: '5.2.0', migration: MIGRATED, configs: [activatedConfig('mainnet', { helper: { state: ACTIVATION_STATE.ACTIVATED } })] },
+      { dashmateVersion: '5.2.0', migration: MIGRATED, configs: [pendingConfig('bad\nname')] },
     ]) {
       samples.setActivation(activation);
 
