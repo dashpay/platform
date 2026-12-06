@@ -1787,7 +1787,7 @@ async fn should_reject_a_duplicate_payment_before_its_failing_trigger_without_ch
 
 #[tokio::test]
 async fn should_preserve_a_real_single_payment_sponsor_on_first_check_recheck_and_execution() {
-    // PROTOCOL_VERSION_16: the token market contract joins the genesis contracts tree, which
+    // PROTOCOL_VERSION_17: the token market contract joins the genesis contracts tree, which
     // changes the actual processing fee.
     run_real_single_payment_sponsor_at_protocol_version(
         PlatformVersion::latest().protocol_version,
