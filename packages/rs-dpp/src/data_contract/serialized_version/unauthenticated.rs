@@ -105,11 +105,10 @@ impl DataContract {
     /// [`Self::try_from_platform_versioned`] builds from `value` without full validation, or
     /// a refusal of bytes no node stored.
     ///
-    /// A contract in format version 0 or 1 parses its schemas, and is stopped as step 2 below
-    /// stops a contract of definitions: a `$ref` to a definition is built into every document
-    /// type that holds it, from schemas as from definitions. A contract in format version 2
-    /// reads its document types back from their compiled forms, which are in the bytes and so
-    /// bounded by them.
+    /// A contract in format version 0, 1 or 2 is built as it always was: 0 and 1 parse their
+    /// schemas, and 2 reads its document types back from their compiled forms, which are in
+    /// the bytes and so bounded by them. A contract of schemas stored before protocol version
+    /// 15 was held to no compiled size, so it is not held to one here either.
     ///
     /// A contract in format version 3 holds typed definitions alone, and its build is bounded
     /// in four ways:
@@ -224,6 +223,7 @@ impl DataContract {
         let (built, budget) = Self::built_counting_compiled_size(
             value,
             false,
+            CountedFormats::DefinitionsAndSchemas,
             budget,
             validation_operations,
             platform_version,
@@ -240,8 +240,8 @@ impl DataContract {
         })
     }
 
-    /// `value` built, a contract of typed definitions or of JSON schemas one document type at
-    /// a time under the compiled size budget, and any other as it always was.
+    /// `value` built, a contract of typed definitions one document type at a time under the
+    /// compiled size budget, and any other as it always was.
     fn built_within_the_compiled_size_cap(
         value: DataContractInSerializationFormat,
         full_validation: bool,
@@ -250,6 +250,7 @@ impl DataContract {
         let (built, budget) = Self::built_counting_compiled_size(
             value,
             full_validation,
+            CountedFormats::Definitions,
             CompiledSizeFloorBudget::new(platform_version),
             &mut vec![],
             platform_version,
@@ -264,20 +265,22 @@ impl DataContract {
         })
     }
 
-    /// `value` built, each document type counted against `budget` as it is built: a contract
-    /// of typed definitions (format version 3) or of JSON schemas (0 and 1), at the contract
-    /// structure that builds one document type at a time. The build stops once the budget is
-    /// over its cap, and the budget is given back with what it counted, so that refusal can
-    /// be told from the build's own. Any other contract is built as it always was, with
-    /// nothing counted: one read back from its compiled document types (format version 2),
-    /// whose bytes bound it, and any at a contract structure that builds no contract this way.
+    /// `value` built, each document type counted against `budget` as it is built where `value`
+    /// is in one of the formats `counted`, at the contract structure that builds one document
+    /// type at a time. The build stops once the budget is over its cap, and the budget is
+    /// given back with what it counted, so that refusal can be told from the build's own. Any
+    /// other contract is built as it always was, with nothing counted: one read back from its
+    /// compiled document types (format version 2), whose bytes bound it, and any at a contract
+    /// structure that builds no contract this way.
     fn built_counting_compiled_size(
         value: DataContractInSerializationFormat,
         full_validation: bool,
+        counted: CountedFormats,
         mut budget: CompiledSizeFloorBudget,
         validation_operations: &mut Vec<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> (Result<Self, ProtocolError>, CompiledSizeFloorBudget) {
+        let counts_schemas = counted == CountedFormats::DefinitionsAndSchemas;
         let built = match (
             value,
             platform_version
@@ -294,7 +297,7 @@ impl DataContract {
                     platform_version,
                 )
             }
-            (DataContractInSerializationFormat::V1(schemas), 1) => {
+            (DataContractInSerializationFormat::V1(schemas), 1) if counts_schemas => {
                 DataContractV1::try_from_platform_versioned_v1(
                     schemas,
                     full_validation,
@@ -303,7 +306,7 @@ impl DataContract {
                     platform_version,
                 )
             }
-            (DataContractInSerializationFormat::V0(schemas), 1) => {
+            (DataContractInSerializationFormat::V0(schemas), 1) if counts_schemas => {
                 DataContractV1::try_from_platform_versioned_v0(
                     schemas,
                     full_validation,
@@ -324,6 +327,18 @@ impl DataContract {
         };
         (built.map(DataContract::from), budget)
     }
+}
+
+/// The formats a build counts against the compiled size budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CountedFormats {
+    /// Typed definitions (format version 3) alone: the readers of stored bytes. A contract of
+    /// schemas stored before protocol version 15 was held to no compiled size, and is read
+    /// whole, as it always was.
+    Definitions,
+    /// Typed definitions and JSON schemas (format versions 0 and 1): a mempool, which builds a
+    /// contract a block will hold to the compiled size cap where the version has one.
+    DefinitionsAndSchemas,
 }
 
 /// The refusal of the first index of `value`'s typed definitions, in the order of the document

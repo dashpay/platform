@@ -137,10 +137,10 @@ impl DocumentTypeInSerializationFormat {
 
 /// What a build of document types from bytes nothing has validated yet is held to: the
 /// document types built so far may not compile to more than a registered contract does. A
-/// proof reader builds a contract under it before the proof is checked against a signed root,
-/// and a mempool builds a transition's contract under it before a block validates it
-/// (`DataContract::try_from_carried_format_for_mempool`), from typed definitions and from JSON
-/// schemas alike.
+/// proof reader builds a contract of typed definitions under it before the proof is checked
+/// against a signed root, and a mempool builds a transition's contract under it before a block
+/// validates it (`DataContract::try_from_carried_format_for_mempool`), from typed definitions
+/// and from JSON schemas alike.
 ///
 /// A definition shared through `$defs` is stored once and built into every document type
 /// that refers to it, so stored bytes within `max_serialized_size` can build to far more than

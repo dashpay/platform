@@ -1001,3 +1001,24 @@ fn should_build_in_a_mempool_what_a_block_builds_where_the_cap_does_not_stop_it(
         whole
     );
 }
+
+/// A contract of schemas stored before protocol version 15 was held to no compiled size, so a
+/// reader of stored bytes builds one whole, however far past the cap it compiles, as it always
+/// did. A mempool, which builds a contract a block will hold to the cap, stops the same one.
+#[cfg(feature = "json-conversion")]
+#[test]
+fn should_read_a_stored_contract_of_schemas_whole_where_a_mempool_stops_it() {
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    let (_, as_schemas) = expanding_contract_carried_both_ways(200, 8, 100);
+    let read = DataContract::try_from_unauthenticated_stored_format(as_schemas.clone(), version_15)
+        .expect("expected a stored contract of schemas to be read whole");
+    assert_eq!(read.document_types().len(), 200);
+    assert!(!read
+        .validate_compiled_size(&mut vec![], version_15)
+        .expect("expected to validate")
+        .is_valid());
+    DataContract::try_from_carried_format_for_mempool(as_schemas, &mut vec![], version_15)
+        .expect_err("expected the mempool to stop the same contract");
+}
