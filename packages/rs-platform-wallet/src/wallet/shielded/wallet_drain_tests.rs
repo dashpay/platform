@@ -1291,7 +1291,7 @@ async fn should_build_the_shield_lock_for_a_p2pkh_surplus_output_on_a_network_pr
 /// A cold SDK whose query for the network's protocol version fails (its only
 /// node refuses the connection) has no evidence the network still credits a
 /// P2PKH surplus address, so the shield is refused before any lock is built,
-/// and nothing was sent.
+/// and nothing was sent. The caller gets the SDK's own error, typed.
 #[tokio::test]
 async fn should_refuse_a_p2pkh_surplus_output_before_building_a_shield_lock_when_the_network_version_cannot_be_verified(
 ) {
@@ -1305,24 +1305,174 @@ async fn should_refuse_a_p2pkh_surplus_output_before_building_a_shield_lock_when
     assert!(
         matches!(
             error.dispatched_source(),
-            PlatformWalletError::AssetLockTransaction(reason)
-                if reason.contains("could not be verified")
+            PlatformWalletError::Sdk(
+                dash_sdk::Error::DapiClientError(_)
+                    | dash_sdk::Error::NoAvailableAddressesToRetry(_)
+            )
+        ),
+        "the probe's transport failure: {error:?}"
+    );
+}
+
+/// The post-quantum surplus address of the tests below.
+const POST_QUANTUM_SURPLUS_OUTPUT: PlatformAddress = PlatformAddress::P2pqkh([0x45; 32]);
+
+/// A post-quantum address exists from protocol version 16: a node at 15 cannot
+/// decode a transition naming one. A cold SDK, unpinned and still at 14, on a
+/// network a verified answer shows at 15 refuses a shield whose surplus is
+/// paid to one before any lock is built, with the consensus error Platform
+/// gives, and nothing was sent.
+#[tokio::test]
+async fn should_refuse_a_post_quantum_surplus_output_before_building_a_shield_lock_on_a_network_proven_at_protocol_version_15(
+) {
+    let (error, seen, tracked_before, tracked_after) =
+        shield_with_surplus_output_on(cold_mock_sdk_on_network_at(15), POST_QUANTUM_SURPLUS_OUTPUT)
+            .await;
+
+    assert!(seen.is_empty(), "no lock may be built: {seen:?}");
+    assert_eq!(tracked_after, tracked_before, "no lock may be tracked");
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    let PlatformWalletError::Sdk(source) = error.dispatched_source() else {
+        panic!("expected the consensus refusal, got {error:?}");
+    };
+    match source.consensus_error() {
+        Some(ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(refused))) => {
+            assert_eq!(refused.state_transition_type(), "ShieldFromAssetLock");
+            assert_eq!(refused.current_protocol_version(), 15);
+            assert_eq!(
+                refused.required_protocol_version(),
+                POST_QUANTUM_SURPLUS_OUTPUT.initial_protocol_version()
+            );
+        }
+        other => panic!("expected the not-active refusal, got {other:?}"),
+    }
+}
+
+/// On a network a verified answer shows at protocol version 16 the same shield
+/// from a cold SDK builds its lock: the call fails only when the never-started
+/// SPV client refuses to send it.
+#[tokio::test]
+async fn should_build_the_shield_lock_for_a_post_quantum_surplus_output_on_a_network_proven_at_protocol_version_16(
+) {
+    let (error, seen, _tracked_before, tracked_after) =
+        shield_with_surplus_output_on(cold_mock_sdk_on_network_at(16), POST_QUANTUM_SURPLUS_OUTPUT)
+            .await;
+
+    assert_shield_lock_built(&error, &seen, &tracked_after);
+}
+
+/// A `Built` lock with no proof whose Core transaction an earlier attempt may
+/// never have sent, its surplus paid to [`P2PKH_SURPLUS_OUTPUT`], resumed through
+/// a wallet whose broadcasts are accepted at once, on a cold SDK on a network a
+/// verified answer shows at `network`. Returns the call's result, whether the
+/// lock's Core transaction was broadcast, and the row's status afterwards, live
+/// and stored.
+async fn resume_built_shield_lock_on_a_network_at(
+    network: u32,
+) -> (
+    Result<(), PlatformWalletError>,
+    bool,
+    AssetLockStatus,
+    AssetLockStatus,
+) {
+    let (mut lock, keys) = drain_lock_fixture();
+    lock.operation_id = None;
+    lock.status = AssetLockStatus::Built;
+    lock.proof = None;
+    let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
+    let (wallet, persistence, coordinator, _dir, signer) = signed_wallet_fixture_on(
+        &lock,
+        keys,
+        true,
+        Arc::new(cold_mock_sdk_on_network_at(network)),
+    )
+    .await;
+    let coordinator = Arc::new(coordinator);
+    let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
+    // A resume that gets past the lock's broadcast ends at proving, before Platform.
+    wallet
+        .fail_shield_from_asset_lock_proof
+        .store(true, Ordering::SeqCst);
+
+    // Boxed: the resume's future is too large for the test thread's stack.
+    let result = Box::pin(wallet.shielded_fund_from_asset_lock(
+        &coordinator,
+        AssetLockFunding::FromExistingAssetLock {
+            out_point: lock.out_point,
+            consume_invitation_voucher: false,
+        },
+        vec![(recipient, None)],
+        &signer,
+        prover,
+        Some(P2PKH_SURPLUS_OUTPUT),
+        0,
+        None,
+        None,
+        None,
+    ))
+    .await;
+
+    let broadcast = persistence
+        .instant_locked
+        .lock()
+        .unwrap()
+        .contains_key(&lock.transaction.txid());
+    (
+        result,
+        broadcast,
+        live_status(&wallet, &lock.out_point).await,
+        persistence.committed_status(&lock.out_point),
+    )
+}
+
+/// The resume of a `Built` lock with no proof would broadcast its Core
+/// transaction, perhaps for the first time, so a P2PKH surplus address on a
+/// network a verified answer shows at protocol version 16 is refused before
+/// that: nothing is broadcast and the row stays `Built`. The refusal is never
+/// `NotSent` and names no lock, as an earlier attempt may have sent the lock.
+#[tokio::test]
+async fn should_refuse_resuming_a_built_shield_lock_for_a_p2pkh_surplus_output_on_a_network_proven_at_protocol_version_16(
+) {
+    let (result, broadcast, live, stored) = resume_built_shield_lock_on_a_network_at(16).await;
+
+    let error = result.expect_err("the surplus address is refused");
+    assert!(!broadcast, "the lock's Core transaction was not broadcast");
+    assert_eq!(live, AssetLockStatus::Built);
+    assert_eq!(stored, AssetLockStatus::Built);
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(error.held_asset_lock(), None);
+    let PlatformWalletError::Sdk(source) = error.dispatched_source() else {
+        panic!("expected the consensus refusal, got {error:?}");
+    };
+    assert!(
+        matches!(
+            source.consensus_error(),
+            Some(ConsensusError::BasicError(
+                BasicError::DeprecatedPlatformAddressTypeError(refused)
+            )) if refused.address() == &P2PKH_SURPLUS_OUTPUT
         ),
         "{error:?}"
     );
 }
 
-/// dpp's rule credits a post-quantum address at every protocol version, so a
-/// shield whose surplus is paid to one needs no word from the network: a cold
-/// SDK whose every query would fail builds the lock.
+/// On a network a verified answer shows at protocol version 15 the same resume
+/// goes on: the lock's Core transaction is broadcast, and the call ends only
+/// later, at the proving this test fails.
 #[tokio::test]
-async fn should_build_the_shield_lock_for_a_post_quantum_surplus_output_without_asking_the_network()
-{
-    let (sdk, _port) = cold_sdk_refusing_connections();
-    let (error, seen, _tracked_before, tracked_after) =
-        shield_with_surplus_output_on(sdk, PlatformAddress::P2pqkh([0x45; 32])).await;
+async fn should_resume_a_built_shield_lock_for_a_p2pkh_surplus_output_on_a_network_proven_at_protocol_version_15(
+) {
+    let (result, broadcast, live, _stored) = resume_built_shield_lock_on_a_network_at(15).await;
 
-    assert_shield_lock_built(&error, &seen, &tracked_after);
+    assert!(broadcast, "the lock's Core transaction was broadcast");
+    assert_ne!(live, AssetLockStatus::Built, "the resume moved the row on");
+    let error = result.expect_err("the proving fails");
+    assert!(
+        !matches!(
+            error.dispatched_source(),
+            PlatformWalletError::Sdk(source) if source.consensus_error().is_some()
+        ),
+        "the request is not refused by a consensus rule: {error:?}"
+    );
 }
 
 /// A fresh lock whose first Orchard proof fails is held: the call built
