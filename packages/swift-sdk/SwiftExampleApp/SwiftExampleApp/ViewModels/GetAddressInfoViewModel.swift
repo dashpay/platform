@@ -8,9 +8,10 @@ final class GetAddressInfoViewModel: BaseViewModel {
 
   @Published var addressInput = ""
   @Published var result: PlatformAddressInfo?
-  /// The network whose HRP labels `result`, chosen from the input that was
-  /// queried: the field stays editable while the query runs, so the live
-  /// text may name another network by the time the result shows.
+  /// The network whose HRP labels `result`: the network of the SDK that ran
+  /// the query, read when it started. Rust reads either HRP to the same
+  /// storage bytes and the SDK queries its own network, so the text typed
+  /// says nothing about which network answered.
   @Published var resultNetwork: Network = .testnet
 
   static let testBech32m = "tdash1kzdl4c3apkekqevkqrzctgagv2v2ng5hysegt5x4"
@@ -60,14 +61,10 @@ final class GetAddressInfoViewModel: BaseViewModel {
     result = nil
     showResult = false
 
-    let queried = addressInput
+    let network = sdk.network
     do {
-      let info = try await sdk.addresses.getInfo(address: queried)
-      resultNetwork =
-        queried.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-          .hasPrefix(Bech32m.platformHrpMainnet + "1")
-        ? .mainnet
-        : .testnet
+      let info = try await sdk.addresses.getInfo(address: addressInput)
+      resultNetwork = network
       result = info
       showResult = true
     } catch {

@@ -365,7 +365,7 @@ struct GetAddressesInfosView: View {
               .background(Color.red.opacity(0.1))
               .cornerRadius(8)
             } else if let result = viewModel.result {
-              // The network chosen from the text that was queried, not the live text
+              // The network of the SDK that ran the query, not the text typed
               let network = viewModel.resultNetwork
 
               VStack(alignment: .leading, spacing: 12) {
