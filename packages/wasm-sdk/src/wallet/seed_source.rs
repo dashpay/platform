@@ -74,7 +74,8 @@ pub(crate) fn seed_from_options(options: &JsValue) -> Result<Zeroizing<[u8; 64]>
 /// being wiped. This reads the string through its handle instead: its UTF-16 code units are
 /// decoded straight into a buffer allocated once at the largest size they can need (three
 /// UTF-8 bytes per code unit), so it never reallocates and leaves no partial copy behind. A
-/// string with a lone surrogate is refused, without its content in the error.
+/// lone surrogate becomes U+FFFD, as wasm-bindgen's conversion (`TextEncoder`) made it, so a
+/// passphrase holding one derives the seed it always did.
 pub(crate) fn secret_string(
     value: &JsValue,
     name: &str,
@@ -84,9 +85,7 @@ pub(crate) fn secret_string(
         .ok_or_else(|| WasmSdkError::invalid_argument(format!("'{name}' must be a string")))?;
     let mut decoded = Zeroizing::new(String::with_capacity(string.length() as usize * 3));
     for character in char::decode_utf16(string.iter()) {
-        decoded.push(character.map_err(|_| {
-            WasmSdkError::invalid_argument(format!("'{name}' is not valid UTF-16"))
-        })?);
+        decoded.push(character.unwrap_or(char::REPLACEMENT_CHARACTER));
     }
     Ok(decoded)
 }
@@ -107,20 +106,36 @@ pub(crate) fn secret_string_option(
 /// The required `mnemonic` and optional `passphrase` of an options object, each in a wiped
 /// buffer ([`secret_string`]), and a copy of the options without them, so the other fields can
 /// be read with serde, which would copy the secrets into buffers it does not wipe.
+///
+/// The copy is made first, each value read with `Reflect::get`, which turns a throwing getter
+/// into an error, and the secrets are read once, last, the same way: a throw can no longer
+/// leave the module with a secret decoded and not wiped.
 pub(crate) fn take_mnemonic_from_options(
     options: &JsValue,
 ) -> Result<(Zeroizing<String>, Zeroizing<String>, JsValue), WasmSdkError> {
-    if options.is_undefined() || options.is_null() {
+    if options.is_undefined() || options.is_null() || !options.is_object() {
         return Err(WasmSdkError::invalid_argument("Options object is required"));
+    }
+    let rest = Object::new();
+    for key in Object::keys(options.unchecked_ref()).iter() {
+        if key
+            .as_string()
+            .is_some_and(|key| key == "mnemonic" || key == "passphrase")
+        {
+            continue;
+        }
+        let value = Reflect::get(options, &key).map_err(|_| {
+            WasmSdkError::invalid_argument(format!(
+                "could not read '{}'",
+                key.as_string().unwrap_or_default()
+            ))
+        })?;
+        Reflect::set(&rest, &key, &value)
+            .map_err(|_| WasmSdkError::generic("could not copy the options"))?;
     }
     let mnemonic = secret_string_option(options, "mnemonic")?
         .ok_or_else(|| WasmSdkError::invalid_argument("'mnemonic' is required"))?;
     let passphrase = secret_string_option(options, "passphrase")?.unwrap_or_default();
-    let rest = Object::assign(&Object::new(), options.unchecked_ref());
-    for name in ["mnemonic", "passphrase"] {
-        Reflect::delete_property(&rest, &JsValue::from_str(name))
-            .map_err(|_| WasmSdkError::invalid_argument(format!("could not read '{name}'")))?;
-    }
     Ok((mnemonic, passphrase, rest.into()))
 }
 
@@ -165,11 +180,60 @@ mod binding_tests {
         assert!(read.capacity() >= read.len());
     }
 
+    /// A lone surrogate reads as U+FFFD, as wasm-bindgen's conversion made it, so a passphrase
+    /// holding one derives the seed it derived before; a value that is no string is refused.
     #[wasm_bindgen_test]
-    fn should_refuse_a_lone_surrogate_and_a_value_that_is_no_string() {
+    fn should_replace_a_lone_surrogate_and_refuse_a_value_that_is_no_string() {
         let lone = JsString::from_char_code(&[0x61, 0xD800]);
-        assert!(secret_string(&lone, "mnemonic").is_err());
+        assert_eq!(
+            secret_string(&lone, "passphrase")
+                .expect("a string")
+                .as_str(),
+            "a\u{FFFD}"
+        );
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon \
+                      abandon abandon about";
+        assert_eq!(
+            seed_of_mnemonic(
+                phrase,
+                &secret_string(&lone, "passphrase").expect("a string")
+            )
+            .expect("a seed"),
+            seed_of_mnemonic(phrase, "a\u{FFFD}").expect("a seed")
+        );
         assert!(secret_string(&JsValue::from_f64(1.0), "mnemonic").is_err());
+    }
+
+    /// A getter that throws is an error, not an exception leaving the module.
+    #[wasm_bindgen_test]
+    fn should_refuse_options_whose_getter_throws() {
+        for key in ["network", "passphrase"] {
+            let options = Object::new();
+            Reflect::set(
+                &options,
+                &JsValue::from_str("mnemonic"),
+                &JsValue::from_str("abandon about"),
+            )
+            .expect("fixture property");
+            let descriptor = Object::new();
+            Reflect::set(
+                &descriptor,
+                &JsValue::from_str("get"),
+                &js_sys::Function::new_no_args("throw new Error('getter')"),
+            )
+            .expect("fixture property");
+            Reflect::set(
+                &descriptor,
+                &JsValue::from_str("enumerable"),
+                &JsValue::TRUE,
+            )
+            .expect("fixture property");
+            Object::define_property(&options, &JsValue::from_str(key), &descriptor);
+            assert!(
+                take_mnemonic_from_options(&options.into()).is_err(),
+                "{key}"
+            );
+        }
     }
 
     /// The secrets come out in wiped buffers and the rest of the options without them.
