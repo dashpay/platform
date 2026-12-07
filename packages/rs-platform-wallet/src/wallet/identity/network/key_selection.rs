@@ -1800,7 +1800,6 @@ pub(super) mod tests {
     fn should_require_a_create_key_to_cover_the_types_the_create_consumes() {
         use dpp::data_contract::accessors::v0::DataContractV0Getters;
         use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
-        use dpp::version::PlatformVersion;
 
         let dpns = load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest())
             .expect("bundled DPNS contract");
@@ -1857,7 +1856,6 @@ pub(super) mod tests {
     fn should_name_every_membership_a_group_bound_key_needs_to_create_a_consuming_type() {
         use dpp::data_contract::accessors::v0::DataContractV0Getters;
         use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
-        use dpp::version::PlatformVersion;
 
         let dpns = load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest())
             .expect("bundled DPNS contract");
