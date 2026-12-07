@@ -28,7 +28,6 @@ use dpp::state_transition::StateTransitionIdentitySigned;
 use dpp::ProtocolError;
 
 use super::signing_key::{first_available, require_available};
-use crate::util::now_ms;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -343,19 +342,20 @@ pub(crate) fn token_key_after_group_fallback<'a>(
 
 /// Whether `identity` has an enabled, unexpired AUTHENTICATION key at one of `security_levels`
 /// and of one of `key_types` bound to a contract group: the only case in which choosing a key
-/// for a token operation needs the token's group memberships from Platform.
+/// for a token operation needs the token's group memberships from Platform. A key with an
+/// expiry counts as expired when the clock cannot be read, as in [`usable_signing_key`].
 pub(crate) fn has_group_bound_authentication_key(
     identity: &Identity,
     security_levels: &[SecurityLevel],
     key_types: &[KeyType],
 ) -> bool {
-    let now = now_ms();
+    let now = wall_clock_ms();
     identity.public_keys().values().any(|key| {
         key.purpose() == Purpose::AUTHENTICATION
             && security_levels.contains(&key.security_level())
             && key_types.contains(&key.key_type())
             && !key.is_disabled()
-            && !key.is_expired_at(now)
+            && !expired_or_unknown(key, now)
             && matches!(
                 key.contract_bounds(),
                 Some(ContractBounds::ContractGroup { .. })
@@ -2054,6 +2054,32 @@ pub(super) mod tests {
         .unwrap()
         .map(|key| key.id());
         assert_eq!(chosen, Some(2));
+    }
+
+    /// When the clock cannot be read, a group-bound key with an expiry is not counted, as the
+    /// group-bound step would not take it either: no memberships read is needed for it. A
+    /// group-bound key without an expiry still is.
+    #[test]
+    fn should_not_count_an_expiring_group_bound_key_without_a_valid_clock() {
+        let group_bound = |id: KeyID| {
+            bound_key(
+                id,
+                SecurityLevel::CRITICAL,
+                Some(ContractBounds::ContractGroup {
+                    id: Identifier::from([0x77; 32]),
+                }),
+            )
+        };
+        let counted = |key: IdentityPublicKey| {
+            let _clock = ScriptedClock::install([None]);
+            has_group_bound_authentication_key(
+                &identity(vec![key]),
+                &[SecurityLevel::CRITICAL],
+                &WALLET_SIGNING_KEY_TYPES,
+            )
+        };
+        assert!(!counted(group_bound(1).with_limits(None, Some(u64::MAX))));
+        assert!(counted(group_bound(2)));
     }
 
     /// The wallet picks only key types Platform checks a signature of.
