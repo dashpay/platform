@@ -30,9 +30,12 @@ impl PlatformAddressWallet {
     }
 
     /// The credits of the wallet's `P2pqkh` addresses as far as proofs have spoken for them:
-    /// the sum over the proven addresses, and how many addresses no proof has spoken for
-    /// yet. An address in the second count may hold credits, so until it is zero
-    /// ([`P2pqkhBalance::is_complete`]) the sum is a lower bound, not the balance. See
+    /// the sum of the balances last proven, and how many addresses no proof has spoken for
+    /// yet.
+    ///
+    /// It is what the wallet last saw, not a current total and not a lower bound. An address
+    /// in the second count may hold credits the sum leaves out; a proven address may have
+    /// been paid since, or spent from by another client of the same seed. See
     /// [`p2pqkh_addresses`](Self::p2pqkh_addresses) for where the proofs come from.
     pub fn p2pqkh_balance(&self) -> P2pqkhBalance {
         self.p2pqkh_book().balance()

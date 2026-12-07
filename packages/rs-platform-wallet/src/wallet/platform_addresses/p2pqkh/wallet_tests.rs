@@ -546,24 +546,47 @@ async fn should_not_hold_derived_addresses_the_store_refused() {
     assert!(platform.p2pqkh_receive_address(0, slh_dsa).is_ok());
 }
 
-/// Resetting the sync state makes the next pass scan again. A pass does not cover the
-/// `P2pqkh` addresses, so the reset leaves what the book holds for them.
+/// A reset drops every cached balance, the `P2pqkh` ones too, and keeps the addresses. A host
+/// resets when what Platform was proven to hold no longer counts, as after a devnet was
+/// started again: the old credits are gone from the total, and a proof from the new chain,
+/// at a lower height than the old one, is taken.
 #[tokio::test]
-async fn should_keep_the_p2pqkh_address_book_across_a_sync_reset() {
+async fn should_forget_proven_states_on_a_reset_and_keep_the_addresses() {
     let (wallet, _persister) = registered_wallet().await;
     let platform = wallet.platform();
     let addresses = platform.p2pqkh_addresses();
     platform
-        .reconcile_address_infos(&holds(addresses[0].address(), 10, 0), 5, "test")
+        .reconcile_address_infos(&holds(addresses[0].address(), 10, 0), 500, "test")
         .await;
-    let before = platform.p2pqkh_addresses();
     assert_eq!(platform.p2pqkh_balance().proven, 10);
+    assert_eq!(platform.total_credits().await, 10);
 
     platform.reset_sync_state().await;
 
-    assert_eq!(platform.p2pqkh_addresses(), before);
-    assert_eq!(platform.p2pqkh_balance().proven, 10);
-    assert!(platform.p2pqkh_addresses()[0].used);
+    let after = platform.p2pqkh_addresses();
+    assert_eq!(
+        after.iter().map(|r| r.hash).collect::<Vec<_>>(),
+        addresses.iter().map(|r| r.hash).collect::<Vec<_>>()
+    );
+    // Nothing is proven any more, which is not the same as holding nothing.
+    assert!(after.iter().all(|record| record.balance().is_none()));
+    assert_eq!(platform.p2pqkh_balance().proven, 0);
+    assert_eq!(platform.p2pqkh_balance().unproven_addresses, after.len());
+    assert_eq!(platform.total_credits().await, 0);
+    // The address that was paid is still known to have been used.
+    assert!(after[0].used);
+    assert_ne!(
+        platform
+            .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+            .expect("a receive address"),
+        addresses[0].address()
+    );
+
+    // A proof at a lower height than the forgotten one is not stale.
+    platform
+        .reconcile_address_infos(&holds(addresses[0].address(), 3, 0), 20, "test")
+        .await;
+    assert_eq!(platform.p2pqkh_balance().proven, 3);
 }
 
 /// Addresses handed in from outside, by a replayed changeset or a restored snapshot, are held
