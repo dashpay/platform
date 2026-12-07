@@ -2522,7 +2522,7 @@ mod tests {
     /// over a map nobody else owns would upgrade to nothing and drop every
     /// snapshot, which this catches.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn balance_event_through_the_manager_fanout_reaches_a_live_wallet() {
+    async fn should_deliver_a_balance_event_through_the_manager_fanout_to_a_live_wallet() {
         use std::collections::BTreeMap;
 
         use crate::test_support::test_platform_wallet_manager;

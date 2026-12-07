@@ -78,7 +78,7 @@ async fn register_then_shut_down(persister: &Arc<SqlitePersister>) -> WalletId {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_same_file_reopens_after_the_manager_is_shut_down_and_dropped() {
+async fn should_reopen_the_same_file_after_the_manager_is_shut_down_and_dropped() {
     let tmp = secure_tempdir().expect("owner-only tempdir");
     let path = tmp.path().join("wallet.db");
 
@@ -95,7 +95,7 @@ async fn the_same_file_reopens_after_the_manager_is_shut_down_and_dropped() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_the_host_holds_the_persister_after_a_created_wallet_shuts_down() {
+async fn should_leave_only_the_host_holding_the_persister_after_a_created_wallet_shuts_down() {
     let tmp = secure_tempdir().expect("owner-only tempdir");
     let path = tmp.path().join("wallet.db");
 
@@ -113,7 +113,7 @@ async fn only_the_host_holds_the_persister_after_a_created_wallet_shuts_down() {
 /// its own check. The file it loads is a backup of one a manager created a
 /// wallet in, so the seed step's release is not what this test depends on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_the_host_holds_the_persister_after_a_loaded_wallet_shuts_down() {
+async fn should_leave_only_the_host_holding_the_persister_after_a_loaded_wallet_shuts_down() {
     let tmp = secure_tempdir().expect("owner-only tempdir");
     let seed_path = tmp.path().join("seed.db");
     let path = tmp.path().join("wallet.db");
@@ -153,7 +153,7 @@ async fn only_the_host_holds_the_persister_after_a_loaded_wallet_shuts_down() {
 /// removal, which deletes a wallet's redrive rows.
 #[cfg(feature = "shielded")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stored_redrive_and_its_holds_survive_release_and_reopen() {
+async fn should_keep_a_stored_redrive_and_its_holds_across_release_and_reopen() {
     use key_wallet::mnemonic::Mnemonic;
     use platform_wallet::wallet::shielded::store::PendingRedrive;
     use platform_wallet::wallet::shielded::{FileBackedShieldedStore, ShieldedStore, SubwalletId};
@@ -222,6 +222,7 @@ async fn a_stored_redrive_and_its_holds_survive_release_and_reopen() {
         identity_nonce_finalized: false,
         identity_user_abandoned: false,
         anchor_height: Some(ANCHOR_HEIGHT),
+        spend_context: None,
     };
     let held = vec![(NULLIFIER, ANCHOR, Some(ACTIVITY), Some(ANCHOR_HEIGHT))];
     {
