@@ -31,6 +31,7 @@ use crate::data_contract::document_type::property::lookup_preimage::{
 use crate::data_contract::document_type::property::{
     is_transient, top_level_property, DocumentPropertyReferenceTarget, DocumentPropertyType,
 };
+use crate::ProtocolError;
 
 /// Why a key part moves when it is a field only the contract's moderators write
 /// (`moderatorAbilities.changeFields`): no replace is needed to change it.
@@ -1089,32 +1090,43 @@ impl DocumentReferenceLookup {
     /// the property became required (`requiredSince`) or one the schema
     /// validation refuses anyway; a create whose preimage cannot be assembled
     /// is refused before any read (`DocumentReferencePreimageInvalidError`).
-    /// Either way a key with a missing part finds no document.
+    /// Either way a key with a missing part finds no document. An internal error
+    /// where a source reads the actor, which no generation evaluating a key is handed.
     pub fn key_values(
         &self,
         reference_value: &Value,
         document_data: &BTreeMap<String, Value>,
         owner_id: Identifier,
         computed_key: Option<&Value>,
-    ) -> Option<BTreeMap<String, Value>> {
-        self.keys
-            .iter()
-            .map(|(index_property, source)| {
-                let value = match source {
+    ) -> Result<Option<BTreeMap<String, Value>>, ProtocolError> {
+        let mut values = BTreeMap::new();
+        for (index_property, source) in &self.keys {
+            let value =
+                match source {
                     LookupKeySource::ReferenceValue => reference_value.clone(),
-                    // One writer is given, which the actor reads too: no generation reading
-                    // a key with a separate actor is selected yet
-                    LookupKeySource::OwnerId | LookupKeySource::ActorId => {
-                        Value::Identifier(owner_id.to_buffer())
-                    }
+                    LookupKeySource::OwnerId => Value::Identifier(owner_id.to_buffer()),
+                    // Only `apply_property_reference` 2 parses the actor, and no generation
+                    // evaluating a key is handed it yet, only the writer: it is never read as the
+                    // writer
+                    LookupKeySource::ActorId => return Err(ProtocolError::CorruptedCodeExecution(
+                        "a lookup key reads the actor, which no generation evaluating a key is \
+                         handed yet"
+                            .to_string(),
+                    )),
                     LookupKeySource::Property(path) => {
-                        document_data.get_optional_at_path(path).ok()??.clone()
+                        match document_data.get_optional_at_path(path).ok().flatten() {
+                            Some(value) => value.clone(),
+                            None => return Ok(None),
+                        }
                     }
-                    LookupKeySource::Hash(_) => computed_key?.clone(),
+                    LookupKeySource::Hash(_) => match computed_key {
+                        Some(key) => key.clone(),
+                        None => return Ok(None),
+                    },
                 };
-                Some((index_property.clone(), value))
-            })
-            .collect()
+            values.insert(index_property.clone(), value);
+        }
+        Ok(Some(values))
     }
 }
 
@@ -1756,6 +1768,21 @@ mod tests {
         }
     }
 
+    /// No generation evaluating a key is handed the actor yet, only the writer: a source
+    /// reading `$actorId` is an internal error, never the writer's id.
+    #[test]
+    fn should_not_read_the_actor_into_a_key_as_the_writer() {
+        let lookup = DocumentReferenceLookup::new(BTreeMap::from([(
+            "$ownerId".to_string(),
+            LookupKeySource::ActorId,
+        )]));
+        let owner = Identifier::from([4; 32]);
+        assert!(matches!(
+            lookup.key_values(&Value::Identifier([3; 32]), &BTreeMap::new(), owner, None),
+            Err(ProtocolError::CorruptedCodeExecution(_))
+        ));
+    }
+
     #[test]
     fn should_assemble_the_key_from_the_reference_value_the_owner_and_the_document() {
         let lookup = lookup(&[
@@ -1767,19 +1794,23 @@ mod tests {
         let data = BTreeMap::from([("submittedCharterId".to_string(), Value::Identifier([5; 32]))]);
 
         assert_eq!(
-            lookup.key_values(&Value::Identifier(member.to_buffer()), &data, owner, None),
+            lookup
+                .key_values(&Value::Identifier(member.to_buffer()), &data, owner, None)
+                .expect("expected no actor in the key"),
             Some(BTreeMap::from([
                 ("$ownerId".to_string(), Value::Identifier([3; 32])),
                 ("submittedCharterId".to_string(), Value::Identifier([5; 32])),
             ]))
         );
         assert_eq!(
-            lookup.key_values(
-                &Value::Identifier(member.to_buffer()),
-                &BTreeMap::new(),
-                owner,
-                None
-            ),
+            lookup
+                .key_values(
+                    &Value::Identifier(member.to_buffer()),
+                    &BTreeMap::new(),
+                    owner,
+                    None
+                )
+                .expect("expected no actor in the key"),
             None
         );
         assert_eq!(

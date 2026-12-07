@@ -357,9 +357,16 @@ impl LookupHashKey {
                     })?;
                     Cow::Owned(reference_id.to_buffer().to_vec())
                 }
-                // The actor is the writer of the shipped grammar, spelled `$actorId`
-                LookupKeyParam::Writer | LookupKeyParam::Actor => {
-                    Cow::Owned(writer_id.to_buffer().to_vec())
+                LookupKeyParam::Writer => Cow::Owned(writer_id.to_buffer().to_vec()),
+                // Only `apply_property_reference` 2 parses the actor, and no generation
+                // evaluating a key is handed it yet, only the writer: it is never read as the
+                // writer
+                LookupKeyParam::Actor => {
+                    return Err(LookupPreimageError {
+                        param: ACTOR_ID.to_string(),
+                        reason: "is not read: no generation evaluating a key is handed the actor"
+                            .to_string(),
+                    })
                 }
                 LookupKeyParam::Property(path) => {
                     value_bytes(path, read_param(document_data, path)?)?
@@ -878,6 +885,34 @@ mod tests {
         );
     }
 
+    /// No generation evaluating a computed key is handed the actor yet, only the writer: a
+    /// param reading `$actorId` is refused rather than read as the writer, in the preimage and
+    /// in the one kept to give other writers' keys.
+    #[test]
+    fn should_refuse_to_assemble_a_preimage_reading_the_actor() {
+        let domain = domain();
+        let mut key = LookupHashKey::from_value(&platform_value!({
+            "function": "sys.hash.sha256d",
+            "params": ["$ownerId", "normalizedLabel"]
+        }))
+        .expect("the key should parse");
+        key.params[0] = LookupKeyParam::Actor;
+        let document = data(&[("normalizedLabel", "al1ce".into())]);
+        let alice = Identifier::new([0xA1; 32]);
+        let refused = |result: Result<(), LookupPreimageError>| {
+            let error = result.expect_err("expected the actor's param to be refused");
+            assert_eq!(error.param, ACTOR_ID);
+        };
+        refused(
+            key.preimage(domain.as_ref(), None, alice, &document)
+                .map(drop),
+        );
+        refused(
+            key.writer_preimage(domain.as_ref(), None, alice, &document)
+                .map(drop),
+        );
+    }
+
     /// The preimage kept for one writer gives every other writer's key by its `"$ownerId"`
     /// slots alone, as computing the key for that writer from the document does.
     #[test]
@@ -929,21 +964,25 @@ mod tests {
         )]));
         let owner = Identifier::from([1; 32]);
         assert_eq!(
-            lookup.key_values(
-                &Value::Identifier(owner.to_buffer()),
-                &document,
-                owner,
-                Some(&hash)
-            ),
+            lookup
+                .key_values(
+                    &Value::Identifier(owner.to_buffer()),
+                    &document,
+                    owner,
+                    Some(&hash)
+                )
+                .expect("expected no actor in the key"),
             Some(BTreeMap::from([("saltedDomainHash".to_string(), hash)]))
         );
         assert_eq!(
-            lookup.key_values(
-                &Value::Identifier(owner.to_buffer()),
-                &document,
-                owner,
-                None
-            ),
+            lookup
+                .key_values(
+                    &Value::Identifier(owner.to_buffer()),
+                    &document,
+                    owner,
+                    None
+                )
+                .expect("expected no actor in the key"),
             None
         );
     }

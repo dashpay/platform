@@ -590,12 +590,15 @@ pub(crate) fn fetch_document_through_lookup(
         })
     });
     let computed_key = billed_key.map(|key| Value::Bytes32(key.digest()));
-    let Some(key_values) = lookup.key_values(
-        reference_value,
-        document_data,
-        owner_id,
-        computed_key.as_ref(),
-    ) else {
+    let Some(key_values) = lookup
+        .key_values(
+            reference_value,
+            document_data,
+            owner_id,
+            computed_key.as_ref(),
+        )
+        .map_err(|error| Error::Protocol(error.into()))?
+    else {
         return Ok(None);
     };
     // A key part no index entry can hold finds no document. Serializing it is

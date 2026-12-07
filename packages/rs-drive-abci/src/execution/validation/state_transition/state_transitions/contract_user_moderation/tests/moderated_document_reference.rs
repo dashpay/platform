@@ -345,12 +345,13 @@ async fn should_check_a_pair_against_the_record_of_a_removed_post() {
 }
 
 /// A writer gate written `$actorId`, the identity that signs the transition (read where the
-/// reference parse is generation 2, the mock version exercising document permissions), is
-/// checked against a removed post's record as the same gate written `$ownerId` is: the record
-/// keeps the post's owner, the writer of the quote is that owner, and the replace holds. A
-/// stranger's quote fails the gate on its create.
+/// reference parse is generation 2, the mock version exercising document permissions), is not
+/// evaluated by the document reference validation the mock inherits from protocol version 16:
+/// that generation is handed the writer alone, and gives the actor no value of its own rather
+/// than the writer's. A create naming it is an internal error there, never a gate checked as
+/// `$ownerId`; the generation that hands it the signer comes with enforcement.
 #[tokio::test]
-async fn should_check_an_actor_gate_against_the_record_of_a_removed_post() {
+async fn should_not_evaluate_an_actor_gate_in_a_generation_handed_the_writer_alone() {
     use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
 
     let mut actor_quote = quote_schema();
@@ -390,35 +391,19 @@ async fn should_check_an_actor_gate_against_the_record_of_a_removed_post() {
     let (post, create_post) = setup.create_document_of_type(&setup.user, POST).await;
     assert_success(&setup.process(&create_post, &transaction));
 
-    let (_, strangers_quote) = setup
-        .create_with(
-            &setup.stranger,
-            QUOTE,
-            vec![("postId", id_value(post.id())), ("body", "not mine".into())],
-        )
-        .await;
-    assert_paid_with_code(
-        &setup.process(&strangers_quote, &transaction),
-        REFERENCED_DOCUMENT_PROPERTY_MISMATCH,
-    );
-    let (mut quote, create_quote) = setup
+    let (_, users_quote) = setup
         .create_with(
             &setup.user,
             QUOTE,
             vec![("postId", id_value(post.id())), ("body", "mine".into())],
         )
         .await;
-    assert_success(&setup.process(&create_quote, &transaction));
-
-    let remove = setup
-        .moderate(&setup.moderator, delete_action(POST, post.id()))
-        .await;
-    assert_success(&setup.process(&remove, &transaction));
-
-    // The gate is asked again, and the record says the post was the writer's
-    quote.set("body", "an edit".into());
-    let edit = setup.replacement(&setup.user, QUOTE, &mut quote).await;
-    assert_success(&setup.process(&edit, &transaction));
+    match setup.process(&users_quote, &transaction) {
+        StateTransitionExecutionResult::InternalError(message) => {
+            assert!(message.contains("actor"), "{message}")
+        }
+        result => panic!("expected the actor gate to be an internal error, got {result:?}"),
+    }
 }
 
 /// A removed post is kept wherever the stored document held it, not only as a top-level
