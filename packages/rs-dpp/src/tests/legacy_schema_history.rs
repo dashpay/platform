@@ -131,6 +131,9 @@ enum Shape {
     /// A list of more than 15 items holding both `0.0` and `-0.0`, in a contract's schemas or
     /// in a document: this code takes the two for different members, a rule of its own.
     BothZeros,
+    /// An `unevaluatedProperties` anywhere in a contract's schemas: what the keywords beside
+    /// one make of a property is read through every schema they hold.
+    UnevaluatedProperties,
 }
 
 impl Shape {
@@ -141,6 +144,7 @@ impl Shape {
                  of a document schema"
             }
             Shape::DependentSchemas => "contract writes holding dependentSchemas",
+            Shape::UnevaluatedProperties => "contract writes holding unevaluatedProperties",
             Shape::BothZeros => {
                 "contract writes and documents holding a list past 15 items with both zeros"
             }
@@ -851,6 +855,11 @@ fn registration(
             &network.name,
             Shape::BothZeros,
             schemas().any(holds_both_zeros),
+        );
+        report.shape(
+            &network.name,
+            Shape::UnevaluatedProperties,
+            schemas().any(|schema| holds_key(schema, "unevaluatedProperties")),
         );
         report.record(Check {
             network: network.name.clone(),

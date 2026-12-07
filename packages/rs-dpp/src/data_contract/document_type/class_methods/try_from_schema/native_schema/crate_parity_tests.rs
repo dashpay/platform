@@ -1894,3 +1894,105 @@ fn should_hold_a_document_to_the_schema_as_registration_compiled_it_on_the_type_
     }
     assert!(compared >= 2, "{compared} registered types compared");
 }
+
+/// A document type whose schema holds, `levels` deep, a schema two references lead to at
+/// every level, read for the unevaluated properties of an object: beneath a property
+/// (`in_definitions` false), where the keywords of a `contains` are open to it and a second
+/// property refers into them, or among the contract's definitions, which a property refers
+/// to. With `resets`, every schema of it also holds a reference to a value that is no
+/// schema, under a keyword nothing reads.
+fn shared_target_case(levels: usize, in_definitions: bool, resets: bool) -> Case {
+    let at = |name: &str| match in_definitions {
+        true => format!("#/$defs/{name}"),
+        false => format!("#/properties/q/contains/$defs/{name}"),
+    };
+    let with_reset = |mut schema: JsonValue| {
+        if resets {
+            schema["x"] = json!({ "$ref": "#/$schema" });
+        }
+        schema
+    };
+    let mut definitions = JsonMap::new();
+    definitions.insert(
+        "l0".into(),
+        with_reset(json!({ "properties": { "a": {} } })),
+    );
+    for level in 1..=levels {
+        let below = json!({ "$ref": at(&format!("l{}", level - 1)) });
+        definitions.insert(
+            format!("l{level}"),
+            with_reset(json!({ "allOf": [below.clone(), below] })),
+        );
+    }
+    let object = |definitions: Option<JsonValue>| {
+        let mut object = json!({
+            "type": "object",
+            "properties": { "a": { "type": "integer", "position": 0 } },
+            "additionalProperties": false,
+            "allOf": [{ "$ref": at(&format!("l{levels}")), "unevaluatedProperties": false }],
+        });
+        if let Some(definitions) = definitions {
+            object["$defs"] = definitions;
+        }
+        object
+    };
+    let mut case = written_cases()
+        .into_iter()
+        .next()
+        .expect("expected a written case");
+    if in_definitions {
+        definitions.insert("top".into(), object(None));
+        case.schema = json!({
+            "type": "object",
+            "properties": { "p": { "$ref": "#/$defs/top", "position": 0 } },
+            "additionalProperties": false,
+        });
+        case.defs = Some(JsonValue::Object(definitions));
+    } else {
+        case.schema = json!({
+            "type": "object",
+            "properties": {
+                "q": {
+                    "type": "array",
+                    "byteArray": true,
+                    "maxItems": 8,
+                    "contains": object(Some(JsonValue::Object(definitions))),
+                    "position": 0,
+                },
+                "p": { "$ref": "#/properties/q/contains", "position": 1 },
+            },
+            "additionalProperties": false,
+        });
+        case.defs = None;
+    }
+    case.origin = format!("a schema two references lead to, {levels} levels deep");
+    case
+}
+
+/// Registration at protocol version 14 refuses a schema two references lead to, whatever
+/// else its schema holds: no registered document type of that version is checked through a
+/// schema reached more than one way. Beneath a property and among the definitions, 2, 4 and
+/// 24 levels deep, with and without a reference to a value that is no schema between the
+/// two, in Platform's own code as through the crate.
+#[test]
+fn should_refuse_a_schema_two_references_lead_to_at_protocol_version_14() {
+    let invalid_reference = Outcome::Refused(10207);
+    for levels in [2, 4, 24] {
+        for in_definitions in [false, true] {
+            for resets in [false, true] {
+                let case = shared_target_case(levels, in_definitions, resets);
+                for through_the_crate in [false, true] {
+                    let (registered, _) =
+                        contract_registration(&case, through_the_crate, protocol_14())
+                            .expect("expected definitions");
+                    assert_eq!(
+                        registered, invalid_reference,
+                        "{}, in the definitions: {in_definitions}, resets: {resets}, through \
+                         the crate: {through_the_crate}",
+                        case.origin
+                    );
+                }
+            }
+        }
+    }
+}

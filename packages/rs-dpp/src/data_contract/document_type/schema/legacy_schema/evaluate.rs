@@ -87,7 +87,9 @@ use url::Url;
 /// counted here, 1,104 for a reference, and none for the three not counted.
 ///
 /// Over every document type the two networks registered through protocol version 14, the
-/// checks of a schema and of a document went 14 deep at most.
+/// checks of a schema and of a document went 14 deep at most. A waiting check takes some 900
+/// bytes of memory, and a waiting reading some 1,050, so at the bound they take 450 to 530
+/// MiB, given back once the value is refused.
 pub(super) const MAX_DEPTH: usize = 1 << 19;
 
 /// How many checks call one another before the next is handed over to [`Run::drive`], which

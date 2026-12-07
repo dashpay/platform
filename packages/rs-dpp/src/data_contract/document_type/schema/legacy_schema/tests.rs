@@ -2557,3 +2557,26 @@ fn should_count_the_checks_waiting_as_the_stack_the_crate_takes_is_recorded_for(
         }
     });
 }
+
+/// A schema that names a base URI is not left for the schema it holds, where a value is
+/// decided as where it is reported on: a reference in the schema held is read under the base
+/// URI named.
+#[test]
+fn should_read_a_reference_under_the_base_uri_of_the_schema_holding_it_where_a_value_is_decided() {
+    let schema = json!({
+        "$id": "https://example.com/",
+        "not": { "not": { "$id": "sub/", "allOf": [{ "$ref": "leaf" }] } },
+        "$defs": {
+            "at_the_root": { "$id": "leaf", "const": "at the root" },
+            "one_deep": { "$id": "sub/leaf", "const": "one deep" },
+        },
+    });
+    assert!(assert_decided_alike(
+        &schema,
+        &[json!("at the root"), json!("one deep")],
+        None
+    ));
+    let ours = LegacySchema::compile(schema, None).expect("expected it to compile");
+    assert!(ours.validate(&json!("one deep")).is_ok());
+    assert!(ours.validate(&json!("at the root")).is_err());
+}
