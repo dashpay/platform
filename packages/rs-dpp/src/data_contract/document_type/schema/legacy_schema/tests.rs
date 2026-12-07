@@ -2110,3 +2110,343 @@ fn should_make_each_check_once_where_every_level_of_references_makes_its_own() {
         assert_eq!(ours.validate(instance).is_ok(), *admitted);
     }
 }
+
+// ---- the stack the crate takes for each check this code counts ----
+
+fn object(entries: impl IntoIterator<Item = (&'static str, JsonValue)>) -> JsonValue {
+    JsonValue::Object(
+        entries
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), value))
+            .collect(),
+    )
+}
+
+fn list(items: impl IntoIterator<Item = JsonValue>) -> JsonValue {
+    JsonValue::Array(items.into_iter().collect())
+}
+
+thread_local! {
+    /// The lowest address [`StackProbe`] was reached at on this thread.
+    static DEEPEST_REACHED: Cell<usize> = const { Cell::new(usize::MAX) };
+}
+
+/// A keyword of the crate that admits every value and notes how far down the stack the
+/// crate is when it reaches it.
+struct StackProbe;
+
+impl StackProbe {
+    #[inline(never)]
+    fn reached() {
+        let here = 0_u8;
+        let address = std::hint::black_box(&here) as *const u8 as usize;
+        DEEPEST_REACHED.set(DEEPEST_REACHED.get().min(address));
+    }
+}
+
+impl jsonschema::Keyword for StackProbe {
+    fn validate<'instance>(
+        &self,
+        _: &'instance JsonValue,
+        _: &jsonschema::paths::JsonPointerNode,
+    ) -> jsonschema::ErrorIterator<'instance> {
+        Self::reached();
+        Box::new(None.into_iter())
+    }
+
+    fn is_valid(&self, _: &JsonValue) -> bool {
+        Self::reached();
+        true
+    }
+}
+
+/// The chains [`CRATE_STACK`] is measured on, by name: a schema `levels` deep through one
+/// keyword, in one of the two ways the crate checks a value, ending in a [`StackProbe`], and
+/// a value that leads the check of it there. Every level is one schema object holding the
+/// next, so a level is one check waiting in this code's count, or two where
+/// [`CRATE_STACK`] says so. A name ending in `, decided` holds the chain under two `not`s,
+/// where the crate decides a value (`is_valid`); the others hold it at the root, where the
+/// crate reports on one (`validate`). A name beginning with `unevaluated through` is an
+/// object whose unevaluated properties follow the probe, and whose keywords are read for a
+/// property through `levels` objects, the last of which leaves it unevaluated: each a
+/// reading waiting in this code's count.
+fn unit_chain(name: &str, levels: usize) -> Option<(JsonValue, JsonValue)> {
+    let (shape, decided) = match name.strip_suffix(", decided") {
+        Some(shape) => (shape, true),
+        None => (name, false),
+    };
+    let probe = || object([("stackProbe", json!(true))]);
+    let flat = || object([("a", json!(1))]);
+    let objects = || nested(levels + 2, json!({}), false);
+    let lists = || nested(levels + 2, json!([]), true);
+    type Level = fn(JsonValue) -> JsonValue;
+    let references = |last: JsonValue| {
+        let mut definitions = JsonMap::new();
+        for index in 0..levels {
+            definitions.insert(
+                format!("d{index}"),
+                json!({ "$ref": format!("#/$defs/d{}", index + 1) }),
+            );
+        }
+        definitions.insert(format!("d{levels}"), last);
+        JsonValue::Object(definitions)
+    };
+    let (schema, instance) = if let Some(through) = shape.strip_prefix("unevaluated through ") {
+        let chain = |level: Level| (0..levels).fold(json!({}), |next, _| level(next));
+        let schema = match through {
+            "allOf" => object([
+                ("unevaluatedProperties", probe()),
+                (
+                    "allOf",
+                    list([chain(|next| object([("allOf", list([next]))]))]),
+                ),
+            ]),
+            "anyOf" => object([
+                ("unevaluatedProperties", probe()),
+                (
+                    "anyOf",
+                    list([chain(|next| object([("anyOf", list([next]))]))]),
+                ),
+            ]),
+            "oneOf" => object([
+                ("unevaluatedProperties", probe()),
+                (
+                    "oneOf",
+                    list([chain(|next| object([("oneOf", list([next]))]))]),
+                ),
+            ]),
+            "if" => object([
+                ("unevaluatedProperties", probe()),
+                (
+                    "if",
+                    chain(|next| object([("if", next), ("then", json!(true))])),
+                ),
+                ("then", json!(true)),
+            ]),
+            "then" => object([
+                ("unevaluatedProperties", probe()),
+                ("if", json!(true)),
+                (
+                    "then",
+                    chain(|next| object([("if", json!(true)), ("then", next)])),
+                ),
+            ]),
+            "dependentSchemas" => object([
+                ("unevaluatedProperties", probe()),
+                (
+                    "dependentSchemas",
+                    object([(
+                        "a",
+                        chain(|next| object([("dependentSchemas", object([("a", next)]))])),
+                    )]),
+                ),
+            ]),
+            "$ref" => object([
+                ("unevaluatedProperties", probe()),
+                ("$ref", json!("#/$defs/d0")),
+                ("$defs", references(json!({}))),
+            ]),
+            _ => return None,
+        };
+        (schema, flat())
+    } else if shape == "$ref" {
+        (
+            object([
+                ("$ref", json!("#/$defs/d0")),
+                ("$defs", references(probe())),
+            ]),
+            flat(),
+        )
+    } else {
+        let (level, instance): (Level, JsonValue) = match shape {
+            "allOf" => (|next| object([("allOf", list([next]))]), flat()),
+            "allOf of two" => (|next| object([("allOf", list([next, json!({})]))]), flat()),
+            "anyOf" => (|next| object([("anyOf", list([next]))]), flat()),
+            "anyOf of two" => (
+                |next| object([("anyOf", list([json!(false), next]))]),
+                flat(),
+            ),
+            "oneOf" => (|next| object([("oneOf", list([next]))]), flat()),
+            "oneOf of two" => (
+                |next| object([("oneOf", list([json!(false), next]))]),
+                flat(),
+            ),
+            "not" => (|next| object([("not", next)]), flat()),
+            "if" => (|next| object([("if", next), ("then", json!(true))]), flat()),
+            "then" => (|next| object([("if", json!(true)), ("then", next)]), flat()),
+            "else" => (
+                |next| object([("if", json!(false)), ("else", next)]),
+                flat(),
+            ),
+            "dependentSchemas" => (
+                |next| object([("dependentSchemas", object([("a", next)]))]),
+                flat(),
+            ),
+            "dependencies" => (
+                |next| object([("dependencies", object([("a", next)]))]),
+                flat(),
+            ),
+            "properties" => (
+                |next| object([("properties", object([("a", next)]))]),
+                objects(),
+            ),
+            "patternProperties" => (
+                |next| object([("patternProperties", object([("a", next)]))]),
+                objects(),
+            ),
+            "additionalProperties" => (|next| object([("additionalProperties", next)]), objects()),
+            "properties beside additionalProperties" => (
+                |next| {
+                    object([
+                        ("properties", object([("a", next)])),
+                        ("additionalProperties", json!(false)),
+                    ])
+                },
+                objects(),
+            ),
+            "items" => (|next| object([("items", next)]), lists()),
+            "prefixItems" => (|next| object([("prefixItems", list([next]))]), lists()),
+            "additionalItems" => (
+                |next| object([("items", json!([])), ("additionalItems", next)]),
+                lists(),
+            ),
+            "contains" => (|next| object([("contains", next)]), lists()),
+            "unevaluatedProperties" => {
+                (|next| object([("unevaluatedProperties", next)]), objects())
+            }
+            _ => return None,
+        };
+        ((0..levels).fold(probe(), |next, _| level(next)), instance)
+    };
+    let schema = if decided {
+        let JsonValue::Object(mut root) = schema else {
+            return None;
+        };
+        // The definitions stay at the root, where the references name them
+        let definitions = root.remove("$defs");
+        let mut decided = JsonMap::new();
+        decided.insert("not".into(), object([("not", JsonValue::Object(root))]));
+        if let Some(definitions) = definitions {
+            decided.insert("$defs".into(), definitions);
+        }
+        JsonValue::Object(decided)
+    } else {
+        schema
+    };
+    Some((schema, instance))
+}
+
+/// The stack the crate takes to reach the probe of the chain `name` of `levels`, in bytes,
+/// and how many checks wait on one another in this code on the same chain.
+fn stack_and_waiting(name: &str, levels: usize) -> (usize, usize) {
+    let (schema, instance) =
+        unit_chain(name, levels).unwrap_or_else(|| panic!("no chain named {name}"));
+    let theirs = JSONSchema::options()
+        .with_draft(Draft::Draft202012)
+        .with_keyword("stackProbe", |_, _, _| Ok(Box::new(StackProbe)))
+        .compile(&schema)
+        .unwrap_or_else(|error| panic!("{name}: the crate refuses the chain: {error}"));
+    let ours = LegacySchema::compile(schema.clone(), None).expect("expected it to compile");
+    let taken = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                let from = 0_u8;
+                let from = std::hint::black_box(&from) as *const u8 as usize;
+                DEEPEST_REACHED.set(usize::MAX);
+                let _ = theirs.validate(&instance).is_ok();
+                let reached = DEEPEST_REACHED.get();
+                assert_ne!(reached, usize::MAX, "{name}: the probe was not reached");
+                from - reached
+            })
+            .expect("expected a thread")
+            .join()
+            .expect("expected the check to end")
+    });
+    (taken, ours.measured(&instance).1.deepest)
+}
+
+/// The chains of [`unit_chain`], each with how many checks wait on one another in this code
+/// for a level of it, and the bytes of stack the crate took for one such check, measured as
+/// [`stack_and_waiting`] measures it in a build of the `release` profile (rustc 1.98.1,
+/// aarch64-apple-darwin). The bytes are a record, to be measured again with
+///
+/// ```text
+/// cargo test --release -p dpp --features all_features --lib stack_the_crate_takes -- --nocapture
+/// ```
+///
+/// and differ in another profile or for another target; the test holds this code to the
+/// count of checks alone.
+const CRATE_STACK: [(&str, usize, usize); 46] = [
+    ("allOf", 1, 208),
+    ("allOf, decided", 1, 0),
+    ("allOf of two", 1, 1600),
+    ("allOf of two, decided", 1, 64),
+    ("anyOf", 1, 64),
+    ("anyOf of two", 1, 64),
+    ("oneOf", 1, 96),
+    ("oneOf of two", 1, 96),
+    ("not", 1, 48),
+    ("if", 1, 48),
+    ("then", 1, 272),
+    ("then, decided", 1, 0),
+    ("else", 1, 272),
+    ("else, decided", 1, 0),
+    ("$ref", 1, 1712),
+    ("$ref, decided", 1, 1104),
+    ("dependentSchemas", 1, 1616),
+    ("dependentSchemas, decided", 1, 96),
+    ("dependencies", 1, 1616),
+    ("dependencies, decided", 1, 96),
+    ("properties", 1, 2128),
+    ("properties, decided", 1, 80),
+    ("patternProperties", 1, 1648),
+    ("patternProperties, decided", 1, 224),
+    ("additionalProperties", 1, 1632),
+    ("additionalProperties, decided", 1, 80),
+    ("properties beside additionalProperties", 1, 624),
+    ("properties beside additionalProperties, decided", 1, 96),
+    ("items", 1, 1648),
+    ("items, decided", 1, 80),
+    ("prefixItems", 1, 1712),
+    ("prefixItems, decided", 1, 96),
+    ("additionalItems", 1, 3008),
+    ("additionalItems, decided", 1, 80),
+    ("contains", 1, 80),
+    ("unevaluatedProperties", 2, 728),
+    ("unevaluatedProperties, decided", 2, 176),
+    ("unevaluated through allOf", 1, 1184),
+    ("unevaluated through allOf, decided", 1, 512),
+    ("unevaluated through anyOf", 1, 864),
+    ("unevaluated through oneOf", 1, 864),
+    ("unevaluated through if", 1, 864),
+    ("unevaluated through then", 1, 864),
+    ("unevaluated through dependentSchemas", 1, 864),
+    ("unevaluated through $ref", 1, 864),
+    ("unevaluated through $ref, decided", 1, 288),
+];
+
+/// Each check this code counts as waiting, by the keyword that leads to it and the way the
+/// value is checked, is one schema of the chain measured for it: a level of the chain adds
+/// the number of waiting checks [`CRATE_STACK`] records. The stack the crate takes for a
+/// level is printed beside what was recorded.
+#[test]
+fn should_count_the_checks_waiting_as_the_stack_the_crate_takes_is_recorded_for() {
+    with_stack(256, || {
+        for (name, checks_a_level, recorded) in CRATE_STACK {
+            let (shallow, deep) = (40, 140);
+            let (stack_shallow, waiting_shallow) = stack_and_waiting(name, shallow);
+            let (stack_deep, waiting_deep) = stack_and_waiting(name, deep);
+            let levels = deep - shallow;
+            assert_eq!(
+                waiting_deep - waiting_shallow,
+                checks_a_level * levels,
+                "{name}: checks waiting"
+            );
+            eprintln!(
+                "{name}: {} bytes of stack a check, {recorded} recorded",
+                stack_deep.saturating_sub(stack_shallow) / (checks_a_level * levels)
+            );
+        }
+    });
+}

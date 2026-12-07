@@ -1027,7 +1027,7 @@ fn should_leave_the_times_unknown_when_the_block_time_is() {
 /// depth, as well as where they are items of it; a shorter list is not.
 #[test]
 fn should_count_a_long_list_holding_both_zeros_beneath_its_items() {
-    let filler = || (0..14).map(|index| Value::U64(index));
+    let filler = || (0..14).map(Value::U64);
     let long =
         |first: Value, second: Value| Value::Array(filler().chain([first, second]).collect());
     let within = |zero: f64| {

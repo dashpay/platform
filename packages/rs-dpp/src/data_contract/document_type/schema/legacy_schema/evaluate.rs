@@ -45,31 +45,41 @@ use std::sync::{PoisonError, RwLock};
 use std::task::{Context, Poll, Waker};
 use url::Url;
 
-/// How many checks of a value against a schema holding schemas may wait on one another, the
-/// first on the second and so on, before the value is refused.
+/// How many checks may wait on one another, the first on the second and so on, before the
+/// value is refused: checks of a value against a schema holding schemas, and readings of what
+/// the keywords of an object make of a property.
 ///
-/// A schema of protocol versions 1 to 14 and a document each fit a state transition of 20,480
-/// bytes (`max_state_transition_size`). Those sizes alone do not keep a check from going
-/// deep: a schema object takes 7 bytes at least in a transition (a map of one entry, a
-/// keyword of three letters and what it holds), so a schema holds up to some 2,900 schemas
-/// one check can pass through in turn on one value, and a value nested in a document takes 2
-/// bytes a level, so a document nests up to some 10,000 deep; a schema leading back to
-/// itself each time it passes to a member of the value is checked through all of it once a
-/// level, 29 million checks deep. No bound a machine's memory holds is out of reach of those
-/// sizes, so the bound is set by what the validator of those versions could itself complete.
-/// It checked on the call stack, 8 MiB of it on a node (the stack of the main thread and of
-/// each worker thread of `drive-abci`), which bounds how deep a check it completed: on a
-/// release build, the deepest it completed, over chains of references, of `allOf` and of
-/// `anyOf`, and over `properties`, `additionalProperties` and `items` leading back to their
-/// schema, was 14,336 checks as counted here (7,168 `anyOf`, each holding a reference to the
-/// next). This bound is more than four times that, which that validator would have needed a
-/// stack of 36 MiB to reach: no check it completed is refused here for its depth, and every
-/// check within the bound is completed here, whatever stack the caller has left.
+/// The validator of protocol versions 1 to 14 made each of those by a call, on the stack of
+/// the thread: 8 MiB on a node (the main thread and each worker thread of `drive-abci`). The
+/// stack it took for one of them was measured for each keyword that leads to one, in each of
+/// the two ways it checked a value (the tests record every figure, `CRATE_STACK`; a build of
+/// the `release` profile, rustc 1.98.1, aarch64-apple-darwin):
 ///
-/// Over every document type the two networks registered through protocol version 14, the
-/// checks of a schema and of a document went 14 deep at most. A waiting check takes under a
-/// kilobyte of memory, so at the bound they take some 58 MiB, given back once the value is
-/// refused.
+/// - a reference: 1,712 bytes where it reported on the value, 1,104 where it decided it;
+/// - a pass to a member of the value (`properties`, `patternProperties`,
+///   `additionalProperties`, `items`, `prefixItems`, `additionalItems`, `contains`): 624 to
+///   3,008 bytes reporting, 80 to 224 deciding;
+/// - the same value against a schema held (`allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`,
+///   `else`, `dependentSchemas`, `dependencies`): 208 to 1,616 bytes reporting; 48 to 96
+///   deciding, and none for an `allOf` of one schema, a `then` and an `else`, which it left
+///   by a call that took the place of its own;
+/// - a reading of what evaluates a property: 864 to 1,184 bytes reporting, 288 to 512
+///   deciding.
+///
+/// So on 8 MiB it completed no more than 7,598 references one within another, and no more
+/// than 104,857 passes to a member; the checks that took it less stack are schemas of one
+/// document held one within another, with a reference or a pass to a member between two
+/// runs of them, so no more of them wait between two of those than a schema nests. The
+/// stack alone therefore sets no number of waiting checks that validator could not complete.
+/// What does is registration: it holds a schema to 256 levels of nesting with the references
+/// it follows (`max_depth`), and refuses a reference to a schema that is already led to, so
+/// a check of a registered schema, and of a schema of that depth against a document
+/// meta-schema, waits a few checks deep for each of those levels. Over every document type
+/// the two networks registered through protocol version 14, the checks of a schema and of a
+/// document went 14 deep at most. This bound is some two hundred times the 256 levels.
+///
+/// A waiting check takes under a kilobyte of memory, so at the bound they take some 58 MiB,
+/// given back once the value is refused.
 pub(super) const MAX_DEPTH: usize = 1 << 16;
 
 /// How many checks call one another before the next is handed over to [`Run::drive`], which
