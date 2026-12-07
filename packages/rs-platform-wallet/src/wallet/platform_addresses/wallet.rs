@@ -735,17 +735,28 @@ impl PlatformAddressWallet {
     /// the addresses and their used markers stay.
     ///
     /// The store is told first, with a changeset whose
-    /// [`reset`](crate::PlatformAddressChangeSet::reset) is set, so that a
-    /// wallet opened again does not come back with what the reset dropped.
-    /// Only when the store took it is anything cleared in memory: a reset
-    /// that returns `Ok` is in both, and one that returns an error changed
-    /// neither. A host that stores through callbacks which do not carry the
-    /// reset deletes its own rows before it calls this.
+    /// [`reset`](crate::PlatformAddressChangeSet::reset) is set, and the
+    /// call waits until that is durable (stored and flushed, or committed
+    /// in one step: `WalletPersister::store_durably`), so that a wallet
+    /// opened again does not come back with what the reset dropped. Only
+    /// then is anything cleared in memory: a reset that returns `Ok` is in
+    /// both.
+    ///
+    /// A backend that does not apply the reset (the FFI callbacks do not
+    /// carry it) takes the changeset and writes nothing for it. Such a
+    /// host clears its own rows after this returns, as the example apps
+    /// do, and until it has, a restart reloads them.
     ///
     /// # Errors
     ///
-    /// [`PlatformWalletError::Persistence`] when the store refused the
-    /// reset. Nothing was cleared; the call can be made again.
+    /// The persister's failure, classed as for every durable store:
+    /// [`PlatformWalletError::PersisterStore`] when the store refused the
+    /// reset, [`PlatformWalletError::PersisterFlush`] when it could not be
+    /// made durable. Nothing was cleared in memory, and the call can be
+    /// made again. After a failed flush the reset may still be buffered and
+    /// reach the store with a later flush; the wallet then holds balances
+    /// its store no longer does until the reset is asked for again or a
+    /// restart scans from the start.
     ///
     /// Does NOT route through [`apply_sync_state`] — that helper's
     /// all-None early-return guard is meant for persisted-state replay
@@ -771,11 +782,11 @@ impl PlatformAddressWallet {
             reset: true,
             ..Default::default()
         };
-        self.persister.store(reset.into()).map_err(|error| {
-            PlatformWalletError::Persistence(format!(
-                "the platform address state was not reset: the store did not take the reset                  ({error}), and nothing was cleared"
-            ))
-        })?;
+        // Durable before anything is cleared: a store that only buffers
+        // would let the reset return and be lost with the process.
+        self.persister
+            .store_durably(reset.into())
+            .map_err(|not_durable| self.persister.classify_not_durable(not_durable))?;
         self.clear_platform_address_state(&mut wm);
         drop(wm);
         if let Some(provider) = guard.as_mut() {

@@ -1565,9 +1565,9 @@ pub struct PlatformAddressChangeSet {
     /// stay: they cannot be derived again without the seed. Whatever else
     /// this changeset carries is state from after the reset.
     ///
-    /// A persister that does not take this field (a host storing through
-    /// the FFI callbacks, which do not carry it) deletes its own rows before
-    /// it asks for the reset; see
+    /// A persister that does not apply this field writes nothing for it.
+    /// The FFI callbacks do not carry it: a host that stores through them
+    /// clears its own rows after the reset returns; see
     /// `PlatformWalletManager::reset_platform_address_sync_state`.
     #[cfg_attr(feature = "serde", serde(default))]
     pub reset: bool,

@@ -607,9 +607,10 @@ async fn should_forget_proven_states_on_a_reset_and_keep_the_addresses() {
     assert_eq!(platform.p2pqkh_balance().proven, 3);
 }
 
-/// A reset is written to the store before anything is cleared in memory, so a wallet opened
-/// again does not come back with what the reset dropped. A store that refuses it leaves the
-/// wallet as it was, and the reset can be asked for again.
+/// A reset is made durable in the store before anything is cleared in memory, so a wallet
+/// opened again does not come back with what the reset dropped. A store that refuses it, or
+/// that takes it and cannot flush it, leaves the wallet as it was, and the reset can be asked
+/// for again.
 #[tokio::test]
 async fn should_tell_the_store_of_a_reset_and_clear_nothing_when_it_refuses() {
     let (wallet, persister) = registered_wallet().await;
@@ -623,18 +624,31 @@ async fn should_tell_the_store_of_a_reset_and_clear_nothing_when_it_refuses() {
     persister.refuse_stores(true);
     let refused = platform.reset_sync_state().await;
     assert!(
-        matches!(refused, Err(PlatformWalletError::Persistence(_))),
+        matches!(refused, Err(PlatformWalletError::PersisterStore(_))),
         "{refused:?}"
     );
     assert_eq!(platform.p2pqkh_balance().proven, 10, "nothing was cleared");
     assert_eq!(platform.total_credits().await, 10);
 
+    // Stored and not flushed is not durable: a store that only buffers would lose the reset
+    // with the process.
     persister.refuse_stores(false);
+    persister.refuse_flushes(true);
+    let not_flushed = platform.reset_sync_state().await;
+    assert!(
+        matches!(not_flushed, Err(PlatformWalletError::PersisterFlush(_))),
+        "{not_flushed:?}"
+    );
+    assert_eq!(platform.p2pqkh_balance().proven, 10, "nothing was cleared");
+    assert_eq!(platform.total_credits().await, 10);
+    assert_eq!(persister.resets.load(Ordering::SeqCst), 1);
+
+    persister.refuse_flushes(false);
     platform
         .reset_sync_state()
         .await
         .expect("the store takes it");
-    assert_eq!(persister.resets.load(Ordering::SeqCst), 1);
+    assert_eq!(persister.resets.load(Ordering::SeqCst), 2);
     assert_eq!(platform.p2pqkh_balance().proven, 0);
     assert_eq!(platform.total_credits().await, 0);
 }
