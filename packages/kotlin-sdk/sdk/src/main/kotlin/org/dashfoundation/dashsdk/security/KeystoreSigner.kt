@@ -31,7 +31,7 @@ import org.dashfoundation.dashsdk.persistence.dao.PlatformAddressDao
  *
  * Identity keys (a DPP `KeyType` value) are looked up directly from [storage] by
  * public-key hex. Rust signs the stored key in the scheme of the key's type
- * (ECDSA secp256k1, ML-DSA-65 or SLH-DSA-SHA2-128s), given the key type and
+ * (ECDSA secp256k1, ML-DSA-65, ML-DSA-44 or SLH-DSA-SHA2-128s), given the key type and
  * the requested public-key bytes, and first checks the private key is that
  * key's: a stored key that is not completes as key unavailable. A key of a
  * type Rust does not sign with a stored private key (BLS, EdDSA, BIP13 script

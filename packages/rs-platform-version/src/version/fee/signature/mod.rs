@@ -43,15 +43,22 @@ pub struct FeeSignatureVersion {
     /// `verify_signature_ml_dsa_65` it touches no stored format, and
     /// `FeeSignatureVersionFieldsBeforeVersion4` must not gain it.
     pub verify_signature_ml_dsa_65_ecdsa_p384: u64,
+    /// Reading an ML_DSA_44 public key and verifying one signature with it. Read by
+    /// `KeyType::signature_verify_cost` 0 from protocol version 16: no key of the type exists
+    /// before it, so no earlier version reads the field. Like `verify_signature_ml_dsa_65` it
+    /// touches no stored format, and `FeeSignatureVersionFieldsBeforeVersion4` must not gain
+    /// it.
+    pub verify_signature_ml_dsa_44: u64,
 }
 
 /// The signature fee table exactly as the platform states saved before version 1.4 serialized
 /// it (5 fields). `FeeSignatureVersion` gained `verify_signature_ml_dsa_65`,
 /// `verify_signature_slh_dsa_sha2_128s`, `verify_signature_ml_dsa_65_hash256`,
-/// `verify_signature_ecdsa_p384` and `verify_signature_ml_dsa_65_ecdsa_p384` with protocol
-/// version 16; embedding the live struct in `FeeVersionFieldsBeforeVersion4` would shift that
-/// frozen wire format and break deserialization of old stored states. Any future field added to
-/// `FeeSignatureVersion` must NOT be added here.
+/// `verify_signature_ecdsa_p384`, `verify_signature_ml_dsa_65_ecdsa_p384` and
+/// `verify_signature_ml_dsa_44` with protocol version 16; embedding the live struct in
+/// `FeeVersionFieldsBeforeVersion4` would shift that frozen wire format and break
+/// deserialization of old stored states. Any future field added to `FeeSignatureVersion` must
+/// NOT be added here.
 #[derive(Clone, Debug, Encode, Decode, Default, PartialEq, Eq)]
 pub struct FeeSignatureVersionFieldsBeforeVersion4 {
     pub verify_signature_ecdsa_secp256k1: u64,
@@ -79,6 +86,7 @@ impl From<FeeSignatureVersionFieldsBeforeVersion4> for FeeSignatureVersion {
             verify_signature_ecdsa_p384: FEE_SIGNATURE_VERSION1.verify_signature_ecdsa_p384,
             verify_signature_ml_dsa_65_ecdsa_p384: FEE_SIGNATURE_VERSION1
                 .verify_signature_ml_dsa_65_ecdsa_p384,
+            verify_signature_ml_dsa_44: FEE_SIGNATURE_VERSION1.verify_signature_ml_dsa_44,
         }
     }
 }
@@ -102,6 +110,7 @@ mod tests {
             verify_signature_ml_dsa_65_hash256: 8,
             verify_signature_ecdsa_p384: 9,
             verify_signature_ml_dsa_65_ecdsa_p384: 10,
+            verify_signature_ml_dsa_44: 11,
         };
 
         let version2 = FeeSignatureVersion {
@@ -115,6 +124,7 @@ mod tests {
             verify_signature_ml_dsa_65_hash256: 8,
             verify_signature_ecdsa_p384: 9,
             verify_signature_ml_dsa_65_ecdsa_p384: 10,
+            verify_signature_ml_dsa_44: 11,
         };
 
         // This assertion will check if all fields are considered in the equality comparison

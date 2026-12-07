@@ -59,6 +59,7 @@ run time: which switches exist at a protocol version is
 | `KeyTypeMlDsa65Hash256` | State transitions signed with an `ML_DSA_65_HASH256` identity key, the hashed form of `ML_DSA_65`, and adding one. |
 | `KeyTypeEcdsaP384` | State transitions signed with an `ECDSA_P384` identity key, and adding one. |
 | `KeyTypeMlDsa65EcdsaP384` | State transitions signed with an `ML_DSA_65_ECDSA_P384` identity key, adding one, and spending from a P2PQKH or a P2PQSH platform address with an `ML_DSA_65_ECDSA_P384` key. |
+| `KeyTypeMlDsa44` | State transitions signed with an `ML_DSA_44` identity key, and adding one. `KeyTypeMlDsa65` does not reach it. |
 
 What a switch gates is decided in one function,
 `StateTransition::gating_emergency_switches`.

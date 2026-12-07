@@ -11,6 +11,7 @@ use crate::state_transition::public_key_in_creation::accessors::{
 };
 use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use crate::util::ecdsa_p384;
+use crate::util::ml_dsa_44;
 use crate::util::ml_dsa_65;
 use crate::util::ml_dsa_65_ecdsa_p384;
 use crate::util::ml_kem;
@@ -68,6 +69,11 @@ impl IdentityPublicKeyInCreation {
     /// An ML_DSA_65_HASH256 key is the hash of an ML_DSA_65 key and is held to the same two
     /// rules: its data must be the 32 bytes of a SHA-256, and it is refused for ENCRYPTION and
     /// DECRYPTION. It also exists from protocol version 16 only.
+    ///
+    /// An ML_DSA_44 key is the smaller parameter set of ML-DSA and is held to the two rules of
+    /// an ML_DSA_65 key: its data must be the 1,312 bytes of an encoded public key, every string
+    /// of that size being one, and it signs, so it is refused for ENCRYPTION and DECRYPTION. It
+    /// also exists from protocol version 16 only.
     ///
     /// An ECDSA_P384 key is a classical key, which a quantum computer breaks, and is allowed in
     /// two places only. It is registered for AUTHENTICATION and refused for every other purpose.
@@ -136,12 +142,13 @@ impl IdentityPublicKeyInCreation {
                 );
                 match identity_public_key.key_type() {
                     // A key that signs cannot encrypt or decrypt, and neither can its hash. In
-                    // place for ML_DSA_65_ECDSA_P384, which no transition before protocol version
-                    // 16 can carry: it signs, as an ML_DSA_65 key does.
+                    // place for ML_DSA_65_ECDSA_P384 and ML_DSA_44, which no transition before
+                    // protocol version 16 can carry: they sign, as an ML_DSA_65 key does.
                     KeyType::ML_DSA_65
                     | KeyType::SLH_DSA_SHA2_128S
                     | KeyType::ML_DSA_65_HASH256
-                    | KeyType::ML_DSA_65_ECDSA_P384 => for_encryption_or_decryption,
+                    | KeyType::ML_DSA_65_ECDSA_P384
+                    | KeyType::ML_DSA_44 => for_encryption_or_decryption,
                     // A classical key alone authenticates and does nothing else.
                     KeyType::ECDSA_P384 => identity_public_key.purpose() != Purpose::AUTHENTICATION,
                     // A key to encrypt to cannot sign.
@@ -220,6 +227,8 @@ impl IdentityPublicKeyInCreation {
                     KeyType::ECDSA_P384 => ecdsa_p384::PUBLIC_KEY_SIZE,
                     // Unreachable before protocol version 16 in the same way.
                     KeyType::ML_DSA_65_ECDSA_P384 => ml_dsa_65_ecdsa_p384::PUBLIC_KEY_SIZE,
+                    // Unreachable before protocol version 16 in the same way.
+                    KeyType::ML_DSA_44 => ml_dsa_44::PUBLIC_KEY_SIZE,
                     KeyType::ECDSA_SECP256K1 | KeyType::BLS12_381 => return None,
                 };
                 let problem = if data.len() != required_size {
@@ -299,6 +308,7 @@ impl IdentityPublicKeyInCreation {
 mod tests {
     use super::*;
     use crate::consensus::basic::BasicError;
+    use crate::consensus::codes::ErrorWithCode;
     use crate::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
     use crate::state_transition::public_key_in_creation::v1::IdentityPublicKeyInCreationV1;
     use platform_value::BinaryData;
@@ -855,6 +865,127 @@ mod tests {
             assert!(
                 result.is_valid(),
                 "{purpose:?}/{security_level:?}: {:?}",
+                result.errors
+            );
+        }
+    }
+
+    fn ml_dsa_44_key(
+        id: u32,
+        purpose: Purpose,
+        security_level: SecurityLevel,
+    ) -> IdentityPublicKeyInCreation {
+        IdentityPublicKeyInCreationV0 {
+            id,
+            key_type: KeyType::ML_DSA_44,
+            purpose,
+            security_level,
+            contract_bounds: None,
+            read_only: false,
+            data: BinaryData::new(vec![id as u8 + 2; 1312]),
+            signature: BinaryData::default(),
+        }
+        .into()
+    }
+
+    /// Every string of 1,312 bytes is an encoded ML-DSA-44 public key and no other is, so data
+    /// of another size is refused here, before any proof of possession is looked at: the 1,952
+    /// bytes of an ML-DSA-65 key included.
+    #[test]
+    fn should_reject_ml_dsa_44_key_data_that_is_not_1312_bytes() {
+        for data_len in [0, 20, 33, 1311, 1313, 1952] {
+            let result = validate(&[key_with_data(1, KeyType::ML_DSA_44, data_len)]);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::InvalidIdentityPublicKeyDataError(e)
+                    )] if e.public_key_id() == 1
+                ),
+                "{data_len} bytes: {:?}",
+                result.errors
+            );
+        }
+        let result = validate(&[key_with_data(1, KeyType::ML_DSA_44, 1312)]);
+        assert!(result.is_valid(), "{:?}", result.errors);
+    }
+
+    /// An ML_DSA_44 key is placed where an ML_DSA_65 key is: every purpose a key signs for, at
+    /// every security level open to it. The same key set of ML_DSA_65 keys is answered the
+    /// same way at every purpose and security level there is, the ones no key may have
+    /// included.
+    #[test]
+    fn should_accept_an_ml_dsa_44_key_wherever_an_ml_dsa_65_key_is_accepted() {
+        for (purpose, security_level) in [
+            (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+            (Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+            (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+            (Purpose::AUTHENTICATION, SecurityLevel::MEDIUM),
+            (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+        ] {
+            let result = validate(&[ml_dsa_44_key(1, purpose, security_level)]);
+            assert!(
+                result.is_valid(),
+                "{purpose:?}/{security_level:?}: {:?}",
+                result.errors
+            );
+        }
+        for purpose in [
+            Purpose::AUTHENTICATION,
+            Purpose::ENCRYPTION,
+            Purpose::DECRYPTION,
+            Purpose::TRANSFER,
+            Purpose::SYSTEM,
+            Purpose::VOTING,
+            Purpose::OWNER,
+        ] {
+            for security_level in [
+                SecurityLevel::MASTER,
+                SecurityLevel::CRITICAL,
+                SecurityLevel::HIGH,
+                SecurityLevel::MEDIUM,
+            ] {
+                let ml_dsa_44 = validate(&[ml_dsa_44_key(1, purpose, security_level)]);
+                let ml_dsa_65 = validate(&[ml_dsa_65_key(1, purpose, security_level)]);
+                assert_eq!(
+                    ml_dsa_44.is_valid(),
+                    ml_dsa_65.is_valid(),
+                    "{purpose:?}/{security_level:?}: {:?} against {:?}",
+                    ml_dsa_44.errors,
+                    ml_dsa_65.errors
+                );
+                assert_eq!(
+                    ml_dsa_44
+                        .errors
+                        .iter()
+                        .map(|error| error.code())
+                        .collect::<Vec<_>>(),
+                    ml_dsa_65
+                        .errors
+                        .iter()
+                        .map(|error| error.code())
+                        .collect::<Vec<_>>(),
+                    "{purpose:?}/{security_level:?}"
+                );
+            }
+        }
+    }
+
+    /// It signs and cannot encrypt or decrypt.
+    #[test]
+    fn should_reject_an_ml_dsa_44_key_for_encryption_or_decryption() {
+        for purpose in [Purpose::ENCRYPTION, Purpose::DECRYPTION] {
+            let result = validate(&[ml_dsa_44_key(1, purpose, SecurityLevel::MEDIUM)]);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(e)
+                    )] if e.public_key_id() == 1
+                        && e.key_type() == KeyType::ML_DSA_44
+                        && e.purpose() == purpose
+                ),
+                "{purpose:?}: {:?}",
                 result.errors
             );
         }

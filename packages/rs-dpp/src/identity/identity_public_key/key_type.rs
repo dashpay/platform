@@ -2,6 +2,7 @@
 use crate::util::ecdsa::random_secret_key;
 use crate::util::ecdsa_p384;
 use crate::util::hash::ripemd160_sha256;
+use crate::util::ml_dsa_44;
 use crate::util::ml_dsa_65;
 use crate::util::ml_dsa_65_ecdsa_p384;
 use crate::util::ml_kem::{self, MlKemParameterSet};
@@ -25,7 +26,8 @@ use crate::fee::Credits;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
 use platform_version::version::feature_initial_protocol_versions::{
-    ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION, ML_DSA_65_ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION,
+    ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION, ML_DSA_44_KEY_INITIAL_PROTOCOL_VERSION,
+    ML_DSA_65_ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION,
     ML_DSA_65_HASH256_KEY_INITIAL_PROTOCOL_VERSION, ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION,
     ML_KEM_KEY_INITIAL_PROTOCOL_VERSION, SLH_DSA_SHA2_128S_KEY_INITIAL_PROTOCOL_VERSION,
 };
@@ -100,6 +102,12 @@ pub enum KeyType {
     /// key and is registered wherever an ML_DSA_65 key is. Exists from protocol version 16
     /// (`ML_DSA_65_ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION`).
     ML_DSA_65_ECDSA_P384 = 11,
+    /// An ML-DSA-44 public key (FIPS 204), the smaller parameter set beside ML_DSA_65: security
+    /// category 2 where ML-DSA-65 is at category 3, with a 1,312 byte key and a 2,420 byte
+    /// signature against 1,952 and 3,309. It is a post-quantum key and is registered wherever
+    /// an ML_DSA_65 key is. Exists from protocol version 16
+    /// (`ML_DSA_44_KEY_INITIAL_PROTOCOL_VERSION`).
+    ML_DSA_44 = 12,
 }
 
 lazy_static! {
@@ -127,7 +135,8 @@ lazy_static! {
         (
             KeyType::ML_DSA_65_ECDSA_P384,
             ml_dsa_65_ecdsa_p384::PUBLIC_KEY_SIZE
-        )
+        ),
+        (KeyType::ML_DSA_44, ml_dsa_44::PUBLIC_KEY_SIZE)
     ]
     .iter()
     .copied()
@@ -147,7 +156,7 @@ impl KeyType {
     }
 
     /// All key types
-    pub fn all_key_types() -> [KeyType; 12] {
+    pub fn all_key_types() -> [KeyType; 13] {
         [
             Self::ECDSA_SECP256K1,
             Self::BLS12_381,
@@ -161,6 +170,7 @@ impl KeyType {
             Self::ML_DSA_65_HASH256,
             Self::ECDSA_P384,
             Self::ML_DSA_65_ECDSA_P384,
+            Self::ML_DSA_44,
         ]
     }
 
@@ -178,7 +188,8 @@ impl KeyType {
             | KeyType::SLH_DSA_SHA2_128S
             | KeyType::ML_DSA_65_HASH256
             | KeyType::ECDSA_P384
-            | KeyType::ML_DSA_65_ECDSA_P384 => None,
+            | KeyType::ML_DSA_65_ECDSA_P384
+            | KeyType::ML_DSA_44 => None,
         }
     }
 
@@ -201,6 +212,7 @@ impl KeyType {
             KeyType::ML_DSA_65_HASH256 => ML_DSA_65_HASH256_KEY_INITIAL_PROTOCOL_VERSION,
             KeyType::ECDSA_P384 => ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION,
             KeyType::ML_DSA_65_ECDSA_P384 => ML_DSA_65_ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION,
+            KeyType::ML_DSA_44 => ML_DSA_44_KEY_INITIAL_PROTOCOL_VERSION,
         }
     }
 
@@ -230,6 +242,9 @@ impl KeyType {
             // An ML_DSA_65_ECDSA_P384 key signs with both halves, so the identity adding one
             // proves that it holds the private key, and the key belongs to that identity alone.
             KeyType::ML_DSA_65_ECDSA_P384 => true,
+            // An ML_DSA_44 key signs, so the identity adding one proves that it holds the
+            // private key, and the key belongs to that identity alone, as an ML_DSA_65 key does.
+            KeyType::ML_DSA_44 => true,
         }
     }
 
@@ -252,7 +267,8 @@ impl KeyType {
             // A 32 byte hash is hashed once more to the 20 bytes a key is found by.
             | KeyType::ML_DSA_65_HASH256
             | KeyType::ECDSA_P384
-            | KeyType::ML_DSA_65_ECDSA_P384 => true,
+            | KeyType::ML_DSA_65_ECDSA_P384
+            | KeyType::ML_DSA_44 => true,
         }
     }
 
@@ -271,6 +287,7 @@ impl KeyType {
             KeyType::ML_DSA_65_HASH256 => false,
             KeyType::ECDSA_P384 => false,
             KeyType::ML_DSA_65_ECDSA_P384 => false,
+            KeyType::ML_DSA_44 => false,
         }
     }
 
@@ -355,6 +372,14 @@ impl KeyType {
                         .signature
                         .verify_signature_ml_dsa_65_ecdsa_p384
                 }
+                // No key of this type exists before protocol version 16, so the versions
+                // before it never reach this arm.
+                KeyType::ML_DSA_44 => {
+                    platform_version
+                        .fee_version
+                        .signature
+                        .verify_signature_ml_dsa_44
+                }
             }),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "KeyType::signature_verify_cost".to_string(),
@@ -391,7 +416,8 @@ impl KeyType {
                 | KeyType::ML_KEM_1024
                 | KeyType::SLH_DSA_SHA2_128S
                 | KeyType::ECDSA_P384
-                | KeyType::ML_DSA_65_ECDSA_P384 => self.signature_verify_cost(platform_version),
+                | KeyType::ML_DSA_65_ECDSA_P384
+                | KeyType::ML_DSA_44 => self.signature_verify_cost(platform_version),
             },
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "KeyType::proof_of_possession_verify_cost".to_string(),
@@ -462,6 +488,11 @@ impl KeyType {
                     break public_key;
                 }
             },
+            KeyType::ML_DSA_44 => {
+                let mut seed = [0u8; 32];
+                rng.fill(&mut seed);
+                ml_dsa_44::public_key_from_seed(&seed)
+            }
         }
     }
 
@@ -490,12 +521,15 @@ impl KeyType {
     /// The key types [`KeyType::signs_with_private_key`] accepts, in the order a client that
     /// picks a key itself takes them: smallest signature first, so an identity that holds an
     /// eligible ECDSA key keeps signing with it. `ECDSA_SECP256K1` and `ECDSA_HASH160` (65
-    /// bytes), `ML_DSA_65` (3,309), `ML_DSA_65_HASH256` (5,261, the public key with it),
-    /// `SLH_DSA_SHA2_128S` (7,856, and slow to make). This is not the order of the fee for
-    /// checking the signature, which is higher for `ML_DSA_65` than for `SLH_DSA_SHA2_128S`.
-    pub const PRIVATE_KEY_SIGNING_TYPES: [KeyType; 5] = [
+    /// bytes), `ML_DSA_44` (2,420), `ML_DSA_65` (3,309), `ML_DSA_65_HASH256` (5,261, the public
+    /// key with it), `SLH_DSA_SHA2_128S` (7,856, and slow to make). So an identity that holds an
+    /// eligible `ML_DSA_44` key and an eligible `ML_DSA_65` key signs with the first. This is
+    /// not the order of the fee for checking the signature, which is higher for `ML_DSA_65`
+    /// than for `SLH_DSA_SHA2_128S`.
+    pub const PRIVATE_KEY_SIGNING_TYPES: [KeyType; 6] = [
         KeyType::ECDSA_SECP256K1,
         KeyType::ECDSA_HASH160,
+        KeyType::ML_DSA_44,
         KeyType::ML_DSA_65,
         KeyType::ML_DSA_65_HASH256,
         KeyType::SLH_DSA_SHA2_128S,
@@ -514,7 +548,8 @@ impl KeyType {
             | KeyType::ECDSA_HASH160
             | KeyType::ML_DSA_65
             | KeyType::SLH_DSA_SHA2_128S
-            | KeyType::ML_DSA_65_HASH256 => true,
+            | KeyType::ML_DSA_65_HASH256
+            | KeyType::ML_DSA_44 => true,
             // An ECDSA_P384 key signs from its 48 byte scalar and an ML_DSA_65_ECDSA_P384 key
             // from its 80 byte seed and scalar, through
             // `PlatformMessageSignable::sign_by_private_key`; wallet and mobile signers take
@@ -535,6 +570,7 @@ impl KeyType {
     /// - `ECDSA_SECP256K1` and `ECDSA_HASH160`: the 65 byte recoverable ECDSA signature of the
     ///   double SHA-256 of `data`, by the 32 byte secp256k1 scalar.
     /// - `ML_DSA_65`: the 3,309 byte ML-DSA-65 signature by the key pair of the 32 byte seed.
+    /// - `ML_DSA_44`: the 2,420 byte ML-DSA-44 signature by the key pair of the 32 byte seed.
     /// - `ML_DSA_65_HASH256`: the 1,952 byte public key and then the ML-DSA-65 signature under
     ///   the context [`ml_dsa_65::PUBLIC_KEY_HASH_SIGNING_CONTEXT`], 5,261 bytes, as the identity
     ///   holds only the hash of the public key.
@@ -559,6 +595,10 @@ impl KeyType {
             }
             KeyType::ML_DSA_65 => {
                 ml_dsa_65::sign(data, ml_dsa_65::seed_from_private_key(private_key)?)
+                    .map_err(|e| ProtocolError::Error(e.into()))
+            }
+            KeyType::ML_DSA_44 => {
+                ml_dsa_44::sign(data, ml_dsa_44::seed_from_private_key(private_key)?)
                     .map_err(|e| ProtocolError::Error(e.into()))
             }
             // The public key in front of the signature: the identity holds only its hash.
@@ -599,7 +639,8 @@ impl KeyType {
             | KeyType::BIP13_SCRIPT_HASH
             | KeyType::EDDSA_25519_HASH160
             | KeyType::ML_DSA_65
-            | KeyType::ML_DSA_65_HASH256 => 32,
+            | KeyType::ML_DSA_65_HASH256
+            | KeyType::ML_DSA_44 => 32,
         }
     }
 
@@ -720,6 +761,8 @@ impl KeyType {
                 "the private key of an {self} key is a {} byte seed and scalar, not 32 bytes: use public_key_data_from_private_key_slice",
                 ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE
             ))),
+            // The private key is the seed the key pair is expanded from.
+            KeyType::ML_DSA_44 => Ok(ml_dsa_44::public_key_from_seed(private_key_bytes)),
         }
     }
 
@@ -810,6 +853,11 @@ impl KeyType {
                     ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE
                 )))
             }
+            KeyType::ML_DSA_44 => {
+                let mut seed = [0u8; 32];
+                rng.fill(&mut seed);
+                (ml_dsa_44::public_key_from_seed(&seed), seed)
+            }
         })
     }
 
@@ -885,6 +933,7 @@ impl TryFrom<u8> for KeyType {
             9 => Ok(Self::ML_DSA_65_HASH256),
             10 => Ok(Self::ECDSA_P384),
             11 => Ok(Self::ML_DSA_65_ECDSA_P384),
+            12 => Ok(Self::ML_DSA_44),
             value => bail!("unrecognized key type: {}", value),
         }
     }
@@ -956,9 +1005,9 @@ mod tests {
     // -- all_key_types() --
 
     #[test]
-    fn test_all_key_types_has_twelve_elements() {
+    fn test_all_key_types_has_thirteen_elements() {
         let types = KeyType::all_key_types();
-        assert_eq!(types.len(), 12);
+        assert_eq!(types.len(), 13);
     }
 
     #[test]
@@ -979,6 +1028,7 @@ mod tests {
                 KeyType::ML_DSA_65_HASH256,
                 KeyType::ECDSA_P384,
                 KeyType::ML_DSA_65_ECDSA_P384,
+                KeyType::ML_DSA_44,
             ]
         );
     }
@@ -1190,8 +1240,8 @@ mod tests {
     // -- TryFrom<u8> invalid --
 
     #[test]
-    fn test_try_from_u8_invalid_12() {
-        assert!(KeyType::try_from(12u8).is_err());
+    fn test_try_from_u8_invalid_13() {
+        assert!(KeyType::try_from(13u8).is_err());
     }
 
     #[test]
@@ -1530,7 +1580,8 @@ mod tests {
                 | KeyType::SLH_DSA_SHA2_128S
                 | KeyType::ML_DSA_65_HASH256
                 | KeyType::ECDSA_P384
-                | KeyType::ML_DSA_65_ECDSA_P384 => 16,
+                | KeyType::ML_DSA_65_ECDSA_P384
+                | KeyType::ML_DSA_44 => 16,
                 _ => 1,
             };
             assert_eq!(key_type.initial_protocol_version(), expected, "{key_type}");
@@ -1961,11 +2012,6 @@ mod tests {
         assert_encoded_as_11(bincode::config::standard());
         assert_encoded_as_11(platform);
 
-        // The next number names no key type, to either decoder.
-        assert!(bincode::decode_from_slice::<KeyType, _>(&[12], platform).is_err());
-        assert!(bincode::decode_from_slice_untrusted::<KeyType, _>(&[12], platform).is_err());
-        assert!(KeyType::try_from(12u8).is_err());
-
         assert_eq!(
             serde_json::to_string(&key_type).expect("expected to serialize"),
             "11"
@@ -1974,7 +2020,6 @@ mod tests {
             serde_json::from_str::<KeyType>("11").expect("expected to deserialize"),
             key_type
         );
-        assert!(serde_json::from_str::<KeyType>("12").is_err());
     }
 
     /// One check verifies both halves, an ML_DSA_65 check and an ECDSA_P384 check, so it is
@@ -2076,6 +2121,185 @@ mod tests {
         ));
     }
 
+    // -- ML_DSA_44 keys --
+
+    #[test]
+    fn test_default_size_ml_dsa_44() {
+        assert_eq!(KeyType::ML_DSA_44.default_size(), 1312);
+    }
+
+    #[test]
+    fn test_ml_dsa_44_is_unique() {
+        assert!(KeyType::ML_DSA_44.is_unique_key_type());
+    }
+
+    #[test]
+    fn test_ml_dsa_44_not_core_address() {
+        assert!(!KeyType::ML_DSA_44.is_core_address_key_type());
+    }
+
+    #[test]
+    fn test_display_ml_dsa_44() {
+        assert_eq!(format!("{}", KeyType::ML_DSA_44), "ML_DSA_44");
+    }
+
+    /// The number of ML_DSA_44 is pinned in every encoding: bincode with both of its decoders,
+    /// JSON and the conversion from a byte. The derived bincode encoding writes a variant's
+    /// position in the enum, so this also holds the variant to the thirteenth place. The number
+    /// is also the branch of the hardened tree a wallet derives the key under
+    /// (`KeyType::hardened_tree_key_type`), so changing it would change every derived key.
+    #[test]
+    fn should_encode_the_ml_dsa_44_key_type_as_12() {
+        let key_type = KeyType::ML_DSA_44;
+        assert_eq!(key_type as u8, 12);
+        assert_eq!(KeyType::try_from(12u8).unwrap(), key_type);
+
+        // The standard configuration, and the one platform serialization uses.
+        fn assert_encoded_as_12(config: impl bincode::config::Config) {
+            let key_type = KeyType::ML_DSA_44;
+            assert_eq!(
+                bincode::encode_to_vec(key_type, config).expect("expected to encode"),
+                vec![12]
+            );
+            assert_eq!(
+                bincode::decode_from_slice::<KeyType, _>(&[12], config)
+                    .expect("expected to decode"),
+                (key_type, 1)
+            );
+            assert_eq!(
+                bincode::decode_from_slice_untrusted::<KeyType, _>(&[12], config)
+                    .expect("expected to decode"),
+                (key_type, 1)
+            );
+        }
+        let platform = bincode::config::standard()
+            .with_big_endian()
+            .with_no_limit();
+        assert_encoded_as_12(bincode::config::standard());
+        assert_encoded_as_12(platform);
+
+        // The next number names no key type, to either decoder.
+        assert!(bincode::decode_from_slice::<KeyType, _>(&[13], platform).is_err());
+        assert!(bincode::decode_from_slice_untrusted::<KeyType, _>(&[13], platform).is_err());
+        assert!(KeyType::try_from(13u8).is_err());
+
+        assert_eq!(
+            serde_json::to_string(&key_type).expect("expected to serialize"),
+            "12"
+        );
+        assert_eq!(
+            serde_json::from_str::<KeyType>("12").expect("expected to deserialize"),
+            key_type
+        );
+        assert!(serde_json::from_str::<KeyType>("13").is_err());
+    }
+
+    /// One check takes about 0.58 times the processor time of an ML_DSA_65 check, so it is
+    /// charged its own table entry: below that one, above an ECDSA_SECP256K1 check.
+    #[test]
+    fn should_charge_an_ml_dsa_44_signature_check_the_fee_of_its_own_table_entry() {
+        let platform_version = PlatformVersion::latest();
+        let cost = KeyType::ML_DSA_44
+            .signature_verify_cost(platform_version)
+            .expect("expected a cost");
+        assert_eq!(
+            cost,
+            platform_version
+                .fee_version
+                .signature
+                .verify_signature_ml_dsa_44
+        );
+        assert_eq!(cost, 60_000);
+        assert!(
+            cost < KeyType::ML_DSA_65
+                .signature_verify_cost(platform_version)
+                .expect("expected a cost")
+        );
+        assert!(
+            cost > KeyType::ECDSA_SECP256K1
+                .signature_verify_cost(platform_version)
+                .expect("expected a cost")
+        );
+        // Its proof of possession is one such check.
+        assert_eq!(
+            KeyType::ML_DSA_44
+                .proof_of_possession_verify_cost(platform_version)
+                .expect("expected a cost"),
+            cost
+        );
+    }
+
+    /// The private key of an ML_DSA_44 key is the seed its key pair is expanded from, as for an
+    /// ML_DSA_65 key, and the same seed gives another key under each of the two types.
+    #[test]
+    fn should_derive_the_ml_dsa_44_public_key_from_the_seed_that_is_its_private_key() {
+        let private_key = [3u8; 32];
+        let public_key = KeyType::ML_DSA_44
+            .public_key_data_from_private_key_data(&private_key, Network::Testnet)
+            .expect("expected to derive the public key");
+        assert_eq!(public_key.len(), KeyType::ML_DSA_44.default_size());
+        assert_eq!(public_key, ml_dsa_44::public_key_from_seed(&private_key));
+        assert_eq!(
+            KeyType::ML_DSA_44
+                .public_key_data_from_private_key_slice(&private_key, Network::Testnet)
+                .expect("expected to derive the public key"),
+            public_key
+        );
+        assert!(matches!(
+            KeyType::ML_DSA_44.public_key_data_from_private_key_slice(&[3u8; 64], Network::Testnet),
+            Err(ProtocolError::PrivateKeySizeError { got: 64 })
+        ));
+        assert_ne!(
+            public_key[..],
+            KeyType::ML_DSA_65
+                .public_key_data_from_private_key_data(&private_key, Network::Testnet)
+                .expect("expected to derive the public key")[..public_key.len()]
+        );
+    }
+
+    #[cfg(feature = "random-public-keys")]
+    #[test]
+    fn should_make_a_random_ml_dsa_44_key_with_the_seed_that_is_its_private_key() {
+        use rand::SeedableRng;
+
+        let platform_version = PlatformVersion::latest();
+        let mut rng = StdRng::seed_from_u64(44);
+        let data = KeyType::ML_DSA_44
+            .random_public_key_data(&mut rng, platform_version)
+            .expect("expected key data");
+        assert_eq!(data.len(), ml_dsa_44::PUBLIC_KEY_SIZE);
+        let (public_key, private_key) = KeyType::ML_DSA_44
+            .random_public_and_private_key_data(&mut rng, platform_version)
+            .expect("expected a key pair");
+        assert_eq!(public_key, ml_dsa_44::public_key_from_seed(&private_key));
+    }
+
+    /// The list is in the order a client that picks a key itself takes them: the signature of
+    /// each type is no larger than that of the next, so an ML_DSA_44 key is taken before an
+    /// ML_DSA_65 key.
+    #[cfg(feature = "message-signing")]
+    #[test]
+    fn should_list_the_key_types_a_private_key_signs_for_by_signature_size() {
+        let sizes: Vec<usize> = KeyType::PRIVATE_KEY_SIGNING_TYPES
+            .iter()
+            .map(|key_type| {
+                key_type
+                    .sign_with_private_key(&[5u8; 32], b"data")
+                    .expect("expected a signature")
+                    .len()
+            })
+            .collect();
+        assert!(sizes.is_sorted(), "{sizes:?}");
+        let position = |key_type| {
+            KeyType::PRIVATE_KEY_SIGNING_TYPES
+                .iter()
+                .position(|listed| *listed == key_type)
+                .expect("expected the key type in the list")
+        };
+        assert!(position(KeyType::ML_DSA_44) < position(KeyType::ML_DSA_65));
+        assert!(position(KeyType::ECDSA_HASH160) < position(KeyType::ML_DSA_44));
+    }
+
     /// The ordered list holds exactly the key types a private key signs for.
     #[test]
     fn should_list_exactly_the_key_types_a_private_key_signs_for() {
@@ -2113,6 +2337,8 @@ mod tests {
                 .map_err(|e| e.to_string()),
                 KeyType::ML_DSA_65 => ml_dsa_65::verify_data_signature(data, signature, key_data)
                     .map_err(|e| e.to_string()),
+                KeyType::ML_DSA_44 => ml_dsa_44::verify_data_signature(data, signature, key_data)
+                    .map_err(|e| e.to_string()),
                 KeyType::ML_DSA_65_HASH256 => {
                     ml_dsa_65::verify_data_signature_with_public_key(data, signature, key_data)
                         .map_err(|e| e.to_string())
@@ -2135,6 +2361,7 @@ mod tests {
             let expected_sizes = [
                 (KeyType::ECDSA_SECP256K1, 65),
                 (KeyType::ECDSA_HASH160, 65),
+                (KeyType::ML_DSA_44, ml_dsa_44::SIGNATURE_SIZE),
                 (KeyType::ML_DSA_65, ml_dsa_65::SIGNATURE_SIZE),
                 (
                     KeyType::ML_DSA_65_HASH256,
@@ -2184,6 +2411,7 @@ mod tests {
         #[test]
         fn should_refuse_a_post_quantum_seed_that_is_not_32_bytes() {
             for key_type in [
+                KeyType::ML_DSA_44,
                 KeyType::ML_DSA_65,
                 KeyType::ML_DSA_65_HASH256,
                 KeyType::SLH_DSA_SHA2_128S,

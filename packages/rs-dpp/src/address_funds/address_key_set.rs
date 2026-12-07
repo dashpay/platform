@@ -448,7 +448,8 @@ impl AddressKeySet {
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
             | KeyType::ML_DSA_65_HASH256
-            | KeyType::ECDSA_P384 => Err(key_type_not_allowed(key_type)),
+            | KeyType::ECDSA_P384
+            | KeyType::ML_DSA_44 => Err(key_type_not_allowed(key_type)),
         }
     }
 
@@ -492,7 +493,8 @@ impl AddressKeySet {
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
             | KeyType::ML_DSA_65_HASH256
-            | KeyType::ECDSA_P384 => Err(key_type_not_allowed(key_type)),
+            | KeyType::ECDSA_P384
+            | KeyType::ML_DSA_44 => Err(key_type_not_allowed(key_type)),
         }
     }
 
@@ -536,7 +538,8 @@ impl AddressKeySet {
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
             | KeyType::ML_DSA_65_HASH256
-            | KeyType::ECDSA_P384 => Err(key_type_not_allowed(key_type)),
+            | KeyType::ECDSA_P384
+            | KeyType::ML_DSA_44 => Err(key_type_not_allowed(key_type)),
         }
     }
 }
@@ -847,6 +850,39 @@ mod tests {
         );
         // A post-quantum key with a backup of the other post-quantum scheme.
         assert!(set(1, vec![ml_dsa(1), hashed(KeyType::SLH_DSA_SHA2_128S, 2)]).is_ok());
+    }
+
+    /// A set holds no ML_DSA_44 key, as a `P2pqkh` address takes none: the ML-DSA parameter set
+    /// of addresses is ML-DSA-65. A set holding one is refused, whatever else it holds.
+    #[test]
+    fn should_refuse_an_ml_dsa_44_key() {
+        let ml_dsa_44 = |byte| hashed(KeyType::ML_DSA_44, byte);
+        let ml_dsa = |byte| hashed(KeyType::ML_DSA_65, byte);
+        for (threshold, keys) in [
+            (1, vec![ml_dsa_44(1)]),
+            (1, vec![ml_dsa(1), ml_dsa_44(2)]),
+            (2, vec![ml_dsa_44(1), ml_dsa(2)]),
+        ] {
+            assert!(
+                matches!(
+                    set(threshold, keys),
+                    Err(ProtocolError::AddressWitnessError(_))
+                ),
+                "threshold {threshold}"
+            );
+        }
+        assert!(!AddressKeySet::is_allowed_key_type(KeyType::ML_DSA_44));
+        assert!(AddressKeySet::key_hash(KeyType::ML_DSA_44, &[2; 1312]).is_err());
+        assert!(AddressKeySet::sign(KeyType::ML_DSA_44, &SEED, &ADDRESS_HASH, b"message").is_err());
+        assert!(AddressKeySet::public_key_from_private_key(KeyType::ML_DSA_44, &SEED).is_err());
+        assert!(AddressKeySet::verify_signature(
+            KeyType::ML_DSA_44,
+            &[2; 1312],
+            &ADDRESS_HASH,
+            b"message",
+            &[1; 2420]
+        )
+        .is_err());
     }
 
     /// A set holds an ECDSA P-384 key only as the second half of a composite key: a P-384 key
