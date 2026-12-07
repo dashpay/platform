@@ -21,6 +21,8 @@
  */
 
 import ConfigurationLockLostError from '../ssl/errors/ConfigurationLockLostError.js';
+import ConfigFileFormatTooNewError from '../config/errors/ConfigFileFormatTooNewError.js';
+
 export default async function renewCertificate({
   configName,
   provider,
@@ -33,10 +35,30 @@ export default async function renewCertificate({
   configFileRepository.acquire();
 
   try {
-    const { configFile } = configFileRepository.readAndMigrate(
-      {},
-      (migratedConfigs) => migratedConfigs.forEach(writeConfigTemplates),
-    );
+    let configFile;
+
+    try {
+      ({ configFile } = configFileRepository.readAndMigrate(
+        {},
+        (migratedConfigs) => migratedConfigs.forEach(writeConfigTemplates),
+      ));
+    } catch (e) {
+      // Reading can migrate, render and save before the provider task exists,
+      // so a newer dashmate saving in between is refused here with nothing
+      // asked of the certificate authority. The repository cannot tell this
+      // save from one made after issuance started; this caller can.
+      if (e instanceof ConfigFileFormatTooNewError && !e.isBeforeAnyWork) {
+        throw new ConfigFileFormatTooNewError(
+          e.configFilePath,
+          e.recordedVersion,
+          e.ownVersion,
+          { isBeforeAnyWork: true },
+        );
+      }
+
+      throw e;
+    }
+
     const config = configFile.getConfig(configName);
 
     if (!config.get('platform.gateway.ssl.enabled')

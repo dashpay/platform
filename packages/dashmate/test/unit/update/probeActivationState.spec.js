@@ -5,6 +5,7 @@ import probeActivationState, {
   ACTIVATION_STATE,
   probeConfigFormatMigrated,
   probeHelperRestarted,
+  readHelperImageVersion,
 } from '../../../src/update/probeActivationState.js';
 import getConfigMock from '../../../src/test/mock/getConfigMock.js';
 
@@ -273,6 +274,24 @@ describe('probeActivationState', () => {
 
       expect(dependencies).to.have.length.greaterThan(0);
       expect(dependencies.filter((specifier) => /docker/i.test(specifier))).to.be.empty();
+    });
+  });
+
+  // Only the tag of an image names the dashmate it came from. A string with no
+  // tag at all is not an image tagged with a version, even when it reads like
+  // one, and ordering it as one would compare a node against a guess.
+  describe('readHelperImageVersion', () => {
+    [
+      ['a tagged image', HELPER_IMAGE, DASHMATE_VERSION],
+      ['an image behind a registry with a port', `registry.local:5000/dashpay/dashmate-helper:${DASHMATE_VERSION}`, DASHMATE_VERSION],
+      ['a bare version with no image', DASHMATE_VERSION, null],
+      ['an image with no tag behind a registry with a port', 'registry.local:5000/dashpay/dashmate-helper', null],
+      ['a locally built helper', LOCAL_HELPER_IMAGE, null],
+      ['nothing', undefined, null],
+    ].forEach(([name, image, expected]) => {
+      it(`should read ${name} as ${expected}`, () => {
+        expect(readHelperImageVersion(image)).to.equal(expected);
+      });
     });
   });
 

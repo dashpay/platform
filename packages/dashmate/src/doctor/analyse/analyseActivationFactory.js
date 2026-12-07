@@ -4,7 +4,9 @@ import { SEVERITY } from '../Prescription.js';
 import Problem from '../Problem.js';
 import { isShellQuotable } from '../../util/quoteShellArgument.js';
 import renderConfigFlag from '../../util/renderConfigFlag.js';
-import { ACTIVATION_REASON, ACTIVATION_STATE } from '../../update/probeActivationState.js';
+import {
+  ACTIVATION_REASON, ACTIVATION_STATE, readHelperImageVersion,
+} from '../../update/probeActivationState.js';
 
 /**
  * @param {*} value
@@ -27,22 +29,6 @@ function renderRestartCommand(sampledConfig) {
 }
 
 /**
- * The version a helper image is tagged with, or null when the tag is not a version.
- *
- * @param {*} image
- * @return {string|null}
- */
-function helperImageVersion(image) {
-  if (!isNonEmptyString(image)) {
-    return null;
-  }
-
-  const tag = image.slice(image.lastIndexOf(':') + 1);
-
-  return tag.includes('/') ? null : semver.valid(tag);
-}
-
-/**
  * Whether the helper of a pending node runs a newer dashmate than the one that collected the
  * samples - that is, the node is ahead of this dashmate rather than behind it.
  *
@@ -50,8 +36,8 @@ function helperImageVersion(image) {
  * @return {boolean}
  */
 function isHelperNewer(sampledConfig) {
-  const running = helperImageVersion(sampledConfig.helper?.runningImage);
-  const expected = helperImageVersion(sampledConfig.helper?.expectedImage);
+  const running = readHelperImageVersion(sampledConfig.helper?.runningImage);
+  const expected = readHelperImageVersion(sampledConfig.helper?.expectedImage);
 
   return running !== null && expected !== null && semver.gt(running, expected);
 }
