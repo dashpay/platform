@@ -22,7 +22,7 @@ pub const TEST_PROTOCOL_VERSION_5: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES
 /// marks where a released protocol version froze it. No network runs this version: it
 /// exercises the permission model where no protocol version selects it. The slots:
 /// - `try_from_schema` 5: parses a document type's `permissions` and the shared roles of
-///   `config.roles` its rules name;
+///   `config.roles` its rules name, and `try_from_definition` 1 builds a definition through it;
 /// - `check_document_type_schema` 3: the native schema check of generation 1 admitting
 ///   `permissions` and the writer `$actorId`;
 /// - `parse_permission_condition` and `validate_permissions` 0: the `when` of a rule, and the
@@ -53,6 +53,7 @@ pub const TEST_PLATFORM_V5: PlatformVersion = PlatformVersion {
             document_type_versions: DocumentTypeVersions {
                 class_method_versions: DocumentTypeClassMethodVersions {
                     try_from_schema: 5,
+                    try_from_definition: Some(1),
                     ..PLATFORM_V16
                         .dpp
                         .contract_versions
@@ -195,6 +196,7 @@ mod tests {
         contract_versions.contract_storage_document_type_version = 1;
         let types = &mut contract_versions.document_type_versions;
         types.class_method_versions.try_from_schema = 5;
+        types.class_method_versions.try_from_definition = Some(1);
         types.schema.check_document_type_schema = 3;
         types.schema.apply_property_reference = Some(2);
         types.schema.parse_permission_condition = Some(0);

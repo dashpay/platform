@@ -68,6 +68,49 @@ mod tests {
         .expect("the role reads")
     }
 
+    /// The role compiler is selected exactly where the permission checks are, which every
+    /// caller compiling a role runs beside: parser generation 5 and `validate_permissions` 0 at
+    /// registration, Drive ABCI's contract reference validation 1 for a role of another
+    /// contract. Its generation 0 reads `$actorId` through the reference parse, so a table
+    /// selecting it selects the reference parse reading the actor.
+    #[test]
+    fn should_select_the_role_compiler_only_beside_the_permission_checks() {
+        use platform_version::version::mocks::v2_test::TEST_PLATFORM_V2;
+        use platform_version::version::mocks::v3_test::TEST_PLATFORM_V3;
+        use platform_version::version::mocks::v4_test::TEST_PLATFORM_V4;
+        use platform_version::version::PLATFORM_VERSIONS;
+        let mocks = [
+            TEST_PLATFORM_V2,
+            TEST_PLATFORM_V3,
+            TEST_PLATFORM_V4,
+            TEST_PLATFORM_V5,
+        ];
+        let mut selecting = 0;
+        for platform_version in PLATFORM_VERSIONS.iter().chain(mocks.iter()) {
+            let schema = &platform_version
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .schema;
+            assert_eq!(
+                schema.compile_role.is_some(),
+                schema.validate_permissions.is_some(),
+                "protocol version {}: the role compiler and the permission checks",
+                platform_version.protocol_version
+            );
+            if schema.compile_role == Some(0) {
+                selecting += 1;
+                assert_eq!(
+                    schema.apply_property_reference,
+                    Some(2),
+                    "protocol version {}: role compiler 0 reads the actor",
+                    platform_version.protocol_version
+                );
+            }
+        }
+        assert!(selecting > 0, "no table selects the role compiler");
+    }
+
     /// A role is compiled by the generation the table selects for the role compiler, and by
     /// none where it selects none: whatever the reference parse reads, a table that selects no
     /// role compiler compiles no role, an internal error, as no caller reaches it there.

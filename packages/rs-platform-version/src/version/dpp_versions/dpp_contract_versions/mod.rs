@@ -116,7 +116,9 @@ pub struct DocumentTypeClassMethodVersions {
     pub create_document_types_from_document_schemas: FeatureVersion,
     /// Builds a document type from its typed definition
     /// (`DocumentType::try_from_definition`). `None` where a document type is registered from
-    /// its schema alone.
+    /// its schema alone. 0 (protocol version 16) builds through `try_from_schema` 4 and refuses
+    /// a definition declaring `permissions`; 1 builds through `try_from_schema` 5, which reads
+    /// them. A table selecting one selects the schema generation it builds through.
     pub try_from_definition: OptionalFeatureVersion,
     /// Builds the document types of a contract from their typed definitions
     /// (`DocumentType::create_document_types_from_definitions`), as

@@ -215,44 +215,112 @@ fn should_refuse_a_definition_too_deep_to_write_as_registration_refuses_a_contra
     );
 }
 
-/// `try_from_definition` 0 builds through the generation of the schema parser the version
-/// registers schemas with: every version selecting it selects one of the two generations it
-/// knows, the mock version exercising document permissions included, which keeps protocol
-/// version 16's selection of it.
+/// Each generation of `try_from_definition` builds through one generation of the schema parser,
+/// a constant of it: 0 through generation 4, 1 through generation 5, which reads `permissions`.
+/// The tables pair the two slots so that a definition builds the type its schema builds: every
+/// version and mock selecting a definition build selects the schema parser it builds through,
+/// protocol version 16 selecting 0 and the mock exercising document permissions 1.
 #[test]
-fn should_select_a_definition_build_only_beside_a_schema_generation_it_builds_through() {
+fn should_pair_each_definition_build_with_the_schema_generation_it_builds_through() {
     use platform_version::version::mocks::v5_test::{TEST_PLATFORM_V5, TEST_PROTOCOL_VERSION_5};
     use platform_version::version::PLATFORM_VERSIONS;
-    let selecting: Vec<&PlatformVersion> = PLATFORM_VERSIONS
-        .iter()
-        .chain([&TEST_PLATFORM_V5])
-        .filter(|platform_version| {
-            platform_version
-                .dpp
-                .contract_versions
-                .document_type_versions
-                .class_method_versions
-                .try_from_definition
-                == Some(0)
-        })
-        .collect();
-    assert!(selecting
-        .iter()
-        .any(|platform_version| platform_version.protocol_version == 16));
-    assert!(selecting
-        .iter()
-        .any(|platform_version| platform_version.protocol_version == TEST_PROTOCOL_VERSION_5));
-    for platform_version in selecting {
-        let try_from_schema = platform_version
+    let mut selected = BTreeMap::new();
+    for platform_version in PLATFORM_VERSIONS.iter().chain(test_versions().iter()) {
+        let class_methods = &platform_version
             .dpp
             .contract_versions
             .document_type_versions
-            .class_method_versions
-            .try_from_schema;
+            .class_method_versions;
+        let Some(definition) = class_methods.try_from_definition else {
+            continue;
+        };
+        let schema_generation = match definition {
+            0 => 4,
+            1 => 5,
+            unknown => panic!(
+                "protocol version {} selects definition build {unknown}, which this build does \
+                 not know",
+                platform_version.protocol_version
+            ),
+        };
+        assert_eq!(
+            class_methods.try_from_schema, schema_generation,
+            "protocol version {} builds definitions through generation {definition}, beside \
+             schema generation {}",
+            platform_version.protocol_version, class_methods.try_from_schema
+        );
+        selected.insert(platform_version.protocol_version, definition);
+    }
+    assert_eq!(selected.get(&16), Some(&0));
+    assert_eq!(selected.get(&TEST_PROTOCOL_VERSION_5), Some(&1));
+    assert!(TEST_PLATFORM_V5
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .class_method_versions
+        .try_from_definition
+        .is_some());
+}
+
+/// The mock versions the tests of other crates run, beside the protocol versions.
+fn test_versions() -> Vec<PlatformVersion> {
+    use platform_version::version::mocks::v2_test::TEST_PLATFORM_V2;
+    use platform_version::version::mocks::v3_test::TEST_PLATFORM_V3;
+    use platform_version::version::mocks::v4_test::TEST_PLATFORM_V4;
+    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+    vec![
+        TEST_PLATFORM_V2,
+        TEST_PLATFORM_V3,
+        TEST_PLATFORM_V4,
+        TEST_PLATFORM_V5,
+    ]
+}
+
+/// Generation 0 of `try_from_definition` reads no `permissions`, whatever schema parser a
+/// table pairs it with: a definition declaring them is refused on every read, even where the
+/// schema parser of the table would read them, and builds through generation 4 only.
+#[test]
+fn should_refuse_permissions_in_definition_build_0_whatever_the_schema_parser_selected() {
+    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+    let mut paired_with_5 = TEST_PLATFORM_V5.clone();
+    paired_with_5
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .class_method_versions
+        .try_from_definition = Some(0);
+    let mut schema = note_schema(platform_value!({ "type": "integer", "position": 1 }));
+    schema
+        .set_value(
+            "permissions",
+            platform_value!({
+                "ownerDeletes": { "roles": "$owner", "actions": ["delete"] }
+            }),
+        )
+        .expect("sets");
+    let definition =
+        DocumentTypeDefinition::try_from_schema(&schema, &paired_with_5).expect("the schema reads");
+    for full_validation in [true, false] {
+        let config =
+            DataContractConfig::default_for_version(&paired_with_5).expect("expected a config");
+        let error = DocumentType::try_from_definition(
+            Identifier::new([1; 32]),
+            1,
+            config.version(),
+            "note",
+            &definition,
+            None,
+            &BTreeMap::new(),
+            &config,
+            full_validation,
+            ContestedPatterns::CompiledOnBuild,
+            &mut vec![],
+            &paired_with_5,
+        )
+        .expect_err("expected definition build 0 to refuse `permissions`");
         assert!(
-            [4, 5].contains(&try_from_schema),
-            "protocol version {} builds definitions beside schema generation {try_from_schema}",
-            platform_version.protocol_version
+            error.to_string().contains("declares permissions"),
+            "full validation {full_validation}: {error}"
         );
     }
 }
@@ -368,32 +436,6 @@ fn should_build_every_permission_example_from_its_definition_as_from_its_schema(
         }
     }
     assert!(with_permissions > 20, "{with_permissions}");
-}
-
-/// A table selecting `try_from_definition` 0 beside a schema generation it does not build
-/// through is a mis-built table: an internal error, never a document type of another
-/// generation.
-#[test]
-fn should_refuse_as_an_internal_error_a_schema_generation_it_does_not_build_through() {
-    let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
-    let schema = note_schema(platform_value!({ "type": "integer", "position": 1 }));
-    let definition = DocumentTypeDefinition::try_from_schema(&schema, version_16).expect("reads");
-    let mut mis_built = version_16.clone();
-    mis_built
-        .dpp
-        .contract_versions
-        .document_type_versions
-        .class_method_versions
-        .try_from_schema = 3;
-    let error = from_definition(&definition, &mis_built)
-        .expect_err("expected a schema generation it does not build through to be refused");
-    assert!(
-        matches!(
-            error,
-            ProtocolError::UnknownVersionMismatch { received: 3, .. }
-        ),
-        "{error}"
-    );
 }
 
 /// Parser generation 4, which protocol version 16 registers schemas with, reads no
