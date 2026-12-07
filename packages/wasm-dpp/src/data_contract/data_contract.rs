@@ -36,7 +36,8 @@ pub struct DataContractWasm {
     inner: DataContract,
     identity_nonce: Option<IdentityNonce>,
     /// The protocol version the binding built or read the contract at, which `toBuffer` and
-    /// `hash` write it at: the bytes a node at that version writes for it.
+    /// `hash` write it at, in the client format (which can differ from the bytes a node
+    /// stores for the same contract).
     platform_version: &'static PlatformVersion,
 }
 
@@ -388,8 +389,8 @@ impl DataContractWasm {
         with_js_error!(json.serialize(&serializer))
     }
 
-    /// The contract's bytes at the protocol version it was built or read at, as a node at
-    /// that version writes them.
+    /// The contract's client-format bytes at the protocol version it was built or read at.
+    /// These can differ from the bytes a node stores for the same contract.
     #[wasm_bindgen(js_name=toBuffer)]
     pub fn to_buffer(&self) -> Result<Buffer, JsValue> {
         let bytes = self

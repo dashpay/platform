@@ -137,13 +137,17 @@ describe('DataContractFacade', () => {
         dataContract.getDocumentSchemas(),
       );
 
-      const result = await latestDpp.dataContract.createFromBuffer(contract.toBuffer());
+      const bytes = contract.toBuffer();
+      const result = await latestDpp.dataContract.createFromBuffer(bytes);
 
       expect(result.toObject()).to.deep.equal(contract.toObject());
       expect(result.toObject().config).to.include({
         $formatVersion: '2',
         sizedIntegerTypes: true,
       });
+      // The contract read back is recorded at the version it was read at, so it writes the
+      // same bytes again
+      expect(result.toBuffer()).to.deep.equal(bytes);
     });
   });
 
