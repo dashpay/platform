@@ -1773,24 +1773,79 @@ extension ManagedPlatformWallet {
         return ok ? out : nil
     }
 
-    /// Derive a single ECDSA identity-authentication keypair at an
-    /// arbitrary `(identityIndex, keyId)` slot — the building block
-    /// the "add key to existing identity" flow runs on.
+    /// An identity key derived from this wallet's seed at a slot by
+    /// ``deriveIdentityAuthKeyAtSlot(identityIndex:keyId:keyType:expectedPublicKeyData:network:storage:)``.
+    public struct DerivedIdentityKey: Sendable {
+        /// The key's type, as asked for.
+        public let keyType: KeyType
+        /// Identity index (position under the identity branch).
+        public let identityIndex: UInt32
+        /// Key index at the slot.
+        public let keyIndex: UInt32
+        /// The key's derivation path as Rust formats it for the key type,
+        /// e.g. `m/9'/1'/5'/0'/0'/0'/0'` for an ECDSA key and
+        /// `m/9'/1'/5'/0'/5'/0'/0'` for an ML_DSA_65 key; the key's
+        /// derivation breadcrumb.
+        public let derivationPath: String
+        /// The key's data as an identity holds it: the secp256k1 key for
+        /// `ECDSA_SECP256K1`, its 20-byte HASH160 for `ECDSA_HASH160`, the
+        /// 20-byte HASH160 of an Ed25519 key for `EDDSA_25519_HASH160`, the
+        /// public key (or its hash) of a post-quantum key, the encapsulation
+        /// key of an ML-KEM key, the compressed point of an `ECDSA_P384` key,
+        /// or the ML-DSA-65 key then the compressed P-384 point of an
+        /// `ML_DSA_65_ECDSA_P384` key.
+        ///
+        /// A checked derive (`expectedPublicKeyData` given) returns the
+        /// expected data verbatim, so an `ECDSA_SECP256K1` key comes back in
+        /// the encoding the identity holds it in: 33 bytes compressed, or the
+        /// 65-byte uncompressed form when the identity holds it so. An
+        /// unchecked derive returns the 33-byte compressed key.
+        public let publicKeyData: Data
+        /// The key's 20-byte public key hash as Rust defines it (dpp's
+        /// `IdentityPublicKey::public_key_hash`), the hash an identity is found
+        /// by: ``publicKeyData`` itself, unchanged, for `ECDSA_HASH160` and
+        /// `EDDSA_25519_HASH160` (their 20 bytes are already a HASH160), and
+        /// RIPEMD160(SHA256) of it for every other type. Do not hash
+        /// ``publicKeyData`` again.
+        public let publicKeyHash: Data
+        /// The private key in the form Rust takes it for the key's type: 32
+        /// bytes for a secp256k1 scalar or an ML-DSA or SLH-DSA seed, 48 for
+        /// a P-384 scalar, 64 for an ML-KEM seed, 80 for an
+        /// `ML_DSA_65_ECDSA_P384` key (the ML-DSA-65 seed, then the P-384
+        /// scalar). Its length is whatever Rust handed back for the type.
+        /// Sensitive material: persist it into the Keychain and drop the
+        /// reference.
+        public let privateKeyData: Data
+
+        /// ``publicKeyData`` as lowercase hex.
+        public var publicKeyHex: String { publicKeyData.toHexString() }
+
+        /// ``publicKeyHash`` as lowercase hex.
+        public var publicKeyHashHex: String { publicKeyHash.toHexString() }
+    }
+
+    /// Derive the identity key of `keyType` at an arbitrary
+    /// `(identityIndex, keyId)` slot, as the wallet derives that key type —
+    /// the building block the "add key to existing identity" flow and the
+    /// key-health repair run on.
     ///
     /// Routes through the resolver-based FFI
-    /// `dash_sdk_derive_identity_key_at_slot_with_resolver`. Rust
+    /// `dash_sdk_derive_identity_key_of_type_at_slot_with_resolver`. Rust
     /// pulls the BIP-39 mnemonic across the FFI on demand via the
     /// `MnemonicResolver` callback (whose `resolve` function reads
     /// from iOS Keychain through `WalletStorage`); the seed never
     /// lives in a Swift `String` outside the resolver trampoline's
     /// stack frame, satisfying the `swift-sdk/CLAUDE.md` "no
-    /// mnemonic round-tripping" rule. Earlier revisions pulled the
-    /// mnemonic into Swift, handed it back to a stateless FFI as a
-    /// `withCString` scope, and looped over the result — that
-    /// shape is the canonical anti-precedent the rule cites.
+    /// mnemonic round-tripping" rule. Rust picks the derivation (DIP-9's
+    /// ECDSA path, the hardened tree for a post-quantum, ML-KEM or composite
+    /// type, the P-384 tree for `ECDSA_P384`) from the key type; Swift passes
+    /// the byte through.
     ///
-    /// The returned `IdentityRegistrationKeyPreview` carries the
-    /// derived public key bytes + the 32-byte private scalar.
+    /// With `expectedPublicKeyData` (the identity key's data as stored),
+    /// Rust hands the key back only when the derived key is that key, and
+    /// throws `PlatformWalletError.notFound` when the wallet derives another
+    /// key at the slot, so a mismatched key is never returned to be stored.
+    ///
     /// Callers building the `addPublicKeys` payload for
     /// `updateIdentity(...)` should:
     ///   1. Call `KeychainManager.storeIdentityPrivateKey(_:
@@ -1803,23 +1858,35 @@ extension ManagedPlatformWallet {
     ///      signer:)`.
     ///
     /// - Parameters:
-    ///   - identityIndex: BIP-9 identity index in the HD tree.
+    ///   - identityIndex: identity index in the HD tree.
     ///   - keyId: hardened key index. Caller picks
     ///     `max(existingKeyIds) + 1` to extend an existing identity.
-    ///   - network: the wallet's network — selects the DIP-9
-    ///     coin-type slot in the derivation path AND the WIF version.
+    ///   - keyType: the key's DPP key type; ECDSA secp256k1 by default.
+    ///   - expectedPublicKeyData: the identity key's data to check the
+    ///     derived key against, or `nil` for no check. Must not be empty.
+    ///   - network: the wallet's network — selects the coin-type slot in
+    ///     the derivation path.
     ///   - storage: defaults to a fresh `WalletStorage()` —
     ///     overridable for tests. Used by the resolver vtable.
     ///
-    /// - Throws: `PlatformWalletError` from the FFI on any failure
-    ///   (mnemonic missing, bad slot, derivation failure).
-    @MainActor
+    /// - Throws: `PlatformWalletError` from the FFI on any failure:
+    ///   `invalidParameter` for a key type the wallet does not derive (BLS,
+    ///   a script hash) or a bad slot, `notFound` when the derived
+    ///   key is not `expectedPublicKeyData`'s key, `walletOperation` when the
+    ///   mnemonic is missing or the derivation fails.
+    ///
+    /// Not tied to the main actor: it touches no UI state, the resolver it
+    /// makes reads the Keychain through `WalletStorage`, and the call is
+    /// synchronous, so a caller that runs many derivations (the key health
+    /// check) runs them off the main actor.
     public func deriveIdentityAuthKeyAtSlot(
         identityIndex: UInt32,
         keyId: UInt32,
+        keyType: KeyType = .ecdsaSecp256k1,
+        expectedPublicKeyData: Data? = nil,
         network: Network,
         storage: WalletStorage = WalletStorage()
-    ) throws -> IdentityRegistrationKeyPreview {
+    ) throws -> DerivedIdentityKey {
         // The FFI takes a 32-byte wallet id which the resolver uses
         // to look up the mnemonic in iOS Keychain. Pin to
         // `self.walletId` here — the method is already scoped to
@@ -1834,9 +1901,16 @@ extension ManagedPlatformWallet {
                 "walletId must be 32 bytes, got \(self.walletId.count)"
             )
         }
+        // An empty buffer has no address to hand over, and passing none
+        // would turn the requested check into no check.
+        if let expectedPublicKeyData, expectedPublicKeyData.isEmpty {
+            throw PlatformWalletError.invalidParameter("expectedPublicKeyData must not be empty")
+        }
         let resolver = MnemonicResolver(storage: storage)
 
-        var row = IdentityKeyPreviewFFI()
+        var key = DerivedIdentityKeyFFI()
+        // Frees on every path; the free wipes the private key first.
+        defer { dash_sdk_derived_identity_key_free(&key) }
 
         // `withExtendedLifetime` pins the resolver across the synchronous
         // FFI call so ARC cannot deallocate its `passUnretained` ctx while
@@ -1845,45 +1919,41 @@ extension ManagedPlatformWallet {
         let result = withExtendedLifetime(resolver) {
             self.walletId.withUnsafeBytes { walletBytes -> PlatformWalletFFIResult in
                 let walletPtr = walletBytes.bindMemory(to: UInt8.self).baseAddress!
-                return dash_sdk_derive_identity_key_at_slot_with_resolver(
-                    network.ffiValue,
-                    walletPtr,
-                    resolver.handle,
-                    identityIndex,
-                    keyId,
-                    &row
-                )
+                guard let expected = expectedPublicKeyData else {
+                    return dash_sdk_derive_identity_key_of_type_at_slot_with_resolver(
+                        network.ffiValue, walletPtr, resolver.handle, keyType.rawValue,
+                        identityIndex, keyId, nil, 0, &key
+                    )
+                }
+                return expected.withUnsafeBytes { expectedRaw -> PlatformWalletFFIResult in
+                    dash_sdk_derive_identity_key_of_type_at_slot_with_resolver(
+                        network.ffiValue, walletPtr, resolver.handle, keyType.rawValue,
+                        identityIndex, keyId,
+                        expectedRaw.bindMemory(to: UInt8.self).baseAddress,
+                        UInt(expectedRaw.count), &key
+                    )
+                }
             }
         }
-        defer { dash_sdk_derive_identity_key_at_slot_free(&row) }
-
         try result.check()
 
-        let path: String = row.derivation_path.map { String(cString: $0) } ?? ""
-        let wif: String = row.private_key_wif.map { String(cString: $0) } ?? ""
-
-        let pubData: Data
-        let pubHex: String
-        if let pubPtr = row.public_key, row.public_key_len > 0 {
-            pubData = Data(bytes: pubPtr, count: Int(row.public_key_len))
-            pubHex = pubData.map { String(format: "%02x", $0) }.joined()
-        } else {
-            pubData = Data()
-            pubHex = ""
+        guard let privatePtr = key.private_key, key.private_key_len > 0,
+              let publicPtr = key.public_key_data, key.public_key_data_len > 0,
+              let pathPtr = key.derivation_path
+        else {
+            throw PlatformWalletError.nullPointer(
+                "dash_sdk_derive_identity_key_of_type_at_slot_with_resolver returned an empty key"
+            )
         }
-
-        // Inline tuple → owned `Data`. Copy because the underlying
-        // tuple is zeroed by the deferred free call on scope exit.
-        var pkTuple = row.private_key_bytes
-        let pkData = withUnsafeBytes(of: &pkTuple) { Data($0) }
-
-        return IdentityRegistrationKeyPreview(
-            identityIndex: row.identity_index,
-            derivationPath: path,
-            publicKeyData: pubData,
-            publicKeyHex: pubHex,
-            privateKeyWIF: wif,
-            privateKeyData: pkData
+        // Copied before the deferred free wipes and releases the Rust bytes.
+        return DerivedIdentityKey(
+            keyType: keyType,
+            identityIndex: identityIndex,
+            keyIndex: keyId,
+            derivationPath: String(cString: pathPtr),
+            publicKeyData: Data(bytes: publicPtr, count: Int(key.public_key_data_len)),
+            publicKeyHash: withUnsafeBytes(of: key.public_key_hash) { Data($0) },
+            privateKeyData: Data(bytes: privatePtr, count: Int(key.private_key_len))
         )
     }
 

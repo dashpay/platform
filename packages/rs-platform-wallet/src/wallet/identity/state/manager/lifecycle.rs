@@ -563,10 +563,11 @@ mod tests {
         assert_breadcrumbs_stored(&stores, identity_id, &[0, 1]);
     }
 
-    /// A new identity's post-quantum key takes no breadcrumb: a host re-derives a breadcrumb's
-    /// key on the ECDSA identity path, and the wallet derives this one in the hardened tree. Its
-    /// ECDSA keys take theirs. Every key is stored again on its own, so a later store still puts
-    /// the post-quantum key on file when the first store failed.
+    /// A new identity's post-quantum key takes no breadcrumb here: the caller supplied it, and
+    /// nothing here derives the key at its slot and compares it. Discovery and loading give it
+    /// one once they have. Its ECDSA keys take theirs by type. Every key is stored again on its
+    /// own, so a later store still puts the post-quantum key on file when the first store
+    /// failed.
     #[test]
     fn should_store_no_breadcrumb_for_a_new_identitys_post_quantum_key() {
         let mut manager = IdentityManager::new();
@@ -597,11 +598,21 @@ mod tests {
         let stores = backend.stores.lock().unwrap();
         assert_eq!(stores.len(), 4, "the identity, then one store per key");
         assert_breadcrumbs_stored(&stores, identity_id, &[0, 1]);
-        let post_quantum_row = stores
+        // Every write of the key, the identity snapshot's and the key's own
+        // store after it, leaves it without a breadcrumb: the last one is what
+        // registration leaves in persistence.
+        let post_quantum_rows: Vec<_> = stores
             .iter()
-            .find_map(|store| store.identity_keys.as_ref()?.upserts.get(&(identity_id, 2)))
-            .expect("the post-quantum key's row is stored");
-        assert_eq!(post_quantum_row.derivation_indices, None);
+            .filter_map(|store| store.identity_keys.as_ref()?.upserts.get(&(identity_id, 2)))
+            .collect();
+        assert_eq!(
+            post_quantum_rows.len(),
+            2,
+            "the snapshot's write and the key's own store"
+        );
+        for row in post_quantum_rows {
+            assert_eq!(row.derivation_indices, None);
+        }
         let managed = manager.identity(&identity_id).expect("held in memory");
         assert_eq!(managed.identity.public_keys().len(), 3);
     }

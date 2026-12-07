@@ -264,7 +264,7 @@ async fn run_fetch(wallet: &IdentityWallet, fetch: Fetch) {
     match fetch {
         Fetch::Load => {
             wallet
-                .load_identity_by_index_from_master(0, &master())
+                .load_identity_by_index_from_seed(0, &SEED)
                 .await
                 .unwrap()
                 .unwrap();

@@ -759,12 +759,14 @@ mod update_identity_tests {
         assert!(stored.derivation_indices.is_some());
     }
 
-    /// The wallet derives no SLH_DSA_SHA2_128S key either, so one an update
-    /// added came from outside the wallet: it is stored without a derivation
-    /// breadcrumb, and again when a later update disables it. With a slot, a
-    /// host would derive that slot's ECDSA key, keep it under the
-    /// SLH_DSA_SHA2_128S key's name and report the key as one it can sign
-    /// with. An ECDSA key added in the same update keeps its slot.
+    /// An SLH_DSA_SHA2_128S key an update added may have come from outside the
+    /// wallet, and nothing here checks its bytes against the key the wallet
+    /// derives at the slot, so it is stored without a derivation breadcrumb,
+    /// and again when a later update disables it. A post-quantum key gets its
+    /// breadcrumb only where Rust derived it and compared it (discovery and
+    /// loading). With an unchecked slot, a host would report the key as one it
+    /// can sign with and select it over a key that can. An ECDSA key added in
+    /// the same update keeps its slot.
     #[tokio::test]
     async fn should_store_an_slh_dsa_sha2_128s_key_without_a_derivation_breadcrumb() {
         let identity_id = Identifier::default();
@@ -835,11 +837,11 @@ mod update_identity_tests {
         assert!(takes_a_derivation_breadcrumb(KeyType::ECDSA_SECP256K1));
     }
 
-    /// The wallet derives no ML_DSA_65_HASH256 key either, so one an update
-    /// added came from outside the wallet: it is stored without a derivation
-    /// breadcrumb, and again when a later update disables it. With a slot, a
-    /// host would derive that slot's ECDSA key and keep it under the hashed
-    /// key's name. An ECDSA key added in the same update keeps its slot.
+    /// An ML_DSA_65_HASH256 key an update added is not checked against the key
+    /// the wallet derives at the slot either, so it is stored without a
+    /// derivation breadcrumb, and again when a later update disables it.
+    /// Discovery and loading give it one once they have derived it and
+    /// compared it. An ECDSA key added in the same update keeps its slot.
     #[tokio::test]
     async fn should_store_an_ml_dsa_65_hash256_key_without_a_derivation_breadcrumb() {
         let identity_id = Identifier::default();
@@ -1012,10 +1014,11 @@ mod update_identity_tests {
         );
     }
 
-    /// An added key takes its wallet slot's breadcrumb only when a host can re-derive it from
-    /// one, on the BIP32 identity path (`takes_a_derivation_breadcrumb`). A post-quantum key,
-    /// which the wallet derives in the hardened tree, takes none yet, nor does a key of a type
-    /// the wallet does not derive (a script hash key).
+    /// An added key takes its wallet slot's breadcrumb by its type alone only on the BIP32
+    /// identity path (`takes_a_derivation_breadcrumb`). A post-quantum key, which the wallet
+    /// derives in the hardened tree, takes one only where Rust derived and compared it
+    /// (discovery and loading), not here, and a key of a type the wallet does not derive (a
+    /// script hash key) takes none.
     #[tokio::test]
     async fn should_store_a_key_of_a_type_the_wallet_does_not_derive_without_a_breadcrumb() {
         let identity_id = Identifier::default();

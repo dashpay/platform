@@ -161,7 +161,9 @@ pub use dpns_marketplace::{
 pub use identity_handle::{
     derive_connect_keypair_from_master, derive_ecdsa_identity_auth_keypair_from_master,
     derive_identity_auth_key_hash_from_master, derive_identity_auth_keypair,
-    derive_identity_key_from_seed, identity_auth_derivation_path_for_type, ConnectKey,
+    derive_identity_key_from_seed, derive_identity_key_from_seed_for_key,
+    identity_auth_derivation_path_for_type, identity_key_derivation_path,
+    identity_key_slot_from_derivation_path, sign_with_identity_key_at_path_from_seed, ConnectKey,
     DerivedIdentityAuthKey, DerivedIdentityKey, IdentityWallet, IDENTITY_GAP_LIMIT,
     MASTER_KEY_INDEX,
 };
