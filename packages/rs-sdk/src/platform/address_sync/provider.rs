@@ -194,6 +194,12 @@ pub trait AddressProvider: Send {
     /// whether the height has been compacted away, eliminating unnecessary
     /// compacted queries on the hot path.
     ///
+    /// A provider that asks for a tree scan (no `last_sync_timestamp`) and holds a cursor
+    /// from an earlier pass should return `0` for that pass. The scan takes its balances at
+    /// its checkpoint, which can lie below the cursor, and the recent query starts after the
+    /// cursor: the changes between the two would be skipped. With `0` the catch-up starts at
+    /// the checkpoint.
+    ///
     /// Default returns `0` (no prior recent block; use inclusive `RangeFrom`).
     fn last_known_recent_block_height(&self) -> u64 {
         0

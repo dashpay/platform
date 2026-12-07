@@ -678,8 +678,12 @@ async fn should_offer_both_kinds_of_addresses_to_one_sync_pass() {
         p2pkh: provider,
         p2pqkh: &snapshot,
         p2pqkh_seen_used: &mut seen_used,
+        scan_from_checkpoint: true,
     };
     assert!(unified.has_pending());
+    // A pass the wallet asks to scan reports no recent-block cursor, so its catch-up starts
+    // at the scan's checkpoint.
+    assert_eq!(unified.last_known_recent_block_height(), 0);
     let pending: Vec<_> = unified.pending_addresses().collect();
     assert_eq!(pending.len(), p2pkh_pending + addresses.len());
     for (tag, address) in &pending {
