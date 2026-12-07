@@ -109,6 +109,35 @@ export namespace wallet {
     return wasm.WasmSdk.keyPairFromHex(privateKeyHex, network);
   }
 
+  /**
+   * Derives from a wallet's BIP39 seed (or its mnemonic) the key of a post-quantum `P2PQKH`
+   * platform address at an index of a platform payment account (default 0), as every Dash
+   * wallet derives it: the address (`address.toBech32m(network)` shows it), its private key,
+   * its public key and its path. The key type defaults to `ML_DSA_65`.
+   *
+   * Pass the 64 byte seed where the app holds it: the SDK wipes its own copies, but cannot wipe
+   * a mnemonic string. To spend, prefer `p2pqkhAddressKeys`, whose private keys never leave
+   * its signer.
+   */
+  export async function deriveP2pqkhAddressKey(
+    options: wasm.DeriveP2pqkhAddressKeyOptions,
+  ): Promise<wasm.DerivedP2pqkhAddressKey> {
+    await wasm.ensureInitialized();
+    return wasm.WasmSdk.deriveP2pqkhAddressKey(options);
+  }
+
+  /**
+   * Derives `count` post-quantum `P2PQKH` platform addresses of a wallet from its BIP39 seed
+   * (or its mnemonic), from `startIndex` (default 0) on, and a `PlatformAddressSigner` holding
+   * their private keys, for the transitions that spend from them.
+   */
+  export async function p2pqkhAddressKeys(
+    options: wasm.P2pqkhAddressKeysOptions,
+  ): Promise<wasm.P2pqkhAddressKeys> {
+    await wasm.ensureInitialized();
+    return wasm.WasmSdk.p2pqkhAddressKeys(options);
+  }
+
   export async function pubkeyToAddress(pubkeyHex: string, network: NetworkLike): Promise<string> {
     await wasm.ensureInitialized();
     return wasm.WasmSdk.pubkeyToAddress(pubkeyHex, network);
