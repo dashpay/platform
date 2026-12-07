@@ -271,13 +271,21 @@ impl PlatformAddressWallet {
         // lock, which a sync pass and a reconciliation write the book under,
         // and by the rule they write it by: a state the wallet proved after
         // the snapshot was stored is not rolled back.
-        let left_out = self.p2pqkh_book_mut().restore_from(&stored_p2pqkh);
+        //
+        // Only on a backend that stores these addresses: a snapshot handed
+        // in on any other holds addresses the wallet would show now and no
+        // longer watch after a restart, so it holds none of them.
+        let left_out = if self.persister.persists_p2pqkh_addresses() {
+            self.p2pqkh_book_mut().restore_from(&stored_p2pqkh)
+        } else {
+            stored_p2pqkh.len()
+        };
         if left_out > 0 {
             tracing::error!(
                 wallet_id = %hex::encode(self.wallet_id),
                 left_out,
-                "stored P2PQKH addresses disagree with the ones the wallet holds; \
-                 they were left out"
+                "stored P2PQKH addresses disagree with the ones the wallet holds, or the \
+                 wallet's backend does not store such addresses; they were left out"
             );
         }
         *guard = Some(provider);
@@ -429,12 +437,55 @@ impl PlatformAddressWallet {
             &pool_indexes,
             as_of_height,
         );
-        // The wallet's `P2pqkh` addresses among the proof's, under the same
-        // provider lock: a sync pass writes the book under it too, so the
-        // two never interleave.
-        let p2pqkh =
-            self.p2pqkh_book_mut()
-                .apply_address_infos(self.wallet_id, address_infos, as_of_height);
+        // Both kinds of addresses are written under one hold of the
+        // wallet-manager write lock: the wallet's `P2pqkh` addresses among
+        // the proof's, into their book, and the `P2pkh` entries, into the
+        // managed accounts. A transfer from one kind to the other is one
+        // proof with both sides in it, and a reader that takes the
+        // wallet-manager lock (`total_credits`) sees neither side or both,
+        // never the credit without the debit.
+        //
+        // Still under the provider write lock, so a background sync can't
+        // interleave between the provider commit above and this write. The
+        // per-account key source drives gap-limit extension when a
+        // previously unfunded address (e.g. a change output) becomes funded.
+        let key_sources: BTreeMap<u32, key_wallet::KeySource> = outcome
+            .entries
+            .iter()
+            .map(|e| e.account_index)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|account_index| {
+                provider
+                    .key_source(&self.wallet_id, account_index)
+                    .map(|ks| (account_index, ks))
+            })
+            .collect();
+        let p2pqkh = {
+            let mut wm = self.wallet_manager.write().await;
+            let p2pqkh = self.p2pqkh_book_mut().apply_address_infos(
+                self.wallet_id,
+                address_infos,
+                as_of_height,
+            );
+            if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
+                for entry in &outcome.entries {
+                    if let Some(account) =
+                        ChildIndex::new(entry.account_index).ok().and_then(|index| {
+                            info.core_wallet
+                                .platform_payment_managed_account_at_index_mut(index)
+                        })
+                    {
+                        account.set_address_credit_balance(
+                            entry.address,
+                            entry.funds.balance,
+                            key_sources.get(&entry.account_index),
+                        );
+                    }
+                }
+            }
+            p2pqkh
+        };
 
         if outcome.resolved == 0 && p2pqkh.resolved == 0 {
             tracing::warn!(
@@ -464,42 +515,6 @@ impl PlatformAddressWallet {
             return (crate::PlatformAddressChangeSet::default(), true);
         }
 
-        // Apply the proof-attested balances to the managed accounts while
-        // STILL holding the provider write lock, so a background sync can't
-        // interleave between the provider commit above and this write.
-        // The per-account key source drives gap-limit extension when a
-        // previously unfunded address (e.g. a change output) becomes funded.
-        {
-            let key_sources: BTreeMap<u32, key_wallet::KeySource> = outcome
-                .entries
-                .iter()
-                .map(|e| e.account_index)
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .filter_map(|account_index| {
-                    provider
-                        .key_source(&self.wallet_id, account_index)
-                        .map(|ks| (account_index, ks))
-                })
-                .collect();
-            let mut wm = self.wallet_manager.write().await;
-            if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
-                for entry in &outcome.entries {
-                    if let Some(account) =
-                        ChildIndex::new(entry.account_index).ok().and_then(|index| {
-                            info.core_wallet
-                                .platform_payment_managed_account_at_index_mut(index)
-                        })
-                    {
-                        account.set_address_credit_balance(
-                            entry.address,
-                            entry.funds.balance,
-                            key_sources.get(&entry.account_index),
-                        );
-                    }
-                }
-            }
-        }
         // Persist BEFORE releasing the provider lock, mirroring
         // `sync_balances`. Both writers persisting inside the same
         // critical section totally orders the stores with the lock: a
@@ -824,14 +839,18 @@ impl PlatformAddressWallet {
     /// hold at the wallet's `P2pqkh` addresses. A `P2pqkh` address no sync
     /// has reached yet adds nothing, though it may hold credits:
     /// [`p2pqkh_balance`](Self::p2pqkh_balance) says whether any is left.
+    ///
+    /// Both sums are read under one hold of the wallet-manager lock, which a
+    /// transition's reconciliation writes both under, so a transfer between
+    /// the wallet's own addresses of the two kinds is never counted on both
+    /// sides.
     pub async fn total_credits(&self) -> Credits {
-        let p2pkh = {
-            let wm = self.wallet_manager.read().await;
-            wm.get_wallet_info(&self.wallet_id)
-                .and_then(|info| info.core_wallet.first_platform_payment_managed_account())
-                .map(|account| account.total_credit_balance())
-                .unwrap_or(0)
-        };
+        let wm = self.wallet_manager.read().await;
+        let p2pkh = wm
+            .get_wallet_info(&self.wallet_id)
+            .and_then(|info| info.core_wallet.first_platform_payment_managed_account())
+            .map(|account| account.total_credit_balance())
+            .unwrap_or(0);
         p2pkh.saturating_add(self.p2pqkh_balance().proven)
     }
 }
