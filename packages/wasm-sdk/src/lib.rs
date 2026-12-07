@@ -27,7 +27,8 @@ pub use dpns::*;
 pub use error::{WasmSdkError, WasmSdkErrorKind};
 pub use queries::{
     shielded::{ShieldedEncryptedNoteWasm, ShieldedNullifierStatusWasm},
-    PlatformAddressInfoWasm, ProofInfoWasm, ProofMetadataResponseWasm, ResponseMetadataWasm,
+    PlatformAddressInfoWasm, PlatformAddressPublicKeyWasm, ProofInfoWasm,
+    ProofMetadataResponseWasm, ResponseMetadataWasm,
 };
 pub use state_transitions::identity as state_transition_identity;
 pub use wallet::*;

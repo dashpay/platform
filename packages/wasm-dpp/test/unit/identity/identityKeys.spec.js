@@ -31,6 +31,11 @@ describe('identity keys', () => {
         ['mainnet', TYPES.ML_DSA_65, 0, 0,
           '49292269c9b7a3617e500d3d6106a565539e73763d5e9decb7e76c6584972b17',
           '9a1f7fcaceac203a1b362671c18807a75abf6b8edfb135f164bde765382f5945'],
+        // The ML-DSA-65 seed, then the P-384 scalar
+        ['mainnet', TYPES.ML_DSA_65_ECDSA_P384, 0, 0,
+          '691fe6336c332b8b4e4c15e7e1deb170c0c80a4e3b3adac05f1f612a2ffbb2b9'
+          + 'b71ef91d32ae3c6763af3897275b4b701e0d2fdf1c2a88b362ccdf8bacba63efbc458bdf52a09d7d6863cf0bc8216fe9',
+          '77e579d9cf70a599ab17567bcee87141a21c60aa641f142d16e2180e8dd6ba82'],
       ].forEach(([network, keyType, identityIndex, keyIndex, privateKeyHex, publicKeySha256]) => {
         const privateKey = deriveHardenedIdentityPrivateKey(
           seed,
@@ -71,6 +76,9 @@ describe('identity keys', () => {
     it('should refuse a key type that is not derived in the hardened tree', () => {
       expect(() => deriveHardenedIdentityPrivateKey(seed, 'testnet', TYPES.ECDSA_SECP256K1, 0, 0))
         .to.throw('ECDSA_SECP256K1 identity keys are not derived in the hardened tree');
+      // Derived in key-wallet's P-384 tree
+      expect(() => deriveHardenedIdentityPrivateKey(seed, 'testnet', TYPES.ECDSA_P384, 0, 0))
+        .to.throw('ECDSA_P384 identity keys are not derived in the hardened tree');
     });
 
     it('should refuse a seed that is not a BIP39 seed', () => {
