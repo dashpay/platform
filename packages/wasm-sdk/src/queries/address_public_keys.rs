@@ -50,7 +50,8 @@ impl PlatformAddressPublicKeyWasm {
         self.0.address().into()
     }
 
-    /// Returns the name of the key type, "ML_DSA_65" or "SLH_DSA_SHA2_128S".
+    /// Returns the name of the key type: "ML_DSA_65", "SLH_DSA_SHA2_128S" or
+    /// "ML_DSA_65_ECDSA_P384".
     #[wasm_bindgen(getter = "keyType")]
     pub fn key_type(&self) -> String {
         KeyTypeWasm::from(self.0.key_type()).into()
@@ -165,9 +166,11 @@ mod wasm_tests {
     use wasm_bindgen::JsCast;
     use wasm_bindgen_test::wasm_bindgen_test;
 
+    /// An ML-DSA-65 public key. Any 1,952 bytes are one, so none is generated here: these
+    /// tests are about what crosses to JavaScript, not about the key pair.
     fn ml_dsa_65_key() -> AddressPublicKey {
-        AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &[7; 32])
-            .expect("an ML-DSA-65 public key")
+        let data: Vec<u8> = (0..1952u32).map(|i| (i % 251) as u8).collect();
+        AddressPublicKey::new(KeyType::ML_DSA_65, data).expect("an ML-DSA-65 public key")
     }
 
     fn hex_key(address: PlatformAddress) -> JsValue {

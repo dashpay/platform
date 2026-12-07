@@ -16,6 +16,7 @@
 
 mod address_history;
 mod address_private_key;
+mod address_public_keys;
 mod contract_moderation;
 mod contract_update;
 mod credits;
