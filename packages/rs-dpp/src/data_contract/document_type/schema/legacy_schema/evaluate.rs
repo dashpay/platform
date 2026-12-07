@@ -544,6 +544,9 @@ pub(super) struct Run<'v, 'a, 'i> {
     unexpected: RefCell<Vec<JsonValue>>,
     name_refused: RefCell<Option<JsonValue>>,
     followed_a_second: Cell<bool>,
+    /// Set while what evaluates a property is read again to note what the property breaks
+    /// of it ([`Self::unevaluated_properties`]).
+    reporting_a_property: Cell<bool>,
     past_the_most: Cell<bool>,
     /// The check a waiting check asks for, and what the check it asked for decided.
     asked: RefCell<Option<Asked<'a, 'i>>>,
@@ -630,6 +633,7 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
             unexpected: RefCell::new(Vec::new()),
             name_refused: RefCell::new(None),
             followed_a_second: Cell::new(false),
+            reporting_a_property: Cell::new(false),
             past_the_most: Cell::new(false),
             asked: RefCell::new(None),
             answered: Cell::new(None),
@@ -1780,6 +1784,7 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
         self.not_final.set(self.not_final.get() + 1);
         let mut valid = true;
         let mut unexpected = Vec::new();
+        let mut refused = None;
         for (name, member) in object {
             let evaluated = self
                 .evaluated(parent, value, base, instance, name, member, mode)
@@ -1789,11 +1794,23 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
                 if !noting {
                     break;
                 }
-                // For the violation: every property nothing evaluates
-                if evaluated.is_none() {
-                    unexpected.push(JsonValue::from(name.as_str()));
+                // For the violation: the first property that breaks what evaluates it, and
+                // every property nothing evaluates
+                match evaluated {
+                    None => unexpected.push(JsonValue::from(name.as_str())),
+                    Some(_) => {
+                        refused.get_or_insert((name, member));
+                    }
                 }
             }
+        }
+        // What that property breaks is what the value breaks first, before the properties
+        // nothing evaluates: what evaluates it is read again, to note it
+        if let Some((name, member)) = refused.filter(|_| self.violation.borrow().is_none()) {
+            let before = self.reporting_a_property.replace(true);
+            self.evaluated(parent, value, base, instance, name, member, mode)
+                .await;
+            self.reporting_a_property.set(before);
         }
         self.not_final.set(self.not_final.get().saturating_sub(1));
         if !valid && noting {
@@ -1834,12 +1851,17 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
             member: member as *const JsonValue as usize,
             mode,
         };
+        let row = (annotation.parent, annotation.unevaluated, base);
+        let of = Of::Property(annotation.member);
+        if self.reporting_a_property.get() {
+            return self
+                .reported(parent, unevaluated, base, instance, name, member, mode)
+                .await;
+        }
         let known = self.annotated.borrow().get(&annotation).copied();
         if let Some(evaluated) = known {
             return evaluated;
         }
-        let row = (annotation.parent, annotation.unevaluated, base);
-        let of = Of::Property(annotation.member);
         match self.past_the_cap.borrow().kept(row, of, mode) {
             NOTHING_EVALUATES => return None,
             DECIDED_AGAINST => return Some(false),
@@ -1882,6 +1904,63 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
     /// `unevaluated`. Each schema object among those is read the same way for what it
     /// evaluates, with its own `unevaluatedProperties` or else `unevaluated`, and under the
     /// base URI of `parent`.
+    /// [`Self::evaluated`] while a property is reported on: read anew, whatever is kept of
+    /// it, so that what the property breaks is noted. What it breaks of a schema that does
+    /// not come to refuse it is not what the value breaks, and is dropped.
+    #[allow(clippy::too_many_arguments)]
+    async fn reported(
+        &self,
+        parent: &'a JsonMap<String, JsonValue>,
+        unevaluated: &'a JsonValue,
+        base: usize,
+        instance: &'i JsonValue,
+        name: &'i str,
+        member: &'i JsonValue,
+        mode: Mode,
+    ) -> Option<bool> {
+        let noted = self.violation.borrow().is_some();
+        let evaluated = self
+            .call(Asked::Evaluated {
+                parent,
+                unevaluated,
+                base,
+                instance,
+                name,
+                member,
+                mode,
+            })
+            .await;
+        if !noted && evaluated != Some(false) {
+            self.violation.borrow_mut().take();
+        }
+        evaluated
+    }
+
+    /// The property `name`, holding `member`, against `schema`, which evaluates it and lies
+    /// at `held` in the object whose keywords are read. While the property is reported on,
+    /// what it breaks of `schema` is noted as what the value breaks, where the property is.
+    async fn evaluates(
+        &self,
+        held: Held<'_>,
+        schema: &'a JsonValue,
+        base: usize,
+        name: &str,
+        member: &'i JsonValue,
+        mode: Mode,
+    ) -> bool {
+        let member = Checked::Given(member);
+        if !self.reporting_a_property.replace(false) {
+            return self.node(schema, base, &member, mode).await;
+        }
+        let not_final = self.not_final.replace(0);
+        self.path.borrow_mut().push(Step::Name(name.to_string()));
+        let valid = self.held(held, schema, base, &member, mode).await;
+        self.path.borrow_mut().pop();
+        self.not_final.set(not_final);
+        self.reporting_a_property.set(true);
+        valid
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn evaluated_within(
         &self,
@@ -1893,14 +1972,14 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
         member: &'i JsonValue,
         mode: Mode,
     ) -> Option<bool> {
-        let of_member = Checked::Given(member);
         let of_instance = Checked::Given(instance);
         if let Some(schema) = parent
             .get("properties")
             .and_then(JsonValue::as_object)
             .and_then(|properties| properties.get(name))
         {
-            return Some(self.node(schema, base, &of_member, mode).await);
+            let held = Held::Named("properties", name);
+            return Some(self.evaluates(held, schema, base, name, member, mode).await);
         }
         if let Some(patterns) = parent
             .get("patternProperties")
@@ -1911,7 +1990,8 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
             for (pattern, schema) in patterns {
                 if self.names(pattern, name) {
                     matched = true;
-                    valid = self.node(schema, base, &of_member, mode).await && valid;
+                    let held = Held::Named("patternProperties", pattern);
+                    valid = self.evaluates(held, schema, base, name, member, mode).await && valid;
                 }
             }
             if matched {
@@ -1922,22 +2002,28 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
             let mut evaluated = match condition.as_object() {
                 Some(schema) => {
                     let unevaluated = of_unevaluated(schema, unevaluated);
-                    self.evaluated(schema, unevaluated, base, instance, name, member, mode)
-                        .await
+                    let steps = self.descend(Held::By("if"));
+                    let evaluated = self
+                        .evaluated(schema, unevaluated, base, instance, name, member, mode)
+                        .await;
+                    self.ascend(steps);
+                    evaluated
                 }
                 None => None,
             };
             if evaluated.is_none() {
                 let branch = if self.node(condition, base, &of_instance, mode).await {
-                    parent.get("then")
+                    "then"
                 } else {
-                    parent.get("else")
+                    "else"
                 };
-                if let Some(schema) = branch.and_then(JsonValue::as_object) {
+                if let Some(schema) = parent.get(branch).and_then(JsonValue::as_object) {
                     let unevaluated = of_unevaluated(schema, unevaluated);
+                    let steps = self.descend(Held::By(branch));
                     evaluated = self
                         .evaluated(schema, unevaluated, base, instance, name, member, mode)
                         .await;
+                    self.ascend(steps);
                 }
             }
             if evaluated.is_some() {
@@ -1956,9 +2042,11 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
                 }
                 if let Some(schema) = schema.as_object() {
                     let unevaluated = of_unevaluated(schema, unevaluated);
+                    let steps = self.descend(Held::Named("dependentSchemas", dependency));
                     let evaluated = self
                         .evaluated(schema, unevaluated, base, instance, name, member, mode)
                         .await;
+                    self.ascend(steps);
                     if evaluated.is_some() {
                         return evaluated;
                     }
@@ -1969,9 +2057,11 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
             if let Some((scope, target)) = self.target(reference, base) {
                 if let Some(schema) = target.as_object() {
                     let unevaluated = of_unevaluated(schema, unevaluated);
+                    let steps = self.descend(Held::By("$ref"));
                     let evaluated = self
                         .evaluated(schema, unevaluated, scope, instance, name, member, mode)
                         .await;
+                    self.ascend(steps);
                     if evaluated.is_some() {
                         return evaluated;
                     }
@@ -1980,6 +2070,7 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
         }
         for combinator in [Combinator::All, Combinator::Any, Combinator::One] {
             if let Some(JsonValue::Array(schemas)) = parent.get(combinator.keyword()) {
+                let noted = self.violation.borrow().is_some();
                 let evaluated = self
                     .evaluated_among(
                         combinator,
@@ -1992,6 +2083,10 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
                         mode,
                     )
                     .await;
+                // What the property broke of schemas that do not come to refuse it
+                if !noted && evaluated != Some(false) && self.reporting_a_property.get() {
+                    self.violation.borrow_mut().take();
+                }
                 if evaluated.is_some() {
                     return evaluated;
                 }
@@ -2000,12 +2095,18 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
         match parent.get("additionalProperties") {
             Some(JsonValue::Bool(true)) => return Some(true),
             Some(JsonValue::Bool(false)) | None => {}
-            Some(schema) => return Some(self.node(schema, base, &of_member, mode).await),
+            Some(schema) => {
+                let held = Held::By("additionalProperties");
+                return Some(self.evaluates(held, schema, base, name, member, mode).await);
+            }
         }
         match unevaluated {
             JsonValue::Bool(true) => Some(true),
             JsonValue::Bool(false) => None,
-            schema => Some(self.node(schema, base, &of_member, mode).await),
+            schema => {
+                let held = Held::By("unevaluatedProperties");
+                Some(self.evaluates(held, schema, base, name, member, mode).await)
+            }
         }
     }
 
@@ -2036,23 +2137,40 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
         let mut all: Vec<(Option<bool>, bool)> = Vec::new();
         // Of a `oneOf`: what the one the value follows makes of the property
         let mut one = None;
-        for schema in schemas {
+        // While a property is reported on, with nothing noted yet: what it broke of the
+        // schema whose reading of it is the one these schemas make of it
+        let reporting = self.reporting_a_property.get() && self.violation.borrow().is_none();
+        let mut broken = None;
+        for (index, schema) in schemas.iter().enumerate() {
             let Some(object) = schema.as_object() else {
                 continue;
             };
             let unevaluated = of_unevaluated(object, unevaluated);
+            let steps = self.descend(Held::Listed(combinator.keyword(), index));
             let property = self
                 .evaluated(object, unevaluated, base, instance, name, member, mode)
                 .await;
+            self.ascend(steps);
+            // What the property broke of this schema, should it be the one that counts
+            let broken_here = match reporting {
+                true => self.violation.borrow_mut().take(),
+                false => None,
+            };
             let follows = self.node(schema, base, &checked, mode).await;
             match combinator {
-                Combinator::All => all.push((property, follows)),
+                Combinator::All => {
+                    if property == Some(false) && broken.is_none() {
+                        broken = broken_here;
+                    }
+                    all.push((property, follows));
+                }
                 Combinator::One => {
                     if follows {
                         if one.is_some() {
                             return None;
                         }
                         one = property;
+                        broken = broken_here;
                     }
                 }
                 Combinator::Any => {
@@ -2062,7 +2180,7 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
                 }
             }
         }
-        match combinator {
+        let evaluated = match combinator {
             Combinator::All => {
                 if !all.iter().all(|(_, follows)| *follows) {
                     return None;
@@ -2077,7 +2195,11 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
             }
             Combinator::One => one,
             Combinator::Any => None,
+        };
+        if evaluated == Some(false) && broken.is_some() {
+            *self.violation.borrow_mut() = broken;
         }
+        evaluated
     }
 }
 

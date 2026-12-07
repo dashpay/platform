@@ -160,19 +160,41 @@ fn holds_key(value: &Value, key: &str) -> bool {
 }
 
 /// Whether `value` holds, at any depth, a list of more than 15 items with both `0.0` and
-/// `-0.0` among them.
+/// `-0.0` among them or anywhere beneath them: two items alike but for the sign of a zero
+/// they hold are told apart as the two zeros are.
 fn holds_both_zeros(value: &Value) -> bool {
     match value {
         Value::Map(entries) => entries.iter().any(|(_, member)| holds_both_zeros(member)),
         Value::Array(items) => {
-            let zero = |negative: bool| {
-                items.iter().any(|item| {
-                    matches!(item, Value::Float(float) if *float == 0.0 && float.is_sign_negative() == negative)
-                })
+            let both_beneath = || {
+                let mut zeros = (false, false);
+                items
+                    .iter()
+                    .for_each(|item| zeros_beneath(item, &mut zeros));
+                zeros == (true, true)
             };
-            (items.len() > 15 && zero(false) && zero(true)) || items.iter().any(holds_both_zeros)
+            (items.len() > 15 && both_beneath()) || items.iter().any(holds_both_zeros)
         }
         _ => false,
+    }
+}
+
+/// Notes in `zeros` whether `value` is, or holds at any depth, a `0.0`, and a `-0.0`.
+fn zeros_beneath(value: &Value, zeros: &mut (bool, bool)) {
+    match value {
+        Value::Float(float) if *float == 0.0 => {
+            if float.is_sign_negative() {
+                zeros.1 = true;
+            } else {
+                zeros.0 = true;
+            }
+        }
+        Value::Map(entries) => entries.iter().for_each(|(key, member)| {
+            zeros_beneath(key, zeros);
+            zeros_beneath(member, zeros);
+        }),
+        Value::Array(items) => items.iter().for_each(|item| zeros_beneath(item, zeros)),
+        _ => {}
     }
 }
 
@@ -999,4 +1021,36 @@ fn should_leave_the_times_unknown_when_the_block_time_is() {
     }
     let created = document_system_values(owner_id, 10, Some(1_000), None, false);
     assert_eq!(created.created_at, Some(1_000));
+}
+
+/// A list past 15 items is counted for both zeros where they lie beneath its items, at any
+/// depth, as well as where they are items of it; a shorter list is not.
+#[test]
+fn should_count_a_long_list_holding_both_zeros_beneath_its_items() {
+    let filler = || (0..14).map(|index| Value::U64(index));
+    let long =
+        |first: Value, second: Value| Value::Array(filler().chain([first, second]).collect());
+    let within = |zero: f64| {
+        Value::Map(vec![(
+            Value::Text("a".to_string()),
+            Value::Array(vec![Value::Float(zero)]),
+        )])
+    };
+    assert!(holds_both_zeros(&long(
+        Value::Float(0.0),
+        Value::Float(-0.0)
+    )));
+    assert!(holds_both_zeros(&long(within(0.0), within(-0.0))));
+    assert!(holds_both_zeros(&long(Value::Float(0.0), within(-0.0))));
+    assert!(!holds_both_zeros(&long(within(0.0), within(0.0))));
+    assert!(!holds_both_zeros(&long(Value::Float(-0.0), Value::U64(0))));
+    // Not past 15 items
+    let short = Value::Array(vec![within(0.0), within(-0.0)]);
+    assert!(!holds_both_zeros(&short));
+    // A long list held deeper
+    let deeper = Value::Map(vec![(
+        Value::Text("b".to_string()),
+        Value::Array(vec![long(within(0.0), within(-0.0))]),
+    )]);
+    assert!(holds_both_zeros(&deeper));
 }
