@@ -73,4 +73,16 @@ final class TokenGroupRuleResolverTests: XCTestCase {
 
         XCTAssertEqual(TokenGroupRuleResolver.relevantGroupPositions(for: token), [1, 0])
     }
+
+    func testEveryGroupOfTheContractContributesItsPosition() {
+        let groups: [String: Any] = [
+            "3": ["requiredPower": 2],
+            "0": ["requiredPower": 1],
+            "70000": ["requiredPower": 1],
+            "notAPosition": ["requiredPower": 1],
+        ]
+
+        XCTAssertEqual(TokenGroupRuleResolver.groupPositions(inContractGroups: groups), [0, 3])
+        XCTAssertEqual(TokenGroupRuleResolver.groupPositions(inContractGroups: nil), [])
+    }
 }

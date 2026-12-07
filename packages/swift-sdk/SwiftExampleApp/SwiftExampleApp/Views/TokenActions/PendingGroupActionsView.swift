@@ -52,7 +52,7 @@ struct PendingGroupActionsView: View {
                         .foregroundColor(.secondary)
                 }
             } else {
-                Section("Pending proposals") {
+                Section {
                     ForEach(proposals) { entry in
                         NavigationLink {
                             CoSignProposalView(
@@ -69,6 +69,10 @@ struct PendingGroupActionsView: View {
                             )
                         }
                     }
+                } header: {
+                    Text("Pending proposals")
+                } footer: {
+                    Text("Token amounts are in base units, the token's smallest unit, without its decimal places.")
                 }
             }
         }
@@ -257,7 +261,27 @@ enum TokenGroupRuleResolver {
                 }
             }
         }
+        // A configuration change can be authorised by a rule this list
+        // does not read (the main control group, a rule's administrators
+        // on another client's item), so every group the contract defines
+        // is queried too. The rules above only set the order.
+        for position in groupPositions(inContractGroups: token.dataContract?.groups)
+        where seen.insert(position).inserted {
+            ordered.append(position)
+        }
         return ordered
+    }
+
+    /// The positions of the groups a contract defines (its stored
+    /// `groups` map, keyed by position), in
+    /// ascending order. Positions that do not fit the FFI's u16 are left
+    /// out, as for the rules.
+    static func groupPositions(inContractGroups groups: [String: Any]?) -> [Int] {
+        guard let groups else { return [] }
+        return groups.keys
+            .compactMap { Int($0) }
+            .filter { UInt16(exactly: $0) != nil }
+            .sorted()
     }
 
     /// Drop duplicate proposals by `actionId` — when multiple rules

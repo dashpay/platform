@@ -1036,6 +1036,9 @@ extension ManagedPlatformWallet {
         actionIsProposer: Bool,
         signer: KeychainSigner
     ) async throws -> TokenConfigUpdateOutcome {
+        guard actionId.count == 32 else {
+            throw PlatformWalletError.invalidParameter("actionId must be 32 bytes")
+        }
         // The payload crosses to Rust as a C string, which ends at the
         // first NUL: refuse one so Rust reads the whole text or none.
         try KeyDerivation.requireNoNUL(proposedChange.payloadJSON, "proposedChange.payloadJSON")
