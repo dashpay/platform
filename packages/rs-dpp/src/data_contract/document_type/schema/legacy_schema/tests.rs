@@ -1402,10 +1402,10 @@ fn should_evaluate_properties_as_the_crate_did() {
     );
 }
 
-/// The two patterns of [`ROOT_PATTERNS_NOT_READ_ALIKE`] are the whole of what the root of a
-/// schema is not held to as the crate held it: at the root the crate refuses them as a
-/// `pattern` and as a name of `patternProperties`, and this compiles them, as both compile
-/// them below the root.
+/// The patterns of [`ROOT_PATTERNS_NOT_READ_ALIKE`] are forms the root of a schema is not held
+/// to as the crate held it, the ones the generated patterns came upon; others of their kind
+/// may differ the same way. At the root the crate refuses them as a `pattern` and as a name
+/// of `patternProperties`, and this compiles them, as both compile them below the root.
 #[test]
 fn should_read_a_pattern_at_the_root_in_the_dialect_it_is_read_in_below_it() {
     for pattern in ROOT_PATTERNS_NOT_READ_ALIKE {
