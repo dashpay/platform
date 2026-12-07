@@ -4462,6 +4462,14 @@ impl PlatformWallet {
     pub async fn load_and_apply_persisted(
         &self,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // The provider lock before the store is read, and without waiting:
+        // a balance sync pass holds it while it stores, and the store's
+        // read can wait for that write. Refused here, the reload has not
+        // entered the store at all.
+        let provider = self
+            .platform
+            .try_lock_for_reload()
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
         let ClientStartState {
             mut platform_addresses,
             wallets: _,
@@ -4472,7 +4480,7 @@ impl PlatformWallet {
 
         if let Some(persisted) = platform_addresses.remove(&self.wallet_id) {
             self.platform
-                .reload_persisted(persisted)
+                .take_persisted(provider, persisted)
                 .await
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
         }

@@ -370,10 +370,18 @@ async fn should_refuse_a_reload_at_once_while_a_pass_runs_and_take_it_afterwards
     *store.stored_state.lock().expect("lock") = Some((wallet.wallet_id(), stored));
 
     let pass = platform.provider.write().await;
-    let refused = wallet
-        .load_and_apply_persisted()
-        .await
-        .expect_err("the state is in use");
+    // Bounded: a reload that waited for the lock this test holds would never return.
+    let refused = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        wallet.load_and_apply_persisted(),
+    )
+    .await
+    .expect("the reload does not wait for the pass")
+    .expect_err("the state is in use");
+    assert!(
+        store.stored_state.lock().expect("lock").is_some(),
+        "a refused reload has not read the store"
+    );
     let refused = refused
         .downcast::<PlatformWalletError>()
         .expect("the wallet's own error");
@@ -386,8 +394,6 @@ async fn should_refuse_a_reload_at_once_while_a_pass_runs_and_take_it_afterwards
     assert_eq!(account_balance(&wallet, &credited).await, 0);
     assert_eq!(seed_of(&wallet, &credited).await, None);
 
-    let stored = stored_state(&wallet, &[(0, credited, credit)], 81).await;
-    *store.stored_state.lock().expect("lock") = Some((wallet.wallet_id(), stored));
     wallet
         .load_and_apply_persisted()
         .await
