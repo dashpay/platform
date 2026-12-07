@@ -93,6 +93,7 @@ where
 mod test {
     use super::*;
     use crate::config::PlatformConfig;
+    use crate::platform_types::masternode::payout_address::stored_payout_address;
     use crate::platform_types::platform_state::platform_state_for_saving::v2::{
         deserialize_masternode_entry, serialize_masternode_entry,
     };
@@ -1329,10 +1330,10 @@ mod test {
                 revocation_reason: 0,
                 owner_address: Some([id ^ 0x10; 20]),
                 voting_address: [id ^ 0x20; 20],
-                payout_address: Some([id ^ 0x30; 20]),
+                payout_address: Some(stored_payout_address([id ^ 0x30; 20])),
                 payouts: None,
                 pub_key_operator: vec![id; 48],
-                operator_payout_address: Some([id; 20]),
+                operator_payout_address: Some(stored_payout_address([id; 20])),
                 platform_node_id: None,
                 #[allow(deprecated)]
                 legacy_platform_p2p_port: None,
@@ -1478,7 +1479,7 @@ mod test {
                     (
                         payout_set.pro_tx_hash,
                         DMNStateDiff {
-                            operator_payout_address: Some(Some([0x81; 20])),
+                            operator_payout_address: Some(Some(stored_payout_address([0x81; 20]))),
                             ..empty_state_diff()
                         },
                     ),
@@ -1493,7 +1494,7 @@ mod test {
                         new_operator.pro_tx_hash,
                         DMNStateDiff {
                             pub_key_operator: Some(new_pub_key_operator.clone()),
-                            operator_payout_address: Some(Some([0x83; 20])),
+                            operator_payout_address: Some(Some(stored_payout_address([0x83; 20]))),
                             ..empty_state_diff()
                         },
                     ),
@@ -1656,6 +1657,8 @@ mod test {
 mod operator_key_encoding_tests;
 #[cfg(test)]
 mod operator_payout_tests;
+#[cfg(test)]
+mod payout_address_tests;
 #[cfg(test)]
 mod payout_kind_tests;
 #[cfg(test)]

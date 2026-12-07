@@ -10,6 +10,7 @@
 //! `399-404.json` is the same steps as one diff.
 
 use crate::config::PlatformConfig;
+use crate::platform_types::masternode::payout_address::{payout_hash, stored_payout_address};
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::rpc::core::{CoreRPCLike, MockCoreRPCLike, V24_COINBASE_PAYLOAD_VERSION};
@@ -652,7 +653,12 @@ fn should_reach_the_kept_operator_identity_after_a_re_encode_and_a_restart() {
 fn should_ignore_the_operator_payout_of_a_diff_that_re_encodes_the_operator_key() {
     let mn_l2 = pro_tx_hash(MN_L2);
     let diff_payout = [0x81; 20];
-    let listed_payout = recorded_masternodes()[&mn_l2].state.operator_payout_address;
+    let listed_payout = payout_hash(
+        recorded_masternodes()[&mn_l2]
+            .state
+            .operator_payout_address
+            .as_ref(),
+    );
     assert!(listed_payout.is_some_and(|payout| payout != diff_payout));
     for platform_version in [
         PlatformVersion::get(13).expect("expected protocol version 13"),
@@ -672,7 +678,7 @@ fn should_ignore_the_operator_payout_of_a_diff_that_re_encodes_the_operator_key(
                     })
                     .expect("expected MN_L2's recorded re-encode");
                 assert_eq!(entry.pub_key_operator, Some(bytes(MN_L2_BASIC_KEY)));
-                entry.operator_payout_address = Some(Some(diff_payout));
+                entry.operator_payout_address = Some(Some(stored_payout_address(diff_payout)));
             }
             let core_heights: Vec<u32> = list_diffs.keys().copied().collect();
             let platform = platform_with_core(platform_version, list_diffs, V24_ACTIVATION_HEIGHT);
@@ -692,7 +698,11 @@ fn should_ignore_the_operator_payout_of_a_diff_that_re_encodes_the_operator_key(
                 bytes(MN_L2_LEGACY_KEY),
                 "{context}"
             );
-            assert_eq!(stored.operator_payout_address, listed_payout, "{context}");
+            assert_eq!(
+                payout_hash(stored.operator_payout_address.as_ref()),
+                listed_payout,
+                "{context}"
+            );
             let operator_keys = identity_keys(
                 &platform,
                 &transaction,
@@ -747,10 +757,13 @@ fn should_apply_the_operator_payout_of_a_diff_that_re_encodes_the_operator_key()
     let platform_version = PlatformVersion::latest();
     let mn_l2 = pro_tx_hash(MN_L2);
     let diff_payout = [0x81; 20];
-    let listed_payout = recorded_masternodes()[&mn_l2]
-        .state
-        .operator_payout_address
-        .expect("expected MN_L2 to list an operator payout");
+    let listed_payout = payout_hash(
+        recorded_masternodes()[&mn_l2]
+            .state
+            .operator_payout_address
+            .as_ref(),
+    )
+    .expect("expected MN_L2 to list an operator payout");
     let mut list_diffs = recorded_steps();
     let (_, entry) = list_diffs
         .get_mut(&(V24_ACTIVATION_HEIGHT + 2))
@@ -761,7 +774,7 @@ fn should_apply_the_operator_payout_of_a_diff_that_re_encodes_the_operator_key()
         })
         .expect("expected MN_L2's recorded re-encode");
     assert_eq!(entry.pub_key_operator, Some(bytes(MN_L2_BASIC_KEY)));
-    entry.operator_payout_address = Some(Some(diff_payout));
+    entry.operator_payout_address = Some(Some(stored_payout_address(diff_payout)));
     let core_heights: Vec<u32> = list_diffs.keys().copied().collect();
     let platform = platform_with_core(platform_version, list_diffs, V24_ACTIVATION_HEIGHT);
     let transaction = platform.drive.grove.start_transaction();
@@ -775,7 +788,10 @@ fn should_apply_the_operator_payout_of_a_diff_that_re_encodes_the_operator_key()
 
     let stored = &state.full_masternode_list()[&mn_l2].state;
     assert_eq!(stored.pub_key_operator, bytes(MN_L2_LEGACY_KEY));
-    assert_eq!(stored.operator_payout_address, Some(diff_payout));
+    assert_eq!(
+        payout_hash(stored.operator_payout_address.as_ref()),
+        Some(diff_payout)
+    );
     let operator_keys = identity_keys(
         &platform,
         &transaction,
@@ -990,7 +1006,12 @@ fn should_keep_the_operator_identity_for_a_negated_key_once_v24_is_active() {
 fn should_take_v24_from_the_core_fork_record() {
     let platform_version = PlatformVersion::latest();
     let mn_l2 = pro_tx_hash(MN_L2);
-    let listed_payout = recorded_masternodes()[&mn_l2].state.operator_payout_address;
+    let listed_payout = payout_hash(
+        recorded_masternodes()[&mn_l2]
+            .state
+            .operator_payout_address
+            .as_ref(),
+    );
     assert!(listed_payout.is_some());
     for (case, v24_from, kept, expected_reads) in [
         ("recorded earlier", 400, true, vec![399, 400]),
@@ -1110,7 +1131,11 @@ fn should_take_v24_from_the_core_fork_record() {
         );
         if kept {
             assert_eq!(stored.pub_key_operator, bytes(MN_L2_LEGACY_KEY), "{case}");
-            assert_eq!(stored.operator_payout_address, listed_payout, "{case}");
+            assert_eq!(
+                payout_hash(stored.operator_payout_address.as_ref()),
+                listed_payout,
+                "{case}"
+            );
             assert!(
                 legacy_identity.iter().all(|(.., disabled)| !disabled),
                 "{case}: {legacy_identity:?}"
@@ -1120,7 +1145,11 @@ fn should_take_v24_from_the_core_fork_record() {
             // Read as a key change, which Core prints without a payout: the payout is Core's,
             // which a re-encode keeps.
             assert_eq!(stored.pub_key_operator, bytes(MN_L2_BASIC_KEY), "{case}");
-            assert_eq!(stored.operator_payout_address, listed_payout, "{case}");
+            assert_eq!(
+                payout_hash(stored.operator_payout_address.as_ref()),
+                listed_payout,
+                "{case}"
+            );
             assert_eq!(
                 bls_key_disabled(&legacy_identity, &bytes(MN_L2_LEGACY_KEY)),
                 Some(true),
