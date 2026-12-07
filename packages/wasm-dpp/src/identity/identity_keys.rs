@@ -1,5 +1,6 @@
 //! Bindings a wallet needs to make the keys of an identity: the private key of a post-quantum
-//! identity key, derived from the wallet's BIP39 seed in key-wallet's Dash hardened tree, the
+//! or composite identity key, derived from the wallet's BIP39 seed in key-wallet's Dash hardened
+//! tree, the
 //! public key data of a private key, the protocol version a key type exists from, whether a key
 //! type carries a proof of possession, and dpp's check of the keys an identity create or update
 //! adds.
@@ -76,11 +77,14 @@ fn network_from_name(network: &str) -> Result<Network, JsValue> {
 /// Derives the private key of the identity key of `keyType` at `identityIndex` and `keyIndex`
 /// from a wallet's 64 byte BIP39 seed: dpp's `derive_hardened_identity_private_key`, which
 /// decides which key types the Dash hardened tree derives and at which path
-/// (`m/9'/coin_type'/5'/0'/key_type'/identity_index'/key_index'`). The result is the 32 byte
-/// seed dpp signs with.
+/// (`m/9'/coin_type'/5'/0'/key_type'/identity_index'/key_index'`). The result is the private
+/// key in the form dpp takes it: the 32 byte seed of an `ML_DSA_65`, `SLH_DSA_SHA2_128S`,
+/// `ML_DSA_65_HASH256` or `ML_DSA_44` key, the 64 byte seed of an `ML_KEM_768` or `ML_KEM_1024` key, or the 80
+/// bytes of an `ML_DSA_65_ECDSA_P384` key (the ML-DSA-65 seed, then the P-384 scalar).
 ///
-/// dpp derives `ML_DSA_65`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_HASH256` and `ML_DSA_44` keys there
-/// and refuses the other key types; a secp256k1 identity key is derived with BIP32, which needs no seed.
+/// dpp derives those key types there and refuses the others: a secp256k1 identity key is
+/// derived with BIP32, which needs no seed, and an `ECDSA_P384` key in key-wallet's P-384 tree,
+/// which this binding does not reach.
 ///
 /// @param seed - The wallet's BIP39 seed, 64 bytes
 /// @param network - `mainnet`, `testnet`, `devnet` or `regtest`
@@ -119,7 +123,8 @@ pub fn derive_hardened_identity_private_key_wasm(
 /// `SLH_DSA_SHA2_128S` key, the hash of a hash key.
 ///
 /// @param keyType - The identity key's type
-/// @param privateKey - The private key: 32 bytes, or the 64 byte seed of an ML-KEM key
+/// @param privateKey - The private key: 32 bytes, the 64 byte seed of an ML-KEM key, the 48 byte
+///   scalar of an `ECDSA_P384` key, or the 80 bytes of an `ML_DSA_65_ECDSA_P384` key
 #[wasm_bindgen(js_name = publicKeyDataFromPrivateKey)]
 pub fn public_key_data_from_private_key(
     #[wasm_bindgen(js_name = "keyType")] key_type: f64,
