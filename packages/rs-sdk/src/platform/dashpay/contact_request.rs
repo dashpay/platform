@@ -198,7 +198,9 @@ pub struct ContactRequestInput {
     pub auto_accept_proof: Option<Vec<u8>>,
     /// The sender's shielded payment address for this contact: 43 raw bytes, the address
     /// the sender's wallet derives for this request alone. The SDK encrypts it as
-    /// `encryptedShieldedAddress`. `None` sends the request without one.
+    /// `encryptedShieldedAddress`. `None` sends the request without one, except through
+    /// [`Sdk::submit_contact_request`] or [`Sdk::sign_prepared_contact_request`], which send the
+    /// address the [`PreparedContactRequest`] holds.
     pub shielded_address: Option<[u8; SHIELDED_ADDRESS_LEN]>,
 }
 

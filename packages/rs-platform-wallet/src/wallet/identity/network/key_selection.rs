@@ -80,6 +80,7 @@ pub enum SigningScope<'a> {
     },
     /// Batches acting on each of `document_type_names` of `contract_id`, all signed by one
     /// key: a flow that writes more than one document type. Platform checks each type alone.
+    /// Naming no type refuses every bound key.
     DocumentTypes {
         contract_id: Identifier,
         document_type_names: &'a [&'a str],
@@ -177,16 +178,18 @@ impl SigningScope<'_> {
 }
 
 /// What `bounds` say about signing for every one of `document_type_names` of `contract_id`, by
-/// dpp's `ContractBounds::check_document_type`: `Denied` when any type lies outside them, and
-/// for a group bound the membership of each type.
+/// dpp's `ContractBounds::check_document_type`: `Denied` when no type is named or any lies
+/// outside them, and for a group bound the membership of each type.
 fn document_types_bounds_check<'n>(
     bounds: &ContractBounds,
     contract_id: Identifier,
     document_type_names: impl IntoIterator<Item = &'n str>,
 ) -> SigningBoundsCheck {
+    let mut named_any = false;
     let mut group = None;
     let mut members = Vec::new();
     for document_type_name in document_type_names {
+        named_any = true;
         match bounds.check_document_type(&contract_id, document_type_name) {
             DocumentTypeBoundsCheck::Allowed => {}
             DocumentTypeBoundsCheck::Denied => return SigningBoundsCheck::Denied,
@@ -199,7 +202,8 @@ fn document_types_bounds_check<'n>(
         }
     }
     match group {
-        None => SigningBoundsCheck::Allowed,
+        None if named_any => SigningBoundsCheck::Allowed,
+        None => SigningBoundsCheck::Denied,
         Some(contract_group_id) => SigningBoundsCheck::RequiresContractGroupMemberships {
             contract_group_id,
             contract_id,
@@ -1393,6 +1397,37 @@ pub(super) mod tests {
         .unwrap_err()
         .to_string();
         assert!(err.contains(SIGNER_KEY_UNAVAILABLE_PREFIX), "{err}");
+    }
+
+    /// A document-types scope naming no type covers nothing a bound key could sign, so it
+    /// refuses every contract-bound or group-bound AUTHENTICATION key.
+    #[test]
+    fn should_deny_a_bound_key_for_a_document_types_scope_naming_no_type() {
+        let no_type = SigningScope::DocumentTypes {
+            contract_id: Identifier::from(CONTRACT),
+            document_type_names: &[],
+        };
+        let bound_here = bound_key(
+            1,
+            SecurityLevel::HIGH,
+            Some(ContractBounds::SingleContract {
+                id: Identifier::from(CONTRACT),
+            }),
+        );
+        let group_bound = bound_key(
+            2,
+            SecurityLevel::HIGH,
+            Some(ContractBounds::ContractGroup {
+                id: Identifier::from(OTHER_CONTRACT),
+            }),
+        );
+        for key in [bound_here, bound_elsewhere(3), group_bound] {
+            assert_eq!(
+                no_type.bounds_check(&key),
+                SigningBoundsCheck::Denied,
+                "{key:?}"
+            );
+        }
     }
 
     #[test]
