@@ -794,7 +794,7 @@ fn validate_document_type_definition(
         .schema
         .check_document_type_schema
     {
-        0..=2 => typed_schema_check::check_document_type_definition(
+        0 | 1 => typed_schema_check::check_document_type_definition(
             ctx.name,
             definition,
             ctx.definitions,
@@ -808,7 +808,7 @@ fn validate_document_type_definition(
         ),
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::check_document_type_schema".to_string(),
-            known_versions: vec![0, 1, 2, 3],
+            known_versions: vec![0, 1, 3],
             received: version,
         }),
     }
