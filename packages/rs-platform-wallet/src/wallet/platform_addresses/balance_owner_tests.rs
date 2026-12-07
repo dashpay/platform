@@ -212,6 +212,19 @@ async fn stored_state(
     rows: &[(u32, PlatformP2PKHAddress, AddressFunds)],
     sync_height: u64,
 ) -> PlatformAddressSyncStartState {
+    let mut account = stored_account(wallet).await;
+    for &(index, address, funds) in rows {
+        account.insert_persisted_entry(index, address, funds);
+    }
+    PlatformAddressSyncStartState {
+        per_account: BTreeMap::from([(ACCOUNT, account)]),
+        sync_height,
+        ..Default::default()
+    }
+}
+
+/// A stored state of the wallet's account that holds no address yet.
+async fn stored_account(wallet: &PlatformWallet) -> PerAccountPlatformAddressState {
     let extended_public_key = {
         let guard = wallet.platform().provider.read().await;
         *guard
@@ -221,19 +234,11 @@ async fn stored_state(
             .expect("wallet state")[&ACCOUNT]
             .extended_public_key()
     };
-    let mut account = PerAccountPlatformAddressState::from_persisted(
+    PerAccountPlatformAddressState::from_persisted(
         extended_public_key,
         Default::default(),
         Default::default(),
-    );
-    for &(index, address, funds) in rows {
-        account.insert_persisted_entry(index, address, funds);
-    }
-    PlatformAddressSyncStartState {
-        per_account: BTreeMap::from([(ACCOUNT, account)]),
-        sync_height,
-        ..Default::default()
-    }
+    )
 }
 
 /// How a pass that succeeded ends, after its callbacks: the SDK tells the provider it is
@@ -439,6 +444,124 @@ async fn should_keep_what_the_wallet_learned_when_an_older_state_is_loaded_into_
     assert_eq!(seed_of(&wallet, &unknown).await, Some(funds_at(5, 0, 95)));
     assert_eq!(account_balance(&wallet, &unknown).await, 5);
     assert_eq!(sync_height(&wallet).await, 106);
+}
+
+/// A sync pass's callbacks write the managed account without the height rule, so a pass
+/// that fails after a callback leaves the account behind the seed. A load puts it right: for
+/// a stored row the seed already holds the winning state of, the managed account is brought
+/// to the seed, though nothing changes in the seed.
+#[tokio::test]
+async fn should_bring_the_account_back_to_the_seed_when_a_stored_row_changes_nothing() {
+    let wallet = running_wallet().await;
+    let platform = wallet.platform();
+    let address = address_at(&wallet, 0).await;
+    let held = funds_at(100, 0, 100);
+    prove(&wallet, address, held).await;
+    {
+        // A pass answered by a lagging node calls back, then fails.
+        let mut pass = platform.provider.write().await;
+        pass.as_mut()
+            .expect("provider")
+            .on_address_found(tag(&wallet, 0), &address, funds_at(50, 0, 90))
+            .await;
+    }
+    assert_eq!(account_balance(&wallet, &address).await, 50);
+
+    // The same row as the seed holds, and then an older one.
+    for stored in [held, funds_at(70, 0, 95)] {
+        platform
+            .initialize_from_persisted(stored_state(&wallet, &[(0, address, stored)], 0).await)
+            .await
+            .expect("the load");
+        assert_eq!(account_balance(&wallet, &address).await, 100);
+        assert_eq!(seed_of(&wallet, &address).await, Some(held));
+    }
+}
+
+/// A load into a running wallet keeps the addresses the stored state knows, also one with no
+/// balance row that the wallet's pool no longer derives: it stays watched. And a stored zero
+/// row, the remnant of a removal, clears a balance the wallet holds from an earlier block
+/// though the stored state pairs it with no index: the wallet's own pairing is used.
+#[tokio::test]
+async fn should_take_stored_addresses_without_a_balance_and_removals_without_an_index() {
+    let wallet = running_wallet().await;
+    let platform = wallet.platform();
+    let removed = address_at(&wallet, 0).await;
+    prove(&wallet, removed, funds_at(100, 0, 50)).await;
+    let outside_pool = PlatformP2PKHAddress::new([0x77; 20]);
+
+    let mut account = stored_account(&wallet).await;
+    account.insert_persisted_entry(900, outside_pool, funds_at(0, 0, 0));
+    let mut account = PerAccountPlatformAddressState::from_persisted(
+        *account.extended_public_key(),
+        account.addresses().clone(),
+        BTreeMap::from([(removed, funds_at(0, 0, 60))]),
+    );
+    // The stored state pairs the removed address with no index.
+    assert!(account.addresses().get_by_right(&removed).is_none());
+    account.insert_persisted_entry(
+        901,
+        PlatformP2PKHAddress::new([0x78; 20]),
+        funds_at(3, 0, 60),
+    );
+    platform
+        .initialize_from_persisted(PlatformAddressSyncStartState {
+            per_account: BTreeMap::from([(ACCOUNT, account)]),
+            ..Default::default()
+        })
+        .await
+        .expect("the load");
+
+    let guard = platform.provider.read().await;
+    let provider = guard.as_ref().expect("provider");
+    assert_eq!(
+        provider.address_index(&wallet.wallet_id(), ACCOUNT, &outside_pool),
+        Some(900)
+    );
+    drop(guard);
+    assert_eq!(seed_of(&wallet, &removed).await, None);
+    assert_eq!(account_balance(&wallet, &removed).await, 0);
+}
+
+/// The stored state of an account the wallet has no managed account for is not taken: the
+/// seed would hold balances nothing can spend.
+#[tokio::test]
+async fn should_not_take_a_stored_account_the_wallet_has_no_managed_account_for() {
+    let wallet = running_wallet().await;
+    let platform = wallet.platform();
+    let mut account = stored_account(&wallet).await;
+    account.insert_persisted_entry(0, PlatformP2PKHAddress::new([0x66; 20]), funds_at(9, 0, 10));
+
+    platform
+        .initialize_from_persisted(PlatformAddressSyncStartState {
+            per_account: BTreeMap::from([(7, account)]),
+            ..Default::default()
+        })
+        .await
+        .expect("the load");
+
+    let guard = platform.provider.read().await;
+    assert!(!guard
+        .as_ref()
+        .expect("provider")
+        .tracks_account(&wallet.wallet_id(), 7));
+}
+
+/// A changeset with nothing of platform addresses in it does not wait for a balance sync
+/// pass, also when it carries an empty platform address section.
+#[tokio::test]
+async fn should_replay_a_changeset_without_address_state_while_a_pass_runs() {
+    let wallet = running_wallet().await;
+    let pass = wallet.platform().provider.write().await;
+
+    let replay = {
+        let wallet = Arc::clone(&wallet);
+        tokio::spawn(async move { wallet.apply(changeset(Vec::new(), None)).await })
+    };
+    let_others_run().await;
+    assert!(replay.is_finished(), "nothing to wait for");
+    replay.await.expect("the replay task").expect("the replay");
+    drop(pass);
 }
 
 /// A replayed changeset is taken by the height rule: an entry older than what the wallet

@@ -42,7 +42,7 @@ use crate::BlockTime;
 // `NetworkShieldedCoordinator` at call time.
 use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{
-    ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
+    ClientStartState, Merge, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 use crate::error::PlatformWalletError;
 #[cfg(feature = "shielded")]
@@ -4370,57 +4370,53 @@ impl PlatformWallet {
         // the provider lock, taken before the wallet-manager lock: the
         // order every writer of platform address balances takes the two
         // in. A sync pass holds it while it runs, so the replay waits for
-        // one instead of writing between its callbacks and its commit.
-        let mut provider = match changeset.platform_addresses {
+        // one instead of writing between its callbacks and its commit. A
+        // changeset with nothing of platform addresses in it, an empty
+        // section included, does not wait for a sync.
+        let mut address_state = changeset
+            .platform_addresses
+            .take()
+            .filter(|addresses| !addresses.is_empty());
+        let mut provider = match address_state {
             Some(_) => Some(self.platform.lock_provider_for_replay().await),
             None => None,
         };
-        // The `P2pkh` balances are taken out of the changeset:
-        // `apply_changeset` would write them to the managed accounts
-        // alone, and they are published below with their heights instead,
-        // seed and account together.
-        let replayed_balances = changeset
-            .platform_addresses
+        // `apply_changeset` would write the `P2pkh` balances to the managed
+        // accounts alone. They are published below with their heights
+        // instead, seed and account together, with the `P2pqkh` addresses,
+        // which live with the platform address wallet too, and the sync
+        // cursor, which lives on the provider.
+        let (replayed_balances, p2pqkh_addresses, pa_sync_state) = address_state
             .as_mut()
-            .map(|pa| std::mem::take(&mut pa.addresses))
-            .unwrap_or_default();
-        // The platform-address sync watermark lives on the provider,
-        // not on `PlatformWalletInfo`. Pull it out before handing the
-        // changeset to `apply_changeset` (which consumes by value), then
-        // feed it to the providers once apply completes.
-        let pa_sync_state = changeset.platform_addresses.as_ref().map(|pa| {
-            (
-                pa.sync_height,
-                pa.sync_timestamp,
-                pa.last_known_recent_block,
-            )
-        });
-        // The `P2pqkh` addresses live with the platform address wallet too.
-        let p2pqkh_addresses = changeset
-            .platform_addresses
-            .as_ref()
-            .map(|pa| pa.p2pqkh_addresses.clone())
-            .unwrap_or_default();
-
-        {
-            let mut wm = self.wallet_manager.write().await;
-            let (wallet, info) = wm
-                .get_wallet_mut_and_info_mut(&self.wallet_id)
-                .ok_or(crate::wallet::ApplyError::WalletNotFound(self.wallet_id))?;
-            info.apply_changeset(wallet, changeset)?;
-        }
-
-        // Both kinds of platform addresses, then the cursor, under one hold of the
-        // wallet-manager lock.
-        if let Some(provider) = provider.as_mut() {
-            self.platform
-                .publish_replayed(
-                    provider,
-                    replayed_balances,
-                    &p2pqkh_addresses,
-                    pa_sync_state,
+            .map(|addresses| {
+                (
+                    std::mem::take(&mut addresses.addresses),
+                    std::mem::take(&mut addresses.p2pqkh_addresses),
+                    Some((
+                        addresses.sync_height,
+                        addresses.sync_timestamp,
+                        addresses.last_known_recent_block,
+                    )),
                 )
-                .await;
+            })
+            .unwrap_or_default();
+
+        // One hold of the wallet-manager lock for the whole changeset,
+        // with no point to wait at inside it: a replay that is dropped has
+        // applied all of the changeset or none of it.
+        let mut wm = self.wallet_manager.write().await;
+        let (wallet, info) = wm
+            .get_wallet_mut_and_info_mut(&self.wallet_id)
+            .ok_or(crate::wallet::ApplyError::WalletNotFound(self.wallet_id))?;
+        info.apply_changeset(wallet, changeset)?;
+        if let Some(provider) = provider.as_mut() {
+            self.platform.publish_replayed(
+                provider,
+                &mut wm,
+                replayed_balances,
+                &p2pqkh_addresses,
+                pa_sync_state,
+            );
         }
         Ok(())
     }
