@@ -751,14 +751,16 @@ impl DataContractWasm {
         let config_value: Value = serde_wasm_bindgen::from_value(config)
             .map_err(|err| WasmDppError::serialization(err.to_string()))?;
 
-        let config = DataContractConfig::from_value(config_value, &platform_version)?;
-
         self.0
-            .set_config_and_rebuild_document_types(config, &platform_version)?;
+            .set_config_from_value_and_rebuild_document_types(config_value, &platform_version)?;
 
         Ok(())
     }
 
+    /// Replaces the document schemas together with the definitions (`$defs`) they are compiled
+    /// against: definitions given replace the contract's, and without any the schemas are
+    /// compiled against the contract's own, which it keeps. Throws, leaving the contract as it
+    /// was, where they do not compile.
     #[wasm_bindgen(js_name = "setSchemas")]
     pub fn set_schemas(
         &mut self,
@@ -781,7 +783,7 @@ impl DataContractWasm {
             .transpose()
             .map_err(|err| WasmDppError::serialization(err.to_string()))?;
 
-        self.0.set_document_schemas(
+        self.0.replace_document_schemas(
             schema,
             definitions,
             full_validation,
