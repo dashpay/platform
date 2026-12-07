@@ -39,7 +39,9 @@ impl DataContract {
     /// document type for generation 3, which runs these checks with it. The size is passed
     /// in, not read here, so that generation 3 can reuse the rest; the dispatcher and
     /// [`Self::validate_document_v2`] pass the number this generation always read, so no
-    /// verdict of protocol version 15 changes.
+    /// verdict of protocol version 15 changes. So is the way a value is measured against it
+    /// (`first_value_larger_than`): they pass [`Value::has_data_larger_than`], as generation
+    /// 1's checks called it before it was passed in, and generation 3 its own.
     #[inline(always)]
     pub(super) fn validate_document_properties_v2(
         &self,
@@ -47,6 +49,7 @@ impl DataContract {
         value: Value,
         system: &DocumentSystemValues,
         max_field_value_size: u32,
+        first_value_larger_than: impl FnOnce(&Value, u32) -> Option<(Option<&Value>, u32)>,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
         let Some(document_type) = self.document_type_optional_for_name(name) else {
@@ -93,6 +96,7 @@ impl DataContract {
             value,
             system,
             max_field_value_size,
+            first_value_larger_than,
             platform_version,
             |json_value| {
                 Ok(
@@ -120,6 +124,7 @@ impl DataContract {
             document.properties().into(),
             &DocumentSystemValues::of_document(document),
             platform_version.system_limits.max_field_value_size,
+            Value::has_data_larger_than,
             platform_version,
         )
     }

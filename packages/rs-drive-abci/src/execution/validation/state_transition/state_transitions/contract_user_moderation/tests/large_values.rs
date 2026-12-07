@@ -172,3 +172,71 @@ async fn should_keep_5120_bytes_on_a_type_appointed_moderators_delete() {
         "{execution:?}"
     );
 }
+
+/// A `post` type holding one byte array the schema does not bound, whose documents moderators
+/// may delete.
+fn unbounded_blob_schema() -> Value {
+    platform_value!({
+        "type": "object",
+        "properties": {
+            "blob": { "type": "array", "byteArray": true, "position": 0 },
+        },
+        "required": ["blob"],
+        "additionalProperties": false,
+        "moderatorAbilities": { "delete": true },
+    })
+}
+
+fn as_bytes(size: usize) -> Value {
+    Value::Bytes(vec![7; size])
+}
+
+fn as_a_list_of_bytes(size: usize) -> Value {
+    Value::Array(vec![Value::U8(7); size])
+}
+
+/// A byte array is held to the cap whether a client sends it as bytes or as a list of bytes,
+/// which the document is stored with as the same bytes: on a type appointed moderators delete,
+/// 5,120 bytes in either form are admitted by `check_tx` and stored by a block as those bytes,
+/// and a byte more in either form is refused by `check_tx`, the size error naming the field
+/// and 5,120.
+#[tokio::test]
+async fn should_hold_a_byte_array_to_5120_bytes_whether_sent_as_bytes_or_as_a_list_of_bytes() {
+    let setup = Setup::new_at_with(
+        Some(moderators_without_lists()),
+        PlatformVersion::latest(),
+        |contract| add_document_type(contract, POST, unbounded_blob_schema()),
+    )
+    .await;
+    let forms: [(&str, fn(usize) -> Value); 2] =
+        [("bytes", as_bytes), ("a list of bytes", as_a_list_of_bytes)];
+    let post_with_blob = |blob: Value| {
+        setup.create_document_of_type_with(&setup.user, POST, |document| {
+            document.properties_mut().clear();
+            document.set("blob", blob);
+        })
+    };
+
+    for (form, blob) in forms {
+        let (post, create) = post_with_blob(blob(DEFAULT_CAP)).await;
+        assert_eq!(setup.check_tx(&create), vec![], "{form}");
+        let transaction = setup.platform.drive.grove.start_transaction();
+        assert_success(&setup.process(&create, &transaction));
+        setup.commit(transaction);
+        let stored = setup
+            .stored_document(POST, post.id(), None)
+            .expect("expected the post to be stored");
+        assert_eq!(stored.get("blob"), Some(&as_bytes(DEFAULT_CAP)), "{form}");
+    }
+
+    for (form, blob) in forms {
+        let (_, create) = post_with_blob(blob(DEFAULT_CAP + 1)).await;
+        let errors = setup.check_tx(&create);
+        assert_eq!(errors.len(), 1, "{form}: {errors:?}");
+        assert_eq!(
+            size_refusal(&errors[0]),
+            (DEFAULT_CAP as u64, DEFAULT_CAP as u64 + 1, "blob"),
+            "{form}"
+        );
+    }
+}

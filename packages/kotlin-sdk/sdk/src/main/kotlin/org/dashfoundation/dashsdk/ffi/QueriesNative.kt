@@ -301,16 +301,23 @@ internal object QueriesNative {
     /**
      * Single Platform address info as JSON
      * `{"addressHex":..,"nonce":..,"balance":..,"found":..}`. [address] is
-     * the raw 21-byte address. Null after throwing.
+     * the address's storage bytes, of any type (21 bytes for P2PKH or P2SH,
+     * 33 for P2PQKH or P2PQSH); Rust decodes it and refuses a malformed one.
+     * Null after throwing.
      */
     external fun addressFetchInfo(sdk: Long, address: ByteArray): String?
 
     /**
-     * Many Platform addresses' info as a JSON array. [addresses] is a flat
-     * `byte[]` of `count * addressLen` bytes (each address the same length).
-     * Null after throwing.
+     * Many Platform addresses' info as a JSON array, in input order. JNI
+     * descriptor `(J[B)Ljava/lang/String;`. [addresses] is `u32 rowCount`
+     * then per row `u8 addressLen, u8[addressLen] address` (big-endian), each
+     * address in storage form, of any type and mixed, as
+     * `queries/AddressPublicKeys.kt` `encodeAddressRows` frames them. Null
+     * after throwing. Renamed from `addressesFetchInfos` when its
+     * `addressLen` argument was dropped, so a stale native library fails with
+     * `UnsatisfiedLinkError` instead of receiving mismatched arguments.
      */
-    external fun addressesFetchInfos(sdk: Long, addresses: ByteArray, addressLen: Int): String?
+    external fun addressesFetchInfosRows(sdk: Long, addresses: ByteArray): String?
 
     // ── Contested resources / voting (read-only) ──────────────────────────
 

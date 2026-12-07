@@ -331,6 +331,7 @@ impl ErrorWithCode for SignatureError {
             Self::BasicSLHDSAError(_) => 20020,
             Self::BasicECDSAP384Error(_) => 20021,
             Self::BasicMLDSAECDSAP384Error(_) => 20022,
+            Self::BasicMLDSA44Error(_) => 20023,
         }
     }
 }

@@ -50,12 +50,12 @@ import org.dashfoundation.example.util.truncateMiddle
  * (`dash_sdk_address_fetch_info` / `dash_sdk_addresses_fetch_infos`, now
  * bridged as `Sdk.addresses.fetchInfo` / `fetchInfos`).
  *
- * The Kotlin `Addresses` surface takes RAW address bytes (the caller owns
- * decoding), so this screen decodes at the edge. iOS accepts bech32m
- * (tdashevo1…) and hex; bech32m decoding is not yet ported to Kotlin, so
- * this screen accepts **hex** (21 bytes = 42 hex chars, e.g. a `00`
- * type-byte prefix + 20-byte hash — the iOS "Use Hex Test" fixtures). A
- * bech32m address is rejected with a clear message rather than mis-decoded.
+ * The Kotlin `Addresses` surface takes an address's storage bytes, so this
+ * screen reads each address at the edge, as iOS does: a bech32m address of
+ * any type (`tdash1…`/`dash1…`), which Rust reads
+ * (`PlatformAddressText.storageBytes`), or the hex of the storage bytes (21
+ * bytes for P2PKH or P2SH, 33 for P2PQKH or P2PQSH; e.g. the iOS "Use Hex
+ * Test" fixtures). Rust refuses a malformed address with its reason.
  *
  * What also stays live: the locally-synced Platform addresses (Room
  * `platform_addresses`, written by BLAST address sync) render below the
@@ -118,16 +118,16 @@ fun AddressQueriesScreen(navController: NavHostController) {
 
             FormSection(title = "Get Address Info") {
                 Text(
-                    "Fetch balance and nonce for a single Platform address " +
-                        "(hex, 42 chars = 21 bytes).",
+                    "Fetch balance and nonce for a single Platform address of any " +
+                        "type, as bech32m or the hex of its storage bytes.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 OutlinedTextField(
                     value = singleAddress,
                     onValueChange = { singleAddress = it },
-                    label = { Text("Address (hex)") },
-                    placeholder = { Text("001234…") },
+                    label = { Text("Address (bech32m or hex)") },
+                    placeholder = { Text("tdash1… or 001234…") },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -140,9 +140,8 @@ fun AddressQueriesScreen(navController: NavHostController) {
                     modifier = Modifier.testTag("addressQueries.fetchInfo"),
                 ) {
                     val currentSdk = sdk ?: return@SubmitButton
-                    val bytes = decodeHexAddress(singleAddress)
-                    if (bytes == null) {
-                        singleResult = INVALID_HEX_MESSAGE
+                    val bytes = runCatching { addressStorageBytes(singleAddress) }.getOrElse {
+                        singleResult = it.message ?: "Not an address."
                         return@SubmitButton
                     }
                     scope.launch {
@@ -169,7 +168,7 @@ fun AddressQueriesScreen(navController: NavHostController) {
             FormSection(title = "Get Addresses Infos") {
                 Text(
                     "Fetch balance and nonce for multiple Platform addresses " +
-                        "(one hex address per line).",
+                        "(one per line, bech32m or hex; types and formats can be mixed).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -177,7 +176,7 @@ fun AddressQueriesScreen(navController: NavHostController) {
                     value = batchAddresses,
                     onValueChange = { batchAddresses = it },
                     label = { Text("Addresses (one per line)") },
-                    placeholder = { Text("001234…\n00abcd…") },
+                    placeholder = { Text("tdash1…\n001234…") },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("addressQueries.batchAddresses"),
@@ -189,14 +188,11 @@ fun AddressQueriesScreen(navController: NavHostController) {
                     modifier = Modifier.testTag("addressQueries.fetchInfos"),
                 ) {
                     val currentSdk = sdk ?: return@SubmitButton
-                    val lines = batchAddresses.split("\n", ",")
-                        .map { it.trim() }.filter { it.isNotEmpty() }
-                    val decoded = lines.map { decodeHexAddress(it) }
-                    if (decoded.any { it == null }) {
-                        batchResult = INVALID_HEX_MESSAGE
-                        return@SubmitButton
-                    }
-                    val bytes = decoded.filterNotNull()
+                    val bytes = addressLinesStorageBytes(batchAddresses, arrayOf("\n", ","))
+                        .getOrElse {
+                            batchResult = it.message ?: "Not an address."
+                            return@SubmitButton
+                        }
                     scope.launch {
                         batchLoading = true
                         batchResult = runCatching { currentSdk.addresses.fetchInfos(bytes) }
@@ -245,24 +241,6 @@ fun AddressQueriesScreen(navController: NavHostController) {
             }
         }
     }
-}
-
-private const val INVALID_HEX_MESSAGE =
-    "Enter each address as hex (21 bytes = 42 hex chars). bech32m " +
-        "(tdashevo1…) input is not yet supported on Android."
-
-/**
- * Decode a hex-encoded Platform address into raw bytes. Returns null unless
- * the input is an even-length hex string of 21 bytes (the type byte + 20-byte
- * hash the address queries expect).
- */
-private fun decodeHexAddress(input: String): ByteArray? {
-    val trimmed = input.trim()
-    if (trimmed.length != 42 || trimmed.length % 2 != 0) return null
-    if (!trimmed.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' }) return null
-    return runCatching {
-        trimmed.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-    }.getOrNull()
 }
 
 /** Title, subtitle, Swift identifier and route of each address-sync query (ADDR-11). */

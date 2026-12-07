@@ -2,9 +2,10 @@ import DashSDKFFI
 import XCTest
 @testable import SwiftDashSDK
 
-/// What `Addresses.getPublicKeys(addressesBytesList:)` hands to
-/// `dash_sdk_addresses_fetch_public_keys` and reads back: every address
-/// whole with its length, whatever its type, and each entry's key or none.
+/// What `Addresses.getPublicKeys(addressesBytesList:)` reads back from
+/// `dash_sdk_addresses_fetch_public_keys`: each entry's key or none. The
+/// addresses go in through `AddressQueryMarshalling.withAddressRows`, which
+/// `AddressQueryMarshallingTests` covers.
 ///
 /// Which bytes form an address, and which addresses can store a key, is for
 /// Rust to judge. The marshalling tests run without a network; the
@@ -19,28 +20,6 @@ final class AddressPublicKeysMarshallingTests: XCTestCase {
     private let p2pkh = Data([0x00] + [UInt8](repeating: 0x11, count: 20))
     /// P2PQKH storage form: type byte 0x02 and a 32-byte hash.
     private let p2pqkh = Data([0x02] + [UInt8](repeating: 0x22, count: 32))
-
-    private func bytes(_ pointer: UnsafePointer<UInt8>?, _ length: UInt) -> Data? {
-        guard let pointer else { return nil }
-        return Data(bytes: pointer, count: Int(length))
-    }
-
-    func testShouldHandOverA21AndA33ByteAddressWholeInCallerOrder() {
-        AddressPublicKeysMarshalling.withAddressRows([p2pqkh, p2pkh, Data()]) { pointers, lengths, count in
-            XCTAssertEqual(count, 3)
-            guard let pointers, let lengths else { return XCTFail("the arrays must be present") }
-            XCTAssertEqual(lengths[0], 33)
-            XCTAssertEqual(bytes(pointers[0], lengths[0]), p2pqkh)
-            XCTAssertEqual(lengths[1], 21)
-            XCTAssertEqual(bytes(pointers[1], lengths[1]), p2pkh)
-            // No bytes go as a null pointer with a zero length, for Rust to refuse.
-            XCTAssertNil(pointers[2])
-            XCTAssertEqual(lengths[2], 0)
-        }
-        AddressPublicKeysMarshalling.withAddressRows([]) { _, _, count in
-            XCTAssertEqual(count, 0)
-        }
-    }
 
     func testShouldReadEachEntrysKeyOrNoneInMapOrder() {
         var stored = p2pqkh
