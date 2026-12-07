@@ -155,7 +155,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// whole contract (read, proved, only when no other key can sign and the
     /// identity has such a key); for a lone transfer or claim, when no AUTHENTICATION key
     /// qualifies, a CRITICAL TRANSFER key, which consensus also takes for one. No qualifying
-    /// key is `NoUsableSigningKey`.
+    /// key is `NoUsableSigningKey`. The TRANSFER step runs only when neither AUTHENTICATION
+    /// step has an eligible key, and an eligible key the signer cannot reach is reported as
+    /// signer-unavailable.
     /// The FFI token functions ignore the `signing_key_id` they take and
     /// call this path: the key chosen here signs, and Drive validates it.
     pub(crate) async fn token_resolve_signing_key(

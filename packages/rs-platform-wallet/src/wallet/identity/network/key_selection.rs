@@ -225,6 +225,10 @@ fn document_types_bounds_check<'n>(
 /// most), or any key with an expiry when the system clock reads before the Unix epoch. What is
 /// left of a budget is not known offline; a spent key is refused by Platform.
 ///
+/// When the identity has a key bound to a contract group, the pick can therefore differ from the
+/// managed token operations': they read from Platform which contract groups hold the token or its
+/// contract, and can sign with such a key, which this function skips.
+///
 /// The wallet's signing-key order:
 /// 1. every key without limits before any key with limits, whatever their security levels: a
 ///    key with a budget or an expiry is an application key, taken only when no unlimited key
