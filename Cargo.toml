@@ -156,6 +156,8 @@ opt-level = 3
 # with "memory access out of bounds" (1,022 KiB measured, against 388 KiB optimized). The
 # wasm32 test builds are dev builds. It also makes SLH-DSA signing, some hundred times an ECDSA
 # signature, take seconds less in every test that signs with it.
+# These are this workspace's profiles: another workspace that builds dpp gets none of it. The
+# copies are the library's to remove (dashpay/rust-dashcore#1623), after which this can go.
 [profile.dev.package.dashcore-crypto]
 opt-level = 3
 [profile.dev.package.ml-dsa]
