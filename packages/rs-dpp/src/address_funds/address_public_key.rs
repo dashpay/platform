@@ -41,6 +41,8 @@ use dashcore_crypto::platform_address::{
     P2pqkhHash, PLATFORM_KEY_TYPE_ML_DSA_65, PLATFORM_KEY_TYPE_SLH_DSA_SHA2_128S,
 };
 use platform_value::BinaryData;
+#[cfg(feature = "serde-conversion")]
+use serde::{Deserialize, Serialize};
 
 /// The size of the hash of a `P2pqkh` address.
 pub const P2PQKH_HASH_SIZE: usize = 32;
@@ -172,10 +174,40 @@ pub(crate) fn ml_dsa_65_ecdsa_p384_key_pair(
 /// key has the size of an encoded key of that type. One built by [`Self::new`] or from a
 /// private key is also well formed; one a node read from a witness or from state is held to
 /// that where its signature is verified.
+///
+/// Its serialized form is the two fields, `keyType` as the number of the key type and `data`
+/// as the encoded key (base64 in a human-readable format, bytes otherwise). The address is not
+/// part of it: it is the hash of the two. Deserializing goes through [`Self::new`], so a
+/// serialized key of a key type an address may not use, of another size, or malformed, is
+/// refused.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(
+    feature = "serde-conversion",
+    derive(Serialize, Deserialize),
+    serde(rename_all = "camelCase", try_from = "UncheckedAddressPublicKey")
+)]
 pub struct AddressPublicKey {
     key_type: KeyType,
     data: BinaryData,
+}
+
+/// The serialized fields of an [`AddressPublicKey`], before [`AddressPublicKey::new`] has
+/// checked them.
+#[cfg(feature = "serde-conversion")]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UncheckedAddressPublicKey {
+    key_type: KeyType,
+    data: BinaryData,
+}
+
+#[cfg(feature = "serde-conversion")]
+impl TryFrom<UncheckedAddressPublicKey> for AddressPublicKey {
+    type Error = ProtocolError;
+
+    fn try_from(unchecked: UncheckedAddressPublicKey) -> Result<Self, Self::Error> {
+        Self::new(unchecked.key_type, unchecked.data)
+    }
 }
 
 impl AddressPublicKey {
@@ -1099,5 +1131,69 @@ mod tests {
         let mut as_ml_dsa_65 = stored.clone();
         as_ml_dsa_65[0] = 5;
         assert!(AddressPublicKey::from_storage_bytes(&as_ml_dsa_65).is_err());
+    }
+
+    #[cfg(feature = "serde-conversion")]
+    mod serde_form {
+        use super::*;
+        use base64::prelude::{Engine, BASE64_STANDARD};
+        use serde_json::json;
+
+        /// The form is the key type as its number and the key as base64, and nothing else:
+        /// the address is the hash of the two and is not written.
+        #[test]
+        fn should_serialize_as_the_key_type_number_and_the_key() {
+            let key = |key_type| {
+                AddressPublicKey::from_private_key(key_type, &SEED).expect("expected a public key")
+            };
+            for (public_key, number) in [
+                (key(KeyType::ML_DSA_65), 5),
+                (key(KeyType::SLH_DSA_SHA2_128S), 8),
+                (composite_public_key(), 11),
+            ] {
+                let key_type = public_key.key_type();
+
+                let json = serde_json::to_value(&public_key).expect("expected to serialize");
+
+                assert_eq!(
+                    json,
+                    json!({
+                        "keyType": number,
+                        "data": BASE64_STANDARD.encode(public_key.data().as_slice()),
+                    }),
+                    "{key_type}"
+                );
+                assert_eq!(
+                    serde_json::from_value::<AddressPublicKey>(json)
+                        .expect("expected to deserialize"),
+                    public_key,
+                    "{key_type}"
+                );
+            }
+        }
+
+        /// Deserializing goes through `new`: what `new` refuses is not read.
+        #[test]
+        fn should_refuse_a_serialized_key_that_new_refuses() {
+            let public_key = AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &SEED)
+                .expect("expected a public key");
+            let data = public_key.data().as_slice();
+
+            let short_key = json!({ "keyType": 5, "data": BASE64_STANDARD.encode(&data[..1951]) });
+            let classical = json!({ "keyType": 0, "data": BASE64_STANDARD.encode([2u8; 33]) });
+            let unknown_type = json!({ "keyType": 200, "data": BASE64_STANDARD.encode(data) });
+            let without_data = json!({ "keyType": 5 });
+            // A composite key of the right size whose P-384 half is the point at infinity.
+            let mut malformed = composite_public_key().data().to_vec();
+            malformed[1952..].fill(0);
+            let malformed = json!({ "keyType": 11, "data": BASE64_STANDARD.encode(malformed) });
+
+            for refused in [short_key, classical, unknown_type, without_data, malformed] {
+                assert!(
+                    serde_json::from_value::<AddressPublicKey>(refused.clone()).is_err(),
+                    "{refused}"
+                );
+            }
+        }
     }
 }
