@@ -1047,14 +1047,16 @@ impl Sdk {
     ///
     /// # Holding a nonce
     ///
-    /// With `bump_first`, the nonce is reserved for one transition. Send that
-    /// transition within a minute or give it up. Once all 24 nonces Platform
-    /// accepts above its own are reserved and a minute passes with no new one
-    /// handed out, the cache presumes the ones Platform has not seen were
-    /// abandoned and hands them out again, so a transition signed with one of
-    /// them and sent after that can be refused. A nonce handed out while all
-    /// 24 are reserved is one Platform refuses at that moment; it is not held,
-    /// so send its transition at once or give it up.
+    /// With `bump_first`, the nonce is reserved for one transition: send that
+    /// transition at once, or give it up. The cache hands out nonces up to 24
+    /// above the one Platform reports, or up to 23 when Platform reports 0
+    /// (Platform stores none for an identity-contract pair before its first
+    /// transition). Once all of those are reserved and a minute passes with no
+    /// new one handed out, the cache presumes the ones Platform has not seen
+    /// were abandoned and hands them out again. A transition holding one of
+    /// them that Platform has not included by then can be refused, even if it
+    /// was already broadcast. A nonce handed out while all are reserved is one
+    /// Platform refuses at that moment, and it is not held at all.
     pub async fn get_identity_nonce(
         &self,
         identity_id: Identifier,
@@ -1082,8 +1084,8 @@ impl Sdk {
     /// interaction this may return `0` or `1` depending on `bump_first`. Does not
     /// verify identity or contract existence.
     ///
-    /// A reserved nonce is held for about a minute; see "Holding a nonce" on
-    /// [`Sdk::get_identity_nonce`].
+    /// How long a reserved nonce is held is described under "Holding a nonce"
+    /// on [`Sdk::get_identity_nonce`].
     pub async fn get_identity_contract_nonce(
         &self,
         identity_id: Identifier,
