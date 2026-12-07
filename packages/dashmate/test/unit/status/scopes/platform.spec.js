@@ -4,6 +4,8 @@ import { PACKAGE_ROOT_DIR } from '../../../../src/constants.js';
 import ContainerIsNotPresentError
   from '../../../../src/docker/errors/ContainerIsNotPresentError.js';
 import DockerComposeError from '../../../../src/docker/errors/DockerComposeError.js';
+import ServiceIsNotRunningError
+  from '../../../../src/docker/errors/ServiceIsNotRunningError.js';
 import providers from '../../../../src/status/providers.js';
 import determineStatus from '../../../../src/status/determineStatus.js';
 import getConfigMock from '../../../../src/test/mock/getConfigMock.js';
@@ -380,16 +382,37 @@ describe('getPlatformScopeFactory', () => {
         expect(scope.emergencySwitches).to.be.null();
       });
 
-      it('should not ask Drive for the switches when Drive is not up', async () => {
+      it('should read the switches even when Drive did not answer its status check', async () => {
         mockDockerCompose.execCommand.withArgs(config, 'drive_abci', 'drive-abci status')
           .rejects(new DockerComposeError({ exitCode: 1, out: '', err: '' }));
+        mockDockerCompose.execCommand.withArgs(config, 'drive_abci', emergencySwitchesCommand)
+          .resolves({ exitCode: 0, out: JSON.stringify(report) });
 
         const scope = await getPlatformScope(config);
 
         expect(scope.drive.serviceStatus).to.equal(ServiceStatusEnum.error);
+        expect(scope.emergencySwitches).to.deep.equal(report);
+      });
+
+      it('should read the switches even when Core cannot be reached', async () => {
+        mockRpcClient.mnsync.withArgs('status').throws(new Error('Core is down'));
+        mockDockerCompose.execCommand.withArgs(config, 'drive_abci', emergencySwitchesCommand)
+          .resolves({ exitCode: 0, out: JSON.stringify(report) });
+
+        const scope = await getPlatformScope(config);
+
+        expect(scope.coreIsSynced).to.be.null();
+        expect(scope.drive.serviceStatus).to.be.null();
+        expect(scope.emergencySwitches).to.deep.equal(report);
+      });
+
+      it('should report the switches as not available when the Drive container is not running', async () => {
+        mockDockerCompose.execCommand.withArgs(config, 'drive_abci', emergencySwitchesCommand)
+          .rejects(new ServiceIsNotRunningError(config.getName(), 'drive_abci'));
+
+        const scope = await getPlatformScope(config);
+
         expect(scope.emergencySwitches).to.be.null();
-        expect(mockDockerCompose.execCommand)
-          .to.not.have.been.calledWith(config, 'drive_abci', emergencySwitchesCommand);
       });
     });
 

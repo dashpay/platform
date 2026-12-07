@@ -23,10 +23,48 @@ import chalk from 'chalk';
  */
 
 /**
+ * @param {*} value
+ * @returns {boolean} whether `value` is a time in milliseconds a Date can hold
+ */
+function isTime(value) {
+  return Number.isFinite(value) && !Number.isNaN(new Date(value).getTime());
+}
+
+/**
+ * @param {*} value
+ * @returns {boolean} whether `value` is a time or absent
+ */
+function isOptionalTime(value) {
+  return value === null || value === undefined || isTime(value);
+}
+
+/**
+ * Whether a switch entry can be printed: Drive and dashmate are deployed apart, so an entry
+ * this version cannot print makes the report unavailable instead of failing the status command
+ *
+ * @param {*} entry
+ * @returns {boolean}
+ */
+function isPrintableSwitch(entry) {
+  return entry !== null
+    && typeof entry === 'object'
+    && typeof entry.emergencySwitch === 'string'
+    && Number.isSafeInteger(entry.flippedEvonodes)
+    && Number.isSafeInteger(entry.totalEvonodes)
+    && typeof entry.off === 'boolean'
+    && typeof entry.paused === 'boolean'
+    && isOptionalTime(entry.pausedUntilMs)
+    && isOptionalTime(entry.offSinceMs)
+    && (!entry.off || isTime(entry.offSinceMs))
+    && (!entry.paused || isTime(entry.pausedUntilMs));
+}
+
+/**
  * Read the report from the output of `drive-abci emergency-switches`
  *
  * @param {string} output
- * @returns {EmergencySwitchReport|null} null when the output holds no report
+ * @returns {EmergencySwitchReport|null} null when the output holds no report this version can
+ *   print
  */
 export function parseEmergencySwitchReport(output) {
   if (typeof output !== 'string') {
@@ -45,7 +83,10 @@ export function parseEmergencySwitchReport(output) {
     return null;
   }
 
-  if (!report || !Array.isArray(report.switches)) {
+  if (!report
+    || !Number.isSafeInteger(report.blockHeight)
+    || !Array.isArray(report.switches)
+    || !report.switches.every(isPrintableSwitch)) {
     return null;
   }
 
@@ -105,8 +146,11 @@ export function emergencySwitchStatusRows(report) {
     .map((emergencySwitch) => [emergencySwitch, describeSwitch(emergencySwitch)])
     .filter(([, description]) => description !== null);
 
+  // The report's own block: on a node that is catching up it is not the network's latest
+  const atBlock = `at block ${report.blockHeight}`;
+
   if (described.length === 0) {
-    return { 'Emergency Switches': chalk.green('none flipped') };
+    return { 'Emergency Switches': chalk.green(`none flipped ${atBlock}`) };
   }
 
   const off = described.filter(([emergencySwitch]) => emergencySwitch.off).length;
@@ -121,7 +165,8 @@ export function emergencySwitchStatusRows(report) {
   ]
     .filter(([count]) => count > 0)
     .map(([count, state]) => `${count} ${state}`)
-    .join(', ');
+    .join(', ')
+    .concat(` ${atBlock}`);
 
   const rows = {
     'Emergency Switches': off + paused > 0 ? chalk.red(summary) : chalk.yellow(summary),

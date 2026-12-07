@@ -70,21 +70,23 @@ Desired Protocol Version: v1
 Block height: 1000
 Peer count: 3
 App hash: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-Emergency Switches: none flipped
+Emergency Switches: none flipped at block 1000
 ```
 
 ## Emergency switches
 
 From protocol version 16 the evonodes can pause or turn off single Platform features by
 flipping an emergency switch (see the Dash Platform Book, "Emergency Switches"). The
-`Emergency Switches` row reads them from Drive at its last committed block:
+`Emergency Switches` row reads them from Drive at its last committed block, and names that
+block (on a node that is catching up it is not the network's latest). Drive answers without
+Core, so the row is filled even while Core is down or syncing:
 
-- `none flipped`: no evonode has a switch flipped.
-- A summary such as `1 off, 1 paused, 1 flipped but not paused`, followed by one row for each
-  of those switches:
+- `none flipped at block <height>`: no evonode has a switch flipped.
+- A summary such as `1 off, 1 paused, 1 flipped but not paused at block <height>`, followed by
+  one row for each of those switches:
 
 ```
-Emergency Switches: 1 off, 1 paused, 1 flipped but not paused
+Emergency Switches: 1 off, 1 paused, 1 flipped but not paused at block 1000
   stopTransfersToCore: off since 2026-12-07 11:00:00 UTC
   assetLockFunding: paused until 2026-12-07 17:30:00 UTC, 210 of 412 evonodes flipped
   keyTypeBls12381: 15 of 412 evonodes flipped

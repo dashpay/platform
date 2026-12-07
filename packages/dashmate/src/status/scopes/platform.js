@@ -273,8 +273,9 @@ export default function getPlatformScopeFactory(
    * Where every emergency switch stands, read by Drive from its own gRPC server
    *
    * @param {Config} config
-   * @returns {Promise<EmergencySwitchReport|null>} null when Drive could not tell: it is down,
-   *   its version has no such command, or the network is below protocol version 16
+   * @returns {Promise<EmergencySwitchReport|null>} null when Drive could not tell: it is down
+   *   or not answering, its version has no such command, or the network is below protocol
+   *   version 16. Never rejects.
    */
   async function getEmergencySwitches(config) {
     try {
@@ -311,6 +312,12 @@ export default function getPlatformScopeFactory(
     const rpcHost = config.get('platform.drive.tenderdash.rpc.host');
     const rpcPort = config.get('platform.drive.tenderdash.rpc.port');
     const rpcService = `${rpcHost}:${rpcPort}`;
+
+    // Drive answers from its own state without Core, so the switches are read even while Core
+    // is down or syncing, alongside everything else. Drive bounds the read in time.
+    const emergencySwitchesPromise = config.get('platform.enable')
+      ? getEmergencySwitches(config)
+      : Promise.resolve(null);
 
     const scope = {
       platformActivation: null,
@@ -386,16 +393,9 @@ export default function getPlatformScopeFactory(
         scope.platformActivation = `Waiting for activation on height ${mnRRSoftFork.height}`;
       }
 
-      const [tenderdash, [drive, emergencySwitches]] = await Promise.all([
+      const [tenderdash, drive] = await Promise.all([
         getTenderdashInfo(config, scope.coreIsSynced, coreInfo.mnRRSoftFork),
-        getDriveInfo(config, scope.coreIsSynced, coreInfo.mnRRSoftFork)
-          .then(async (driveInfo) => [
-            driveInfo,
-            // Only a Drive that answered `drive-abci status` is asked
-            driveInfo.serviceStatus === ServiceStatusEnum.up
-              ? await getEmergencySwitches(config)
-              : null,
-          ]),
+        getDriveInfo(config, scope.coreIsSynced, coreInfo.mnRRSoftFork),
       ]);
 
       if (tenderdash) {
@@ -408,9 +408,9 @@ export default function getPlatformScopeFactory(
       if (drive) {
         scope.drive = drive;
       }
-
-      scope.emergencySwitches = emergencySwitches;
     }
+
+    scope.emergencySwitches = await emergencySwitchesPromise;
 
     return scope;
   }

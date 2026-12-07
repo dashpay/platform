@@ -60,6 +60,30 @@ describe('emergencySwitches', () => {
       expect(parseEmergencySwitchReport('null')).to.be.null();
       expect(parseEmergencySwitchReport('{"protocolVersion":16}')).to.be.null();
     });
+
+    it('should return null for a report with an entry this version cannot print', () => {
+      const unprintable = [
+        null,
+        'stopTransfersToCore',
+        emergencySwitch({ emergencySwitch: 7 }),
+        emergencySwitch({ flippedEvonodes: '3' }),
+        emergencySwitch({ paused: 'yes' }),
+        emergencySwitch({ off: true }),
+        emergencySwitch({ off: true, offSinceMs: 'yesterday' }),
+        emergencySwitch({ paused: true }),
+        emergencySwitch({ paused: true, pausedUntilMs: 1e20 }),
+        emergencySwitch({ pausedUntilMs: 'soon' }),
+      ];
+
+      for (const entry of unprintable) {
+        expect(parseEmergencySwitchReport(JSON.stringify(report([emergencySwitch({}), entry]))))
+          .to.be.null();
+      }
+
+      const { blockHeight, ...withoutHeight } = report([emergencySwitch({})]);
+      expect(blockHeight).to.equal(1234);
+      expect(parseEmergencySwitchReport(JSON.stringify(withoutHeight))).to.be.null();
+    });
   });
 
   describe('#emergencySwitchStatusRows', () => {
@@ -84,7 +108,7 @@ describe('emergencySwitches', () => {
         emergencySwitch({ emergencySwitch: 'platformAddressSpends', id: 1 }),
       ]));
 
-      expect(rows).to.deep.equal({ 'Emergency Switches': 'none flipped' });
+      expect(rows).to.deep.equal({ 'Emergency Switches': 'none flipped at block 1234' });
     });
 
     it('should list every switch that is off, paused or flipped, with the time in UTC', () => {
@@ -121,7 +145,7 @@ describe('emergencySwitches', () => {
       ]));
 
       expect(rows).to.deep.equal({
-        'Emergency Switches': '1 off, 1 paused, 2 flipped but not paused',
+        'Emergency Switches': '1 off, 1 paused, 2 flipped but not paused at block 1234',
         '  stopTransfersToCore': 'off since 2026-12-07 11:00:00 UTC',
         '  assetLockFunding': 'paused until 2026-12-07 17:30:00 UTC, 200 of 400 evonodes flipped',
         '  keyTypeBls12381': '120 of 400 evonodes flipped, last pause ended 2026-12-06 09:15:00 UTC',
@@ -137,7 +161,7 @@ describe('emergencySwitches', () => {
         }),
       ]));
 
-      expect(rows).to.deep.equal({ 'Emergency Switches': 'none flipped' });
+      expect(rows).to.deep.equal({ 'Emergency Switches': 'none flipped at block 1234' });
     });
   });
 });

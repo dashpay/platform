@@ -25,6 +25,7 @@ For each node in the group, it displays information such as:
 - Platform enabled status
 - Platform status, version, and block height
 - Platform peers and network
+- Emergency switches, as in [status platform](../status/platform.md#emergency-switches)
 
 The status information is color-coded for easier interpretation:
 - Running services are shown in green
@@ -58,6 +59,7 @@ Platform Version: 0.23.0
 Platform Block Height: 100
 Platform Peers: 3
 Platform Network: dash-local
+Emergency Switches: none flipped at block 100
 
 Node local_node_1
 Network: local
@@ -69,6 +71,7 @@ Platform Version: 0.23.0
 Platform Block Height: 100
 Platform Peers: 3
 Platform Network: dash-local
+Emergency Switches: none flipped at block 100
 ```
 
 ## Related Commands

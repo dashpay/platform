@@ -22,54 +22,59 @@ use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchStatus};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::time::Duration;
+use tokio::time::timeout;
 
 /// How long to wait for the node's gRPC server to accept the connection. The command runs
 /// inside `dashmate status`, which must answer quickly when Drive does not.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// How long to wait for the node's answer once connected.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the whole read may take, connecting included, up to the last byte of the answer.
+/// A server that sends the response headers and then stalls must not hold the command.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Where every emergency switch stands at the node's last committed block.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EmergencySwitchReport {
     /// The protocol version of that block.
-    pub protocol_version: u32,
+    protocol_version: u32,
     /// The height of that block.
-    pub block_height: u64,
+    block_height: u64,
     /// The time of that block, in milliseconds since the Unix epoch. `paused` is decided at
     /// this time.
-    pub block_time_ms: TimestampMillis,
+    block_time_ms: TimestampMillis,
     /// Every switch that exists at `protocol_version`, in id order.
-    pub switches: Vec<SwitchReport>,
+    switches: Vec<SwitchReport>,
 }
 
-/// Where one emergency switch stands.
+/// Where one emergency switch stands. Built only by [`EmergencySwitchReport::from_response`],
+/// so `id` is always `emergency_switch`'s.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SwitchReport {
     /// The switch's camelCase name.
-    pub emergency_switch: EmergencySwitch,
+    emergency_switch: EmergencySwitch,
     /// The switch's id.
-    pub id: u16,
+    id: u16,
     /// The evonodes that were not banned and had the switch flipped when a block last
     /// advanced it.
-    pub flipped_evonodes: u32,
+    flipped_evonodes: u32,
     /// The evonodes that were not banned at that block.
-    pub total_evonodes: u32,
+    total_evonodes: u32,
     /// How many of the pause tiers have fired; a fired tier never fires again.
-    pub pause_tiers_fired: u8,
+    pause_tiers_fired: u8,
     /// The block time the current or last pause ends at, in milliseconds. `None` when no pause
     /// ever fired.
-    pub paused_until_ms: Option<TimestampMillis>,
+    paused_until_ms: Option<TimestampMillis>,
     /// The time of the block that turned the feature off, in milliseconds. `None` while the
     /// feature is not off.
-    pub off_since_ms: Option<TimestampMillis>,
+    off_since_ms: Option<TimestampMillis>,
     /// Whether the feature is off for good.
-    pub off: bool,
-    /// Whether the feature is paused at the report's block time.
-    pub paused: bool,
+    off: bool,
+    /// Whether the feature is paused, and so resumes at `paused_until_ms`, at the report's
+    /// block time. False once the feature is off: off is latched, so a pause that had not
+    /// ended when the feature went off says nothing about when it resumes.
+    paused: bool,
 }
 
 impl SwitchReport {
@@ -87,7 +92,7 @@ impl SwitchReport {
             paused_until_ms: status.paused_until_ms(),
             off_since_ms: status.off_since_ms(),
             off: status.is_off(),
-            paused: status.is_paused_at(block_time_ms),
+            paused: !status.is_off() && status.is_paused_at(block_time_ms),
         }
     }
 }
@@ -102,10 +107,22 @@ impl EmergencySwitchReport {
     /// The report, or why it could not be made: the server did not answer in time, refused
     /// the query (it does before protocol version 16), or answered something malformed.
     pub async fn fetch(grpc_address: &str) -> Result<Self, String> {
+        // The endpoint's own request timeout ends when the response headers arrive; this bounds
+        // the whole read, the message and trailers included.
+        timeout(FETCH_TIMEOUT, Self::fetch_unbounded(grpc_address))
+            .await
+            .map_err(|_| {
+                format!(
+                    "the emergency switches were not read within {} s",
+                    FETCH_TIMEOUT.as_secs()
+                )
+            })?
+    }
+
+    async fn fetch_unbounded(grpc_address: &str) -> Result<Self, String> {
         let endpoint = Endpoint::from_shared(format!("http://{grpc_address}"))
             .map_err(|e| format!("invalid gRPC address {grpc_address}: {e}"))?
-            .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(REQUEST_TIMEOUT);
+            .connect_timeout(CONNECT_TIMEOUT);
         let channel = endpoint
             .connect()
             .await
@@ -139,9 +156,15 @@ impl EmergencySwitchReport {
         let metadata = response
             .metadata
             .ok_or("the emergency switches response has no metadata")?;
-        let Some(ResponseResult::Statuses(statuses)) = response.result else {
-            return Err("the emergency switches response carries no statuses".to_string());
-        };
+        let statuses =
+            match response.result {
+                Some(ResponseResult::Statuses(statuses)) => statuses,
+                Some(ResponseResult::Proof(_)) => return Err(
+                    "the emergency switches response carries a proof, not the statuses asked for"
+                        .to_string(),
+                ),
+                None => return Err("the emergency switches response carries no result".to_string()),
+            };
         let platform_version = PlatformVersion::get(metadata.protocol_version)
             .map_err(|e| format!("unknown protocol version: {e}"))?;
         let existing = EmergencySwitch::existing(platform_version).map_err(|e| e.to_string())?;
@@ -347,6 +370,38 @@ mod tests {
     }
 
     #[test]
+    fn should_not_call_an_off_switch_paused_while_its_last_pause_has_not_ended() {
+        let latest = PlatformVersion::latest();
+        let report = EmergencySwitchReport::from_response(response(
+            latest.protocol_version,
+            vec![status_proto(
+                EmergencySwitch::StopTransfersToCore,
+                Some(BLOCK_TIME_MS + 1_000),
+                Some(BLOCK_TIME_MS - 5),
+            )],
+        ))
+        .expect("expected a report");
+
+        let json = serde_json::to_value(&report).expect("serializes");
+        assert_eq!(json["switches"][0]["off"], true);
+        assert_eq!(json["switches"][0]["paused"], false);
+        // The pause's end stays in the report as what was stored.
+        assert_eq!(json["switches"][0]["pausedUntilMs"], BLOCK_TIME_MS + 1_000);
+    }
+
+    #[test]
+    fn should_refuse_more_pause_tiers_than_a_status_can_count() {
+        let latest = PlatformVersion::latest();
+        let mut status = status_proto(EmergencySwitch::StopTransfersToCore, None, None);
+        status.pause_tiers_fired = u32::from(u8::MAX) + 1;
+
+        let error =
+            EmergencySwitchReport::from_response(response(latest.protocol_version, vec![status]))
+                .expect_err("expected an error");
+        assert!(error.contains("pause tiers"), "{error}");
+    }
+
+    #[test]
     fn should_refuse_a_status_of_a_switch_that_does_not_exist() {
         let latest = PlatformVersion::latest();
         let count = EmergencySwitch::existing(latest)
@@ -382,7 +437,15 @@ mod tests {
         if let Some(ResponseVersion::V0(v0)) = proved.version.as_mut() {
             v0.result = Some(ResponseResult::Proof(Proof::default()));
         }
-        assert!(EmergencySwitchReport::from_response(proved).is_err());
+        let error = EmergencySwitchReport::from_response(proved).expect_err("a proof");
+        assert!(error.contains("proof"), "{error}");
+
+        let mut without_result = response(latest.protocol_version, vec![]);
+        if let Some(ResponseVersion::V0(v0)) = without_result.version.as_mut() {
+            v0.result = None;
+        }
+        let error = EmergencySwitchReport::from_response(without_result).expect_err("no result");
+        assert!(error.contains("no result"), "{error}");
 
         let mut without_metadata = response(latest.protocol_version, vec![]);
         if let Some(ResponseVersion::V0(v0)) = without_metadata.version.as_mut() {
