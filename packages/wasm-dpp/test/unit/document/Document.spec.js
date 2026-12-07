@@ -1,8 +1,11 @@
+const crypto = require('crypto');
 const generateRandomIdentifierAsync = require('../../../lib/test/utils/generateRandomIdentifierAsync');
+const getDataContractFixture = require('../../../lib/test/fixtures/getDataContractFixture');
 const { default: loadWasmDpp, DocumentCreateTransition } = require('../../..');
 const { getLatestProtocolVersion } = require('../../..');
 
 let DataContractFactory;
+let DocumentFactory;
 let PlatformValueError;
 let Identifier;
 let ExtendedDocument;
@@ -18,7 +21,7 @@ describe('Document', () => {
   // eslint-disable-next-line prefer-arrow-callback
   beforeEach(async function beforeEach() {
     ({
-      Identifier, DataContractFactory, ExtendedDocument, PlatformValueError,
+      Identifier, DataContractFactory, DocumentFactory, ExtendedDocument, PlatformValueError,
     } = await loadWasmDpp());
 
     const now = new Date().getTime();
@@ -113,6 +116,34 @@ describe('Document', () => {
     };
 
     document = new ExtendedDocument(rawDocument, dataContract);
+  });
+
+  describe('#getDataContract', () => {
+    it('should return the contract it was built with, written at its protocol version', async () => {
+      // Built at protocol version 1
+      expect(document.getDataContract().toBuffer()).to.deep.equal(dataContract.toBuffer());
+
+      // A factory at the latest version keeps the version of the contract it is given
+      const factory = new DocumentFactory(
+        getLatestProtocolVersion(),
+        { generate: () => crypto.randomBytes(32) },
+      );
+      const created = factory.create(dataContract, dataContract.getOwnerId(), 'test', { name: 'Cutie' });
+
+      expect(created.getDataContract().toBuffer()).to.deep.equal(dataContract.toBuffer());
+
+      // Built at the latest protocol version
+      const latestDataContract = await getDataContractFixture();
+      const latestDocument = new ExtendedDocument({
+        ...rawDocument,
+        $type: 'niceDocument',
+        $dataContractId: latestDataContract.getId(),
+        name: 'Cutie',
+      }, latestDataContract);
+
+      expect(latestDocument.getDataContract().toBuffer())
+        .to.deep.equal(latestDataContract.toBuffer());
+    });
   });
 
   describe('constructor', () => {

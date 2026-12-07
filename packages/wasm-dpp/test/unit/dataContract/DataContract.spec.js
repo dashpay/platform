@@ -17,8 +17,8 @@ describe('DataContract', () => {
   let schemaDefs;
 
   let DataContract;
+  let DashPlatformProtocol;
   let Identifier;
-  let getLatestProtocolVersion;
 
   const doubleSha256 = (bytes) => crypto.createHash('sha256')
     .update(crypto.createHash('sha256').update(bytes).digest())
@@ -26,7 +26,7 @@ describe('DataContract', () => {
 
   before(async () => {
     ({
-      DataContract, Identifier, getLatestProtocolVersion,
+      DataContract, DashPlatformProtocol, Identifier,
     } = await loadWasmDpp());
   });
 
@@ -302,39 +302,6 @@ describe('DataContract', () => {
       expect(result).to.be.instanceOf(Buffer);
       expect(result).to.have.lengthOf(236);
     });
-
-    it('should write a contract at the protocol version it was built at', async () => {
-      const latestDataContract = await getDataContractFixture();
-
-      expect(latestDataContract.toBuffer()).to.deep.equal(
-        latestDataContract.toBuffer(getLatestProtocolVersion()),
-      );
-    });
-
-    it('should throw if the protocol version given cannot carry the whole contract', async () => {
-      const latestDataContract = await getDataContractFixture();
-
-      expect(() => latestDataContract.toBuffer(1)).to.throw(
-        'the data contract cannot be written at protocol version 1 without losing part of it',
-      );
-    });
-
-    it('should write a contract at a later protocol version than it was built at', () => {
-      const result = dataContract.toBuffer(getLatestProtocolVersion());
-
-      expect(result).to.be.instanceOf(Buffer);
-      expect(result).to.not.deep.equal(dataContract.toBuffer());
-    });
-
-    it('should throw if a config set later does not fit the protocol version the contract was built at', async () => {
-      const latestDataContract = await getDataContractFixture();
-      dataContract.setConfig(latestDataContract.getConfig());
-
-      expect(() => dataContract.toBuffer()).to.throw(
-        'the data contract cannot be written at protocol version 1 without losing part of it',
-      );
-      expect(dataContract.toBuffer(getLatestProtocolVersion())).to.be.instanceOf(Buffer);
-    });
   });
 
   describe('#hash', () => {
@@ -345,21 +312,30 @@ describe('DataContract', () => {
       expect(Buffer.from(wasmResult)).to.deep.equal(doubleSha256(dataContract.toBuffer()));
     });
 
-    it('should hash a contract at the protocol version it was built at', async () => {
+    it('should hash the bytes of a contract built at the latest protocol version', async () => {
       const latestDataContract = await getDataContractFixture();
 
       const result = latestDataContract.hash();
 
-      expect(result).to.deep.equal(latestDataContract.hash(getLatestProtocolVersion()));
       expect(Buffer.from(result)).to.deep.equal(doubleSha256(latestDataContract.toBuffer()));
     });
+  });
 
-    it('should throw if the protocol version given cannot carry the whole contract', async () => {
+  describe('#setConfig at the contract protocol version', () => {
+    it('should keep a later config to what the contract protocol version writes', async () => {
       const latestDataContract = await getDataContractFixture();
 
-      expect(() => latestDataContract.hash(1)).to.throw(
-        'the data contract cannot be written at protocol version 1 without losing part of it',
-      );
+      dataContract.setConfig(latestDataContract.getConfig());
+
+      const config = dataContract.getConfig();
+      expect(config.$formatVersion).to.equal('0');
+      expect(config.keepsHistory).to.be.true();
+      expect(config).to.not.have.property('sizedIntegerTypes');
+
+      const dpp = new DashPlatformProtocol({ generate: () => crypto.randomBytes(32) }, 1);
+      const result = await dpp.dataContract.createFromBuffer(dataContract.toBuffer());
+
+      expect(result.toObject()).to.deep.equal(dataContract.toObject());
     });
   });
 

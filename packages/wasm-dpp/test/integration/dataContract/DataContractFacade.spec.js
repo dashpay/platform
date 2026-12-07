@@ -8,7 +8,7 @@ const { default: loadWasmDpp } = require('../../..');
 let {
   DashPlatformProtocol, DataContract, ValidationResult,
   DataContractFactory, DataContractCreateTransition, DataContractUpdateTransition,
-  getLatestProtocolVersion,
+  getLatestProtocolVersion, JsonSchemaError,
 } = require('../../..');
 
 describe('DataContractFacade', () => {
@@ -22,6 +22,7 @@ describe('DataContractFacade', () => {
     ({
       DashPlatformProtocol, DataContract, ValidationResult, DataContractFactory,
       DataContractCreateTransition, DataContractUpdateTransition, getLatestProtocolVersion,
+      JsonSchemaError,
     } = await loadWasmDpp());
   });
 
@@ -66,6 +67,44 @@ describe('DataContractFacade', () => {
       expect(result).to.be.an.instanceOf(DataContract);
 
       expect(result.toObject()).to.deep.equal(dataContract.toObject());
+    });
+
+    it('should create DataContract from plain object at the protocol version of the facade', async () => {
+      // `toObject` writes format version 1, which protocol version 1 reads too
+      const result = await dpp.dataContract.createFromObject(rawDataContract);
+
+      // The bytes open with the format version: 0 at protocol version 1, 1 at the latest
+      expect(result.toBuffer()[0]).to.equal(0);
+
+      const restored = await dpp.dataContract.createFromBuffer(result.toBuffer());
+
+      expect(restored.toObject()).to.deep.equal(result.toObject());
+
+      const latestDpp = new DashPlatformProtocol(
+        { generate: () => crypto.randomBytes(32) },
+        getLatestProtocolVersion(),
+      );
+      const latestResult = await latestDpp.dataContract.createFromObject(rawDataContract);
+
+      expect(latestResult.toBuffer()[0]).to.equal(1);
+    });
+
+    it('should validate the plain object unless "skipValidation" is set', async () => {
+      rawDataContract.documentSchemas.niceDocument.properties.name.unknownKeyword = true;
+
+      try {
+        await dpp.dataContract.createFromObject(rawDataContract);
+        expect.fail('should refuse an invalid data contract');
+      } catch (e) {
+        expect(e).to.be.an.instanceOf(JsonSchemaError);
+      }
+
+      const result = await dpp.dataContract.createFromObject(
+        rawDataContract,
+        { skipValidation: true },
+      );
+
+      expect(result).to.be.an.instanceOf(DataContract);
     });
   });
 

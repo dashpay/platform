@@ -101,7 +101,10 @@ impl DocumentFactoryWASM {
             )
             .with_js_error()?;
 
-        Ok(extended_document.into())
+        Ok(ExtendedDocumentWasm::from_extended_document(
+            extended_document,
+            data_contract.platform_version(),
+        ))
     }
 
     #[wasm_bindgen(js_name=createStateTransition)]
@@ -276,7 +279,12 @@ impl DocumentFactoryWASM {
                 &data_contract.to_owned().into(),
                 platform_version,
             )
-            .map(|document| document.into())
+            .map(|document| {
+                ExtendedDocumentWasm::from_extended_document(
+                    document,
+                    data_contract.platform_version(),
+                )
+            })
             .with_js_error()
     }
 }

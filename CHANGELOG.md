@@ -9,6 +9,16 @@
   moved into that task, so the method now requires
   `P: OrchardProver + Copy + Send + 'static`: pass `&CachedOrchardProver`
   instead of a borrowed, non-`'static` prover.
+- **@dashevo/wasm-dpp:** `DataContract.toBuffer()` and `hash()` serialize at
+  the protocol version the contract was built or read at. Before, they always
+  serialized at protocol version 1, which dropped what version 1 cannot hold,
+  such as `sizedIntegerTypes`, tokens, groups, keywords and description. Bytes
+  and hashes of contracts built at later versions change; to get a contract's
+  bytes at another version, read it with a `DashPlatformProtocol` at that
+  version. `DataContractFacade.createFromObject` now validates unless
+  `skipValidation` is set, and parses at the facade's protocol version, and
+  `DataContract.setConfig` parses the config at the contract's protocol
+  version.
 
 ### [5.1.1](https://github.com/dashpay/platform/compare/v5.1.0...v5.1.1) (2026-11-27)
 

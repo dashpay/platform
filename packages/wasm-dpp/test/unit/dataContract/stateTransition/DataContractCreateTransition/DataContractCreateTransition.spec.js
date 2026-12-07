@@ -1,6 +1,6 @@
 const getDataContractFixture = require('../../../../../lib/test/fixtures/getDataContractFixture');
 const { default: loadWasmDpp } = require('../../../../..');
-const { StateTransitionTypes, getLatestProtocolVersion } = require('../../../../..');
+const { StateTransitionTypes } = require('../../../../..');
 
 describe('DataContractCreateTransition', () => {
   let stateTransition;
@@ -51,19 +51,6 @@ describe('DataContractCreateTransition', () => {
       const result = stateTransition.getDataContract(1);
 
       expect(result.toObject()).to.deep.equal(dataContract.toObject());
-    });
-
-    it('should return Data Contract written at the protocol version it was read at', () => {
-      const latestDataContract = stateTransition.getDataContract();
-
-      expect(latestDataContract.toBuffer()).to.deep.equal(
-        latestDataContract.toBuffer(getLatestProtocolVersion()),
-      );
-
-      // Read at protocol version 1, whose config cannot carry `sizedIntegerTypes`
-      expect(() => stateTransition.getDataContract(1).toBuffer()).to.throw(
-        'the data contract cannot be written at protocol version 1 without losing part of it',
-      );
     });
   });
 

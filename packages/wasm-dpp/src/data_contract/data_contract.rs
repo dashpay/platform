@@ -18,10 +18,7 @@ use dpp::data_contract::created_data_contract::CreatedDataContract;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::prelude::IdentityNonce;
-use dpp::serialization::{
-    PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted,
-    PlatformSerializableWithPlatformVersion,
-};
+use dpp::serialization::PlatformSerializableWithPlatformVersion;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 
@@ -39,8 +36,7 @@ pub struct DataContractWasm {
     inner: DataContract,
     identity_nonce: Option<IdentityNonce>,
     /// The protocol version the binding built or read the contract at, which `toBuffer` and
-    /// `hash` write it at unless given another: the format and config of an earlier version
-    /// may not carry everything the contract holds.
+    /// `hash` write it at: the bytes a node at that version writes for it.
     platform_version: &'static PlatformVersion,
 }
 
@@ -71,66 +67,9 @@ impl DataContractWasm {
         }
     }
 
-    /// The contract's bytes at `platform_version`, refused where reading them back at that
-    /// version gives another contract: an earlier version's format or config does not carry
-    /// everything a later one holds (protocol version 1 has no tokens, groups, keywords,
-    /// description or `sizedIntegerTypes`), and the bytes would silently be another
-    /// contract's.
-    ///
-    /// The contract and the one read back are compared as the latest protocol version writes
-    /// them, which carries everything either holds. Compared as they are (`==`), a contract
-    /// written at a later version than it was built at would be refused for nothing: it is
-    /// read back in that version's structure, with its document types built at that version.
-    fn serialize_without_loss(
-        &self,
-        platform_version: &PlatformVersion,
-    ) -> Result<Vec<u8>, JsValue> {
-        let bytes = self
-            .inner
-            .serialize_to_bytes_with_platform_version(platform_version)
-            .with_js_error()?;
-        // The binding wrote these bytes itself: they are read without validation, for what
-        // they carry
-        let read_back =
-            DataContract::versioned_deserialize_trusted(&bytes, false, platform_version)
-                .with_js_error()?;
-        let latest = PlatformVersion::latest();
-        let read_back_whole = read_back
-            .serialize_to_bytes_with_platform_version(latest)
-            .with_js_error()?;
-        let carried_whole = if platform_version.protocol_version == latest.protocol_version {
-            read_back_whole == bytes
-        } else {
-            read_back_whole
-                == self
-                    .inner
-                    .serialize_to_bytes_with_platform_version(latest)
-                    .with_js_error()?
-        };
-        if !carried_whole {
-            return Err(JsError::new(&format!(
-                "the data contract cannot be written at protocol version {} without losing \
-                 part of it: its bytes at that version read back as another contract. Pass a \
-                 later protocol version (the latest is {})",
-                platform_version.protocol_version, latest.protocol_version
-            ))
-            .into());
-        }
-        Ok(bytes)
-    }
-
-    /// The protocol version given to `toBuffer` or `hash`, else the one the contract was
-    /// built or read at.
-    fn platform_version_or_recorded(
-        &self,
-        protocol_version: Option<u32>,
-    ) -> Result<&'static PlatformVersion, JsValue> {
-        match protocol_version {
-            Some(protocol_version) => PlatformVersion::get(protocol_version)
-                .map_err(ProtocolError::PlatformVersionError)
-                .with_js_error(),
-            None => Ok(self.platform_version),
-        }
+    /// The protocol version the binding built or read the contract at.
+    pub(crate) fn platform_version(&self) -> &'static PlatformVersion {
+        self.platform_version
     }
 }
 
@@ -430,10 +369,10 @@ impl DataContractWasm {
     pub fn set_config(&mut self, config: JsValue) -> Result<(), JsValue> {
         let value = config.with_serde_to_platform_value()?;
 
-        let platform_version = PlatformVersion::latest();
-
+        // The config the contract's own version parses, so the contract never holds one its
+        // version cannot write
         let data_contract_config =
-            DataContractConfig::from_value(value, platform_version).with_js_error()?;
+            DataContractConfig::from_value(value, self.platform_version).with_js_error()?;
 
         self.inner.set_config(data_contract_config);
 
@@ -449,28 +388,23 @@ impl DataContractWasm {
         with_js_error!(json.serialize(&serializer))
     }
 
-    /// The contract's bytes at `protocolVersion`, by default the protocol version it was
-    /// built or read at. Throws where that version cannot carry everything the contract
-    /// holds.
+    /// The contract's bytes at the protocol version it was built or read at, as a node at
+    /// that version writes them.
     #[wasm_bindgen(js_name=toBuffer)]
-    pub fn to_buffer(&self, protocol_version: Option<u32>) -> Result<Buffer, JsValue> {
-        let platform_version = self.platform_version_or_recorded(protocol_version)?;
-
-        let bytes = self.serialize_without_loss(platform_version)?;
+    pub fn to_buffer(&self) -> Result<Buffer, JsValue> {
+        let bytes = self
+            .inner
+            .serialize_to_bytes_with_platform_version(self.platform_version)
+            .with_js_error()?;
 
         Ok(Buffer::from_bytes(&bytes))
     }
 
-    /// The double SHA-256 of the contract's bytes at `protocolVersion`, by default the
-    /// protocol version it was built or read at. Throws where that version cannot carry
-    /// everything the contract holds.
+    /// The double SHA-256 of the contract's bytes at the protocol version it was built or
+    /// read at.
     #[wasm_bindgen(js_name=hash)]
-    pub fn hash(&self, protocol_version: Option<u32>) -> Result<Vec<u8>, JsValue> {
-        let platform_version = self.platform_version_or_recorded(protocol_version)?;
-
-        self.serialize_without_loss(platform_version)?;
-
-        self.inner.hash(platform_version).with_js_error()
+    pub fn hash(&self) -> Result<Vec<u8>, JsValue> {
+        self.inner.hash(self.platform_version).with_js_error()
     }
 
     // #[wasm_bindgen(js_name=from)]

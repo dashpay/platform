@@ -2,8 +2,10 @@ use std::convert::TryFrom;
 
 use dpp::data_contract::created_data_contract::CreatedDataContract;
 
-use dpp::data_contract::DataContractFacade;
+use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+use dpp::data_contract::{DataContract, DataContractFacade};
 use dpp::identifier::Identifier;
+use dpp::serialization::ValueConvertible;
 
 use crate::data_contract::state_transition::DataContractCreateTransitionWasm;
 use crate::data_contract::state_transition::DataContractUpdateTransitionWasm;
@@ -91,15 +93,26 @@ impl DataContractFacadeWasm {
             false
         };
 
-        self.facade
-            .create_from_object(
-                js_raw_data_contract.with_serde_to_platform_value()?,
-                skip_validation,
-            )
-            .map(|data_contract| {
-                DataContractWasm::from_data_contract(data_contract, self.platform_version)
-            })
-            .map_err(from_protocol_error)
+        // Built here at the facade's version, validated unless `skipValidation` is set, rather
+        // than through rs-dpp's factory, which reads `skip_validation` as `full_validation`
+        // and, without validation, parses at the process's current version. The object is
+        // read in the format it names (`toObject` writes format version 1 at every protocol
+        // version), which `DataContract::from_value` does not take at protocol versions 1 to 8
+        let serialization_format = DataContractInSerializationFormat::from_object(
+            js_raw_data_contract.with_serde_to_platform_value()?,
+        )
+        .map_err(from_protocol_error)?;
+
+        DataContract::try_from_platform_versioned(
+            serialization_format,
+            !skip_validation,
+            &mut vec![],
+            self.platform_version,
+        )
+        .map(|data_contract| {
+            DataContractWasm::from_data_contract(data_contract, self.platform_version)
+        })
+        .map_err(from_protocol_error)
     }
 
     /// Create Data Contract from buffer
