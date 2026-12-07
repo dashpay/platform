@@ -1,8 +1,10 @@
 use crate::identity::SecurityLevel::{CRITICAL, HIGH, MEDIUM};
 use crate::identity::{KeyID, Purpose, SecurityLevel};
 use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
-use crate::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
-use crate::state_transition::batch_transition::resolvers::v0::BatchTransitionResolversV0;
+use crate::state_transition::batch_transition::batched_transition::token_transition_action_type::{
+    TokenTransitionActionType, TokenTransitionActionTypeGetter,
+};
+use crate::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use crate::state_transition::batch_transition::BatchTransitionV1;
 use crate::state_transition::StateTransitionIdentitySigned;
 
@@ -12,9 +14,9 @@ impl BatchTransitionV1 {
     /// batch: several transitions, a document transition, or none. A TRANSFER key may sign a
     /// lone token transfer or claim; every other batch takes AUTHENTICATION only.
     ///
-    /// The answer [`StateTransitionIdentitySigned::purpose_requirement`] gives for a batch not
-    /// built yet, so a client choosing a key applies the rule consensus does. Consensus does
-    /// not call this; a parity test keeps the two in step.
+    /// Consensus: [`StateTransitionIdentitySigned::purpose_requirement`] answers from this, so a
+    /// client choosing a key before the batch is built applies the same rule. Changing an
+    /// answer here changes consensus for every protocol version that takes a version 1 batch.
     pub fn signing_key_purposes(
         lone_token_action: Option<TokenTransitionActionType>,
     ) -> &'static [Purpose] {
@@ -66,16 +68,13 @@ impl StateTransitionIdentitySigned for BatchTransitionV1 {
     }
 
     fn purpose_requirement(&self) -> Vec<Purpose> {
-        if self.transitions_len() == 1 {
-            if let Some(first) = self.first_transition() {
-                if first.as_transition_token_claim().is_some()
-                    || first.as_transition_token_transfer().is_some()
-                {
-                    return vec![Purpose::AUTHENTICATION, Purpose::TRANSFER];
-                }
-            }
-        }
-
-        vec![Purpose::AUTHENTICATION]
+        // Edited in place in a shipped generation: only `TokenTransition::Transfer` and `::Claim`
+        // have the `Transfer` and `Claim` action types, so this gives every batch the answer the
+        // shipped body did (`should_keep_v1_purpose_requirement_as_shipped_for_every_batch`).
+        let lone_token_action = match (self.transitions_len(), self.first_transition()) {
+            (1, Some(BatchedTransitionRef::Token(token))) => Some(token.action_type()),
+            _ => None,
+        };
+        Self::signing_key_purposes(lone_token_action).to_vec()
     }
 }

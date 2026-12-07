@@ -825,53 +825,64 @@ mod batch_transition_tests {
         );
     }
 
-    /// `purpose_requirement` (consensus, protocol 9 onwards) and `signing_key_purposes` (the
-    /// wallet's pre-build rule) are separate code; they must agree on every batch shape: each
-    /// token action and document action alone, several transitions, and none.
+    /// The version 1 `purpose_requirement` body consensus shipped with (protocol 9 onwards),
+    /// frozen: the version that answers from `signing_key_purposes` must give every batch the
+    /// same purposes in the same order.
+    fn shipped_v1_purpose_requirement(batch: &BatchTransitionV1) -> Vec<Purpose> {
+        if batch.transitions_len() == 1 {
+            if let Some(first) = batch.first_transition() {
+                if first.as_transition_token_claim().is_some()
+                    || first.as_transition_token_transfer().is_some()
+                {
+                    return vec![Purpose::AUTHENTICATION, Purpose::TRANSFER];
+                }
+            }
+        }
+
+        vec![Purpose::AUTHENTICATION]
+    }
+
+    /// Every batch shape: each token action and document action alone, two tokens, a token and
+    /// a document either way round, and none.
     #[test]
-    fn should_agree_v1_purpose_requirement_with_signing_key_purposes_for_every_batch() {
+    fn should_keep_v1_purpose_requirement_as_shipped_for_every_batch() {
         use crate::identity::identity_public_key::contract_bounds::batched_transition_tests::{
             documents, tokens,
         };
         use crate::state_transition::StateTransitionIdentitySigned;
 
-        let mut cases: Vec<(Vec<BatchedTransition>, Option<TokenTransitionActionType>)> = tokens()
+        let mut cases: Vec<Vec<BatchedTransition>> = tokens()
             .into_iter()
-            .map(|token| {
-                let action = token.action_type();
-                (vec![BatchedTransition::Token(token)], Some(action))
-            })
+            .map(|token| vec![BatchedTransition::Token(token)])
             .collect();
         assert_eq!(cases.len(), 18);
         cases.extend(
             documents()
                 .into_iter()
-                .map(|document| (vec![BatchedTransition::Document(document)], None)),
+                .map(|document| vec![BatchedTransition::Document(document)]),
         );
-        cases.push((vec![], None));
+        cases.push(vec![]);
         for token in tokens() {
-            cases.push((
-                vec![
-                    BatchedTransition::Token(token.clone()),
-                    BatchedTransition::Token(token.clone()),
-                ],
-                None,
-            ));
-            cases.push((
-                vec![
-                    BatchedTransition::Token(token),
-                    BatchedTransition::Document(make_delete_transition(2)),
-                ],
-                None,
-            ));
+            cases.push(vec![
+                BatchedTransition::Token(token.clone()),
+                BatchedTransition::Token(token.clone()),
+            ]);
+            cases.push(vec![
+                BatchedTransition::Token(token.clone()),
+                BatchedTransition::Document(make_delete_transition(2)),
+            ]);
+            cases.push(vec![
+                BatchedTransition::Document(make_delete_transition(2)),
+                BatchedTransition::Token(token),
+            ]);
         }
 
-        for (transitions, lone_token_action) in cases {
-            let description = format!("{transitions:?}");
+        for transitions in cases {
+            let batch = make_batch_v1(transitions);
             assert_eq!(
-                make_batch_v1(transitions).purpose_requirement(),
-                BatchTransitionV1::signing_key_purposes(lone_token_action).to_vec(),
-                "{description}"
+                batch.purpose_requirement(),
+                shipped_v1_purpose_requirement(&batch),
+                "{batch:?}"
             );
         }
     }
