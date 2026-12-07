@@ -13,7 +13,7 @@ import graceful from 'node-graceful';
 import semver from 'semver';
 
 import {
-  DASHMATE_VERSION, NETWORK_LOCAL, NETWORK_MAINNET, NETWORK_TESTNET, OUTPUT_FORMATS,
+  DASHMATE_VERSION, NETWORK_LOCAL, NETWORK_MAINNET, NETWORK_TESTNET, OUTPUT_FORMATS, SSL_PROVIDERS,
 } from '../constants.js';
 import ConfigBaseCommand from '../oclif/command/ConfigBaseCommand.js';
 import MuteOneLineError from '../oclif/errors/MuteOneLineError.js';
@@ -34,6 +34,9 @@ import quoteShellArgument from '../util/quoteShellArgument.js';
 import { INSTALL_METHODS } from '../update/detectInstallMethod.js';
 import restartUpdatedNode, { probeUpdatedNode } from '../update/restartUpdatedNode.js';
 import { CANDIDATE_STATE } from '../update/resolveUpdateCandidate.js';
+import {
+  ACTIVATION_REASON, probeHelperRestarted, readHelperImageVersion,
+} from '../update/probeActivationState.js';
 
 const APPLY_COMMAND = 'dashmate update --apply';
 
@@ -721,6 +724,74 @@ export default class UpdateCommand extends ConfigBaseCommand {
     });
   }
 
+  /**
+   * Say that the node still runs services an earlier dashmate started, when
+   * this run does not apply the update.
+   *
+   * The helper runs the dashmate that started the node, and refuses to renew
+   * the gateway certificate once a newer dashmate has saved the configuration -
+   * which this one has, on reading it. Nothing else here says so: the renewal
+   * record describes a failed attempt only until a certificate overtakes it.
+   * The running helper's own image is what is read, so a certificate repaired
+   * by hand cannot hide it.
+   *
+   * Only a helper whose version is known to be older is reported. A newer one
+   * is not a node to apply this dashmate over, since the restart would take it
+   * back to older services; one that cannot be read, is built locally or is not
+   * running is left to doctor. Nothing here fails the update.
+   *
+   * @param {Config} config
+   * @param {Object} options
+   * @param {Docker} options.docker
+   * @param {DockerCompose} options.dockerCompose
+   * @param {boolean} options.isGated - the certificate is enforced on this node
+   * @param {boolean} options.isCertificateUnresolved
+   * @return {Promise<void>}
+   */
+  async reportOutdatedHelper(config, {
+    docker, dockerCompose, isGated, isCertificateUnresolved,
+  }) {
+    // A local network is not restarted by --apply, so there is nothing to offer.
+    if (config.get('network') === NETWORK_LOCAL) {
+      return;
+    }
+
+    const helper = await probeHelperRestarted(config, { dockerCompose, docker });
+
+    if (helper.reason !== ACTIVATION_REASON.HELPER_IMAGE_MISMATCH) {
+      return;
+    }
+
+    const running = readHelperImageVersion(helper.runningImage);
+
+    if (running === null || semver.valid(DASHMATE_VERSION) === null
+      || !semver.lt(running, DASHMATE_VERSION)) {
+      return;
+    }
+
+    const isRenewalManaged = isGated
+      && config.get('platform.enable') === true
+      && config.get('platform.gateway.ssl.enabled') === true
+      && [SSL_PROVIDERS.ZEROSSL, SSL_PROVIDERS.LETSENCRYPT]
+        .includes(config.get('platform.gateway.ssl.provider'));
+
+    const state = isRenewalManaged
+      ? `, and its helper cannot renew the gateway certificate until it runs dashmate ${DASHMATE_VERSION}`
+      : `, not dashmate ${DASHMATE_VERSION}`;
+
+    // The restart reloads the gateway from the files on disk, and with images
+    // missing it has nothing new to start.
+    let apply = 'Apply it with a DKG-safe restart';
+    if (this.pullError) {
+      apply = 'Once the images pull, apply it with a DKG-safe restart';
+    } else if (isCertificateUnresolved) {
+      apply = 'Once the certificate above is repaired, apply it with a DKG-safe restart';
+    }
+
+    process.stderr.write(`Node ${config.getName()} still runs services started by dashmate`
+      + ` ${running}${state}. ${apply}:\n    ${formatApplyCommand(config.getName())}\n\n`);
+  }
+
   async updateNodeSoftware(config, {
     flags, docker, updateNode, checkGatewayCertificate, gatewayCertificateTask, dockerCompose,
     renewalRecordRepository, assertPlatformCanStart, getConfigProfiles, interactive,
@@ -1001,6 +1072,12 @@ export default class UpdateCommand extends ConfigBaseCommand {
 
       return;
     }
+
+    // Before either failure is raised, so a muted certificate error cannot
+    // swallow it.
+    await this.reportOutdatedHelper(config, {
+      docker, dockerCompose, isGated, isCertificateUnresolved: unresolved !== undefined,
+    });
 
     // A pull that fetched nothing is what this command exists to do, so it
     // outranks the certificate: the caller has to see a non-zero exit and the

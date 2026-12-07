@@ -275,7 +275,10 @@ describe('Update command', () => {
           exitCode: process.exitCode,
         }).to.deep.equal(JSON.parse(fs.readFileSync(fixture, 'utf8')));
         expect(interactive).to.equal(false);
-        expect(probe).not.to.have.been.called();
+        // No update offer is probed for. The one listing is the helper's own,
+        // which reports a node still running an earlier dashmate's services.
+        expect(probe.getCalls().map(({ args }) => args[1]))
+          .to.deep.equal([{ filterServiceNames: 'dashmate_helper' }]);
         expect(resolve).not.to.have.been.called();
         expect(spawn).not.to.have.been.called();
       });
@@ -1082,7 +1085,10 @@ describe('Update command', () => {
         expect(updater.ensureRootAccess).not.to.have.been.called();
         expect(updater.refreshAptLists).not.to.have.been.called();
         expect(updater.upgradePackage).not.to.have.been.called();
-        expect(dockerCompose.getContainersList).to.have.been.calledOnce();
+        // The offer is probed for once. Declining it is followed by the
+        // helper's own listing, which says when the node still needs the restart.
+        expect(dockerCompose.getContainersList.getCalls().map(({ args }) => args[1]))
+          .to.deep.equal([{ all: true }, { filterServiceNames: 'dashmate_helper' }]);
         expect(updateNode).to.have.been.calledOnce();
         expect(spawn).not.to.have.been.called();
       });
@@ -2207,6 +2213,112 @@ describe('Update command', () => {
       await runUnresolved({ updateNode: updateNodeFactory(mockGetServicesList, mockDocker) });
 
       expect(stderr).to.contain('1 of 2 failed');
+    });
+  });
+
+  // The helper runs the dashmate that started the node, and refuses to renew
+  // once a newer dashmate has saved the configuration - which this one does on
+  // its first read. Nothing else in a run that does not apply the update says
+  // so: the renewal record only describes a failed attempt, and a certificate
+  // repaired by hand stops it applying. On Let's Encrypt's six-day certificates
+  // the node is dark within days.
+  describe('a node whose helper runs an earlier dashmate', () => {
+    const helperOn = (version) => [{
+      Service: 'dashmate_helper',
+      State: 'running',
+      ID: 'helper-container',
+      Image: DASHMATE_HELPER_DOCKER_IMAGE.replace(/:[^:/]+$/, `:${version}`),
+    }];
+
+    beforeEach(function beforeEach() {
+      config.set('platform.gateway.ssl.enabled', true);
+      config.set('platform.gateway.ssl.provider', 'letsencrypt');
+      dockerCompose.getContainersList = this.sinon.stub().resolves(helperOn('5.0.0'));
+    });
+
+    const update = (options = {}) => runUpdate({
+      flags: { 'non-interactive': true },
+      ...options,
+    });
+
+    it('should say the helper cannot renew until the node runs this dashmate', async () => {
+      await update();
+
+      expect(stderr).to.contain(`Node ${config.getName()} still runs services started by dashmate`
+        + ` 5.0.0, and its helper cannot renew the gateway certificate until it runs dashmate`
+        + ` ${DASHMATE_VERSION}.`);
+      expect(stderr).to.contain('Apply it with a DKG-safe restart:\n    dashmate update --apply --config base');
+      expect(process.exitCode).to.equal(0);
+    });
+
+    // An unresolved certificate ends the run in a muted error, which must not
+    // swallow the notice - and the restart has to wait for the repair, or it
+    // reloads the gateway onto the broken files.
+    it('should still say it, after the repair, when the certificate is unresolved', async () => {
+      const verdict = invalidVerdict();
+
+      const error = await update({
+        checkGatewayCertificate: () => verdict,
+        gatewayCertificateTask: () => async (ctx) => {
+          ctx.certificate = verdict;
+          throw new CertificateUnresolvedError(verdict);
+        },
+      }).catch((e) => e);
+
+      expect(error).to.be.an.instanceOf(MuteOneLineError);
+      expect(stderr).to.contain('still runs services started by dashmate 5.0.0');
+      expect(stderr).to.contain('Once the certificate above is repaired, apply it with a DKG-safe'
+        + ' restart:');
+    });
+
+    // A node with nothing to renew is still behind, but the certificate is no
+    // reason to hurry it.
+    it('should not mention the certificate for a node whose gateway it does not manage', async () => {
+      config.set('platform.enable', false);
+
+      await update();
+
+      expect(stderr).to.contain('still runs services started by dashmate 5.0.0');
+      expect(stderr).to.not.contain('cannot renew');
+    });
+
+    // A newer helper is not one to apply this dashmate over: the restart would
+    // take the node back to older services.
+    [
+      ['a newer dashmate', () => helperOn('99.0.0')],
+      ['no running helper', () => []],
+      ['a locally built helper', () => [{
+        Service: 'dashmate_helper', State: 'running', ID: 'helper-container', Image: 'dashmate-helper:local',
+      }]],
+      ['this dashmate', () => [{
+        Service: 'dashmate_helper', State: 'running', ID: 'helper-container', Image: DASHMATE_HELPER_DOCKER_IMAGE,
+      }]],
+    ].forEach(([name, containers]) => {
+      it(`should say nothing for ${name}`, async () => {
+        dockerCompose.getContainersList.resolves(containers());
+
+        await update();
+
+        expect(stderr).to.not.contain('still runs services started by');
+      });
+    });
+
+    it('should not ask on a local network, which update --apply does not restart', async () => {
+      config.set('network', 'local');
+
+      await update();
+
+      expect(dockerCompose.getContainersList).to.not.have.been.called();
+      expect(stderr).to.not.contain('still runs services started by');
+    });
+
+    it('should never fail the update over a helper it could not read', async () => {
+      dockerCompose.getContainersList.rejects(new Error('permission denied'));
+
+      await update();
+
+      expect(stderr).to.not.contain('still runs services started by');
+      expect(process.exitCode).to.equal(0);
     });
   });
 
