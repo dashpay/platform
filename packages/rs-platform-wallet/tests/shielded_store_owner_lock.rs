@@ -39,7 +39,7 @@ fn assert_already_open<T>(result: Result<T, FileShieldedStoreError>, path: &Path
     }
 }
 
-/// Run in a child process by `another_process_cannot_open_a_live_store`;
+/// Run in a child process by `should_refuse_another_process_opening_a_live_store`;
 /// a no-op otherwise.
 #[test]
 fn store_lock_probe_child() {
@@ -55,7 +55,7 @@ fn store_lock_probe_child() {
 }
 
 #[test]
-fn another_process_cannot_open_a_live_store() {
+fn should_refuse_another_process_opening_a_live_store() {
     let path = temp_store_path();
     let probe = |expect: &str| {
         let output = std::process::Command::new(std::env::current_exe().unwrap())

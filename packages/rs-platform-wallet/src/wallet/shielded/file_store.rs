@@ -14,7 +14,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as StdError;
 use std::fmt;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::ops::{Deref, DerefMut};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -233,7 +236,7 @@ pub struct FileBackedShieldedStore {
     /// in `subwallets` are per instance, and a second store on the file would
     /// not see them. `None` only for a test's file view. The last field, so it
     /// is released after both connections close.
-    _owner_lock: Option<std::fs::File>,
+    _owner_lock: Option<File>,
 }
 
 /// The private contact request association a saved record carries.
@@ -664,7 +667,7 @@ impl FileBackedShieldedStore {
 
     fn open_canonical(
         path: PathBuf,
-        owner_lock: Option<std::fs::File>,
+        owner_lock: Option<File>,
         max_checkpoints: usize,
     ) -> Result<Self, FileShieldedStoreError> {
         let conn = Self::open_tuned_connection(&path)?;
@@ -836,7 +839,7 @@ impl FileBackedShieldedStore {
             ))
         })?;
         let path = parent.join(name);
-        match std::fs::symlink_metadata(&path) {
+        match fs::symlink_metadata(&path) {
             Ok(meta) if meta.file_type().is_symlink() => {
                 Err(FileShieldedStoreError::DatabasePathIsSymlink {
                     path: requested.to_path_buf(),
@@ -855,13 +858,13 @@ impl FileBackedShieldedStore {
     /// `path` is the canonical store path. A refusal names `requested`, the
     /// path the caller gave. The SQLite file itself is never locked here, so
     /// SQLite's own locking is untouched.
-    fn lock_owner(path: &Path, requested: &Path) -> Result<std::fs::File, FileShieldedStoreError> {
+    fn lock_owner(path: &Path, requested: &Path) -> Result<File, FileShieldedStoreError> {
         let mut lock_path = path.as_os_str().to_owned();
         lock_path.push(".lock");
-        let mut options = std::fs::OpenOptions::new();
+        let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.mode(0o600);
         let lock = options.open(&lock_path).map_err(|e| {
             FileShieldedStoreError::Storage(format!(
                 "open store lock {}: {e}",
@@ -870,10 +873,10 @@ impl FileBackedShieldedStore {
         })?;
         match lock.try_lock() {
             Ok(()) => Ok(lock),
-            Err(std::fs::TryLockError::WouldBlock) => Err(FileShieldedStoreError::AlreadyOpen {
+            Err(TryLockError::WouldBlock) => Err(FileShieldedStoreError::AlreadyOpen {
                 path: requested.to_path_buf(),
             }),
-            Err(std::fs::TryLockError::Error(e)) => Err(FileShieldedStoreError::Storage(format!(
+            Err(TryLockError::Error(e)) => Err(FileShieldedStoreError::Storage(format!(
                 "lock store {}: {e}",
                 Path::new(&lock_path).display()
             ))),
@@ -4263,7 +4266,7 @@ mod tests {
     /// user cannot hold its lock and keep the wallet out.
     #[test]
     #[cfg(unix)]
-    fn the_lock_file_is_private_to_its_owner() {
+    fn should_create_the_lock_file_private_to_its_owner() {
         use std::os::unix::fs::PermissionsExt;
         let path = temp_tree_path("store_lock_mode");
         let store = FileBackedShieldedStore::open_path(&path, 100).expect("open");
@@ -4283,7 +4286,7 @@ mod tests {
     /// it is refused while the first lives, and the file opens again once
     /// the first is dropped, with the reservation its saved record carries.
     #[test]
-    fn a_second_open_of_a_live_store_is_refused() {
+    fn should_refuse_a_second_open_of_a_live_store() {
         let path = temp_tree_path("store_owner_lock");
         let id = SubwalletId::new([0xDF; 32], 0);
         let note = ShieldedNote {
@@ -4337,7 +4340,7 @@ mod tests {
     /// not created yet, and the refusal leaves no lock or file behind.
     #[cfg(unix)]
     #[test]
-    fn a_symlinked_database_file_is_refused() {
+    fn should_refuse_a_symlinked_database_file() {
         let dir = temp_store_dir("db_file_symlink");
         let real = dir.join("real.sqlite");
         let alias = dir.join("alias.sqlite");
@@ -4370,7 +4373,7 @@ mod tests {
     /// another spelling's store lives.
     #[cfg(unix)]
     #[test]
-    fn every_spelling_of_one_database_reaches_one_lock() {
+    fn should_reach_one_lock_through_every_spelling_of_one_database() {
         let dir = temp_store_dir("db_spellings");
         let real_dir = dir.join("real");
         std::fs::create_dir(&real_dir).unwrap();
@@ -4401,7 +4404,7 @@ mod tests {
     /// link it was opened through doesn't move its later connections.
     #[cfg(unix)]
     #[test]
-    fn a_store_keeps_its_file_after_its_directory_link_moves() {
+    fn should_keep_its_file_after_its_directory_link_moves() {
         let dir = temp_store_dir("db_link_moves");
         let opened_dir = dir.join("opened");
         let other_dir = dir.join("other");
@@ -4429,7 +4432,7 @@ mod tests {
     /// An open that fails after taking the lock releases it, so the path
     /// opens once the cause is gone.
     #[test]
-    fn a_failed_open_releases_its_lock() {
+    fn should_release_its_lock_after_a_failed_open() {
         let path = temp_tree_path("failed_open_lock");
         std::fs::create_dir(&path).unwrap();
         match FileBackedShieldedStore::open_path(&path, 100) {
