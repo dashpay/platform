@@ -1337,23 +1337,20 @@ impl StateTransition {
         // inactive before format version 3 existed (format 1 below protocol version 9, a
         // version 2 config or a generation 1 create below 14), which builds without
         // `validation` decoded until then; that is intended. Every other transition decodes as
-        // it did. dpp's own tests always build with `validation` (its dev-dependency on itself
-        // enables it), so this branch was verified from a crate outside the workspace depending
-        // on dpp with its default features: schemas refused at 8 and 16 and decoded at 15,
-        // definitions refused at 15 and decoded at 16, a generation 1 create carrying format 1
-        // with a version 1 config refused at 13 and decoded at 14 and 15, a version 1 batch
-        // decoded at 1.
+        // it did.
         //
         // It holds a transition registering a key of a type added after the first protocol
-        // version (ML_DSA_65, ML_KEM_768, ML_KEM_1024, SLH_DSA_SHA2_128S, ML_DSA_65_HASH256 and
-        // ECDSA_P384, all from 16) to its active range in the same way. Before those key types existed their number did not
-        // decode in any build, so a build without `validation` refused such bytes at every
-        // version; it now refuses them below 16, as a network does, and decodes them from 16.
-        // A key set without such a key decodes as it did. Verified the same way, from a crate
-        // outside the workspace on dpp's default features: an identity update adding a key of
-        // each of the first four types refused at 15 and decoded at 16, one adding an ECDSA key
-        // decoded at 1. A later run of the same kind showed an identity update adding an
-        // ML_DSA_65_HASH256 key refused at 15 and decoded at 16 as well.
+        // version (every type from ML_DSA_65 on, all from 16) to its active range in the same
+        // way. Before those key types existed their number did not decode in any build, so a
+        // build without `validation` refused such bytes at every version; it now refuses them
+        // below 16, as a network does, and decodes them from 16. A key set without such a key
+        // decodes as it did.
+        //
+        // dpp's own tests always build with `validation` (its dev-dependency on itself enables
+        // it), so this branch is tested from `packages/rs-dpp-default-features-tests`, which CI
+        // builds on its own, without the feature: at every protocol version, the contract
+        // formats and create generations, every key type and platform address type added
+        // later, and a format 1 batch decoding at every version.
         #[cfg(not(all(feature = "state-transitions", feature = "validation")))]
         {
             let registers_a_later_key_type =
