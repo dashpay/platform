@@ -5321,6 +5321,59 @@ mod tests {
             }
         }
 
+        /// An added ML-KEM key is found by a hash the node computes from its 1,184 or 1,568
+        /// bytes, and the update that adds it pays for that hash: 101,000 and 131,000 credits
+        /// of processing more than with the method that writes the key's reference set back to
+        /// its generation 0, which built the hash operation and left it out of what it
+        /// returned. Storage costs the same.
+        #[tokio::test]
+        async fn should_charge_an_update_for_hashing_the_ml_kem_key_it_adds() {
+            let platform_version = PlatformVersion::latest();
+            let mut generation_0 = platform_version.clone();
+            generation_0
+                .drive
+                .methods
+                .identity
+                .keys
+                .insert_key_hash_identity_reference
+                .insert_reference_to_non_unique_key = 0;
+
+            for (key_type, hash_price) in [
+                (KeyType::ML_KEM_768, 101_000),
+                (KeyType::ML_KEM_1024, 131_000),
+            ] {
+                let mut fees = vec![];
+                for version in [&generation_0, platform_version] {
+                    let platform = new_platform(version);
+                    let owner = owner(&platform, 768, vec![], version);
+                    let transition = update(
+                        &owner,
+                        1,
+                        vec![key_to_add(
+                            ADDED_KEY_ID,
+                            key_type,
+                            Purpose::ENCRYPTION,
+                            encapsulation_key(key_type),
+                        )],
+                        None,
+                    )
+                    .await;
+                    let StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } =
+                        process_block(&platform, &transition, version)
+                    else {
+                        panic!("{key_type}: expected the update to be executed");
+                    };
+                    fees.push(fee_result);
+                }
+                assert_eq!(
+                    fees[1].processing_fee,
+                    fees[0].processing_fee + hash_price,
+                    "{key_type}"
+                );
+                assert_eq!(fees[1].storage_fee, fees[0].storage_fee, "{key_type}");
+            }
+        }
+
         /// An ML-KEM key carries no proof of possession, so registering one says nothing about
         /// who holds its private key. It is therefore not held to one identity: a second
         /// identity registers the same key, and the first to register it keeps nobody out.
