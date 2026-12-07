@@ -375,9 +375,12 @@ impl DataContractWasm {
         let data_contract_config =
             DataContractConfig::from_value(value, platform_version).with_js_error()?;
 
-        self.inner.set_config(data_contract_config);
-
-        Ok(())
+        // The document types are rebuilt for the new config at the contract's recorded
+        // version, so the contract's bytes reopen as the same contract; a config its schemas
+        // cannot compile under is refused and the contract is left unchanged
+        self.inner
+            .set_config_and_rebuild_document_types(data_contract_config, self.platform_version)
+            .with_js_error()
     }
 
     #[wasm_bindgen(js_name=toJSON)]

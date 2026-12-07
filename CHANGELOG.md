@@ -22,11 +22,15 @@
   such as `sizedIntegerTypes`, tokens, groups, keywords and description. Bytes
   and hashes of contracts built at later versions change. A contract from
   `DataContractFacade.createFromObject` is written at the version rs-dpp
-  builds it at: the latest, or the facade's with `skipValidation`. A contract
-  that holds more than the version it was built or read at can write (one
-  read by a `DashPlatformProtocol` at an earlier version than it was built at,
-  or given a later config through `setConfig`) is written as that version
-  writes it, still without what that version cannot hold.
+  builds it at: the latest, or the facade's with `skipValidation`.
+  `DataContract.setConfig` rebuilds the document types for the new config at
+  the contract's protocol version and throws, leaving the contract unchanged,
+  when its schemas cannot be built under that config. A contract that holds
+  more than the version it was built or read at can write (one read by a
+  `DashPlatformProtocol` at an earlier version than it was built at, or one of
+  protocol versions 1 to 8 given a config with `sizedIntegerTypes` through
+  `setConfig`) is written as that version writes it, still without what that
+  version cannot hold.
 
 ### [5.1.1](https://github.com/dashpay/platform/compare/v5.1.0...v5.1.1) (2026-11-27)
 

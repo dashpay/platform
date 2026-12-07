@@ -17,7 +17,10 @@ describe('DataContract', () => {
   let schemaDefs;
 
   let DataContract;
+  let DataContractFactory;
+  let DashPlatformProtocol;
   let Identifier;
+  let getLatestProtocolVersion;
 
   const doubleSha256 = (bytes) => crypto.createHash('sha256')
     .update(crypto.createHash('sha256').update(bytes).digest())
@@ -25,7 +28,8 @@ describe('DataContract', () => {
 
   before(async () => {
     ({
-      DataContract, Identifier,
+      DataContract, DataContractFactory, DashPlatformProtocol, Identifier,
+      getLatestProtocolVersion,
     } = await loadWasmDpp());
   });
 
@@ -317,6 +321,81 @@ describe('DataContract', () => {
       const result = latestDataContract.hash();
 
       expect(Buffer.from(result)).to.deep.equal(doubleSha256(latestDataContract.toBuffer()));
+    });
+  });
+
+  describe('#setConfig and the document types', () => {
+    let factory;
+
+    const unsizedConfig = {
+      canBeDeleted: false,
+      readonly: false,
+      keepsHistory: false,
+      documentsKeepHistoryContractDefault: false,
+      documentsMutableContractDefault: true,
+      sizedIntegerTypes: false,
+    };
+
+    const schemasWithAmountBounded = (bounds) => ({
+      note: {
+        type: 'object',
+        properties: {
+          amount: {
+            type: 'integer',
+            position: 0,
+            ...bounds,
+          },
+        },
+        additionalProperties: false,
+      },
+    });
+
+    beforeEach(() => {
+      factory = new DataContractFactory(getLatestProtocolVersion());
+    });
+
+    it('should throw and leave the contract unchanged if its schemas cannot be built under the new config', () => {
+      const contract = factory.create(
+        ownerId,
+        identityNonce,
+        schemasWithAmountBounded({ minimum: 0, maximum: 1.5 }),
+        unsizedConfig,
+      );
+      const objectBefore = contract.toObject();
+      const bytesBefore = contract.toBuffer();
+
+      // A partial config sizes integer types, under which 1.5 bounds no integer property
+      try {
+        contract.setConfig({ keepsHistory: true });
+        expect.fail('should refuse the config');
+      } catch (e) {
+        expect(e.message).to.include('not an integer');
+      }
+
+      expect(contract.toObject()).to.deep.equal(objectBefore);
+      expect(contract.toBuffer()).to.deep.equal(bytesBefore);
+    });
+
+    it('should rebuild the document types for the new config so its bytes reopen as the same contract', async () => {
+      const contract = factory.create(
+        ownerId,
+        identityNonce,
+        schemasWithAmountBounded({ minimum: 0, maximum: 255 }),
+        unsizedConfig,
+      );
+
+      contract.setConfig({ keepsHistory: true });
+
+      expect(contract.getConfig().sizedIntegerTypes).to.be.true();
+
+      const dpp = new DashPlatformProtocol(
+        { generate: () => crypto.randomBytes(32) },
+        getLatestProtocolVersion(),
+      );
+      const restored = await dpp.dataContract.createFromBuffer(contract.toBuffer());
+
+      expect(restored.toObject()).to.deep.equal(contract.toObject());
+      expect(restored.toBuffer()).to.deep.equal(contract.toBuffer());
     });
   });
 
