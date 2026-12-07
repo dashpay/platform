@@ -27,7 +27,8 @@ NODE_ONLY = "Node-only packages"
 # dashmate's tests take about 300 s, more than any other package's (its
 # integration tests need Docker, so it keeps a job of its own). The karma
 # packages are split so that neither group outlasts it: the Evo SDK group's
-# tests take about 290 s, the legacy SDK group's about 190 s, and the Node-only
+# tests take about 290 s, the legacy SDK group's about 220 s (33 s of it
+# @dashevo/wasm-dpp's, measured on the 2026-12-01 nightly), and the Node-only
 # group's about 100 s.
 GROUPS = (
     # Tests that run in Node alone: no karma browser run and no Docker.
@@ -74,12 +75,6 @@ TEST_COMMANDS = {
     "@dashevo/platform-test-suite": "test:unit",
 }
 
-# The heaviest package: its tests run on the nightly schedule and on manual
-# runs only. `yarn build` still compiles it for every pull request, and the
-# packages built on it keep running their tests there.
-NIGHTLY_ONLY = ("@dashevo/wasm-dpp",)
-
-
 def packages_in_filter(path=FILTER):
     """Return the top-level package names of a paths-filter file, in order."""
     names = []
@@ -90,7 +85,7 @@ def packages_in_filter(path=FILTER):
     return names
 
 
-def select(event, every, changed, changed_direct, known):
+def select(every, changed, changed_direct, known):
     """Return the packages to test and, of those, the packages to lint.
 
     `every` tests and lints every known package: on a manual run, and when a
@@ -99,8 +94,6 @@ def select(event, every, changed, changed_direct, known):
     """
     tested = list(known) if every else list(changed)
     direct = set(known) if every else set(changed_direct)
-    if event == "pull_request":
-        tested = [package for package in tested if package not in NIGHTLY_ONLY]
     return tested, [package for package in tested if package in direct]
 
 
@@ -133,7 +126,6 @@ def plan(output):
     event = os.environ["EVENT_NAME"]
     every = event == "workflow_dispatch" or os.environ.get("WORKFLOWS_CHANGED") == "true"
     tested, linted = select(
-        event,
         every,
         parse_list(os.environ.get("CHANGED")),
         parse_list(os.environ.get("CHANGED_DIRECT")),

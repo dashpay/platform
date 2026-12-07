@@ -436,10 +436,9 @@ jobs:
 
       # Lints the directly changed packages in one job, and tests the changed
       # packages and their dependents in as few jobs as their needs allow.
-      # @dashevo/wasm-dpp is tested on the nightly schedule and on manual runs
-      # only; to test it on a specific PR, use the `Run workflow`
-      # (workflow_dispatch) button on the Actions tab, which runs every JS
-      # package.
+      # Like every package, @dashevo/wasm-dpp is tested on a pull request
+      # whose changes reach its paths filter, which includes rs-dpp and the
+      # crates it builds from.
       - name: Plan the JS lint and test jobs
         id: js-jobs
         env:

@@ -67,7 +67,7 @@ class JsPackagesTest(unittest.TestCase):
                 self.assertIn("lint", manifests[package]["scripts"])
         grouped = [package for _, members in js.GROUPS for package in members]
         self.assertEqual(len(grouped), len(set(grouped)))
-        for package in (*grouped, *js.TEST_COMMANDS, *js.NIGHTLY_ONLY):
+        for package in (*grouped, *js.TEST_COMMANDS):
             self.assertIn(package, known)
 
     def test_should_test_each_group_in_one_job_and_dashmate_alone(self):
@@ -113,32 +113,42 @@ class JsPackagesTest(unittest.TestCase):
         self.assertEqual(js.test_jobs([]), [])
 
     def test_should_test_every_pull_request_package_in_four_jobs(self):
-        tested, _ = js.select("pull_request", True, [], [], js.packages_in_filter())
+        tested, _ = js.select(True, [], [], js.packages_in_filter())
         jobs = js.test_jobs(tested)
         self.assertEqual(len(jobs), 4)
         self.assertEqual(sorted(item["package"] for job in jobs for item in job["packages"]), sorted(tested))
 
     def test_should_lint_only_tested_packages_that_changed_directly(self):
         self.assertEqual(
-            js.select("push", False, ["dash", "@dashevo/dapi"], ["@dashevo/dapi"], js.packages_in_filter()),
+            js.select(False, ["dash", "@dashevo/dapi"], ["@dashevo/dapi"], js.packages_in_filter()),
             (["dash", "@dashevo/dapi"], ["@dashevo/dapi"]),
         )
 
-    def test_should_keep_nightly_only_packages_off_pull_requests(self):
+    def test_should_test_wasm_dpp_on_a_pull_request_that_reaches_it(self):
+        # A change to rs-dpp reaches @dashevo/wasm-dpp through its paths
+        # filter; its specs broke unseen on pull requests that changed rs-dpp
+        # while they ran on the nightly schedule only (#6476, #6578).
         changed = ["@dashevo/wasm-dpp", "dash"]
         known = js.packages_in_filter()
-        self.assertEqual(js.select("pull_request", False, changed, changed, known), (["dash"], ["dash"]))
-        self.assertEqual(js.select("schedule", False, changed, changed, known), (changed, changed))
-        tested, linted = js.select("workflow_dispatch", True, [], [], known)
-        self.assertEqual(tested, known)
-        self.assertEqual(linted, known)
+        self.assertEqual(js.select(False, changed, ["dash"], known), (changed, ["dash"]))
+        jobs = js.test_jobs(changed)
+        self.assertEqual(
+            jobs,
+            [{
+                "name": "legacy SDK packages",
+                "packages": [
+                    {"package": "@dashevo/wasm-dpp", "command": "test"},
+                    {"package": "dash", "command": "test"},
+                ],
+            }],
+        )
 
     def test_should_run_every_package_when_a_pull_request_changes_these_jobs(self):
         known = js.packages_in_filter()
-        tested, linted = js.select("pull_request", True, [], [], known)
-        expected = [package for package in known if package not in js.NIGHTLY_ONLY]
-        self.assertEqual(tested, expected)
-        self.assertEqual(linted, expected)
+        tested, linted = js.select(True, [], [], known)
+        self.assertIn("@dashevo/wasm-dpp", tested)
+        self.assertEqual(tested, known)
+        self.assertEqual(linted, known)
 
     def test_should_write_the_plan_outputs(self):
         env = {
@@ -152,9 +162,15 @@ class JsPackagesTest(unittest.TestCase):
             output = Path(directory) / "output"
             js.plan(output)
             values = dict(line.split("=", 1) for line in output.read_text().splitlines())
-        self.assertEqual(json.loads(values["packages"]), ["dashmate", "@dashevo/dpns-contract"])
+        self.assertEqual(
+            json.loads(values["packages"]),
+            ["@dashevo/wasm-dpp", "dashmate", "@dashevo/dpns-contract"],
+        )
         self.assertEqual(json.loads(values["lint"]), [{"package": "@dashevo/dpns-contract", "command": "lint"}])
-        self.assertEqual([job["name"] for job in json.loads(values["test-jobs"])], ["dashmate", "@dashevo/dpns-contract"])
+        self.assertEqual(
+            [job["name"] for job in json.loads(values["test-jobs"])],
+            ["dashmate", "@dashevo/dpns-contract", "@dashevo/wasm-dpp"],
+        )
 
     def test_should_run_every_package_and_fail_after_the_last(self):
         results = {"a": 0, "b": 3, "c": 0}
