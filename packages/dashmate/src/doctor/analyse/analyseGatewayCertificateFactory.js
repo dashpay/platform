@@ -22,6 +22,7 @@ import { SSL_PROVIDERS } from '../../constants.js';
 import LegoCertificate from '../../ssl/letsencrypt/LegoCertificate.js';
 import ZeroSslCertificate from '../../ssl/zerossl/Certificate.js';
 import renderObtainCommand from '../../ssl/renderObtainCommand.js';
+import isCertificateInUseUsable from './isCertificateInUseUsable.js';
 import renderGatewayRestartCommand from '../../ssl/renderGatewayRestartCommand.js';
 import { DOCS_LINKS } from '../../docsLinks.js';
 
@@ -376,11 +377,23 @@ certificate for an IP address.
 ${obtain}`;
   }
 
-  // The cause is known and nothing was asked of the authority. No repair is
-  // prescribed for it, and nothing about it needs sending anywhere.
+  // The cause is known and nothing was asked of the authority, so nothing
+  // about it needs sending anywhere. The helper is replaced by running the node
+  // on the newer dashmate, which the activation check reports with its own
+  // conditions; no restart is prescribed here, because a restart reloads the
+  // gateway from the files on disk. A certificate that has stopped working is
+  // obtained first, and never left to the helper's retries, which refuse the
+  // same way every hour.
   if (code === RENEWAL_FAILURE_CODES.HELPER_OUTDATED) {
-    return 'Nothing was requested from the certificate authority on that attempt. Use the'
-      + ' newer dashmate for every dashmate command on this node.';
+    const helperRenews = 'The helper renews by itself once the node runs the newer dashmate.';
+
+    return safeAction === SAFE_ACTION.OBTAIN
+      ? chalk`Nothing was requested from the certificate authority on that attempt, so a
+certificate can be obtained now without spending anything owed.
+Do it before anything restarts the gateway:
+${obtain}
+${helperRenews}`
+      : `Nothing was requested from the certificate authority on that attempt. ${helperRenews}`;
   }
 
   // Nothing actionable was established, so asking the authority again is a
@@ -569,7 +582,7 @@ export default function analyseGatewayCertificateFactory() {
       // Decided here, once, and never again by a renderer: whether waiting for
       // the next automatic attempt is affordable depends on whether this node
       // still has a working certificate, and both surfaces have to agree.
-      isCertificateUsable: installed ? installed.status !== 'INVALID' : true,
+      isCertificateUsable: isCertificateInUseUsable(samples),
     });
 
     // Bound once so no branch below can print a request the derivation forbids.

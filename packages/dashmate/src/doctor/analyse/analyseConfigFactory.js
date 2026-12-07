@@ -10,6 +10,7 @@ import { RENEWAL_RECORD_STATES } from '../../ssl/renewalRecord/RenewalRecordRepo
 import RenewalRecord from '../../ssl/renewalRecord/RenewalRecord.js';
 import deriveRenewalGuidance, { SAFE_ACTION } from '../../ssl/renewalGuidance.js';
 import renderObtainCommand from '../../ssl/renderObtainCommand.js';
+import isCertificateInUseUsable from './isCertificateInUseUsable.js';
 
 /**
  * Whether a ZeroSSL certificate can be renewed depends on the operator's plan, which dashmate
@@ -60,7 +61,10 @@ function withheldRequest(samples, config) {
     record: applicable,
     isRecordUnreadable: sample?.state === RENEWAL_RECORD_STATES.UNREADABLE
       || (sample?.state === RENEWAL_RECORD_STATES.PRESENT && record === null),
-    isCertificateUsable: false,
+    // The same judgement the renewal-aware analyser makes. Assuming a broken
+    // certificate here allowed a request on a working one that the other
+    // analyser, in the same report, withholds.
+    isCertificateUsable: isCertificateInUseUsable(samples),
   });
 
   // A provider switch forbids these remedies just as firmly as an outright

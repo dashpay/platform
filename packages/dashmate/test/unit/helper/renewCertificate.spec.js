@@ -340,28 +340,32 @@ describe('renewCertificate', () => {
     }).then(() => null, (e) => e);
 
     expect(refusal).to.be.an('error').with.property('message').that.matches(/updated by a newer dashmate/);
-    // Recorded with its cause, so doctor can name it, and with a remedy that
-    // prescribes nothing: a safe repair for an outdated helper does not exist
-    // yet, and anything that restarts the node reloads the gateway from
-    // unchecked files on disk.
+    // Recorded with its cause, so doctor can name it. The remedy replaces the
+    // helper rather than restarting anything here: a restart reloads the
+    // gateway from the files on disk, and that advice belongs to the checks
+    // that can gate it.
     const { code } = classifyRenewalFailure(refusal, { provider: 'zerossl' });
 
     expect(code).to.equal(RENEWAL_FAILURE_CODES.HELPER_OUTDATED);
-    expect(describeRenewalFailure(code).remedy).to.equal(REMEDY_CLASS.SUPPORT);
+    expect(describeRenewalFailure(code).remedy).to.equal(REMEDY_CLASS.REPLACE_HELPER);
+    // The helper logs this message on every refused renewal, where nothing has
+    // checked the files a restart would load.
+    expect(refusal.message).to.not.contain('dashmate restart');
 
     expect(obtainCertificateTask).to.not.have.been.called();
     expect(writeConfigTemplates).to.not.have.been.called();
     expect(fs.readFileSync(homeDir.joinPath('config.json'), 'utf8')).to.equal(migrated);
     expect(fs.existsSync(homeDir.joinPath('.config.json.lock'))).to.be.false();
 
-    // Nothing was asked of the authority, and the guidance says exactly that.
+    // Nothing was asked of the authority, so for the expired certificate the
+    // guidance is rendered for, a new one may be requested straight away.
     const { guidance, text } = guidanceAfter(refusal);
 
     expect(guidance.issuanceStatus).to.equal(ISSUANCE_STATUS.NONE);
-    expect(guidance.safeAction).to.equal(SAFE_ACTION.DO_NOT_OBTAIN);
-    expect(text).to.contain('so none was requested');
+    expect(guidance.safeAction).to.equal(SAFE_ACTION.OBTAIN);
     expect(text).to.not.contain('may already have been issued');
-    expect(text).to.not.contain('ssl obtain');
+    expect(text).to.contain('ssl obtain');
+    expect(text).to.not.contain('dashmate restart');
   });
 
   // Reading the configuration can migrate it, render service files and save,

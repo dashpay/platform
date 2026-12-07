@@ -1259,32 +1259,74 @@ describe('analyseGatewayCertificateFactory', () => {
       expect(renewal.getSolution()).to.not.contain('may not be running');
     });
 
-    // The helper knows why it stopped, and doctor says so. It prescribes no
-    // repair: obtaining by hand does not stop the next refusal, and a restart
-    // reloads the gateway from certificate files nothing here has checked.
-    ['a working', 'an expired'].forEach((state) => {
-      it(`should name an outdated helper without prescribing a repair for ${state} certificate`, () => {
-        installedValid(state === 'a working' ? {} : {
-          status: 'INVALID',
-          validTo: validTo(-1),
-          reasons: [{ code: 'EXPIRED', message: 'The installed certificate expired on 2026-08-20' }],
-        });
-        renewalFailed({ code: 'HELPER_OUTDATED', detail: null });
+    /**
+     * Everything doctor says about the gateway certificate, as one text.
+     *
+     * @param {Problem[]} problems
+     * @return {string}
+     */
+    const asText = (problems) => stripAnsi(problems
+      .map((p) => `${p.getDescription()}\n${p.getSolution()}`).join('\n'));
 
-        const problems = analyse(served());
-        const text = problems.map((p) => `${p.getDescription()}\n${p.getSolution()}`).join('\n');
+    // The helper knows why it stopped, and doctor says so. While the
+    // certificate works nothing is requested: the helper renews by itself once
+    // the node runs the newer dashmate, which the activation check reports
+    // separately. No restart is prescribed here - a restart reloads the gateway
+    // from the files on disk, and that advice belongs where it can be gated.
+    it('should name an outdated helper and request nothing while the certificate works', () => {
+      installedValid();
+      renewalFailed({ code: 'HELPER_OUTDATED', detail: null });
 
-        // What happened on the last attempt, not a claim about the helper now:
-        // a later start can run a helper that matches the config.
-        expect(text).to.contain('ran an older dashmate than the one that had saved the configuration');
-        expect(text).to.contain('newer dashmate');
-        expect(text).to.not.contain('ssl obtain');
-        expect(text).to.not.contain('dashmate restart');
-        expect(text).to.not.contain('could not work out why');
-        // Nothing for this cause is worth sending anywhere.
-        expect(text).to.not.contain('doctor report');
-        expect(text).to.not.contain('Dash support');
+      const text = asText(analyse(served()));
+
+      // What happened on the last attempt, not a claim about the helper now:
+      // a later start can run a helper that matches the config.
+      expect(text).to.contain('ran an older dashmate than the one that had saved the configuration');
+      expect(text).to.contain('renews by itself once the node runs the newer dashmate');
+      expect(text).to.not.contain('ssl obtain');
+      expect(text).to.not.contain('dashmate restart');
+      expect(text).to.not.contain('could not work out why');
+      // Nothing for this cause is worth sending anywhere.
+      expect(text).to.not.contain('doctor report');
+      expect(text).to.not.contain('Dash support');
+    });
+
+    // Nothing was asked of the authority, so a broken certificate can be
+    // replaced at once - and it has to be, before anything restarts the
+    // gateway onto it. The helper's own hourly retries refuse the same way, so
+    // nothing may suggest that leaving it repairs anything.
+    it('should request a certificate first for an outdated helper once the installed one has stopped working', () => {
+      installedValid({
+        status: 'INVALID',
+        validTo: validTo(-1),
+        reasons: [{ code: 'EXPIRED', message: 'The installed certificate expired on 2026-08-20' }],
       });
+      renewalFailed({ code: 'HELPER_OUTDATED', detail: null });
+
+      const text = asText(analyse(served({
+        certificate: { fingerprint256: 'AA:BB', validTo: validTo(-1) },
+      })));
+
+      expect(text).to.contain('ssl obtain');
+      expect(text).to.contain('before anything restarts the gateway');
+      expect(text).to.not.contain('dashmate restart');
+      expect(text).to.not.contain('retries by itself every hour');
+      expect(text).to.not.contain('Or leave it');
+      expect(text).to.not.contain('in use works');
+    });
+
+    // A report collected without the installed sample still shows what the
+    // gateway serves. A certificate that has expired on the wire does not work,
+    // whatever the absent sample would have said.
+    it('should request a certificate for an outdated helper when the served one has expired', () => {
+      renewalFailed({ code: 'HELPER_OUTDATED', detail: null });
+
+      const text = asText(analyse(served({
+        certificate: { fingerprint256: 'AA:BB', validTo: validTo(-1) },
+      })));
+
+      expect(text).to.contain('ssl obtain');
+      expect(text).to.not.contain('in use works');
     });
 
     it('should not ask the authority again when it never established a cause', () => {

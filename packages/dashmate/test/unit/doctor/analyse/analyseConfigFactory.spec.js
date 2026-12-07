@@ -309,6 +309,43 @@ describe('analyseConfigFactory', () => {
       expect(problem.getSolution()).to.contain('ssl obtain');
     });
 
+    const helperOutdated = {
+      state: 'PRESENT',
+      provider: 'letsencrypt',
+      outcome: 'failed',
+      code: 'HELPER_OUTDATED',
+      attemptedAt: new Date().toISOString(),
+      consecutiveFailures: 1,
+    };
+
+    // The renewal-aware analyser in the same report withholds the request while
+    // the certificate works, so this one must reach the same decision from the
+    // same inputs - and say why, rather than send the operator to support for
+    // a cause that is already known.
+    it('should withhold its own request for an outdated helper while the certificate works', () => {
+      samples.setServiceInfo('gateway', 'installedCertificate', {
+        status: 'CHECKS_PASSED',
+        validFrom: new Date(Date.now() - 4 * 24 * 60 * 60 * 1000).toISOString(),
+      });
+
+      const [problem] = analyseWithRecord(helperOutdated);
+
+      expect(problem.getSolution()).to.not.contain('ssl obtain');
+      expect(problem.getSolution()).to.not.contain('Dash support');
+      expect(problem.getSolution()).to.contain('none was requested');
+    });
+
+    it('should keep its own request for an outdated helper once the certificate has stopped working', () => {
+      samples.setServiceInfo('gateway', 'installedCertificate', {
+        status: 'INVALID',
+        validFrom: new Date(Date.now() - 4 * 24 * 60 * 60 * 1000).toISOString(),
+      });
+
+      const [problem] = analyseWithRecord(helperOutdated);
+
+      expect(problem.getSolution()).to.contain('ssl obtain');
+    });
+
     it('should still print it when nothing forbids one', () => {
       const [problem] = analyseWithRecord({ state: 'ABSENT' });
 

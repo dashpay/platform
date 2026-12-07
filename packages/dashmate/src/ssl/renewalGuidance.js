@@ -78,6 +78,15 @@ function safeActionForRemedy(remedy, isCertificateUsable) {
       : SAFE_ACTION.OBTAIN_AFTER_LOCAL_FIX;
   }
 
+  // Nothing is owed, so asking is safe; while the certificate works there is no
+  // reason to, because a request repairs nothing about the helper. Once it has
+  // stopped working the request comes first, as a plain one: the outdated
+  // helper retries every hour and refuses every time, so nothing may suggest
+  // that leaving it repairs anything.
+  if (remedy === REMEDY_CLASS.REPLACE_HELPER) {
+    return isCertificateUsable ? SAFE_ACTION.DO_NOT_OBTAIN : SAFE_ACTION.OBTAIN;
+  }
+
   return SAFE_ACTION.OBTAIN;
 }
 
