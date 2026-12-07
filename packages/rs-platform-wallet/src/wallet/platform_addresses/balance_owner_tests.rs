@@ -3,6 +3,7 @@
 //! tests run those writers against each other and against a sync pass in flight.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use dash_sdk::platform::address_sync::{AddressFunds, AddressProvider, AddressSyncResult};
@@ -21,6 +22,7 @@ use crate::changeset::{
     PlatformAddressChangeSet, PlatformAddressSyncStartState, PlatformWalletChangeSet,
     PlatformWalletPersistence,
 };
+use crate::error::PlatformWalletError;
 use crate::events::{EventHandler, PlatformEventHandler};
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
@@ -31,15 +33,22 @@ const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const ACCOUNT: u32 = 0;
 
-/// A store that takes every write and holds nothing.
-struct NoStore;
+/// A store that takes every write and holds nothing. It counts the writes that carried
+/// platform address state.
+#[derive(Default)]
+struct NoStore {
+    platform_address_writes: AtomicUsize,
+}
 
 impl PlatformWalletPersistence for NoStore {
     fn store(
         &self,
         _wallet_id: WalletId,
-        _changeset: PlatformWalletChangeSet,
+        changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
+        if changeset.platform_addresses.is_some() {
+            self.platform_address_writes.fetch_add(1, Ordering::SeqCst);
+        }
         Ok(())
     }
 
@@ -63,13 +72,25 @@ impl PlatformEventHandler for NoopEventHandler {}
 /// A testnet wallet registered with a manager on a mock SDK, running: its platform address
 /// provider tracks its first platform payment account.
 async fn running_wallet() -> Arc<PlatformWallet> {
+    let (manager, _store) = manager();
+    register(&manager).await
+}
+
+/// A wallet manager on a mock SDK, and its store.
+fn manager() -> (Arc<PlatformWalletManager<NoStore>>, Arc<NoStore>) {
     let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
+    let store = Arc::new(NoStore::default());
     let manager = Arc::new(PlatformWalletManager::new(
         sdk,
-        Arc::new(NoStore),
+        Arc::clone(&store),
         event_handler,
     ));
+    (manager, store)
+}
+
+/// Registers the wallet of [`MNEMONIC`] with `manager`: the same wallet id every time.
+async fn register(manager: &PlatformWalletManager<NoStore>) -> Arc<PlatformWallet> {
     let seed = Mnemonic::from_phrase(MNEMONIC)
         .expect("valid mnemonic")
         .to_seed("");
@@ -167,6 +188,18 @@ fn entry(
 
 /// What a transition's proof at `height` says of `address`.
 async fn prove(wallet: &PlatformWallet, address: PlatformP2PKHAddress, funds: AddressFunds) {
+    wallet
+        .platform()
+        .reconcile_address_infos_with_persistence(
+            &proof_of(address, funds),
+            funds.as_of_height,
+            "test",
+        )
+        .await;
+}
+
+/// A proof's statement that `address` holds `funds`.
+fn proof_of(address: PlatformP2PKHAddress, funds: AddressFunds) -> AddressInfos {
     let platform_address = PlatformAddress::P2pkh(address.to_bytes());
     let mut infos = AddressInfos::new();
     infos.insert(
@@ -177,10 +210,7 @@ async fn prove(wallet: &PlatformWallet, address: PlatformP2PKHAddress, funds: Ad
             balance: funds.balance,
         }),
     );
-    wallet
-        .platform()
-        .reconcile_address_infos_with_persistence(&infos, funds.as_of_height, "test")
-        .await;
+    infos
 }
 
 /// A changeset of balance rows and, when given, a sync cursor, as a host replays one.
@@ -665,6 +695,176 @@ async fn should_keep_the_account_at_the_seeds_balance_whatever_the_order_of_writ
             cursor = now;
         }
     }
+}
+
+/// A sync pass keeps its wallet's handle across its network requests. The wallet is removed
+/// meanwhile and registered again under the same id, and the wallet registered now learns
+/// of a spend. When the old pass comes back, nothing of it reaches the wallet registered
+/// now or the store: its callbacks write no managed account, its end stores nothing, and a
+/// proof, a replay and a load made through the old handle are refused.
+#[tokio::test]
+async fn should_write_nothing_for_a_wallet_registered_again_while_its_pass_ran() {
+    let (manager, store) = manager();
+    let old = register(&manager).await;
+    let address = address_at(&old, 0).await;
+    let funded = funds_at(100, 0, 50);
+    prove(&old, address, funded).await;
+
+    // The pass in flight on the old handle.
+    let mut pass = old.platform().provider.write().await;
+    let provider = pass.as_mut().expect("provider");
+    let before: BTreeMap<PlatformAddressTag, AddressFunds> = provider
+        .current_balances()
+        .map(|(tag, _, funds)| (tag, funds))
+        .collect();
+
+    manager
+        .remove_wallet(&old.wallet_id())
+        .await
+        .expect("the wallet is removed");
+    let current = register(&manager).await;
+    assert_eq!(current.wallet_id(), old.wallet_id());
+    let after_spend = funds_at(40, 1, 60);
+    prove(&current, address, after_spend).await;
+    let writes = store.platform_address_writes.load(Ordering::SeqCst);
+
+    // The old pass's scan calls back with what it saw before the spend.
+    provider
+        .on_address_found(tag(&old, 0), &address, funded)
+        .await;
+    assert_eq!(account_balance(&current, &address).await, 40);
+    provider.on_address_absent(tag(&old, 0), &address).await;
+    assert_eq!(account_balance(&current, &address).await, 40);
+
+    // The old pass ends.
+    let mut result = AddressSyncResult::new();
+    result
+        .found
+        .insert((tag(&old, 0), address), funds_at(70, 0, 55));
+    result.new_sync_height = 56;
+    let ended = old.platform().finish_pass(provider, &before, &result).await;
+    assert!(
+        matches!(ended, Err(PlatformWalletError::WalletNotFound(_))),
+        "{ended:?}"
+    );
+    drop(pass);
+
+    // So do a proof, a replay and a load through the old handle.
+    let (_, persisted) = old
+        .platform()
+        .reconcile_address_infos_with_persistence(
+            &proof_of(address, funds_at(5, 2, 70)),
+            70,
+            "test",
+        )
+        .await;
+    assert!(!persisted, "a refused reconciliation is not persisted");
+    assert!(old
+        .apply(changeset(
+            vec![entry(&old, 0, address, funds_at(5, 2, 70))],
+            Some(71)
+        ))
+        .await
+        .is_err());
+    let stored = stored_state(&current, &[(0, address, funds_at(5, 2, 70))], 71).await;
+    assert!(old
+        .platform()
+        .initialize_from_persisted(stored)
+        .await
+        .is_err());
+
+    assert_eq!(account_balance(&current, &address).await, 40);
+    assert_eq!(seed_of(&current, &address).await, Some(after_spend));
+    assert_eq!(
+        store.platform_address_writes.load(Ordering::SeqCst),
+        writes,
+        "nothing of the removed wallet reached the store"
+    );
+}
+
+/// A wallet that was removed and not registered again is refused the same way.
+#[tokio::test]
+async fn should_write_nothing_for_a_wallet_that_was_removed() {
+    let (manager, store) = manager();
+    let old = register(&manager).await;
+    let address = address_at(&old, 0).await;
+    manager
+        .remove_wallet(&old.wallet_id())
+        .await
+        .expect("the wallet is removed");
+    let writes = store.platform_address_writes.load(Ordering::SeqCst);
+
+    let (_, persisted) = old
+        .platform()
+        .reconcile_address_infos_with_persistence(
+            &proof_of(address, funds_at(5, 2, 70)),
+            70,
+            "test",
+        )
+        .await;
+
+    assert!(!persisted);
+    assert_eq!(store.platform_address_writes.load(Ordering::SeqCst), writes);
+}
+
+/// A removal of the wallet waits for a payment that holds the wallet's lifecycle gate. While
+/// it waits:
+///
+/// * the payment's own reconciliation, which shows the gate it holds, is made: Platform took
+///   the transition, and the balances it proves are recorded and stored;
+/// * a write that does not hold the gate is refused at once, and reports that nothing was
+///   persisted, so its caller does not go on to a step it cannot undo. It cannot wait for
+///   the gate: it holds the provider lock, which the payment may be waiting for.
+#[tokio::test]
+async fn should_reconcile_under_a_held_gate_and_refuse_without_one_while_a_removal_waits() {
+    let (manager, store) = manager();
+    let wallet = register(&manager).await;
+    let address = address_at(&wallet, 0).await;
+    prove(&wallet, address, funds_at(100, 0, 50)).await;
+
+    // A payment in flight: it holds the gate.
+    let gate = wallet.generation().payment_guard().await;
+    let removal = {
+        let manager = Arc::clone(&manager);
+        let wallet_id = wallet.wallet_id();
+        tokio::spawn(async move { manager.remove_wallet(&wallet_id).await })
+    };
+    let_others_run().await;
+    assert!(!removal.is_finished(), "the removal waits for the payment");
+
+    let writes = store.platform_address_writes.load(Ordering::SeqCst);
+    let (_, persisted) = wallet
+        .platform()
+        .reconcile_address_infos_with_persistence(
+            &proof_of(address, funds_at(60, 1, 60)),
+            60,
+            "test",
+        )
+        .await;
+    assert!(!persisted, "refused: a removal is waiting");
+    assert_eq!(account_balance(&wallet, &address).await, 100);
+    assert_eq!(store.platform_address_writes.load(Ordering::SeqCst), writes);
+
+    wallet
+        .platform()
+        .reconcile_address_infos_holding_gate(
+            &gate,
+            &proof_of(address, funds_at(60, 1, 60)),
+            60,
+            "test",
+        )
+        .await;
+    assert_eq!(account_balance(&wallet, &address).await, 60);
+    assert_eq!(
+        store.platform_address_writes.load(Ordering::SeqCst),
+        writes + 1
+    );
+
+    drop(gate);
+    removal
+        .await
+        .expect("the removal task")
+        .expect("the wallet is removed");
 }
 
 /// The rule "provider lock first, then the wallet-manager lock" was checked by reading every

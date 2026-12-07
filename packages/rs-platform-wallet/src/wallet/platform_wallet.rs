@@ -920,7 +920,12 @@ impl PlatformWallet {
             .record_top_up_balance(identity_id, new_balance, metadata, &lifecycle)
             .await;
         self.platform
-            .reconcile_address_infos(&address_infos, proof_height, "identity top-up")
+            .reconcile_address_infos_holding_gate(
+                &lifecycle,
+                &address_infos,
+                proof_height,
+                "identity top-up",
+            )
             .await;
         Ok(new_balance)
     }
@@ -1139,6 +1144,7 @@ impl PlatformWallet {
             wallet_id,
             Arc::clone(&asset_locks),
             wallet_persister.clone(),
+            Arc::clone(&generation),
         );
 
         Self {
@@ -4341,7 +4347,9 @@ impl PlatformWallet {
     ///
     /// Returns [`ApplyError::WalletNotFound`](crate::wallet::ApplyError::WalletNotFound)
     /// if the wallet has been removed from the manager between handle
-    /// acquisition and this call.
+    /// acquisition and this call, also when a wallet has been registered
+    /// again under the same id: that one is another wallet to this handle,
+    /// and nothing of the changeset is applied to it.
     ///
     /// Consumes the changeset by value — `apply_changeset` drains
     /// every map straight into the wallet maps with no clones.
@@ -4404,6 +4412,11 @@ impl PlatformWallet {
 
         {
             let mut wm = self.wallet_manager.write().await;
+            // A wallet registered again under the id is another wallet to this
+            // handle: its state is not this changeset's to write.
+            if !self.platform.is_registered(&wm) {
+                return Err(crate::wallet::ApplyError::WalletNotFound(self.wallet_id));
+            }
             let (wallet, info) = wm
                 .get_wallet_mut_and_info_mut(&self.wallet_id)
                 .ok_or(crate::wallet::ApplyError::WalletNotFound(self.wallet_id))?;
@@ -4420,7 +4433,8 @@ impl PlatformWallet {
                     &p2pqkh_addresses,
                     pa_sync_state,
                 )
-                .await;
+                .await
+                .map_err(|_| crate::wallet::ApplyError::WalletNotFound(self.wallet_id))?;
         }
         Ok(())
     }

@@ -31,6 +31,7 @@ use async_trait::async_trait;
 use key_wallet_manager::WalletManager;
 
 use crate::error::PlatformWalletError;
+use crate::wallet::core::WalletGeneration;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use crate::PlatformAddressBalanceEntry;
 use dash_sdk::platform::address_sync::{
@@ -233,6 +234,15 @@ pub(crate) struct PlatformPaymentAddressProvider {
     sync_height: u64,
     sync_timestamp: u64,
     last_known_recent_block: u64,
+    /// The registration of the wallet this provider was built for
+    /// ([`Self::bind_to`]). A sync pass's callbacks find the managed
+    /// account by wallet id in the shared wallet manager; when the wallet
+    /// was removed while the pass waited on the network and registered
+    /// again, that id names another registration, and the callbacks must
+    /// not write into it. `None` only for a provider built without a
+    /// registered wallet, as unit tests build them: there is nothing to
+    /// compare with.
+    registration: Option<Arc<WalletGeneration>>,
 }
 
 impl PlatformPaymentAddressProvider {
@@ -316,6 +326,7 @@ impl PlatformPaymentAddressProvider {
             wallet_manager,
             per_wallet,
             per_wallet_in_sync: BTreeMap::new(),
+            registration: None,
             pending,
             sync_height: 0,
             sync_timestamp: 0,
@@ -399,6 +410,7 @@ impl PlatformPaymentAddressProvider {
             wallet_manager,
             per_wallet: new_per_wallet,
             per_wallet_in_sync: BTreeMap::new(),
+            registration: None,
             pending,
             sync_height,
             sync_timestamp,
@@ -543,6 +555,20 @@ impl PlatformPaymentAddressProvider {
         self.last_known_recent_block = self
             .last_known_recent_block
             .max(last_known_recent_block.unwrap_or(0));
+    }
+
+    /// Binds the provider to `registration`, the generation of the wallet
+    /// it was built for.
+    pub(crate) fn bind_to(&mut self, registration: Option<Arc<WalletGeneration>>) {
+        self.registration = registration;
+    }
+
+    /// Whether `info`, the wallet the manager holds under this provider's
+    /// wallet id, is the registration the provider was built for.
+    fn is_bound_to(&self, info: &PlatformWalletInfo) -> bool {
+        self.registration
+            .as_ref()
+            .is_none_or(|registration| Arc::ptr_eq(&info.generation, registration))
     }
 
     /// Whether this provider keeps a seed for `account_index` of
@@ -728,6 +754,10 @@ impl AddressProvider for PlatformPaymentAddressProvider {
                 );
                 return;
             };
+            // The id can name another registration of the wallet by now.
+            if !self.is_bound_to(info) {
+                return;
+            }
             let Some(account) = ChildIndex::new(account_index).ok().and_then(|index| {
                 info.core_wallet
                     .platform_payment_managed_account_at_index_mut(index)
@@ -821,6 +851,10 @@ impl AddressProvider for PlatformPaymentAddressProvider {
             );
             return;
         };
+        // The id can name another registration of the wallet by now.
+        if !self.is_bound_to(info) {
+            return;
+        }
         let Some(account) = ChildIndex::new(account_index).ok().and_then(|index| {
             info.core_wallet
                 .platform_payment_managed_account_at_index_mut(index)
@@ -1388,6 +1422,7 @@ mod tests {
             wallet_manager,
             per_wallet,
             per_wallet_in_sync: BTreeMap::new(),
+            registration: None,
             pending,
             sync_height: 0,
             sync_timestamp: 0,
@@ -1768,7 +1803,7 @@ mod tests {
             broadcaster,
             persister.clone(),
         ));
-        let wallet = PlatformAddressWallet::new(
+        let wallet = PlatformAddressWallet::new_unbound(
             sdk,
             Arc::clone(&wallet_manager),
             WALLET,

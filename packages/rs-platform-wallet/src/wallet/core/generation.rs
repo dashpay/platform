@@ -427,6 +427,20 @@ impl WalletGeneration {
         self.lifecycle.read().await
     }
 
+    /// [`Self::payment_guard`] without waiting: `None` while a teardown holds
+    /// the gate or waits for it.
+    ///
+    /// For a writer that already holds a lock a payment operation takes
+    /// AFTER this gate (the platform address provider lock). Waiting there
+    /// could deadlock: the gate prefers a waiting teardown, so this writer
+    /// would wait behind the teardown, the teardown behind a payment that
+    /// holds the gate, and that payment behind the lock this writer holds.
+    /// A teardown that holds or awaits the gate means the wallet is being
+    /// removed, and the writer gives up instead.
+    pub(crate) fn try_payment_guard(&self) -> Option<RwLockReadGuard<'_, ()>> {
+        self.lifecycle.try_read().ok()
+    }
+
     /// [`Self::payment_guard`], owned: for an operation that takes the gate in
     /// a callback and holds it past the call, as a contact request send takes
     /// it once the host's signature returns and holds it through the
