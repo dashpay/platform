@@ -6,7 +6,9 @@ use crate::error::WasmSdkError;
 use crate::impl_wasm_serde_conversions;
 use crate::queries::utils::{deserialize_query_with_default, deserialize_required_query};
 use crate::sdk::WasmSdk;
-use crate::wallet::seed_source::{secret_string, seed_of_mnemonic, take_mnemonic_from_options};
+use crate::wallet::seed_source::{
+    mnemonic_from_options, options_without_secrets, secret_string, seed_of_mnemonic,
+};
 use bip39::{Language, Mnemonic};
 use dash_sdk::dpp::dashcore;
 use dash_sdk::dpp::key_wallet::bip32::{
@@ -401,13 +403,15 @@ impl WasmSdk {
     pub fn derive_key_from_seed_phrase(
         params: DeriveKeyFromSeedPhraseParamsJs,
     ) -> Result<SeedPhraseKeyInfoWasm, WasmSdkError> {
-        // The secrets are read into wiped buffers, the other fields with serde.
-        let (mnemonic, passphrase, rest) = take_mnemonic_from_options(&params.into())?;
+        // The other options first, with serde, from a copy without the secrets; the secrets
+        // last, into wiped buffers, so no other read runs while one is held.
+        let options: JsValue = params.into();
         let DeriveFromSeedPhraseInput { network } = deserialize_required_query(
-            rest,
+            options_without_secrets(&options)?,
             "Options object is required",
             "deriveKeyFromSeedPhrase options",
         )?;
+        let (mnemonic, passphrase) = mnemonic_from_options(&options)?;
         // Get seed from mnemonic
         let seed = seed_of_mnemonic(&mnemonic, &passphrase)?;
 
@@ -453,13 +457,15 @@ impl WasmSdk {
     ) -> Result<PathDerivedKeyInfoWasm, WasmSdkError> {
         use dash_sdk::dpp::key_wallet::{DerivationPath, ExtendedPrivKey};
 
-        // The secrets are read into wiped buffers, the other fields with serde.
-        let (mnemonic, passphrase, rest) = take_mnemonic_from_options(&params.into())?;
+        // The other options first, with serde, from a copy without the secrets; the secrets
+        // last, into wiped buffers, so no other read runs while one is held.
+        let options: JsValue = params.into();
         let DeriveFromSeedWithPathInput { path, network } = deserialize_required_query(
-            rest,
+            options_without_secrets(&options)?,
             "Options object is required",
             "deriveKeyFromSeedWithPath options",
         )?;
+        let (mnemonic, passphrase) = mnemonic_from_options(&options)?;
 
         // Get seed from mnemonic
         let seed = seed_of_mnemonic(&mnemonic, &passphrase)?;

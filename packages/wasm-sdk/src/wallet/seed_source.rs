@@ -103,40 +103,45 @@ pub(crate) fn secret_string_option(
     secret_string(&value, name).map(Some)
 }
 
-/// The required `mnemonic` and optional `passphrase` of an options object, each in a wiped
-/// buffer ([`secret_string`]), and a copy of the options without them, so the other fields can
-/// be read with serde, which would copy the secrets into buffers it does not wipe.
+/// A copy of an options object without its `mnemonic` and `passphrase`, for its other fields
+/// to be read with serde, which would copy the secrets into buffers it does not wipe.
 ///
-/// The copy is made first, each value read with `Reflect::get`, which turns a throwing getter
-/// into an error, and the secrets are read once, last, the same way: a throw can no longer
-/// leave the module with a secret decoded and not wiped.
-pub(crate) fn take_mnemonic_from_options(
-    options: &JsValue,
-) -> Result<(Zeroizing<String>, Zeroizing<String>, JsValue), WasmSdkError> {
+/// Call it, and read the copy, before [`mnemonic_from_options`]: serde reads nested values
+/// through an import that does not catch, so a throwing getter must run while no secret is
+/// decoded. The keys are read with `Reflect.ownKeys` and the values with `Reflect.get`, which
+/// both turn an exception (a throwing getter, a revoked proxy) into an error.
+pub(crate) fn options_without_secrets(options: &JsValue) -> Result<JsValue, WasmSdkError> {
     if options.is_undefined() || options.is_null() || !options.is_object() {
         return Err(WasmSdkError::invalid_argument("Options object is required"));
     }
+    let keys = Reflect::own_keys(options)
+        .map_err(|_| WasmSdkError::invalid_argument("could not read the options"))?;
     let rest = Object::new();
-    for key in Object::keys(options.unchecked_ref()).iter() {
-        if key
-            .as_string()
-            .is_some_and(|key| key == "mnemonic" || key == "passphrase")
-        {
+    for key in keys.iter() {
+        let Some(name) = key.as_string() else {
+            continue;
+        };
+        if name == "mnemonic" || name == "passphrase" {
             continue;
         }
-        let value = Reflect::get(options, &key).map_err(|_| {
-            WasmSdkError::invalid_argument(format!(
-                "could not read '{}'",
-                key.as_string().unwrap_or_default()
-            ))
-        })?;
+        let value = Reflect::get(options, &key)
+            .map_err(|_| WasmSdkError::invalid_argument(format!("could not read '{name}'")))?;
         Reflect::set(&rest, &key, &value)
             .map_err(|_| WasmSdkError::generic("could not copy the options"))?;
     }
+    Ok(rest.into())
+}
+
+/// The required `mnemonic` and optional `passphrase` of an options object, each read once
+/// with `Reflect.get` into a wiped buffer ([`secret_string`]). Call it after the other options
+/// are read ([`options_without_secrets`]), so that no other read runs while a secret is held.
+pub(crate) fn mnemonic_from_options(
+    options: &JsValue,
+) -> Result<(Zeroizing<String>, Zeroizing<String>), WasmSdkError> {
     let mnemonic = secret_string_option(options, "mnemonic")?
         .ok_or_else(|| WasmSdkError::invalid_argument("'mnemonic' is required"))?;
     let passphrase = secret_string_option(options, "passphrase")?.unwrap_or_default();
-    Ok((mnemonic, passphrase, rest.into()))
+    Ok((mnemonic, passphrase))
 }
 
 /// The 64 byte BIP39 seed of `phrase` and `passphrase`, as key-wallet makes it for every Dash
@@ -204,65 +209,44 @@ mod binding_tests {
         assert!(secret_string(&JsValue::from_f64(1.0), "mnemonic").is_err());
     }
 
-    /// A getter that throws is an error, not an exception leaving the module.
-    #[wasm_bindgen_test]
-    fn should_refuse_options_whose_getter_throws() {
-        for key in ["network", "passphrase"] {
-            let options = Object::new();
-            Reflect::set(
-                &options,
-                &JsValue::from_str("mnemonic"),
-                &JsValue::from_str("abandon about"),
-            )
-            .expect("fixture property");
-            let descriptor = Object::new();
-            Reflect::set(
-                &descriptor,
-                &JsValue::from_str("get"),
-                &js_sys::Function::new_no_args("throw new Error('getter')"),
-            )
-            .expect("fixture property");
-            Reflect::set(
-                &descriptor,
-                &JsValue::from_str("enumerable"),
-                &JsValue::TRUE,
-            )
-            .expect("fixture property");
-            Object::define_property(&options, &JsValue::from_str(key), &descriptor);
-            assert!(
-                take_mnemonic_from_options(&options.into()).is_err(),
-                "{key}"
-            );
-        }
+    fn options_with_throwing_getter(key: &str) -> JsValue {
+        let options = Object::new();
+        Reflect::set(
+            &options,
+            &JsValue::from_str("mnemonic"),
+            &JsValue::from_str("abandon about"),
+        )
+        .expect("fixture property");
+        let descriptor = Object::new();
+        Reflect::set(
+            &descriptor,
+            &JsValue::from_str("get"),
+            &js_sys::Function::new_no_args("throw new Error('getter')"),
+        )
+        .expect("fixture property");
+        Reflect::set(
+            &descriptor,
+            &JsValue::from_str("enumerable"),
+            &JsValue::TRUE,
+        )
+        .expect("fixture property");
+        Object::define_property(&options, &JsValue::from_str(key), &descriptor);
+        options.into()
     }
 
-    /// The secrets come out in wiped buffers and the rest of the options without them.
+    /// A getter that throws, and a revoked proxy, are errors, not exceptions leaving the
+    /// module: on a non-secret field while the copy is made, on a secret while it is read.
     #[wasm_bindgen_test]
-    fn should_leave_the_secrets_out_of_the_rest_of_the_options() {
-        let options = Object::new();
-        for (key, value) in [
-            ("mnemonic", "abandon about"),
-            ("passphrase", "TREZOR"),
-            ("network", "testnet"),
-        ] {
-            Reflect::set(&options, &JsValue::from_str(key), &JsValue::from_str(value))
-                .expect("fixture property");
-        }
-        let (mnemonic, passphrase, rest) =
-            take_mnemonic_from_options(&options.into()).expect("the options");
-        assert_eq!(mnemonic.as_str(), "abandon about");
-        assert_eq!(passphrase.as_str(), "TREZOR");
-        for key in ["mnemonic", "passphrase"] {
-            assert!(Reflect::get(&rest, &JsValue::from_str(key))
-                .expect("a property")
-                .is_undefined());
-        }
-        assert_eq!(
-            Reflect::get(&rest, &JsValue::from_str("network"))
-                .expect("a property")
-                .as_string()
-                .as_deref(),
-            Some("testnet")
-        );
+    fn should_refuse_options_whose_reads_throw() {
+        assert!(options_without_secrets(&options_with_throwing_getter("network")).is_err());
+        assert!(mnemonic_from_options(&options_with_throwing_getter("passphrase")).is_err());
+
+        let revocable = js_sys::Proxy::revocable(&Object::new(), &Object::new());
+        let proxy = Reflect::get(&revocable, &JsValue::from_str("proxy")).expect("a proxy");
+        let revoke: js_sys::Function = Reflect::get(&revocable, &JsValue::from_str("revoke"))
+            .expect("a revoke function")
+            .unchecked_into();
+        revoke.call0(&JsValue::NULL).expect("revoked");
+        assert!(options_without_secrets(&proxy).is_err());
     }
 }

@@ -6,7 +6,9 @@ use crate::error::WasmSdkError;
 use crate::impl_wasm_serde_conversions;
 use crate::queries::utils::deserialize_required_query;
 use crate::sdk::WasmSdk;
-use crate::wallet::seed_source::{seed_of_mnemonic, take_mnemonic_from_options};
+use crate::wallet::seed_source::{
+    mnemonic_from_options, options_without_secrets, seed_of_mnemonic,
+};
 use dash_sdk::dpp::dashcore;
 use dash_sdk::dpp::key_wallet::{bip32, DerivationPath, ExtendedPrivKey};
 use serde::{Deserialize, Serialize};
@@ -237,13 +239,15 @@ impl WasmSdk {
     pub fn derive_key_from_seed_with_extended_path(
         params: DeriveKeyFromSeedWithExtendedPathParamsJs,
     ) -> Result<DerivedKeyInfoWasm, WasmSdkError> {
-        // The secrets are read into wiped buffers, the other fields with serde.
-        let (mnemonic, passphrase, rest) = take_mnemonic_from_options(&params.into())?;
+        // The other options first, with serde, from a copy without the secrets; the secrets
+        // last, into wiped buffers, so no other read runs while one is held.
+        let options: JsValue = params.into();
         let DeriveFromExtendedPathInput { path, network } = deserialize_required_query(
-            rest,
+            options_without_secrets(&options)?,
             "Options object is required",
             "deriveKeyFromSeedWithExtendedPath options",
         )?;
+        let (mnemonic, passphrase) = mnemonic_from_options(&options)?;
         // Debug: Log the path being processed
         debug!(target: "wasm_sdk", path, "Processing extended path");
         let common = derive_common_from_mnemonic(&mnemonic, &passphrase, &network, &path)?;
@@ -255,8 +259,9 @@ impl WasmSdk {
     pub fn derive_dashpay_contact_key(
         params: DeriveDashpayContactKeyParamsJs,
     ) -> Result<DashpayContactKeyInfoWasm, WasmSdkError> {
-        // The secrets are read into wiped buffers, the other fields with serde.
-        let (mnemonic, passphrase, rest) = take_mnemonic_from_options(&params.into())?;
+        // The other options first, with serde, from a copy without the secrets; the secrets
+        // last, into wiped buffers, so no other read runs while one is held.
+        let options: JsValue = params.into();
         let DeriveDashpayContactKeyInput {
             sender_identity_id,
             receiver_identity_id,
@@ -264,10 +269,11 @@ impl WasmSdk {
             address_index,
             network,
         } = deserialize_required_query(
-            rest,
+            options_without_secrets(&options)?,
             "Options object is required",
             "deriveDashpayContactKey options",
         )?;
+        let (mnemonic, passphrase) = mnemonic_from_options(&options)?;
         let sender_id_hex = {
             let id: dash_sdk::dpp::prelude::Identifier = sender_identity_id.into();
             hex::encode(id.as_bytes())

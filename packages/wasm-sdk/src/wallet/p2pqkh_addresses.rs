@@ -136,14 +136,13 @@ impl WasmSdk {
         options: DeriveP2pqkhAddressKeyOptionsJs,
     ) -> Result<DerivedP2pqkhAddressKeyWasm, WasmSdkError> {
         let options: JsValue = options.into();
+        let network = network_from_options(&options)?;
+        let account = account_from_options(&options)?;
+        let key_type = key_type_from_options(&options)?;
+        let index = u32_from_options(&options, "index")?;
+        // The secret last, so no other read runs while it is held.
         let seed = seed_from_options(&options)?;
-        let key = derive_p2pqkh_address_key(
-            &seed,
-            network_from_options(&options)?,
-            account_from_options(&options)?,
-            key_type_from_options(&options)?,
-            u32_from_options(&options, "index")?,
-        )?;
+        let key = derive_p2pqkh_address_key(&seed, network, account, key_type, index)?;
         Ok(DerivedP2pqkhAddressKeyWasm {
             address: key.address(),
             public_key: key.public_key.data().to_vec(),
@@ -163,36 +162,30 @@ impl WasmSdk {
     )]
     pub fn p2pqkh_addresses(options: P2pqkhAddressesOptionsJs) -> Result<Array, WasmSdkError> {
         let options: JsValue = options.into();
-        let seed = seed_from_options(&options)?;
+        let network = network_from_options(&options)?;
+        let account = account_from_options(&options)?;
+        let key_type = key_type_from_options(&options)?;
         let start_index = try_from_options_optional_with(&options, "startIndex", |value| {
             try_to_u32(value, "startIndex")
         })?;
-        let keys = derive_p2pqkh_address_keys(
-            &seed,
-            network_from_options(&options)?,
-            account_from_options(&options)?,
-            key_type_from_options(&options)?,
-            start_index,
-            u32_from_options(&options, "count")?,
-        )?;
-        let addresses = Array::new();
+        let count = u32_from_options(&options, "count")?;
         // Read once; a change through this borrow lands on the caller's own signer.
-        match try_from_options_optional_mut::<PlatformAddressSignerWasm>(
+        let mut signer = try_from_options_optional_mut::<PlatformAddressSignerWasm>(
             &options,
             "signer",
             "PlatformAddressSigner",
-        )? {
-            Some(mut signer) => {
-                for key in keys {
-                    let address = signer.add_p2pqkh_key_pair(key.public_key, key.private_key);
-                    addresses.push(&JsValue::from(address));
-                }
-            }
-            None => {
-                for key in keys {
-                    addresses.push(&JsValue::from(PlatformAddressWasm::from(key.address())));
-                }
-            }
+        )?;
+        // The secret last, so no other read runs while it is held.
+        let seed = seed_from_options(&options)?;
+        let keys =
+            derive_p2pqkh_address_keys(&seed, network, account, key_type, start_index, count)?;
+        let addresses = Array::new();
+        for key in keys {
+            let address = match signer.as_mut() {
+                Some(signer) => signer.add_p2pqkh_key_pair(key.public_key, key.private_key),
+                None => PlatformAddressWasm::from(key.address()),
+            };
+            addresses.push(&JsValue::from(address));
         }
         Ok(addresses)
     }
