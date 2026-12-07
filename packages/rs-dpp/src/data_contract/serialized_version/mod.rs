@@ -7,7 +7,6 @@ use crate::data_contract::associated_token::token_configuration::TokenConfigurat
 use crate::data_contract::config::moderation::{
     document_schema_grants_moderator_abilities, DocumentTypeModeratorAbilities,
 };
-use crate::data_contract::config::v1::DataContractConfigGettersV1;
 use crate::data_contract::config::v2::DataContractConfigGettersV2;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::action_fees::DocumentActionFees;
@@ -86,6 +85,7 @@ pub mod property_names {
     pub const OWNER_ID: &str = "ownerId";
     pub const VERSION: &str = "version";
     pub const DEFINITIONS: &str = "$defs";
+    pub const CONFIG: &str = "config";
 }
 
 pub const CONTRACT_DESERIALIZATION_LIMIT: usize = 15000;
@@ -1233,9 +1233,11 @@ impl DataContractInSerializationFormat {
     ///   tokens, groups, keywords or description;
     /// * config version 0 (`config.max_version` 0, the same versions) has no
     ///   `sizedIntegerTypes`, and lowering a config to it reads every integer property as a
-    ///   64-bit integer, so a contract whose config says otherwise would be another contract.
-    ///   Lowering a version 2 config to version 1 drops only the moderation declaration,
-    ///   which [`DataContractConfig::ensure_admitted_by_platform_version`] refuses already.
+    ///   64-bit integer, so a contract whose config says otherwise would be another contract
+    ///   ([`DataContractConfig::loses_sized_integer_types_at`], which a client's config edit
+    ///   refuses too). Lowering a version 2 config to version 1 drops only the moderation
+    ///   declaration, which [`DataContractConfig::ensure_admitted_by_platform_version`]
+    ///   refuses already.
     ///
     /// The time fields format version 0 does not hold are not refused: a node sets them itself.
     fn ensure_carried_whole(
@@ -1269,7 +1271,10 @@ impl DataContractInSerializationFormat {
                 return lost("description", format);
             }
         }
-        if contract_versions.config.max_version == 0 && contract.config().sized_integer_types() {
+        if contract
+            .config()
+            .loses_sized_integer_types_at(platform_version)
+        {
             return Err(ProtocolError::NotSupported(format!(
                 "a contract transition built at protocol version {} carries contract config \
                  version 0, which has no `sizedIntegerTypes`: the contract signed would read \

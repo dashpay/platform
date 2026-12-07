@@ -587,10 +587,11 @@ impl PlatformAddressWallet {
         // Use the persistence-reporting variant: marking the lock
         // `Consumed` below is irreversible, so it MUST be gated on the
         // reconciled balances actually reaching disk. `persisted` is
-        // false ONLY when the in-memory balances were updated but the
-        // durable write failed — exactly the case where a Consumed lock
-        // would pair with stale rows and under-budget the next spend
-        // after a restart.
+        // false when the in-memory balances were updated but the durable
+        // write failed — the case where a Consumed lock would pair with
+        // stale rows and under-budget the next spend after a restart —
+        // and when the wallet is no longer the one registered under its
+        // id, in which case nothing was applied or stored at all.
         let (cs, persisted) = self
             .reconcile_address_infos_with_persistence(
                 &address_infos,
@@ -601,23 +602,36 @@ impl PlatformAddressWallet {
 
         if let Some(out_point) = tracked_out_point {
             if !persisted {
-                // The proof-attested balances were applied in memory but
-                // did not reach disk. Leave the lock non-Consumed: it
-                // stays in the Resumable Funding list, and a user Resume
-                // gets Platform's deterministic "lock already consumed"
-                // rejection — the same benign recovery path as a failed
-                // consume below — while the next platform-address sync
-                // repairs the stale rows. No sync covers a `P2pqkh`
-                // recipient yet: its row is repaired when the host asks for
-                // it (`refresh_p2pqkh_addresses`), which this path does not
-                // do by itself, since that names the address to a node.
-                // Consuming here would strand the
-                // lock as Consumed over durable balances that under-report
-                // the credit.
+                // The proof-attested balances did not reach disk, so this
+                // call does not mark the lock Consumed. Two cases.
+                //
+                // The balances were applied in memory and the store
+                // failed: the lock stays in the Resumable Funding list,
+                // and a user Resume gets Platform's deterministic "lock
+                // already consumed" rejection — the same benign recovery
+                // path as a failed consume below — while the next
+                // platform-address sync repairs the stale rows. No sync
+                // covers a `P2pqkh` recipient yet: its row is repaired
+                // when the host asks for it (`refresh_p2pqkh_addresses`),
+                // which this path does not do by itself, since that names
+                // the address to a node. Consuming here would strand the
+                // lock as Consumed over durable balances that
+                // under-report the credit.
+                //
+                // The wallet was removed while the funding was on its way
+                // and nothing was applied: there is no list to resume
+                // from. A removed wallet shows no tracked lock, a Resume
+                // needs a registered wallet that tracks the outpoint, and
+                // the host may have deleted the stored row with the
+                // wallet. Not marking the lock Consumed is all this call
+                // does. A re-registered wallet can track the outpoint
+                // again by loading a saved row or recovering it from Core
+                // history. That allows a Resume attempt; it does not make
+                // an already-consumed lock spendable again.
                 tracing::error!(
                     outpoint = %out_point,
                     "skipping consume_asset_lock: the reconciled balance changeset \
-                     was not durably stored; the lock stays non-Consumed (Resumable) \
+                     was not durably stored; the lock is not marked Consumed \
                      rather than pairing a Consumed lock with stale balance rows on disk"
                 );
                 return Ok(cs);

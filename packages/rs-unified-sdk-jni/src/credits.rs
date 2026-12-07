@@ -575,6 +575,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpEx
                 wallet_handle as Handle,
                 &id,
                 amount_duffs as u64,
+                // No fee ceiling: Kotlin hosts pass none on any funding path
+                // yet (code 94 has no Kotlin mirror).
+                u64::MAX,
                 account_index as u32,
                 core_signer_handle as *mut MnemonicResolverHandle,
                 &mut out_balance,

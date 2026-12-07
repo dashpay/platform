@@ -39,12 +39,12 @@ std::thread_local! {
 /// A property, element or schema node of the stored form that can hold values of its own kind:
 /// decoding it counts one level against [`MAX_STORED_DECODE_DEPTH`].
 #[derive(Debug, Clone, PartialEq, Eq, Encode)]
-pub(super) struct Nested<T>(pub(super) T);
+pub(in crate::data_contract::document_type::serialized_version) struct Nested<T>(pub(super) T);
 
 /// A rule or an expression of the stored form that can hold values of its own kind: decoding it
 /// counts one level against [`MAX_STORED_RULE_DECODE_DEPTH`].
 #[derive(Debug, Clone, PartialEq, Eq, Encode)]
-pub(super) struct RuleNested<T>(pub(super) T);
+pub(in crate::data_contract::document_type::serialized_version) struct RuleNested<T>(pub(super) T);
 
 /// Runs `decode` one level deeper on `counter` than the value around it, refusing it past
 /// `bound`. The depth is restored however `decode` ends.

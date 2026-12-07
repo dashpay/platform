@@ -844,6 +844,7 @@ mod topup_existing_lock_guard_tests {
                         0,
                         &id,
                         100_000,
+                        u64::MAX,
                         0,
                         dangling_core_signer(),
                         &mut new_balance,

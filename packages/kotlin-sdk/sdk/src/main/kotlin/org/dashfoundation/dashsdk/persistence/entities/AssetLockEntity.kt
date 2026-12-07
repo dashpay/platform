@@ -94,7 +94,7 @@ data class AssetLockEntity(
     /**
      * The 32-byte id of the identity an unbound identity top-up
      * (`fundingTypeRaw == 2`) was built or assigned to pay (SQLite
-     * `V024__asset_lock_identity_recipient`), or null for every other lock
+     * `V026__asset_lock_identity_recipient`), or null for every other lock
      * and for an unbound lock rebuilt from the chain until the user assigns
      * one. Written by `onPersistAssetLockIdentityRecipient`, after the row's
      * upsert in the same round or alone in an assignment round, never

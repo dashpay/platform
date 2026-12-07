@@ -3825,6 +3825,7 @@ mod tests {
         assert_eq!(fixture.journaled().await, 1, "the record stays");
 
         // The next process.
+        let (_dir, db_path) = fixture.exit();
         let manager = PlatformWalletManager::new(
             Arc::new(
                 dashpay_sdk(
@@ -3843,7 +3844,7 @@ mod tests {
             .await
             .expect("the relaunch loads");
         manager
-            .configure_shielded(&fixture.db_path)
+            .configure_shielded(&db_path)
             .await
             .expect("the shielded store is configured");
         let restarted = manager
@@ -4264,7 +4265,7 @@ mod tests {
         assert_eq!(fixture.journaled().await, 1, "the buffer was lost");
         let wallet_id = fixture.wallet.wallet_id();
         assert_eq!(
-            FileBackedShieldedStore::open_path(&fixture.db_path, 100)
+            FileBackedShieldedStore::open_file_view(&fixture.db_path, 100)
                 .expect("reopened")
                 .private_payment_journal(wallet_id)
                 .expect("the journal")
@@ -5437,6 +5438,18 @@ mod tests {
                         "{context}: {elsewhere:?}"
                     );
                 }
+                // The process exits. A dropped manager's balance emitter holds
+                // the store until it sees its cancellation, and the next
+                // relaunch opens the store's file, so wait for it to let go.
+                let store = Arc::downgrade(coordinator.store());
+                drop((coordinator, restarted, restarted_manager));
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    while store.strong_count() > 0 {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("the dropped manager releases the store");
             }
         }
     }
@@ -6768,6 +6781,102 @@ mod tests {
             "the pair is free once the first send ends: {:?}",
             third.err()
         );
+    }
+
+    /// The DashPay contract read that prepares a public request fails before a
+    /// key is chosen or anything is signed, so the request was not sent.
+    #[tokio::test]
+    async fn should_class_a_failed_dashpay_contract_read_as_not_sent() {
+        /// Holds DashPay for the private store read, the first lookup, and
+        /// fails every lookup after it.
+        struct FailsAfterTheStoreRead {
+            dashpay: Arc<DataContract>,
+            answered: AtomicBool,
+        }
+        impl ContextProvider for FailsAfterTheStoreRead {
+            fn get_data_contract(
+                &self,
+                _id: &Identifier,
+                _platform_version: &PlatformVersion,
+            ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+                if self.answered.swap(true, Ordering::SeqCst) {
+                    Err(ContextProviderError::Generic(
+                        "contract store offline".into(),
+                    ))
+                } else {
+                    Ok(Some(Arc::clone(&self.dashpay)))
+                }
+            }
+
+            fn get_token_configuration(
+                &self,
+                _token_id: &Identifier,
+            ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+                Ok(None)
+            }
+
+            fn get_quorum_public_key(
+                &self,
+                _quorum_type: u32,
+                _quorum_hash: [u8; 32],
+                _core_chain_locked_height: u32,
+            ) -> Result<[u8; 48], ContextProviderError> {
+                Err(ContextProviderError::Config(
+                    "no quorum keys in this test".into(),
+                ))
+            }
+
+            fn get_platform_activation_height(&self) -> Result<u32, ContextProviderError> {
+                Ok(1)
+            }
+        }
+
+        let alice = identity(ALICE_PHRASE, ALICE);
+        let bob = identity(BOB_PHRASE, BOB);
+        let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+        let signed = Arc::new(AtomicUsize::new(0));
+        let alice_signer = CountingSigner {
+            inner: signer(ALICE_PHRASE, &alice),
+            signed: Arc::clone(&signed),
+        };
+        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        alice_wallet
+            .identity()
+            .sdk
+            .set_context_provider(FailsAfterTheStoreRead {
+                dashpay: dashpay_contract().expect("bundled DashPay"),
+                answered: AtomicBool::new(false),
+            })
+            .expect("a mock SDK takes any provider");
+
+        let error = alice_wallet
+            .identity()
+            .dashpay()
+            .send_contact_request_with_external_signer(
+                &alice.id(),
+                &bob.id(),
+                None,
+                AutoAcceptProofSource::None,
+                &alice_signer,
+                &alice_crypto,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::Sdk(dash_sdk::Error::ContextProviderError(
+                    ContextProviderError::Generic(_)
+                ))
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.payment_delivery(),
+            crate::PaymentDelivery::NotSent,
+            "{error:?}"
+        );
+        assert_eq!(signed.load(Ordering::SeqCst), 0, "nothing is signed");
     }
 
     /// A send retried after an unconfirmed outcome, once its request is on
@@ -11692,6 +11801,12 @@ mod tests {
         /// The anchor the payment's record names.
         const ANCHOR: [u8; 32] = [0x7C; 32];
 
+        /// End this process: everything but the store's directory is dropped,
+        /// so the next process can open the store.
+        fn exit(self) -> (tempfile::TempDir, std::path::PathBuf) {
+            (self._dir, self.db_path)
+        }
+
         async fn new() -> Self {
             let alice = identity(ALICE_PHRASE, ALICE);
             let bob = identity(BOB_PHRASE, BOB);
@@ -11924,7 +12039,7 @@ mod tests {
                 "{case}: the retry pays"
             );
             let reopened =
-                FileBackedShieldedStore::open_path(&self.db_path, 100).expect("reopened");
+                FileBackedShieldedStore::open_file_view(&self.db_path, 100).expect("reopened");
             assert!(
                 reopened
                     .private_payment_journal(self.wallet.wallet_id())
@@ -12077,7 +12192,6 @@ mod tests {
         };
         use dash_sdk::platform::types::identity::PublicKeyHash;
         use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
-        use key_wallet::bip32::ExtendedPrivKey;
 
         let alice = identity(ALICE_PHRASE, ALICE);
         let bob = identity(BOB_PHRASE, BOB);
@@ -12252,11 +12366,7 @@ mod tests {
         fixture
             .wallet
             .identity()
-            .load_identity_by_index_from_master(
-                0,
-                &ExtendedPrivKey::new_master(Network::Testnet, &seed(ALICE_PHRASE))
-                    .expect("the master key"),
-            )
+            .load_identity_by_index_from_seed(0, &seed(ALICE_PHRASE))
             .await
             .expect("loaded")
             .expect("found at index 0");
@@ -12658,7 +12768,7 @@ mod tests {
             Arc::clone(&fixture.wallet.identity().sdk),
             Network::Testnet,
             fixture.db_path.clone(),
-            FileBackedShieldedStore::open_path(&fixture.db_path, 100).expect("reopened"),
+            FileBackedShieldedStore::open_file_view(&fixture.db_path, 100).expect("reopened"),
         );
         let records = |coordinator: &NetworkShieldedCoordinator| {
             let store = Arc::clone(coordinator.store());
@@ -12732,11 +12842,13 @@ mod tests {
                 .await;
             assert_eq!(records(&reopened).await.is_empty(), discharged, "{case}");
         }
-        assert!(FileBackedShieldedStore::open_path(&fixture.db_path, 100)
-            .expect("reopened again")
-            .private_payment_journal(wallet_id)
-            .expect("journal")
-            .is_empty());
+        assert!(
+            FileBackedShieldedStore::open_file_view(&fixture.db_path, 100)
+                .expect("reopened again")
+                .private_payment_journal(wallet_id)
+                .expect("journal")
+                .is_empty()
+        );
     }
 
     /// An expiry read that finds a candidate's entry in the store shows its

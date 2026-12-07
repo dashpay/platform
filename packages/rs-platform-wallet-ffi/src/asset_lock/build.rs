@@ -89,13 +89,15 @@ pub unsafe extern "C" fn asset_lock_manager_build_transaction(
     let result = unwrap_option_or_return!(option);
     let (tx, path) = unwrap_result_or_return!(result);
 
+    // Every fallible step comes before the first out-param write, so an
+    // error leaves nothing allocated for the caller to free.
+    let path_c = unwrap_result_or_return!(CString::new(path.to_string()));
     let serialized = dashcore::consensus::serialize(&tx);
     let len = serialized.len();
     let boxed = serialized.into_boxed_slice();
 
     *out_tx_bytes = Box::into_raw(boxed) as *mut u8;
     *out_tx_len = len;
-    let path_c = unwrap_result_or_return!(CString::new(path.to_string()));
     *out_derivation_path = path_c.into_raw();
 
     PlatformWalletFFIResult::ok()

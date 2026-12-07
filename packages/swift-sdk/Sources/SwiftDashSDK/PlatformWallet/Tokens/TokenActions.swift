@@ -327,10 +327,11 @@ extension ManagedPlatformWallet {
     /// `contractId` from `identityId` to `recipient`.
     ///
     /// The data contract is fetched server-side and the signing key
-    /// is selected on the Rust side (first AUTHENTICATION /
-    /// MASTER-or-HIGH / ECDSA_SECP256K1). The `signingKeyId` argument
-    /// is reserved for a future "explicit key id" mode and is ignored
-    /// by the current FFI.
+    /// is selected on the Rust side: a CRITICAL AUTHENTICATION key of
+    /// the wallet's key types, smallest signature first; a CRITICAL
+    /// TRANSFER key when no AUTHENTICATION key qualifies. The
+    /// `signingKeyId` argument is reserved for a future "explicit key
+    /// id" mode and is ignored by the current FFI.
     ///
     /// Lifetime contract: same as `createDataContract` — the
     /// `signer` instance MUST stay alive for the entire `await`.
@@ -391,10 +392,11 @@ extension ManagedPlatformWallet {
     /// group-action semantics.
     ///
     /// The data contract is fetched server-side and the signing key
-    /// is selected on the Rust side (first AUTHENTICATION /
-    /// MASTER-or-HIGH / ECDSA_SECP256K1). The `signingKeyId` argument
-    /// is reserved for a future "explicit key id" mode and is ignored
-    /// by the current FFI.
+    /// is selected on the Rust side: a CRITICAL AUTHENTICATION key of
+    /// the wallet's key types, smallest signature first (a TRANSFER key
+    /// signs only a lone transfer or claim). The `signingKeyId`
+    /// argument is reserved for a future "explicit key id" mode and is
+    /// ignored by the current FFI.
     ///
     /// - Returns: The proof-verified post-burn balance the broadcast
     ///   already carried, keyed by raw 32-byte identity id — for a
@@ -456,7 +458,7 @@ extension ManagedPlatformWallet {
     /// `groupAction` selects single-signer vs group-action semantics.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     ///
     /// - Returns: The proof-verified post-mint balance the broadcast
     ///   already carried, keyed by raw 32-byte identity id — for a
@@ -563,7 +565,7 @@ extension ManagedPlatformWallet {
     /// single-signer vs group-action semantics.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     public func tokenFreeze(
         identityId: Identifier,
         contractId: Identifier,
@@ -714,7 +716,7 @@ extension ManagedPlatformWallet {
     /// it targets the token itself — there is no per-identity target.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     public func tokenPause(
         identityId: Identifier,
         contractId: Identifier,
@@ -761,7 +763,7 @@ extension ManagedPlatformWallet {
     /// it targets the token itself — there is no per-identity target.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     public func tokenResume(
         identityId: Identifier,
         contractId: Identifier,
@@ -812,7 +814,7 @@ extension ManagedPlatformWallet {
     /// call `tokenSetPriceTiers`.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     public func tokenSetPrice(
         identityId: Identifier,
         contractId: Identifier,
@@ -874,7 +876,7 @@ extension ManagedPlatformWallet {
     ///   that is not 32 bytes and for a `publicNote` containing a NUL.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     public func tokenSetPriceTiers(
         identityId: Identifier,
         contractId: Identifier,
@@ -941,7 +943,7 @@ extension ManagedPlatformWallet {
     /// price-change races between fetch and submit.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`. The underlying builder takes no
+    /// `tokenBurn`. The underlying builder takes no
     /// `public_note`, so none is surfaced here.
     public func tokenPurchase(
         identityId: Identifier,
@@ -986,7 +988,7 @@ extension ManagedPlatformWallet {
     /// governs the specific change being made.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     ///
     /// - Throws: a refusal by Platform as
     ///   `PlatformWalletError.consensusRejection`, with its consensus code
@@ -1049,7 +1051,7 @@ extension ManagedPlatformWallet {
             guard let jsonPtr else {
                 throw PlatformWalletError.walletOperation(
                     "token_update_config_and_refresh returned no JSON",
-                    payment: .maybeSent
+                    payment: .handbackFailure
                 )
             }
             let json = String(cString: jsonPtr)
@@ -1147,34 +1149,48 @@ extension ManagedPlatformWallet {
         var outJSON: UnsafeMutablePointer<CChar>? = nil
         try body(&outJSON).check()
 
+        // Every caller (transfer, burn, mint) is a paid write Rust reported
+        // as done: an output that is missing or does not decode carries
+        // Rust's handback class, never passes for a (partial) result. `{}`
+        // is a genuine empty result.
         guard let cStr = outJSON else {
-            // Success with a null payload shouldn't happen (the FFI
-            // always writes at least `{}` on success), but treat it as
-            // "no balances" rather than trapping.
-            return [:]
+            throw PlatformWalletError.deserialization(
+                "token balances missing after a successful call",
+                payment: .handbackFailure
+            )
         }
         defer { platform_wallet_string_free(cStr) }
 
-        let jsonString = String(cString: cStr)
+        return try decodeTokenBalances(String(cString: cStr))
+    }
+
+    /// The balances a paid token write returned, keyed by 32-byte token
+    /// identifier. Anything that does not decode, a row included, throws
+    /// with Rust's handback class: the write already happened. `{}` is a
+    /// genuine empty result.
+    static func decodeTokenBalances(_ jsonString: String) throws -> [Data: UInt64] {
         guard let data = jsonString.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            // Every caller (transfer, burn, mint) is a paid write Rust
-            // reported as done: the balances it returns may not decode, but
-            // the transition already went out.
             throw PlatformWalletError.deserialization(
                 "failed to parse token balances JSON: \(jsonString)",
-                payment: .maybeSent
+                payment: .handbackFailure
             )
         }
 
         var balances: [Data: UInt64] = [:]
         for (base58Id, value) in object {
-            guard let idData = Data.identifier(fromBase58: base58Id) else { continue }
-            // Balances are decimal strings (u64-safe); ignore anything
-            // that doesn't parse rather than coercing it to 0.
-            if let str = value as? String, let amount = UInt64(str) {
-                balances[idData] = amount
+            // Balances are decimal strings (u64-safe), keyed by a 32-byte
+            // identifier: base58 decodes any width, so the size is checked.
+            guard let idData = Data.identifier(fromBase58: base58Id),
+                  idData.count == 32,
+                  let str = value as? String,
+                  let amount = UInt64(str) else {
+                throw PlatformWalletError.deserialization(
+                    "unreadable token balance row \(base58Id) in: \(jsonString)",
+                    payment: .handbackFailure
+                )
             }
+            balances[idData] = amount
         }
         return balances
     }

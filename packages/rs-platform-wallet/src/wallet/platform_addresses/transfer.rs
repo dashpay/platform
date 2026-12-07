@@ -2392,7 +2392,7 @@ mod auto_select_tests {
             // No wallet is registered under this id; nothing builds here.
             Arc::new(WalletGeneration::new()),
         ));
-        PlatformAddressWallet::new(sdk, wallet_manager, [0u8; 32], asset_locks, persister)
+        PlatformAddressWallet::new_unbound(sdk, wallet_manager, [0u8; 32], asset_locks, persister)
     }
 
     /// CMT-007: `transfer_with_change_address` must reject

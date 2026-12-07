@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 22,
-    "identityHash": "57a57d54b551c8da07e577d35a7eadac",
+    "identityHash": "07c088d3dadb172a5f6fa245d4bf1b5d",
     "entities": [
       {
         "tableName": "wallets",
@@ -797,7 +797,7 @@
       },
       {
         "tableName": "asset_locks",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`outPointHex` TEXT NOT NULL, `walletId` BLOB NOT NULL, `transactionBytes` BLOB NOT NULL, `fundingTypeRaw` INTEGER NOT NULL, `identityIndexRaw` INTEGER NOT NULL, `accountIndexRaw` INTEGER NOT NULL, `amountDuffs` INTEGER NOT NULL, `statusRaw` INTEGER NOT NULL, `proofBytes` BLOB, `recipientPlatformAddressHash` BLOB, `recipientPlatformAddressType` INTEGER, `operationId` BLOB, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `shieldedRecipientRaw43` BLOB, `identityRecipientId` BLOB, PRIMARY KEY(`outPointHex`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`outPointHex` TEXT NOT NULL, `walletId` BLOB NOT NULL, `transactionBytes` BLOB NOT NULL, `fundingTypeRaw` INTEGER NOT NULL, `identityIndexRaw` INTEGER NOT NULL, `accountIndexRaw` INTEGER NOT NULL, `amountDuffs` INTEGER NOT NULL, `statusRaw` INTEGER NOT NULL, `proofBytes` BLOB, `recipientPlatformAddressHash` BLOB, `recipientPlatformAddressType` INTEGER, `operationId` BLOB, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `shieldedRecipientRaw43` BLOB, PRIMARY KEY(`outPointHex`))",
         "fields": [
           {
             "fieldPath": "outPointHex",
@@ -882,11 +882,6 @@
           {
             "fieldPath": "shieldedRecipientRaw43",
             "columnName": "shieldedRecipientRaw43",
-            "affinity": "BLOB"
-          },
-          {
-            "fieldPath": "identityRecipientId",
-            "columnName": "identityRecipientId",
             "affinity": "BLOB"
           }
         ],
@@ -1184,7 +1179,7 @@
       },
       {
         "tableName": "public_keys",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `keyId` INTEGER NOT NULL, `purpose` TEXT NOT NULL, `securityLevel` TEXT NOT NULL, `keyType` TEXT NOT NULL, `readOnly` INTEGER NOT NULL, `disabledAt` INTEGER, `totalBudget` INTEGER, `expiresAt` INTEGER, `publicKeyData` BLOB NOT NULL, `contractBoundsData` BLOB, `contractBoundsDocumentTypeName` TEXT, `contractBoundsKind` INTEGER, `privateKeyKeychainIdentifier` TEXT, `derivationIdentityIndex` INTEGER, `derivationKeyIndex` INTEGER, `identityId` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `lastAccessed` INTEGER, `identityIdData` BLOB, FOREIGN KEY(`identityIdData`) REFERENCES `identities`(`identityId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `keyId` INTEGER NOT NULL, `purpose` TEXT NOT NULL, `securityLevel` TEXT NOT NULL, `keyType` TEXT NOT NULL, `readOnly` INTEGER NOT NULL, `disabledAt` INTEGER, `totalBudget` INTEGER, `expiresAt` INTEGER, `publicKeyData` BLOB NOT NULL, `contractBoundsData` BLOB, `contractBoundsDocumentTypeName` TEXT, `contractBoundsKind` INTEGER, `privateKeyKeychainIdentifier` TEXT, `privateKeyLeftUnchecked` INTEGER NOT NULL DEFAULT 0, `privateKeyRefused` INTEGER NOT NULL DEFAULT 0, `derivationIdentityIndex` INTEGER, `derivationKeyIndex` INTEGER, `derivationWalletId` BLOB, `identityId` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `lastAccessed` INTEGER, `identityIdData` BLOB, FOREIGN KEY(`identityIdData`) REFERENCES `identities`(`identityId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "id",
@@ -1264,6 +1259,20 @@
             "affinity": "TEXT"
           },
           {
+            "fieldPath": "privateKeyLeftUnchecked",
+            "columnName": "privateKeyLeftUnchecked",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "privateKeyRefused",
+            "columnName": "privateKeyRefused",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
             "fieldPath": "derivationIdentityIndex",
             "columnName": "derivationIdentityIndex",
             "affinity": "INTEGER"
@@ -1272,6 +1281,11 @@
             "fieldPath": "derivationKeyIndex",
             "columnName": "derivationKeyIndex",
             "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "derivationWalletId",
+            "columnName": "derivationWalletId",
+            "affinity": "BLOB"
           },
           {
             "fieldPath": "identityId",
@@ -4422,7 +4436,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '57a57d54b551c8da07e577d35a7eadac')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '07c088d3dadb172a5f6fa245d4bf1b5d')"
     ]
   }
 }

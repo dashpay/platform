@@ -71,19 +71,27 @@ public final class PersistentPublicKey {
 
     // MARK: - Derivation breadcrumb (derive-sign-destroy)
     /// 32-byte wallet id that owns this identity key, denormalized from the
-    /// discovery breadcrumb. Paired with `identityDerivationPath`, it lets the
-    /// signer derive this key on demand from the Keychain-held seed instead of
-    /// reading a stored scalar. `nil` for rows persisted before this column
-    /// existed and for keys with no wallet association; such rows fall back to
-    /// the stored scalar until the backfill populates them. Additive optional
-    /// column => SwiftData lightweight migration.
+    /// key's derivation breadcrumb. Paired with `identityDerivationPath`, it
+    /// lets the signer have Rust derive this key on demand from the
+    /// Keychain-held seed instead of reading a stored private key. `nil` for
+    /// rows persisted before this column existed and for keys with no wallet
+    /// slot; such rows fall back to the stored private key until the backfill
+    /// populates them. Additive optional column => SwiftData lightweight
+    /// migration.
     public var walletId: Data?
 
-    /// Full DIP-9 identity-authentication path
-    /// `m/9'/coin'/5'/0'/ECDSA'/identityIndex'/keyIndex'` the signer feeds to
-    /// the mnemonic resolver to derive this key's private scalar at sign time.
-    /// The authoritative breadcrumb; `nil` until written on persist or
-    /// backfilled from the key's Keychain metadata.
+    /// The derivation path of this key's wallet slot, as Rust formats it for
+    /// the key's type (`platform_wallet_identity_key_derivation_path`): DIP-9's
+    /// ECDSA identity path `m/9'/coin'/5'/0'/0'/identityIndex'/keyIndex'` for
+    /// an ECDSA key, the hardened tree's
+    /// `m/9'/coin'/5'/0'/keyType'/identityIndex'/keyIndex'` for a post-quantum
+    /// one. The signer hands it to Rust with the key type and data it was
+    /// asked to sign for; Rust derives the key of that type at the slot and
+    /// signs only when it is that key. An ECDSA key gets its slot from the
+    /// flow that added it, unchecked against its bytes; a post-quantum key
+    /// gets one only after Rust derived it there and found it is the key
+    /// (discovery, loading). `nil` until written on persist or backfilled
+    /// from the key's Keychain metadata.
     public var identityDerivationPath: String?
 
     // MARK: - Metadata

@@ -59,13 +59,28 @@ internal object NativeCleaner {
         }
     }
 
+    /**
+     * A registration that fails part way (an OutOfMemoryError while the map
+     * grows or the [Cleanable] is built) is undone before the failure
+     * propagates: the caller still owns the handle and releases it itself
+     * (`owningPaidHandle`), so the half-built owner must not release it
+     * again when it is collected.
+     */
     fun register(owner: Any, action: Runnable): Cleanable {
         val ref = Ref(owner, queue, action)
-        pending[ref] = Unit
-        return Cleanable {
-            pending.remove(ref)
-            ref.runOnce()
+        try {
+            pending[ref] = Unit
+            return Cleanable {
+                pending.remove(ref)
+                ref.runOnce()
+                ref.clear()
+            }
+        } catch (t: Throwable) {
+            // Cleared first: a cleared reference is never enqueued, and
+            // clearing allocates nothing.
             ref.clear()
+            pending.remove(ref)
+            throw t
         }
     }
 }

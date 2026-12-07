@@ -4776,14 +4776,59 @@ mod tests {
 
     /// A caller cancelled while an abandon's generation check waits on the
     /// manager lock, after the row's removal is durable, still has its fence
-    /// released: the check finishes in its own task and settles the pin. With
-    /// the removal not durable, the same cancellation leaves the fence
-    /// pending, as it must.
+    /// released and its funding index handed back: the check finishes in its
+    /// own task, under the build gate, and settles both. With the removal not
+    /// durable, the same cancellation leaves the fence pending and the index
+    /// used, as it must.
     #[tokio::test]
     async fn should_settle_an_abandoned_pin_even_when_the_caller_is_cancelled() {
         for removal_durable in [true, false] {
             let broadcaster = Arc::new(CountingOkBroadcaster::default());
-            let (manager, _signer, _persistence) = funded_asset_lock_manager(broadcaster).await;
+            let persistence = Arc::new(CapturingPersistence {
+                records_identity_recipients: true,
+                commits_inline: true,
+                ..Default::default()
+            });
+            let (manager, signer) =
+                funded_asset_lock_manager_with_persistence(broadcaster, Arc::clone(&persistence))
+                    .await;
+            // A top-up funding address the wallet now marks used: the index
+            // the abandoned build would hand back.
+            let (path, _) = fund_unbound_top_up(
+                &manager,
+                &signer,
+                Some(crate::changeset::AssetLockRecipient::Identity(
+                    dpp::prelude::Identifier::from([0x5b; 32]),
+                )),
+            )
+            .await
+            .expect("the top-up lock is built");
+            let path_is_used = |manager: &AssetLockManager<CountingOkBroadcaster>| {
+                let manager = manager.shared_handle();
+                let path = path.clone();
+                async move {
+                    let wm = manager.wallet_manager.read().await;
+                    let info = wm
+                        .get_wallet_info(&manager.wallet_id)
+                        .expect("wallet present");
+                    info.core_wallet
+                        .accounts
+                        .all_accounts()
+                        .into_iter()
+                        .any(|account| {
+                            account
+                                .managed_account_type()
+                                .address_pools()
+                                .into_iter()
+                                .any(|pool| {
+                                    pool.addresses()
+                                        .values()
+                                        .any(|info| info.path == path && info.is_used())
+                                })
+                        })
+                }
+            };
+            assert!(path_is_used(&manager).await);
             let input = OutPoint::new(Txid::from_byte_array([0x5a; 32]), removal_durable as u32);
             let tx = Transaction {
                 version: 3,
@@ -4804,9 +4849,9 @@ mod tests {
                 removal_durable,
                 gate,
                 super::AbandonedFunding {
-                    funding_type: AssetLockFundingType::IdentityInvitation,
+                    funding_type: AssetLockFundingType::IdentityTopUpNotBound,
                     identity_index: ChildIndex::ZERO,
-                    path: DerivationPath::from(Vec::new()),
+                    path: path.clone(),
                 },
             );
             // Cancelled by the timeout. An uncertain removal reads nothing,
@@ -4835,17 +4880,28 @@ mod tests {
                 "removal_durable={removal_durable}: the task releases the build gate \
                  its cancelled caller handed it"
             );
+            let released = persistence.released.lock().unwrap().len();
             if removal_durable {
                 assert_eq!(
                     state, None,
                     "a durable removal on a current wallet releases the fence"
                 );
+                assert!(
+                    !path_is_used(&manager).await,
+                    "the task hands the funding index back past its cancelled caller"
+                );
+                assert_eq!(released, 1, "and stores the release");
             } else {
                 assert_eq!(
                     state.map(|(dispatching, pending, _)| (dispatching, pending)),
                     Some((0, true)),
                     "an uncertain removal keeps the fence pending"
                 );
+                assert!(
+                    path_is_used(&manager).await,
+                    "an uncertain removal keeps the funding index used"
+                );
+                assert_eq!(released, 0);
             }
         }
     }

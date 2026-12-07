@@ -5,10 +5,12 @@ use crate::data_contract::document_type::accessors::{
 };
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::class_methods::try_from_schema::{
-    resolve_derived_index_properties, validate_preallocated_indexes_kept_on_removal,
-    validate_property_constraint_aggregates, validate_property_constraint_referenced_reads,
-    validate_summable_off_count_indexes_lossless, ContractDefinitions,
+    own_aggregate_rules, resolve_derived_index_properties,
+    validate_preallocated_indexes_kept_on_removal, validate_property_constraint_aggregates,
+    validate_property_constraint_referenced_reads, validate_summable_off_count_indexes_lossless,
+    ContractDefinitions,
 };
+use crate::data_contract::document_type::class_methods::validate_permissions::validate_contract_permissions;
 use crate::data_contract::document_type::serialized_version::CompiledSizeFloorBudget;
 use crate::data_contract::document_type::{
     DocumentPropertyReferenceTarget, DocumentPropertyType, DocumentReferenceDeclaration,
@@ -111,6 +113,7 @@ impl DocumentType {
             data_contract_id,
             data_contract_system_version,
             contract_config_version,
+            data_contact_config,
             schema_defs,
             None,
             full_validation,
@@ -133,6 +136,7 @@ impl DocumentType {
         data_contract_id: Identifier,
         data_contract_system_version: u16,
         contract_config_version: u16,
+        data_contact_config: &DataContractConfig,
         schema_defs: Option<&BTreeMap<String, Value>>,
         definitions: Option<ContractDefinitions<'_>>,
         full_validation: bool,
@@ -395,6 +399,7 @@ impl DocumentType {
             &contract_document_types,
             schema_defs,
             definitions,
+            &own_aggregate_rules,
             platform_version,
         )
         .map_err(consensus_or_protocol_data_contract_error)?;
@@ -408,6 +413,20 @@ impl DocumentType {
             data_contract_id,
             data_contract_system_version,
             contract_config_version,
+            schema_defs,
+            definitions,
+            platform_version,
+        )?;
+
+        // What a document type's permission rules and the contract's shared roles say about
+        // the contract's other document types. In place in this generation, which earlier
+        // protocol versions select too: the method's own gate, `validate_permissions`, is
+        // `None` wherever no parser reads permissions, so it refuses nothing there.
+        validate_contract_permissions(
+            &contract_document_types,
+            data_contact_config,
+            data_contract_id,
+            data_contract_system_version,
             schema_defs,
             definitions,
             platform_version,

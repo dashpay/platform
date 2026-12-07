@@ -34,17 +34,21 @@
 use crate::decision_proposals::to_unsigned;
 use crate::pubkey_rows::decode_registration_pubkeys_blob;
 use crate::support::{
-    guard, net_from_ord, read_jcstring, take_pwffi_error, throw_sdk_exception, JCStringError,
+    guard, net_from_ord, paid_byte_array, paid_jstring, read_jcstring, take_pwffi_error,
+    throw_handback_failure, throw_sdk_exception, JCStringError,
 };
 use jni::objects::{JByteArray, JClass, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jobject};
 use jni::JNIEnv;
 use platform_wallet_ffi::core_wallet_types::OutPointFFI;
 use platform_wallet_ffi::derive_connect_key::ConnectDerivedKeyFFI;
-use platform_wallet_ffi::error::{platform_wallet_ffi_result_free, PlatformWalletFFIResult};
+use platform_wallet_ffi::derive_identity_key_of_type::DerivedIdentityKeyFFI;
+use platform_wallet_ffi::error::{
+    platform_wallet_ffi_result_free, PlatformWalletFFIResult, PlatformWalletFFIResultCode,
+};
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::identity_discovery::DiscoveredIdentityIdsFFI;
-use platform_wallet_ffi::identity_key_preview::{IdentityKeyPreviewFFI, IdentityKeyPreviewsFFI};
+use platform_wallet_ffi::identity_key_preview::IdentityKeyPreviewsFFI;
 use platform_wallet_ffi::identity_registration::IdentityFundingInputFFI;
 use platform_wallet_ffi::identity_registration_with_signer::IdentityPubkeyFFI;
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
@@ -312,105 +316,48 @@ unsafe fn encode_preview_rows(previews: &IdentityKeyPreviewsFFI) -> Vec<u8> {
     out
 }
 
-/// Resolver-keyed single-slot identity private-key derive for the
-/// **persistence-callback** path.
+/// Resolver-keyed derive of the identity key of `keyType` at
+/// `(identityIndex, keyIndex)`, as the wallet derives that key type (the
+/// ECDSA identity path for `ECDSA_SECP256K1` / `ECDSA_HASH160` /
+/// `EDDSA_25519_HASH160`, the hardened tree for the post-quantum, ML-KEM and
+/// composite types, the P-384 tree for `ECDSA_P384`; BLS and a script hash
+/// are refused). Thin marshaler over
+/// `dash_sdk_derive_identity_key_of_type_at_slot_with_resolver`.
 ///
-/// The identity-key persistence callback fires synchronously from inside
-/// a platform-wallet operation that holds the wallet-manager **write**
-/// lock (`registration.rs` persists the identity changeset under
-/// `wallet_manager.write().await`). Any wallet-handle-keyed derive whose
-/// capability check does a `blocking_read` would deadlock on that same
-/// RwLock. This variant routes through
-/// `dash_sdk_derive_identity_key_at_slot_with_resolver`, which is
-/// **pure** (resolver → mnemonic → master → derive) and never touches the
-/// wallet-manager registry, so it is safe to call from the callback.
+/// Safe from the **persistence callback**: that callback fires synchronously
+/// inside a platform-wallet operation that holds the wallet-manager write
+/// lock (`registration.rs` persists under `wallet_manager.write().await`), so
+/// a wallet-handle-keyed derive whose capability check `blocking_read`s the
+/// registry would deadlock. This derive is pure (resolver → mnemonic → seed
+/// → key) and never touches the registry; the network and `walletId` are
+/// passed explicitly because the callback has no wallet handle.
 ///
-/// The network + `walletId` are passed explicitly because the callback
-/// has no wallet handle. The resolver resolves the mnemonic keyed by
-/// `walletId`. Returns the 32-byte scalar; the Rust row (incl. WIF +
-/// scalar) is zeroized + freed before return.
+/// With `expectedPublicKeyData` (the identity key's data) Rust hands the key
+/// back only when it is that key, and otherwise fails with
+/// `PlatformWalletFFIResultCode::NotFound` (thrown as `1000 + 98`); `null`
+/// skips the check. Returns `[privateKey, publicKeyData]`: the private key is
+/// variable length, in the form dpp takes it for the key's type (32 bytes for
+/// a secp256k1 scalar or an ML-DSA or SLH-DSA seed, 48 for a P-384 scalar, 64
+/// for an ML-KEM seed, 80 for the composite). The Rust struct is
+/// freed through the zeroizing `dash_sdk_derived_identity_key_free` on every
+/// path; the private half is copied out in a `Zeroizing` buffer first, so the
+/// only copy left is the JVM array, which the caller zeroes.
 #[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_deriveIdentityPrivateKeyWithResolver(
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_deriveIdentityKeyOfTypeWithResolver(
     mut env: JNIEnv,
     _class: JClass,
     network_ord: jint,
     wallet_id: JByteArray,
     resolver_handle: jlong,
+    key_type: jint,
     identity_index: jint,
     key_index: jint,
-) -> jbyteArray {
-    guard(&mut env, ptr::null_mut(), |env| {
-        // Reject negative slot indices at the boundary — a clamped 0 would
-        // silently derive (and persist) the wrong slot's key material.
-        if identity_index < 0 {
-            throw_sdk_exception(env, 1, "identityIndex must be non-negative");
-            return ptr::null_mut();
-        }
-        if key_index < 0 {
-            throw_sdk_exception(env, 1, "keyIndex must be non-negative");
-            return ptr::null_mut();
-        }
-        let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
-            return ptr::null_mut();
-        };
-
-        let mut out_row = IdentityKeyPreviewFFI::empty();
-        let result = unsafe {
-            platform_wallet_ffi::dash_sdk_derive_identity_key_at_slot_with_resolver(
-                net_from_ord(network_ord),
-                wid.as_ptr(),
-                resolver_handle as *mut MnemonicResolverHandle,
-                identity_index as u32,
-                key_index as u32,
-                &mut out_row as *mut IdentityKeyPreviewFFI,
-            )
-        };
-        if take_pwffi_error(env, result) {
-            unsafe {
-                platform_wallet_ffi::dash_sdk_derive_identity_key_at_slot_free(
-                    &mut out_row as *mut IdentityKeyPreviewFFI,
-                )
-            };
-            return ptr::null_mut();
-        }
-
-        // Build the JVM byte[] straight from the Rust-owned row BEFORE
-        // freeing it — no independent stack copy of the scalar is left
-        // behind for the free's zeroize pass to miss.
-        let jarr = env
-            .byte_array_from_slice(&out_row.private_key_bytes)
-            .map(|a| a.into_raw())
-            .unwrap_or(ptr::null_mut());
-
-        unsafe {
-            platform_wallet_ffi::dash_sdk_derive_identity_key_at_slot_free(
-                &mut out_row as *mut IdentityKeyPreviewFFI,
-            )
-        };
-
-        jarr
-    })
-}
-
-/// Keypair variant of the resolver-keyed slot derive: returns
-/// `[privateKey: byte[32], publicKey: byte[]]` from the same
-/// `IdentityKeyPreviewFFI` row the scalar-only export reads (the public
-/// half was previously discarded — it is required by
-/// `IdentityUpdateTransition` add-key rows). Lock-free like its sibling:
-/// safe from persistence-callback context.
-#[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_deriveIdentityKeyPairWithResolver(
-    mut env: JNIEnv,
-    _class: JClass,
-    network_ord: jint,
-    wallet_id: JByteArray,
-    resolver_handle: jlong,
-    identity_index: jint,
-    key_index: jint,
+    expected_public_key_data: JByteArray,
 ) -> jni::sys::jobjectArray {
     guard(&mut env, ptr::null_mut(), |env| {
-        // Reject negative slot indices at the boundary — a clamped 0 would
-        // silently derive (and persist) the wrong slot's key material.
+        // Reject negative slot indices and a key type outside a byte at the
+        // boundary: a clamped or truncated value would derive another key.
         if identity_index < 0 {
             throw_sdk_exception(env, 1, "identityIndex must be non-negative");
             return ptr::null_mut();
@@ -419,54 +366,80 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_derive
             throw_sdk_exception(env, 1, "keyIndex must be non-negative");
             return ptr::null_mut();
         }
+        let Ok(key_type) = u8::try_from(key_type) else {
+            throw_sdk_exception(env, 1, &format!("{key_type} is no identity key type"));
+            return ptr::null_mut();
+        };
         let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
             return ptr::null_mut();
         };
+        let expected: Option<Vec<u8>> = if expected_public_key_data.is_null() {
+            None
+        } else {
+            match env.convert_byte_array(&expected_public_key_data) {
+                Ok(bytes) => Some(bytes),
+                Err(_) => {
+                    let _ = env.exception_clear();
+                    throw_sdk_exception(env, 1, "expectedPublicKeyData byte[] was invalid");
+                    return ptr::null_mut();
+                }
+            }
+        };
+        // An empty array keeps its non-null pointer (`Vec::as_ptr` never
+        // returns null), so Rust refuses `(non-null, 0)` as a mismatched pair
+        // instead of skipping the check.
+        let (expected_ptr, expected_len) = match &expected {
+            Some(bytes) => (bytes.as_ptr(), bytes.len()),
+            None => (ptr::null(), 0),
+        };
 
-        let mut out_row = IdentityKeyPreviewFFI::empty();
+        let mut out_key = DerivedIdentityKeyFFI::empty();
         let result = unsafe {
-            platform_wallet_ffi::dash_sdk_derive_identity_key_at_slot_with_resolver(
+            platform_wallet_ffi::dash_sdk_derive_identity_key_of_type_at_slot_with_resolver(
                 net_from_ord(network_ord),
                 wid.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
+                key_type,
                 identity_index as u32,
                 key_index as u32,
-                &mut out_row as *mut IdentityKeyPreviewFFI,
+                expected_ptr,
+                expected_len,
+                &mut out_key,
             )
         };
         if take_pwffi_error(env, result) {
-            unsafe {
-                platform_wallet_ffi::dash_sdk_derive_identity_key_at_slot_free(
-                    &mut out_row as *mut IdentityKeyPreviewFFI,
-                )
-            };
+            unsafe { platform_wallet_ffi::dash_sdk_derived_identity_key_free(&mut out_key) };
             return ptr::null_mut();
         }
 
-        // Copy BOTH halves before the free (callback-window rule). The
-        // private half is wrapped in `Zeroizing` so the stack copy is
-        // scrubbed on drop (the pubkey copy is public — plain Vec is fine).
-        let scalar = zeroize::Zeroizing::new(out_row.private_key_bytes);
-        let pubkey: Vec<u8> = if out_row.public_key.is_null() || out_row.public_key_len == 0 {
+        // Copy both halves before the free; the private half into a
+        // `Zeroizing` buffer so this stack copy is wiped on drop.
+        let private_key: zeroize::Zeroizing<Vec<u8>> =
+            zeroize::Zeroizing::new(if out_key.private_key.is_null() {
+                Vec::new()
+            } else {
+                unsafe {
+                    std::slice::from_raw_parts(out_key.private_key, out_key.private_key_len)
+                        .to_vec()
+                }
+            });
+        let public_key_data: Vec<u8> = if out_key.public_key_data.is_null() {
             Vec::new()
         } else {
             unsafe {
-                std::slice::from_raw_parts(out_row.public_key, out_row.public_key_len).to_vec()
+                std::slice::from_raw_parts(out_key.public_key_data, out_key.public_key_data_len)
+                    .to_vec()
             }
         };
-        unsafe {
-            platform_wallet_ffi::dash_sdk_derive_identity_key_at_slot_free(
-                &mut out_row as *mut IdentityKeyPreviewFFI,
-            )
-        };
-        if pubkey.is_empty() {
-            throw_sdk_exception(env, 99, "slot derive returned no public key bytes");
+        unsafe { platform_wallet_ffi::dash_sdk_derived_identity_key_free(&mut out_key) };
+        if private_key.is_empty() || public_key_data.is_empty() {
+            throw_sdk_exception(env, 99, "key derive returned an empty key");
             return ptr::null_mut();
         }
 
         let build = (|| -> Result<jni::sys::jobjectArray, jni::errors::Error> {
-            let priv_arr = env.byte_array_from_slice(&*scalar)?;
-            let pub_arr = env.byte_array_from_slice(&pubkey)?;
+            let priv_arr = env.byte_array_from_slice(&private_key)?;
+            let pub_arr = env.byte_array_from_slice(&public_key_data)?;
             let byte_array_class = env.find_class("[B")?;
             let result =
                 env.new_object_array(2, byte_array_class, jni::objects::JObject::null())?;
@@ -479,6 +452,107 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_derive
             throw_sdk_exception(env, 99, "keypair marshalling failed");
             ptr::null_mut()
         })
+    })
+}
+
+/// Resolver-keyed sign for an identity key with the key the wallet derives at
+/// the key's stored breadcrumb path. Thin marshaler over
+/// `dash_sdk_sign_with_identity_key_at_path_with_resolver`: Rust reads the
+/// slot from `derivationPath`, refuses a path that is not `keyType`'s identity
+/// path, derives the key of that type there and signs only when it is the key
+/// whose data is `publicKeyData`.
+///
+/// Returns the signature in the key type's scheme. Throws `DashSDKException`
+/// with the platform-wallet code offset by 1000: `NotFound` (98) when the
+/// wallet derives no private key of this key at the path,
+/// `ErrorInvalidParameter` (2) for a key type the wallet does not sign this
+/// way (anything but `0`, `2`, `5`, `8`, `9` and `12`) or a path that does
+/// not parse, `ErrorSigningKeyUnavailable` (31) when
+/// the resolver holds no mnemonic for the wallet, `ErrorWalletOperation` (6)
+/// otherwise. The Rust signature buffer is copied out and freed with
+/// `platform_wallet_bytes_free`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_signWithIdentityKeyAtPathWithResolver(
+    mut env: JNIEnv,
+    _class: JClass,
+    resolver_handle: jlong,
+    wallet_id: JByteArray,
+    network_ord: jint,
+    key_type: jint,
+    derivation_path: JString,
+    public_key_data: JByteArray,
+    data: JByteArray,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Ok(key_type) = u8::try_from(key_type) else {
+            throw_sdk_exception(env, 1, &format!("{key_type} is no identity key type"));
+            return ptr::null_mut();
+        };
+        let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
+            return ptr::null_mut();
+        };
+        let path = match read_jcstring(env, &derivation_path) {
+            Ok(c) => c,
+            Err(JCStringError::InteriorNul) => {
+                throw_sdk_exception(env, 1, "derivationPath contained an interior NUL");
+                return ptr::null_mut();
+            }
+            Err(e) => {
+                let _ = env.exception_clear();
+                throw_sdk_exception(env, 1, &format!("derivationPath {e}"));
+                return ptr::null_mut();
+            }
+        };
+        let Ok(public_key_data) = env.convert_byte_array(&public_key_data) else {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, 1, "publicKeyData byte[] was null/invalid");
+            return ptr::null_mut();
+        };
+        let Ok(payload) = env.convert_byte_array(&data) else {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, 1, "data byte[] was null/invalid");
+            return ptr::null_mut();
+        };
+
+        let mut signature: *mut u8 = ptr::null_mut();
+        let mut signature_len: usize = 0;
+        let result = unsafe {
+            platform_wallet_ffi::dash_sdk_sign_with_identity_key_at_path_with_resolver(
+                resolver_handle as *mut MnemonicResolverHandle,
+                wid.as_ptr(),
+                net_from_ord(network_ord),
+                key_type,
+                path.as_ptr(),
+                public_key_data.as_ptr(),
+                public_key_data.len(),
+                payload.as_ptr(),
+                payload.len(),
+                &mut signature,
+                &mut signature_len,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            // Rust leaves the out pointer null on every failure.
+            return ptr::null_mut();
+        }
+        let copied = if signature.is_null() {
+            Vec::new()
+        } else {
+            unsafe { std::slice::from_raw_parts(signature, signature_len).to_vec() }
+        };
+        unsafe { platform_wallet_ffi::platform_wallet_bytes_free(signature, signature_len) };
+        if copied.is_empty() {
+            throw_sdk_exception(env, 99, "identity key sign returned no signature");
+            return ptr::null_mut();
+        }
+        env.byte_array_from_slice(&copied)
+            .map(|arr| arr.into_raw())
+            .unwrap_or_else(|_| {
+                let _ = env.exception_clear();
+                throw_sdk_exception(env, 99, "signature marshalling failed");
+                ptr::null_mut()
+            })
     })
 }
 
@@ -711,10 +785,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_resume
             return ptr::null_mut();
         }
 
+        // The identity is registered: a result the JVM cannot hold is a
+        // handback failure.
         let identity_id = match env.byte_array_from_slice(&out_id) {
             Ok(value) => value,
             Err(_) => {
-                throw_sdk_exception(env, 99, "identity result byte[] allocation failed");
+                throw_handback_failure(
+                    env,
+                    PlatformWalletFFIResultCode::ErrorSerialization,
+                    "identity result byte[] allocation failed",
+                );
                 return ptr::null_mut();
             }
         };
@@ -732,8 +812,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_resume
                 value.into_raw()
             }
             Err(_) => {
-                let _ = env.exception_clear();
-                throw_sdk_exception(env, 99, "identity result object allocation failed");
+                throw_handback_failure(
+                    env,
+                    PlatformWalletFFIResultCode::ErrorSerialization,
+                    "identity result object allocation failed",
+                );
                 ptr::null_mut()
             }
         }
@@ -833,9 +916,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_regist
             unsafe { platform_wallet_ffi_result_free(&mut destroy) };
         }
 
-        env.byte_array_from_slice(&out_id)
-            .map(|a| a.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_byte_array(env, &out_id)
     })
 }
 
@@ -938,9 +1019,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_regist
             unsafe { platform_wallet_ffi_result_free(&mut destroy) };
         }
 
-        env.byte_array_from_slice(&out_id)
-            .map(|a| a.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_byte_array(env, &out_id)
     })
 }
 
@@ -1054,7 +1133,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_regist
         }
 
         if out_full.is_null() {
-            throw_sdk_exception(env, 99, "DPNS register returned success but no domain name");
+            throw_handback_failure(
+                env,
+                PlatformWalletFFIResultCode::ErrorNullPointer,
+                "DPNS register returned success but no domain name",
+            );
             return ptr::null_mut();
         }
         // Copy the name out, then free the Rust string.
@@ -1063,9 +1146,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_regist
             .into_owned();
         unsafe { platform_wallet_ffi::platform_wallet_string_free(out_full) };
 
-        env.new_string(full)
-            .map(|s| s.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_jstring(env, &full)
     })
 }
 
@@ -1186,9 +1267,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_create
             return ptr::null_mut();
         }
 
-        env.byte_array_from_slice(&out_contract_id)
-            .map(|a| a.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_byte_array(env, &out_contract_id)
     })
 }
 
@@ -1301,9 +1380,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_update
             return ptr::null_mut();
         }
 
-        env.byte_array_from_slice(&out_contract_id)
-            .map(|a| a.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_byte_array(env, &out_contract_id)
     })
 }
 

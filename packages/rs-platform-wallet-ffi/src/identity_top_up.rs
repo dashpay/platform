@@ -39,6 +39,7 @@ use dpp::prelude::Identifier;
 use platform_wallet::{panicked_payment_class, AssetLockFunding, PlatformWalletError};
 use rs_sdk_ffi::{MnemonicResolverCoreSigner, MnemonicResolverHandle, SignerHandle, VTableSigner};
 
+use crate::asset_lock::fee_ceiling;
 use crate::check_ptr;
 use crate::core_wallet_types::OutPointFFI;
 use crate::error::*;
@@ -510,6 +511,12 @@ unsafe fn platform_wallet_top_up_identity_with_funding_signer_inner(
 /// local balance updated). On success
 /// `out_new_balance` receives the identity's proved post-transition balance.
 ///
+/// `max_fee_duffs` is the highest Core miner fee the asset lock may pay: the
+/// fee the user approved. `u64::MAX` sets no ceiling. A selection that would
+/// pay more is refused before anything is tracked or broadcast, with
+/// `ErrorAssetLockFeeAboveCeiling` (94) carrying the fee it would pay; the
+/// outpoint is then all zero and a new call is safe.
+///
 /// Errors before anything is built: `ErrorInvalidParameter` for an amount
 /// below [`min_top_up_duffs`](platform_wallet::wallet::identity::network::min_top_up_duffs)
 /// (the largest top-up minimum across the supported protocol versions, 50_500
@@ -558,6 +565,7 @@ pub unsafe extern "C" fn platform_wallet_top_up_external_identity_with_funding_s
     wallet_handle: Handle,
     identity_id: *const [u8; 32],
     amount_duffs: u64,
+    max_fee_duffs: u64,
     account_index: u32,
     core_signer_handle: *mut MnemonicResolverHandle,
     out_new_balance: *mut u64,
@@ -585,6 +593,7 @@ pub unsafe extern "C" fn platform_wallet_top_up_external_identity_with_funding_s
                 wallet_handle,
                 &identity_id,
                 amount_duffs,
+                max_fee_duffs,
                 account_index,
                 core_signer_handle,
                 out_new_balance,
@@ -627,10 +636,12 @@ unsafe fn report_built_outpoint(
 ///
 /// # Safety
 /// Identical contract to the export that calls it.
+#[allow(clippy::too_many_arguments)]
 unsafe fn top_up_external_identity_with_funding_signer_inner(
     wallet_handle: Handle,
     identity_id: *const [u8; 32],
     amount_duffs: u64,
+    max_fee_duffs: u64,
     account_index: u32,
     core_signer_handle: *mut MnemonicResolverHandle,
     out_new_balance: *mut u64,
@@ -680,7 +691,7 @@ unsafe fn top_up_external_identity_with_funding_signer_inner(
                 AssetLockFunding::FromWalletBalance {
                     amount_duffs,
                     account_index,
-                    max_fee_duffs: None,
+                    max_fee_duffs: fee_ceiling(max_fee_duffs),
                 },
                 &asset_lock_signer,
                 None,
@@ -855,6 +866,7 @@ mod top_up_with_funding_guard_tests {
                 u64::MAX,
                 identity,
                 AMOUNT_DUFFS,
+                u64::MAX,
                 0,
                 signer,
                 out,

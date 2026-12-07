@@ -2,6 +2,7 @@ import renderCertificateGuidance from './renderCertificateGuidance.js';
 import { RENEWAL_RECORD_STATES } from './renewalRecord/RenewalRecordRepository.js';
 import deriveRenewalGuidance from './renewalGuidance.js';
 import { CERTIFICATE_REASONS } from './checkGatewayCertificateFactory.js';
+import readNodeState, { NODE_STATE } from './readNodeState.js';
 
 /**
  * Everything the certificate check needs to say to an operator, kept out of the
@@ -45,6 +46,9 @@ export function writeDiagnostics(verdict, config, extra = {}) {
  * @param {Config} options.config
  * @param {Object} options.verdict
  * @param {Object} options.dockerCompose
+ * @param {getConfigProfiles} options.getConfigProfiles
+ * @param {function(): Promise<string|null>} [options.readOlderHelper] - the
+ *   dashmate the running helper came from, when it is older than this one
  * @param {RenewalRecordRepository} options.renewalRecordRepository
  * @param {Object|null} options.pull
  * @param {boolean} [options.obtainAttemptFailed]
@@ -54,6 +58,8 @@ export async function reportUnresolved({
   config,
   verdict,
   dockerCompose,
+  getConfigProfiles,
+  readOlderHelper = null,
   renewalRecordRepository,
   pull,
   obtainAttemptFailed = false,
@@ -62,13 +68,18 @@ export async function reportUnresolved({
   // caller not being permitted to ask it, says nothing about whether the node
   // is up - and the guidance says nothing about it either rather than
   // defaulting to stopped, which would tell an operator with a running node the
-  // opposite of the truth.
-  let isNodeRunning = null;
-  try {
-    isNodeRunning = await dockerCompose.isServiceRunning(config, 'gateway');
-  } catch {
-    // Says nothing about the certificate either, so the verdict stands.
-  }
+  // opposite of the truth. Read node-wide rather than from the gateway alone:
+  // a gateway down beside a running Core is recovered by a different command
+  // from a node that is stopped.
+  const nodeState = await readNodeState(config, { dockerCompose, getConfigProfiles });
+
+  // Asked only for a gateway stopped beside a running Core, the one state
+  // whose command depends on it: with the helper on an earlier dashmate,
+  // starting Platform alone would recreate the helper ahead of Core.
+  const isGatewayStoppedBesideCore = nodeState === NODE_STATE.PLATFORM_STOPPED
+    || nodeState === NODE_STATE.GATEWAY_STOPPED;
+  const isHelperOutdated = isGatewayStoppedBesideCore && readOlderHelper !== null
+    && await readOlderHelper() !== null;
 
   // Read through the same module the doctor's sample uses, so both surfaces
   // apply one definition of which record still describes this node - a record
@@ -109,7 +120,8 @@ export async function reportUnresolved({
   process.stderr.write(renderCertificateGuidance({
     config,
     verdict,
-    isNodeRunning,
+    nodeState,
+    isHelperOutdated,
     pull,
     obtainAttemptFailed,
     renewal,

@@ -91,6 +91,7 @@
     "platform_wallet_dpns_give_up_clears_main_name": "packages/rs-platform-wallet-ffi/src/dpns_marketplace.rs",
     "platform_wallet_dpns_name_give_up_choices": "packages/rs-platform-wallet-ffi/src/dpns_marketplace.rs",
     "platform_wallet_drain_pending_contact_crypto": "packages/rs-platform-wallet-ffi/src/dashpay.rs",
+    "platform_wallet_ffi_handback_failure": "packages/rs-platform-wallet-ffi/src/error.rs",
     "platform_wallet_get_private_contact_readiness": "packages/rs-platform-wallet-ffi/src/contact_request.rs",
     "platform_wallet_get_private_pair_held": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
     "platform_wallet_get_private_payments_restore_failure": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
@@ -3210,6 +3211,47 @@
           "kind": "unit",
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/WalletDrainTest.kt",
           "id": "shouldKeepThePaymentClassOfTheErrorBesideTheOutcome",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "errors.handback_failure",
+      "title": "Handback failure: the class of an output a binding cannot hand back after a paid call, read from Rust",
+      "area": "shared_policy",
+      "shared_apis": [
+        "platform_wallet_ffi_handback_failure"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": null
+        },
+        "kotlin": {
+          "sdk": "partial",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": "No public counterpart of Swift's PlatformPaymentClass.handbackFailure: the internal readingPaidOutput and handbackFailure (errors/PaidOutput.kt) build the error through HandbackNative.throwFailure, the JNI bridge over the same Rust class, and fall back to Rust's prepared handback failure. Callers see a DashSdkError with delivery == MAYBE_SENT and isRetryable == false."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ContractFeeClaimDecodingTests.swift",
+          "id": "testShouldReadTheHandbackClassFromRust",
+          "command": "swift test --package-path packages/swift-sdk",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/errors/PaidOutputTest.kt",
+          "id": "shouldClassAFailureKotlinRaisesWhileReadingAPaidOutput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
           "covers_restart": false
         }

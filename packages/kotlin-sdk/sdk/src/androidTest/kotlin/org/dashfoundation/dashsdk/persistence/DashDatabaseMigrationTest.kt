@@ -4,6 +4,7 @@ import android.database.SQLException
 import androidx.room.testing.MigrationTestHelper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -972,15 +973,82 @@ class DashDatabaseMigrationTest {
     }
 
     /**
-     * v21 -> v22 (identity top-up recipients, dashpay/platform#5924): the
+     * v21 -> v22 (per-key repair record): `public_keys` gains
+     * `privateKeyLeftUnchecked` and `privateKeyRefused`, both NOT NULL with
+     * default 0, and the nullable BLOB `derivationWalletId`. A key stored
+     * before the migration keeps every column and carries no record (0, and
+     * no derivation wallet), as before the columns existed; a row written
+     * after it stores its own record and wallet.
+     */
+    @Test
+    fun migrate21To22AddsThePerKeyRepairRecord() {
+        helper.createDatabase(dbName, 21).apply {
+            execSQL(
+                "INSERT INTO identities (identityId, networkRaw, balance, revision, identityIndex, " +
+                    "isLocal, identityType, createdAt, lastUpdated) " +
+                    "VALUES (x'0A', 1, 0, 0, 0, 1, 'user', 0, 0)",
+            )
+            execSQL(
+                "INSERT INTO public_keys (keyId, purpose, securityLevel, keyType, readOnly, " +
+                    "publicKeyData, privateKeyKeychainIdentifier, derivationIdentityIndex, " +
+                    "derivationKeyIndex, identityId, createdAt, identityIdData) " +
+                    "VALUES (0, '0', '0', '2', 0, x'02AB', NULL, 3, 5, 'id-base58', 0, x'0A')",
+            )
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 22, true, DashDatabase.MIGRATION_21_22)
+
+        db.query(
+            "SELECT privateKeyLeftUnchecked, keyType, derivationIdentityIndex, privateKeyRefused, " +
+                "derivationWalletId FROM public_keys WHERE keyId = 0",
+        ).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("no record for a pre-existing key", 0, c.getInt(0))
+            assertEquals("2", c.getString(1))
+            assertEquals(3, c.getInt(2))
+            assertEquals("no refusal for a pre-existing key", 0, c.getInt(3))
+            assertTrue("no derivation wallet for a pre-existing key", c.isNull(4))
+        }
+        db.execSQL(
+            "INSERT INTO public_keys (keyId, purpose, securityLevel, keyType, readOnly, " +
+                "publicKeyData, privateKeyLeftUnchecked, identityId, createdAt, identityIdData) " +
+                "VALUES (1, '0', '0', '4', 0, x'02AB', 1, 'id-base58', 0, x'0A')",
+        )
+        db.execSQL(
+            "INSERT INTO public_keys (keyId, purpose, securityLevel, keyType, readOnly, " +
+                "publicKeyData, privateKeyRefused, derivationWalletId, identityId, createdAt, " +
+                "identityIdData) VALUES (2, '0', '0', '2', 0, x'02AB', 1, x'0B0B', 'id-base58', 0, x'0A')",
+        )
+        db.query(
+            "SELECT keyId, privateKeyLeftUnchecked, privateKeyRefused, derivationWalletId " +
+                "FROM public_keys ORDER BY keyId",
+        ).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(0, c.getInt(1))
+            assertEquals(0, c.getInt(2))
+            assertTrue(c.moveToNext())
+            assertEquals("each row holds its own record", 1, c.getInt(1))
+            assertEquals(0, c.getInt(2))
+            assertTrue(c.isNull(3))
+            assertTrue(c.moveToNext())
+            assertEquals(0, c.getInt(1))
+            assertEquals("each row holds its own refusal", 1, c.getInt(2))
+            assertArrayEquals("each row holds its own derivation wallet", byteArrayOf(0x0B, 0x0B), c.getBlob(3))
+        }
+        db.close()
+    }
+
+    /**
+     * v22 -> v23 (identity top-up recipients, dashpay/platform#5924): the
      * nullable `asset_locks.identityRecipientId` column. A lock stored before
      * the migration keeps its operation id and shielded recipient and records
      * no identity recipient: an unbound one must be assigned before it can be
      * resumed.
      */
     @Test
-    fun migrate21To22AddsTheAssetLockIdentityRecipientColumn() {
-        helper.createDatabase(dbName, 21).apply {
+    fun migrate22To23AddsTheAssetLockIdentityRecipientColumn() {
+        helper.createDatabase(dbName, 22).apply {
             execSQL(
                 "INSERT INTO asset_locks (outPointHex, walletId, transactionBytes, fundingTypeRaw, " +
                     "identityIndexRaw, accountIndexRaw, amountDuffs, statusRaw, operationId, " +
@@ -990,7 +1058,7 @@ class DashDatabaseMigrationTest {
             close()
         }
 
-        val db = helper.runMigrationsAndValidate(dbName, 22, true, DashDatabase.MIGRATION_21_22)
+        val db = helper.runMigrationsAndValidate(dbName, 23, true, DashDatabase.MIGRATION_22_23)
 
         db.query(
             "SELECT amountDuffs, operationId, shieldedRecipientRaw43, identityRecipientId " +
@@ -1024,7 +1092,7 @@ class DashDatabaseMigrationTest {
         helper.createDatabase(dbName, 4).close()
         helper.runMigrationsAndValidate(
             dbName,
-            22,
+            23,
             true,
             DashDatabase.MIGRATION_4_5,
             DashDatabase.MIGRATION_5_6,
@@ -1044,16 +1112,17 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_19_20,
             DashDatabase.MIGRATION_20_21,
             DashDatabase.MIGRATION_21_22,
+            DashDatabase.MIGRATION_22_23,
         ).close()
     }
 
-    /** The full chain from v1 must also land on a valid v22 schema. */
+    /** The full chain from v1 must also land on a valid v23 schema. */
     @Test
     fun migrateAllTheWayFrom1() {
         helper.createDatabase(dbName, 1).close()
         helper.runMigrationsAndValidate(
             dbName,
-            22,
+            23,
             true,
             DashDatabase.MIGRATION_1_2,
             DashDatabase.MIGRATION_2_3,
@@ -1076,6 +1145,7 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_19_20,
             DashDatabase.MIGRATION_20_21,
             DashDatabase.MIGRATION_21_22,
+            DashDatabase.MIGRATION_22_23,
         ).close()
     }
 }

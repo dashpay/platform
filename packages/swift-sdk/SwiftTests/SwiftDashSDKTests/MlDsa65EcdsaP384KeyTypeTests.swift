@@ -7,9 +7,11 @@ import XCTest
 /// ML-DSA-65 and ECDSA P-384): a 2,001-byte public key (the 1,952-byte
 /// ML-DSA-65 key, then the 49-byte compressed P-384 point) whose private key
 /// is 80 bytes (the 32-byte ML-DSA-65 seed, then the 48-byte P-384 scalar).
-/// The wallet can store and show such a key but cannot derive or sign with
-/// it: Rust does not sign it from a stored private key
-/// (`dash_sdk_identity_private_key_signs_key_type`, dpp's
+/// The wallet derives such a key (in the hardened tree, under type 11), and
+/// stores and shows it, but does not sign with it: Rust does not sign it
+/// from a stored or a derived private key
+/// (`dash_sdk_identity_private_key_signs_key_type` and
+/// `dash_sdk_resolver_signs_identity_key_type`, from dpp's
 /// `KeyType::signs_with_private_key`), so `KeychainSigner` refuses it.
 @MainActor
 final class MlDsa65EcdsaP384KeyTypeTests: XCTestCase {
@@ -247,20 +249,28 @@ final class MlDsa65EcdsaP384KeyTypeTests: XCTestCase {
     }
 
     /// A stored ML-DSA-65 ECDSA P-384 row gets no derive-sign breadcrumb even
-    /// when it carries a wallet id and derivation path: the resolver
-    /// derive-signs ECDSA secp256k1 only, so the key falls through to the
+    /// when it carries a wallet id and derivation path: Rust's resolver
+    /// predicate does not derive-sign it, so the key falls through to the
     /// stored-key lookup, which refuses it on Rust's predicate.
     func testMlDsa65EcdsaP384RowYieldsNoDeriveSignBreadcrumb() throws {
         let signer = try signerWithStoredCompositeKey(breadcrumb: true)
 
-        XCTAssertNil(signer.resolveIdentityKeyContext(publicKey: compositePublicKey))
+        // No breadcrumb for a request of the row's own type, nor of another.
+        for requested in [KeyType.mlDsa65EcdsaP384, .ecdsaSecp256k1] {
+            XCTAssertNil(
+                signer.resolveIdentityKeyContext(publicKey: compositePublicKey, keyType: requested.rawValue),
+                requested.name
+            )
+        }
 
         // Control: the same row stored as ECDSA secp256k1 does get its
         // breadcrumb, so the nil above comes from the key type alone.
         let ecdsaSigner = try signerWithStoredCompositeKey(keyType: .ecdsaSecp256k1, breadcrumb: true)
-        let resolved = ecdsaSigner.resolveIdentityKeyContext(publicKey: compositePublicKey)
-        XCTAssertEqual(resolved?.walletId, walletId)
-        XCTAssertEqual(resolved?.derivationPath, "m/9'/1'/5'/0'/0'/0'/0'")
+        XCTAssertEqual(
+            ecdsaSigner.resolveIdentityKeyContext(
+                publicKey: compositePublicKey, keyType: KeyType.ecdsaSecp256k1.rawValue),
+            .breadcrumb(walletId: walletId, derivationPath: "m/9'/1'/5'/0'/0'/0'/0'")
+        )
     }
 
     /// Rust's resolver predicate decides; it never derive-signs ML-DSA-65
