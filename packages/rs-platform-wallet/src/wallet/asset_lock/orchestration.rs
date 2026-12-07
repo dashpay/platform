@@ -1429,6 +1429,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     identity_index: actual_identity_index,
                     status,
                     identity_recipient: recorded_identity,
+                    built_here_for_no_wallet_drain,
                     ..
                 } = self
                     .tracked_resume_metadata(&out_point)
@@ -1461,14 +1462,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 // reconstructed from the chain (another wallet of the same
                 // seed) has none. So the lock must also carry the recipient
                 // this wallet recorded when it built it, which a
-                // reconstructed row never has. Both are read together: a row
-                // swept and reconstructed in between has neither, and is
-                // refused.
-                let shielded_remainder = authorized_shielded_remainder_to_addresses(
+                // reconstructed row never has. Both are read with the role,
+                // from one snapshot of the row.
+                let shielded_remainder = admits_shielded_remainder(
                     actual_funding_type,
+                    built_here_for_no_wallet_drain,
                     funding_type,
                     authority,
-                ) && self.built_here_for_no_wallet_drain(&out_point).await;
+                );
                 if !invitation_reclaim && !shielded_remainder {
                     validate_existing_asset_lock_role(
                         out_point,
@@ -1505,11 +1506,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     ) {
                         return Ok(());
                     }
-                    // The drain check above read this row; a row replaced
-                    // since is admitted only while it still has the role.
+                    // A row swept and reconstructed since the check above
+                    // keeps its role but loses the provenance, so both are
+                    // checked again on the row claimed.
                     if shielded_remainder
-                        && authorized_shielded_remainder_to_addresses(
+                        && admits_shielded_remainder(
                             current.funding_type,
+                            current.built_here_for_no_wallet_drain,
                             funding_type,
                             authority,
                         )
@@ -1600,6 +1603,25 @@ fn authorized_shielded_remainder_to_addresses(
     authority == ExistingLockAuthority::ShieldedRemainderToAddresses
         && actual_funding_type == AssetLockFundingType::AssetLockShieldedAddressTopUp
         && expected_funding_type == AssetLockFundingType::AssetLockAddressTopUp
+}
+
+/// Whether a tracked lock may fund a Platform-address top-up as a shielded
+/// lock's remainder: the pair [`authorized_shielded_remainder_to_addresses`]
+/// unlocks, on a lock this wallet built for no wallet drain
+/// ([`TrackedResumeMetadata::built_here_for_no_wallet_drain`]). The same
+/// predicate decides on the row read first and on the row the resume claims.
+fn admits_shielded_remainder(
+    actual_funding_type: AssetLockFundingType,
+    built_here_for_no_wallet_drain: bool,
+    expected_funding_type: AssetLockFundingType,
+    authority: ExistingLockAuthority,
+) -> bool {
+    built_here_for_no_wallet_drain
+        && authorized_shielded_remainder_to_addresses(
+            actual_funding_type,
+            expected_funding_type,
+            authority,
+        )
 }
 
 /// The two dedicated invitation-reclaim destinations. Explicit authority is
@@ -2005,6 +2027,7 @@ mod tests {
             status,
             identity_recipient,
             shielded_recipient: None,
+            built_here_for_no_wallet_drain: false,
         };
         let unbound = AssetLockFundingType::IdentityTopUpNotBound;
 
@@ -2151,6 +2174,67 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A shielded lock's remainder funds addresses only while its row shows
+    /// this wallet built it for no wallet drain. A row swept and rebuilt from
+    /// the chain keeps the role but has no recorded recipient, and a drain's
+    /// lock carries its operation id: both are refused, on the row read
+    /// first and on the row a resume claims alike.
+    #[test]
+    fn should_admit_a_shielded_remainder_only_on_a_row_built_here_for_no_wallet_drain() {
+        use crate::changeset::ShieldedRecipientRaw;
+        use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
+
+        let lock = |shielded_recipient: Option<ShieldedRecipientRaw>, operation_id| {
+            TrackedResumeMetadata::of(&TrackedAssetLock {
+                operation_id,
+                shielded_recipient,
+                identity_recipient: None,
+                out_point: OutPoint::null(),
+                transaction: dashcore::Transaction {
+                    version: 3,
+                    lock_time: 0,
+                    input: vec![],
+                    output: vec![],
+                    special_transaction_payload: None,
+                },
+                account_index: 0,
+                funding_type: AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                identity_index: 0,
+                amount: 100_000,
+                status: AssetLockStatus::Broadcast,
+                proof: None,
+            })
+        };
+        let admits = |row: &TrackedResumeMetadata| {
+            admits_shielded_remainder(
+                row.funding_type,
+                row.built_here_for_no_wallet_drain,
+                AssetLockFundingType::AssetLockAddressTopUp,
+                ExistingLockAuthority::ShieldedRemainderToAddresses,
+            )
+        };
+
+        let recipient = Some([0x33; 43]);
+        assert!(admits(&lock(recipient, None)), "built here, for no drain");
+        assert!(
+            !admits(&lock(None, None)),
+            "rebuilt from the chain: the role stays, the provenance is gone"
+        );
+        assert!(
+            !admits(&lock(recipient, Some([0x44; 16]))),
+            "a wallet drain's lock is settled only by the drain"
+        );
+        assert!(
+            !admits_shielded_remainder(
+                AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                true,
+                AssetLockFundingType::AssetLockAddressTopUp,
+                ExistingLockAuthority::RoleMatch,
+            ),
+            "never without the authority"
+        );
     }
 
     #[test]

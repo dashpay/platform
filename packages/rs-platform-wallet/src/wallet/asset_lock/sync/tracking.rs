@@ -120,19 +120,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .map(TrackedResumeMetadata::of)
     }
 
-    /// Whether the tracked lock is one this wallet built itself for a funding
-    /// that is no wallet drain: its row carries the shielded recipient
-    /// recorded when it was built, and no drain operation id. Both come from
-    /// one read: a row can be swept and reconstructed from the chain, which
-    /// drops both, so two reads could pair a drain's recipient with the
-    /// reconstructed row's missing operation id.
-    pub(crate) async fn built_here_for_no_wallet_drain(&self, out_point: &OutPoint) -> bool {
-        let wm = self.wallet_manager.read().await;
-        wm.get_wallet_info(&self.wallet_id)
-            .and_then(|info| info.tracked_asset_locks.get(out_point))
-            .is_some_and(|lock| lock.shielded_recipient.is_some() && lock.operation_id.is_none())
-    }
-
     /// The wallet-drain operation a tracked lock belongs to, if any.
     #[cfg(feature = "shielded")]
     pub(crate) async fn tracked_operation_id(&self, out_point: &OutPoint) -> Option<[u8; 16]> {
@@ -954,6 +941,13 @@ pub(crate) struct TrackedResumeMetadata {
     pub status: AssetLockStatus,
     pub identity_recipient: Option<Identifier>,
     pub shielded_recipient: Option<ShieldedRecipientRaw>,
+    /// Whether the lock is one this wallet built itself for a funding that is
+    /// no wallet drain: its row carries the shielded recipient recorded when
+    /// it was built, and no drain operation id. Read with the rest of the
+    /// row: a row can be swept and reconstructed from the chain, which drops
+    /// both, so two reads could pair a drain's recipient with the
+    /// reconstructed row's missing operation id.
+    pub built_here_for_no_wallet_drain: bool,
 }
 
 impl std::fmt::Debug for TrackedResumeMetadata {
@@ -964,6 +958,10 @@ impl std::fmt::Debug for TrackedResumeMetadata {
             .field("status", &self.status)
             .field("has_identity_recipient", &self.identity_recipient.is_some())
             .field("has_shielded_recipient", &self.shielded_recipient.is_some())
+            .field(
+                "built_here_for_no_wallet_drain",
+                &self.built_here_for_no_wallet_drain,
+            )
             .finish()
     }
 }
@@ -976,6 +974,8 @@ impl TrackedResumeMetadata {
             status: lock.status.clone(),
             identity_recipient: lock.identity_recipient,
             shielded_recipient: lock.shielded_recipient,
+            built_here_for_no_wallet_drain: lock.shielded_recipient.is_some()
+                && lock.operation_id.is_none(),
         }
     }
 
@@ -1063,6 +1063,7 @@ mod tests {
             status: AssetLockStatus::Built,
             identity_recipient: Some(Identifier::from([0xab; 32])),
             shielded_recipient: Some([0xcd; SHIELDED_RECIPIENT_SIZE]),
+            built_here_for_no_wallet_drain: true,
         };
         let shown = format!("{row:?}");
         assert!(shown.contains("has_identity_recipient: true"), "{shown}");
