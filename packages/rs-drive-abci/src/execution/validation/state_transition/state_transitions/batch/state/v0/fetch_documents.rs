@@ -597,7 +597,7 @@ pub(crate) fn fetch_document_through_lookup(
             owner_id,
             computed_key.as_ref(),
         )
-        .map_err(|error| Error::Protocol(error.into()))?
+        .map_err(Error::Protocol)?
     else {
         return Ok(None);
     };
