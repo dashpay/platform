@@ -357,7 +357,7 @@ impl IdentityWallet {
 
     /// `Ok` while this handle's wallet is still the one the manager holds
     /// under its id, else [`PlatformWalletError::WalletNotFound`].
-    async fn ensure_current_generation(&self) -> Result<(), PlatformWalletError> {
+    pub(super) async fn ensure_current_generation(&self) -> Result<(), PlatformWalletError> {
         let wm = self.wallet_manager.read().await;
         self.current_wallet_and_info(&wm)
             .map(|_| ())

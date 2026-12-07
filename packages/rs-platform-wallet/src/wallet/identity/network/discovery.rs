@@ -695,6 +695,12 @@ impl IdentityWallet {
         let _ = cached_start_index;
         let _ = identity_index;
 
+        // The enrichment above ran without the lock, and a username fetch that
+        // failed wrote nothing, so it met no generation check. The identities
+        // returned are this handle's wallet's only while it is still the one
+        // the manager holds.
+        self.ensure_current_generation().await?;
+
         Ok(discovered)
     }
 
