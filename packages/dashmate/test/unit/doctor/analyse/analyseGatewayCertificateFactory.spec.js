@@ -1318,6 +1318,27 @@ describe('analyseGatewayCertificateFactory', () => {
     // A report collected without the installed sample still shows what the
     // gateway serves. A certificate that has expired on the wire does not work,
     // whatever the absent sample would have said.
+    // The files are sound and newer than what the gateway serves, which has
+    // expired: loading them is the repair. Judging "in use" from the files in
+    // one place and from the wire in another produced a renewal problem asking
+    // for a new certificate beside the one saying to load the saved one.
+    it('should only load a saved replacement when the served certificate has expired', () => {
+      installedValid({ fingerprint256: 'CC:DD', validTo: validTo(5) });
+      renewalFailed({ code: 'HELPER_OUTDATED', detail: null });
+
+      const problems = analyse(served({
+        certificate: { fingerprint256: 'AA:BB', validTo: validTo(-1) },
+        matchesOnDisk: false,
+        onDisk: { fingerprint256: 'CC:DD', validTo: validTo(5) },
+      }));
+      const text = asText(problems);
+
+      expect(text).to.contain('Load it');
+      expect(text).to.not.contain('ssl obtain');
+      expect(problems.filter((p) => p.getDescription().includes('not being renewed')))
+        .to.have.lengthOf(0);
+    });
+
     it('should request a certificate for an outdated helper when the served one has expired', () => {
       renewalFailed({ code: 'HELPER_OUTDATED', detail: null });
 

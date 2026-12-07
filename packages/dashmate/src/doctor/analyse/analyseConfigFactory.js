@@ -62,7 +62,7 @@ function withheldRequest(samples, config) {
     isRecordUnreadable: sample?.state === RENEWAL_RECORD_STATES.UNREADABLE
       || (sample?.state === RENEWAL_RECORD_STATES.PRESENT && record === null),
     // The same judgement the renewal-aware analyser makes. Assuming a broken
-    // certificate here allowed a request on a working one that the other
+    // certificate here would allow a request on a working one that the other
     // analyser, in the same report, withholds.
     isCertificateUsable: isCertificateInUseUsable(samples),
   });
@@ -70,9 +70,11 @@ function withheldRequest(samples, config) {
   // A provider switch forbids these remedies just as firmly as an outright
   // refusal: they ask this provider for another certificate, while the
   // renewal-aware analyser in the same report says this provider will never
-  // issue one again.
+  // issue one again. A working certificate left to the automatic retry is not
+  // asked about either: the other analyser tells the operator to wait for it.
   if (guidance.safeAction !== SAFE_ACTION.DO_NOT_OBTAIN
-    && guidance.safeAction !== SAFE_ACTION.SWITCH_PROVIDER) {
+    && guidance.safeAction !== SAFE_ACTION.SWITCH_PROVIDER
+    && guidance.safeAction !== SAFE_ACTION.WAIT_AFTER_LOCAL_FIX) {
     return null;
   }
 

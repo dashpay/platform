@@ -85,6 +85,16 @@ describe('readNodeState', () => {
     expect(await read()).to.equal(null);
   });
 
+  // Without Platform there is no Platform profile to ask about, and an empty
+  // profile list asks about every service - Core included - so a running Core
+  // would read as Platform running beside a stopped gateway.
+  it('should claim nothing for a node without Platform', async () => {
+    config.set('platform.enable', false);
+    running = new Set(['core', 'dashmate_helper']);
+
+    expect(await read()).to.equal(null);
+  });
+
   it('should claim nothing when Docker cannot be asked', async function it() {
     dockerCompose.isNodeRunning = this.sinon.stub().rejects(new Error('permission denied'));
 

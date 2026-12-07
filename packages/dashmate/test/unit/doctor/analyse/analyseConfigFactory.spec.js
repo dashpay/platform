@@ -346,6 +346,24 @@ describe('analyseConfigFactory', () => {
       expect(problem.getSolution()).to.contain('ssl obtain');
     });
 
+    // A transient cause on a working certificate is left to the automatic
+    // retry by the renewal-aware analyser in the same report, so this one must
+    // not print a request above it.
+    it('should leave a working certificate to the retry after a transient failure', () => {
+      samples.setServiceInfo('gateway', 'installedCertificate', {
+        status: 'CHECKS_PASSED',
+        validFrom: new Date(Date.now() - 4 * 24 * 60 * 60 * 1000).toISOString(),
+      });
+
+      const [problem] = analyseWithRecord({
+        ...helperOutdated,
+        code: 'PROVIDER_UNREACHABLE',
+      });
+
+      expect(problem.getSolution()).to.not.contain('ssl obtain');
+      expect(problem.getSolution()).to.contain('retries by itself');
+    });
+
     it('should still print it when nothing forbids one', () => {
       const [problem] = analyseWithRecord({ state: 'ABSENT' });
 

@@ -283,6 +283,8 @@ describe('gatewayCertificateTaskFactory', () => {
 
       expect(enquirer.prompt).to.not.have.been.called();
       expect(context.certificateWarnings.join('\n')).to.contain('so none was requested');
+      expect(context.certificateWarnings.join('\n'))
+        .to.contain('once the node runs the newer dashmate');
     });
 
     // A status this build does not recognise says nothing about whether the
@@ -997,6 +999,60 @@ describe('gatewayCertificateTaskFactory', () => {
       });
 
       expect(errors).to.be.empty();
+    });
+
+    // A stopped gateway never received the signal, so the run has to say how to
+    // start it - but only for a certificate that is worth starting it on.
+    it('should record that a stopped gateway did not load a working certificate', async function it() {
+      dockerCompose.execCommand.rejects(new ServiceIsNotRunningError('base', 'gateway'));
+
+      let checked = 0;
+      const { context } = await run.call(this, {
+        checkGatewayCertificate: () => {
+          checked += 1;
+          return checked === 1 ? invalid() : verdict();
+        },
+        answers: [true],
+      });
+
+      expect(context.isGatewayReloadSkipped).to.equal(true);
+    });
+
+    it('should record nothing when the gateway was reloaded', async function it() {
+      let checked = 0;
+      const { context } = await run.call(this, {
+        checkGatewayCertificate: () => {
+          checked += 1;
+          return checked === 1 ? invalid() : verdict();
+        },
+        answers: [true],
+      });
+
+      expect(context.isGatewayReloadSkipped).to.equal(undefined);
+    });
+
+    // A certificate that still fails its checks is reported as unresolved, and
+    // a line telling the operator to start the gateway on it would sit right
+    // above the guidance saying it cannot be used.
+    [
+      ['an obtain', CERTIFICATE_REASONS.EXPIRED],
+      ['a completed switch', CERTIFICATE_REASONS.SWITCH_INCOMPLETE],
+    ].forEach(([name, firstReason]) => {
+      it(`should not record a skipped reload when ${name} leaves the certificate invalid`, async function it() {
+        dockerCompose.execCommand.rejects(new ServiceIsNotRunningError('base', 'gateway'));
+
+        let checked = 0;
+        const { context, errors } = await run.call(this, {
+          checkGatewayCertificate: () => {
+            checked += 1;
+            return checked === 1 ? invalid(firstReason) : invalid(CERTIFICATE_REASONS.KEY_MISMATCH);
+          },
+          answers: [true],
+        });
+
+        expect(errors[0]).to.be.an.instanceOf(CertificateUnresolvedError);
+        expect(context.isGatewayReloadSkipped).to.equal(undefined);
+      });
     });
 
     it('should not swallow a reload that failed for another reason', async function it() {

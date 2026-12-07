@@ -229,15 +229,13 @@ export default function gatewayCertificateTaskFactory(
    * changed listener structure take effect while the old process drains. A
    * container restart would achieve the same thing and cost an outage.
    *
-   * A gateway that is not running is no failure here, but it is recorded on
-   * the context: the certificate reaches the wire only when that gateway
-   * starts, and the command has to say how.
+   * A gateway that is not running is no failure here: the certificate reaches
+   * the wire when that gateway starts.
    *
    * @param {Config} config
-   * @param {Object} ctx
-   * @return {Promise<void>}
+   * @return {Promise<boolean>} false when the gateway was not running to load it
    */
-  async function reloadGateway(config, ctx) {
+  async function reloadGateway(config) {
     try {
       await dockerCompose.execCommand(config, 'gateway', 'kill -SIGHUP 1');
     } catch (e) {
@@ -252,6 +250,26 @@ export default function gatewayCertificateTaskFactory(
           + `    ${renderGatewayRestartCommand(config)}`);
       }
 
+      return false;
+    }
+
+    return true;
+  }
+
+  /**
+   * Record that the command has to say how to start a stopped gateway on the
+   * certificate just installed.
+   *
+   * Only for a certificate that now works: one that still fails its checks is
+   * reported as unresolved, and a line telling the operator to start the
+   * gateway on it would contradict that report.
+   *
+   * @param {Object} ctx
+   * @param {boolean} isReloaded
+   * @param {Object} after - the verdict taken after the install
+   */
+  function recordSkippedReload(ctx, isReloaded, after) {
+    if (!isReloaded && after.status !== CERTIFICATE_STATUS.INVALID) {
       ctx.isGatewayReloadSkipped = true;
     }
   }
@@ -295,9 +313,12 @@ export default function gatewayCertificateTaskFactory(
 
       persistProvider(config);
 
-      await reloadGateway(config, ctx);
+      const isReloaded = await reloadGateway(config);
+      const after = checkGatewayCertificate(config);
 
-      return checkGatewayCertificate(config);
+      recordSkippedReload(ctx, isReloaded, after);
+
+      return after;
     }
 
     /**
@@ -361,25 +382,25 @@ export default function gatewayCertificateTaskFactory(
         const mayAsk = guidance.safeAction !== SAFE_ACTION.DO_NOT_OBTAIN
           && guidance.safeAction !== SAFE_ACTION.WAIT_AFTER_LOCAL_FIX;
 
-        // The recorded cause first, so the ending below has something to refer
-        // to, and the ending itself from the same place the expired-certificate
-        // report takes it. Indented to sit under the warning's first line.
-        const held = [
+        // Without a request to offer: the recorded cause first, so the ending
+        // below has something to refer to, and the ending itself from the same
+        // place the expired-certificate report takes it. Indented to sit under
+        // the warning's first line.
+        const renderWithheld = () => [
           guidance.cause ? `  Renewal is failing: ${guidance.cause}.\n` : null,
           renderHeldRequest(cfg, guidance),
         ].filter(Boolean).join('\n').trimEnd().split('\n')
           .map((line) => (line ? `  ${line}` : line))
           .join('\n');
-        const withheld = `\n\n${held}`;
 
         const warn = () => {
           ctx.certificateWarnings = [
             ...(ctx.certificateWarnings ?? []),
             `This node uses ZeroSSL and its certificate expires ${remaining}.`
             + ' A free ZeroSSL account allows three certificates in total, so renewals'
-            + ` stop working after about 270 days.${mayAsk
-              ? `\n\n    ${renderObtainCommand({ configName: config.getName(), guidance })}`
-              : withheld}`,
+            + ` stop working after about 270 days.\n\n${mayAsk
+              ? `    ${renderObtainCommand({ configName: config.getName(), guidance })}`
+              : renderWithheld()}`,
           ];
         };
 
@@ -487,7 +508,7 @@ export default function gatewayCertificateTaskFactory(
 
         persistProvider(config);
 
-        await reloadGateway(config, ctx);
+        const isReloaded = await reloadGateway(config);
 
         // Judged by what the node holds afterwards, like every other branch.
         // Persisting can fail, the reload can fail, and the installed pair can
@@ -497,6 +518,7 @@ export default function gatewayCertificateTaskFactory(
 
         ctx.certificate = after;
         collectWarnings(ctx, after);
+        recordSkippedReload(ctx, isReloaded, after);
 
         if (after.status === CERTIFICATE_STATUS.INVALID) {
           throw new CertificateUnresolvedError(after);
@@ -538,11 +560,12 @@ export default function gatewayCertificateTaskFactory(
 
           persistProvider(config);
 
-          await reloadGateway(config, ctx);
+          const isReloaded = await reloadGateway(config);
 
           const after = checkGatewayCertificate(config);
           ctx.certificate = after;
           collectWarnings(ctx, after);
+          recordSkippedReload(ctx, isReloaded, after);
 
           if (after.status !== CERTIFICATE_STATUS.INVALID) {
             return;

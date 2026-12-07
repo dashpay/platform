@@ -230,6 +230,21 @@ describe('every command dashmate tells an operator to run', () => {
             nodeState: NODE_STATE.STOPPED,
             pull: null,
           }),
+          // A gateway down beside a running Core gets a command of its own,
+          // before the repair when the files load and after it when they do not.
+          ...[NODE_STATE.PLATFORM_STOPPED, NODE_STATE.GATEWAY_STOPPED].flatMap((nodeState) => [
+            renderCertificateGuidance({
+              config, verdict: verdict(), nodeState, pull: null,
+            }),
+            renderCertificateGuidance({
+              config,
+              verdict: verdict({
+                reasons: [{ code: CERTIFICATE_REASONS.KEY_MISMATCH, message: 'the key does not match' }],
+              }),
+              nodeState,
+              pull: null,
+            }),
+          ]),
         ].forEach((output, index) => expectEveryCommandNamesTheNode(`guidance ${provider}/${index}`, output));
       });
     });
@@ -367,7 +382,10 @@ describe('every command dashmate tells an operator to run', () => {
       ['zerossl', 'letsencrypt', 'file', 'self-signed'].forEach((provider) => {
         config.set('platform.gateway.ssl.provider', provider);
 
-        [NODE_STATE.RUNNING, NODE_STATE.STOPPED].forEach((nodeState) => {
+        // Not a gateway stopped beside other running Platform services: an
+        // obtain's signal cannot load the certificate there, so the command
+        // that starts the gateway is part of the repair, not a second restart.
+        [NODE_STATE.RUNNING, NODE_STATE.STOPPED, NODE_STATE.PLATFORM_STOPPED].forEach((nodeState) => {
           const text = renderCertificateGuidance({
             config, verdict: verdict(), nodeState, pull: null,
           });
@@ -378,7 +396,7 @@ describe('every command dashmate tells an operator to run', () => {
         });
       });
 
-      expect(covered, 'no guidance variant prescribed an obtain').to.equal(8);
+      expect(covered, 'no guidance variant prescribed an obtain').to.equal(12);
     });
 
     it('never tells the operator to restart afterwards in a doctor prescription', () => {

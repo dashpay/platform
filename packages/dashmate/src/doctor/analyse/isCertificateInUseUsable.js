@@ -11,8 +11,8 @@
  * of the files is missing: the wire shows the node is dark whatever that sample
  * would have said. A served sample is only evidence once it is known to come
  * from this node's gateway - something else answering on the port says nothing
- * about it. Anything not shown to be broken counts as working, as it did before
- * the served sample was consulted.
+ * about it - and its expiry only once it is a date: a missing one is no evidence
+ * of anything. Anything not shown to be broken counts as working.
  *
  * @param {Samples} samples
  * @return {boolean}
@@ -30,8 +30,24 @@ export default function isCertificateInUseUsable(samples) {
     return true;
   }
 
-  const servedExpiresAt = new Date(served.certificate?.validTo).getTime();
-  const sampledAt = samples.date?.getTime() ?? Date.now();
+  const validTo = served.certificate?.validTo;
 
-  return !(servedExpiresAt <= sampledAt);
+  // Parsed as it is, a null expiry is the first instant of 1970, and a number
+  // is milliseconds from it - both long expired.
+  if (typeof validTo !== 'string' || validTo.length === 0) {
+    return true;
+  }
+
+  const servedExpiresAt = new Date(validTo).getTime();
+
+  if (!Number.isFinite(servedExpiresAt)) {
+    return true;
+  }
+
+  // Judged against when the samples were taken, so a report read later is not
+  // judged by the reader's clock - unless that time cannot be read.
+  const collectedAt = samples.date?.getTime?.();
+  const sampledAt = Number.isFinite(collectedAt) ? collectedAt : Date.now();
+
+  return servedExpiresAt > sampledAt;
 }

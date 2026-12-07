@@ -565,6 +565,11 @@ export default function analyseGatewayCertificateFactory() {
     // for a certificate is safe, and what an outstanding issuance does to that
     // - is decided in one place, because deciding it twice is what let the two
     // surfaces contradict each other about the same node.
+    // Decided here, once, and never again by a renderer: whether waiting for
+    // the next automatic attempt is affordable depends on whether this node
+    // still has a working certificate, and every problem below has to agree.
+    const isCertificateUsable = isCertificateInUseUsable(samples);
+
     const guidance = deriveRenewalGuidance({
       record: failedRenewal,
       // A record that exists and cannot be read may be the one saying an
@@ -579,10 +584,7 @@ export default function analyseGatewayCertificateFactory() {
       isRecordUnreadable: isRenewalManaged(config)
         && (renewalSample?.state === RENEWAL_RECORD_STATES.UNREADABLE
           || (renewalSample?.state === RENEWAL_RECORD_STATES.PRESENT && renewalRecord === null)),
-      // Decided here, once, and never again by a renderer: whether waiting for
-      // the next automatic attempt is affordable depends on whether this node
-      // still has a working certificate, and both surfaces have to agree.
-      isCertificateUsable: isCertificateInUseUsable(samples),
+      isCertificateUsable,
     });
 
     // Bound once so no branch below can print a request the derivation forbids.
@@ -603,10 +605,10 @@ export default function analyseGatewayCertificateFactory() {
     /**
      * What the record says went wrong, and what to do about it.
      *
-     * @param {boolean} isCertificateUsable
+     * @param {boolean} isCertificateWorking - said beside a certificate that works
      * @return {string}
      */
-    const renderRenewalCause = (isCertificateUsable) => {
+    const renderRenewalCause = (isCertificateWorking) => {
       const { remedy, sentence } = describeRenewalFailure(failedRenewal.getCode());
       // Only the cause that actually produced this state may claim the
       // issuance. Carried forward from an earlier attempt it still forbids
@@ -616,7 +618,7 @@ export default function analyseGatewayCertificateFactory() {
       // something to run and stops, so a repair printed above the reason it is
       // wrong is a repair they will run - but saying it twice in six lines
       // reads as padding and pushes the repair off the screen.
-      const blocks = isCertificateUsable ? [] : [`Renewal is failing: ${sentence}.`];
+      const blocks = isCertificateWorking ? [] : [`Renewal is failing: ${sentence}.`];
 
       if (remedy === REMEDY_CLASS.FIX_LOCALLY) {
         blocks.push(renderPortEightyHint(failedRenewal.getCode(), cfg, isShortLivedProvider));
@@ -630,7 +632,7 @@ export default function analyseGatewayCertificateFactory() {
         force: installedForce,
         isIssuanceSpent: guidance.issuanceStatus === ISSUANCE_STATUS.SPENT,
         isIssuanceUncertain: guidance.issuanceStatus === ISSUANCE_STATUS.UNCERTAIN,
-        isCertificateUsable,
+        isCertificateUsable: isCertificateWorking,
         safeAction: guidance.safeAction,
         issuanceStatus: guidance.issuanceStatus,
       });
@@ -639,7 +641,7 @@ export default function analyseGatewayCertificateFactory() {
         blocks.push(ending);
       }
 
-      if (isCertificateUsable) {
+      if (isCertificateWorking) {
         blocks.push(renderNextAttempt(failedRenewal, sampledAt, cfg));
       }
 
@@ -712,8 +714,9 @@ a second one against this node's weekly limit:
       // Fires on a node every other check calls healthy. Nothing is wrong with
       // the certificate in use; it is simply the last one this node will get
       // unless the cause is repaired, and on a Let's Encrypt certificate that
-      // is a couple of days away.
-      const isCertificateUsable = installed.status !== 'INVALID';
+      // is a couple of days away. Judged the same way as the guidance above:
+      // files that pass are no comfort while the gateway serves an expired
+      // certificate, and the problems below already say what to do then.
 
       // Inside the window - or overdue - the failing retries are the only thing
       // between this node and darkness, so it is urgent. A ZeroSSL node whose

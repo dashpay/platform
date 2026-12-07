@@ -144,7 +144,15 @@ export function readHelperImageVersion(image) {
     return null;
   }
 
-  const tag = image.slice(image.lastIndexOf(':') + 1);
+  // A string with no tag at all is not an image tagged with a version, even
+  // when it reads like one.
+  const colon = image.lastIndexOf(':');
+
+  if (colon === -1) {
+    return null;
+  }
+
+  const tag = image.slice(colon + 1);
 
   return tag.includes('/') ? null : semver.valid(tag);
 }

@@ -780,13 +780,15 @@ export default class UpdateCommand extends ConfigBaseCommand {
       : `, not dashmate ${DASHMATE_VERSION}`;
 
     // The restart reloads the gateway from the files on disk, and with images
-    // missing it has nothing new to start.
-    let apply = 'Apply it with a DKG-safe restart';
-    if (this.pullError) {
-      apply = 'Once the images pull, apply it with a DKG-safe restart';
-    } else if (isCertificateUnresolved) {
-      apply = 'Once the certificate above is repaired, apply it with a DKG-safe restart';
-    }
+    // missing it has nothing new to start, so it waits for whichever of the two
+    // has not happened yet.
+    const waitsFor = [
+      this.pullError ? 'the images pull' : null,
+      isCertificateUnresolved ? 'the certificate above is repaired' : null,
+    ].filter(Boolean);
+    const apply = waitsFor.length > 0
+      ? `Once ${waitsFor.join(' and ')}, apply the update with a DKG-safe restart`
+      : 'Apply the update with a DKG-safe restart';
 
     process.stderr.write(`Node ${config.getName()} still runs services started by dashmate`
       + ` ${running}${state}. ${apply}:\n    ${formatApplyCommand(config.getName())}\n\n`);
@@ -991,16 +993,18 @@ export default class UpdateCommand extends ConfigBaseCommand {
     // never received the signal to load it. Beside a running Core neither
     // `dashmate start` nor the new certificate brings it back. Not said before
     // an apply, whose restart starts the gateway anyway, nor for a stopped
-    // node, which the documented upgrade starts afterwards.
-    if (context.isGatewayReloadSkipped && !apply) {
+    // node, which the documented upgrade starts afterwards - nor when the run
+    // failed, whose own report comes first.
+    if (context.isGatewayReloadSkipped && !apply && !unresolved && !unexpected) {
       const gatewayStart = renderGatewayStartCommand(
         config,
         await readNodeState(config, { dockerCompose, getConfigProfiles }),
       );
 
       if (gatewayStart !== null) {
-        process.stderr.write('The new certificate was installed, but the gateway was stopped while'
-          + ` Core runs, so it is not serving it. Start it:\n    ${gatewayStart}\n\n`);
+        process.stderr.write('The new certificate was installed, but the gateway is stopped while'
+          + ' Core runs, so it is not serving the new certificate. Start it:'
+          + `\n    ${gatewayStart}\n\n`);
       }
     }
 

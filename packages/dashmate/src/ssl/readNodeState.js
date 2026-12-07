@@ -52,6 +52,12 @@ export default async function readNodeState(config, { dockerCompose, getConfigPr
     const platformProfiles = getConfigProfiles(config, { includeAll: true })
       .filter((profile) => profile.startsWith('platform'));
 
+    // An empty selection asks about every service, Core included, so a node
+    // without Platform would read as Platform running beside a stopped gateway.
+    if (platformProfiles.length === 0) {
+      return null;
+    }
+
     return await dockerCompose.isNodeRunning(config, { profiles: platformProfiles })
       ? NODE_STATE.GATEWAY_STOPPED
       : NODE_STATE.PLATFORM_STOPPED;
