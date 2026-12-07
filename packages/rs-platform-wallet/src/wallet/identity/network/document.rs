@@ -871,8 +871,9 @@ impl IdentityWallet {
             .await?;
 
         let (values, created_at) = values_from_json(properties_json)?;
-        // The values are checked before a key is chosen; each attempt builds
-        // its own transition from them.
+        // The values are checked before a key is chosen. The first attempt
+        // sends the transition built for that check; a later one builds its
+        // own from the same values.
         let delete_by_values = || {
             DocumentDeleteTransitionBuilder::from_values(
                 Arc::clone(&data_contract),
@@ -885,12 +886,13 @@ impl IdentityWallet {
             )
             .map_err(delete_preparation_error)
         };
-        delete_by_values()?;
+        let checked = std::sync::Mutex::new(Some(delete_by_values()?));
 
         // A key the signer reports unavailable when asked to sign is passed over and the
         // next eligible key signs: nothing was sent with the first.
         let signer = &SigningAttempts::new(signer);
-        let (data_contract, delete_by_values) = (&data_contract, &delete_by_values);
+        let (data_contract, delete_by_values, checked) =
+            (&data_contract, &delete_by_values, &checked);
         let DocumentDeleteResult::Deleted(deleted_id) = signer
             .sign_with_a_usable_key(
                 || async move {
@@ -902,7 +904,11 @@ impl IdentityWallet {
                     .await
                 },
                 |signing_key| async move {
-                    let builder = delete_by_values()?;
+                    let checked = checked.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    let builder = match checked {
+                        Some(builder) => builder,
+                        None => delete_by_values()?,
+                    };
                     self.sdk
                         .document_delete(builder, &signing_key, &SignerRef(signer))
                         .await

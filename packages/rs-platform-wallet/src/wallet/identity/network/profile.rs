@@ -1,6 +1,5 @@
 //! DashPay profile sync + create/update.
 
-use std::future::ready;
 use std::sync::Arc;
 
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -182,33 +181,16 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // 2. The profile fields, with avatar hashes computed from any raw bytes.
         let fields = profile_fields(input)?;
 
-        // 3. Look up identity + signing key. The identity_index is not
-        // needed here — the signer is supplied externally.
-        let identity = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
-            let managed = info
-                .identity_manager
-                .managed_identity(identity_id)
-                .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-            managed.identity.clone()
-        };
-
+        // 3. The signing key is chosen from the identity as the wallet holds
+        // it. The identity_index is not needed here — the signer is supplied
+        // externally.
         // A key the signer reports unavailable when asked to sign is passed over and the
         // next eligible key signs: nothing was sent with the first.
         let signer = &SigningAttempts::new(signer);
-        let (identity, dashpay_contract, fields) = (&identity, &dashpay_contract, &fields);
+        let (dashpay_contract, fields) = (&dashpay_contract, &fields);
         let (created, owner_balance, metadata) = signer
             .sign_with_a_usable_key(
-                || {
-                    ready(required_profile_signing_key(
-                        identity,
-                        dashpay_contract.id(),
-                        signer,
-                    ))
-                },
+                || self.profile_signing_key_now(identity_id, dashpay_contract.id(), signer),
                 |signing_key| async move {
                     self.sdk
                         .create_profile_with_owner_balance_and_metadata(
@@ -252,34 +234,16 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         //    document, so unset fields (avatar included) are retained.
         let fields = profile_fields(input)?;
 
-        // 3. Look up signing key.
-        let identity = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
-            let managed = info
-                .identity_manager
-                .managed_identity(identity_id)
-                .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-            managed.identity.clone()
-        };
-
+        // 3. The signing key is chosen from the identity as the wallet holds it.
         // The returned profile overwrites the local cache, so it must
         // reflect the merged on-platform state, not the partial input.
         // A key the signer reports unavailable when asked to sign is passed over and the
         // next eligible key signs: nothing was sent with the first.
         let signer = &SigningAttempts::new(signer);
-        let (identity, dashpay_contract, fields) = (&identity, &dashpay_contract, &fields);
+        let (dashpay_contract, fields) = (&dashpay_contract, &fields);
         let (merged, owner_balance, metadata) = signer
             .sign_with_a_usable_key(
-                || {
-                    ready(required_profile_signing_key(
-                        identity,
-                        dashpay_contract.id(),
-                        signer,
-                    ))
-                },
+                || self.profile_signing_key_now(identity_id, dashpay_contract.id(), signer),
                 |signing_key| async move {
                     self.sdk
                         .update_profile_with_owner_balance_and_metadata(
@@ -298,6 +262,31 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Ok(self
             .record_own_profile_write(identity_id, &merged, owner_balance, metadata)
             .await)
+    }
+
+    /// The key a profile write of `identity_id` is signed with
+    /// ([`required_profile_signing_key`]), chosen from the identity as the
+    /// wallet holds it now: each attempt of a write reads it again, so a key
+    /// disabled while the host was signing is not chosen for the next. The
+    /// wallet manager lock is released before `signer` is asked.
+    async fn profile_signing_key_now(
+        &self,
+        identity_id: &Identifier,
+        dashpay_contract_id: Identifier,
+        signer: &impl Signer<IdentityPublicKey>,
+    ) -> Result<IdentityPublicKey, PlatformWalletError> {
+        let identity = {
+            let wm = self.wallet_manager.read().await;
+            let info = wm
+                .get_wallet_info(&self.wallet_id)
+                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let managed = info
+                .identity_manager
+                .managed_identity(identity_id)
+                .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
+            managed.identity.clone()
+        };
+        required_profile_signing_key(&identity, dashpay_contract_id, signer)
     }
 
     /// Keep what a confirmed profile write of an own identity proved: the

@@ -23,7 +23,7 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
 use crate::error::{as_identity_revision_invalid, PlatformWalletError};
 
-use super::signing_key::{signing_key_unavailable, SigningAttempts};
+use super::signing_key::{reports_key_unavailable, signing_key_unavailable, SigningAttempts};
 use super::*;
 use crate::wallet::identity::crypto::takes_a_derivation_breadcrumb;
 use dash_sdk::platform::transition::update_identity::{
@@ -232,10 +232,17 @@ impl IdentityWallet {
                     )
                     .await
                     .map_err(|e| {
-                        PlatformWalletError::InvalidIdentityData(format!(
-                            "Failed to create identity update transition: {}",
-                            e
-                        ))
+                        // The signer's key-unavailable report stays typed, so the
+                        // FFI boundary restores code 31; any other failure to build
+                        // the transition is stringified.
+                        if reports_key_unavailable(&e) {
+                            PlatformWalletError::Sdk(e.into())
+                        } else {
+                            PlatformWalletError::InvalidIdentityData(format!(
+                                "Failed to create identity update transition: {}",
+                                e
+                            ))
+                        }
                     })
                 },
             )

@@ -25,7 +25,7 @@ pub(super) fn signing_key_unavailable(key: &IdentityPublicKey) -> dash_sdk::Erro
 /// Whether `error` is a signer's report that it does not hold the key it was asked to sign
 /// with: the reserved prefix at the start of a `ProtocolError::Generic`, never a mention of it
 /// further in.
-fn reports_key_unavailable(error: &ProtocolError) -> bool {
+pub(super) fn reports_key_unavailable(error: &ProtocolError) -> bool {
     matches!(error, ProtocolError::Generic(message)
         if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX))
 }
@@ -76,6 +76,12 @@ impl<'a, S: ?Sized> SigningAttempts<'a, S> {
     /// key left, the failed attempt is the result: the signer's own report about the key,
     /// as before. Any other outcome of `submit` is the result at once, and `select` failing
     /// before anything was signed ends the operation as it always did.
+    ///
+    /// A `submit` that reserves its own identity nonce before it signs, as the SDK's write
+    /// calls do, leaves that nonce unused for each key passed over: the SDK's nonce cache
+    /// does not take a reservation back. Platform accepts the gap, as it did for the one
+    /// nonce a failed signature already cost. An operation that reads its nonce itself
+    /// passes the same one to every attempt.
     pub(crate) async fn sign_with_a_usable_key<T, E, Select, Selected, Submit, Submitted>(
         &self,
         select: Select,
@@ -182,7 +188,11 @@ where
     }
 
     fn can_sign_with(&self, key: &IdentityPublicKey) -> bool {
-        !self.keys().unavailable.contains(&key.id()) && self.signer.can_sign_with(key)
+        // The record is read before the host is asked: its answer can take a while.
+        if self.keys().unavailable.contains(&key.id()) {
+            return false;
+        }
+        self.signer.can_sign_with(key)
     }
 }
 

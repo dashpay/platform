@@ -42,7 +42,6 @@ use dpp::state_transition::data_contract_update_transition::DataContractUpdateTr
 use dpp::version::{PlatformVersion, TryFromPlatformVersioned};
 use dpp::ProtocolError;
 use std::collections::BTreeSet;
-use std::future::ready;
 
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_contract::{
@@ -52,7 +51,7 @@ use dash_sdk::platform::Fetch;
 
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
 
-use super::signing_key::SigningAttempts;
+use super::signing_key::{reports_key_unavailable, SigningAttempts};
 use super::*;
 
 /// Borrowed-signer adapter — same shape as the local `SignerRef`
@@ -117,21 +116,29 @@ fn contract_signing_key(
 }
 
 impl IdentityWallet {
-    /// The identity `owner_identity_id` as this wallet holds it.
-    async fn contract_owner_identity(
+    /// [`contract_signing_key`] of `owner_identity_id` as this wallet holds it
+    /// now: each attempt of a write reads the identity again, so a key
+    /// disabled while the host was signing is not chosen for the next. The
+    /// wallet manager lock is released before `signer` is asked.
+    async fn contract_signing_key_now(
         &self,
         owner_identity_id: &Identifier,
-    ) -> Result<Identity, PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
-            PlatformWalletError::WalletNotFound(
-                "Wallet info not found in wallet manager".to_string(),
-            )
-        })?;
-        info.identity_manager
-            .identity(owner_identity_id)
-            .map(|m| m.identity.clone())
-            .ok_or(PlatformWalletError::IdentityNotFound(*owner_identity_id))
+        signer: &impl Signer<IdentityPublicKey>,
+        transition: &str,
+    ) -> Result<IdentityPublicKey, PlatformWalletError> {
+        let identity = {
+            let wm = self.wallet_manager.read().await;
+            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
+                PlatformWalletError::WalletNotFound(
+                    "Wallet info not found in wallet manager".to_string(),
+                )
+            })?;
+            info.identity_manager
+                .identity(owner_identity_id)
+                .map(|m| m.identity.clone())
+                .ok_or(PlatformWalletError::IdentityNotFound(*owner_identity_id))?
+        };
+        contract_signing_key(&identity, signer, transition)
     }
 
     /// Create a new data contract owned by `owner_identity_id` and
@@ -196,9 +203,10 @@ impl IdentityWallet {
     {
         // 1. Owner identity + signing key from the wallet manager. A missing
         //    key is refused here, before the contract is built.
-        let identity = self.contract_owner_identity(owner_identity_id).await?;
         let signer = &SigningAttempts::new(signer);
-        let first_key = contract_signing_key(&identity, signer, "create")?;
+        let first_key = self
+            .contract_signing_key_now(owner_identity_id, signer, "create")
+            .await?;
 
         // Protocol-required config version. Since protocol v12 the
         // network rejects a V0 `DataContractConfig` (it lacks
@@ -314,11 +322,11 @@ impl IdentityWallet {
         //    A key the signer reports unavailable when asked to sign is
         //    passed over and the next eligible key signs: nothing was sent
         //    with the first.
-        let (identity, data_contract) = (&identity, &data_contract);
+        let data_contract = &data_contract;
         let confirmed = signer
             .sign_with_a_usable_key_after(
                 first_key,
-                || ready(contract_signing_key(identity, signer, "create")),
+                || self.contract_signing_key_now(owner_identity_id, signer, "create"),
                 |signing_key| async move {
                     data_contract
                         .put_to_platform_and_wait_for_response(
@@ -422,9 +430,10 @@ impl IdentityWallet {
         // 1. Owner identity + signing key from the wallet manager. Contract
         //    update requires the same key as create. A missing key is refused
         //    here, before the contract is fetched.
-        let identity = self.contract_owner_identity(owner_identity_id).await?;
         let signer = &SigningAttempts::new(signer);
-        let first_key = contract_signing_key(&identity, signer, "update")?;
+        let first_key = self
+            .contract_signing_key_now(owner_identity_id, signer, "update")
+            .await?;
 
         // 2 + 3. Fetch the live contract and build the contract the
         //    update puts in its place. `preview_data_contract_update`
@@ -465,11 +474,11 @@ impl IdentityWallet {
         // A key the signer reports unavailable when asked to sign is passed
         // over and the next eligible key signs the same update, under the
         // same nonce: nothing is sent until the transition is signed.
-        let (identity, updated) = (&identity, &updated);
+        let updated = &updated;
         let transition = signer
             .sign_with_a_usable_key_after(
                 first_key,
-                || ready(contract_signing_key(identity, signer, "update")),
+                || self.contract_signing_key_now(owner_identity_id, signer, "update"),
                 |signing_key| async move {
                     let key_id = {
                         use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -495,9 +504,16 @@ impl IdentityWallet {
                     )
                     .await
                     .map_err(|e| {
-                        PlatformWalletError::InvalidIdentityData(format!(
-                            "Failed to build contract-update transition: {e}"
-                        ))
+                        // The signer's key-unavailable report stays typed, so the
+                        // FFI boundary restores code 31; any other failure to build
+                        // the transition is stringified.
+                        if reports_key_unavailable(&e) {
+                            PlatformWalletError::Sdk(e.into())
+                        } else {
+                            PlatformWalletError::InvalidIdentityData(format!(
+                                "Failed to build contract-update transition: {e}"
+                            ))
+                        }
                     })
                 },
             )
@@ -1763,6 +1779,50 @@ mod tests {
             .await
             .expect_err("the mock answers no broadcast");
         assert_sent_once_with_the_next_key(&signer, &[1], 2, &("update", error));
+
+        // With no key left, the update ends in the signer's own report, typed so that the
+        // host reads it as key unavailable (FFI code 31), and nothing was sent.
+        let mut sdk = mock_sdk();
+        sdk.mock()
+            .expect_fetch(contract.id(), Some(contract.clone()))
+            .await
+            .expect("expects the contract read");
+        sdk.mock()
+            .expect_fetch(
+                (owner, contract.id()),
+                Some(IdentityContractNonceFetcher(3)),
+            )
+            .await
+            .expect("expects the nonce read");
+        let wallet =
+            wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await;
+        let signer = MismatchedStoredKeys::new(&[1, 2]);
+        let error = wallet
+            .identity()
+            .update_data_contract_with_signer(
+                &owner,
+                &contract.id(),
+                r#"{"comment": {"type": "object", "properties": {"text": {"type": "string", "maxLength": 63, "position": 0}}, "additionalProperties": false}}"#,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                &signer,
+            )
+            .await
+            .expect_err("no key signs");
+        assert_eq!(signer.asked(), vec![1, 2]);
+        assert!(
+            matches!(
+                &error,
+                PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(message)))
+                    if message.starts_with(crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX)
+                        && message.contains("the stored private key is not key 2's")
+            ),
+            "{error:?}"
+        );
     }
 
     #[tokio::test]

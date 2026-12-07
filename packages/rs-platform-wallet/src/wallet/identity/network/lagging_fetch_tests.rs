@@ -990,9 +990,45 @@ async fn should_end_an_update_when_a_key_it_adds_is_unavailable() {
         .unwrap_err();
 
     assert_eq!(signer.asked(), vec![3]);
+    assert_key_unavailable(&error, 3);
+}
+
+/// When the signer reports every MASTER key unavailable, the update ends in its report
+/// about the last one, typed so that the host reads it as key unavailable (FFI code 31),
+/// and nothing is sent.
+#[tokio::test]
+async fn should_end_an_update_key_unavailable_when_no_master_key_signs() {
+    let mut chain = identity_at_revision_1();
+    chain.add_public_key(key(4, SecurityLevel::MASTER));
+    let wallet = wallet_on(sdk_for_update(Some(chain), true).await).await;
+    let signer = MismatchedStoredKeys::new(&[0, 4]);
+
+    let error = wallet
+        .identity()
+        .update_identity_with_external_signer(
+            &Identifier::default(),
+            vec![],
+            vec![1],
+            &signer,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(signer.asked(), vec![0, 4]);
+    assert_key_unavailable(&error, 4);
+}
+
+/// Asserts `error` is the signer's own key-unavailable report about `key_id`, in the typed
+/// form the FFI boundary maps to code 31.
+fn assert_key_unavailable(error: &PlatformWalletError, key_id: u32) {
     assert!(
-        matches!(&error, PlatformWalletError::InvalidIdentityData(text)
-            if text.starts_with("Failed to create identity update transition")),
+        matches!(
+            error,
+            PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(text)))
+                if text.starts_with(crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX)
+                    && text.contains(&format!("is not key {key_id}'s"))
+        ),
         "{error:?}"
     );
 }
