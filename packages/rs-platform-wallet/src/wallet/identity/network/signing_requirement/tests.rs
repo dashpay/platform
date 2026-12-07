@@ -93,7 +93,9 @@ fn should_take_the_purposes_and_levels_consensus_takes_for_a_contract_create() {
         signature_public_key_id: 0,
         signature: Default::default(),
     };
-    let wallet = wallet_rule(&SigningRequirement::contract_create());
+    let wallet = wallet_rule(&SigningRequirement::contract_create(
+        PlatformVersion::latest(),
+    ));
     assert_eq!(wallet, consensus_rule(&v0));
     assert_eq!(wallet, consensus_rule(&v1));
 }
@@ -108,7 +110,9 @@ fn should_take_the_purposes_and_levels_consensus_takes_for_a_contract_update() {
         signature: Default::default(),
     };
     assert_eq!(
-        wallet_rule(&SigningRequirement::contract_update()),
+        wallet_rule(&SigningRequirement::contract_update(
+            PlatformVersion::latest()
+        )),
         consensus_rule(&update)
     );
 }
@@ -470,7 +474,7 @@ fn should_take_the_levels_of_the_strongest_document_type_requirement() {
 #[test]
 fn should_refuse_no_eligible_key_naming_what_the_choice_takes() {
     let master_only = identity(vec![key(1, SecurityLevel::MASTER)]);
-    let refusal = SigningRequirement::contract_create()
+    let refusal = SigningRequirement::contract_create(PlatformVersion::latest())
         .select_or_refuse(
             &master_only,
             &available(&[1]),
@@ -591,13 +595,13 @@ fn every_operation() -> Vec<(
         ),
         (
             "contract create",
-            SigningRequirement::contract_create(),
+            SigningRequirement::contract_create(PlatformVersion::latest()),
             Purpose::AUTHENTICATION,
             SecurityLevel::HIGH,
         ),
         (
             "contract update",
-            SigningRequirement::contract_update(),
+            SigningRequirement::contract_update(PlatformVersion::latest()),
             Purpose::AUTHENTICATION,
             SecurityLevel::CRITICAL,
         ),
@@ -997,6 +1001,9 @@ fn should_choose_the_key_the_replaced_selectors_chose() {
             .map(|key| key.map(|key| key.id()))
             .map_err(|error| error.to_string())
     };
+    let contract_scope = SigningScope::ContractCreateOrUpdate {
+        platform_version: PlatformVersion::latest(),
+    };
     let mut random = Lcg(0x6674);
     let mut compared = 0;
     for _ in 0..400 {
@@ -1060,18 +1067,20 @@ fn should_choose_the_key_the_replaced_selectors_chose() {
                 );
             }
             let table = [
+                // From protocol version 15 a contract create or update passes over a key with
+                // limits: the shared eligibility check refuses it in this scope.
                 (
                     "contract create",
-                    SigningRequirement::contract_create(),
+                    SigningRequirement::contract_create(PlatformVersion::latest()),
                     authentication(
                         &[SecurityLevel::CRITICAL, SecurityLevel::HIGH],
-                        SigningScope::NonBatch,
+                        contract_scope,
                     ),
                 ),
                 (
                     "contract update",
-                    SigningRequirement::contract_update(),
-                    authentication(&[SecurityLevel::CRITICAL], SigningScope::NonBatch),
+                    SigningRequirement::contract_update(PlatformVersion::latest()),
+                    authentication(&[SecurityLevel::CRITICAL], contract_scope),
                 ),
                 (
                     "credit transfer",

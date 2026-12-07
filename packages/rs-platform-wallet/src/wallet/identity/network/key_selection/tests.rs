@@ -697,6 +697,114 @@ fn should_refuse_an_explicit_key_with_the_error_platform_returns() {
     );
 }
 
+fn contract_scope(platform_version: &PlatformVersion) -> SigningScope<'_> {
+    SigningScope::ContractCreateOrUpdate { platform_version }
+}
+
+#[test]
+fn should_refuse_explicit_limited_contract_keys_before_signing() {
+    let scope = contract_scope(PlatformVersion::latest());
+    for limited in [
+        key(1, SecurityLevel::CRITICAL).with_limits(Some(1_000), None),
+        key(2, SecurityLevel::HIGH).with_limits(None, Some(now_ms() + 1_000_000)),
+    ] {
+        assert_eq!(
+            signature_error(check(&limited, scope)),
+            SignatureError::PublicKeyWithLimitsCannotSignDataContractTransitionError(
+                PublicKeyWithLimitsCannotSignDataContractTransitionError::new(limited.id())
+            )
+        );
+    }
+}
+
+#[test]
+fn should_report_contract_bounds_before_limits_as_drive_does() {
+    let limited_bound = bound_key(
+        1,
+        SecurityLevel::CRITICAL,
+        Some(ContractBounds::SingleContract {
+            id: Identifier::from(CONTRACT),
+        }),
+    )
+    .with_limits(Some(1_000), None);
+    assert_eq!(
+        signature_error(check(
+            &limited_bound,
+            contract_scope(PlatformVersion::latest())
+        )),
+        SignatureError::ContractBoundedKeyNonBatchError(ContractBoundedKeyNonBatchError::new(
+            limited_bound.id()
+        ))
+    );
+}
+
+#[test]
+fn should_exclude_limited_contract_keys_from_automatic_selection() {
+    let scope = contract_scope(PlatformVersion::latest());
+    for limited in [
+        key(1, SecurityLevel::CRITICAL).with_limits(Some(1_000), None),
+        key(2, SecurityLevel::HIGH).with_limits(None, Some(now_ms() + 1_000_000)),
+    ] {
+        assert_eq!(
+            pick_in(&identity(vec![limited]), Purpose::AUTHENTICATION, scope),
+            None
+        );
+    }
+}
+
+#[test]
+fn should_accept_unlimited_contract_keys_and_preserve_other_refusals() {
+    let scope = contract_scope(PlatformVersion::latest());
+    let unlimited = key(1, SecurityLevel::CRITICAL);
+    check(&unlimited, scope).expect("an unlimited contract key qualifies");
+    assert_eq!(
+        pick_in(&identity(vec![unlimited]), Purpose::AUTHENTICATION, scope),
+        Some(1)
+    );
+    let bound = bound_key(
+        2,
+        SecurityLevel::CRITICAL,
+        Some(ContractBounds::SingleContract {
+            id: Identifier::from(CONTRACT),
+        }),
+    );
+    assert!(matches!(
+        signature_error(check(&bound, scope)),
+        SignatureError::ContractBoundedKeyNonBatchError(_)
+    ));
+    assert_eq!(
+        pick_in(&identity(vec![bound]), Purpose::AUTHENTICATION, scope),
+        None
+    );
+    let mut disabled = key(3, SecurityLevel::CRITICAL).with_limits(Some(1_000), None);
+    disabled.set_disabled_at(5);
+    assert!(matches!(
+        signature_error(check(&disabled, scope)),
+        SignatureError::PublicKeyIsDisabledError(_)
+    ));
+}
+
+#[test]
+fn should_accept_limited_contract_keys_on_protocol_version_14() {
+    let scope = contract_scope(PlatformVersion::get(14).unwrap());
+    for limited in [
+        key(1, SecurityLevel::CRITICAL).with_limits(Some(1_000), None),
+        key(2, SecurityLevel::HIGH).with_limits(None, Some(now_ms() + 1_000_000)),
+    ] {
+        check(&limited, scope).expect("PV14 accepts limited contract keys");
+        assert_eq!(
+            pick_in(
+                &identity(vec![limited.clone()]),
+                Purpose::AUTHENTICATION,
+                scope
+            ),
+            Some(limited.id())
+        );
+        check(&limited, SigningScope::NonBatch)
+            .expect("other non-batch transitions still accept limited keys");
+    }
+}
+
 #[test]
 fn should_refuse_an_explicit_key_the_signer_cannot_use() {
     let err = check_signing_key(

@@ -7,7 +7,8 @@ use dpp::consensus::signature::InvalidSignaturePublicKeySecurityLevelError;
 use dpp::consensus::signature::{
     ContractBoundedKeyNonBatchError, ContractBoundedKeyOutOfBoundsError,
     InvalidIdentityPublicKeyTypeError, InvalidSignaturePublicKeyPurposeError,
-    PublicKeyExpiredError, PublicKeyIsDisabledError, SignatureError,
+    PublicKeyExpiredError, PublicKeyIsDisabledError,
+    PublicKeyWithLimitsCannotSignDataContractTransitionError, SignatureError,
 };
 use dpp::consensus::ConsensusError;
 use dpp::contract_group::ContractGroupMember;
@@ -25,6 +26,7 @@ use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::BatchTransitionV1;
 use dpp::state_transition::StateTransitionIdentitySigned;
+use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 
 use super::signing_key::{first_available, require_available};
@@ -55,12 +57,18 @@ pub const PLATFORM_SIGNING_KEY_TYPES: [KeyType; 9] = [
 /// caller chose is checked against [`PLATFORM_SIGNING_KEY_TYPES`] instead.
 pub const WALLET_SIGNING_KEY_TYPES: [KeyType; 7] = KeyType::PRIVATE_KEY_SIGNING_TYPES;
 
-/// What a signature authorizes, as far as a key's contract bounds go.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// What a signature authorizes, as far as a key's contract bounds and limits go.
+#[derive(Debug, Clone, Copy)]
 pub enum SigningScope<'a> {
-    /// A transition that is not a batch: identity update, credit transfer or withdrawal,
-    /// contract create or update.
+    /// A transition that is not a batch and not a contract create or update: identity update,
+    /// credit transfer or withdrawal.
     NonBatch,
+    /// A data contract create or update on a network at `platform_version`. Not a batch, so a
+    /// contract-bound AUTHENTICATION key cannot sign it; from protocol version 15 neither can
+    /// a key with a budget or an expiry.
+    ContractCreateOrUpdate {
+        platform_version: &'a PlatformVersion,
+    },
     /// A batch creating a `document_type` document. The key's bounds must cover the type and
     /// every type the create may consume, as Platform checks.
     DocumentCreate { document_type: DocumentTypeRef<'a> },
@@ -101,6 +109,24 @@ pub enum SigningBoundsCheck {
 }
 
 impl SigningScope<'_> {
+    /// Whether this scope signs a transition that is not a batch, whose signature Drive checks
+    /// against the caller's security levels and which no contract-bound key may sign.
+    fn is_non_batch(&self) -> bool {
+        matches!(self, Self::NonBatch | Self::ContractCreateOrUpdate { .. })
+    }
+
+    /// Whether Platform refuses a key with a budget or an expiry in this scope: on a contract
+    /// create or update from `validate_state_transition_identity_signed` 2 (protocol version 15).
+    pub(crate) fn refuses_keys_with_limits(&self) -> bool {
+        matches!(self, Self::ContractCreateOrUpdate { platform_version }
+            if platform_version
+                .drive_abci
+                .validation_and_processing
+                .state_transitions
+                .common_validation_methods
+                .validate_state_transition_identity_signed >= 2)
+    }
+
     /// What `key`'s contract bounds say about signing in this scope: `Allowed`, `Denied`, or
     /// `RequiresContractGroupMemberships` for a group-bound key, which only Platform can answer.
     pub fn bounds_check(&self, key: &IdentityPublicKey) -> SigningBoundsCheck {
@@ -108,8 +134,13 @@ impl SigningScope<'_> {
             .contract_bounds()
             .filter(|_| key.purpose() == Purpose::AUTHENTICATION);
         match (*self, bounds) {
-            (SigningScope::NonBatch, _) if key.can_sign_non_batch() => SigningBoundsCheck::Allowed,
-            (SigningScope::NonBatch, _) => SigningBoundsCheck::Denied,
+            (SigningScope::NonBatch | SigningScope::ContractCreateOrUpdate { .. }, _) => {
+                if key.can_sign_non_batch() {
+                    SigningBoundsCheck::Allowed
+                } else {
+                    SigningBoundsCheck::Denied
+                }
+            }
             (_, None) => SigningBoundsCheck::Allowed,
             (
                 SigningScope::DocumentType {
@@ -211,7 +242,7 @@ fn document_types_bounds_check<'n>(
 ///    then Platform's to give;
 /// 2. every key without limits before any key with limits, whatever their security levels: a
 ///    key with a budget or an expiry is an application key, taken only when no unlimited key
-///    qualifies;
+///    qualifies, and never in a scope that refuses it ([`SigningScope::ContractCreateOrUpdate`]);
 /// 3. by type in the order of `key_types`: smallest signature first in
 ///    [`WALLET_SIGNING_KEY_TYPES`]; a credit transfer or withdrawal passes
 ///    [`PLATFORM_SIGNING_KEY_TYPES`];
@@ -413,8 +444,8 @@ pub(crate) fn batch_signing_key<'a>(
 /// order: a key type outside `key_types` or [`PLATFORM_SIGNING_KEY_TYPES`], a purpose outside
 /// `purposes`, a security level outside the batch signature levels (or `security_levels` for
 /// non-batches), a disabled key (identity-signed validation); then the batch operation
-/// `security_levels` and contract bounds that do not cover `scope` (structure validation); then an
-/// expired key (fee validation). A key bound to a contract group is accepted: only Platform can
+/// `security_levels` and contract bounds that do not cover `scope` (structure validation); then a
+/// key with limits where the scope refuses them; then an expired key (fee validation). A key bound to a contract group is accepted: only Platform can
 /// read the group's memberships. A key `signer` cannot sign with is refused with the
 /// signer-unavailable error. A key with an expiry is refused with [`dash_sdk::Error::Config`] when
 /// the system clock reads before the Unix epoch, since its expiry cannot be checked. This is the
@@ -461,7 +492,7 @@ pub(super) fn check_signing_key_eligibility(
             ),
         ));
     }
-    let signature_levels = if scope == SigningScope::NonBatch {
+    let signature_levels = if scope.is_non_batch() {
         security_levels.to_vec()
     } else {
         BatchTransitionV1::default().security_level_requirement(key.purpose())
@@ -481,7 +512,7 @@ pub(super) fn check_signing_key_eligibility(
             PublicKeyIsDisabledError::new(key.id()),
         )));
     }
-    if scope != SigningScope::NonBatch && !security_levels.contains(&key.security_level()) {
+    if !scope.is_non_batch() && !security_levels.contains(&key.security_level()) {
         return Err(signature_refusal(
             SignatureError::InvalidSignaturePublicKeySecurityLevelError(
                 InvalidSignaturePublicKeySecurityLevelError::new(
@@ -494,7 +525,7 @@ pub(super) fn check_signing_key_eligibility(
     match scope.bounds_check(key) {
         SigningBoundsCheck::Allowed
         | SigningBoundsCheck::RequiresContractGroupMemberships { .. } => {}
-        SigningBoundsCheck::Denied if scope == SigningScope::NonBatch => {
+        SigningBoundsCheck::Denied if scope.is_non_batch() => {
             return Err(signature_refusal(
                 SignatureError::ContractBoundedKeyNonBatchError(
                     ContractBoundedKeyNonBatchError::new(key.id()),
@@ -508,6 +539,13 @@ pub(super) fn check_signing_key_eligibility(
                 ),
             ));
         }
+    }
+    if scope.refuses_keys_with_limits() && key.has_limits() {
+        return Err(signature_refusal(
+            SignatureError::PublicKeyWithLimitsCannotSignDataContractTransitionError(
+                PublicKeyWithLimitsCannotSignDataContractTransitionError::new(key.id()),
+            ),
+        ));
     }
     Ok(())
 }

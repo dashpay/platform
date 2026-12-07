@@ -56,11 +56,19 @@ impl IdentityWallet {
                 .map(|m| m.identity.clone())
                 .ok_or(PlatformWalletError::IdentityNotFound(*owner_identity_id))?
         };
+        let transition = if requirement.scope().refuses_keys_with_limits() {
+            format!(
+                "a contract-{transition} state transition, which no key with a budget or an \
+                 expiry can sign"
+            )
+        } else {
+            format!("a contract-{transition} state transition")
+        };
         requirement
             .select_or_refuse(
                 &identity,
                 signer,
-                &format!("a contract-{transition} state transition"),
+                &transition,
                 &self.core.sdk.stopped_key_types(),
             )
             .cloned()
@@ -149,7 +157,7 @@ impl IdentityWallet {
             .contract_signing_key_now(
                 owner_identity_id,
                 signer,
-                SigningRequirement::contract_create(),
+                SigningRequirement::contract_create(self.core.sdk.version()),
                 "create",
             )
             .await?;
@@ -290,7 +298,7 @@ impl IdentityWallet {
                     self.contract_signing_key_now(
                         owner_identity_id,
                         signer,
-                        SigningRequirement::contract_create(),
+                        SigningRequirement::contract_create(self.core.sdk.version()),
                         "create",
                     )
                 },
@@ -392,7 +400,7 @@ impl IdentityWallet {
             .contract_signing_key_now(
                 owner_identity_id,
                 signer,
-                SigningRequirement::contract_update(),
+                SigningRequirement::contract_update(self.core.sdk.version()),
                 "update",
             )
             .await?;
@@ -427,7 +435,7 @@ impl IdentityWallet {
                     self.contract_signing_key_now(
                         owner_identity_id,
                         signer,
-                        SigningRequirement::contract_update(),
+                        SigningRequirement::contract_update(self.core.sdk.version()),
                         "update",
                     )
                 },
