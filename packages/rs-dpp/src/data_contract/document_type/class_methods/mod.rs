@@ -7,6 +7,7 @@ use crate::data_contract::errors::DataContractError;
 use crate::ProtocolError;
 
 pub(crate) mod apply_required_since;
+mod compile_role;
 // Builds each document type through `try_from_definition`, which writes back the schema a
 // definition declares, for the document type to keep
 #[cfg(feature = "json-conversion")]
@@ -19,11 +20,16 @@ mod system_properties;
 #[cfg(feature = "json-conversion")]
 mod try_from_definition;
 mod try_from_schema;
+mod validate_permissions;
 
+pub use compile_role::compile_role;
+pub(in crate::data_contract) use compile_role::first_rounded_number;
 #[cfg(test)]
 pub(crate) use try_from_schema::written_back_decoy;
 #[cfg(all(test, feature = "validation"))]
 pub(in crate::data_contract) use try_from_schema::DOCUMENT_SCHEMA_ROOT_KEYS;
+#[cfg(all(test, feature = "validation"))]
+pub(in crate::data_contract) use try_from_schema::DOCUMENT_SCHEMA_ROOT_KEYS_WITH_PERMISSIONS;
 #[cfg(feature = "validation")]
 pub(in crate::data_contract) use try_from_schema::{
     first_index_listing_too_many_properties, first_repeated_key_of_definitions,
@@ -36,6 +42,10 @@ pub use try_from_schema::{
 pub(in crate::data_contract) use try_from_schema::{
     resolve_derived_index_properties, validate_preallocated_indexes_kept_on_removal,
     validate_summable_off_count_indexes_lossless,
+};
+pub use validate_permissions::{
+    role_source_error, role_where_referenced_side_error, where_referenced_side_unread_error,
+    RoleWhereEntry, RoleWhereRefusal,
 };
 
 #[inline]

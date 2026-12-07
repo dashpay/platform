@@ -344,6 +344,68 @@ async fn should_check_a_pair_against_the_record_of_a_removed_post() {
     );
 }
 
+/// A writer gate written `$actorId`, the identity that signs the transition (read where the
+/// reference parse is generation 2, the mock version exercising document permissions), is not
+/// evaluated by the document reference validation the mock inherits from protocol version 16:
+/// that generation is handed the writer alone, and gives the actor no value of its own rather
+/// than the writer's. A create naming it is an internal error there, never a gate checked as
+/// `$ownerId`; the generation that hands it the signer comes with enforcement.
+#[tokio::test]
+async fn should_not_evaluate_an_actor_gate_in_a_generation_handed_the_writer_alone() {
+    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+
+    let mut actor_quote = quote_schema();
+    actor_quote
+        .set_value(
+            "properties",
+            platform_value!({
+                "postId": identifier_property(
+                    0,
+                    platform_value!({
+                        "type": "moderatedDocument",
+                        "documentType": POST,
+                        "where": { "$ownerId": "$actorId" },
+                    }),
+                ),
+                "body": { "type": "string", "minLength": 1, "maxLength": 50, "position": 1 },
+            }),
+        )
+        .expect("sets");
+    actor_quote
+        .set_value("required", platform_value!(["postId", "body"]))
+        .expect("sets");
+    let setup = Setup::new_at_with(
+        Some(moderators_without_lists()),
+        &TEST_PLATFORM_V5,
+        |contract| {
+            // Parsed at the version that reads the actor
+            for (name, schema) in [(POST, moderated_post_schema()), (QUOTE, actor_quote)] {
+                contract
+                    .set_document_schema(name, schema, true, &mut vec![], &TEST_PLATFORM_V5)
+                    .expect("expected to add the document type");
+            }
+        },
+    )
+    .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let (post, create_post) = setup.create_document_of_type(&setup.user, POST).await;
+    assert_success(&setup.process(&create_post, &transaction));
+
+    let (_, users_quote) = setup
+        .create_with(
+            &setup.user,
+            QUOTE,
+            vec![("postId", id_value(post.id())), ("body", "mine".into())],
+        )
+        .await;
+    match setup.process(&users_quote, &transaction) {
+        StateTransitionExecutionResult::InternalError(message) => {
+            assert!(message.contains("actor"), "{message}")
+        }
+        result => panic!("expected the actor gate to be an internal error, got {result:?}"),
+    }
+}
+
 /// A removed post is kept wherever the stored document held it, not only as a top-level
 /// value: as an element of a typed array the replace re-validates for its writer gate without
 /// changing it, as an element the stored list held when the replace changes the list, and

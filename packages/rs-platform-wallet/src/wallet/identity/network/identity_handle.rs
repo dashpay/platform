@@ -512,10 +512,11 @@ pub struct DerivedIdentityKey {
 
 /// The private key of the identity key of `key_type` at `(identity_index, key_index)` of the
 /// wallet whose BIP39 seed is `seed`, as [`identity_key_derivation`] derives it: a secp256k1
-/// scalar on DIP-9's ECDSA identity path, or the private key dpp's
-/// `derive_seed_tree_identity_private_key` derives in the hardened tree or the P-384 tree.
-/// Derives the slot's key only; it does not compute its public key. A key type the wallet does
-/// not derive (BLS, a script hash) is refused.
+/// scalar on DIP-9's ECDSA identity path, or a key of the trees that derive from the seed alone
+/// (the hardened tree and the P-384 tree) through the SDK's derivation
+/// ([`derive_seed_tree_identity_key`]). A key type the wallet does not derive (BLS, a script
+/// hash) is refused. For a secp256k1 key it derives the private key only; for a seed-tree key
+/// the SDK computes the public key too, which this drops.
 pub(crate) fn derive_identity_private_key_from_seed(
     seed: &[u8; 64],
     network: Network,
@@ -535,24 +536,38 @@ pub(crate) fn derive_identity_private_key_from_seed(
             Ok(Zeroizing::new(derived.private_key.to_vec()))
         }
         Some(IdentityKeyDerivation::Hardened(_) | IdentityKeyDerivation::P384) => {
-            hardened_derivation::derive_seed_tree_identity_private_key(
-                seed,
-                network,
-                key_type,
-                identity_index,
-                key_index,
-            )
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to derive the {key_type} key at (identity={identity_index}, \
-                     key={key_index}): {e}"
-                ))
-            })
+            derive_seed_tree_identity_key(seed, network, key_type, identity_index, key_index)
+                .map(|derived| derived.private_key)
         }
         None => Err(PlatformWalletError::InvalidIdentityData(format!(
             "{key_type} keys are not derived from the wallet"
         ))),
     }
+}
+
+/// The identity key of `key_type` at `(identity_index, key_index)` in the trees that derive
+/// from the seed alone: the SDK's derivation (`identity_keys::derive_identity_key`), the one the
+/// JavaScript SDK registers and recovers identities with, so the wallet keeps no copy of its
+/// own.
+fn derive_seed_tree_identity_key(
+    seed: &[u8; 64],
+    network: Network,
+    key_type: KeyType,
+    identity_index: u32,
+    key_index: u32,
+) -> Result<DerivedIdentityKey, PlatformWalletError> {
+    let derived =
+        identity_keys::derive_identity_key(seed, network, key_type, identity_index, key_index)
+            .map_err(|e| {
+                PlatformWalletError::InvalidIdentityData(format!(
+                    "Failed to derive the {key_type} key at (identity={identity_index}, \
+                     key={key_index}): {e}"
+                ))
+            })?;
+    Ok(DerivedIdentityKey {
+        private_key: derived.private_key,
+        public_key_data: derived.public_key_data,
+    })
 }
 
 /// The identity key of `key_type` at `(identity_index, key_index)` of the wallet whose BIP39
@@ -566,6 +581,11 @@ pub fn derive_identity_key_from_seed(
     identity_index: u32,
     key_index: u32,
 ) -> Result<DerivedIdentityKey, PlatformWalletError> {
+    if let Some(IdentityKeyDerivation::Hardened(_) | IdentityKeyDerivation::P384) =
+        identity_key_derivation(key_type)
+    {
+        return derive_seed_tree_identity_key(seed, network, key_type, identity_index, key_index);
+    }
     let private_key =
         derive_identity_private_key_from_seed(seed, network, key_type, identity_index, key_index)?;
     let public_key_data = key_type
