@@ -2530,6 +2530,132 @@ extension PlatformWalletManager {
         }
     }
 
+    /// New tokens → the token's shielded pool. A batch carrying
+    /// `TokenTransition::MintToPool`: `amount` of the token at
+    /// `tokenContractPosition` of `dataContractId`, in the token's smallest
+    /// unit, is created as one note addressed to `shieldedAccount`'s default
+    /// Orchard address. The tokens are new supply: no balance of
+    /// `identityId` changes. Rust checks that the network serves it, that the
+    /// token has a pool and that the identity may mint into it by itself,
+    /// watches the pool, picks the signing key, checks the identity's
+    /// credits for the fee, builds, broadcasts and requests a shielded sync.
+    ///
+    /// The identity mints alone: no group action is proposed or co-signed
+    /// here. `publicNote` is the mint's optional public note, passed to Rust
+    /// as given; `nil` or an empty string means none.
+    ///
+    /// `identitySigner` signs with the identity's AUTHENTICATION key at
+    /// CRITICAL level, as its other token transitions do; the identity pays
+    /// the fee in credits. No mnemonic resolver is involved. Borrowed for the
+    /// duration of the call.
+    ///
+    /// Returning means the result proof showed the token's pool, not that
+    /// the note is there yet: it appears in
+    /// `shieldedTokenPoolBalances(walletId:)` once a shielded sync finds it.
+    ///
+    /// Throws `PlatformWalletError.shieldedSpendUnconfirmed` once the mint
+    /// may have reached a node and its result is not proved; a refusal by
+    /// Platform after the broadcast (the token's maximum supply, a paused
+    /// token) reads the same. Don't repeat the call on that error: wait for a
+    /// shielded sync and read the balances first. Rust keeps a record of the
+    /// mint, shared with [`shieldedTokenShieldFromIdentity`], and while its
+    /// outcome is still unknown it builds a further deposit of this token
+    /// from this identity so that at most one of the two lands, or refuses
+    /// it with `.shieldedIdentityDebitPending` until a shielded sync has
+    /// looked for the first. Once a sync has found the note, a further call
+    /// is a new mint of `amount`. Other refusals (a token without a shielded
+    /// pool, a token whose configuration does not let this identity mint into
+    /// the pool by itself, not enough credits for the fee, a missing signing
+    /// key) carry Rust's reason in the thrown error; nothing was sent.
+    ///
+    /// Admitted until it returns, as [`shieldedTokenShieldFromIdentity`] is.
+    public func shieldedTokenMintToPoolFromIdentity(
+        walletId: Data,
+        shieldedAccount: UInt32 = 0,
+        identityId: Data,
+        dataContractId: Data,
+        tokenContractPosition: UInt16,
+        amount: UInt64,
+        publicNote: String?,
+        identitySigner: KeychainSigner
+    ) async throws {
+        guard isConfigured, handle != NULL_HANDLE else {
+            throw PlatformWalletError.invalidHandle(
+                "PlatformWalletManager not configured"
+            )
+        }
+        guard walletId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "walletId must be exactly 32 bytes"
+            )
+        }
+        guard identityId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "identityId must be exactly 32 bytes"
+            )
+        }
+        guard dataContractId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "dataContractId must be exactly 32 bytes"
+            )
+        }
+
+        try await withAdmittedNativeOperation("shieldedTokenMintToPoolFromIdentity") {
+            handle in
+            // Guaranteed signer keepalive across the whole FFI call: same
+            // rationale as `shieldedShield`, which also explains why the
+            // signer handle is read in here.
+            try withExtendedLifetime(identitySigner) {
+                let signerHandle = identitySigner.handle
+                try walletId.withUnsafeBytes { widRaw in
+                    guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                    else {
+                        throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
+                    }
+                    try identityId.withUnsafeBytes { idRaw in
+                        guard let idPtr = idRaw.baseAddress?
+                            .assumingMemoryBound(to: UInt8.self)
+                        else {
+                            throw PlatformWalletError.invalidParameter(
+                                "identityId baseAddress is nil"
+                            )
+                        }
+                        try dataContractId.withUnsafeBytes { cidRaw in
+                            guard let cidPtr = cidRaw.baseAddress?
+                                .assumingMemoryBound(to: UInt8.self)
+                            else {
+                                throw PlatformWalletError.invalidParameter(
+                                    "dataContractId baseAddress is nil"
+                                )
+                            }
+                            // NULL for no note. Rust copies the note before
+                            // its worker runs, so the C string only has to
+                            // live through the call.
+                            let mint: (UnsafePointer<CChar>?) throws -> Void = { notePtr in
+                                try platform_wallet_manager_shielded_token_mint_to_pool_from_identity(
+                                    handle,
+                                    widPtr,
+                                    shieldedAccount,
+                                    idPtr,
+                                    cidPtr,
+                                    tokenContractPosition,
+                                    amount,
+                                    notePtr,
+                                    signerHandle
+                                ).check()
+                            }
+                            if let publicNote {
+                                try publicNote.withCString { try mint($0) }
+                            } else {
+                                try mint(nil)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// A token's shielded pool → an existing identity's token balance. The
     /// Type 27 `TokenUnshieldWithShieldedFee` transition: `amount` of the
     /// token at `tokenContractPosition` of `dataContractId`, in the token's

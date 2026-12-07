@@ -848,6 +848,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::ShieldedProtocolVersionMismatch { .. }
         | E::TokenShieldedPoolDisabled { .. }
         | E::TokenConfigurationUnavailable { .. }
+        | E::TokenMintToPoolNotPermitted { .. }
         | E::TokenShieldedInsufficientBalance { .. }
         | E::TokenShieldedPoolSpendPending { .. }
         | E::ShieldedOperationInProgress
