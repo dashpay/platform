@@ -16,7 +16,7 @@ use dash_sdk::platform::identity_keys::{
     check_identity_create_keys_now, derive_identity_key, derive_identity_private_keys,
     derive_new_identity_keys, find_identities_from_seed,
 };
-use js_sys::Array;
+use js_sys::{Array, Uint8Array};
 use wasm_bindgen::prelude::*;
 use wasm_dpp2::enums::keys::key_type::KeyTypeWasm;
 use wasm_dpp2::utils::{
@@ -126,11 +126,11 @@ pub struct DerivedIdentityKeyWasm {
 #[wasm_bindgen(js_class = DerivedIdentityKey)]
 impl DerivedIdentityKeyWasm {
     /// The private key, in the form the SDK signs with: the 32 byte seed of the key pair. A
-    /// copy: the object wipes its own when it is freed (`free()`), the copy is the caller's to
-    /// clear.
+    /// copy made straight into JavaScript memory, so no unwiped copy is left in the module's:
+    /// the object wipes its own when it is freed (`free()`), the copy is the caller's to clear.
     #[wasm_bindgen(getter = "privateKey")]
-    pub fn private_key(&self) -> Vec<u8> {
-        self.private_key.to_vec()
+    pub fn private_key(&self) -> Uint8Array {
+        Uint8Array::from(self.private_key.as_slice())
     }
 
     /// The data an identity holds for the key: the public key.
@@ -147,6 +147,10 @@ impl DerivedIdentityKeyWasm {
 }
 
 /// The keys a new identity registers and a signer holding their private keys.
+///
+/// The object holds the private keys until it is freed (`free()`): reading `signer` gives a
+/// copy of the signer, which holds its own. An app that must wipe the keys at a given moment
+/// (a wallet locking) keeps this object and frees it and every signer read from it then.
 #[wasm_bindgen(js_name = "NewIdentityKeys")]
 pub struct NewIdentityKeysWasm {
     public_keys: Vec<IdentityPublicKey>,
@@ -167,7 +171,8 @@ impl NewIdentityKeysWasm {
     }
 
     /// A signer holding the keys' private keys, for the identity create (which proves
-    /// possession of each key) and the identity's later transitions.
+    /// possession of each key) and the identity's later transitions. A copy: free it, and this
+    /// object, to wipe the keys.
     #[wasm_bindgen(getter = "signer")]
     pub fn signer(&self) -> IdentitySignerWasm {
         self.signer.clone()
@@ -292,6 +297,11 @@ impl WasmSdk {
     ///
     /// `identityCreate` and `identityCreateFromAddresses` run this check before they broadcast;
     /// call it before funding an asset lock, which `identityCreate` cannot undo.
+    ///
+    /// It reads the keys alone: it does not tell whether a key is registered already, which
+    /// Platform refuses too, so use an identity index the wallet has not registered before. A
+    /// refusal carries the code of the consensus error Platform would give; an SDK older than
+    /// the network refuses with a `Config` error.
     #[wasm_bindgen(js_name = "checkIdentityCreateKeys")]
     pub async fn check_identity_create_keys(
         &self,
@@ -307,6 +317,10 @@ impl WasmSdk {
     /// hash, and stops after `gapLimit` indices in a row hold none. Resolves to the identities
     /// found, in index order, each with its index; `identitySignerFromSeed` gives a signer for
     /// its keys.
+    ///
+    /// Each index costs a key derivation and a proved query. The node answering learns the
+    /// hash of each MASTER key asked for, the empty indices included, so it can link the
+    /// identities found in one search.
     #[wasm_bindgen(
         js_name = "findIdentitiesFromSeed",
         unchecked_return_type = "Array<FoundIdentity>"
@@ -402,7 +416,10 @@ mod binding_tests {
         for source in [("seed", seed()), ("mnemonic", MNEMONIC.into())] {
             let derived =
                 WasmSdk::derive_identity_key(derive_options(source, "ml_dsa_65")).expect("derives");
-            assert_eq!(hex::encode(derived.private_key()), PINNED_PRIVATE_KEY);
+            assert_eq!(
+                hex::encode(derived.private_key().to_vec()),
+                PINNED_PRIVATE_KEY
+            );
             assert_eq!(derived.path(), "m/9'/1'/5'/0'/5'/1'/2'");
             assert_eq!(derived.public_key_data().len(), ml_dsa_65::PUBLIC_KEY_SIZE);
         }

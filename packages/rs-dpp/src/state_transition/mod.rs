@@ -1201,6 +1201,20 @@ fn active_version_range_for_keys_in_creation(
     }
 }
 
+impl IdentityPublicKeyInCreation {
+    /// The protocol versions at which an identity create funded by an asset lock
+    /// (`StateTransition::IdentityCreate`) carrying `keys` is active, the range
+    /// [`StateTransition::active_version_range`] gives it: a transition carrying a key the
+    /// network's version does not admit yet (a key type added after the first protocol
+    /// version, a key bound to a contract group, a version 1 key) is refused without charging.
+    /// The one rule a client checks the keys of a registration against before it funds one.
+    pub fn identity_create_active_version_range(
+        keys: &[IdentityPublicKeyInCreation],
+    ) -> RangeInclusive<ProtocolVersion> {
+        active_version_range_for_keys_in_creation(keys, ALL_VERSIONS)
+    }
+}
+
 /// The active range of a transition carrying `contract`: from protocol version 14 when its
 /// config is version 2 (the format that can declare moderation), otherwise whatever the
 /// contract's own format admits. Binaries from before protocol version 14 cannot decode a
@@ -1461,7 +1475,7 @@ impl StateTransition {
             // or ECDSA_P384 key from 16, so a transition carrying one is inactive before that: an earlier version
             // rejects it without charging, exactly as a binary that cannot decode it does.
             StateTransition::IdentityCreate(st) => {
-                active_version_range_for_keys_in_creation(st.public_keys(), ALL_VERSIONS)
+                IdentityPublicKeyInCreation::identity_create_active_version_range(st.public_keys())
             }
             StateTransition::IdentityUpdate(st) => {
                 active_version_range_for_keys_in_creation(st.public_keys_to_add(), ALL_VERSIONS)

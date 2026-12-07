@@ -7,7 +7,7 @@
 //! which every wallet follows, so one mnemonic gives the same keys in every client. This module
 //! only decides which keys a new identity registers and how its identities are found again.
 
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::consensus::ConsensusError;
 use dpp::identity::{IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::version::PlatformVersion;
@@ -49,7 +49,7 @@ pub enum IdentityCreateKeysError {
     /// checked.
     #[error(
         "the network runs protocol version {network}, which this SDK does not know (it knows up \
-         to {latest_supported}), so it cannot check the identity keys"
+         to {latest_supported}), so it cannot check the identity keys; update the SDK"
     )]
     UnknownProtocolVersion {
         /// The network's protocol version.
@@ -57,28 +57,26 @@ pub enum IdentityCreateKeysError {
         /// The latest protocol version this build knows.
         latest_supported: u32,
     },
-    /// A key is of a type that does not exist at the network's protocol version.
+    /// An identity create carrying these keys is not active at the network's protocol
+    /// version: one of them is of a key type, or in a format, the network does not admit yet
+    /// (dpp's `IdentityPublicKeyInCreation::identity_create_active_version_range`).
     #[error(
-        "identity key {key_id} is of the type {key_type}, which exists from protocol version \
-         {initial}; the network runs protocol version {network}"
+        "an identity create carrying these keys is active from protocol version {active_from}; \
+         the network runs protocol version {network}"
     )]
-    KeyTypeNotActive {
-        /// The key's id.
-        key_id: u32,
-        /// The key's type.
-        key_type: KeyType,
-        /// The protocol version the key type exists from.
-        initial: u32,
+    NotActive {
+        /// The first protocol version an identity create carrying the keys is active at.
+        active_from: u32,
         /// The network's protocol version.
         network: u32,
     },
     /// Platform's key structure check at the network's protocol version refuses the keys.
-    #[error("Platform at protocol version {network} would refuse these identity keys: {reason}")]
+    #[error("Platform at protocol version {network} would refuse these identity keys: {error}")]
     Refused {
         /// The network's protocol version.
         network: u32,
-        /// Platform's first reason.
-        reason: String,
+        /// Platform's first reason, the consensus error it would give.
+        error: Box<ConsensusError>,
     },
     /// The check itself failed.
     #[error("could not check the identity keys: {0}")]
@@ -88,11 +86,16 @@ pub enum IdentityCreateKeysError {
     NetworkVersion(#[source] Box<crate::Error>),
 }
 
-/// Refuses keys that an identity create at `network_version` cannot register: a key of a type
-/// that does not exist there yet (`KeyType::initial_protocol_version`, the definition the
-/// transitions' activation check uses), or a key set Platform's key structure check of that
-/// version refuses. A version this build has no tables for is refused, as the keys cannot be
-/// checked.
+/// Refuses keys that an identity create at `network_version` cannot register: keys an identity
+/// create is not active with there yet (dpp's
+/// `IdentityPublicKeyInCreation::identity_create_active_version_range`, the range the
+/// transition's activation check uses: a key type added later, a key bound to a contract group,
+/// a key in the version 1 format), or a key set Platform's key structure check of that version
+/// refuses. A version this build has no tables for is refused, as the keys cannot be checked.
+///
+/// The check reads the keys alone. It does not tell whether a unique key is registered
+/// already (to another identity, or because the identity index was used before), which only
+/// the network's state shows: Platform refuses such a registration too, and charges for it.
 ///
 /// From protocol version 16 Platform refuses the classical keys a new identity can no longer
 /// register, and before it the key types that start at 16, and a registration whose keys
@@ -109,22 +112,17 @@ pub fn check_identity_create_keys<'a>(
             latest_supported: PlatformVersion::latest().protocol_version,
         }
     })?;
-    let keys: Vec<&IdentityPublicKey> = keys.into_iter().collect();
-    if let Some(key) = keys
-        .iter()
-        .find(|key| key.key_type().initial_protocol_version() > network_version)
-    {
-        return Err(IdentityCreateKeysError::KeyTypeNotActive {
-            key_id: key.id(),
-            key_type: key.key_type(),
-            initial: key.key_type().initial_protocol_version(),
-            network: network_version,
-        });
-    }
     let keys: Vec<IdentityPublicKeyInCreation> = keys
         .into_iter()
         .map(IdentityPublicKeyInCreation::from)
         .collect();
+    let active = IdentityPublicKeyInCreation::identity_create_active_version_range(&keys);
+    if !active.contains(&network_version) {
+        return Err(IdentityCreateKeysError::NotActive {
+            active_from: *active.start(),
+            network: network_version,
+        });
+    }
     let result = IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
         &keys,
         true,
@@ -135,7 +133,7 @@ pub fn check_identity_create_keys<'a>(
         None => Ok(()),
         Some(error) => Err(IdentityCreateKeysError::Refused {
             network: network_version,
-            reason: error.to_string(),
+            error: Box::new(error.clone()),
         }),
     }
 }
@@ -217,11 +215,28 @@ mod derivation {
         pub identity: Identity,
     }
 
+    /// The path dpp derives the identity key of `key_type` at `identity_index` and `key_index`
+    /// at, or [`Error::InvalidRequest`] when it derives none there: a key type the Dash hardened
+    /// tree does not derive (`KeyType::hardened_tree_key_type`), an index of 2^31 or more.
+    fn identity_key_path(
+        network: Network,
+        key_type: KeyType,
+        identity_index: u32,
+        key_index: u32,
+    ) -> Result<String, Error> {
+        hardened_identity_key_path(network, key_type, identity_index, key_index)
+            .map(|path| path.path().to_string())
+            .map_err(|error| match error {
+                ProtocolError::Generic(message) => Error::InvalidRequest(message),
+                other => Error::InvalidRequest(other.to_string()),
+            })
+    }
+
     /// Derives from a wallet's 64 byte BIP39 seed the identity key of `key_type` at
     /// `identity_index` and `key_index`: its private key (dpp's
-    /// `derive_hardened_identity_private_key`) and its public key data. Refused for a key type
-    /// the Dash hardened tree does not derive (`KeyType::hardened_tree_key_type`) and for an
-    /// index of 2^31 or more.
+    /// `derive_hardened_identity_private_key`) and its public key data. A key type the Dash
+    /// hardened tree does not derive (`KeyType::hardened_tree_key_type`) and an index of 2^31
+    /// or more are refused as [`Error::InvalidRequest`].
     pub fn derive_identity_key(
         seed: &[u8; 64],
         network: Network,
@@ -229,9 +244,7 @@ mod derivation {
         identity_index: u32,
         key_index: u32,
     ) -> Result<DerivedIdentityKey, Error> {
-        let path = hardened_identity_key_path(network, key_type, identity_index, key_index)?
-            .path()
-            .to_string();
+        let path = identity_key_path(network, key_type, identity_index, key_index)?;
         let private_key = derive_hardened_identity_private_key(
             seed,
             network,
@@ -298,20 +311,33 @@ mod derivation {
     }
 
     /// The keys among `public_keys` of the identity at `identity_index` of a wallet that the
-    /// wallet's seed reproduces, each with its private key: a key whose type the Dash hardened
-    /// tree derives, and whose data is that of the key of its type derived at its key id
-    /// ([`derive_identity_key`]). The others (a key added from elsewhere, a key type the tree
-    /// does not derive, a disabled key) are left out, as a signer cannot sign for them.
+    /// wallet's seed reproduces, each with its private key: a key the Dash hardened tree derives
+    /// a key for at its type and key id, whose data is that key's ([`derive_identity_key`]).
+    /// The others (a key added from elsewhere, a key type the tree does not derive, a key id of
+    /// 2^31 or more, a disabled key) are left out, as a signer cannot sign for them. An identity
+    /// index of 2^31 or more is refused as [`Error::InvalidRequest`].
     pub fn derive_identity_private_keys<'a>(
         seed: &[u8; 64],
         network: Network,
         identity_index: u32,
         public_keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
     ) -> Result<Vec<IdentityKeyWithPrivateKey>, Error> {
+        identity_key_path(
+            network,
+            NEW_IDENTITY_KEY_TYPE,
+            identity_index,
+            MASTER_KEY_ID,
+        )?;
         let mut found = Vec::new();
         for public_key in public_keys {
             if public_key.disabled_at().is_some()
-                || public_key.key_type().hardened_tree_key_type().is_none()
+                || hardened_identity_key_path(
+                    network,
+                    public_key.key_type(),
+                    identity_index,
+                    public_key.id(),
+                )
+                .is_err()
             {
                 continue;
             }
@@ -365,7 +391,18 @@ mod derivation {
     /// their MASTER key's hash ([`master_key_hash`]), a unique key Platform indexes, from
     /// identity index `start_index` on, in index order. The search stops after `gap_limit`
     /// indices in a row hold no identity ([`IDENTITY_GAP_LIMIT`] when `None`); a gap limit of 0
-    /// is refused. Each lookup is a proved query on the SDK's network.
+    /// is refused.
+    ///
+    /// Each index costs a key derivation and a proved query, one after the other, and an
+    /// identity found starts the count of empty indices again: a search does as many as the
+    /// identities it finds plus `gap_limit`. A caller that wants shorter calls passes a small gap
+    /// limit and goes on from the index after the last identity found.
+    ///
+    /// Proofs authenticate the answers, not the questions: the node answering learns the hash
+    /// of each master key asked for, the empty indices at the end included, so it can link the
+    /// identities found in one search, and recognise an identity registered later at an index
+    /// it was asked about. An app that needs its identities kept apart asks a node it trusts
+    /// with that.
     pub async fn find_identities_from_seed(
         sdk: &Sdk,
         seed: &[u8; 64],
@@ -469,15 +506,71 @@ mod tests {
         assert!(
             matches!(
                 refused,
-                Err(IdentityCreateKeysError::KeyTypeNotActive {
-                    key_id: 0,
-                    key_type: KeyType::ML_DSA_65,
-                    initial: 16,
+                Err(IdentityCreateKeysError::NotActive {
+                    active_from: 16,
                     network: 15
                 })
             ),
             "{refused:?}"
         );
+    }
+
+    /// A key in the version 1 format, the one that carries a budget, is refused at protocol
+    /// version 13 though its key types exist there and the key structure check of 13 takes the
+    /// set: an identity create carrying one is active from 14, where the same keys pass.
+    #[test]
+    fn should_refuse_a_budgeted_key_before_protocol_version_14() {
+        use dpp::identity::identity_public_key::v1::IdentityPublicKeyV1;
+        let master = key(
+            0,
+            KeyType::ECDSA_SECP256K1,
+            SecurityLevel::MASTER,
+            vec![2; 33],
+        );
+        let budgeted: IdentityPublicKey = IdentityPublicKeyV1 {
+            id: 1,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::HIGH,
+            contract_bounds: None,
+            key_type: KeyType::ECDSA_SECP256K1,
+            read_only: false,
+            data: vec![3; 33].into(),
+            disabled_at: None,
+            total_budget: Some(1_000_000),
+            expires_at: None,
+        }
+        .into();
+        let refused = check_identity_create_keys(13, [&master, &budgeted]);
+        assert!(
+            matches!(
+                refused,
+                Err(IdentityCreateKeysError::NotActive {
+                    active_from: 14,
+                    network: 13
+                })
+            ),
+            "{refused:?}"
+        );
+        check_identity_create_keys(14, [&master, &budgeted]).expect("active from 14");
+    }
+
+    /// Platform's refusal reaches the caller as the consensus error it would give, with its
+    /// code.
+    #[test]
+    fn should_carry_platforms_consensus_error_in_a_refusal() {
+        use dpp::consensus::codes::ErrorWithCode;
+        let secp256k1 = key(
+            0,
+            KeyType::ECDSA_SECP256K1,
+            SecurityLevel::MASTER,
+            vec![2; 33],
+        );
+        let Err(IdentityCreateKeysError::Refused { network: 16, error }) =
+            check_identity_create_keys(16, [&secp256k1])
+        else {
+            panic!("expected a refusal at 16");
+        };
+        assert_ne!(ErrorWithCode::code(&*error), 0);
     }
 
     #[test]
@@ -611,6 +704,36 @@ mod tests {
             .is_empty());
         }
 
+        /// A key whose id is no index of a hardened child (2^31 or more) is left out, and the
+        /// keys the seed reproduces are still found; an identity index that is no index of a
+        /// hardened child, and a key type the tree does not derive, are invalid requests.
+        #[test]
+        fn should_skip_a_key_id_the_tree_cannot_reach_and_refuse_invalid_requests() {
+            let keys = derive_new_identity_keys(&seed(), Network::Testnet, 0).expect("derives");
+            let mut public_keys: Vec<IdentityPublicKey> =
+                keys.iter().map(|key| key.public_key.clone()).collect();
+            let mut out_of_reach = public_keys[1].clone();
+            out_of_reach.set_id(1 << 31);
+            public_keys.push(out_of_reach);
+            let reproduced =
+                derive_identity_private_keys(&seed(), Network::Testnet, 0, &public_keys)
+                    .expect("derives");
+            assert_eq!(reproduced.len(), 4);
+
+            assert!(matches!(
+                derive_identity_private_keys(&seed(), Network::Testnet, 1 << 31, &public_keys),
+                Err(crate::Error::InvalidRequest(_))
+            ));
+            assert!(matches!(
+                derive_identity_key(&seed(), Network::Testnet, KeyType::ECDSA_SECP256K1, 0, 0),
+                Err(crate::Error::InvalidRequest(_))
+            ));
+            assert!(matches!(
+                derive_identity_key(&seed(), Network::Testnet, KeyType::ML_DSA_65, 0, 1 << 31),
+                Err(crate::Error::InvalidRequest(_))
+            ));
+        }
+
         /// An identity is found by the hash of the MASTER key it registered.
         #[test]
         fn should_find_an_identity_by_its_registered_master_key_hash() {
@@ -633,6 +756,7 @@ mod tests {
         use crate::SdkBuilder;
         use dpp::dashcore::Network;
         use dpp::identity::accessors::IdentityGettersV0;
+        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
         use dpp::identity::v0::IdentityV0;
         use dpp::identity::Identity;
         use dpp::key_wallet::Mnemonic;

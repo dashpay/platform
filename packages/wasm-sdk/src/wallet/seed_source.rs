@@ -3,8 +3,8 @@
 //! derive keys from a wallet's seed; the derivations themselves are the SDK's.
 
 use crate::error::WasmSdkError;
-use bip39::Mnemonic;
 use dash_sdk::dpp::dashcore::Network;
+use dash_sdk::dpp::key_wallet::Mnemonic;
 use wasm_bindgen::prelude::*;
 use wasm_dpp2::utils::{
     try_from_options_optional_with, try_from_options_with, try_to_bytes, try_to_string, try_to_u32,
@@ -57,14 +57,10 @@ pub(crate) fn seed_from_options(options: &JsValue) -> Result<Zeroizing<[u8; 64]>
             fixed.copy_from_slice(&seed);
             Ok(fixed)
         }
-        (None, Some(mnemonic)) => {
-            let mnemonic = Mnemonic::parse_normalized(&mnemonic).map_err(|e| {
-                WasmSdkError::invalid_argument(format!("Invalid mnemonic phrase: {e}"))
-            })?;
-            Ok(Zeroizing::new(mnemonic.to_seed(
-                passphrase.as_deref().map(String::as_str).unwrap_or(""),
-            )))
-        }
+        (None, Some(mnemonic)) => seed_of_mnemonic(
+            &mnemonic,
+            passphrase.as_deref().map(String::as_str).unwrap_or(""),
+        ),
         (Some(_), Some(_)) => Err(WasmSdkError::invalid_argument(
             "give either a seed or a mnemonic, not both",
         )),
@@ -72,6 +68,20 @@ pub(crate) fn seed_from_options(options: &JsValue) -> Result<Zeroizing<[u8; 64]>
             "a seed or a mnemonic is required",
         )),
     }
+}
+
+/// The 64 byte BIP39 seed of `phrase` and `passphrase`, as key-wallet makes it for every Dash
+/// wallet (`Mnemonic::from_phrase`): the phrase is normalized into a buffer that is wiped, and
+/// its wordlist is the first one whose words and checksum it matches, so a phrase another
+/// client accepts (a composed French phrase, words two Chinese wordlists share) gives the same
+/// seed here. The seed is wiped on drop.
+pub(crate) fn seed_of_mnemonic(
+    phrase: &str,
+    passphrase: &str,
+) -> Result<Zeroizing<[u8; 64]>, WasmSdkError> {
+    let mnemonic = Mnemonic::from_phrase(phrase)
+        .map_err(|e| WasmSdkError::invalid_argument(format!("Invalid mnemonic phrase: {e}")))?;
+    Ok(mnemonic.to_seed(passphrase))
 }
 
 /// The options' `network`.

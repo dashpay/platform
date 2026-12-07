@@ -6,12 +6,15 @@ use crate::error::WasmSdkError;
 use crate::impl_wasm_serde_conversions;
 use crate::queries::utils::{deserialize_query_with_default, deserialize_required_query};
 use crate::sdk::WasmSdk;
+use crate::wallet::seed_source::seed_of_mnemonic;
 use bip39::{Language, Mnemonic};
 use dash_sdk::dpp::dashcore;
 use dash_sdk::dpp::key_wallet::bip32::{
     ChildNumber, DerivationPath as BIP32DerivationPath, ExtendedPrivKey as BIP32ExtendedPrivKey,
     ExtendedPubKey as BIP32ExtendedPubKey,
 };
+use dash_sdk::dpp::key_wallet::Mnemonic as KeyWalletMnemonic;
+use js_sys::Uint8Array;
 use rand::{thread_rng, RngCore};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
@@ -370,25 +373,22 @@ impl WasmSdk {
             return Mnemonic::parse_in(language, mnemonic).is_ok();
         }
 
-        // Otherwise, try to parse in any language
-        Mnemonic::parse_normalized(mnemonic).is_ok()
+        // Otherwise as every Dash wallet parses it (key-wallet's `Mnemonic::validate`), so a
+        // phrase valid here is one the seed derivation takes
+        KeyWalletMnemonic::validate(mnemonic)
     }
 
-    /// Derive a seed from a mnemonic phrase
+    /// Derive a seed from a mnemonic phrase, as every Dash wallet derives it (key-wallet's
+    /// `Mnemonic::from_phrase` and `to_seed`), so passing a phrase to a key derivation and
+    /// passing its seed give the same keys. The seed is copied straight into JavaScript memory;
+    /// the module's own copy is wiped.
     #[wasm_bindgen(js_name = "mnemonicToSeed")]
     pub fn mnemonic_to_seed(
         mnemonic: &str,
         passphrase: Option<String>,
-    ) -> Result<Vec<u8>, WasmSdkError> {
-        // Parse the mnemonic
-        let mnemonic = Mnemonic::parse_normalized(mnemonic).map_err(|e| {
-            WasmSdkError::invalid_argument(format!("Invalid mnemonic phrase: {}", e))
-        })?;
-
-        // Generate seed with optional passphrase
-        let seed = mnemonic.to_seed(passphrase.as_deref().unwrap_or(""));
-
-        Ok(seed.to_vec())
+    ) -> Result<Uint8Array, WasmSdkError> {
+        let seed = seed_of_mnemonic(mnemonic, passphrase.as_deref().unwrap_or(""))?;
+        Ok(Uint8Array::from(seed.as_slice()))
     }
 
     /// Derive a key from mnemonic phrase using BIP39/BIP44
@@ -406,7 +406,7 @@ impl WasmSdk {
             "deriveKeyFromSeedPhrase options",
         )?;
         // Get seed from mnemonic
-        let seed = Self::mnemonic_to_seed(&mnemonic, passphrase)?;
+        let seed = seed_of_mnemonic(&mnemonic, passphrase.as_deref().unwrap_or(""))?;
 
         // For now, we'll use the first 32 bytes of the seed as the private key
         // Note: This is a simplified approach. Proper BIP32/BIP44 would use HD derivation
@@ -463,7 +463,7 @@ impl WasmSdk {
         )?;
 
         // Get seed from mnemonic
-        let seed = Self::mnemonic_to_seed(&mnemonic, passphrase)?;
+        let seed = seed_of_mnemonic(&mnemonic, passphrase.as_deref().unwrap_or(""))?;
 
         let network_wasm = NetworkWasm::try_from(JsValue::from_str(&network))?;
         let net: dashcore::Network = network_wasm.into();
@@ -474,7 +474,7 @@ impl WasmSdk {
         })?;
 
         // Create master extended private key from seed
-        let master_key = ExtendedPrivKey::new_master(net, &seed)
+        let master_key = ExtendedPrivKey::new_master(net, seed.as_slice())
             .map_err(|e| WasmSdkError::generic(format!("Failed to create master key: {}", e)))?;
 
         // Derive the key at the specified path

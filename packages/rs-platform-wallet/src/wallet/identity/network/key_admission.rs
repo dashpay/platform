@@ -148,7 +148,7 @@ mod tests {
         let secp256k1 = secp256k1_master();
         let refused = refuse_keys_the_network_refuses(15, [&secp256k1, &p384]);
         assert!(
-            matches!(&refused, Err(error) if error.to_string().contains("ECDSA_P384")),
+            matches!(&refused, Err(error) if error.to_string().contains("active from protocol version 16")),
             "{refused:?}"
         );
         assert_refused_before_dispatch(refused);

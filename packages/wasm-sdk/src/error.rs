@@ -361,7 +361,21 @@ impl From<IdentityCreateKeysError> for WasmSdkError {
                 "could not prove the network's protocol version to check the identity keys",
                 *error,
             ),
-            refused => Self::invalid_argument(refused.to_string()),
+            // Platform's refusal, with the code of the consensus error it would give.
+            IdentityCreateKeysError::Refused { network, error } => Self::with_context(
+                &format!("Platform at protocol version {network} would refuse these identity keys"),
+                ProtocolError::ConsensusError(error),
+            ),
+            IdentityCreateKeysError::Check(error) => {
+                Self::with_context("could not check the identity keys", *error)
+            }
+            // Not the keys: this SDK is older than the network.
+            unknown @ IdentityCreateKeysError::UnknownProtocolVersion { .. } => {
+                Self::new(WasmSdkErrorKind::Config, unknown.to_string(), None, false)
+            }
+            not_active @ IdentityCreateKeysError::NotActive { .. } => {
+                Self::invalid_argument(not_active.to_string())
+            }
         }
     }
 }

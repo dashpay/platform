@@ -47,11 +47,32 @@ await sdk.identities.create({ identity, assetLockProof, assetLockPrivateKey, sig
 `identities.create` and `addresses.createIdentity` check the keys again before they broadcast,
 and reject with the reason when Platform would refuse them.
 
+What the check covers, and what it does not:
+
+- It reads the keys alone, at the protocol version the network proves now: key types and
+  formats the network does not admit yet, classical keys a new identity may no longer register
+  (from protocol version 16), and Platform's key structure rules. A refusal carries the code of
+  the consensus error Platform would give.
+- It does not tell whether a key is registered already. Use an identity index this wallet has
+  not registered before (`findFromSeed` lists the ones it has): the keys of a used index belong
+  to its identity, and Platform refuses them again, charging the asset lock or the input
+  addresses for it.
+- It needs a proved answer. When the network's protocol version cannot be proved (proofs off,
+  or no quorum keys), `checkCreateKeys`, `create` and `createIdentity` refuse without sending
+  anything. An SDK older than the network's protocol version refuses too, with a `Config`
+  error that asks for an update.
+
 ### Find a wallet's identities again
 
 An identity registered with `newIdentityKeys` is found from the seed alone: the SDK looks up the
 identity holding the MASTER key of each identity index in turn, by the key's unique hash, and
-stops after `gapLimit` (default 5) indices in a row hold none.
+stops after `gapLimit` (default 5) indices in a row hold none. Each index costs a key derivation
+and a proved query; a search does as many as the identities it finds plus `gapLimit`.
+
+The proofs authenticate the answers, not the questions: the node answering learns the hash of
+each MASTER key asked for, the empty indices included, so it can link the identities found in one
+search and recognise an identity registered later at an index it was asked about. An app that
+needs its identities kept apart asks a node it trusts with that.
 
 ```typescript
 const found = await sdk.identities.findFromSeed({ seed });

@@ -107,7 +107,13 @@ const { publicKeys, signer } = await wallet.newIdentityKeys({
 // AUTHENTICATION CRITICAL (2), TRANSFER CRITICAL (3)
 ```
 
-Key types the hardened tree does not derive are refused. Registering, finding and signing for
+Key types the hardened tree does not derive are refused.
+
+The private keys stay in wasm memory, where they are wiped when the object holding them is
+freed. `newIdentityKeys` returns an object that holds them and gives a copy of its signer: an
+app that must wipe the keys at a given moment (a wallet locking) keeps the object and frees it,
+and the signer, then (`keys.free()`, `signer.free()`). A `privateKey` read from a
+`DerivedIdentityKey` is the app's copy to clear (`privateKey.fill(0)`). Registering, finding and signing for
 these identities is described in [State Transitions](state-transitions.md#create-an-identity).
 
 ## Key pair generation

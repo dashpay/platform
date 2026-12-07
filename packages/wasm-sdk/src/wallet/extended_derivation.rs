@@ -6,6 +6,7 @@ use crate::error::WasmSdkError;
 use crate::impl_wasm_serde_conversions;
 use crate::queries::utils::deserialize_required_query;
 use crate::sdk::WasmSdk;
+use crate::wallet::seed_source::seed_of_mnemonic;
 use dash_sdk::dpp::dashcore;
 use dash_sdk::dpp::key_wallet::{bip32, DerivationPath, ExtendedPrivKey};
 use serde::{Deserialize, Serialize};
@@ -95,13 +96,13 @@ fn derive_common_from_mnemonic(
     path: &str,
 ) -> Result<CommonDerivation, WasmSdkError> {
     // Get seed from mnemonic
-    let seed = WasmSdk::mnemonic_to_seed(mnemonic, passphrase)?;
+    let seed = seed_of_mnemonic(mnemonic, passphrase.as_deref().unwrap_or(""))?;
 
     let network_wasm = NetworkWasm::try_from(JsValue::from_str(network))?;
     let net: dashcore::Network = network_wasm.into();
 
     // Create master extended private key from seed
-    let master_key = ExtendedPrivKey::new_master(net, &seed)
+    let master_key = ExtendedPrivKey::new_master(net, seed.as_slice())
         .map_err(|e| WasmSdkError::generic(format!("Failed to create master key: {}", e)))?;
 
     // Parse path and derive
