@@ -74,18 +74,22 @@ jobs:
         run: cargo test --locked -p wasm-sdk --target wasm32-unknown-unknown --lib --no-run
 
       # The run's peak memory grows with the test module (see
-      # CARGO_PROFILE_DEV_DEBUG above); it is printed, with a warning while
-      # the runner still has room, so the next squeeze shows before it hangs.
+      # CARGO_PROFILE_DEV_DEBUG above); it is printed, failed run or not, with
+      # a warning while the runner still has room, so the next squeeze shows
+      # before it hangs. After a failed command `time` writes a line of its
+      # own before the figure, hence `tail`.
       - name: Test wasm-sdk on wasm32
         timeout-minutes: 10
         run: |
+          status=0
           /usr/bin/time -o "$RUNNER_TEMP/wasm-sdk-tests-peak-kib" -f %M \
-            cargo test --locked -p wasm-sdk --target wasm32-unknown-unknown --lib
-          peak_mib=$(( $(cat "$RUNNER_TEMP/wasm-sdk-tests-peak-kib") / 1024 ))
+            cargo test --locked -p wasm-sdk --target wasm32-unknown-unknown --lib || status=$?
+          peak_mib=$(( $(tail -n 1 "$RUNNER_TEMP/wasm-sdk-tests-peak-kib") / 1024 ))
           echo "Peak memory of the test run: ${peak_mib} MiB"
           if [ "$peak_mib" -gt 12288 ]; then
-            echo "::warning title=wasm-sdk tests near the runner's memory::The wasm32 test run peaked at ${peak_mib} MiB of the runner's 16 GiB. Past it the runner stops answering and the job dies at its time limit with no log."
+            echo "::warning title=wasm-sdk tests near the runner's memory::The wasm32 test run peaked at ${peak_mib} MiB of the runner's 15,700 MiB. Past it the runner stops answering and the job dies at its time limit with no log."
           fi
+          exit "$status"
 
       # The npm package's bindings, built as its release builds them up to the JS bundle: the
       # crate, with the features of drive and dpp it selects, which no other crate here selects
