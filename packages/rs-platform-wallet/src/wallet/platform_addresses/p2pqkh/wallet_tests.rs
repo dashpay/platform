@@ -955,6 +955,24 @@ async fn should_refuse_to_look_up_an_address_the_wallet_does_not_hold() {
     assert!(crate::changeset::Merge::is_empty(&recorded));
 }
 
+/// A lookup that fails records nothing, so it leaves no address reported as awaiting storage:
+/// its row is as durable as it was. The SDK here answers no lookup.
+#[tokio::test]
+async fn should_leave_nothing_awaiting_storage_when_a_lookup_fails() {
+    let (wallet, persister) = registered_wallet().await;
+    let platform = wallet.platform();
+    let own = platform.p2pqkh_addresses()[0].address();
+    persister.take();
+
+    let error = platform
+        .refresh_p2pqkh_addresses([own])
+        .await
+        .expect_err("the lookup fails");
+    assert!(matches!(error, PlatformWalletError::Sdk(_)), "{error}");
+    assert!(platform.p2pqkh_addresses_awaiting_storage().is_empty());
+    assert!(persister.take().is_empty());
+}
+
 /// An answer that cannot be stored is held by the wallet and reported, so the host asks again
 /// when the store takes writes.
 #[tokio::test]

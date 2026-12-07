@@ -112,18 +112,23 @@ impl PlatformAddressWallet {
             )));
         }
 
-        // Their rows are written whatever the answer changes in the book.
-        self.await_storage_of(addresses.iter().filter_map(|address| match address {
-            PlatformAddress::P2pqkh(hash) => Some(*hash),
-            _ => None,
-        }));
-
         let lookup_limit = self.sdk.version().drive_abci.query.max_returned_elements as usize;
         let mut recorded = PlatformAddressChangeSet::default();
         let mut stored = true;
         for batch in address_lookup_batches(addresses, lookup_limit) {
+            let looked_up: Vec<_> = batch
+                .iter()
+                .filter_map(|address| match address {
+                    PlatformAddress::P2pqkh(hash) => Some(*hash),
+                    _ => None,
+                })
+                .collect();
             let (address_infos, metadata) =
                 AddressInfo::fetch_many_with_metadata(self.sdk.as_ref(), batch, None).await?;
+            // Their rows are written whatever the answer changes in the book. Marked only
+            // now that there is an answer: a lookup that fails records nothing, and leaves
+            // no address reported as awaiting storage.
+            self.await_storage_of(looked_up);
             let (changeset, persisted) = self
                 .reconcile_address_infos_with_persistence(
                     &address_infos,
