@@ -20,7 +20,9 @@ use dash_sdk::platform::FetchMany;
 use dash_sdk::query_types::AddressInfo;
 
 pub use super::InputSelection;
-use super::{checked_sum_credits, saturating_sum_credits, P2pqkhAddressBook};
+use super::{
+    address_lookup_batches, checked_sum_credits, saturating_sum_credits, P2pqkhAddressBook,
+};
 
 /// Address-keyed step in a fee strategy. Resolves to an
 /// [`AddressFundsFeeStrategyStep`] by looking up the named address in the
@@ -751,20 +753,6 @@ fn p2pqkh_candidates_since(
         .keys()
         .map(PlatformAddress::initial_protocol_version)
         .max()
-}
-
-/// `addresses` in batches of at most `limit`, the number of addresses a node answers for in
-/// one query. Every address is in exactly one batch; no address makes no batch.
-fn address_lookup_batches(
-    addresses: BTreeSet<PlatformAddress>,
-    limit: usize,
-) -> Vec<BTreeSet<PlatformAddress>> {
-    addresses
-        .into_iter()
-        .collect::<Vec<_>>()
-        .chunks(limit.max(1))
-        .map(|batch| batch.iter().copied().collect())
-        .collect()
 }
 
 /// Selects the inputs of a transfer among `candidates` (address and balance, largest balance
