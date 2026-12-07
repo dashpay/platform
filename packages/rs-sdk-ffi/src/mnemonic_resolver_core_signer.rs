@@ -64,7 +64,6 @@ use dash_sdk::dpp::data_contract::DataContract;
 use dash_sdk::dpp::identity::{Identity, KeyID};
 use dash_sdk::dpp::platform_value::BinaryData;
 use dash_sdk::dpp::prelude::Identifier;
-use dash_sdk::dpp::secp256k1;
 use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::platform::dashpay::{
     seal_private_contact_request, PrivateContactRequest, PrivateContactRequestSender,
@@ -74,7 +73,7 @@ use dash_sdk::platform::private_document_scan::{PrivateDocumentScan, PrivateDocu
 use dash_sdk::platform::private_document_seal::{
     seal_private_document, PrivateDocumentEntryRequest, PrivateDocumentSealError,
 };
-use key_wallet::bip32::{ChildNumber, DerivationPath, ExtendedPrivKey, ExtendedPubKey};
+use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath, ExtendedPrivKey, ExtendedPubKey};
 use key_wallet::dashcore::ecdsa::{EcdsaError, EcdsaPublicKey, EcdsaSecretKey, EcdsaSignature};
 use key_wallet::dip9::{
     DASHPAY_CONTACT_INFO_ENC_TO_USER_ID_CHILD, DASHPAY_CONTACT_INFO_PRIVATE_DATA_CHILD,
@@ -411,10 +410,9 @@ impl MnemonicResolverCoreSigner {
         &self,
         path: &DerivationPath,
     ) -> Result<Zeroizing<[u8; 32]>, MnemonicResolverSignerError> {
-        let purpose9 = ChildNumber::from_hardened_idx(FEATURE_PURPOSE)
-            .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))?;
-        let feature16 = ChildNumber::from_hardened_idx(FEATURE_PURPOSE_DASHPAY_AUTO_ACCEPT)
-            .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))?;
+        let purpose9 = ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE));
+        let feature16 =
+            ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_DASHPAY_AUTO_ACCEPT));
         let comps: &[ChildNumber] = path.as_ref();
         if comps.len() != 4 || comps[0] != purpose9 || comps[2] != feature16 {
             return Err(MnemonicResolverSignerError::DerivationFailed(
@@ -442,13 +440,11 @@ impl MnemonicResolverCoreSigner {
         &self,
         path: &DerivationPath,
     ) -> Result<Zeroizing<[u8; 32]>, MnemonicResolverSignerError> {
-        let purpose9 = ChildNumber::from_hardened_idx(FEATURE_PURPOSE)
-            .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))?;
-        let feature5 = ChildNumber::from_hardened_idx(FEATURE_PURPOSE_IDENTITIES)
-            .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))?;
-        let subfeature3 =
-            ChildNumber::from_hardened_idx(FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_INVITATIONS)
-                .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))?;
+        let purpose9 = ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE));
+        let feature5 = ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_IDENTITIES));
+        let subfeature3 = ChildNumber::Hardened(ChildIndex::new_const(
+            FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_INVITATIONS,
+        ));
         let comps: &[ChildNumber] = path.as_ref();
         // Bind the fixed purpose / feature / sub-feature only. `coin_type`
         // (comps[1]) and `funding_index` (comps[4]) are deliberately left
@@ -553,12 +549,18 @@ impl MnemonicResolverCoreSigner {
         derivation_index: u32,
     ) -> Result<Zeroizing<[u8; 32]>, MnemonicResolverSignerError> {
         let path = root_path.clone().extend([
-            ChildNumber::from_hardened_idx(feature).map_err(|e| {
-                MnemonicResolverSignerError::DerivationFailed(format!("contactInfo feature: {e}"))
-            })?,
-            ChildNumber::from_hardened_idx(derivation_index).map_err(|e| {
-                MnemonicResolverSignerError::DerivationFailed(format!("contactInfo index: {e}"))
-            })?,
+            ChildIndex::new(feature)
+                .map(ChildNumber::Hardened)
+                .map_err(|e| {
+                    MnemonicResolverSignerError::DerivationFailed(format!(
+                        "contactInfo feature: {e}"
+                    ))
+                })?,
+            ChildIndex::new(derivation_index)
+                .map(ChildNumber::Hardened)
+                .map_err(|e| {
+                    MnemonicResolverSignerError::DerivationFailed(format!("contactInfo index: {e}"))
+                })?,
         ]);
         self.derive_priv(&path)
     }
@@ -1147,12 +1149,11 @@ mod tests {
         let recipient_id = [0x22u8; 32];
 
         let path = AccountType::DashpayReceivingFunds {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: sender_id,
             friend_identity_id: recipient_id,
         }
-        .derivation_path(Network::Testnet)
-        .expect("DashPay receiving path");
+        .derivation_path(Network::Testnet);
 
         // Old route: resident-seed wallet from the same mnemonic.
         let mnemonic = Mnemonic::from_phrase(ENGLISH_PHRASE).expect("valid mnemonic");
@@ -1356,8 +1357,10 @@ mod tests {
                 .expect("seeded wallet");
         let enc_key: Zeroizing<[u8; 32]> = {
             let path = root_path.clone().extend([
-                ChildNumber::from_hardened_idx(65536).unwrap(),
-                ChildNumber::from_hardened_idx(derivation_index).unwrap(),
+                ChildNumber::Hardened(ChildIndex::new_const(65536)),
+                ChildIndex::new(derivation_index)
+                    .map(ChildNumber::Hardened)
+                    .unwrap(),
             ]);
             wallet
                 .derive_extended_private_key(&path)

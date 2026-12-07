@@ -14,10 +14,12 @@
 //! ([`send_contact_request_with_external_signer`](IdentityWallet::send_contact_request_with_external_signer)).
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use zeroize::Zeroize;
 
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, KeyID};
+use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::prelude::{AssetLockProof, Identifier};
 use key_wallet::bip32::{ChildNumber, DerivationPath};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -29,6 +31,7 @@ use crate::changeset::{
 
 use dash_sdk::platform::transition::put_settings::PutSettings;
 
+use dash_sdk::platform::dashpay::InvitationError;
 pub use dash_sdk::platform::dashpay::{
     InvitationClaimStatus, MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
 };
@@ -36,6 +39,7 @@ pub use dash_sdk::platform::dashpay::{
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::crypto::{encode_invitation_uri, InviterInfo, ParsedInvitation};
 use crate::wallet::identity::network::contact_requests::ContactCryptoProvider;
+use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 use crate::wallet::persister::NotDurable;
 
 use super::*;
@@ -79,7 +83,7 @@ impl std::fmt::Debug for Invitation {
 /// resumes by outpoint, so this index is display metadata, not the key source.
 fn funding_index_from_path(path: &DerivationPath) -> Option<u32> {
     match path.as_ref().last().copied() {
-        Some(ChildNumber::Hardened { index }) | Some(ChildNumber::Normal { index }) => Some(index),
+        Some(ChildNumber::Hardened(index)) | Some(ChildNumber::Normal(index)) => Some(index.get()),
         _ => None,
     }
 }
@@ -222,6 +226,8 @@ impl IdentityWallet {
         // the proof wait is deferred until AFTER the invitation record below is
         // durably persisted, so an interruption during the (potentially long)
         // proof wait cannot orphan the funded lock from the reclaim UI.
+        // No invitation row exists yet, so a failure here names no voucher
+        // lock as held: the reclaim needs that row.
         let (path, out_point) = self
             .asset_locks
             .broadcast_funded_asset_lock(
@@ -231,79 +237,21 @@ impl IdentityWallet {
                 0,
                 asset_lock_signer,
             )
-            .await?;
+            .await
+            .map_err(PlatformWalletError::without_held_lock)?;
 
-        // Persist the inviter-side invitation record NOW — immediately after the
-        // broadcast succeeds, BEFORE every later fallible or slow step (the proof
-        // wait, the InstantSend check, the voucher-key export, the URI encode).
-        // The broadcast has already spent the DASH into the OP_RETURN, so any
-        // voucher that fails a later step is still a *funded, reclaimable* lock;
-        // recording it first is what keeps it visible in the "Sent
-        // invitations"/reclaim UI. A ChainLock-confirmed voucher is rejected
-        // further below as a usable *link* (the invitee needs an InstantSend
-        // proof), but it remains a funded, reclaimable lock and is already
-        // recorded here rather than orphaned. The store + flush are REQUIRED,
-        // not best-effort: a funded voucher we cannot durably record is a hard
-        // failure to surface, not a silent success. No secret is stored — only
-        // the funding index (display metadata; reclaim resumes by outpoint). If
-        // the funding path carries no u32 index tail (a structural can't-happen
-        // for the invitation account), warn-skip: an untrackable row can't be
-        // reclaimed either way.
-        if let Some(funding_index) = funding_index_from_path(&path) {
-            self.record_funded_invitation(InvitationEntry {
+        let uri = self
+            .funded_invitation_uri(
+                &path,
                 out_point,
-                funding_index,
                 amount_duffs,
                 expiry_unix,
                 created_at_secs,
-                has_inviter: inviter.is_some(),
-                status: InvitationStatus::Created,
-            })?;
-        } else {
-            tracing::warn!(
-                "invitation funding path has no u32 index tail; \
-                 skipping the local invitation record"
-            );
-        }
-
-        // Wait for the funding proof. The row above is already durable, so a
-        // termination or failure inside this wait leaves a reclaimable, visible
-        // invitation rather than an orphaned lock.
-        let proof = self
-            .asset_locks
-            .wait_for_funded_asset_lock_proof(&out_point, funding_account_index)
+                inviter.as_ref(),
+                funding_account_index,
+                crypto_provider,
+            )
             .await?;
-
-        // The invitee's `validate_claimable` accepts only an InstantSend proof.
-        // The proof wait falls back to a ChainLock proof if the IS lock doesn't
-        // propagate within its 300s preference window — reject emitting a link
-        // the invitee would silently reject (a dead voucher: funds locked, no
-        // signal). The funding lock was recorded before the wait, so it stays
-        // tracked/reclaimable; the inviter retries.
-        if !matches!(proof, AssetLockProof::Instant(_)) {
-            return Err(PlatformWalletError::AssetLockTransaction(
-                "InstantSend lock did not confirm in time (a ChainLock proof was produced); \
-                 the funding lock is reclaimable — please retry the invitation"
-                    .to_string(),
-            ));
-        }
-
-        // Export the one-time voucher private key at the funding path. This is
-        // the one deliberate raw-key export (the whole point of an invitation);
-        // it is path-gated to the invitation sub-feature inside the provider.
-        let mut voucher_key = crypto_provider.export_invitation_private_key(&path).await?;
-
-        // Build the (secret) URI, then scrub the exported scalar on BOTH the
-        // success and the encode-error path. `secp256k1::SecretKey` has no
-        // Drop-zeroize, so wipe it explicitly; scrubbing before propagating an
-        // encode failure matters most there — on that path the key never
-        // legitimately left the device, so a lingering copy is the worst kind.
-        // The link carries the funding txid + islock (legacy query form), not
-        // the embedded proof; the invitee refetches the tx at claim.
-        let network = self.sdk.network;
-        let uri_result = encode_invitation_uri(&voucher_key, network, &proof, inviter.as_ref());
-        voucher_key.non_secure_erase();
-        let uri = uri_result?;
 
         Ok(Invitation {
             uri,
@@ -311,6 +259,115 @@ impl IdentityWallet {
             amount_duffs,
             expiry_unix,
         })
+    }
+
+    /// The part of [`Self::create_invitation`] that follows the voucher
+    /// lock's broadcast: record the invitation, wait for the lock's proof,
+    /// and encode the link. The lock at `out_point` is tracked from here on.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn funded_invitation_uri<CP>(
+        &self,
+        path: &DerivationPath,
+        out_point: dashcore::OutPoint,
+        amount_duffs: u64,
+        expiry_unix: u32,
+        created_at_secs: u32,
+        inviter: Option<&InviterInfo>,
+        funding_account_index: u32,
+        crypto_provider: &CP,
+    ) -> Result<String, PlatformWalletError>
+    where
+        CP: ContactCryptoProvider + Send + Sync,
+    {
+        // The voucher lock is broadcast and tracked from here on, so every
+        // later failure goes through the funded-lock seam and is never
+        // `NotSent`. It names the lock as held (the reclaim resumes it) only
+        // once the invitation row is durably saved: the reclaim reads that
+        // row, so without it the failure is `MaybeSent` and names none.
+        let recorded = AtomicBool::new(false);
+        self.asset_locks
+            .with_funded_lock(Some(out_point), async {
+                // Persist the inviter-side invitation record NOW — immediately after the
+                // broadcast succeeds, BEFORE every later fallible or slow step (the proof
+                // wait, the InstantSend check, the voucher-key export, the URI encode).
+                // The broadcast has already spent the DASH into the OP_RETURN, so any
+                // voucher that fails a later step is still a *funded, reclaimable* lock;
+                // recording it first is what keeps it visible in the "Sent
+                // invitations"/reclaim UI. A ChainLock-confirmed voucher is rejected
+                // further below as a usable *link* (the invitee needs an InstantSend
+                // proof), but it remains a funded, reclaimable lock and is already
+                // recorded here rather than orphaned. The store + flush are REQUIRED,
+                // not best-effort: a funded voucher we cannot durably record is a hard
+                // failure to surface, not a silent success. No secret is stored — only
+                // the funding index (display metadata; reclaim resumes by outpoint). If
+                // the funding path carries no u32 index tail (a structural can't-happen
+                // for the invitation account), warn-skip: an untrackable row can't be
+                // reclaimed either way.
+                if let Some(funding_index) = funding_index_from_path(path) {
+                    self.record_funded_invitation(InvitationEntry {
+                        out_point,
+                        funding_index,
+                        amount_duffs,
+                        expiry_unix,
+                        created_at_secs,
+                        has_inviter: inviter.is_some(),
+                        status: InvitationStatus::Created,
+                    })?;
+                    recorded.store(true, Ordering::Release);
+                } else {
+                    tracing::warn!(
+                        "invitation funding path has no u32 index tail; \
+                         skipping the local invitation record"
+                    );
+                }
+
+                // Wait for the funding proof. The row above is already durable, so a
+                // termination or failure inside this wait leaves a reclaimable, visible
+                // invitation rather than an orphaned lock.
+                let proof = self
+                    .asset_locks
+                    .wait_for_funded_asset_lock_proof(&out_point, funding_account_index)
+                    .await?;
+
+                // The invitee's `validate_claimable` accepts only an InstantSend proof.
+                // The proof wait falls back to a ChainLock proof if the IS lock doesn't
+                // propagate within its 300s preference window — reject emitting a link
+                // the invitee would silently reject (a dead voucher: funds locked, no
+                // signal). The funding lock was recorded before the wait, so it stays
+                // tracked and reclaimable from Sent invitations: the way on is the
+                // reclaim, not a second funded invitation.
+                if !matches!(proof, AssetLockProof::Instant(_)) {
+                    return Err(PlatformWalletError::AssetLockTransaction(
+                        "InstantSend lock did not confirm in time (a ChainLock proof was \
+                         produced), so no invitation link can be made from it; the funded \
+                         voucher lock stays tracked — reclaim it rather than funding a new \
+                         invitation"
+                            .to_string(),
+                    ));
+                }
+
+                // Export the one-time voucher private key at the funding path. This is
+                // the one deliberate raw-key export (the whole point of an invitation);
+                // it is path-gated to the invitation sub-feature inside the provider.
+                let mut voucher_key = crypto_provider.export_invitation_private_key(path).await?;
+
+                // Build the (secret) URI, then scrub the exported scalar right away on
+                // BOTH the success and the encode-error path instead of waiting for its
+                // drop-time zeroize; scrubbing before propagating an encode failure
+                // matters most there — on that path the key never legitimately left
+                // the device, so a lingering copy is the worst kind.
+                // The link carries the funding txid + islock (legacy query form), not
+                // the embedded proof; the invitee refetches the tx at claim.
+                let network = self.sdk.network;
+                let uri_result = encode_invitation_uri(&voucher_key, network, &proof, inviter);
+                voucher_key.zeroize();
+                Ok(uri_result?)
+            })
+            .await
+            .map_err(|error| match recorded.load(Ordering::Acquire) {
+                true => error,
+                false => error.without_held_lock(),
+            })
     }
 
     /// The identity id this invitation WOULD create, without claiming it.
@@ -336,16 +393,122 @@ impl IdentityWallet {
         Ok(self.sdk.invitation_claim_status(invitation).await?)
     }
 
+    /// [`Self::invitation_claim_status`], plus whether this wallet made the
+    /// claim: `Some(true)` only when this wallet records the invitation's
+    /// identity in one of its registration slots, `Some(false)` when nobody
+    /// claimed it, and `None` (unknown) for any other claimed invitation. No
+    /// key the identity holds decides it: a key it shares with this wallet
+    /// (a delegated application key, say) does not show that this wallet
+    /// controls its master. An earlier claim of this wallet whose result was
+    /// lost before it was recorded reads as unknown until the wallet records
+    /// the identity (a rescan finds it).
+    pub async fn invitation_claim_status_for_identity(
+        &self,
+        invitation: &ParsedInvitation,
+    ) -> Result<(InvitationClaimStatus, Option<bool>), PlatformWalletError> {
+        let status = self.invitation_claim_status(invitation).await?;
+        let claimed_by_this_wallet = self.invitation_claimed_by_this_wallet(&status).await;
+        Ok((status, claimed_by_this_wallet))
+    }
+
+    /// The decision behind [`Self::invitation_claim_status_for_identity`].
+    async fn invitation_claimed_by_this_wallet(
+        &self,
+        status: &InvitationClaimStatus,
+    ) -> Option<bool> {
+        if !status.already_claimed {
+            return Some(false);
+        }
+        self.holds_identity(&status.prospective_identity_id)
+            .await
+            .then_some(true)
+    }
+
+    /// The wallet error for a refused claim. A claimed invitation is this
+    /// wallet's only when the wallet records its identity in one of its
+    /// registration slots ([`Self::holds_identity`]); the SDK never decides
+    /// that, since no key the identity holds proves whose it is.
+    ///
+    /// "This wallet's claim" sends the host to load that identity through
+    /// this handle, so it is reported only while the handle's wallet is
+    /// still the one the manager holds: one removed, or re-created under its
+    /// id, while the claim ran is reported as not found instead.
+    ///
+    /// A claimed invitation the SDK's preflight found (nothing signed or
+    /// sent) is `NotSent` whichever of these it becomes; one found after
+    /// Platform refused the submitted claim keeps its own class.
+    async fn claim_refusal(&self, error: InvitationError) -> PlatformWalletError {
+        let preflight = matches!(
+            error,
+            InvitationError::AlreadyClaimed {
+                after_broadcast: false,
+                ..
+            }
+        );
+        let refusal = match error {
+            InvitationError::AlreadyClaimed { identity_id, .. }
+                if self.holds_identity(&identity_id).await =>
+            {
+                PlatformWalletError::InvitationClaimedByThisWallet { identity_id }
+            }
+            error => error.into(),
+        };
+        let refusal = match refusal {
+            PlatformWalletError::InvitationClaimedByThisWallet { .. }
+                if !self.is_current_generation().await =>
+            {
+                PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id))
+            }
+            refusal => refusal,
+        };
+        if preflight {
+            refusal.before_dispatch()
+        } else {
+            refusal
+        }
+    }
+
+    /// This handle's wallet is still the one the manager holds under its id.
+    async fn is_current_generation(&self) -> bool {
+        let wm = self.wallet_manager.read().await;
+        self.current_wallet_and_info(&wm).is_some()
+    }
+
+    /// This wallet holds `identity_id` in one of its registration slots. An
+    /// identity it only observed (looked up by name, say) is not its own,
+    /// even when stored under this wallet's id. A wallet re-created under
+    /// this handle's id since it was taken is not this wallet: its
+    /// identities say nothing about this handle's claims.
+    async fn holds_identity(&self, identity_id: &Identifier) -> bool {
+        let wm = self.wallet_manager.read().await;
+        self.current_wallet_and_info(&wm).is_some_and(|(_, info)| {
+            let manager = &info.identity_manager;
+            manager.identity_index(identity_id).is_some()
+                && manager
+                    .managed_identity(identity_id)
+                    .is_some_and(|managed| managed.wallet_id == Some(self.wallet_id))
+        })
+    }
+
     /// Claim a DashPay invitation: register a NEW identity for the invitee,
     /// funded by the imported voucher, then record it in this wallet.
     ///
     /// The claim itself — refetching the funding transaction, rebuilding the
-    /// asset-lock proof, the IS → ChainLock fallback (a stale islock, a claim
-    /// too large with the IS proof, or a funding transaction over the input
-    /// cap) and adopting an earlier claim that
-    /// already landed — is
+    /// asset-lock proof, the lookups that keep a claim Platform would refuse
+    /// and charge for from being broadcast, the IS → ChainLock fallback (a
+    /// stale islock, a claim too large with the IS proof, or a funding
+    /// transaction over the input cap) and adopting an earlier claim that a
+    /// lagging node let through — is
     /// [`dash_sdk::Sdk::claim_invitation`]. This adds the identity and its
     /// keys to the wallet's identity manager at `identity_index`.
+    ///
+    /// An invitation whose identity this wallet already records (at any
+    /// index) is reported as
+    /// [`PlatformWalletError::InvitationClaimedByThisWallet`]: the host loads
+    /// that identity the way it loads any of its own (with its names). Any
+    /// other claimed invitation is
+    /// [`PlatformWalletError::InvitationAlreadyClaimed`], whoever made the
+    /// claim: no key the identity holds shows it is this wallet's.
     ///
     /// The contact-bootstrap is a separate step: on success the UI asks the
     /// invitee whether to establish contact with the sender and, if so, calls
@@ -361,67 +524,38 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let identity = self
+        let identity = match self
             .sdk
             .claim_invitation(invitation, keys_map, identity_signer, settings)
-            .await?;
+            .await
+        {
+            Ok(identity) => identity,
+            Err(error) => return Err(self.claim_refusal(error).await),
+        };
 
         // Best-effort local bookkeeping — Platform has already accepted the
         // registration, so a local failure must NOT propagate (mirrors
-        // `register_identity_with_funding` Step 4). The identity self-heals into
-        // the IdentityManager on the next re-sync if this is skipped.
+        // `register_identity_with_funding` Step 4). An identity this step
+        // misses is not restored by a routine re-sync; see
+        // `IdentityManager::record_new_identity`.
         {
-            let identity_id = identity.id();
+            // Only into the wallet this handle was taken for: one removed, or
+            // re-created under its id, while the claim ran must not receive it.
             let mut wm = self.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&self.wallet_id) {
-                Some(info) => {
-                    match info.identity_manager.add_identity(
-                        identity.clone(),
-                        identity_index,
-                        self.wallet_id,
-                        &self.persister,
-                    ) {
-                        Ok(()) => {
-                            let wallet_id = self.wallet_id;
-                            let public_keys: Vec<(KeyID, IdentityPublicKey)> = identity
-                                .public_keys()
-                                .iter()
-                                .map(|(k, v)| (*k, v.clone()))
-                                .collect();
-                            if let Some(managed) =
-                                info.identity_manager.managed_identity_mut(&identity_id)
-                            {
-                                managed.wallet_id = Some(wallet_id);
-                                for (key_id, pub_key) in public_keys {
-                                    if let Err(e) = managed.add_key(
-                                        pub_key,
-                                        Some((wallet_id, identity_index, key_id)),
-                                        &self.persister,
-                                    ) {
-                                        tracing::warn!(
-                                            error = %e,
-                                            %identity_id,
-                                            "claim_invitation: identity key breadcrumb not persisted"
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            tracing::warn!(
-                                error = %e,
-                                %identity_id,
-                                "claim_invitation: identity registered on Platform but local \
-                                 add_identity failed; it will self-heal on the next re-sync"
-                            );
-                        }
-                    }
-                }
-                None => {
+            match self.current_wallet_info_mut(&mut wm) {
+                Ok(info) => info.identity_manager.record_new_identity(
+                    identity.clone(),
+                    identity_index,
+                    self.wallet_id,
+                    NewIdentityKeyOrigin::DerivedAtKeyId,
+                    "claim_invitation",
+                    &self.persister,
+                ),
+                Err(_) => {
                     tracing::warn!(
-                        %identity_id,
-                        "claim_invitation: identity registered on Platform but wallet info \
-                         was not found locally; skipping local persistence"
+                        identity_id = %identity.id(),
+                        "claim_invitation: identity registered on Platform but this wallet \
+                         was removed or replaced while it ran; skipping local persistence"
                     );
                 }
             }
@@ -434,6 +568,7 @@ impl IdentityWallet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use key_wallet::bip32::ChildIndex;
 
     /// A real DIP-13 invitation funding path ends in a NORMAL (non-hardened)
     /// address-pool index. This is the record that a hardened-only gate silently
@@ -441,11 +576,11 @@ mod tests {
     #[test]
     fn funding_index_extracted_from_non_hardened_tail() {
         let path = DerivationPath::from(vec![
-            ChildNumber::Hardened { index: 9 },
-            ChildNumber::Normal { index: 1 }, // coin type — non-hardened in practice
-            ChildNumber::Hardened { index: 5 },
-            ChildNumber::Hardened { index: 3 },
-            ChildNumber::Normal { index: 42 }, // funding index — non-hardened
+            ChildNumber::Hardened(ChildIndex::new_const(9)),
+            ChildNumber::Normal(ChildIndex::new_const(1)), // coin type — non-hardened in practice
+            ChildNumber::Hardened(ChildIndex::new_const(5)),
+            ChildNumber::Hardened(ChildIndex::new_const(3)),
+            ChildNumber::Normal(ChildIndex::new_const(42)), // funding index — non-hardened
         ]);
         assert_eq!(funding_index_from_path(&path), Some(42));
     }
@@ -454,9 +589,9 @@ mod tests {
     #[test]
     fn funding_index_extracted_from_hardened_tail() {
         let path = DerivationPath::from(vec![
-            ChildNumber::Hardened { index: 9 },
-            ChildNumber::Hardened { index: 3 },
-            ChildNumber::Hardened { index: 7 },
+            ChildNumber::Hardened(ChildIndex::new_const(9)),
+            ChildNumber::Hardened(ChildIndex::new_const(3)),
+            ChildNumber::Hardened(ChildIndex::new_const(7)),
         ]);
         assert_eq!(funding_index_from_path(&path), Some(7));
     }
@@ -465,8 +600,8 @@ mod tests {
     #[test]
     fn funding_index_none_for_256bit_tail() {
         let path = DerivationPath::from(vec![
-            ChildNumber::Normal { index: 3 },
-            ChildNumber::Normal256 { index: [0u8; 32] },
+            ChildNumber::Normal(ChildIndex::new_const(3)),
+            ChildNumber::Normal256([0u8; 32]),
         ]);
         assert_eq!(funding_index_from_path(&path), None);
     }
@@ -476,6 +611,325 @@ mod tests {
     fn funding_index_none_for_empty_path() {
         let path = DerivationPath::from(Vec::<ChildNumber>::new());
         assert_eq!(funding_index_from_path(&path), None);
+    }
+
+    // --- whose claim it was: only an identity the wallet records ---
+
+    mod claimant {
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        use dash_sdk::platform::dashpay::{InvitationClaimStatus, InvitationError};
+        use dpp::identity::accessors::IdentityGettersV0;
+        use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use dpp::identity::v0::IdentityV0;
+        use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+        use dpp::platform_value::BinaryData;
+        use dpp::prelude::Identifier;
+        use key_wallet::bip32::ExtendedPrivKey;
+        use key_wallet::mnemonic::Mnemonic;
+        use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+        use key_wallet::Network;
+
+        use crate::events::{EventHandler, PlatformEventHandler};
+        use crate::wallet::identity::network::identity_handle::{
+            derive_ecdsa_identity_auth_keypair_from_master, MASTER_KEY_INDEX,
+        };
+        use crate::wallet::identity::network::IdentityWallet;
+        use crate::wallet::persister::NoPlatformPersistence;
+        use crate::{PaymentDelivery, PlatformWalletError};
+
+        const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
+             abandon abandon abandon abandon abandon about";
+
+        struct NoopEventHandler;
+        impl EventHandler for NoopEventHandler {}
+        impl PlatformEventHandler for NoopEventHandler {}
+
+        fn seed() -> zeroize::Zeroizing<[u8; 64]> {
+            Mnemonic::from_phrase(TEST_MNEMONIC)
+                .expect("valid mnemonic")
+                .to_seed("")
+        }
+
+        async fn wallet() -> IdentityWallet {
+            wallet_in_manager().await.1
+        }
+
+        /// [`wallet`], with the manager that holds it.
+        async fn wallet_in_manager() -> (
+            Arc<crate::PlatformWalletManager<NoPlatformPersistence>>,
+            IdentityWallet,
+        ) {
+            let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+            let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
+            let manager = Arc::new(crate::PlatformWalletManager::new(
+                sdk,
+                Arc::new(NoPlatformPersistence),
+                handler,
+            ));
+            let wallet = recreate(&manager).await;
+            (manager, wallet)
+        }
+
+        /// Create the test wallet in `manager`, under the id it always gets.
+        async fn recreate(
+            manager: &crate::PlatformWalletManager<NoPlatformPersistence>,
+        ) -> IdentityWallet {
+            manager
+                .create_wallet_from_seed_bytes(
+                    Network::Testnet,
+                    &seed(),
+                    WalletAccountCreationOptions::None,
+                    Some(0),
+                )
+                .await
+                .expect("wallet creation")
+                .identity()
+                .clone()
+        }
+
+        /// The identity a claim from this wallet at `identity_index` creates:
+        /// its key 0 is the wallet's own master key at that index.
+        fn claimed_at(identity_index: u32) -> Identity {
+            let master =
+                ExtendedPrivKey::new_master(Network::Testnet, &seed()[..]).expect("master key");
+            let public_key = derive_ecdsa_identity_auth_keypair_from_master(
+                &master,
+                Network::Testnet,
+                identity_index,
+                MASTER_KEY_INDEX,
+            )
+            .expect("derivable")
+            .public_key;
+            let master_key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
+                id: 0,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::MASTER,
+                contract_bounds: None,
+                key_type: KeyType::ECDSA_SECP256K1,
+                read_only: false,
+                data: BinaryData::new(public_key.to_vec()),
+                disabled_at: None,
+            });
+            Identity::V0(IdentityV0 {
+                id: Identifier::new([1; 32]),
+                public_keys: BTreeMap::from([(0, master_key)]),
+                balance: 0,
+                revision: 0,
+            })
+        }
+
+        fn status(identity_id: Identifier, already_claimed: bool) -> InvitationClaimStatus {
+            InvitationClaimStatus {
+                prospective_identity_id: identity_id,
+                amount_duffs: 0,
+                is_instant: false,
+                is_chain_locked: true,
+                already_claimed,
+            }
+        }
+
+        /// Record `identity` as this wallet's own at `identity_index`.
+        async fn record(wallet: &IdentityWallet, identity: &Identity, identity_index: u32) {
+            let mut wm = wallet.wallet_manager.write().await;
+            let info = wm
+                .get_wallet_info_mut(&wallet.wallet_id)
+                .expect("wallet info");
+            info.identity_manager
+                .add_identity(
+                    identity.clone(),
+                    identity_index,
+                    wallet.wallet_id,
+                    &wallet.persister,
+                )
+                .expect("recorded");
+            info.identity_manager
+                .managed_identity_mut(&identity.id())
+                .expect("managed")
+                .wallet_id = Some(wallet.wallet_id);
+        }
+
+        /// Nobody claimed it: not ours.
+        #[tokio::test]
+        async fn should_answer_no_for_an_unclaimed_invitation() {
+            let wallet = wallet().await;
+            let id = claimed_at(0).id();
+            assert_eq!(
+                wallet
+                    .invitation_claimed_by_this_wallet(&status(id, false))
+                    .await,
+                Some(false)
+            );
+        }
+
+        /// An identity that holds this wallet's own master key at the claimed
+        /// index, but that the wallet does not record, is not shown to be
+        /// ours: the status is unknown and a refusal naming it stays
+        /// "claimed". Claim and status agree.
+        #[tokio::test]
+        async fn should_not_take_our_master_key_for_ownership() {
+            let wallet = wallet().await;
+            let holds_our_master = claimed_at(0);
+            let id = holds_our_master.id();
+            assert_eq!(
+                wallet
+                    .invitation_claimed_by_this_wallet(&status(id, true))
+                    .await,
+                None
+            );
+            assert!(matches!(
+                wallet
+                    .claim_refusal(InvitationError::AlreadyClaimed { identity_id: id, after_broadcast: true })
+                    .await,
+                PlatformWalletError::InvitationAlreadyClaimed { identity_id } if identity_id == id
+            ));
+        }
+
+        /// An identity this wallet records (at any index) is its claim, for
+        /// the status and for a refusal naming it; any other stays
+        /// "claimed".
+        #[tokio::test]
+        async fn should_report_a_recorded_identity_as_this_wallets_claim() {
+            let wallet = wallet().await;
+            let ours = claimed_at(2);
+            let theirs = Identifier::new([9; 32]);
+            record(&wallet, &ours, 2).await;
+            assert_eq!(
+                wallet
+                    .invitation_claimed_by_this_wallet(&status(ours.id(), true))
+                    .await,
+                Some(true)
+            );
+            assert!(matches!(
+                wallet
+                    .claim_refusal(InvitationError::AlreadyClaimed { identity_id: ours.id(), after_broadcast: true })
+                    .await,
+                PlatformWalletError::InvitationClaimedByThisWallet { identity_id } if identity_id == ours.id()
+            ));
+            assert_eq!(
+                wallet
+                    .invitation_claimed_by_this_wallet(&status(theirs, true))
+                    .await,
+                None
+            );
+            assert!(matches!(
+                wallet
+                    .claim_refusal(InvitationError::AlreadyClaimed { identity_id: theirs, after_broadcast: true })
+                    .await,
+                PlatformWalletError::InvitationAlreadyClaimed { identity_id } if identity_id == theirs
+            ));
+        }
+
+        /// An identity this wallet only observed is not its claim, even when
+        /// its row carries this wallet's id (as a store restores a lookup it
+        /// recorded under the wallet's scope).
+        #[tokio::test]
+        async fn should_not_treat_an_observed_identity_as_this_wallets_claim() {
+            let wallet = wallet().await;
+            let observed = claimed_at(2);
+            {
+                let mut wm = wallet.wallet_manager.write().await;
+                let info = wm
+                    .get_wallet_info_mut(&wallet.wallet_id)
+                    .expect("wallet info");
+                info.identity_manager
+                    .add_out_of_wallet_identity(observed.clone(), &wallet.persister)
+                    .expect("observed");
+                info.identity_manager
+                    .managed_identity_mut(&observed.id())
+                    .expect("managed")
+                    .wallet_id = Some(wallet.wallet_id);
+            }
+
+            assert_eq!(
+                wallet
+                    .invitation_claimed_by_this_wallet(&status(observed.id(), true))
+                    .await,
+                None
+            );
+            assert!(matches!(
+                wallet
+                    .claim_refusal(InvitationError::AlreadyClaimed { identity_id: observed.id(), after_broadcast: true })
+                    .await,
+                PlatformWalletError::InvitationAlreadyClaimed { identity_id } if identity_id == observed.id()
+            ));
+        }
+
+        /// A claimed invitation the preflight found is `NotSent` and not
+        /// retryable, whether it is this wallet's claim or not; one found
+        /// after Platform refused the submitted claim stays `MaybeSent`.
+        /// Either way the refusal names the same variant for its code.
+        #[tokio::test]
+        async fn should_class_a_claimed_invitation_by_when_it_was_found() {
+            let wallet = wallet().await;
+            let ours = claimed_at(2);
+            let theirs = Identifier::new([9; 32]);
+            record(&wallet, &ours, 2).await;
+            for identity_id in [ours.id(), theirs] {
+                let preflight = wallet
+                    .claim_refusal(InvitationError::AlreadyClaimed {
+                        identity_id,
+                        after_broadcast: false,
+                    })
+                    .await;
+                assert_eq!(preflight.payment_delivery(), PaymentDelivery::NotSent);
+                assert!(!preflight.is_retryable());
+                assert!(matches!(
+                    preflight.dispatched_source(),
+                    PlatformWalletError::InvitationClaimedByThisWallet { .. }
+                        | PlatformWalletError::InvitationAlreadyClaimed { .. }
+                ));
+
+                let after = wallet
+                    .claim_refusal(InvitationError::AlreadyClaimed {
+                        identity_id,
+                        after_broadcast: true,
+                    })
+                    .await;
+                assert_eq!(after.payment_delivery(), PaymentDelivery::MaybeSent);
+                assert!(!after.is_retryable());
+            }
+        }
+
+        /// A handle whose wallet was removed and re-created under its id does
+        /// not read the replacement's identities as its own claims; the
+        /// replacement's own handle does.
+        #[tokio::test]
+        async fn should_not_read_a_replacement_wallets_identities_through_a_stale_handle() {
+            let (manager, old) = wallet_in_manager().await;
+            let ours = claimed_at(2);
+            manager
+                .remove_wallet(&old.wallet_id)
+                .await
+                .expect("removed");
+            let replacement = recreate(&manager).await;
+            assert_eq!(replacement.wallet_id, old.wallet_id);
+            record(&replacement, &ours, 2).await;
+
+            assert!(matches!(
+                old.claim_refusal(InvitationError::AlreadyClaimed { identity_id: ours.id(), after_broadcast: true })
+                    .await,
+                PlatformWalletError::InvitationAlreadyClaimed { identity_id } if identity_id == ours.id()
+            ));
+            assert_eq!(
+                old.invitation_claimed_by_this_wallet(&status(ours.id(), true))
+                    .await,
+                None
+            );
+            assert!(matches!(
+                replacement
+                    .claim_refusal(InvitationError::AlreadyClaimed { identity_id: ours.id(), after_broadcast: true })
+                    .await,
+                PlatformWalletError::InvitationClaimedByThisWallet { identity_id } if identity_id == ours.id()
+            ));
+            assert_eq!(
+                replacement
+                    .invitation_claimed_by_this_wallet(&status(ours.id(), true))
+                    .await,
+                Some(true)
+            );
+        }
     }
 
     // --- create_invitation: the durable-persistence precondition ---

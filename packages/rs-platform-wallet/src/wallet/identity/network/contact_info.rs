@@ -18,7 +18,7 @@
 use dpp::document::{Document, DocumentV0};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{IdentityPublicKey, KeyType, SecurityLevel};
+use dpp::identity::{IdentityPublicKey, SecurityLevel};
 use dpp::platform_value::Value;
 use dpp::prelude::Identifier;
 
@@ -515,8 +515,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: super::ContactCryptoProvider + Sync,
     {
+        use dpp::dashcore::key::rand::{rng, RngCore};
         use dpp::data_contract::accessors::v0::DataContractV0Getters;
-        use dpp::secp256k1::rand::{rng, RngCore};
 
         // Build the decrypted-payload struct once: it is both the local
         // metadata applied to the contact AND (on publish) the plaintext the
@@ -603,7 +603,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             dashpay_contract.id(),
             "contactInfo",
             &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
-            &[KeyType::ECDSA_SECP256K1],
+            &SIGNING_KEY_TYPES,
         )?
         .cloned()
         .ok_or_else(|| {

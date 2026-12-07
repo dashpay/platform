@@ -56,7 +56,7 @@ use crate::version::fee::v1::FEE_VERSION1;
 use crate::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
 use crate::version::protocol_version::{FeatureVersionBounds, PlatformVersion};
 use crate::version::system_data_contract_versions::v1::SYSTEM_DATA_CONTRACT_VERSIONS_V1;
-use crate::version::system_limits::SystemLimits;
+use crate::version::system_limits::{EmergencySwitchPauseTier, SystemLimits};
 use grovedb_version::version::v1::GROVE_V1;
 
 pub const TEST_PROTOCOL_VERSION_2: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES) + 2;
@@ -392,6 +392,16 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
                     max_version: 0,
                     default_current_version: 0,
                 },
+                emergency_switches: FeatureVersionBounds {
+                    min_version: 0,
+                    max_version: 0,
+                    default_current_version: 0,
+                },
+                emergency_switch_flips: FeatureVersionBounds {
+                    min_version: 0,
+                    max_version: 0,
+                    default_current_version: 0,
+                },
             },
             system: DriveAbciQuerySystemVersions {
                 version_upgrade_state: FeatureVersionBounds {
@@ -575,6 +585,11 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
                     max_version: 0,
                     default_current_version: 0,
                 },
+                addresses_public_keys: FeatureVersionBounds {
+                    min_version: 0,
+                    max_version: 0,
+                    default_current_version: 0,
+                },
                 recent_address_balance_changes_max_blocks: 100,
                 recent_compacted_address_balance_changes_max_ranges: 25,
             },
@@ -607,6 +622,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
     credit_pool_nullifier_backfill_batch_size: 0,
         estimated_contract_max_serialized_size: 16384,
         max_field_value_size: 5000,
+        max_elected_moderated_field_value_size: None,
         max_document_value_depth: None,
         max_typed_array_items: 1024,
         max_index_property_name_bytes: 255,
@@ -616,6 +632,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_contract_schema_pattern_bytes: 4096,
         max_schema_pattern_case_folded_code_points: 4096,
         max_compiled_contract_size: None,
+        max_expanded_definitions_size: None,
         max_private_document_entry_size: None,
         private_document_store_target_chunk_bytes: None,
         private_document_store_min_chunk_power: None,
@@ -661,6 +678,26 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         min_yes_no_vote_poll_supermajority_percent: 50, // a simple majority
         yes_no_vote_poll_masternode_vote_strength: 1,
         yes_no_vote_poll_evonode_vote_strength: 4,
+        emergency_switch_pause_tiers: [
+            EmergencySwitchPauseTier {
+                share_numerator: 1,
+                share_denominator: 4,
+                pause_duration_ms: 60 * 60 * 1000,
+            },
+            EmergencySwitchPauseTier {
+                share_numerator: 1,
+                share_denominator: 2,
+                pause_duration_ms: 6 * 60 * 60 * 1000,
+            },
+            EmergencySwitchPauseTier {
+                share_numerator: 2,
+                share_denominator: 3,
+                pause_duration_ms: 10 * 24 * 60 * 60 * 1000,
+            },
+        ],
+        emergency_switch_off_share_numerator: 3,
+        emergency_switch_off_share_denominator: 4,
+        max_emergency_switch_flip_changes_per_evonode: 4,
         max_contract_warnings_per_identity: 16,
         max_contract_moderation_reason_documents: 16,
         min_mainnet_contract_moderation_election_window_seconds: 86_400,
@@ -674,6 +711,8 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_token_redemption_cycles: 128,
         max_evonode_reward_claim_epochs: 100,
         max_shielded_transition_actions: 16,
+        shielded_action_wire_size: 2_681, // measured, see SystemLimits; client-side only
+        shielded_transition_fixed_wire_size: 3_000, // measured, see SystemLimits; client-side only
         max_token_pool_notes_for_outgoing: 250,
         max_time_range_overlap_factor: None,
         max_time_range_ttl_seconds: None,
@@ -692,6 +731,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_choose_first_candidates: 1_000, // read only by document reference validation 0 at v14
         max_rekey_batch_moves: None,
         max_history_migration_batch_operations: None,
+        max_p2pqsh_keys: None, // read only from protocol version 16
     },
     consensus: ConsensusVersions {
         tenderdash_consensus_version: 0,

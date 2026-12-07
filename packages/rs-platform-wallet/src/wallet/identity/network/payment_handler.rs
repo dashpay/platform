@@ -336,6 +336,7 @@ mod tests {
     use dashcore::TxIn;
     use key_wallet::account::account_type::StandardAccountType;
     use key_wallet::account::AccountType;
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::transaction_record::TransactionDirection;
     use key_wallet::transaction_checking::{TransactionContext, TransactionType};
     use key_wallet::WalletCoreBalance;
@@ -358,7 +359,7 @@ mod tests {
         TransactionRecord::new(
             tx,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::Mempool,
@@ -385,6 +386,7 @@ mod tests {
             balance: WalletCoreBalance::default(),
             account_balances: std::collections::BTreeMap::new(),
             addresses_derived: Vec::new(),
+            locked_outpoints: Vec::new(),
         }
     }
 
@@ -427,6 +429,7 @@ mod tests {
             balance: WalletCoreBalance::default(),
             account_balances: std::collections::BTreeMap::new(),
             addresses_derived: Vec::new(),
+            locked_outpoints: Vec::new(),
         };
         let txids: Vec<_> = dashpay_payment_records(&event)
             .iter()
@@ -481,7 +484,7 @@ mod tests {
             wallet_id: [0u8; 32],
             txids: vec![dashcore::Txid::from([0x21; 32])],
             superseded_by: dashcore::Txid::from([0x22; 32]),
-            winner_mined_height: None,
+            winner_block: None,
             released_outpoints: Vec::new(),
             balance: WalletCoreBalance::default(),
             account_balances: std::collections::BTreeMap::new(),

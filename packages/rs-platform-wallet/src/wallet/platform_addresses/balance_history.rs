@@ -581,7 +581,7 @@ mod tests {
     use dpp::balances::credits::{BlockAwareCreditOperation, CreditOperation};
     use dpp::prelude::BlockHeight;
     use dpp::version::PlatformVersion;
-    use key_wallet::bip32::{ChildNumber, DerivationPath};
+    use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
     use key_wallet::managed_account::address_pool::{
         AddressInfo as PoolAddressInfo, AddressPool, AddressPoolType,
     };
@@ -611,11 +611,13 @@ mod tests {
     /// The DIP-17 base path of platform payment account `account`.
     fn platform_account_path(account: u32) -> DerivationPath {
         DerivationPath::from(vec![
-            ChildNumber::from_hardened_idx(9).expect("purpose"),
-            ChildNumber::from_hardened_idx(1).expect("coin type"),
-            ChildNumber::from_hardened_idx(17).expect("feature"),
-            ChildNumber::from_hardened_idx(0).expect("subfeature"),
-            ChildNumber::from_hardened_idx(account).expect("account"),
+            ChildNumber::Hardened(ChildIndex::new_const(9)),
+            ChildNumber::Hardened(ChildIndex::new_const(1)),
+            ChildNumber::Hardened(ChildIndex::new_const(17)),
+            ChildNumber::Hardened(ChildIndex::ZERO),
+            ChildIndex::new(account)
+                .map(ChildNumber::Hardened)
+                .expect("account"),
         ])
     }
 
@@ -1540,7 +1542,12 @@ mod tests {
         let (mut wm, wallet_id) = wallet_manager_with_empty_wallet();
         {
             let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
-            let mut account = ManagedPlatformAccount::new(0, 0, empty_pool(0), false);
+            let mut account = ManagedPlatformAccount::new(
+                ChildIndex::ZERO,
+                ChildIndex::ZERO,
+                empty_pool(0),
+                false,
+            );
             account.set_address_credit_balance(PlatformP2PKHAddress::new([byte; 20]), 1_000, None);
             info.core_wallet.accounts.insert_platform_account(account);
         }
@@ -1758,15 +1765,25 @@ mod tests {
 
             // Account 0: an address only in the derived pool, no balance.
             let mut pool = empty_pool(0);
-            pool.addresses
-                .insert(0, pool_entry(0, derived_only_byte, 0));
+            pool.insert(pool_entry(0, derived_only_byte, 0))
+                .expect("store the derived row");
             info.core_wallet
                 .accounts
-                .insert_platform_account(ManagedPlatformAccount::new(0, 0, pool, false));
+                .insert_platform_account(ManagedPlatformAccount::new(
+                    ChildIndex::ZERO,
+                    ChildIndex::ZERO,
+                    pool,
+                    false,
+                ));
 
             // Account 1: an empty pool and one address only in the hydrated
             // balance map, as `initialize_from_persisted` leaves it.
-            let mut hydrated_account = ManagedPlatformAccount::new(1, 0, empty_pool(1), false);
+            let mut hydrated_account = ManagedPlatformAccount::new(
+                ChildIndex::new_const(1),
+                ChildIndex::ZERO,
+                empty_pool(1),
+                false,
+            );
             hydrated_account.set_address_credit_balance(
                 PlatformP2PKHAddress::new([hydrated_only_byte; 20]),
                 1_000,

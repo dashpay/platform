@@ -43,6 +43,8 @@ use dash_sdk::platform::private_document_entries::{PrivateDocumentEntries, Priva
 use dash_sdk::platform::private_document_scan::{
     PrivateDocumentPageHeights, MAX_CONCURRENT_PRIVATE_DOCUMENT_PAGE_FETCHES,
 };
+use dpp::dashcore::key::rand::rngs::StdRng;
+use dpp::dashcore::key::rand::{RngCore, SeedableRng};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::decode_private_document_payload;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -52,13 +54,11 @@ use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
-use dpp::secp256k1::rand::rngs::StdRng;
-use dpp::secp256k1::rand::{RngCore, SeedableRng};
-use dpp::secp256k1::PublicKey;
 use futures::StreamExt;
 use key_wallet::bip32::KeyDerivationType;
 use key_wallet_manager::WalletManager;
 use platform_encryption::{encrypt_account_label, encrypt_extended_public_key, COMPACT_XPUB_LEN};
+use secp256k1::PublicKey;
 use tokio::sync::RwLock;
 use zeroize::Zeroizing;
 
@@ -67,6 +67,7 @@ use super::contact_requests::{
     newest_sent_per_recipient, predates, records_or_supersedes, tear_down_stale_external_accounts,
     AutoAcceptProofSource, ContactCryptoProvider, PreparedContactRequest, ReplyOutcome,
 };
+use super::loading::FoldStoreFailure;
 use super::private_documents::PrivateDocumentKeyPaths;
 use super::signing_key::first_available;
 use super::{dashpay_contract, DashPayView, IdentityWallet};
@@ -1051,13 +1052,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 {
                     return None;
                 }
+                // An earlier public request to the pair blocks this one,
+                // refused before anything is reserved or paid (`NotSent`,
+                // not retryable until that one settles).
                 if managed
                     .dashpay()
                     .public_contact_request_unconfirmed(recipient_identity_id)
                 {
                     return Some(Err(PlatformWalletError::PublicContactRequestUnconfirmed(
                         *recipient_identity_id,
-                    )));
+                    )
+                    .before_dispatch()));
                 }
                 if held_by_wallet {
                     return Some(Ok(None));
@@ -1102,7 +1107,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // never left the wallet.
         let keep_pending = reservation.payment_may_have_executed
             || matches!(
-                &sent,
+                sent.as_ref()
+                    .map_err(PlatformWalletError::dispatched_source),
                 Err(PlatformWalletError::PrivateContactRequestPending(_)
                     | PlatformWalletError::ShieldedSpendUnconfirmed { .. }
                     | PlatformWalletError::ShieldedBroadcastMaybeDelivered(_))
@@ -1201,7 +1207,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let mut uncovered = PrivateStoreCoverage::Unread;
         for _ in 0..PRIVATE_KEY_COVERAGE_ATTEMPTS {
             let read = self.read_private_store_to_end(identity_id, crypto).await?;
-            let (_, identity_height) = self.fetch_and_fold_identity(identity_id).await?;
+            let (_, identity_height) = self
+                .fetch_and_fold_identity(identity_id, FoldStoreFailure::Log)
+                .await?;
             self.reconcile_private_scan_keys().await?;
             match self
                 .private_store_coverage(identity_id, identity_height)
@@ -1829,10 +1837,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 );
                 None
             });
+        // Paid for: pending, never `NotSent` (the payment may execute).
         let Some(contact_request) = recorded else {
-            return Err(PlatformWalletError::PrivateContactRequestPending(
-                *recipient_identity_id,
-            ));
+            return Err(
+                PlatformWalletError::PrivateContactRequestPending(*recipient_identity_id)
+                    .after_dispatch(),
+            );
         };
         if let Err(e) = self
             .register_contact_account(
@@ -2737,6 +2747,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
 #[cfg(test)]
 mod tests {
+    use key_wallet::bip32::ChildIndex;
+    /// `result` with its error read through the payment-class wrappers: a
+    /// paid request not read back is `PrivateContactRequestPending` under
+    /// `PaymentAlreadyDispatched`, a request another one blocks is its
+    /// refusal under `RefusedBeforeDispatch`.
+    fn source_of<T>(result: &Result<T, PlatformWalletError>) -> Result<&T, &PlatformWalletError> {
+        result
+            .as_ref()
+            .map_err(PlatformWalletError::dispatched_source)
+    }
+
     use super::super::contact_requests::sent_contact_request_query;
     use super::super::contact_shielded_address::test_hooks::give_every_contact;
     use super::*;
@@ -2779,6 +2800,7 @@ mod tests {
     use dash_sdk::platform::private_document_scan::PrivateDocumentScan;
     use dash_sdk::platform::ContextProvider;
     use dpp::address_funds::AddressWitness;
+    use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
     use dpp::data_contract::{DataContract, TokenConfiguration};
     use dpp::document::{Document, DocumentV0};
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
@@ -2786,7 +2808,6 @@ mod tests {
     use dpp::identity::v0::IdentityV0;
     use dpp::identity::{IdentityPublicKey, SecurityLevel};
     use dpp::platform_value::Value;
-    use dpp::secp256k1::SecretKey;
     use dpp::state_transition::batch_transition::BatchTransition;
     use dpp::state_transition::StateTransition;
     use dpp::version::PlatformVersion;
@@ -2799,6 +2820,7 @@ mod tests {
     use platform_encryption::{
         account_reference_version, decrypt_account_label, decrypt_extended_public_key,
     };
+    use secp256k1::SecretKey;
     #[cfg(feature = "shielded")]
     use std::collections::HashSet;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -3267,6 +3289,7 @@ mod tests {
                     unused_asset_locks: BTreeMap::new(),
                     unconfirmed_outgoing_txs: Vec::new(),
                     dashpay_backfill: Default::default(),
+                    funding_issuance_floors: Default::default(),
                 },
             );
             #[allow(unused_mut)]
@@ -3668,7 +3691,7 @@ mod tests {
         let paid = fixture.send_again(keep_entry(&retry)).await;
         assert!(
             matches!(
-                paid,
+                source_of(&paid),
                 Err(PlatformWalletError::PrivateContactRequestPending(_))
             ),
             "paid, not read back: {paid:?}"
@@ -5194,7 +5217,7 @@ mod tests {
             .await;
         assert!(
             matches!(
-                sent,
+                source_of(&sent),
                 Err(PlatformWalletError::PrivateContactRequestPending(_))
             ),
             "paid, not read back: {sent:?}"
@@ -5725,7 +5748,7 @@ mod tests {
                 .accounts
                 .dashpay_external_accounts
                 .contains_key(&DashpayAccountKey {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     user_identity_id: BOB,
                     friend_identity_id: ALICE,
                 }));
@@ -6020,7 +6043,7 @@ mod tests {
                 .await
             };
         }
-        let pending = |result: &Result<ContactRequest, PlatformWalletError>| matches!(result, Err(PlatformWalletError::PrivateContactRequestPending(id)) if *id == bob.id());
+        let pending = |result: &Result<ContactRequest, PlatformWalletError>| matches!(source_of(result), Err(PlatformWalletError::PrivateContactRequestPending(id)) if *id == bob.id());
 
         // A payment that definitely failed releases the recipient.
         let failed = send!(|_, _| std::future::ready(Err(
@@ -6381,7 +6404,7 @@ mod tests {
                 .accept_contact_request_with_external_signer(&request, &alice_signer, &alice_crypto)
                 .await;
             assert!(
-                matches!(&again, Err(PlatformWalletError::PublicContactRequestUnconfirmed(recipient))
+                matches!(source_of(&again), Err(PlatformWalletError::PublicContactRequestUnconfirmed(recipient))
                     if *recipient == bob.id()),
                 "{again:?}"
             );
@@ -6697,13 +6720,18 @@ mod tests {
             .await;
         assert!(
             matches!(
-                &second,
+                source_of(&second),
                 Err(PlatformWalletError::PublicContactRequestUnconfirmed(recipient))
                     if *recipient == bob.id()
             ),
             "{:?}",
             second.err()
         );
+        // The earlier send blocks this one: nothing was signed for it, so it
+        // is `NotSent`, and not retryable until the earlier one settles.
+        let blocked = second.as_ref().err().expect("refused");
+        assert_eq!(blocked.payment_delivery(), crate::PaymentDelivery::NotSent);
+        assert!(!blocked.is_retryable());
         let sent = view
             .send_contact_request_with_external_signer(
                 &alice.id(),
@@ -6716,7 +6744,7 @@ mod tests {
             .await;
         assert!(
             matches!(
-                &sent,
+                source_of(&sent),
                 Err(PlatformWalletError::PublicContactRequestUnconfirmed(recipient))
                     if *recipient == bob.id()
             ),
@@ -7118,7 +7146,7 @@ mod tests {
                 .accounts
                 .dashpay_receival_accounts
                 .contains_key(&DashpayAccountKey {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     user_identity_id: ALICE,
                     friend_identity_id: BOB,
                 })
@@ -7198,12 +7226,19 @@ mod tests {
             .await;
         assert!(
             matches!(
-                &sent,
+                source_of(&sent),
                 Err(PlatformWalletError::PrivateContactRequestPending(recipient))
                     if *recipient == bob.id()
             ),
             "{sent:?}"
         );
+        // Paid for, so never `NotSent`: the payment may execute.
+        let pending = sent.as_ref().expect_err("pending");
+        assert_eq!(
+            pending.payment_delivery(),
+            crate::PaymentDelivery::MaybeSent
+        );
+        assert!(!pending.is_retryable());
     }
 
     /// A send retried after an unconfirmed outcome, whose request is on
@@ -7276,7 +7311,7 @@ mod tests {
                 .accounts
                 .dashpay_receival_accounts
                 .contains_key(&DashpayAccountKey {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     user_identity_id: ALICE,
                     friend_identity_id: BOB,
                 }),
@@ -7843,11 +7878,16 @@ mod tests {
             )
             .await;
         assert!(
-            matches!(&sent, Err(PlatformWalletError::PublicContactRequestUnconfirmed(recipient))
+            matches!(source_of(&sent), Err(PlatformWalletError::PublicContactRequestUnconfirmed(recipient))
                 if *recipient == bob.id()),
             "{sent:?}"
         );
         assert!(paid.lock().expect("paid").is_empty(), "nothing is paid");
+        // The public request blocks this private one, which paid nothing:
+        // `NotSent`, not retryable until the public one settles.
+        let blocked = sent.as_ref().expect_err("refused");
+        assert_eq!(blocked.payment_delivery(), crate::PaymentDelivery::NotSent);
+        assert!(!blocked.is_retryable());
 
         let iw = alice_wallet.identity();
         let mut wm = iw.wallet_manager.write().await;
@@ -8357,7 +8397,7 @@ mod tests {
             .await;
         assert!(
             matches!(
-                next,
+                source_of(&next),
                 Err(PlatformWalletError::PrivateContactRequestPending(_))
             ),
             "{next:?}"
@@ -8390,7 +8430,7 @@ mod tests {
             .await;
         assert!(
             matches!(
-                sent,
+                source_of(&sent),
                 Err(PlatformWalletError::PrivateContactRequestPending(_))
             ),
             "{sent:?}"
@@ -8452,7 +8492,7 @@ mod tests {
             .await;
         assert!(
             matches!(
-                sent,
+                source_of(&sent),
                 Err(PlatformWalletError::PrivateContactRequestPending(_))
             ),
             "{sent:?}"
@@ -9297,7 +9337,7 @@ mod tests {
         // Paid for, and pending until a sync reads it back.
         assert!(
             matches!(
-                next,
+                source_of(&next),
                 Err(PlatformWalletError::PrivateContactRequestPending(_))
             ),
             "{next:?}"
@@ -9914,7 +9954,7 @@ mod tests {
         async fn export_auto_accept_private_key(
             &self,
             path: &DerivationPath,
-        ) -> Result<SecretKey, PlatformWalletError> {
+        ) -> Result<EcdsaSecretKey, PlatformWalletError> {
             self.inner.export_auto_accept_private_key(path).await
         }
 
@@ -10158,7 +10198,7 @@ mod tests {
             .await;
         assert!(
             matches!(
-                after,
+                source_of(&after),
                 Err(PlatformWalletError::PrivateContactRequestPending(_))
             ),
             "{after:?}"
@@ -10864,7 +10904,7 @@ mod tests {
             .await;
         assert!(
             matches!(
-                replied,
+                source_of(&replied),
                 Err(PlatformWalletError::PrivateContactRequestPending(_))
             ),
             "paid, not read back: {replied:?}"
@@ -11174,7 +11214,7 @@ mod tests {
             .await;
         assert!(
             matches!(
-                retried,
+                source_of(&retried),
                 Err(PlatformWalletError::PrivateContactRequestPending(_))
             ),
             "paid, not read back: {retried:?}"
@@ -11431,7 +11471,7 @@ mod tests {
             .await;
         assert!(
             matches!(
-                retried,
+                source_of(&retried),
                 Err(PlatformWalletError::PrivateContactRequestPending(_))
             ),
             "paid, not read back: {retried:?}"
@@ -11513,7 +11553,7 @@ mod tests {
         let retried = fixture.send_again(keep_entry(&retry)).await;
         assert!(
             matches!(
-                retried,
+                source_of(&retried),
                 Err(PlatformWalletError::PrivateContactRequestPending(_))
             ),
             "paid, not read back: {retried:?}"
@@ -11582,7 +11622,7 @@ mod tests {
             .await;
         assert!(
             matches!(
-                sent,
+                source_of(&sent),
                 Err(PlatformWalletError::PrivateContactRequestPending(_))
             ),
             "paid, not read back: {sent:?}"
@@ -11873,7 +11913,7 @@ mod tests {
             let retried = self.send_again(keep_entry(&retry)).await;
             assert!(
                 matches!(
-                    retried,
+                    source_of(&retried),
                     Err(PlatformWalletError::PrivateContactRequestPending(_))
                 ),
                 "{case}: paid, not read back: {retried:?}"
@@ -12009,7 +12049,7 @@ mod tests {
         let retried = fixture.send_again(keep_entry(&retry)).await;
         assert!(
             matches!(
-                retried,
+                source_of(&retried),
                 Err(PlatformWalletError::PrivateContactRequestPending(_))
             ),
             "paid, not read back: {retried:?}"
@@ -12223,7 +12263,7 @@ mod tests {
         let private = fixture.send_again(keep_entry(&retry)).await;
         assert!(
             matches!(
-                private,
+                source_of(&private),
                 Err(PlatformWalletError::PrivateContactRequestPending(_))
             ),
             "paid, not read back: {private:?}"
@@ -12498,7 +12538,7 @@ mod tests {
         let retried = send(Arc::clone(&kept)).await;
         assert!(
             matches!(
-                retried,
+                source_of(&retried),
                 Err(PlatformWalletError::PrivateContactRequestPending(_))
             ),
             "paid, not read back: {retried:?}"
@@ -13781,7 +13821,7 @@ mod tests {
                     let rotated = fixture.send_again(keep_entry(&rotation)).await;
                     assert!(
                         matches!(
-                            rotated,
+                            source_of(&rotated),
                             Err(PlatformWalletError::PrivateContactRequestPending(_))
                         ),
                         "read back, then rotated: {rotated:?}"
@@ -14225,7 +14265,7 @@ mod tests {
             .await;
         assert!(
             matches!(
-                paid,
+                source_of(&paid),
                 Err(PlatformWalletError::PrivateContactRequestPending(_))
             ),
             "paid and confirmed, not read back: {paid:?}"
@@ -14311,7 +14351,7 @@ mod tests {
             .await;
         assert!(
             matches!(
-                paid,
+                source_of(&paid),
                 Err(PlatformWalletError::PrivateContactRequestPending(_))
             ),
             "paid and confirmed, not read back: {paid:?}"
@@ -14427,7 +14467,7 @@ mod tests {
             .await;
         assert!(
             matches!(
-                accepted,
+                source_of(&accepted),
                 Err(PlatformWalletError::PrivateContactRequestPending(_))
             ),
             "a private reply, paid and not read back: {accepted:?}"
@@ -14938,7 +14978,8 @@ mod tests {
     /// A sender unignored while a pass runs, after the pass passed over its
     /// private request: the pass reaches the store's end without taking the
     /// store as read, so a public send to the sender reads it again first,
-    /// finds the request, and is refused, publishing nothing.
+    /// finds the request, and is refused, publishing nothing. Neither read
+    /// deadlocks on SDK calls made while further pages are in flight.
     #[tokio::test]
     async fn should_not_take_the_store_as_read_by_a_pass_a_sender_was_unignored_under() {
         let alice = identity(ALICE_PHRASE, ALICE);
@@ -14977,24 +15018,31 @@ mod tests {
                 })
             })
         });
-        view.sync_private_contact_requests(&unignoring, 64)
-            .await
-            .expect("the pass");
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            view.sync_private_contact_requests(&unignoring, 64),
+        )
+        .await
+        .expect("the pass does not deadlock")
+        .expect("the pass");
         assert!(
             !store_read(&bob_wallet, BOB).await,
             "not read for a sender unignored under the pass"
         );
 
-        let public = view
-            .send_contact_request_with_external_signer(
+        let public = tokio::time::timeout(
+            Duration::from_secs(10),
+            view.send_contact_request_with_external_signer(
                 &bob.id(),
                 &alice.id(),
                 None,
                 AutoAcceptProofSource::None,
                 &bob_signer,
                 &bob_crypto,
-            )
-            .await;
+            ),
+        )
+        .await
+        .expect("the send's read does not deadlock");
         assert!(
             matches!(
                 public,
@@ -15089,7 +15137,7 @@ mod tests {
         let sent = send!(keep_entry(&paid));
         assert!(
             matches!(
-                sent,
+                source_of(&sent),
                 Err(PlatformWalletError::PrivateContactRequestPending(_))
             ),
             "paid, not read back: {sent:?}"

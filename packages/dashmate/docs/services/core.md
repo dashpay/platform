@@ -52,3 +52,7 @@ When `core.tor.enabled` is true, dashmate runs a Tor daemon (`core_tor` service)
 - Provides RPC to DAPI API, DAPI Core Streams, and Drive ABCI
 - Communicates with outside world via P2P port
 - Provides notifications via ZMQ
+
+## Local networks
+
+On a local network (`regtest`) dashmate sets `maxtipage` to 10 years in `dash.conf`. Core asks a single peer for block headers while its best block is older than this value, which is 6 hours by default. A local network is stopped and started again at any time, and its seed node can hold blocks the other nodes do not have yet, for example the blocks mined by `dashmate wallet mint` while the group is stopped. With the default, a node that was started after more than 6 hours could pick another node at its own height as that single peer and never fetch the seed's blocks, and `dashmate group start` stopped at "Wait for Core nodes to have the same height". Mainnet, testnet and devnet configs keep Core's default.

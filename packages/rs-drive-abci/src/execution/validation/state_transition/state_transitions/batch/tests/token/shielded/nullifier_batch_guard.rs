@@ -3,10 +3,12 @@
 //! Validator-verified proof. Production batches remain capped at one.
 
 use super::token_shielded_pool_tests::{
-    assert_tokens_conserved, build_shield_bundle, build_spend_bundle, enable_shielded_pool,
-    insert_token_pool_anchor, nullifier_is_spent, platform_with_latest_version, pool_balance,
-    pool_notes_count, process, spendable_note, SHIELD_AMOUNT,
+    assert_tokens_conserved, assert_tokens_conserved_at_protocol_version, build_shield_bundle,
+    build_spend_bundle, enable_shielded_pool, insert_token_pool_anchor, nullifier_is_spent,
+    platform_with_latest_version, pool_balance, pool_notes_count, process,
+    process_at_protocol_version, spendable_note, SHIELD_AMOUNT,
 };
+use crate::test::helpers::setup::TestPlatformBuilder;
 use super::*;
 use crate::execution::check_tx::CheckTxLevel;
 use crate::execution::validation::state_transition::processor::traits::identity_balance::StateTransitionIdentityBalanceValidationV0;
@@ -67,9 +69,11 @@ struct FundedPool {
 }
 
 impl FundedPool {
-    async fn sponsored_card(shielded: bool) -> Self {
-        let version = PlatformVersion::latest();
-        let mut platform = platform_with_latest_version();
+    async fn sponsored_card(shielded: bool, version: &PlatformVersion) -> Self {
+        let mut platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(version.protocol_version)
+            .build_with_mock_rpc()
+            .set_genesis_state();
         let (identity, signer, key) = setup_identity(&mut platform, 70_501, dash_to_credits!(1.0));
         let (sponsor, _, _) = setup_identity(&mut platform, 70_507, dash_to_credits!(1.0));
         let contract_id = DataContract::generate_data_contract_id_v0(sponsor.id(), 1);
@@ -696,7 +700,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
             "SINGLE ENTRY VALIDATION {mode:?}/{dry_run}: {}",
             hex::encode(hash_single(snapshot.as_bytes()))
         );
-        assert_eq!(hex::encode(hash_single(snapshot.as_bytes())), "e39016f87e5fed71d449834829da17ec283b1aaffcc6eb0460564e04ef5f4112",
+        assert_eq!(hex::encode(hash_single(snapshot.as_bytes())), "6762c961d9ebe20d958ed3c1fb4849e3e4e7e745a56843032136f98c414611db",
             "single-entry actions, errors, billed context and lowered operations must retain their characterization");
     }
     let before = pool_notes_count(&pool.platform, pool.token_id);
@@ -744,7 +748,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "7775176ede9a6676c614f43f4adf2fd35ff6a09b7c80fea554fe8b45d607d062"
+        "1c7af88c2756c369027fa85f2f93f0f40c61eabd424144f26107d112e46deb26"
     );
     assert_eq!(
         pool.platform
@@ -1783,9 +1787,33 @@ async fn should_reject_a_duplicate_payment_before_its_failing_trigger_without_ch
 
 #[tokio::test]
 async fn should_preserve_a_real_single_payment_sponsor_on_first_check_recheck_and_execution() {
+    // PROTOCOL_VERSION_16: the token market contract joins the genesis contracts tree, which
+    // changes the actual processing fee.
+    run_real_single_payment_sponsor_at_protocol_version(
+        PlatformVersion::latest().protocol_version,
+        3_870_440,
+        92_739_560,
+    )
+    .await;
+}
+
+/// PROTOCOL_VERSION_15: the genesis contracts tree without the token market contract. Pinned so
+/// v15 chain history stays bit-for-bit reproducible.
+#[tokio::test]
+async fn should_preserve_a_real_single_payment_sponsor_on_first_check_recheck_and_execution_protocol_version_15(
+) {
+    run_real_single_payment_sponsor_at_protocol_version(15, 3_916_360, 92_785_480).await;
+}
+
+async fn run_real_single_payment_sponsor_at_protocol_version(
+    protocol_version: u32,
+    actual_processing_transparent: u64,
+    actual_processing_shielded: u64,
+) {
+    let version =
+        PlatformVersion::get(protocol_version).expect("expected a known protocol version");
     for shielded in [false, true] {
-        let pool = FundedPool::sponsored_card(shielded).await;
-        let version = PlatformVersion::latest();
+        let pool = FundedPool::sponsored_card(shielded, version).await;
         let mut rng = StdRng::seed_from_u64(70_508);
         let card_type = pool.contract.document_type_for_name("card").unwrap();
         let (document, entropy) = super::document_shielded_token_payment_tests::random_card(
@@ -1897,7 +1925,7 @@ async fn should_preserve_a_real_single_payment_sponsor_on_first_check_recheck_an
             .unwrap()
             .unwrap();
         let before = pool_notes_count(&pool.platform, pool.token_id);
-        let result = process(&pool.platform, &transition);
+        let result = process_at_protocol_version(&pool.platform, &transition, version);
         println!(
             "SINGLE SPONSORED PAYMENT shielded={shielded}: {:?}",
             result.execution_results()
@@ -1906,9 +1934,19 @@ async fn should_preserve_a_real_single_payment_sponsor_on_first_check_recheck_an
         // the batch's estimate (protocol v15 note 14).
         let (estimated_storage, estimated_processing, actual_storage, actual_processing) =
             if shielded {
-                (171_126_000, 213_389_040, 155_142_000, 92_785_480)
+                (
+                    171_126_000,
+                    213_389_040,
+                    155_142_000,
+                    actual_processing_shielded,
+                )
             } else {
-                (138_024_000, 117_713_120, 126_468_000, 3_916_360)
+                (
+                    138_024_000,
+                    117_713_120,
+                    126_468_000,
+                    actual_processing_transparent,
+                )
             };
         assert_eq!(
             result.execution_results().as_slice(),
@@ -1961,7 +1999,7 @@ async fn should_preserve_a_real_single_payment_sponsor_on_first_check_recheck_an
             assert_eq!(pool_notes_count(&pool.platform, pool.token_id), before);
             assert_eq!(pool_balance(&pool.platform, pool.token_id), 15);
         }
-        assert_tokens_conserved(&pool.platform);
+        assert_tokens_conserved_at_protocol_version(&pool.platform, version);
     }
 }
 
@@ -2167,6 +2205,8 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         )
         .replace(", documents_can_be_erased: false", "")
         .replace(", big_sums: false", "")
+        // A document type built from a schema holds no typed definition
+        .replace(", definition: None", "")
         .replace(&parsed_under_debug_field(version), "");
         let result = process(&pool.platform, &transition);
         let root_after = pool
@@ -2199,42 +2239,54 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         );
         // The settled hashes cover GroveDB roots, which differ per protocol version: they are
         // pinned at `PlatformVersion::latest()` and change when a new latest version is added.
+        // From protocol version 16 a contract with no document type and no `$defs`, as the
+        // token contract of every case but the payments is, holds no schema and is stored as
+        // typed definitions alone (format version 3), so the roots of those cases are the ones
+        // of that stored form. The payment cases' contract holds a schema and is stored as
+        // before. The validation hashes of the cases that fetch that token contract cover the
+        // cost of the fetch, which reads one stored byte fewer: the empty list of compiled
+        // document types is no longer stored. With that byte put back in the text they are the
+        // hashes pinned before. The system contracts of a chain born at protocol version 16
+        // are stored as typed definitions too, as a system contract is held from that version:
+        // that moved every root, and so every settled hash, and no validation hash. The tree of
+        // the stored public keys of addresses, created under `[AddressBalances]` from protocol
+        // version 16 (#6536), moved every root again, and again no validation hash.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
-                "6a823c2db94612652926e6b9c1ae7feec9c2547dfd4cfc4e474318da1c16d59c",
-                "7dd1f295a9a9b60092f07461255c4674f2304b1cf0acb1db035435123b41a322",
+                "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
+                "658967a5d2038cd5a9d665dfab7c06a3a65d0ce329e4ed62670066cb2ff134aa",
             ),
             "valid-payment" => (
                 "c45968b193c120f67d1e9ff916dec97d4399b2fe6d2d3633d03dc80c50418a3a",
-                "50f443124d8d86b7524bcf3a2d588fa97800e6b85e327547018cd8cd7ae68c2a",
+                "b655e6a4218acc551c807ce7ccd26aa7633d4b4262708741802cd4db41aedcd1",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "d119b9aa19edbca8f3bc46253dd5f3af3f476619142552ce991f9ae7f028f7c8",
+                "f242e9f0f5f37058f0a8b52a01720c659b783e21d32d7b98b20d980f5984542c",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "5ec7ac3c9957e775e95c2e0e46473122aba5910b8de02ceb5232ade827f4ea48",
+                "389c4ec15f5014f613c2386c39cb33e991e766dc7b321d147563ad81a7a83e33",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "e52acc36821db4fd55baec552b3b65bab1b17c224913a1d8ce3f2c6b73952eb4",
+                "4b5679d12d119c1b62898f1bf9c2a03404dda9ec6a1036b2dffe4340a01fae13",
             ),
             "open-mint-group" => (
-                "5c68381297c9bf68c5e85ebe6bb9e0f1289e2c07718eecfb5e6773d6009455bb",
-                "9e3b9fef174a39160a4ee6e510fd8387b2b87795464c06c2447fbe3aca268d1a",
+                "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
+                "c565f52116c1b97f05d479c08bd616d87e024686c70c79c67a79300bb70e2f99",
             ),
             "closing-mint-group" => (
-                "2cedc16732c76e0605b5f46085db3d69c12936a5af55a2a82f52ec9e9ca67e38",
-                "08b4d9c6a4e32d802839d2fef0d80b7b55fa8dab8a2ecda9169a08b31bfaf162",
+                "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
+                "1a48a70d007ad8294fa6e5461fbff16f2ad13331764ad8cbd966db0c7fbd66f7",
             ),
             "open-burn-group" => (
-                "e664a045f020ff84de1ca98f364fbabccfc141ad46aa82c79491a340bb0db5f8",
-                "53d73f296715a8acff75090dee6b4300ff2d0fea40dad6ecd6c351044cc764b9",
+                "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
+                "618ab39715b1c5665dc26e0dac3e6033858c48f5df1f9dbe8ede9d30e7a49a53",
             ),
             "closing-burn-group" => (
-                "93e1732286f168c4a91d2765931e181c5721bfca1bfd5f93b8baacca03e00b2b",
-                "0edfa92c12118ddd7fb6d6159d77311f3e23781bbeec6d5e67c2075903e8ed43",
+                "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
+                "0dd87adc67949ce2b4d35e9218b33c33a1f596df35c6536e28495a6087180052",
             ),
             _ => unreachable!("enumerated characterization case"),
         };

@@ -33,9 +33,11 @@ pub unsafe extern "C" fn platform_wallet_refresh_identity_balance(
 /// wallet, as `IdentityWallet::refresh_identity` does: keys added or changed
 /// on another client are taken in, and a node behind the cache cannot roll
 /// back an update the cache already holds. The changed key rows are handed
-/// to the host's persister; as for every refresh, a failed store is logged
-/// rather than returned, so success here means the wallet's copy is current,
-/// not that the host stored every row.
+/// to the host's persister when it provides an identity-key callback. A
+/// reported store failure is returned (`PlatformWalletError::PersisterStore`)
+/// before the wallet's copy changes, so a retry still includes those keys.
+/// Success means the wallet applied the refresh without a reported store
+/// error; it does not guarantee that the host saved the rows.
 ///
 /// # Safety
 /// `identity_id` points to 32 readable bytes. `handle` must refer to a live
@@ -427,6 +429,7 @@ pub unsafe extern "C" fn platform_wallet_destroy(handle: Handle) -> PlatformWall
 mod destroy_tests {
     use super::*;
     use crate::core_wallet::signed_payment::SIGNED_PAYMENT_REGISTRY;
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
     use platform_wallet::test_support::test_platform_wallet_manager;
     use platform_wallet::SignedCoreTransaction;
@@ -484,7 +487,7 @@ mod destroy_tests {
                         dummy_tx(),
                         0,
                         vec![AccountTypePreference::BIP44
-                            .account_type(0)
+                            .account_type(ChildIndex::ZERO)
                             .expect("single account")],
                         0,
                         None,

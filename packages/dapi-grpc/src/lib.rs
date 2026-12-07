@@ -1,5 +1,10 @@
 pub use prost::Message;
 
+/// The most bytes a DAPI response takes, as DAPI encodes it (32 MiB). DAPI holds its responses
+/// and its reads of Drive to it, and a client that may receive a response this large sets its
+/// receive limit from it, so the two cannot drift apart.
+pub const MAX_DAPI_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 mod request_codec;
 
@@ -54,6 +59,7 @@ pub mod core {
 
 #[cfg(feature = "platform")]
 pub mod platform {
+    #![allow(non_camel_case_types)]
     pub mod v0 {
         #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
         include!(concat!(

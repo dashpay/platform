@@ -29,7 +29,7 @@ When a contract is registered or updated:
 
 When a document is created or replaced:
 
-1. Every string and byte array value is at most 5120 bytes, whatever the schema allows (`DocumentFieldMaxSizeExceededError`, 10417). From protocol version 14 a value nested more than 256 levels deep is refused as well (`ValueError`, 10103).
+1. Every string and byte array value is at most 5120 bytes, whatever the schema allows (`DocumentFieldMaxSizeExceededError`, 10417). From protocol version 16 a type an elected moderation team can clear takes 64,000 bytes instead (see [Contract Moderation](../data-model/contract-moderation.md#larger-values-on-elected-moderation)). From protocol version 14 a value nested more than 256 levels deep is refused as well (`ValueError`, 10103).
 2. The document's properties are validated against the schema. Each failure is reported as a `JsonSchemaError` (10101) naming the keyword and the property.
 3. Platform's own checks, which JSON Schema cannot express, come next: [`maxBytes`](max-bytes.md) and [`propertyConstraints`](property-constraints.md) among them.
 
@@ -116,7 +116,7 @@ A document is stored with its values one after another and no property names. `p
 
 A `username` is 3 to 63 letters, digits or underscores.
 
-- `minLength` and `maxLength` count characters, and a character takes 1 to 4 bytes in UTF-8. To cap the stored size, add [`maxBytes`](max-bytes.md). Whatever `maxLength` says, no single string may exceed 5120 bytes (10417).
+- `minLength` and `maxLength` count characters, and a character takes 1 to 4 bytes in UTF-8. To cap the stored size, add [`maxBytes`](max-bytes.md). Whatever `maxLength` says, no single string may exceed 5120 bytes (10417), or 64,000 from protocol version 16 on a type an elected moderation team can clear (see [Contract Moderation](../data-model/contract-moderation.md#larger-values-on-elected-moderation)).
 - `pattern` is written in the syntax of Rust's `regex` crate, which has no lookaround and no backreferences. A pattern that does not compile is refused at registration (10101).
 - From protocol version 15 a contract holds at most 32 patterns across its document schemas and `$defs`, a contested index's `regexPattern`s counted with them and one in `$defs` counted once for each document type (`InvalidContractStructure`, 10231). Before any is compiled:
   - each pattern is at most 256 bytes long as written;
@@ -261,7 +261,7 @@ The two spellings are the same property: a value is validated, indexed and store
 - The contract is stored, and read back, exactly as it was sent. The platform reads a shorthand as its long form wherever it reads a schema: the meta-schema check, the parser, the schema documents are validated against, and the comparison a contract update is judged by.
 - A shorthand takes every keyword its long form takes: `position`, a [`refersTo`](refers-to.md) or [`distinctFrom`](distinct-from.md) on an identifier, an [`encryptedFor`](encrypted-for.md) on bytes, and the rest. It may be a member of an object, the `items` of a [typed array](typed-arrays.md), or a definition a [`$ref`](#ref) names.
 - A shorthand does not repeat what it says. `byteArray`, `minItems`, `maxItems` or `contentMediaType` beside it is refused (10231), and so is `size` on an identifier, which is always 32 bytes. `bytes` needs a `size` (10231); a byte array of variable length is written in full.
-- `size` is at least 1 and at most 5120, the most bytes a document field may hold (`max_field_value_size`), so that the property can be filled (10231). A byte array used in an index needs a `size` of at most 255 (`InvalidIndexedPropertyConstraintError`, 10205).
+- `size` is at least 1 and at most 5120 (`max_field_value_size`), so that the property can be filled on any document type (10231). This is the shorthand's limit, not the most a value may hold: a type an elected moderation team can clear takes values of up to 64,000 bytes from protocol version 16, and declares a larger fixed size in the long form, with `byteArray: true` and equal `minItems` and `maxItems`. A byte array used in an index needs a `size` of at most 255 (`InvalidIndexedPropertyConstraintError`, 10205).
 - An error about a property written with a shorthand names the long form, since that is what was checked: `minItems` and `maxItems` stand for `size`, and `"type": "array"`, `byteArray` and `contentMediaType` for `identifier`. An update changing a `size` from 32 to 20, for example, is refused for changing the property's `minItems` and `maxItems` (`DocumentTypeUpdateError`, 40212), and one turning an `identifier` into `bytes` at `/properties/<name>/contentMediaType` (10246).
 - The fee for validating the schema at registration is charged on the long form, as for a contract written in full. The contract's storage is charged on the bytes sent.
 - Before protocol version 14 neither `identifier` nor `bytes` is a type the meta-schema knows, and a contract writing one is refused (10101).

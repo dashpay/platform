@@ -53,6 +53,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.credits.FundingInput
+import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.persistence.entities.ShieldedActivityEntity
 import org.dashfoundation.example.di.LocalAppContainer
@@ -67,6 +68,8 @@ import org.dashfoundation.example.ui.shielded.ShieldedTopUpMessages
 import org.dashfoundation.example.ui.shielded.ShieldedPaymentOutcome
 import org.dashfoundation.example.ui.wallet.formatCreditsExact
 import org.dashfoundation.example.services.shielded.ShieldedIdentityPaymentCoordinator
+import org.dashfoundation.example.util.PaymentFailure
+import org.dashfoundation.example.util.PaymentRecovery
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
 import org.dashfoundation.example.util.parseDashToCredits
@@ -96,7 +99,7 @@ private const val SHIELDED_TOP_UP_ACCOUNT = 0
  *   ([org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.addressesWithBalances]),
  *   greedily packs them up to the requested amount (largest-balance-first,
  *   matching Swift's `buildInputs`), then credits the identity through
- *   [org.dashfoundation.dashsdk.credits.IdentityCredits.topUpFromAddresses].
+ *   [org.dashfoundation.dashsdk.credits.IdentityCredits.topUpIdentityFromAddresses].
  * - **Shielded Balance** (Type 22, SH-22): spends notes of the identity's
  *   wallet's shielded account 0 through
  *   [org.dashfoundation.dashsdk.wallet.PlatformWalletManager.shieldedIdentityTopUpFromPool].
@@ -132,6 +135,15 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
     var error by remember { mutableStateOf<String?>(null) }
     var isSubmitting by remember { mutableStateOf(false) }
     var done by remember { mutableStateOf(false) }
+    // The last failed top-up, presented by its payment class; the button
+    // stays off for either source while it holds its slot
+    // (topUpPermittedAfter).
+    var failure by remember { mutableStateOf<PaymentFailure?>(null) }
+    // The top-up may have been broadcast and its outcome is not confirmed
+    // (Rust classes it MAYBE_SENT, or gave it no class): shown as pending
+    // for as long as it holds its slot, so the disabled button keeps its
+    // reason once the alert is gone, and the same top-up cannot be sent again.
+    val pending = topUpPendingAfter(failure)
     var checkStatus by remember { mutableStateOf<CheckNowStatus>(CheckNowStatus.Idle) }
     var isChecking by remember { mutableStateOf(false) }
 
@@ -199,7 +211,7 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
 
     val amount = amountText.toLongOrNull()
     val shieldedAmount = parseDashToCredits(shieldedAmountText)
-    val canSubmit = when (funding) {
+    val canSubmit = topUpPermittedAfter(failure) && when (funding) {
         TopUpFunding.PLATFORM_ADDRESSES ->
             wallet != null && manager != null && amount != null && amount > 0
         TopUpFunding.SHIELDED ->
@@ -386,21 +398,40 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
                 }
             }
 
+            if (pending) {
+                Text(
+                    "Top-up pending: it may still complete. Don't send it again; " +
+                        "a later sync refreshes the balance but can't confirm this top-up.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("topup.pending"),
+                )
+            }
+            // No release here, unlike the Core top-up: a top-up from Platform
+            // addresses leaves no record of the attempt, so no history can
+            // show whether it went through. A failure that may have left the
+            // wallet keeps both sources off until the user leaves the screen.
+            // (Swift's TopUpIdentityView offers no release in its pending
+            // section, but its held-failure section still does for a failure
+            // with no class.)
+
             SubmitButton(
                 text = when {
                     done -> "Topped Up"
+                    pending -> "Top-Up Pending"
                     topUpRunning ->
                         "Building proof, this takes tens of seconds…"
                     else -> "Top Up Balance"
                 },
                 isLoading = isBusy,
-                enabled = canSubmit && !done && !isBusy,
+                enabled = canSubmit && !done && !pending && !isBusy,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag(
                         if (funding == TopUpFunding.SHIELDED) "topup.submit" else "topUpIdentity.submit",
                     ),
             ) {
+                if (!topUpPermittedAfter(failure)) return@SubmitButton
                 val mgr = manager ?: return@SubmitButton
                 when (funding) {
                     TopUpFunding.PLATFORM_ADDRESSES -> {
@@ -420,7 +451,7 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
                                         "$amt credits."
                                     return@launch
                                 }
-                                mgr.identityCredits.topUpFromAddresses(
+                                mgr.identityCredits.topUpIdentityFromAddresses(
                                     walletHandle = w.handle,
                                     identityId = idBytes,
                                     inputs = inputs,
@@ -428,7 +459,13 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
                                 )
                                 done = true
                             } catch (e: Exception) {
-                                error = e.message ?: "Top up failed"
+                                // A top-up that may have left (MAYBE_SENT) is pending,
+                                // not a failure: no alert, and the button stays off.
+                                val paymentFailure = PaymentFailure.ofPayment(e)
+                                failure = PaymentFailure.keptAfter(failure, e)
+                                if (paymentFailure?.recovery != PaymentRecovery.Reconcile) {
+                                    error = paymentFailure?.message ?: e.message ?: "Top up failed"
+                                }
                             } finally {
                                 isSubmitting = false
                             }
@@ -598,6 +635,23 @@ private fun PendingShieldedTopUpsSection(
         )
     }
 }
+
+/**
+ * Whether a top-up from either source (Platform addresses or the shielded
+ * pool) may start after [failure], the last one the screen kept: never while
+ * it holds its slot, so a top-up that may have gone through is not paid again
+ * from the other source. ← Swift `TopUpIdentityView` (holdsSlot gate).
+ */
+internal fun topUpPermittedAfter(failure: PaymentFailure?): Boolean =
+    PaymentFailure.permitsFreshPayment(failure)
+
+/**
+ * Whether the screen shows [failure] as a pending top-up: whenever it holds
+ * its slot ([topUpPermittedAfter] is false), whatever its class, so the
+ * disabled button always has a visible reason once the alert is dismissed.
+ */
+internal fun topUpPendingAfter(failure: PaymentFailure?): Boolean =
+    failure?.holdsSlot == true
 
 /**
  * Greedily select funding inputs from [candidates] (assumed sorted

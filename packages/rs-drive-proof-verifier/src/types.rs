@@ -19,6 +19,8 @@ pub mod contract_moderation;
 pub mod data_contracts_by_range;
 /// The current versions of data contracts
 pub mod data_contracts_latest_versions;
+/// The state of a yes/no vote poll and a masternode's answer on one
+pub mod emergency_switches;
 /// Evonode status
 pub mod evonode_status;
 /// Groups
@@ -35,10 +37,9 @@ pub mod token_contract_info;
 pub mod token_info;
 /// Token status
 pub mod token_status;
-/// The state of a yes/no vote poll and a masternode's answer on one
 pub mod yes_no_vote_polls;
 
-use dpp::address_funds::PlatformAddress;
+use dpp::address_funds::{AddressPublicKey, PlatformAddress};
 use dpp::block::block_info::BlockInfo;
 use dpp::core_types::validator_set::ValidatorSet;
 use dpp::data_contract::document_type::{DecodedValueBudget, DocumentType};
@@ -180,6 +181,12 @@ pub struct AddressInfo {
 /// Mapping between platform addresses and their balance/nonce information.
 /// Missing entries are represented as `None`.
 pub type AddressInfos = RetrievedObjects<PlatformAddress, AddressInfo>;
+
+/// The public key each of some platform addresses has stored (`getAddressesPublicKeys`, from
+/// protocol version 16), so a spend from it can carry a short witness. Only a P2PQKH address
+/// stores one: an address of another type, or a P2PQKH address that has not stored its key,
+/// maps to `None`.
+pub type AddressPublicKeys = RetrievedObjects<PlatformAddress, AddressPublicKey>;
 
 /// Multiple contenders for a vote resolution.
 ///

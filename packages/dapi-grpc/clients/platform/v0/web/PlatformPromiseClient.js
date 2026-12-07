@@ -1,3 +1,5 @@
+const rewireStream = require('../../../../lib/utils/rewireStream');
+
 const { PlatformClient } = require('./platform_pb_service');
 
 // Inline promisify shim — avoids requiring Node's `util` module so this file
@@ -298,6 +300,50 @@ class PlatformPromiseClient {
   }
 
   /**
+   * @param {!GetEmergencySwitchesRequest} getEmergencySwitchesRequest
+   * @param {?Object<string, string>} metadata
+   * @return {Promise<!GetEmergencySwitchesResponse>}
+   */
+  getEmergencySwitches(getEmergencySwitchesRequest, metadata = {}) {
+    return promisify(
+      this.client.getEmergencySwitches.bind(this.client),
+    )(
+      getEmergencySwitchesRequest,
+      metadata,
+    );
+  }
+
+  /**
+   * @param {!GetEmergencySwitchFlipsRequest} getEmergencySwitchFlipsRequest
+   * @param {?Object<string, string>} metadata
+   * @return {Promise<!GetEmergencySwitchFlipsResponse>}
+   */
+  getEmergencySwitchFlips(getEmergencySwitchFlipsRequest, metadata = {}) {
+    return promisify(
+      this.client.getEmergencySwitchFlips.bind(this.client),
+    )(
+      getEmergencySwitchFlipsRequest,
+      metadata,
+    );
+  }
+
+  /**
+   * The public keys platform addresses have stored (protocol version 16)
+   *
+   * @param {!GetAddressesPublicKeysRequest} getAddressesPublicKeysRequest
+   * @param {?Object<string, string>} metadata
+   * @return {Promise<!GetAddressesPublicKeysResponse>}
+   */
+  getAddressesPublicKeys(getAddressesPublicKeysRequest, metadata = {}) {
+    return promisify(
+      this.client.getAddressesPublicKeys.bind(this.client),
+    )(
+      getAddressesPublicKeysRequest,
+      metadata,
+    );
+  }
+
+  /**
    * @param {!GetPrivateDocumentEntriesRequest} getPrivateDocumentEntriesRequest
    * @param {?Object<string, string>} metadata
    * @return {Promise<!GetPrivateDocumentEntriesResponse>}
@@ -355,6 +401,25 @@ class PlatformPromiseClient {
       getRecentStateTransitionStatusRequest,
       metadata,
     );
+  }
+
+  /**
+   * Committed state transitions matching the request's filters, block by block, with
+   * checkpoints to resume from. The node asserts what it sends and does not prove it.
+   *
+   * @param {!SubscribeToStateTransitionsRequest} subscribeToStateTransitionsRequest
+   * @param {?Object<string, string>} metadata
+   * @return {!grpc.web.ClientReadableStream<!SubscribeToStateTransitionsResponse>|undefined}
+   */
+  subscribeToStateTransitions(subscribeToStateTransitionsRequest, metadata = {}) {
+    const stream = this.client.subscribeToStateTransitions(
+      subscribeToStateTransitionsRequest,
+      metadata,
+    );
+
+    rewireStream(stream);
+
+    return stream;
   }
 
   /**

@@ -1,13 +1,15 @@
 //! The main PlatformWallet struct combining core, identity (+DashPay), and platform sub-wallets.
 
-use std::collections::BTreeMap;
-#[cfg(feature = "shielded")]
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 use dashcore::{OutPoint, Txid};
 use dpp::prelude::CoreBlockHeight;
+use key_wallet::account::AccountType;
+#[cfg(feature = "shielded")]
+use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 #[cfg(feature = "shielded")]
@@ -18,6 +20,9 @@ use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use super::asset_lock::manager::AssetLockManager;
 use super::asset_lock::tracked::TrackedAssetLock;
 use super::core::{CoreWallet, WalletBalance, WalletGeneration};
+use super::identity::network::TopUpScope;
+#[cfg(feature = "shielded")]
+use super::identity::state::manager::NewIdentityKeyOrigin;
 use super::identity::{IdentityManager, IdentityWallet};
 #[cfg(feature = "shielded")]
 use super::persister::PrivatePaymentRestoreRetry;
@@ -43,7 +48,9 @@ use crate::error::PlatformWalletError;
 #[cfg(feature = "shielded")]
 use crate::validated_shielded_address;
 use crate::{DashPayProfile, PaymentAddressUpdate, ProfileUpdate};
+use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::transition::put_settings::PutSettings;
+use dash_sdk::query_types::AddressInfos;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
@@ -63,6 +70,7 @@ use {
         PendingRedrive, PrivateContactPayment, PrivatePaymentEntry, PrivatePaymentRecord,
     },
     super::shielded::tips::PreparedTipAccount,
+    super::shielded::token_pool_identity::{token_shield_from_identity, TokenPoolDepositor},
     super::shielded::{
         is_shielded_identity_account, FileBackedShieldedStore, NetworkShieldedCoordinator,
         OrchardKeySet, ShieldedStore,
@@ -71,7 +79,6 @@ use {
         AutoAcceptProofSource, ContactCryptoProvider, ContactRequest, EstablishedContact,
         NewPrivateDocumentEntry, PaymentStarted, PrivateDocumentEntryCreated,
     },
-    dash_sdk::dapi_grpc::platform::v0::ResponseMetadata,
     dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
     dpp::address_funds::OrchardAddress,
     dpp::balances::credits::TokenAmount,
@@ -380,6 +387,19 @@ pub struct PlatformWalletInfo {
     /// [`RewindBarrier`](crate::changeset::core_bridge::RewindBarrier). In
     /// memory only.
     pub rewind_barrier: crate::changeset::core_bridge::RewindBarrier,
+    /// The collateral of every tracked masternode whose registration is
+    /// known: outpoints this wallet locks once it holds the coin, whether the
+    /// coin was here when the collateral became tracked or a transaction
+    /// check brings it in later. A wallet that never holds the coin never
+    /// locks it. In memory only, filled again from the tracked registry on
+    /// load, so the collateral of a masternode the user stops tracking stays
+    /// here until then; see `wallet::outpoint_locks`.
+    pub(crate) tracked_collaterals: BTreeSet<OutPoint>,
+    /// Per asset-lock funding account, the index at or below which no key may
+    /// fund a lock, because the load could not restore the pool that far.
+    /// Restored at load from
+    /// [`ClientWalletStartState::funding_issuance_floors`](crate::changeset::ClientWalletStartState::funding_issuance_floors).
+    pub(crate) funding_issuance_floors: BTreeMap<AccountType, u32>,
 }
 
 /// A platform wallet that combines core UTXO functionality with identity management.
@@ -504,6 +524,11 @@ pub struct PlatformWallet {
     /// handles share them.
     #[cfg(feature = "shielded")]
     private_payment_restores: Arc<std::sync::Mutex<PrivatePaymentRestores>>,
+    /// Test seam: while set, a shielded fund-from-asset-lock proof of this
+    /// wallet (and its clones) fails instead of proving. Per wallet, so a
+    /// test's fault reaches no other test's wallet.
+    #[cfg(all(test, feature = "shielded"))]
+    pub(crate) fail_shield_from_asset_lock_proof: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Refuse an account number of the range reserved for identity accounts in
@@ -676,31 +701,224 @@ impl PlatformWallet {
     // owns both sub-wallets, which is why the composition lives here.
     // -----------------------------------------------------------------
 
-    /// Top up an existing identity's credit balance by spending platform
-    /// address balances, then reconcile the spent addresses' local
-    /// balances and nonces from the proof-attested post-spend
-    /// `AddressInfos`.
+    /// Top up an identity's credit balance by spending platform address
+    /// balances, whoever owns the identity, then reconcile the spent
+    /// addresses' local balances and nonces from the proof-attested
+    /// post-spend `AddressInfos`.
     ///
-    /// See [`IdentityWallet::top_up_from_addresses`] for the identity-side
-    /// semantics. Reconciliation failures are logged inside the seam
-    /// rather than propagated — Platform already accepted the top-up, and
-    /// a later sync reconciles.
+    /// The identity is fetched from Platform and never added to the identity
+    /// manager. When the identity manager holds it (one of this wallet's own
+    /// identities), its cached balance is written back from the proof, so
+    /// the host does not have to decide whether the identity is its own.
+    /// Reconciliation failures are logged inside the seam rather than
+    /// propagated — Platform already accepted the top-up, and a later sync
+    /// reconciles.
     ///
-    /// Returns the identity's new credit balance.
-    pub async fn top_up_from_addresses<S: Signer<PlatformAddress> + Send + Sync>(
+    /// The result stands only when its proof shows every input address at or
+    /// past the nonce this top-up was signed with AND the identity balance
+    /// above the balance the top-up started from, the one in the identity
+    /// fetched from Platform before signing (not the identity manager's
+    /// cached balance). Otherwise the proof does not prove this top-up
+    /// executed: it is reported as `PlatformWalletError::Sdk` holding
+    /// `dash_sdk::Error::StateTransitionResultUnconfirmed` (it may still
+    /// execute, so do not submit it again), and neither the identity balance
+    /// nor the addresses are updated from it. A later sync refreshes those
+    /// balances but does not settle this top-up: the wallet keeps no record
+    /// of it, so an unchanged balance cannot tell a lost broadcast from one
+    /// still pending (a durable pending record is dashpay/platform#4270).
+    /// So is a broadcast an endpoint refused once a dispatch may have reached
+    /// it, an address-nonce refusal included: such a refusal proves nothing,
+    /// so the top-up never reports
+    /// [`PlatformWalletError::AddressNonceMismatch`].
+    ///
+    /// Before anything is signed or broadcast: empty or overflowing funding
+    /// rows are [`PlatformWalletError::InvalidParameter`], an identity
+    /// Platform does not know [`PlatformWalletError::IdentityNotFound`], and
+    /// a failed lookup [`PlatformWalletError::IdentityLookupFailed`].
+    ///
+    /// A wallet removed or re-created since this handle was taken is refused
+    /// with [`PlatformWalletError::WalletRemovedBeforeSend`], with nothing
+    /// fetched, signed or broadcast. The fetch and the signing run outside
+    /// the wallet generation's lifecycle gate, so a removal never waits for
+    /// the host's signer; the gate is taken once the top-up is signed and
+    /// held from a second liveness check through the broadcast, the result
+    /// wait, the balance write-back and the reconciliation, so a removal
+    /// waits for those. A wallet removed while the host signed is refused
+    /// with the same error, nothing broadcast. A caller must not hold the
+    /// gate.
+    ///
+    /// Returns the identity's new credit balance: for a managed identity the
+    /// one the identity manager keeps.
+    pub async fn top_up_identity_from_addresses<S, I>(
         &self,
         identity_id: &Identifier,
-        inputs: BTreeMap<PlatformAddress, Credits>,
+        inputs: I,
         address_signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<Credits, PlatformWalletError> {
-        let (address_infos, new_balance, proof_height) = self
+    ) -> Result<Credits, PlatformWalletError>
+    where
+        S: Signer<PlatformAddress> + Send + Sync,
+        I: IntoIterator<Item = (PlatformAddress, Credits)> + Send,
+    {
+        self.top_up_identity(
+            identity_id,
+            inputs,
+            address_signer,
+            settings,
+            TopUpScope::AnyIdentity,
+        )
+        .await
+    }
+
+    /// Top up an identity the identity manager holds, as
+    /// [`Self::top_up_identity_from_addresses`] does.
+    ///
+    /// Differs only in refusing an identity the identity manager does not
+    /// hold with [`PlatformWalletError::IdentityNotFound`] (after the
+    /// funding rows are checked, before Platform is asked), and in reporting
+    /// Platform returning no identity for it (not yet visible, or lagging)
+    /// as [`PlatformWalletError::IdentityBalanceUnavailable`], retryable
+    /// against an up-to-date node.
+    ///
+    /// Source compatibility: this method used to take one type parameter
+    /// (`top_up_from_addresses::<S>`) and a concrete
+    /// `BTreeMap<PlatformAddress, Credits>`. It now also takes the funding
+    /// rows' type, `I: IntoIterator<Item = (PlatformAddress, Credits)>`. A
+    /// typed map still compiles; a turbofish needs the second argument
+    /// (`top_up_from_addresses::<MySigner, _>`), and a bare `rows.collect()`
+    /// argument no longer has a target type: pass the iterator itself, or
+    /// collect into an explicit `BTreeMap`.
+    ///
+    /// Returns the identity's new credit balance.
+    #[deprecated(
+        note = "use `top_up_identity_from_addresses`, which tops up any identity and writes a \
+                managed identity's balance back"
+    )]
+    pub async fn top_up_from_addresses<S, I>(
+        &self,
+        identity_id: &Identifier,
+        inputs: I,
+        address_signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<Credits, PlatformWalletError>
+    where
+        S: Signer<PlatformAddress> + Send + Sync,
+        I: IntoIterator<Item = (PlatformAddress, Credits)> + Send,
+    {
+        self.top_up_identity(
+            identity_id,
+            inputs,
+            address_signer,
+            settings,
+            TopUpScope::ManagedOnly,
+        )
+        .await
+    }
+
+    /// Top up an identity this wallet does not manage: now
+    /// [`Self::top_up_identity_from_addresses`], which tops up any identity.
+    ///
+    /// The identity is fetched from Platform and never added to the identity
+    /// manager. Should the identity manager hold it after all, its cached
+    /// balance is written back from the proof.
+    ///
+    /// Returns the identity's new credit balance.
+    #[deprecated(
+        note = "use `top_up_identity_from_addresses`, which tops up any identity and writes a \
+                managed identity's balance back"
+    )]
+    pub async fn top_up_external_identity_from_addresses<S, I>(
+        &self,
+        identity_id: &Identifier,
+        inputs: I,
+        address_signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<Credits, PlatformWalletError>
+    where
+        S: Signer<PlatformAddress> + Send + Sync,
+        I: IntoIterator<Item = (PlatformAddress, Credits)> + Send,
+    {
+        self.top_up_identity_from_addresses(identity_id, inputs, address_signer, settings)
+            .await
+    }
+
+    /// [`Self::top_up_identity_from_addresses`], accepting the identities
+    /// `scope` names.
+    async fn top_up_identity<S, I>(
+        &self,
+        identity_id: &Identifier,
+        inputs: I,
+        address_signer: &S,
+        settings: Option<PutSettings>,
+        scope: TopUpScope,
+    ) -> Result<Credits, PlatformWalletError>
+    where
+        S: Signer<PlatformAddress> + Send + Sync,
+        I: IntoIterator<Item = (PlatformAddress, Credits)> + Send,
+    {
+        self.top_up_identity_with(
+            identity_id,
+            self.identity.sign_top_up_from_addresses(
+                identity_id,
+                inputs,
+                address_signer,
+                settings,
+                scope,
+            ),
+            |signed| self.identity.send_signed_top_up(signed),
+        )
+        .await
+    }
+
+    /// An address top-up of `identity_id` around its two steps, neither
+    /// started: `sign` (build and sign, where the host's signer may prompt)
+    /// and `send` (broadcast and result wait).
+    ///
+    /// A handle no longer current is refused before `sign` runs. `sign` runs
+    /// outside the lifecycle gate, as [`WalletGeneration::teardown_guard`]
+    /// requires of a step awaiting an external signer: an open signing
+    /// prompt, or a signer that awaits this wallet's removal, never holds a
+    /// removal back. The gate is then taken and the liveness checked again
+    /// under it, refusing a wallet removed or re-created while the host
+    /// signed with nothing sent, and held through `send` and the bookkeeping
+    /// of a confirmed result: the balance of an identity the identity
+    /// manager holds written back
+    /// ([`IdentityWallet::record_top_up_balance`]), and the spent addresses
+    /// reconciled at the proof's height (`AddressFunds::as_of_height`, so the
+    /// sync's delta replay never re-applies this transition's ops on top of
+    /// them). A seam so a test can hand in a confirmed result the mock SDK
+    /// cannot prove.
+    ///
+    /// [`WalletGeneration::teardown_guard`]:
+    /// crate::wallet::core::WalletGeneration::teardown_guard
+    pub(crate) async fn top_up_identity_with<T, SendFut>(
+        &self,
+        identity_id: &Identifier,
+        sign: impl Future<Output = Result<T, PlatformWalletError>>,
+        send: impl FnOnce(T) -> SendFut,
+    ) -> Result<Credits, PlatformWalletError>
+    where
+        SendFut:
+            Future<Output = Result<(AddressInfos, Credits, ResponseMetadata), PlatformWalletError>>,
+    {
+        let removed = || PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id));
+        if !self.core().is_current_generation().await {
+            return Err(removed());
+        }
+        // Nothing reached the network before `send`: an error building or
+        // signing the top-up (a short input, an oversized transition) is a
+        // refusal before dispatch, keeping its diagnostic.
+        let signed = sign.await.map_err(PlatformWalletError::before_dispatch)?;
+        let lifecycle = self.core().generation_payment_guard().await;
+        if !self.core().is_current_generation().await {
+            return Err(removed());
+        }
+        let (address_infos, new_balance, metadata) = send(signed).await?;
+        let proof_height = metadata.height;
+        let new_balance = self
             .identity
-            .top_up_from_addresses(identity_id, inputs, address_signer, settings)
-            .await?;
-        // The reconciled absolutes are pinned at the proof's block height
-        // (`AddressFunds::as_of_height`), so the sync's delta replay can
-        // never re-apply this transition's on-chain ops on top of them.
+            .record_top_up_balance(identity_id, new_balance, metadata, &lifecycle)
+            .await;
         self.platform
             .reconcile_address_infos(&address_infos, proof_height, "identity top-up")
             .await;
@@ -951,6 +1169,8 @@ impl PlatformWallet {
             shielded_binding: Arc::default(),
             #[cfg(feature = "shielded")]
             private_payment_restores: Arc::default(),
+            #[cfg(all(test, feature = "shielded"))]
+            fail_shield_from_asset_lock_proof: Arc::default(),
         }
     }
 
@@ -1422,7 +1642,7 @@ impl PlatformWallet {
         // and watermark. A re-bind racing an in-flight sync pass
         // therefore cannot wipe the pass's results (an
         // unregister-then-register cycle here would purge the whole
-        // wallet behind the pass's store lock and then restore a
+        // wallet — superseding the pass — and then restore a
         // pre-pass snapshot — the "note discovered by sync is
         // unspendable until app restart" / "every pass rescans from
         // 0" failure). Registration also runs BEFORE the restore so
@@ -2173,6 +2393,15 @@ impl PlatformWallet {
     /// holds them until it returns, and takes the wallet's shielded
     /// configuration lock for its binding check, so a caller must hold none
     /// of them: a removal or a Clear queued in between would deadlock it.
+    ///
+    /// A refusal of the recipient, the amount or the note reservation is
+    /// `NotSent`. One whose variant is otherwise classed possibly sent (a zero
+    /// amount, an invalid recipient) arrives wrapped in
+    /// [`PlatformWalletError::RefusedBeforeDispatch`]: match the diagnostic
+    /// on [`PlatformWalletError::dispatched_source`], and read delivery and
+    /// retry from the outer error. A later failure keeps its own class, even
+    /// one before the build: a failed recorded-anchor fetch is an SDK error,
+    /// classed possibly sent.
     #[cfg(feature = "shielded")]
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_transfer_to<P: dpp::shielded::builder::OrchardProver>(
@@ -2184,6 +2413,96 @@ impl PlatformWallet {
         amount: u64,
         memo: [u8; 36],
         prover: P,
+    ) -> Result<(), PlatformWalletError> {
+        self.shielded_transfer_to_with_plan(
+            coordinator,
+            seed,
+            account,
+            recipient_raw_43,
+            amount,
+            memo,
+            prover,
+            None,
+        )
+        .await
+    }
+
+    /// Plan a shielded spend of `kind` from `account`'s notes: the notes the
+    /// spend would select now, their exact fee, the amount and what leaves the
+    /// pool. Nothing is reserved. Pass the plan's
+    /// [`digest`](super::shielded::note_selection::ShieldedSpendPlan::digest)
+    /// to the spend's `_with_plan` variant (for example
+    /// [`shielded_transfer_to_with_plan`](Self::shielded_transfer_to_with_plan))
+    /// to run exactly that selection, or have it refused with
+    /// [`PlatformWalletError::ShieldedPlanChanged`] when the notes moved.
+    ///
+    /// Planning only reads the notes: it reserves, signs and sends nothing, so
+    /// every failure is `NotSent`. One whose variant is otherwise classed
+    /// possibly sent (a zero amount, a spend kind not active at this protocol
+    /// version) arrives wrapped in [`PlatformWalletError::RefusedBeforeDispatch`]:
+    /// match the diagnostic on [`PlatformWalletError::dispatched_source`], and
+    /// read delivery and retry from the outer error.
+    #[cfg(feature = "shielded")]
+    pub async fn shielded_plan_spend(
+        &self,
+        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
+        account: u32,
+        kind: super::shielded::note_selection::ShieldedSpendKind,
+        amount: super::shielded::note_selection::ShieldedSpendAmount,
+    ) -> Result<super::shielded::note_selection::ShieldedSpendPlan, PlatformWalletError> {
+        self.shielded_plan_spend_inner(coordinator, account, kind, amount)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)
+    }
+
+    #[cfg(feature = "shielded")]
+    async fn shielded_plan_spend_inner(
+        &self,
+        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
+        account: u32,
+        kind: super::shielded::note_selection::ShieldedSpendKind,
+        amount: super::shielded::note_selection::ShieldedSpendAmount,
+    ) -> Result<super::shielded::note_selection::ShieldedSpendPlan, PlatformWalletError> {
+        let bound = self
+            .shielded_keys
+            .read()
+            .await
+            .as_ref()
+            .ok_or(PlatformWalletError::ShieldedNotBound)?
+            .contains_key(&account);
+        if !bound {
+            return Err(PlatformWalletError::ShieldedKeyDerivation(format!(
+                "shielded account {account} not bound"
+            )));
+        }
+        super::shielded::operations::plan_spend(
+            &self.sdk,
+            coordinator.store(),
+            self.wallet_id,
+            account,
+            kind,
+            amount,
+        )
+        .await
+    }
+
+    /// [`shielded_transfer_to`](Self::shielded_transfer_to) against a plan
+    /// from [`shielded_plan_spend`](Self::shielded_plan_spend): with
+    /// `expected_plan`, a selection that no longer matches it is refused with
+    /// [`PlatformWalletError::ShieldedPlanChanged`] before anything is
+    /// reserved or built.
+    #[cfg(feature = "shielded")]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn shielded_transfer_to_with_plan<P: dpp::shielded::builder::OrchardProver>(
+        &self,
+        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
+        seed: &[u8],
+        account: u32,
+        recipient_raw_43: &[u8; 43],
+        amount: u64,
+        memo: [u8; 36],
+        prover: P,
+        expected_plan: Option<&[u8; 32]>,
     ) -> Result<(), PlatformWalletError> {
         // Held until the transfer has settled: a removal of the wallet waits
         // for it and a Clear does not purge the store under it.
@@ -2197,6 +2516,7 @@ impl PlatformWallet {
             amount,
             memo,
             prover,
+            expected_plan,
             || async { Ok(()) },
         )
         .await
@@ -2222,6 +2542,7 @@ impl PlatformWallet {
         amount: u64,
         memo: [u8; 36],
         prover: P,
+        expected_plan: Option<&[u8; 32]>,
         once_claimed: C,
     ) -> Result<(), PlatformWalletError>
     where
@@ -2232,14 +2553,17 @@ impl PlatformWallet {
         let recipient = Option::<grovedb_commitment_tree::PaymentAddress>::from(
             grovedb_commitment_tree::PaymentAddress::from_raw_address_bytes(recipient_raw_43),
         )
+        // Refused before anything is built or sent.
         .ok_or_else(|| {
             PlatformWalletError::ShieldedBuildError(
                 "invalid Orchard payment address bytes".to_string(),
             )
+            .before_dispatch()
         })?;
         super::shielded::operations::transfer_once_claimed(
             &self.sdk,
             coordinator.store(),
+            coordinator.anchor_cache(),
             Some(&self.persister),
             self.wallet_id,
             keyset,
@@ -2248,6 +2572,7 @@ impl PlatformWallet {
             amount,
             memo,
             &prover,
+            expected_plan,
             once_claimed,
         )
         .await
@@ -2281,6 +2606,34 @@ impl PlatformWallet {
         amount: u64,
         prover: P,
     ) -> Result<(), PlatformWalletError> {
+        self.shielded_unshield_to_with_plan(
+            coordinator,
+            seed,
+            account,
+            to_platform_addr_bech32m,
+            amount,
+            prover,
+            None,
+        )
+        .await
+    }
+
+    /// [`shielded_unshield_to`](Self::shielded_unshield_to) against a plan,
+    /// refused as
+    /// [`shielded_transfer_to_with_plan`](Self::shielded_transfer_to_with_plan)
+    /// is when it moved.
+    #[cfg(feature = "shielded")]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn shielded_unshield_to_with_plan<P: dpp::shielded::builder::OrchardProver>(
+        &self,
+        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
+        seed: &[u8],
+        account: u32,
+        to_platform_addr_bech32m: &str,
+        amount: u64,
+        prover: P,
+        expected_plan: Option<&[u8; 32]>,
+    ) -> Result<(), PlatformWalletError> {
         // Held until the unshield has settled, as the transfer holds it.
         let _admission = self.admit_shielded_spend(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
@@ -2291,9 +2644,10 @@ impl PlatformWallet {
             .map_err(|e| {
                 PlatformWalletError::ShieldedBuildError(format!("invalid platform address: {e}"))
             })?;
-        super::shielded::operations::unshield(
+        super::shielded::operations::unshield_with_plan(
             &self.sdk,
             coordinator.store(),
+            coordinator.anchor_cache(),
             Some(&self.persister),
             self.wallet_id,
             &keyset,
@@ -2301,6 +2655,7 @@ impl PlatformWallet {
             &to,
             amount,
             &prover,
+            expected_plan,
         )
         .await
     }
@@ -2332,6 +2687,36 @@ impl PlatformWallet {
         amount: u64,
         prover: P,
     ) -> Result<Option<Credits>, PlatformWalletError> {
+        self.shielded_identity_top_up_from_pool_with_plan(
+            coordinator,
+            seed,
+            account,
+            identity_id,
+            amount,
+            prover,
+            None,
+        )
+        .await
+    }
+
+    /// [`shielded_identity_top_up_from_pool`](Self::shielded_identity_top_up_from_pool)
+    /// against a plan, refused as
+    /// [`shielded_transfer_to_with_plan`](Self::shielded_transfer_to_with_plan)
+    /// is when it moved.
+    #[cfg(feature = "shielded")]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn shielded_identity_top_up_from_pool_with_plan<
+        P: dpp::shielded::builder::OrchardProver,
+    >(
+        &self,
+        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
+        seed: &[u8],
+        account: u32,
+        identity_id: &Identifier,
+        amount: u64,
+        prover: P,
+        expected_plan: Option<&[u8; 32]>,
+    ) -> Result<Option<Credits>, PlatformWalletError> {
         // A zero amount must not queue behind a long-running shielded operation.
         ensure_positive_amount(amount)?;
 
@@ -2352,6 +2737,7 @@ impl PlatformWallet {
             super::shielded::operations::identity_top_up_from_pool_with_metadata(
                 &self.sdk,
                 coordinator.store(),
+                coordinator.anchor_cache(),
                 Some(&self.persister),
                 self.wallet_id,
                 &keyset,
@@ -2359,6 +2745,7 @@ impl PlatformWallet {
                 *identity_id,
                 amount,
                 &prover,
+                expected_plan,
             )
             .await?;
 
@@ -2545,6 +2932,99 @@ impl PlatformWallet {
             token_contract_position,
             *recipient_id,
             amount,
+            &prover,
+        )
+        .await
+    }
+
+    /// Move `amount` of `identity_id`'s balance of the token at
+    /// `token_contract_position` of `data_contract_id` into the token's
+    /// shielded pool (`TokenTransition::Shield`), as one note to
+    /// `shielded_account`'s default Orchard address. `identity_id` must be an
+    /// identity this wallet manages; `signer` signs with its AUTHENTICATION
+    /// key at CRITICAL level, as its other token transitions do, and the
+    /// identity pays the fee in credits. No seed is needed: the note is
+    /// addressed with the account's viewing keys.
+    ///
+    /// Returns the identity's token balance the result proof shows. That
+    /// proof does not show the shield executed, so the note appears once a
+    /// shielded sync finds it; the manager's
+    /// [`ShieldedTokenPurchaser::shield_from_identity`](crate::manager::shielded_token_purchase::ShieldedTokenPurchaser::shield_from_identity)
+    /// requests that sync. A shield whose outcome is unknown
+    /// ([`PlatformWalletError::ShieldedSpendUnconfirmed`]) is settled by the
+    /// next shield of the same token from the same identity. While the
+    /// outcome is still unknown, that one is built on the same nonce, so at
+    /// most one of the two lands, or refused with
+    /// [`PlatformWalletError::ShieldedIdentityDebitPending`] until a sync has
+    /// looked for the first. Once a sync has found the first shield's note,
+    /// the next call is a new shield that moves `amount` again: read the
+    /// balances after the sync before offering it.
+    ///
+    /// Everything before the operation's own steps (admission, the account's
+    /// keys, the signing key) is refused as not sent.
+    ///
+    /// Admitted for its whole run and one at a time on a wallet, as
+    /// [`Self::shielded_shield_from_identity`] is: the identity contract
+    /// nonce is read inside the operation, and two builds would race it. A
+    /// caller must hold neither the wallet generation's lifecycle gate nor
+    /// `coordinator`'s operation admission.
+    #[cfg(feature = "shielded")]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn shielded_token_shield_from_identity<S, P>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        shielded_account: u32,
+        identity_id: &Identifier,
+        data_contract_id: &Identifier,
+        token_contract_position: TokenContractPosition,
+        amount: TokenAmount,
+        signer: &S,
+        prover: P,
+    ) -> Result<TokenAmount, PlatformWalletError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        P: OrchardProver,
+    {
+        let (_admission, _shield_guard) =
+            self.admit_single_flight_shielded_spend(coordinator).await?;
+        let keys = {
+            let guard = self.shielded_keys.read().await;
+            guard
+                .as_ref()
+                .ok_or(PlatformWalletError::ShieldedNotBound)?
+                .get(&shielded_account)
+                .ok_or_else(|| {
+                    PlatformWalletError::ShieldedKeyDerivation(format!(
+                        "shielded account {shielded_account} not bound"
+                    ))
+                })?
+                .clone()
+        };
+        // A wallet or key that is missing is found before anything is built:
+        // those variants alone do not say so.
+        let signing_key = self
+            .identity()
+            .token_resolve_signing_key(
+                identity_id,
+                *data_contract_id,
+                token_contract_position,
+                signer,
+            )
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        token_shield_from_identity(
+            &self.sdk,
+            coordinator.store(),
+            &TokenPoolDepositor {
+                wallet_id: self.wallet_id,
+                identity_id: *identity_id,
+                data_contract_id: *data_contract_id,
+                token_contract_position,
+            },
+            &keys,
+            &signing_key,
+            amount,
+            signer,
             &prover,
         )
         .await
@@ -3116,6 +3596,36 @@ impl PlatformWallet {
         core_fee_per_byte: u32,
         prover: P,
     ) -> Result<(), PlatformWalletError> {
+        self.shielded_withdraw_to_with_plan(
+            coordinator,
+            seed,
+            account,
+            to_core_address,
+            amount,
+            core_fee_per_byte,
+            prover,
+            None,
+        )
+        .await
+    }
+
+    /// [`shielded_withdraw_to`](Self::shielded_withdraw_to) against a plan,
+    /// refused as
+    /// [`shielded_transfer_to_with_plan`](Self::shielded_transfer_to_with_plan)
+    /// is when it moved.
+    #[cfg(feature = "shielded")]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn shielded_withdraw_to_with_plan<P: dpp::shielded::builder::OrchardProver>(
+        &self,
+        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
+        seed: &[u8],
+        account: u32,
+        to_core_address: &str,
+        amount: u64,
+        core_fee_per_byte: u32,
+        prover: P,
+        expected_plan: Option<&[u8; 32]>,
+    ) -> Result<(), PlatformWalletError> {
         // Held until the withdrawal has settled, as the transfer holds it.
         let _admission = self.admit_shielded_spend(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
@@ -3131,9 +3641,10 @@ impl PlatformWallet {
                     "core address network mismatch: {e}"
                 ))
             })?;
-        super::shielded::operations::withdraw(
+        super::shielded::operations::withdraw_with_plan(
             &self.sdk,
             coordinator.store(),
+            coordinator.anchor_cache(),
             Some(&self.persister),
             self.wallet_id,
             &keyset,
@@ -3142,6 +3653,7 @@ impl PlatformWallet {
             amount,
             core_fee_per_byte,
             &prover,
+            expected_plan,
         )
         .await
     }
@@ -3163,7 +3675,8 @@ impl PlatformWallet {
     /// there (mirroring `register_from_addresses`) so the host persister emits the
     /// `IdentityChangeSet` / `IdentityKeysChangeSet` that creates the app's identity row. A failed
     /// registration after a successful broadcast is logged and swallowed — the identity already
-    /// exists on chain, so the next sync heals the local row. Returns the new identity's id.
+    /// exists on chain, and an identity discovery scan finds it again (a routine sync does not;
+    /// see `IdentityManager::record_new_identity`). Returns the new identity's id.
     ///
     /// Admitted for its whole run: a handle to a wallet removed, or
     /// re-created under the same id, since it was taken is refused with
@@ -3211,6 +3724,7 @@ impl PlatformWallet {
             super::shielded::operations::identity_create_from_shielded_pool(
                 &self.sdk,
                 coordinator.store(),
+                coordinator.anchor_cache(),
                 Some(&self.persister),
                 self.wallet_id,
                 &keyset,
@@ -3227,33 +3741,27 @@ impl PlatformWallet {
         // Register the proof-verified identity in the local manager at its HD slot, exactly like
         // `register_from_addresses`' Step 3 — this drives the host persister's
         // `IdentityChangeSet` / `IdentityKeysChangeSet` emit so the app's identity row is created.
-        // The broadcast already succeeded; a registration failure here (e.g. the slot is already
-        // occupied locally) is logged and swallowed rather than surfaced as an error, since the
-        // identity exists on chain and the next sync heals the local view.
+        // The broadcast already succeeded; a registration failure here (the id is already held
+        // locally, or the store fails; an occupied slot is not detected) is logged and swallowed
+        // rather than surfaced as an error, since the identity exists on chain. A routine sync
+        // does not restore a missed one; see `IdentityManager::record_new_identity`.
         {
             let mut wm = self.wallet_manager.write().await;
             match wm.get_wallet_info_mut(&self.wallet_id) {
-                Some(info) => {
-                    if let Err(e) = info.identity_manager.add_identity(
-                        identity,
-                        identity_index,
-                        self.wallet_id,
-                        &self.persister,
-                    ) {
-                        tracing::warn!(
-                            identity_index,
-                            error = %e,
-                            "IdentityCreateFromShieldedPool broadcast succeeded but registering the \
-                             identity in the local manager failed; the on-chain identity exists and \
-                             the next sync will heal the local row"
-                        );
-                    }
-                }
+                Some(info) => info.identity_manager.record_new_identity(
+                    identity,
+                    identity_index,
+                    self.wallet_id,
+                    NewIdentityKeyOrigin::Unrecorded,
+                    "shielded_identity_create_from_pool",
+                    &self.persister,
+                ),
                 None => {
                     tracing::warn!(
                         identity_index,
                         "IdentityCreateFromShieldedPool broadcast succeeded but the wallet info was \
-                         not found in the manager; skipping local registration (heals on next sync)"
+                         not found in the manager; skipping local registration (an identity \
+                         discovery scan adds it)"
                     );
                 }
             }
@@ -3271,9 +3779,13 @@ impl PlatformWallet {
         let wallet_info = wallet_manager
             .get_wallet_info(&self.wallet_id)
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
-        let account = wallet_info
-            .core_wallet
-            .platform_payment_managed_account_at_index(payment_account)
+        let account = ChildIndex::new(payment_account)
+            .ok()
+            .and_then(|index| {
+                wallet_info
+                    .core_wallet
+                    .platform_payment_managed_account_at_index(index)
+            })
             .ok_or_else(|| {
                 PlatformWalletError::AddressOperation(format!(
                     "no platform payment account at index {payment_account}"
@@ -3289,7 +3801,7 @@ impl PlatformWallet {
         let candidate_addresses = merge_platform_payment_candidate_addresses(
             account
                 .addresses
-                .addresses
+                .addresses()
                 .values()
                 .filter_map(|address_info| {
                     PlatformP2PKHAddress::from_address(&address_info.address).ok()
@@ -3937,6 +4449,8 @@ impl Clone for PlatformWallet {
             shielded_binding: self.shielded_binding.clone(),
             #[cfg(feature = "shielded")]
             private_payment_restores: self.private_payment_restores.clone(),
+            #[cfg(all(test, feature = "shielded"))]
+            fail_shield_from_asset_lock_proof: self.fail_shield_from_asset_lock_proof.clone(),
         }
     }
 }
@@ -4062,6 +4576,15 @@ impl<'a> WalletStateReadGuard<'a> {
         self.guard
             .get_wallet(&self.wallet_id)
             .expect("wallet exists in guard")
+    }
+
+    /// Fallible form of [`wallet`](Self::wallet): `None` when the wallet
+    /// was removed from the manager after this guard's `PlatformWallet`
+    /// handle was resolved. Paths reachable from the FFI while the host
+    /// concurrently deletes the wallet must use this — the panicking
+    /// accessor would abort at the non-unwinding C boundary.
+    pub fn try_wallet(&self) -> Option<&Wallet> {
+        self.guard.get_wallet(&self.wallet_id)
     }
 }
 
@@ -4838,6 +5361,7 @@ mod private_contact_request_redrive_tests {
             attempts: 0,
             identity_nonce_finalized: false,
             identity_user_abandoned: false,
+            spend_context: None,
             anchor_height: None,
         }
     }

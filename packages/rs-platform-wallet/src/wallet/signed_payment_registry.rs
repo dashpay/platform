@@ -2,11 +2,14 @@
 //! lifecycle (BIP70 / BIP270 "sign now, submit on merchant ack").
 //!
 //! The regular send path
-//! ([`CoreWallet::broadcast_transaction_releasing_reservation`](crate::CoreWallet::broadcast_transaction_releasing_reservation))
-//! builds, signs, and broadcasts in one uninterrupted step. BIP70-style flows
-//! must split that: sign now (reserving the funding UTXOs), hand the raw bytes
-//! to a merchant server, and broadcast **only** once the server acks — or
-//! release the reservation if it nacks / the user abandons.
+//! ([`CoreWallet::finalize_transaction`](crate::CoreWallet::finalize_transaction)
+//! then
+//! [`CoreWallet::broadcast_finalized_transaction`](crate::CoreWallet::broadcast_finalized_transaction))
+//! builds and signs in one call and broadcasts in the next, with nothing in
+//! between. BIP70-style flows must put a wait there: sign now (reserving the
+//! funding UTXOs), hand the raw bytes to a merchant server, and broadcast
+//! **only** once the server acks — or release the reservation if it nacks /
+//! the user abandons.
 //!
 //! `TransactionBuilder::build_signed` already reserves the selected UTXOs in the
 //! funding account's `ReservationSet` and leaves the reservation held on
@@ -83,7 +86,7 @@ use crate::wallet::core::{CoreWallet, SignedCoreTransaction};
 // transaction handle path (`broadcast_finalized_transaction`), so both surfaces
 // measure a reservation's lifetime against key-wallet's TTL with one number.
 use crate::wallet::reservations::reservation_expired;
-use crate::PlatformWalletError;
+use crate::{PaymentDelivery, PlatformWalletError};
 
 /// Opaque handle to a registered, signed-but-unsent payment. Minted by
 /// [`SignedPaymentRegistry::register`]; consumed by
@@ -176,6 +179,45 @@ pub enum SignedPaymentError {
     /// on the network" signal).
     #[error(transparent)]
     Broadcast(#[from] PlatformWalletError),
+}
+
+impl SignedPaymentError {
+    /// Whether the payment behind the token may have left the wallet, decided
+    /// here as [`PlatformWalletError::payment_delivery`] decides it for a
+    /// wallet error, so the FFI copies it instead of choosing one.
+    pub fn payment_delivery(&self) -> PaymentDelivery {
+        match self {
+            // Unknown, already broadcast or already released: the registry
+            // cannot tell which, and an earlier broadcast of this token may
+            // have sent the payment.
+            Self::StaleToken(_) => PaymentDelivery::MaybeSent,
+            // The entry stays in the registry for the generation it was minted
+            // against; this call sent nothing.
+            Self::WalletMismatch(_) => PaymentDelivery::NotSent,
+            Self::WalletRemoved(token) => {
+                PlatformWalletError::WalletRemovedBeforeSend(token.to_string()).payment_delivery()
+            }
+            Self::StaleReservationToken(_) => {
+                PlatformWalletError::StaleReservation.payment_delivery()
+            }
+            Self::Broadcast(error) => error.payment_delivery(),
+        }
+    }
+
+    /// Whether a host may run the failed broadcast again, decided here as
+    /// [`PlatformWalletError::is_retryable`] decides it. Never for a token
+    /// refusal: running the same token again meets the same refusal (the
+    /// token is gone, bound to another generation, or past its lifetime).
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Self::StaleToken(_) | Self::WalletMismatch(_) => false,
+            Self::WalletRemoved(token) => {
+                PlatformWalletError::WalletRemovedBeforeSend(token.to_string()).is_retryable()
+            }
+            Self::StaleReservationToken(_) => PlatformWalletError::StaleReservation.is_retryable(),
+            Self::Broadcast(error) => error.is_retryable(),
+        }
+    }
 }
 
 /// The wallet handed to [`SignedPaymentRegistry::register`] is **not** the
@@ -626,9 +668,11 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
+    use crate::wallet::core::core_transaction_builder;
     use async_trait::async_trait;
     use dashcore::{Address as DashAddress, Network, Transaction, Txid};
     use key_wallet::account::account_type::StandardAccountType;
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
     use key_wallet::signer::Signer;
     use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
@@ -646,6 +690,32 @@ mod tests {
     use crate::wallet::core::{CoreWallet, SignedCoreTransaction};
     use crate::wallet::reservations::RESERVATION_MAX_AGE_BLOCKS;
     use crate::PlatformWalletError;
+
+    /// Each token refusal carries the wallet's class: a token the registry no
+    /// longer holds may have been broadcast already (`MaybeSent`); the other
+    /// refusals sent nothing. None is retryable, and a broadcast failure keeps
+    /// its wallet error's class.
+    #[test]
+    fn should_class_each_token_refusal_by_what_it_proves_was_sent() {
+        use crate::PaymentDelivery::{MaybeSent, NotSent};
+
+        let token = ReservationToken(7);
+        for (error, delivery) in [
+            (SignedPaymentError::StaleToken(token), MaybeSent),
+            (SignedPaymentError::WalletMismatch(token), NotSent),
+            (SignedPaymentError::WalletRemoved(token), NotSent),
+            (SignedPaymentError::StaleReservationToken(token), NotSent),
+        ] {
+            assert_eq!(error.payment_delivery(), delivery, "{error:?}");
+            assert!(!error.is_retryable(), "{error:?}");
+        }
+
+        let unconfirmed = SignedPaymentError::Broadcast(
+            PlatformWalletError::TransactionBroadcastUnconfirmed("timeout".into()),
+        );
+        assert_eq!(unconfirmed.payment_delivery(), MaybeSent);
+        assert!(!unconfirmed.is_retryable());
+    }
 
     /// The [`AccountTypePreference`] a `build_signed_tx` funding account maps to
     /// — the registry now retains the full account handle (CoinJoin included),
@@ -750,6 +820,8 @@ mod tests {
         outputs: &[(DashAddress, u64)],
         signer: &S,
     ) -> Result<SignedCoreTransaction, PlatformWalletError> {
+        let account_index =
+            ChildIndex::new(account_index).expect("test account index is a valid child index");
         let mut wm = core.wallet_manager.write().await;
         let (wallet, info) = wm
             .get_wallet_and_info_mut(&core.wallet_id())
@@ -785,7 +857,7 @@ mod tests {
                     .expect("bip32 account"),
             ),
         };
-        let mut builder = TransactionBuilder::new()
+        let mut builder = core_transaction_builder()
             .set_current_height(current_height)
             .set_selection_strategy(SelectionStrategy::LargestFirst)
             .add_funding(managed_account, account);
@@ -912,7 +984,7 @@ mod tests {
     async fn coinjoin_funded_release_frees_the_reservation_immediately() {
         // A CoinJoin sweep of the funded account to a single recipient.
         fn sweep_builder(recipient: &DashAddress) -> TransactionBuilder {
-            TransactionBuilder::new()
+            core_transaction_builder()
                 .set_selection_strategy(SelectionStrategy::All)
                 .add_output(recipient, 1_000_000)
         }
@@ -1795,7 +1867,7 @@ mod tests {
     /// like the production send path.
     fn payment_builder(outputs: &[(DashAddress, u64)]) -> TransactionBuilder {
         let mut builder =
-            TransactionBuilder::new().set_selection_strategy(SelectionStrategy::LargestFirst);
+            core_transaction_builder().set_selection_strategy(SelectionStrategy::LargestFirst);
         for (addr, amount) in outputs {
             builder = builder.add_output(addr, *amount);
         }
@@ -1816,7 +1888,7 @@ mod tests {
         info.core_wallet
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("bip44 managed account")
             .release_reservation(tx);
     }

@@ -19,12 +19,20 @@ use std::os::raw::c_char;
 ///
 /// `address_type` mirrors the [`PlatformAddress`] variant discriminant
 /// (`0 = P2pkh`, `1 = P2sh`) and is preserved faithfully by the
-/// [`From<PlatformAddress>`] direction. The **reverse** direction
+/// [`TryFrom<PlatformAddress>`] direction, which fails for `P2pqkh` and `P2pqsh`. The **reverse** direction
 /// ([`TryFrom<PlatformAddressFFI>`]) used by the platform-address
 /// transfer/withdraw entry points (`parse_outputs`,
 /// `parse_explicit_inputs`, `parse_explicit_inputs_with_nonces`) accepts
 /// `0` (P2PKH) **only** — see that impl for why. Callers driving those
 /// entry points must pass `address_type = 0`.
+///
+/// ## Not a destination from protocol version 16
+///
+/// The 20-byte `hash` holds a P2PKH or P2SH address only, and from protocol
+/// version 16 neither may be credited. An entry point that pays to a
+/// `PlatformAddressFFI` therefore pays to no address that version accepts;
+/// pay through the `*_typed` entry points instead, which take a
+/// [`PlatformAddressDestinationFFI`] of any address type.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct PlatformAddressFFI {
@@ -32,27 +40,39 @@ pub struct PlatformAddressFFI {
     ///
     /// NOTE: the platform-address transfer/withdraw surface only honors
     /// `0` on the way **in** (see [`TryFrom<PlatformAddressFFI>`]); `1`
-    /// round-trips out of [`From<PlatformAddress>`] but is rejected if
+    /// round-trips out of [`TryFrom<PlatformAddress>`] but is rejected if
     /// fed back into a transfer/withdraw input or output.
     pub address_type: u8,
     /// 20-byte hash
     pub hash: [u8; 20],
 }
 
-impl From<PlatformAddress> for PlatformAddressFFI {
-    fn from(addr: PlatformAddress) -> Self {
+impl TryFrom<PlatformAddress> for PlatformAddressFFI {
+    type Error = &'static str;
+    /// Fails for a `P2pqkh` or `P2pqsh` address: its 32-byte hash does not
+    /// fit the 20-byte `hash` field, and it has no `address_type` here.
+    fn try_from(addr: PlatformAddress) -> Result<Self, Self::Error> {
         match addr {
-            PlatformAddress::P2pkh(hash) => Self {
+            PlatformAddress::P2pkh(hash) => Ok(Self {
                 address_type: 0,
                 hash,
-            },
-            PlatformAddress::P2sh(hash) => Self {
+            }),
+            PlatformAddress::P2sh(hash) => Ok(Self {
                 address_type: 1,
                 hash,
-            },
+            }),
+            PlatformAddress::P2pqkh(_) | PlatformAddress::P2pqsh(_) => {
+                Err(POST_QUANTUM_ADDRESS_NOT_REPRESENTABLE)
+            }
         }
     }
 }
+
+/// The error for a `P2pqkh` or `P2pqsh` address that reaches a
+/// `PlatformAddressFFI`.
+pub const POST_QUANTUM_ADDRESS_NOT_REPRESENTABLE: &str =
+    "post-quantum platform addresses (P2PQKH or P2PQSH) are not supported by this FFI yet: \
+     PlatformAddressFFI carries a 20-byte hash";
 
 impl TryFrom<PlatformAddressFFI> for PlatformAddress {
     type Error = &'static str;
@@ -255,6 +275,10 @@ pub struct AddressBalanceEntryFFI {
 /// behaviour, so Swift/Kotlin callers that send the same address twice
 /// get a deterministic `Err`.
 ///
+/// Accepts P2PKH destinations only (see [`PlatformAddressFFI`]), so from
+/// protocol version 16 no destination it yields may be credited;
+/// [`parse_destination_credits`] is the parser of the typed entry points.
+///
 /// # Safety
 /// `ptr` must point to `count` valid elements.
 pub unsafe fn parse_outputs(
@@ -272,6 +296,153 @@ pub unsafe fn parse_outputs(
                 return Err("Duplicate output address");
             }
             map.insert(addr, entry.balance);
+        }
+    }
+    Ok(map)
+}
+
+// ---------------------------------------------------------------------------
+// Typed destinations: a Platform address of any type to pay
+// ---------------------------------------------------------------------------
+
+/// A Platform address to pay, carried whole as its storage bytes: the type
+/// byte followed by the hash, as `PlatformAddress::to_bytes` writes them.
+/// That is 21 bytes for a P2PKH (`0x00`) or P2SH (`0x01`) address and 33 for
+/// a P2PQKH (`0x02`) or P2PQSH (`0x03`) one. It is not the bech32m payload,
+/// whose type bytes differ (`0xb0`, `0x80`, `0x00`, `0xd8`).
+///
+/// [`PlatformAddressFFI`] holds a 20-byte hash and so no post-quantum
+/// address; this names an address of every type and is the destination of
+/// the `*_typed` entry points. Rust decodes it with
+/// `PlatformAddress::from_bytes_exact`, refusing a null pointer, a zero
+/// length, an unknown type byte, and a length other than the one the type
+/// byte names. Whether an address of the decoded type may be credited is
+/// decided after that by the wallet and the protocol (from protocol version
+/// 16 a P2PKH or P2SH address may not be), never by the caller.
+///
+/// The bytes are borrowed for the duration of the call only.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct PlatformAddressDestinationFFI {
+    /// The storage bytes, read for `len` bytes during the call.
+    pub bytes: *const u8,
+    /// How many bytes `bytes` points to.
+    pub len: usize,
+}
+
+impl PlatformAddressDestinationFFI {
+    /// The address these storage bytes name.
+    ///
+    /// # Safety
+    /// `bytes` must be null or point to `len` readable bytes.
+    pub unsafe fn to_platform_address(&self) -> Result<PlatformAddress, String> {
+        decode_platform_address_destination(self.bytes, self.len)
+    }
+}
+
+/// Decode a destination given as storage bytes at `bytes` for `len` bytes
+/// (see [`PlatformAddressDestinationFFI`]). Shared by the destination struct
+/// and the entry points that take one destination as a pointer and a length.
+///
+/// # Safety
+/// `bytes` must be null or point to `len` readable bytes.
+pub unsafe fn decode_platform_address_destination(
+    bytes: *const u8,
+    len: usize,
+) -> Result<PlatformAddress, String> {
+    if bytes.is_null() || len == 0 {
+        return Err("platform address is missing (null pointer or zero length)".to_string());
+    }
+    PlatformAddress::from_bytes_exact(std::slice::from_raw_parts(bytes, len))
+        .map_err(|e| format!("invalid platform address: {e}"))
+}
+
+/// A typed destination and the credits paid to it: an output of a
+/// platform-address transfer, a recipient of an identity's transfer to
+/// addresses, or the change output of an address-funded identity
+/// registration.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct PlatformAddressDestinationCreditFFI {
+    pub destination: PlatformAddressDestinationFFI,
+    pub credits: u64,
+}
+
+/// A typed recipient of an asset-lock funding: explicit credits, or the
+/// remainder of the lock. The `*_typed` sibling of
+/// [`FundingAddressEntryFFI`]; the wallet requires exactly one remainder.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct PlatformAddressDestinationFundingFFI {
+    pub destination: PlatformAddressDestinationFFI,
+    /// `false` marks the remainder recipient, which receives what is left
+    /// after the explicit amounts and the fee; `credits` is then ignored.
+    pub has_credits: bool,
+    /// The credits paid to `destination` when `has_credits` is `true`.
+    pub credits: u64,
+}
+
+/// Parse typed destinations with their credits into the DPP-canonical
+/// `BTreeMap`, as [`parse_outputs`] does for [`AddressBalanceEntryFFI`]
+/// rows: a duplicate destination is refused rather than collapsed. An empty
+/// list may be passed as `(NULL, 0)`.
+///
+/// # Safety
+/// `ptr` must point to `count` valid elements, or be null when `count` is 0,
+/// and each element's destination must satisfy
+/// [`PlatformAddressDestinationFFI::to_platform_address`].
+pub unsafe fn parse_destination_credits(
+    ptr: *const PlatformAddressDestinationCreditFFI,
+    count: usize,
+) -> Result<BTreeMap<PlatformAddress, Credits>, String> {
+    if count == 0 {
+        return Ok(BTreeMap::new());
+    }
+    if ptr.is_null() {
+        return Err("Null output pointer with non-zero count".to_string());
+    }
+    let mut map = BTreeMap::new();
+    for (i, entry) in std::slice::from_raw_parts(ptr, count).iter().enumerate() {
+        let address = entry
+            .destination
+            .to_platform_address()
+            .map_err(|e| format!("output {i}: {e}"))?;
+        if map.insert(address, entry.credits).is_some() {
+            return Err("Duplicate output address".to_string());
+        }
+    }
+    Ok(map)
+}
+
+/// Parse typed funding recipients into the
+/// `BTreeMap<PlatformAddress, Option<Credits>>` an asset-lock funding takes
+/// (`None` is the remainder). A duplicate recipient is refused rather than
+/// collapsed; an empty list may be passed as `(NULL, 0)` and is refused by
+/// the wallet's recipient pre-flight.
+///
+/// # Safety
+/// `ptr` must point to `count` valid elements, or be null when `count` is 0,
+/// and each element's destination must satisfy
+/// [`PlatformAddressDestinationFFI::to_platform_address`].
+pub unsafe fn parse_destination_fundings(
+    ptr: *const PlatformAddressDestinationFundingFFI,
+    count: usize,
+) -> Result<BTreeMap<PlatformAddress, Option<Credits>>, String> {
+    if count == 0 {
+        return Ok(BTreeMap::new());
+    }
+    if ptr.is_null() {
+        return Err("Null recipient pointer with non-zero count".to_string());
+    }
+    let mut map = BTreeMap::new();
+    for (i, entry) in std::slice::from_raw_parts(ptr, count).iter().enumerate() {
+        let address = entry
+            .destination
+            .to_platform_address()
+            .map_err(|e| format!("recipient {i}: {e}"))?;
+        let credits = entry.has_credits.then_some(entry.credits);
+        if map.insert(address, credits).is_some() {
+            return Err("duplicate platform address in funding request".to_string());
         }
     }
     Ok(map)
@@ -313,6 +484,36 @@ pub struct WithdrawalPreflightFFI {
     /// input, sized from the selected input count and the active fee schedule.
     /// Valid only when `can_withdraw == true`; `0` otherwise.
     pub estimated_fee: u64,
+}
+
+/// Result of a preflight for withdrawing a requested amount
+/// (`platform_address_wallet_preflight_withdrawal_amount`).
+///
+/// Every figure is computed by the wallet's planner, the one the withdrawal
+/// itself runs. When the amount is outside what the account can withdraw,
+/// `can_withdraw` is `false` and `min_withdrawable` / `max_withdrawable` carry
+/// the range that would work; for any other "can't fund" outcome all figures
+/// are `0` and the result message carries the reason.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct WithdrawalAmountPreflightFFI {
+    /// `true` when the account can withdraw exactly the requested amount.
+    pub can_withdraw: bool,
+    /// The credits that leave Platform: the requested amount. `0` unless
+    /// `can_withdraw`.
+    pub amount: u64,
+    /// The transition fee, paid on top of `amount` from what stays on the
+    /// largest chosen address. `0` unless `can_withdraw`.
+    pub estimated_fee: u64,
+    /// How many addresses the withdrawal draws from. `0` unless
+    /// `can_withdraw`.
+    pub input_count: u32,
+    /// The smallest amount a withdrawal may carry at the chosen Core fee
+    /// rate. `0` when unknown.
+    pub min_withdrawable: u64,
+    /// The largest amount the account can withdraw in one transition. `0`
+    /// when unknown.
+    pub max_withdrawable: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -581,14 +782,20 @@ impl AddressBalanceChangeEntryFFI {
     /// returned value. Crate-internal so the only arrays of these that
     /// leave the crate are the ones
     /// `platform_address_wallet_free_balance_history` releases.
-    pub(crate) fn from_entry(entry: AddressBalanceChangeEntry, address_bech32m: CString) -> Self {
+    /// `address` is `entry.address` already marshalled, which fails for a
+    /// `P2pqkh` or `P2pqsh` address.
+    pub(crate) fn from_entry(
+        entry: AddressBalanceChangeEntry,
+        address: PlatformAddressFFI,
+        address_bech32m: CString,
+    ) -> Self {
         let (kind, credits) = match entry.change {
             AddressBalanceChange::Set(credits) => (AddressBalanceChangeKindFFI::Set, credits),
             AddressBalanceChange::Added(credits) => (AddressBalanceChangeKindFFI::Added, credits),
         };
         Self {
             block_height: entry.block_height,
-            address: entry.address.into(),
+            address,
             address_bech32m: address_bech32m.into_raw(),
             kind,
             credits,
@@ -655,8 +862,11 @@ impl CompactedAddressBalanceChangeEntryFFI {
     /// `additions` buffer to the returned value. Crate-internal so the only
     /// arrays of these that leave the crate are the ones
     /// `platform_address_wallet_free_balance_history` releases.
+    /// `address` is `entry.address` already marshalled, which fails for a
+    /// `P2pqkh` or `P2pqsh` address.
     pub(crate) fn from_entry(
         entry: CompactedAddressBalanceChangeEntry,
+        address: PlatformAddressFFI,
         address_bech32m: CString,
     ) -> Self {
         let credits = entry.change.credits();
@@ -684,7 +894,7 @@ impl CompactedAddressBalanceChangeEntryFFI {
         Self {
             start_block_height: entry.start_block_height,
             end_block_height: entry.end_block_height,
-            address: entry.address.into(),
+            address,
             address_bech32m: address_bech32m.into_raw(),
             kind,
             credits,
@@ -808,7 +1018,7 @@ mod tests {
     /// rejected by the shared `TryFrom` with a P2SH-specific message, and
     /// any other discriminant with the generic invalid-type message —
     /// across all three parse entry points (outputs + both input shapes).
-    /// The `From<PlatformAddress>` direction still emits `1` for P2SH, so
+    /// The `TryFrom<PlatformAddress>` direction still emits `1` for P2SH, so
     /// the asymmetry is intentional and pinned here.
     #[test]
     fn try_from_accepts_p2pkh_and_rejects_p2sh_and_unknown() {
@@ -848,13 +1058,41 @@ mod tests {
             UNKNOWN_MSG,
         );
 
-        // The `From` direction still faithfully emits the P2SH
-        // discriminant; only the reverse (transfer/withdraw input) path is
-        // narrowed.
+        // The `TryFrom<PlatformAddress>` direction still faithfully emits
+        // the P2SH discriminant; only the reverse (transfer/withdraw input)
+        // path is narrowed.
         assert_eq!(
-            PlatformAddressFFI::from(PlatformAddress::P2sh([0x44; 20])).address_type,
+            PlatformAddressFFI::try_from(PlatformAddress::P2sh([0x44; 20]))
+                .expect("P2sh is representable")
+                .address_type,
             1,
         );
+    }
+
+    #[test]
+    fn should_refuse_to_marshal_a_post_quantum_address_and_round_trip_p2pkh_and_p2sh() {
+        for address in [
+            PlatformAddress::P2pqkh([0x55; 32]),
+            PlatformAddress::P2pqsh([0x56; 32]),
+        ] {
+            assert_eq!(
+                PlatformAddressFFI::try_from(address)
+                    .expect_err("a 32-byte hash does not fit PlatformAddressFFI"),
+                POST_QUANTUM_ADDRESS_NOT_REPRESENTABLE,
+            );
+        }
+
+        let p2pkh = PlatformAddressFFI::try_from(PlatformAddress::P2pkh([0x66; 20]))
+            .expect("P2pkh is representable");
+        assert_eq!((p2pkh.address_type, p2pkh.hash), (0, [0x66; 20]));
+        assert_eq!(
+            PlatformAddress::try_from(p2pkh).expect("P2pkh converts back"),
+            PlatformAddress::P2pkh([0x66; 20]),
+        );
+
+        let p2sh = PlatformAddressFFI::try_from(PlatformAddress::P2sh([0x77; 20]))
+            .expect("P2sh is representable");
+        assert_eq!((p2sh.address_type, p2sh.hash), (1, [0x77; 20]));
     }
 
     /// All three input/output parse helpers funnel through the same
@@ -904,6 +1142,256 @@ mod tests {
             unsafe { parse_explicit_inputs_with_nonces(inp_nonce.as_ptr(), inp_nonce.len()) }
                 .expect_err("parse_explicit_inputs_with_nonces must reject P2SH"),
             P2SH_MSG,
+        );
+    }
+
+    /// The destination rows' C layout, which the Swift and JNI marshalling
+    /// build against (the Swift tests pin the same sizes).
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn should_lay_the_destination_rows_out_for_c() {
+        assert_eq!(std::mem::size_of::<PlatformAddressDestinationFFI>(), 16);
+        assert_eq!(
+            std::mem::size_of::<PlatformAddressDestinationCreditFFI>(),
+            24
+        );
+        assert_eq!(
+            std::mem::size_of::<PlatformAddressDestinationFundingFFI>(),
+            32
+        );
+    }
+
+    /// One address of each type, with the length of its storage form.
+    fn one_of_each_type() -> [(PlatformAddress, usize); 4] {
+        [
+            (PlatformAddress::P2pkh([0x11; 20]), 21),
+            (PlatformAddress::P2sh([0x22; 20]), 21),
+            (PlatformAddress::P2pqkh([0x33; 32]), 33),
+            (PlatformAddress::P2pqsh([0x44; 32]), 33),
+        ]
+    }
+
+    fn destination(bytes: &[u8]) -> PlatformAddressDestinationFFI {
+        PlatformAddressDestinationFFI {
+            bytes: bytes.as_ptr(),
+            len: bytes.len(),
+        }
+    }
+
+    /// The 21-byte form of a P2PKH or P2SH address and the 33-byte form of a
+    /// P2PQKH or P2PQSH address each decode to the address they name: the
+    /// destination carries the type byte, so no type is lost or assumed.
+    #[test]
+    fn should_decode_the_21_and_33_byte_storage_forms_of_every_address_type() {
+        for (address, len) in one_of_each_type() {
+            let bytes = address.to_bytes();
+            assert_eq!(bytes.len(), len, "{address}");
+            let decoded = unsafe { destination(&bytes).to_platform_address() }
+                .expect("the storage form of an address decodes");
+            assert_eq!(decoded, address);
+        }
+    }
+
+    /// A bech32m address of each type and the destination carry the same
+    /// address: its storage form, which a host gets from the address it
+    /// parsed, decodes back to it. The bech32m payload itself is not a
+    /// destination: its type bytes (`0xb0`, `0x80`, `0x00`, `0xd8`) are not
+    /// the storage type bytes, so handing it over by mistake is refused
+    /// rather than read as another address. The P2PQKH payload does start
+    /// with `0x00`, the P2PKH storage type byte, but it is 33 bytes long, and
+    /// the exact decode refuses a P2PKH address of that length.
+    #[test]
+    fn should_carry_a_bech32m_address_of_every_type_as_its_storage_form() {
+        for network in [dashcore::Network::Mainnet, dashcore::Network::Testnet] {
+            for (address, _) in one_of_each_type() {
+                let text = address.to_bech32m_string(network);
+                let parsed = PlatformAddress::from_bech32m_string(&text).expect("bech32m parses");
+                let storage = parsed.to_bytes();
+                assert_eq!(
+                    unsafe { destination(&storage).to_platform_address() },
+                    Ok(address),
+                    "{text}"
+                );
+            }
+        }
+
+        for (address, _) in one_of_each_type() {
+            let payload_type = match address {
+                PlatformAddress::P2pkh(_) => PlatformAddress::P2PKH_TYPE,
+                PlatformAddress::P2sh(_) => PlatformAddress::P2SH_TYPE,
+                PlatformAddress::P2pqkh(_) => PlatformAddress::P2PQKH_TYPE,
+                PlatformAddress::P2pqsh(_) => PlatformAddress::P2PQSH_TYPE,
+            };
+            let mut payload = vec![payload_type];
+            payload.extend_from_slice(address.hash());
+            let decoded = unsafe { destination(&payload).to_platform_address() };
+            assert!(
+                decoded.is_err(),
+                "the bech32m payload of {address} must not decode as a destination, got {decoded:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_refuse_a_malformed_destination() {
+        let missing = [
+            PlatformAddressDestinationFFI {
+                bytes: std::ptr::null(),
+                len: 21,
+            },
+            PlatformAddressDestinationFFI {
+                bytes: [0u8; 21].as_ptr(),
+                len: 0,
+            },
+        ];
+        for d in missing {
+            let error = unsafe { d.to_platform_address() }.expect_err("no bytes, no address");
+            assert!(error.contains("missing"), "{error}");
+        }
+
+        let p2pkh = PlatformAddress::P2pkh([0x11; 20]).to_bytes();
+        let p2pqkh = PlatformAddress::P2pqkh([0x33; 32]).to_bytes();
+        let mut p2pkh_with_trailing_byte = p2pkh.clone();
+        p2pkh_with_trailing_byte.push(0);
+        let mut p2pqkh_with_trailing_byte = p2pqkh.clone();
+        p2pqkh_with_trailing_byte.push(0);
+        let mut p2pkh_type_with_32_byte_hash = vec![0x00];
+        p2pkh_type_with_32_byte_hash.extend_from_slice(&[0x11; 32]);
+        let mut p2pqkh_type_with_20_byte_hash = vec![0x02];
+        p2pqkh_type_with_20_byte_hash.extend_from_slice(&[0x33; 20]);
+        let mut unknown_type = vec![0x04];
+        unknown_type.extend_from_slice(&[0x55; 32]);
+
+        for (case, bytes) in [
+            ("a short P2PKH", &p2pkh[..20]),
+            ("a short P2PQKH", &p2pqkh[..32]),
+            (
+                "a P2PKH with a trailing byte",
+                &p2pkh_with_trailing_byte[..],
+            ),
+            (
+                "a P2PQKH with a trailing byte",
+                &p2pqkh_with_trailing_byte[..],
+            ),
+            (
+                "the P2PKH type with a 32-byte hash",
+                &p2pkh_type_with_32_byte_hash[..],
+            ),
+            (
+                "the P2PQKH type with a 20-byte hash",
+                &p2pqkh_type_with_20_byte_hash[..],
+            ),
+            ("an unknown type byte", &unknown_type[..]),
+            ("a lone type byte", &p2pqkh[..1]),
+        ] {
+            let error = unsafe { destination(bytes).to_platform_address() }
+                .expect_err(&format!("{case} must be refused"));
+            assert!(
+                error.starts_with("invalid platform address"),
+                "{case}: {error}"
+            );
+        }
+    }
+
+    /// Typed outputs of mixed lengths parse into the canonical map, a
+    /// malformed one is refused with its index, and a duplicate is refused
+    /// instead of collapsed, as `parse_outputs` does.
+    #[test]
+    fn should_parse_typed_credit_destinations_into_the_canonical_map() {
+        let storage: Vec<(PlatformAddress, Vec<u8>)> = one_of_each_type()
+            .iter()
+            .map(|(address, _)| (*address, address.to_bytes()))
+            .collect();
+        // Listed in reverse, so the map must order them itself.
+        let entries: Vec<PlatformAddressDestinationCreditFFI> = storage
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(i, (_, bytes))| PlatformAddressDestinationCreditFFI {
+                destination: destination(bytes),
+                credits: 100 + i as u64,
+            })
+            .collect();
+        let map =
+            unsafe { parse_destination_credits(entries.as_ptr(), entries.len()) }.expect("parse");
+        assert_eq!(
+            map.keys().copied().collect::<Vec<_>>(),
+            storage
+                .iter()
+                .map(|(address, _)| *address)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(map[&PlatformAddress::P2pqsh([0x44; 32])], 100);
+
+        let bad = [0x02u8; 21];
+        let with_bad = [
+            entries[0],
+            PlatformAddressDestinationCreditFFI {
+                destination: destination(&bad),
+                credits: 1,
+            },
+        ];
+        let error = unsafe { parse_destination_credits(with_bad.as_ptr(), with_bad.len()) }
+            .expect_err("the second output is malformed");
+        assert!(
+            error.starts_with("output 1: invalid platform address"),
+            "{error}"
+        );
+
+        let duplicate = [entries[0], entries[0]];
+        assert_eq!(
+            unsafe { parse_destination_credits(duplicate.as_ptr(), duplicate.len()) },
+            Err("Duplicate output address".to_string())
+        );
+
+        assert_eq!(
+            unsafe { parse_destination_credits(std::ptr::null(), 1) },
+            Err("Null output pointer with non-zero count".to_string())
+        );
+        assert_eq!(
+            unsafe { parse_destination_credits(std::ptr::null(), 0) },
+            Ok(BTreeMap::new())
+        );
+    }
+
+    #[test]
+    fn should_parse_typed_funding_destinations_with_the_remainder_as_none() {
+        let remainder = PlatformAddress::P2pqkh([0x33; 32]).to_bytes();
+        let payee = PlatformAddress::P2pkh([0x11; 20]).to_bytes();
+        let entries = [
+            PlatformAddressDestinationFundingFFI {
+                destination: destination(&remainder),
+                has_credits: false,
+                // Ignored for the remainder.
+                credits: 9,
+            },
+            PlatformAddressDestinationFundingFFI {
+                destination: destination(&payee),
+                has_credits: true,
+                credits: 700,
+            },
+        ];
+        let map =
+            unsafe { parse_destination_fundings(entries.as_ptr(), entries.len()) }.expect("parse");
+        assert_eq!(map[&PlatformAddress::P2pqkh([0x33; 32])], None);
+        assert_eq!(map[&PlatformAddress::P2pkh([0x11; 20])], Some(700));
+
+        let duplicate = [entries[0], entries[0]];
+        assert_eq!(
+            unsafe { parse_destination_fundings(duplicate.as_ptr(), duplicate.len()) },
+            Err("duplicate platform address in funding request".to_string())
+        );
+        let short = &remainder[..32];
+        let malformed = [PlatformAddressDestinationFundingFFI {
+            destination: destination(short),
+            has_credits: false,
+            credits: 0,
+        }];
+        let error = unsafe { parse_destination_fundings(malformed.as_ptr(), malformed.len()) }
+            .expect_err("a short P2PQKH");
+        assert!(
+            error.starts_with("recipient 0: invalid platform address"),
+            "{error}"
         );
     }
 

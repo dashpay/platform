@@ -33,6 +33,7 @@ use dpp::dashcore_rpc::json::MasternodeListItem;
 use dpp::fee::default_costs::CachedEpochIndexFeeVersions;
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::util::hash::hash_double;
+use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchStatus};
 use std::collections::BTreeMap;
 use std::fmt::{Debug, Formatter};
 
@@ -92,6 +93,14 @@ pub struct PlatformState {
     /// Which validator set entries the next store writes or deletes. Not part
     /// of the saved record.
     pub validator_set_changes: EntryChanges<QuorumHash>,
+
+    /// Where each emergency switch stands (protocol version 16), as the block's
+    /// evaluation left it, so the checks that refuse a gated state transition
+    /// read no storage. A switch nobody has voted on is not in the map: its
+    /// status is the default one. Not part of the saved record: the statuses
+    /// are in Drive, written in the block that changes them, and are read from
+    /// there when the state is loaded (`fetch_platform_state`).
+    pub emergency_switch_statuses: BTreeMap<EmergencySwitch, EmergencySwitchStatus>,
 }
 
 fn hex_encoded_validator_sets(validator_sets: &IndexMap<QuorumHash, ValidatorSet>) -> String {
@@ -215,6 +224,7 @@ impl PlatformState {
             heavy_fields_dirty: true,
             masternode_changes: EntryChanges::all(),
             validator_set_changes: EntryChanges::all(),
+            emergency_switch_statuses: Default::default(),
         };
 
         Ok(state)

@@ -2,9 +2,9 @@
 
 use std::time::Duration;
 
-use super::create_channel;
 #[cfg(not(target_arch = "wasm32"))]
 use super::proxy::is_proxy_failure;
+use super::{create_channel, new_core_client, new_platform_client};
 use super::{CanRetry, TransportClient, TransportError, TransportRequest};
 use super::{CoreGrpcClient, PlatformGrpcClient};
 use crate::connection_pool::{ConnectionPool, PoolPrefix};
@@ -12,6 +12,7 @@ use crate::{request_settings::AppliedRequestSettings, RequestSettings, Uri};
 use dapi_grpc::core::v0::{self as core_proto};
 use dapi_grpc::platform::v0::{self as platform_proto};
 use dapi_grpc::tonic::{IntoRequest, Streaming};
+use dapi_grpc::MAX_DAPI_RESPONSE_BYTES;
 use futures::{future::BoxFuture, FutureExt, TryFutureExt};
 
 impl TransportClient for PlatformGrpcClient {
@@ -23,7 +24,7 @@ impl TransportClient for PlatformGrpcClient {
         Ok(pool
             .get_or_create(PoolPrefix::Platform, &uri, None, || {
                 match create_channel(uri.clone(), None) {
-                    Ok(channel) => Ok(Self::new(channel).into()),
+                    Ok(channel) => Ok(new_platform_client(channel).into()),
                     Err(e) => Err(dapi_grpc::tonic::Status::invalid_argument(format!(
                         "channel creation failed: {}",
                         e
@@ -50,7 +51,7 @@ impl TransportClient for PlatformGrpcClient {
             pool.get_or_create_with_generation(PoolPrefix::Platform, &uri, Some(settings), || {
                 match create_channel(uri.clone(), Some(settings)) {
                     Ok(channel) => {
-                        let mut client = Self::new(channel);
+                        let mut client = new_platform_client(channel);
                         if let Some(max_size) = settings.max_decoding_message_size {
                             client = client.max_decoding_message_size(max_size);
                         }
@@ -75,7 +76,7 @@ impl TransportClient for CoreGrpcClient {
         Ok(pool
             .get_or_create(PoolPrefix::Core, &uri, None, || {
                 match create_channel(uri.clone(), None) {
-                    Ok(channel) => Ok(Self::new(channel).into()),
+                    Ok(channel) => Ok(new_core_client(channel).into()),
                     Err(e) => Err(dapi_grpc::tonic::Status::invalid_argument(format!(
                         "Channel creation failed: {}",
                         e
@@ -102,7 +103,7 @@ impl TransportClient for CoreGrpcClient {
             pool.get_or_create_with_generation(PoolPrefix::Core, &uri, Some(settings), || {
                 match create_channel(uri.clone(), Some(settings)) {
                     Ok(channel) => {
-                        let mut client = Self::new(channel);
+                        let mut client = new_core_client(channel);
                         if let Some(max_size) = settings.max_decoding_message_size {
                             client = client.max_decoding_message_size(max_size);
                         }
@@ -170,6 +171,13 @@ pub fn older_query_version_refusal(
         .then_some(OlderQueryVersionRefusal { query, given })
 }
 
+/// Start of the status tonic returns when a compressed response decompresses past the
+/// client's `max_decoding_message_size`. The limit is the client's own, so every node
+/// would fail the same way: this must not ban nodes like other `ResourceExhausted`
+/// statuses (an uncompressed oversized response is `OutOfRange`, also not retried).
+/// The text comes from tonic 0.14's `codec::decode`; re-check it on tonic upgrades.
+const DECOMPRESS_LIMIT_ERROR: &str = "Error decompressing: size limit";
+
 impl CanRetry for dapi_grpc::tonic::Status {
     fn can_retry(&self) -> bool {
         // A failing SOCKS5 proxy fails every node alike: retrying elsewhere
@@ -182,6 +190,10 @@ impl CanRetry for dapi_grpc::tonic::Status {
         let code = self.code();
 
         use dapi_grpc::tonic::Code::*;
+
+        if code == ResourceExhausted && self.message().starts_with(DECOMPRESS_LIMIT_ERROR) {
+            return false;
+        }
 
         if matches!(code, Unknown | Internal)
             && OLDER_NODE_REQUEST_REFUSALS
@@ -311,6 +323,9 @@ impl CanRetry for dapi_grpc::tonic::Status {
 /// This will generate an implementation of the `TransportRequest` trait for `MyRequestType`
 /// that uses `MyClientType` to execute the `my_method` method, with the specified `my_settings`.
 ///
+/// A request type must have a `version` field, which the generated `lacks_version` reads, unless
+/// the invocation starts with `sent_without_version;`.
+///
 /// The generated implementation will:
 /// - Define the associated types `Client` and `Response`.
 /// - Set the `SETTINGS_OVERRIDES` constant to the provided settings.
@@ -319,17 +334,28 @@ impl CanRetry for dapi_grpc::tonic::Status {
 macro_rules! impl_transport_request_grpc {
     // `names_nothing: |request| ...;` gives the request's `TransportRequest::names_nothing`.
     (names_nothing: $names_nothing:expr; $request:ty, $response:ty, $client:ty, $settings:expr, $($method:tt)+) => {
-        impl_transport_request_grpc!(@impl $names_nothing; |_| None; $request, $response, $client, $settings, $($method)+);
+        impl_transport_request_grpc!(@impl |request| request.version.is_none(); $names_nothing; |_| None; $request, $response, $client, $settings, $($method)+);
     };
     // `needs_protocol_version: |request| ...;` gives the request's
     // `TransportRequest::needs_protocol_version`.
     (needs_protocol_version: $needs_protocol_version:expr; $request:ty, $response:ty, $client:ty, $settings:expr, $($method:tt)+) => {
-        impl_transport_request_grpc!(@impl |_| None; $needs_protocol_version; $request, $response, $client, $settings, $($method)+);
+        impl_transport_request_grpc!(@impl |request| request.version.is_none(); |_| None; $needs_protocol_version; $request, $response, $client, $settings, $($method)+);
+    };
+    // Both, in this order.
+    (names_nothing: $names_nothing:expr; needs_protocol_version: $needs_protocol_version:expr; $request:ty, $response:ty, $client:ty, $settings:expr, $($method:tt)+) => {
+        impl_transport_request_grpc!(@impl |request| request.version.is_none(); $names_nothing; $needs_protocol_version; $request, $response, $client, $settings, $($method)+);
+    };
+    // `sent_without_version;` marks a request that is sent as it is when it carries no
+    // version: its message declares none, or nodes serve it without one. Every other request
+    // must have a `version` field, and is refused without it
+    // (`TransportRequest::lacks_version`).
+    (sent_without_version; $request:ty, $response:ty, $client:ty, $settings:expr, $($method:tt)+) => {
+        impl_transport_request_grpc!(@impl |_| false; |_| None; |_| None; $request, $response, $client, $settings, $($method)+);
     };
     ($request:ty, $response:ty, $client:ty, $settings:expr, $($method:tt)+) => {
-        impl_transport_request_grpc!(@impl |_| None; |_| None; $request, $response, $client, $settings, $($method)+);
+        impl_transport_request_grpc!(@impl |request| request.version.is_none(); |_| None; |_| None; $request, $response, $client, $settings, $($method)+);
     };
-    (@impl $names_nothing:expr; $needs_protocol_version:expr; $request:ty, $response:ty, $client:ty, $settings:expr, $($method:tt)+) => {
+    (@impl $lacks_version:expr; $names_nothing:expr; $needs_protocol_version:expr; $request:ty, $response:ty, $client:ty, $settings:expr, $($method:tt)+) => {
         impl TransportRequest for $request {
             type Client = $client;
 
@@ -339,6 +365,11 @@ macro_rules! impl_transport_request_grpc {
 
             fn method_name(&self) -> &'static str {
                 stringify!($($method)+)
+            }
+
+            fn lacks_version(&self) -> bool {
+                let lacks_version: fn(&$request) -> bool = $lacks_version;
+                lacks_version(self)
             }
 
             fn names_nothing(&self) -> Option<&'static str> {
@@ -381,6 +412,10 @@ const PROTOCOL_VERSION_OF_5_0: u32 = 14;
 /// or newer, and serves the methods and request fields 5.1 added.
 const PROTOCOL_VERSION_OF_5_1: u32 = 15;
 
+/// The first protocol version no 5.1 release can sign: every node that answers at it runs 5.2
+/// or newer, and serves the methods and request fields 5.2 added.
+const PROTOCOL_VERSION_OF_5_2: u32 = 16;
+
 /// A shielded pool request names a token's pool with `token_id`; a 4.x node drops it and
 /// answers for the credit pool instead.
 fn token_pool(token_id: &Option<Vec<u8>>) -> Option<u32> {
@@ -414,7 +449,16 @@ impl_transport_request_grpc!(
     platform_proto::GetDocumentsRequest,
     platform_proto::GetDocumentsResponse,
     PlatformGrpcClient,
-    RequestSettings::default(),
+    RequestSettings {
+        // A page holds up to 100 documents, and from protocol version 16 one document can
+        // take more than the 65,535 bytes of the transition that wrote it (a moderator's field
+        // change adds to what its owner wrote), so a page can pass tonic's default of 4 MiB.
+        // DAPI answers with at most `MAX_DAPI_RESPONSE_BYTES` (32 MiB), and so much takes the
+        // timeout of a large response on a slow link.
+        max_decoding_message_size: Some(MAX_DAPI_RESPONSE_BYTES),
+        timeout: Some(LARGE_RESPONSE_TIMEOUT),
+        ..RequestSettings::default()
+    },
     get_documents
 );
 
@@ -845,6 +889,28 @@ impl_transport_request_grpc!(
     get_masternode_yes_no_vote
 );
 
+// rpc getEmergencySwitches(GetEmergencySwitchesRequest) returns (GetEmergencySwitchesResponse);
+impl_transport_request_grpc!(
+    // A 5.1 node does not know the method.
+    needs_protocol_version: |_| Some(PROTOCOL_VERSION_OF_5_2);
+    platform_proto::GetEmergencySwitchesRequest,
+    platform_proto::GetEmergencySwitchesResponse,
+    PlatformGrpcClient,
+    RequestSettings::default(),
+    get_emergency_switches
+);
+
+// rpc getEmergencySwitchFlips(GetEmergencySwitchFlipsRequest) returns (GetEmergencySwitchFlipsResponse);
+impl_transport_request_grpc!(
+    // A 5.1 node does not know the method.
+    needs_protocol_version: |_| Some(PROTOCOL_VERSION_OF_5_2);
+    platform_proto::GetEmergencySwitchFlipsRequest,
+    platform_proto::GetEmergencySwitchFlipsResponse,
+    PlatformGrpcClient,
+    RequestSettings::default(),
+    get_emergency_switch_flips
+);
+
 // rpc getPrivateDocumentEntries(GetPrivateDocumentEntriesRequest) returns (GetPrivateDocumentEntriesResponse);
 impl_transport_request_grpc!(
     // A 5.0 node does not know the method.
@@ -1042,9 +1108,29 @@ impl_transport_request_grpc!(
     get_shielded_nullifiers
 );
 
+// rpc subscribeToStateTransitions(SubscribeToStateTransitionsRequest) returns (stream SubscribeToStateTransitionsResponse);
+impl_transport_request_grpc!(
+    // A 5.1 node does not know the method.
+    needs_protocol_version: |_| Some(PROTOCOL_VERSION_OF_5_2);
+    platform_proto::SubscribeToStateTransitionsRequest,
+    Streaming<platform_proto::SubscribeToStateTransitionsResponse>,
+    PlatformGrpcClient,
+    RequestSettings {
+        timeout: Some(STREAMING_TIMEOUT),
+        // A node admits a bounded number of streams, in all and from one source. One that has
+        // no room for another still serves every other request, so it is not banned for it.
+        // A node that fails in any other way is still banned.
+        ban_busy_address: Some(false),
+        ..RequestSettings::default()
+    },
+    subscribe_to_state_transitions
+);
+
 // Link to each core gRPC request what client and method to use:
 
 impl_transport_request_grpc!(
+    // A Core request's message declares no version.
+    sent_without_version;
     core_proto::GetTransactionRequest,
     core_proto::GetTransactionResponse,
     CoreGrpcClient,
@@ -1053,6 +1139,8 @@ impl_transport_request_grpc!(
 );
 
 impl_transport_request_grpc!(
+    // A Core request's message declares no version.
+    sent_without_version;
     core_proto::GetBlockRequest,
     core_proto::GetBlockResponse,
     CoreGrpcClient,
@@ -1061,6 +1149,8 @@ impl_transport_request_grpc!(
 );
 
 impl_transport_request_grpc!(
+    // A Core request's message declares no version.
+    sent_without_version;
     core_proto::GetBlockchainStatusRequest,
     core_proto::GetBlockchainStatusResponse,
     CoreGrpcClient,
@@ -1069,6 +1159,8 @@ impl_transport_request_grpc!(
 );
 
 impl_transport_request_grpc!(
+    // A Core request's message declares no version.
+    sent_without_version;
     core_proto::BroadcastTransactionRequest,
     core_proto::BroadcastTransactionResponse,
     CoreGrpcClient,
@@ -1077,6 +1169,8 @@ impl_transport_request_grpc!(
 );
 
 impl_transport_request_grpc!(
+    // A Core request's message declares no version.
+    sent_without_version;
     core_proto::TransactionsWithProofsRequest,
     Streaming<core_proto::TransactionsWithProofsResponse>,
     CoreGrpcClient,
@@ -1092,6 +1186,8 @@ impl_transport_request_grpc!(
 );
 
 impl_transport_request_grpc!(
+    // A Core request's message declares no version.
+    sent_without_version;
     core_proto::MasternodeListRequest,
     Streaming<core_proto::MasternodeListResponse>,
     CoreGrpcClient,
@@ -1104,6 +1200,9 @@ impl_transport_request_grpc!(
 
 // rpc getStatus(GetStatusRequest) returns (GetStatusResponse);
 impl_transport_request_grpc!(
+    // Version 0 of a status request has no fields, and nodes answer the request with or
+    // without it.
+    sent_without_version;
     platform_proto::GetStatusRequest,
     platform_proto::GetStatusResponse,
     PlatformGrpcClient,
@@ -1303,6 +1402,23 @@ impl_transport_request_grpc!(
     PlatformGrpcClient,
     RequestSettings::default(),
     get_addresses_infos
+);
+
+// rpc getAddressesPublicKeys(GetAddressesPublicKeysRequest) returns (GetAddressesPublicKeysResponse);
+impl_transport_request_grpc!(
+    names_nothing: |request| match &request.version {
+        Some(platform_proto::get_addresses_public_keys_request::Version::V0(v0)) if v0.prove && v0.addresses.is_empty() => Some(
+            "addresses must contain at least one address when requesting a proof",
+        ),
+        _ => None,
+    };
+    // A 5.1 node does not know the method.
+    needs_protocol_version: |_| Some(PROTOCOL_VERSION_OF_5_2);
+    platform_proto::GetAddressesPublicKeysRequest,
+    platform_proto::GetAddressesPublicKeysResponse,
+    PlatformGrpcClient,
+    RequestSettings::default(),
+    get_addresses_public_keys
 );
 
 // rpc getAddressesTrunkState(GetAddressesTrunkStateRequest) returns (GetAddressesTrunkStateResponse);

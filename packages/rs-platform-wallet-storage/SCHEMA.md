@@ -42,7 +42,7 @@ Any `meta_*` row whose parent object does not exist — because it was never cre
 
 A future garbage-collection pass is expected to reap orphan metadata — rows with no live parent object older than approximately one week — but no such GC is implemented yet. Callers should not rely on orphan metadata persisting forever, nor assume it will be cleaned up promptly. `meta_global` is intentionally parentless and always survives.
 
-The tables are split into five domain diagrams below. `WALLETS` is the root anchor and appears in each diagram. The diagrams cover 21 of V001's 23 tables; `pending_contact_crypto` and `ignored_senders` appear in the [Tables](#tables) section but are not diagrammed. They show the V001 tables as amended in place by every later migration that changes one of them (the current `core_utxos`, `core_transactions`, `platform_addresses`, and `asset_locks` shapes). Nine tables added by later migrations are not yet diagrammed here: `core_address_pool`, `meta_data_versions`, and `meta_store_generation` (V009, plus its V010–V011 `core_address_pool` columns), `invitations` (V003), `shielded_viewing_keys` (V013), `dpns_name_states` (V005), `tracked_masternodes` (V006), and the `identity_scan_states` / `identity_scan_failed_indices` pair (V017) — see the [Migrations](#migrations) log for what each adds in the meantime.
+The tables are split into five domain diagrams below. `WALLETS` is the root anchor and appears in each diagram. The diagrams cover 21 of V001's 23 tables; `pending_contact_crypto` and `ignored_senders` appear in the [Tables](#tables) section but are not diagrammed. They show the V001 tables as amended in place by every later migration that changes one of them (the current `core_utxos`, `core_transactions`, `platform_addresses`, and `asset_locks` shapes). Twelve tables added by later migrations are not yet diagrammed here: `core_address_pool`, `meta_data_versions`, and `meta_store_generation` (V009, plus its V010–V011 `core_address_pool` columns), `invitations` (V003), `shielded_viewing_keys` (V013), `dpns_name_states` (V005), `tracked_masternodes` (V006), the `identity_scan_states` / `identity_scan_failed_indices` pair (V017), `core_transaction_inputs` / `core_transaction_record_originals` (V022), and `core_locked_outpoints` (V023) — see the [Migrations](#migrations) log for what each adds in the meantime.
 
 ## Diagram 1 — Core / L1 (Bitcoin/Dash layer)
 
@@ -188,8 +188,30 @@ erDiagram
         BLOB owner_id PK "32-byte identity owned by this wallet"
         BLOB contact_id PK "32-byte counterparty identity"
         TEXT state "sent | received | established"
-        BLOB outgoing_request "ContactRequest; set for sent + established"
-        BLOB incoming_request "ContactRequest; set for received + established"
+        BLOB outgoing_request "retired by V024; a record it could not move"
+        BLOB incoming_request "retired by V024; a record it could not move"
+        BLOB outgoing_sender_id "outgoing request; set for sent + established"
+        BLOB outgoing_recipient_id
+        INTEGER outgoing_sender_key_index
+        INTEGER outgoing_recipient_key_index
+        INTEGER outgoing_account_reference
+        BLOB outgoing_encrypted_account_label "NULL = none"
+        BLOB outgoing_encrypted_public_key
+        BLOB outgoing_auto_accept_proof "NULL = none"
+        INTEGER outgoing_core_height_created_at
+        INTEGER outgoing_created_at "milliseconds"
+        BLOB outgoing_encrypted_shielded_address "NULL = none"
+        BLOB incoming_sender_id "incoming request; set for received + established"
+        BLOB incoming_recipient_id
+        INTEGER incoming_sender_key_index
+        INTEGER incoming_recipient_key_index
+        INTEGER incoming_account_reference
+        BLOB incoming_encrypted_account_label "NULL = none"
+        BLOB incoming_encrypted_public_key
+        BLOB incoming_auto_accept_proof "NULL = none"
+        INTEGER incoming_core_height_created_at
+        INTEGER incoming_created_at "milliseconds"
+        BLOB incoming_encrypted_shielded_address "NULL = none"
         TEXT alias "established-only (NULL when pending)"
         TEXT note "established-only (NULL when pending)"
         INTEGER is_hidden "established-only (NULL when pending)"
@@ -202,8 +224,8 @@ erDiagram
 > Note: `owner_id` and `contact_id` are Platform identity identifiers stored as BLOBs; they
 > are NOT declared `FOREIGN KEY` columns. The relationship to `IDENTITIES` shown above is
 > logical — enforced at the application layer, not by SQLite constraints. A pending row is
-> `sent` XOR `received` and carries only the matching request blob; an `established` row sets
-> both request blobs plus the five metadata columns.
+> `sent` XOR `received` and carries only the matching request; an `established` row sets
+> both requests plus the five metadata columns.
 
 ## Diagram 4 — Platform addresses + Asset locks (Platform L2 funding)
 
@@ -442,6 +464,36 @@ held spent and is permanently outside the collector's reach.
   the collector's per-round scan touches tombstones rather than the
   wallet's full spent history.
 
+### `core_transaction_inputs`
+
+V022 indexes every raw input of each stored transaction, even when its ownership
+is not yet known. New historical TXOs locate affected records through this index.
+The shared wallet accounting rule updates input/output details, net amount and
+direction; it never changes coins, spend claims or finality. Contact-only scripts
+are excluded from wallet ownership.
+
+V022 also indexes and repairs existing mined and unmined records using retained
+TXOs. Unknown historical ownership is filled when later observations supply it.
+No rows are deleted and no sync checkpoint is rewound. The typed backfill uses
+the live record decoder, with immutable V019 fixtures pinning codec compatibility.
+Type, identifier-width and blob-size gates precede materialization. Strict failure
+rolls back the entire migration; Recovery skips an unreadable record without
+changing its bytes or partially indexing it. Each record's repair has a savepoint.
+
+- PK: `(wallet_id, txid, outpoint)`.
+- FK: `(wallet_id, txid) → core_transactions(wallet_id, txid) ON DELETE CASCADE`.
+- Index: `idx_core_transaction_inputs_outpoint(wallet_id, outpoint)`.
+
+### `core_transaction_record_originals`
+
+Append-only archive of the first pre-repair `core_transactions.record_blob`.
+Migration and runtime repairs copy original bytes with `INSERT OR IGNORE` before
+changing accounting. Later repairs cannot replace this recovery copy.
+
+- PK: `(wallet_id, txid)`.
+- FK: `wallet_id → wallets(wallet_id) ON DELETE CASCADE`. The original survives
+  deletion of its transaction row.
+
 ### `core_instant_locks`
 
 Instant-lock blobs for transactions that are broadcast but not yet
@@ -542,15 +594,43 @@ trigger; an applied migration is never edited.
 All DashPay contact relationships in one table, keyed by lifecycle
 `state`. `owner_id` is always the wallet's identity; `contact_id` is the
 counterparty. A pending relationship is `sent` (we sent the request) XOR
-`received` (we received it) and carries only the matching request blob; an
-`established` relationship carries both `outgoing_request` and
-`incoming_request` plus the five metadata columns (`alias`, `note`,
-`is_hidden`, `accepted_accounts`, `payment_channel_broken`; NULL while
-pending). The request columns hold a bincode-encoded `ContactRequest`;
-`accepted_accounts` holds a bincode-encoded `Vec<u32>`.
+`received` (we received it) and carries only the matching request; an
+`established` relationship carries both requests plus the five metadata
+columns (`alias`, `note`, `is_hidden`, `accepted_accounts`,
+`payment_channel_broken`; NULL while pending). `accepted_accounts` holds a
+bincode-encoded `Vec<u32>`.
 `payment_channel_broken` is nullable and read as false when NULL; it is set
 when external-account registration permanently fails for a contact and
 cleared on a superseding rotation.
+
+A request is stored one column per `ContactRequest` field, as
+`outgoing_<field>` and `incoming_<field>` (V024). All of a side's columns are
+NULL when the row holds no request on that side, and a write of a request
+writes every column of its side. The optional fields
+(`encrypted_account_label`, `auto_accept_proof`,
+`encrypted_shielded_address`) are NULL when the request has none. A field
+`ContactRequest` gains is a column a migration adds.
+
+Each BLOB request column is bounded by the crate's blob cap
+(`BLOB_SIZE_LIMIT_BYTES`): a write of a larger field is refused, and a row
+holding one is an unreadable row under the load policy.
+
+Three fields of an established contact have no column, because the wallet
+derives them and does not need them stored: `contact_account_label`,
+`external_account_reference` and `contact_shielded_address` (the shielded
+address decrypted from the incoming request's
+`encrypted_shielded_address`). A load restores all three as absent. A
+contact sweep that has the signer rebuilds the external account of a contact
+it is eligible to rebuild (not one whose payment channel is marked broken)
+and derives them again; the shielded address comes back only if the request
+carries one the wallet accepts. Until then a reloaded contact reports no
+shielded address.
+
+`outgoing_request` and `incoming_request` are retired: before V024 they held
+each request as a bincode record. V024 moved every record it could decode
+into the columns and emptied these two; one is non-NULL only where a
+`Recovery` open skipped a record it could not decode. Nothing reads or writes
+them.
 
 - PK: `(wallet_id, owner_id, contact_id)`.
 - FK: `wallet_id → wallets(wallet_id) ON DELETE CASCADE`.
@@ -866,3 +946,6 @@ table-rebuild migration, as V004 does.
 | V019 | `V019__asset_lock_operation_id.rs` | Adds the nullable `asset_locks.operation_id BLOB` column (CHECK: NULL or exactly 16 bytes) that correlates a wallet-drain operation with its funding outpoint; the lifecycle blob is untouched. Adds the unique partial index `asset_locks_wallet_operation_id` on `(wallet_id, operation_id) WHERE operation_id IS NOT NULL` and the `asset_locks_operation_id_immutable` BEFORE UPDATE trigger, which aborts any change to a non-NULL `operation_id`. Purely additive; existing rows read back NULL. |
 | V020 | `V020__asset_lock_shielded_recipient.rs` | Adds the nullable `asset_locks.shielded_recipient BLOB` column (CHECK: NULL or exactly 43 bytes, the raw Orchard address) recording the recipient a shielded asset-lock funding was built to pay, so a resume after restart pays that recipient and refuses another; the lifecycle blob is untouched. Adds the `asset_locks_shielded_recipient_immutable` BEFORE UPDATE trigger, which aborts any change to a non-NULL `shielded_recipient`. Purely additive; existing rows read back NULL and keep accepting the resuming caller's recipient. |
 | V021 | `V021__profile_address_encoding.rs` | Adds the encoding stamps `identities.entry_format` and `dashpay_profiles.profile_format` (`INTEGER NOT NULL DEFAULT 1 CHECK IN (0, 1)`) and stamps every row present at migration time 0. `DashPayProfile` gained the core, platform and shielded payment addresses, which widens the positional bincode record embedded in both blobs; the stamp routes each row to the decoder for the shape it carries (`schema::identity_profile_encoding`). |
+| V022 | `V022__core_transaction_accounting.rs` | Adds the raw-input index and original-record archive. Backfills all decodable history and repairs accounting from retained TXOs, preserving coins, claims, checkpoints and unrelated wallet state. |
+| V023 | `V023__core_locked_outpoints.rs` | Adds `core_locked_outpoints`, one row per `(wallet_id, outpoint)` the wallet keeps out of coin selection: the collateral of a registered masternode, or an outpoint locked by hand. A table of its own rather than a `core_utxos` column, because a lock can exist before its coin and outlives the coin's spend. Deleting the row unlocks the outpoint. Purely additive; an upgraded database starts with no locks. |
+| V024 | `V024__contact_request_columns.rs` | Adds one nullable column per `ContactRequest` field for each of a row's two requests (`contacts.outgoing_<field>`, `contacts.incoming_<field>`; 22 columns), including `encrypted_shielded_address` (the DashPay v3 `encryptedShieldedAddress` of a contact request), which no stored request has. A typed step (`sqlite::migrations::v024`) then moves each bincode record in `outgoing_request` / `incoming_request` into the columns and sets the record column NULL. A record that does not decode fails the migration under `Strict`; under `Recovery` it is skipped and stays in its record column, and that side of the row reads as having no request. The two record columns are retired, not dropped. |

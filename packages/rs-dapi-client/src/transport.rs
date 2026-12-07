@@ -24,11 +24,13 @@ pub(crate) use proxy::PROXY_CONNECT_TIMEOUT;
 pub use proxy::{ProxyEndpoint, ProxyError, Socks5Auth, Socks5Proxy};
 #[cfg(not(target_arch = "wasm32"))]
 pub use tonic_channel::{
-    create_channel, CoreGrpcClient, PlatformGrpcClient, TokioBackonSleeper as BackonSleeper,
+    create_channel, new_core_client, new_platform_client, CoreGrpcClient, PlatformGrpcClient,
+    TokioBackonSleeper as BackonSleeper,
 };
 #[cfg(target_arch = "wasm32")]
 pub use wasm_channel::{
-    create_channel, CoreGrpcClient, PlatformGrpcClient, WasmBackonSleeper as BackonSleeper,
+    create_channel, new_core_client, new_platform_client, CoreGrpcClient, PlatformGrpcClient,
+    WasmBackonSleeper as BackonSleeper,
 };
 
 /// Sleep for the given duration.
@@ -87,6 +89,18 @@ pub trait TransportRequest: Clone + Send + Sync + Debug + Mockable {
 
     /// gRPC method name
     fn method_name(&self) -> &'static str;
+
+    /// Whether the request's message declares a version and the request carries none, as a
+    /// default-constructed one does. Every node refuses such a request, and the node that
+    /// serves queries does so with a status that reads as its own fault: the node is banned
+    /// and the request sent to the next. [DapiClient](crate::DapiClient) refuses it with
+    /// INVALID_ARGUMENT instead, without sending it.
+    ///
+    /// `false` for a request whose message declares no version, and for one nodes serve
+    /// without a version.
+    fn lacks_version(&self) -> bool {
+        false
+    }
 
     /// When the request asks a proof of nothing (an empty id list), the INVALID_ARGUMENT
     /// message every node refuses it with. [DapiClient](crate::DapiClient) then refuses it

@@ -47,7 +47,7 @@
 
 #![allow(clippy::missing_safety_doc)]
 
-use crate::support::{guard, net_from_ord, JVM};
+use crate::support::{guard, net_from_ord, read_jcstring, JVM};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::jstring;
 use jni::JNIEnv;
@@ -60,8 +60,9 @@ use platform_wallet_ffi::{
     PaymentRestoreEntryFFI, PersistenceCallbacks, PersistenceCallbacksExtension,
     PlatformAddressFFI, PrivateContactRequestsPositionFFI, PrivateShieldedAddressFFI,
     ProviderSpecialTxRestoreEntryFFI, SpentOutPointFFI, SweepBatchFFI, TokenBalanceRemovalFFI,
-    TokenBalanceUpsertFFI, TransactionRecordFFI, UnresolvedAssetLockTxRecordFFI, UtxoEntryFFI,
-    UtxoRestoreEntryFFI, WalletChangeSetFFI, WalletRestoreEntryFFI,
+    TokenBalanceUpsertFFI, TransactionRecordFFI, UnresolvedAssetLockTxRecordFFI,
+    UtxoCreditVerdictFFI, UtxoEntryFFI, UtxoRestoreEntryFFI, WalletChangeSetFFI,
+    WalletRestoreEntryFFI,
 };
 use std::ffi::{c_void, CStr, CString};
 use std::os::raw::c_char;
@@ -434,6 +435,13 @@ fn extension_for(overrides: BridgeOverrides) -> PersistenceCallbacksExtension {
         on_load_asset_lock_shielded_recipient_fn: overrides
             .asset_lock_shielded_recipients
             .then_some(tramp_load_asset_lock_shielded_recipient),
+        // Wired for every bridge: the base class's no-op body is exactly
+        // the behaviour of a host without the slot (verdicts only ever
+        // refine what the changeset callback writes), so there is no
+        // capability to strip the way the sweep slot has.
+        on_persist_wallet_changeset_utxo_verdicts_fn: Some(
+            tramp_persist_wallet_changeset_utxo_verdicts,
+        ),
         ..Default::default()
     }
 }
@@ -948,7 +956,6 @@ unsafe extern "C" fn tramp_persist_account_address_pools(
                             JValue::Byte(a.pool_type_tag as i8),
                             JValue::Int(a.address_index as i32),
                             JValue::Bool(a.is_used as u8),
-                            JValue::Long(a.balance as i64),
                             (&base58).into(),
                             (&path).into(),
                         ],
@@ -1091,7 +1098,7 @@ const ACCOUNT_REGISTRATION_DESCRIPTOR: &str = "([BBBIII[B[B[B)I";
 
 /// `onPersistAccountAddressPoolEntry`'s descriptor, shared the same way.
 const ACCOUNT_ADDRESS_POOL_ENTRY_DESCRIPTOR: &str =
-    "([BBBIII[B[BB[BZBIZJLjava/lang/String;Ljava/lang/String;)I";
+    "([BBBIII[B[BB[BZBIZLjava/lang/String;Ljava/lang/String;)I";
 
 unsafe fn persist_changeset_sweep_batch(
     env: &mut JNIEnv,
@@ -1357,6 +1364,62 @@ unsafe extern "C" fn tramp_persist_private_contact_scan_state(
                 (&addresses).into(),
                 (&removed).into(),
                 (&cleared).into(),
+            ],
+        )?
+        .i()
+    })
+}
+
+/// Descriptor of `NativePersistenceBridge.onWalletChangesetUtxoVerdicts`:
+/// `(walletId, outpoints, verdicts, spentAtHeights, count)`. Outpoints ride
+/// as ONE flat `byte[]` of 36-byte keys (`pack_outpoint_key`, the shape the
+/// handler stores them in), the verdict codes as one `byte[]` and the
+/// observed-spent heights as one `int[]`, all N long — the same flat packing
+/// as the sweep batches, since the count is chain-controlled and this runs
+/// inside the atomic persistence callback.
+const WALLET_CHANGESET_UTXO_VERDICTS_DESCRIPTOR: &str = "([B[B[B[II)I";
+
+/// Deliver the round's credit verdicts (see
+/// `PersistWalletChangesetUtxoVerdictsFn`): every `Received` / `Change`
+/// output of the round's records the engine did NOT credit, with the
+/// reason. Fired by `store()` inside the begin/end bracket BEFORE the
+/// changeset callback and only on rounds that carry a verdict, so the
+/// handler has them in hand when the round's `utxos_added` entries arrive.
+/// One bridge call for the whole set, in the slot's outpoint order.
+unsafe extern "C" fn tramp_persist_wallet_changeset_utxo_verdicts(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    verdicts: *const UtxoCreditVerdictFFI,
+    verdicts_count: usize,
+) -> i32 {
+    with_bridge(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        // A null buffer that claims entries fails the round: read as "no
+        // verdicts", it would let the round's `utxos_added` persist a coin
+        // without the veto the producer meant to deliver.
+        let entries = slice_or_fail(verdicts, verdicts_count)?;
+        let mut packed_outpoints = Vec::with_capacity(entries.len() * 36);
+        let mut codes = Vec::with_capacity(entries.len());
+        let mut heights = Vec::with_capacity(entries.len());
+        for entry in entries {
+            packed_outpoints.extend_from_slice(&pack_outpoint_key(&entry.outpoint));
+            codes.push(entry.verdict);
+            heights.push(jint_height(entry.spent_at_height)?);
+        }
+        let outpoints_arr = env.byte_array_from_slice(&packed_outpoints)?;
+        let codes_arr = env.byte_array_from_slice(&codes)?;
+        let heights_arr = env.new_int_array(heights.len() as i32)?;
+        env.set_int_array_region(&heights_arr, 0, &heights)?;
+        env.call_method(
+            bridge,
+            "onWalletChangesetUtxoVerdicts",
+            WALLET_CHANGESET_UTXO_VERDICTS_DESCRIPTOR,
+            &[
+                (&wid).into(),
+                (&outpoints_arr).into(),
+                (&codes_arr).into(),
+                (&heights_arr).into(),
+                JValue::Int(entries.len() as i32),
             ],
         )?
         .i()
@@ -3771,7 +3834,6 @@ fn build_core_address_pools(
                             }
                             let address_index = env.get_field(&r, "addressIndex", "I")?.i()? as u32;
                             let is_used = env.get_field(&r, "isUsed", "Z")?.z()?;
-                            let balance = env.get_field(&r, "balance", "J")?.j()? as u64;
                             // Both required — a null / interior-NUL aborts
                             // the load (the loader rejects a null and a row
                             // missing its path is the signing-break case).
@@ -3785,7 +3847,6 @@ fn build_core_address_pools(
                                     pool_type_tag,
                                     address_index,
                                     is_used,
-                                    balance,
                                     address_base58: ptr::null(),
                                     derivation_path: ptr::null(),
                                 },
@@ -4363,6 +4424,13 @@ fn build_contact_restore(
         accepted_accounts_len: 0,
         has_external_account_reference,
         external_account_reference,
+        // The Kotlin host does not store a contact request's shielded address
+        // yet (neither the ciphertext nor what the wallet read from it), so a
+        // restore hands the wallet none.
+        encrypted_shielded_address: ptr::null(),
+        encrypted_shielded_address_len: 0,
+        has_contact_shielded_address: false,
+        contact_shielded_address: [0u8; 43],
     };
     Ok(ContactRestoreStaged {
         row,
@@ -4428,10 +4496,13 @@ fn build_identity_key_restore(
     })
 }
 
-/// Read an optional Java `String?` field into an owned `CString` (null /
-/// interior-NUL → `None`). Used for the identity-key contract-bounds
-/// doc-type; the `CString` is later handed to the FFI struct via
-/// `into_raw` and reclaimed with `CString::from_raw` in the free path.
+/// Read an optional Java `String?` field into an owned `CString` (null →
+/// `None`; a malformed string or an interior NUL fails the load, as it does
+/// in [`read_req_cstring_field`], rather than dropping the value). Used for
+/// the optional text of restored rows: payment txid and memo, contact-profile
+/// and contact-request text, and the identity-key contract-bounds doc type.
+/// The `CString` is later handed to the FFI struct via `into_raw` and
+/// reclaimed with `CString::from_raw` in the free path.
 fn read_opt_cstring_field(
     env: &mut JNIEnv,
     holder: &JObject,
@@ -4441,8 +4512,12 @@ fn read_opt_cstring_field(
     if obj.is_null() {
         return Ok(None);
     }
-    let s: String = env.get_string(&JString::from(obj))?.into();
-    Ok(CString::new(s).ok())
+    read_jcstring(env, &JString::from(obj))
+        .map(Some)
+        .map_err(|e| {
+            log::error!("load: optional string field `{field}` {e}");
+            e.into()
+        })
 }
 
 /// Read a REQUIRED Java `String` field into an owned `CString`. Unlike
@@ -4466,10 +4541,9 @@ fn read_req_cstring_field(
             "null",
         ));
     }
-    let s: String = env.get_string(&JString::from(obj))?.into();
-    CString::new(s).map_err(|_| {
-        log::error!("load: required string field `{field}` contains an interior NUL");
-        jni::errors::Error::WrongJValueType("String without interior NUL", "String with NUL")
+    read_jcstring(env, &JString::from(obj)).map_err(|e| {
+        log::error!("load: required string field `{field}` {e}");
+        e.into()
     })
 }
 
@@ -5203,12 +5277,27 @@ unsafe extern "C" fn tramp_get_core_tx_record_free(
 ///
 /// # Safety
 /// `ptr` must point to `count` valid `T`s (or be null with `count == 0`).
-unsafe fn slice_or_empty<'a, T>(ptr: *const T, count: usize) -> &'a [T] {
+pub(crate) unsafe fn slice_or_empty<'a, T>(ptr: *const T, count: usize) -> &'a [T] {
     if ptr.is_null() || count == 0 {
         &[]
     } else {
         std::slice::from_raw_parts(ptr, count)
     }
+}
+
+/// As [`slice_or_empty`], except that a null pointer with a non-zero
+/// count is an error rather than an empty slice — for a slot whose entries
+/// must not be dropped silently (`with_bridge` maps the error to
+/// `ERR_JNI`, failing the round).
+///
+/// # Safety
+/// A non-null `ptr` must be readable for `count` elements for the callback
+/// window.
+unsafe fn slice_or_fail<'a, T>(ptr: *const T, count: usize) -> Result<&'a [T], jni::errors::Error> {
+    if ptr.is_null() && count > 0 {
+        return Err(jni::errors::Error::NullPtr("a non-empty callback slice"));
+    }
+    Ok(slice_or_empty(ptr, count))
 }
 
 /// Pack an [`OutPointFFI`] into the 36-byte key (raw txid ‖ little-endian
@@ -5574,6 +5663,13 @@ const BRIDGE_METHOD_TABLE: &[(&str, &str)] = &[
     // literal at the `call_method` site in
     // `tramp_persist_wallet_changeset_chain_lock_height`.
     ("onWalletChangesetChainLockHeight", "([BI)I"),
+    // Same drift risk again: this slot fires only on rounds that carry a
+    // credit verdict. The same constant is bound at the `call_method` site
+    // in `tramp_persist_wallet_changeset_utxo_verdicts`.
+    (
+        "onWalletChangesetUtxoVerdicts",
+        WALLET_CHANGESET_UTXO_VERDICTS_DESCRIPTOR,
+    ),
     (
         "onWalletChangesetDashPayBackfill",
         WALLET_CHANGESET_DASHPAY_BACKFILL_DESCRIPTOR,
@@ -6140,11 +6236,31 @@ mod tests {
     }
 
     #[test]
+    fn a_null_verdict_buffer_that_claims_entries_fails_the_round() {
+        let none: *const UtxoCreditVerdictFFI = ptr::null();
+        assert!(unsafe { slice_or_fail(none, 0) }.unwrap().is_empty());
+        assert!(unsafe { slice_or_fail(none, 2) }.is_err());
+        let values = [7u8, 8];
+        assert_eq!(
+            unsafe { slice_or_fail(values.as_ptr(), 2) }.unwrap(),
+            &values
+        );
+    }
+
+    #[test]
     fn sweeps_callback_descriptor_ships_flat_arrays_and_an_explicit_height_pair() {
         // walletId, packed txids + count, winner, packed released outpoints
         // + count, (hasWinnerMinedHeight, winnerMinedHeight) — must match
         // `NativePersistenceBridge.onWalletChangesetTransactionsSwept`.
         assert_eq!(WALLET_CHANGESET_SWEEPS_DESCRIPTOR, "([B[BI[B[BIZI)I");
+    }
+
+    #[test]
+    fn utxo_verdicts_callback_descriptor_ships_flat_arrays_and_a_count() {
+        // walletId, packed 36-byte outpoints, verdict codes, observed-spent
+        // heights, count — must match
+        // `NativePersistenceBridge.onWalletChangesetUtxoVerdicts`.
+        assert_eq!(WALLET_CHANGESET_UTXO_VERDICTS_DESCRIPTOR, "([B[B[B[II)I");
     }
 
     #[test]

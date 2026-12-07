@@ -3,12 +3,16 @@ pub mod builder;
 
 mod compute_minimum_shielded_fee;
 mod identity_create_denomination;
+mod max_actions_per_transition;
 pub mod memo;
 #[cfg(feature = "state-transitions")]
 mod sighash;
 
 use crate::util::hash::hash_single;
 pub use identity_create_denomination::is_allowed_identity_create_denomination;
+pub use max_actions_per_transition::{
+    max_shield_from_asset_lock_actions, max_shielded_actions_per_transition,
+};
 pub use memo::{ShieldedMemo, MEMO_PAYLOAD_SIZE, MEMO_SIZE};
 
 use bincode::{Decode, DecodeUntrusted, Encode};
@@ -117,36 +121,10 @@ pub use sighash::{
 /// [`compute_minimum_shielded_fee::compute_shielded_withdrawal_fee`].
 pub const SHIELDED_WITHDRAWAL_DOCUMENT_STORAGE_BYTES: u64 = 4100;
 
-/// Calibrated effective storage-byte cost of the single `AddBalanceToAddress` write an `Unshield`
-/// performs, crediting the net (`unshielding_amount − fee`) to the output platform address.
-///
-/// Like the other pool-paid transitions, an `Unshield` writes its change notes and nullifiers — but
-/// it ALSO credits a transparent platform address with `AddBalanceToAddress`. In the new-address
-/// worst case that write touches the address subtree (the address path plus its balance/nonce
-/// entries), a real, GroveDB-metered cost of ≈6,239,100 credits (≈222 of those bytes are storage)
-/// that is FLAT regardless of the bundle's action count (the address write is the same size whether
-/// the unshield spends one note or sixteen).
-///
-/// `compute_minimum_shielded_fee` prices only the per-action note/nullifier storage and the
-/// per-bundle ZK compute, so it does NOT cover this address write. We therefore add the address
-/// cost to the Unshield fee as a flat BYTE-BASED component, sized at
-/// `SHIELDED_UNSHIELD_ADDRESS_STORAGE_BYTES` effective bytes priced at the SAME per-byte storage
-/// rate the per-action note storage uses (`disk + processing` credits/byte).
-///
-/// The constant is the **storage** portion of the address write: the metered `AddBalanceToAddress`
-/// op costs ≈6,239,100 credits total, of which the *storage* part is ≈6,075,000 ≈ **222 effective
-/// bytes** at the storage rate. We size the component to that storage figure — because it is a
-/// `bytes × per_byte_rate` term it is booked as storage, so it should match the address write's
-/// storage cost, not its total. The small remaining op-processing (~164K) is already covered by the
-/// per-action processing fee. Pricing it off the same rate means it tracks the storage rate as it
-/// evolves, exactly like the per-action note storage does. See
-/// [`compute_minimum_shielded_fee::compute_shielded_unshield_fee`].
-pub const SHIELDED_UNSHIELD_ADDRESS_STORAGE_BYTES: u64 = 222;
-
 /// Flat component (in effective bytes at the per-byte storage rate) for the identity-side write an
 /// `IdentityTopUpFromShieldedPool` performs on top of its per-action nullifier and note writes:
 /// the single `AddToIdentityBalance` operation, charged as part of the pool-paid flat fee (built
-/// like `SHIELDED_UNSHIELD_ADDRESS_STORAGE_BYTES`).
+/// like the `shielded_unshield_address_storage_bytes` allowance of an `Unshield`).
 ///
 /// What the write does: the identity must already exist, so it adds no storage. It rewrites the
 /// balance element and every Merk node on the path to the root (replaced bytes, charged at the
@@ -195,7 +173,7 @@ pub const SHIELDED_TOKEN_PURCHASE_OWNER_BALANCE_STORAGE_BYTES: u64 = 20;
 /// shielded design exists to deny.
 ///
 /// Pricing the worst case is the standing choice here, not an exception:
-/// `SHIELDED_UNSHIELD_ADDRESS_STORAGE_BYTES` sizes an `AddBalanceToAddress` to its new-address
+/// `shielded_unshield_address_storage_bytes` sizes an `AddBalanceToAddress` to its new-address
 /// worst case, and the estimation branch of `add_to_identity_token_balance_operations` assumes
 /// the insert for the same reason. See
 /// [`compute_minimum_shielded_fee::compute_token_unshield_with_shielded_fee_fee`].

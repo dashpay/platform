@@ -12,10 +12,12 @@
 - [Monorepo Overview](architecture/overview.md)
 - [Component Pipeline](architecture/component-pipeline.md)
 - [Core Fork Activations](architecture/core-fork-activations.md)
+- [Emergency Switches](architecture/emergency-switches.md)
 
 # Contributing
 
 - [Coding Conventions](contributing/coding-conventions.md)
+- [AI Skills](contributing/ai-skills.md)
 
 # Versioning
 

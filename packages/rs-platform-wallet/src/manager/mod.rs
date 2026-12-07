@@ -8,6 +8,7 @@ pub mod identity_sync;
 mod load;
 #[cfg(test)]
 pub(crate) use load::pool_validations_on_this_thread;
+pub use load::{restore_account_address_pools, AddressPoolRestoreStats};
 mod persistence_load;
 pub mod platform_address_sync;
 #[cfg(feature = "shielded")]
@@ -21,6 +22,8 @@ mod spv_quorums;
 #[cfg(feature = "spv-context")]
 pub use spv_quorums::claim_spv_quorum_lease;
 pub mod startup;
+pub mod state_transition_watch;
+mod sync_loop;
 pub mod txo_reconcile;
 mod wallet_lifecycle;
 
@@ -52,6 +55,7 @@ use crate::manager::identity_sync::IdentitySyncManager;
 use crate::manager::platform_address_sync::PlatformAddressSyncManager;
 #[cfg(feature = "shielded")]
 use crate::manager::shielded_sync::ShieldedSyncManager;
+use crate::manager::state_transition_watch::StateTransitionWatch;
 use crate::manager::txo_reconcile::TxoReconcileSchedule;
 use crate::spv::SpvRuntime;
 use crate::wallet::asset_lock::LockNotifyHandler;
@@ -85,6 +89,9 @@ pub enum WalletWorker {
     DpnsSync,
     /// Shielded (Orchard) note sync coordinator.
     ShieldedSync,
+    /// The state transition stream that wakes the platform address and
+    /// DashPay coordinators, started with the first of them.
+    StateTransitionWatch,
     /// SPV runtime — the network event source feeding every persister-
     /// visible wallet event. Not a registry worker: `SpvRuntime::stop`
     /// owns its teardown task and bounds only the wait for it, and
@@ -159,7 +166,7 @@ const EVENT_ADAPTER_JOIN_BUDGET: Duration = Duration::from_secs(10);
 
 /// Deadline for joining the shielded balance emitter at shutdown. The emitter
 /// observes its cancellation at every await, including the wait for a store a
-/// scan holds, so only a host callback it is inside can hold it up; the bound
+/// writer holds, so only a host callback it is inside can hold it up; the bound
 /// keeps such a callback from hanging `destroy`. The handle stays in its slot
 /// until a join completes, so a timeout or a dropped `shutdown` future leaves
 /// it for a later `shutdown` on the same manager to re-join, and the report
@@ -457,6 +464,9 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     /// auto-started — call `start` after wallets are registered. See
     /// [`DashPaySyncManager`].
     pub(super) dashpay_sync_manager: Arc<DashPaySyncManager>,
+    /// Keeps a state transition subscription on what the platform address
+    /// and DashPay coordinators sync, and wakes them on a match.
+    pub(super) state_transition_watch: Arc<StateTransitionWatch>,
     /// Periodic DPNS username-marketplace sync coordinator. Drives
     /// `sync_dpns_marketplace()` (owned-name sale state + departure
     /// detection) on **every** registered wallet each sweep; shares the
@@ -600,7 +610,7 @@ pub(crate) fn retain_coverage_for_held_accounts(
             (
                 Identifier::from(key.user_identity_id),
                 Identifier::from(key.friend_identity_id),
-                key.index,
+                key.index.get(),
             )
         })
         .collect();
@@ -727,6 +737,13 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Arc::clone(&wallets),
             Arc::clone(&registry),
         ));
+        let state_transition_watch = StateTransitionWatch::new(
+            Arc::clone(&sdk),
+            Arc::clone(&wallets),
+            Arc::clone(&platform_address_sync),
+            Arc::clone(&dashpay_sync),
+            Arc::clone(&registry),
+        );
         // DPNS marketplace sync also sweeps the `wallets` map; it takes
         // the event manager to dispatch its pass-completion event.
         let dpns_sync = Arc::new(DpnsSyncManager::new(
@@ -753,6 +770,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             platform_address_sync_manager: platform_address_sync,
             identity_sync_manager: identity_sync,
             dashpay_sync_manager: dashpay_sync,
+            state_transition_watch,
             dpns_sync_manager: dpns_sync,
             dashpay_payment_handler,
             #[cfg(feature = "shielded")]
@@ -1659,6 +1677,9 @@ impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
         // The balance emitter exits at its next await once cancelled.
         #[cfg(feature = "shielded")]
         self.shielded_balance_emitter_cancel.cancel();
+        // The stream watch outlives the coordinators that started it, which a host may have
+        // stopped: it exits at its next await once cancelled, persisting nothing.
+        self.registry.cancel(WalletWorker::StateTransitionWatch);
     }
 }
 
@@ -2005,6 +2026,9 @@ mod tests {
         Arc::clone(&mgr.identity_sync_manager).start();
         Arc::clone(&mgr.platform_address_sync_manager).start();
         Arc::clone(&mgr.dashpay_sync_manager).start();
+        Arc::clone(&mgr.dpns_sync_manager).start();
+        #[cfg(feature = "shielded")]
+        Arc::clone(&mgr.shielded_sync_manager).start();
 
         let report = mgr.shutdown().await;
         assert!(report.all_clean(), "clean shutdown: {report:?}");
@@ -2012,6 +2036,10 @@ mod tests {
             WalletWorker::IdentitySync,
             WalletWorker::PlatformAddressSync,
             WalletWorker::DashPaySync,
+            WalletWorker::DpnsSync,
+            #[cfg(feature = "shielded")]
+            WalletWorker::ShieldedSync,
+            WalletWorker::StateTransitionWatch,
         ] {
             assert_eq!(
                 report.per_worker.get(&worker),
@@ -2395,6 +2423,7 @@ mod tests {
             balance: corrected,
             account_balances: BTreeMap::new(),
             addresses_derived: vec![],
+            locked_outpoints: vec![],
         });
 
         // Observable immediately — before the lifecycle writer commits.

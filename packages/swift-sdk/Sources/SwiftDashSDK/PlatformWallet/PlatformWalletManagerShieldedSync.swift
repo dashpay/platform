@@ -14,16 +14,28 @@ import DashSDKFFI
 /// rather than treating it as unregistered — re-registering the same
 /// keys while the identity is live would fail the registered-key-hash
 /// stateful check and burn the funds. The note reservations were
-/// intentionally left in place wallet-side; the next nullifier sync
-/// reconciles them.
+/// intentionally left in place wallet-side; a sync that does not show
+/// the spend yet does not prove it failed.
 ///
 /// `identityId` is the 32-byte derived id the FFI filled into
 /// `outIdentityId` on this specific result code (valid, deterministic
 /// in the spent notes). `message` is the Rust-supplied diagnostic.
+/// `payment` is Rust's class of the failure, read from the result like
+/// `PlatformWalletError.payment` (`.maybeSent` for this outcome); `nil` when
+/// the result carried none.
 public struct ShieldedIdentityCreateUnconfirmedError: LocalizedError {
     public let identityId: Data
     public let message: String
+    public let payment: PlatformPaymentClass?
     public var errorDescription: String? { message }
+
+    /// Whether the identity create may have left the wallet, as Rust
+    /// classified it; see `payment`.
+    public var delivery: PlatformPaymentDelivery? { payment?.delivery }
+
+    /// Whether the wallet allows running the create again, as Rust decided
+    /// it; `false` when unclassified.
+    public var isRetryable: Bool { payment?.isRetryable ?? false }
 }
 
 /// Per-wallet outcome from a completed shielded sync pass.
@@ -81,6 +93,105 @@ public struct ShieldedSyncEvent: Sendable {
         walletResults.first { $0.walletId == walletId }
     }
 }
+
+/// The shielded spend a `ShieldedSpendPlan` plans, numbered as the FFI's
+/// `kind` byte numbers it (`3`, the shield from an identity, spends no notes).
+public enum ShieldedSpendKind: UInt8, Sendable {
+    case transfer = 0
+    case unshield = 1
+    case withdrawal = 2
+    case identityTopUp = 4
+}
+
+/// What a planned shielded spend sends: an exact amount with the fee on top,
+/// or the most the largest notes can send after their fee: largest first, at
+/// most as many notes as one transition spends, a note joining only when it
+/// adds more than the fee it costs (a withdrawal sweep is also capped at the
+/// maximum withdrawal); notes left out stay unspent.
+public enum ShieldedSpendAmount: Sendable, Equatable {
+    case exact(UInt64)
+    case sweepAll
+}
+
+/// A shielded spend planned before it is confirmed
+/// (`PlatformWalletManager.shieldedPlanSpend`): the notes Rust would select
+/// now, by count and digest, and their exact fee. All amounts are credits.
+/// Pass it as `plan:` to the spend to run exactly this plan; the spend throws
+/// `PlatformWalletError.shieldedPlanChanged` when the notes moved since.
+public struct ShieldedSpendPlan: Sendable, Equatable {
+    public let kind: ShieldedSpendKind
+    /// The Core fee rate (duffs/byte) a withdrawal plan was made at, `0` for
+    /// the other kinds. Pass it as `coreFeePerByte` to the withdrawal's
+    /// `plan:` overload: another rate throws `shieldedPlanChanged`.
+    public let coreFeePerByte: UInt32
+    /// What the spend reserves for the recipient: the amount sent, or for a
+    /// withdrawal the reserve for Core, of which the Core fee is taken.
+    public let amount: UInt64
+    /// What the recipient receives: `amount`, except for a withdrawal, where
+    /// it is a quote at the plan's protocol version of the output the protocol
+    /// pays: `amount` truncated to whole duffs at versions 12 and 13, minus the
+    /// Core fee as well from 14. The spend checks `amount` and `fee`, not this:
+    /// a withdrawal still queued when a later version pools it is paid at that
+    /// version.
+    public let recipientAmount: UInt64
+    /// The exact fee for the selected notes.
+    public let fee: UInt64
+    /// The sum of the selected notes.
+    public let totalInput: UInt64
+    /// What leaves the pool: `amount + fee` (any rest returns as change).
+    public let totalDebited: UInt64
+    public let noteCount: UInt32
+    /// 32 bytes naming the selection; opaque to the host.
+    public let digest: Data
+}
+
+extension ShieldedSpendPlan {
+    init(ffi: ShieldedSpendPlanFFI) throws {
+        guard let kind = ShieldedSpendKind(rawValue: ffi.kind) else {
+            throw PlatformWalletError.deserialization(
+                "unknown shielded spend plan kind \(ffi.kind)"
+            )
+        }
+        self.init(
+            kind: kind,
+            coreFeePerByte: ffi.core_fee_per_byte,
+            amount: ffi.amount,
+            recipientAmount: ffi.recipient_amount,
+            fee: ffi.fee,
+            totalInput: ffi.total_input,
+            totalDebited: ffi.total_debited,
+            noteCount: ffi.note_count,
+            digest: withUnsafeBytes(of: ffi.digest) { Data($0) }
+        )
+    }
+}
+
+/// Run `body` with a pointer to `plan`'s 32-byte digest, or `nil` with no
+/// plan; a digest of any other length throws before any FFI call.
+private func withPlanDigest<R>(
+    _ plan: ShieldedSpendPlan?,
+    _ body: (UnsafePointer<UInt8>?) throws -> R
+) throws -> R {
+    guard let plan else { return try body(nil) }
+    guard plan.digest.count == 32 else {
+        throw PlatformWalletError.invalidParameter(
+            "plan digest must be exactly 32 bytes"
+        )
+    }
+    return try plan.digest.withUnsafeBytes { raw in
+        guard let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+            throw PlatformWalletError.invalidParameter("plan digest baseAddress is nil")
+        }
+        return try body(ptr)
+    }
+}
+
+/// The native shield-from-identity-to-recipient call; injectable through
+/// `PlatformWalletManager.nativeShieldFromIdentityToRecipientCall`.
+typealias ShieldFromIdentityToRecipientCall = @Sendable (
+    Handle, UnsafePointer<UInt8>, UInt32, UnsafePointer<UInt8>, UnsafePointer<UInt8>,
+    UInt64, UnsafePointer<CChar>?, OpaquePointer, UnsafeMutablePointer<UInt64>
+) -> PlatformWalletFFIResult
 
 /// Which token pool spend a `shieldedTokenSpendPreview` asks about. Mirrors
 /// the Rust `TokenPoolSpendKind`; the raw value is the FFI `kind` byte.
@@ -689,9 +800,22 @@ extension PlatformWalletManager {
     /// this manager keeps its sync generation, progress mirrors and any
     /// local balance read in flight. The host must not wipe its own rows;
     /// call again once the operation has finished.
+    ///
+    /// Throws the same error, before Rust is called, while an async native
+    /// operation is admitted on this manager (for example a shielded spend
+    /// or a wallet drain): Clear would wipe the recovery state that
+    /// operation is about to write or has armed. Nothing changed here
+    /// either.
     public func clearShielded() throws {
         try ensureShieldedLifecycleAllowed("clearShielded")
         try ensureNoShieldedStopInFlight(before: "clearing shielded state")
+        guard !hasAdmittedNativeOp else {
+            // Raised here, before Rust is asked: no payment class and no
+            // retry decision, which only Rust gives (`payment` is nil).
+            throw PlatformWalletError.shieldedOperationInProgress(
+                "an async native operation is in flight; clearShielded rejected")
+        }
+        try ensureSyncNativeOpAllowed("clearShielded")
         // Every throw, the refusal included, leaves before the bump and the
         // progress reset below.
         try withShieldedLocalBalanceMutation {
@@ -758,6 +882,11 @@ extension PlatformWalletManager {
     public func syncShieldedNow() async throws {
         try ensureShieldedLifecycleAllowed("syncShieldedNow")
         try ensureNoShieldedStopInFlight(before: "a manual shielded sync")
+        // Not admitted (`admitNativeOp`): a sync pass, not a payment, so it
+        // is left outside the admission rule. `shutdown()` stops it through
+        // the native `shielded_sync_stop`, which cancels the pass and waits
+        // for it to drain; the race of a manual pass with a wallet deletion
+        // is tracked separately.
         // No generation reset needed: this run's completion event snapshots
         // the current generation and passes the guard, while a trailing
         // event from a prior stopped run still carries the older generation.
@@ -1010,6 +1139,79 @@ extension PlatformWalletManager {
         return fee
     }
 
+    /// Plan a shielded spend from `account`'s notes before it is confirmed:
+    /// the notes Rust would select now and their exact fee, which grows with
+    /// the number of notes. Nothing is reserved or broadcast. Pass the plan
+    /// as `plan:` to the matching spend to run exactly it.
+    ///
+    /// `coreFeePerByte` is the Core fee rate of a `.withdrawal`, required for
+    /// it and ignored for the other kinds. A withdrawal's amount is the
+    /// reserve for Core, which the spend checks with the fee. The plan's
+    /// `recipientAmount` is a quote at the plan's protocol version of what
+    /// reaches the Core address: the reserve's whole duffs at versions 12 and
+    /// 13, minus the Core fee as well from 14; a withdrawal still queued when a
+    /// later version pools it is paid at that version. The withdrawal must run
+    /// with the same rate (another rate throws `shieldedPlanChanged`). A withdrawal sweep is
+    /// capped at the protocol's largest withdrawal.
+    ///
+    /// Throws `invalidParameter` for a kind or amount Rust refuses (or a
+    /// withdrawal without `coreFeePerByte`), `shieldedWithdrawalAmountOutOfRange`
+    /// for a withdrawal amount outside the protocol bounds for its rate, and
+    /// `walletOperation` when the notes cannot pay the amount and its fee
+    /// (or the amount is zero), `shieldedSpendTooManyNotes` when only more
+    /// notes than one transition spends would cover the amount, and
+    /// `networkProtocolVersionUnsupported` when the network runs a protocol
+    /// version this SDK has no tables for, as the spends do.
+    public func shieldedPlanSpend(
+        walletId: Data,
+        account: UInt32 = 0,
+        kind: ShieldedSpendKind,
+        amount: ShieldedSpendAmount,
+        coreFeePerByte: UInt32? = nil
+    ) async throws -> ShieldedSpendPlan {
+        guard isConfigured, handle != NULL_HANDLE else {
+            throw PlatformWalletError.invalidHandle(
+                "PlatformWalletManager not configured"
+            )
+        }
+        guard walletId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "walletId must be exactly 32 bytes"
+            )
+        }
+        if kind == .withdrawal && coreFeePerByte == nil {
+            throw PlatformWalletError.invalidParameter(
+                "a withdrawal plan needs coreFeePerByte"
+            )
+        }
+        let (credits, sweepAll): (UInt64, Bool)
+        switch amount {
+        case .exact(let value): (credits, sweepAll) = (value, false)
+        case .sweepAll: (credits, sweepAll) = (0, true)
+        }
+
+        // Admitted through the call and the delivery of the plan, as in
+        // `shieldedTransfer`. The plan reads the shielded store under its
+        // lock: off the caller's actor.
+        let planSpend = nativeShieldedSpendCalls.planSpend
+        return try await withAdmittedNativeOperation("shieldedPlanSpend") {
+            handle -> ShieldedSpendPlan in
+            try walletId.withUnsafeBytes { widRaw in
+                guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                else {
+                    throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
+                }
+                // A plain value struct: nothing in it is allocated by Rust.
+                var out = ShieldedSpendPlanFFI()
+                try planSpend(
+                    handle, widPtr, account, kind.rawValue, credits, sweepAll,
+                    coreFeePerByte ?? 0, &out
+                ).check()
+                return try ShieldedSpendPlan(ffi: out)
+            }
+        }
+    }
+
     /// Shielded → Shielded transfer. Spends notes from `account`
     /// on `walletId` and creates a new note for `recipientRaw43`
     /// (the recipient's raw 43-byte Orchard payment address).
@@ -1047,6 +1249,50 @@ extension PlatformWalletManager {
         recipientRaw43: Data,
         amount: UInt64,
         memo: String? = nil
+    ) async throws {
+        try await spendShieldedTransfer(
+            walletId: walletId,
+            resolver: resolver,
+            account: account,
+            recipientRaw43: recipientRaw43,
+            amount: amount,
+            memo: memo,
+            plan: nil
+        )
+    }
+
+    /// `shieldedTransfer` against a plan from `shieldedPlanSpend`: the spend runs
+    /// exactly that plan or throws `PlatformWalletError.shieldedPlanChanged`,
+    /// with nothing reserved or sent, when the wallet's notes no longer
+    /// select it.
+    public func shieldedTransfer(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32 = 0,
+        recipientRaw43: Data,
+        amount: UInt64,
+        memo: String? = nil,
+        plan: ShieldedSpendPlan
+    ) async throws {
+        try await spendShieldedTransfer(
+            walletId: walletId,
+            resolver: resolver,
+            account: account,
+            recipientRaw43: recipientRaw43,
+            amount: amount,
+            memo: memo,
+            plan: plan
+        )
+    }
+
+    private func spendShieldedTransfer(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32,
+        recipientRaw43: Data,
+        amount: UInt64,
+        memo: String?,
+        plan: ShieldedSpendPlan?
     ) async throws {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(
@@ -1105,10 +1351,13 @@ extension PlatformWalletManager {
                         // pass the text as a C string. Rust validates the
                         // 32-byte limit and does the 36-byte encoding.
                         let send: (UnsafePointer<CChar>?) throws -> Void = { memoCStr in
-                            try calls.transfer(
-                                handle, widPtr, resolverHandle, account, recipientPtr, amount,
-                                memoCStr
-                            ).check()
+                            try withPlanDigest(plan) { digest in
+                                try (digest.map {
+                                    calls.transferWithPlan(
+                                        handle, widPtr, resolverHandle, account, recipientPtr, amount, memoCStr, $0)
+                                } ?? calls.transfer(
+                                    handle, widPtr, resolverHandle, account, recipientPtr, amount, memoCStr)).check()
+                            }
                         }
                         if let memo, !memo.isEmpty {
                             try memo.withCString { try send($0) }
@@ -1161,6 +1410,10 @@ extension PlatformWalletManager {
             )
         }
 
+        // Admitted through the detached call and the result delivery, like
+        // `shieldedShieldFromIdentityToRecipient`.
+        try admitNativeOp("shieldedShieldPreflight")
+        defer { finishNativeOp() }
         let handle = self.handle
         return try await Task.detached(priority: .userInitiated) {
             () -> ShieldedShieldPreflight in
@@ -1301,7 +1554,7 @@ extension PlatformWalletManager {
     /// node's refusal or consensus verdict included): it may already be on
     /// chain or may still execute, so the caller must
     /// NOT retry (a retry signs a second transition;
-    /// the next sync reconciles the outcome). Like every shield it spends
+    /// a sync that does not show it yet does not prove it failed). Like every shield it spends
     /// no notes. An unresolved debit blocks a fresh shield from that identity
     /// with `.shieldedIdentityDebitPending`. Inspect durable records with
     /// `shieldedIdentityDebitRecoveryRecords(walletId:)`; explicit abandonment
@@ -1371,6 +1624,119 @@ extension PlatformWalletManager {
             }
             return newBalance
         }
+    }
+
+    /// Identity → EXTERNAL Shielded. The Type 21 `ShieldFromIdentity` transition
+    /// with the note assigned to `recipientRaw43` (a third-party raw 43-byte
+    /// Orchard payment address) instead of the wallet's own default address.
+    /// Same signer, confirmation and no-retry rules as
+    /// [`shieldedShieldFromIdentity`].
+    ///
+    /// The identity is debited `amount` plus the metered fee plus the shielded
+    /// compute fee (`estimateShieldedFee(kind: .shieldFromIdentity)`).
+    /// Returns the identity's proven post-debit balance; any unconfirmed
+    /// outcome throws `.shieldedSpendUnconfirmed` (do not resubmit).
+    ///
+    /// `memo` follows [`shieldedShieldToRecipient`]'s rules: `nil` / empty
+    /// means no memo; a non-empty memo's UTF-8 byte length must be at most 32
+    /// or the call throws `invalidParameter` (Rust owns the limit).
+    ///
+    /// Admitted as an async native operation until the result is delivered:
+    /// `shutdown()` waits for it, a call made once a shutdown has begun throws
+    /// `invalidHandle` before any native work, and the synchronous wallet
+    /// create, load and delete throw `invalidHandle` while it is in flight.
+    @discardableResult
+    public func shieldedShieldFromIdentityToRecipient(
+        walletId: Data,
+        shieldedAccount: UInt32 = 0,
+        identityId: Data,
+        recipientRaw43: Data,
+        amount: UInt64,
+        memo: String? = nil,
+        identitySigner: KeychainSigner
+    ) async throws -> UInt64 {
+        guard isConfigured, handle != NULL_HANDLE else {
+            throw PlatformWalletError.invalidHandle(
+                "PlatformWalletManager not configured"
+            )
+        }
+        guard walletId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "walletId must be exactly 32 bytes"
+            )
+        }
+        guard identityId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "identityId must be exactly 32 bytes"
+            )
+        }
+        guard recipientRaw43.count == 43 else {
+            throw PlatformWalletError.invalidParameter(
+                "recipientRaw43 must be exactly 43 bytes"
+            )
+        }
+        // The memo crosses the FFI as a C string, which ends at the first
+        // NUL: a memo holding one would be sent cut short.
+        guard memo?.utf8.contains(0) != true else {
+            throw PlatformWalletError.invalidParameter(
+                "memo must not contain NUL characters"
+            )
+        }
+
+        // Admitted through the detached call and the result delivery, like
+        // `withWalletDrainNativeOperation`: `shutdown()` waits for the spend
+        // before destroying the handle, and `deleteWallet` is rejected while
+        // it runs. Cancelling the caller does not release it early.
+        try admitNativeOp("shieldedShieldFromIdentityToRecipient")
+        defer { finishNativeOp() }
+        let handle = self.handle
+        let signerHandle = identitySigner.handle
+        let shield = nativeShieldFromIdentityToRecipientCall
+
+        return try await Task.detached(priority: .userInitiated) { () -> UInt64 in
+            var newBalance: UInt64 = 0
+            try withExtendedLifetime(identitySigner) {
+                try walletId.withUnsafeBytes { widRaw in
+                    guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                    else {
+                        throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
+                    }
+                    try identityId.withUnsafeBytes { idRaw in
+                        guard let idPtr = idRaw.baseAddress?
+                            .assumingMemoryBound(to: UInt8.self)
+                        else {
+                            throw PlatformWalletError.invalidParameter(
+                                "identityId baseAddress is nil"
+                            )
+                        }
+                        try recipientRaw43.withUnsafeBytes { rcpRaw in
+                            guard let rcpPtr = rcpRaw.baseAddress?
+                                .assumingMemoryBound(to: UInt8.self)
+                            else {
+                                throw PlatformWalletError.invalidParameter(
+                                    "recipientRaw43 baseAddress is nil"
+                                )
+                            }
+                            // `nil` / empty → null pointer (no memo); otherwise
+                            // pass the text as a C string — Rust validates the
+                            // 32-byte limit and does the 36-byte encoding.
+                            let send: (UnsafePointer<CChar>?) throws -> Void = { memoCStr in
+                                try shield(
+                                    handle, widPtr, shieldedAccount, idPtr, rcpPtr, amount,
+                                    memoCStr, signerHandle, &newBalance
+                                ).check()
+                            }
+                            if let memo, !memo.isEmpty {
+                                try memo.withCString { try send($0) }
+                            } else {
+                                try send(nil)
+                            }
+                        }
+                    }
+                }
+            }
+            return newBalance
+        }.value
     }
 
     /// Platform → EXTERNAL Shielded. The Type 15 shield with the note
@@ -1493,6 +1859,46 @@ extension PlatformWalletManager {
         toPlatformAddress: String,
         amount: UInt64
     ) async throws {
+        try await spendShieldedUnshield(
+            walletId: walletId,
+            resolver: resolver,
+            account: account,
+            toPlatformAddress: toPlatformAddress,
+            amount: amount,
+            plan: nil
+        )
+    }
+
+    /// `shieldedUnshield` against a plan from `shieldedPlanSpend`: the spend runs
+    /// exactly that plan or throws `PlatformWalletError.shieldedPlanChanged`,
+    /// with nothing reserved or sent, when the wallet's notes no longer
+    /// select it.
+    public func shieldedUnshield(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32 = 0,
+        toPlatformAddress: String,
+        amount: UInt64,
+        plan: ShieldedSpendPlan
+    ) async throws {
+        try await spendShieldedUnshield(
+            walletId: walletId,
+            resolver: resolver,
+            account: account,
+            toPlatformAddress: toPlatformAddress,
+            amount: amount,
+            plan: plan
+        )
+    }
+
+    private func spendShieldedUnshield(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32,
+        toPlatformAddress: String,
+        amount: UInt64,
+        plan: ShieldedSpendPlan?
+    ) async throws {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(
                 "PlatformWalletManager not configured"
@@ -1532,9 +1938,13 @@ extension PlatformWalletManager {
                         throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
                     }
                     try toPlatformAddress.withCString { addrCStr in
-                        try calls.unshield(
-                            handle, widPtr, resolverHandle, account, addrCStr, amount
-                        ).check()
+                        try withPlanDigest(plan) { digest in
+                            try (digest.map {
+                                calls.unshieldWithPlan(
+                                    handle, widPtr, resolverHandle, account, addrCStr, amount, $0)
+                            } ?? calls.unshield(
+                                handle, widPtr, resolverHandle, account, addrCStr, amount)).check()
+                        }
                     }
                 }
             }
@@ -1570,6 +1980,46 @@ extension PlatformWalletManager {
         account: UInt32 = 0,
         identityId: Data,
         amount: UInt64
+    ) async throws {
+        try await spendShieldedIdentityTopUpFromPool(
+            walletId: walletId,
+            resolver: resolver,
+            account: account,
+            identityId: identityId,
+            amount: amount,
+            plan: nil
+        )
+    }
+
+    /// `shieldedIdentityTopUpFromPool` against a plan from `shieldedPlanSpend`: the spend runs
+    /// exactly that plan or throws `PlatformWalletError.shieldedPlanChanged`,
+    /// with nothing reserved or sent, when the wallet's notes no longer
+    /// select it.
+    public func shieldedIdentityTopUpFromPool(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32 = 0,
+        identityId: Data,
+        amount: UInt64,
+        plan: ShieldedSpendPlan
+    ) async throws {
+        try await spendShieldedIdentityTopUpFromPool(
+            walletId: walletId,
+            resolver: resolver,
+            account: account,
+            identityId: identityId,
+            amount: amount,
+            plan: plan
+        )
+    }
+
+    private func spendShieldedIdentityTopUpFromPool(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32,
+        identityId: Data,
+        amount: UInt64,
+        plan: ShieldedSpendPlan?
     ) async throws {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(
@@ -1617,9 +2067,13 @@ extension PlatformWalletManager {
                                 "identityId baseAddress is nil"
                             )
                         }
-                        try calls.identityTopUpFromPool(
-                            handle, widPtr, resolverHandle, account, idPtr, amount
-                        ).check()
+                        try withPlanDigest(plan) { digest in
+                            try (digest.map {
+                                calls.identityTopUpFromPoolWithPlan(
+                                    handle, widPtr, resolverHandle, account, idPtr, amount, $0)
+                            } ?? calls.identityTopUpFromPool(
+                                handle, widPtr, resolverHandle, account, idPtr, amount)).check()
+                        }
                     }
                 }
             }
@@ -1839,6 +2293,123 @@ extension PlatformWalletManager {
                     }
                 }
             }
+        }
+    }
+
+    /// An identity's token balance → the token's shielded pool. A batch
+    /// carrying `TokenTransition::Shield`: `amount` of the token at
+    /// `tokenContractPosition` of `dataContractId`, in the token's smallest
+    /// unit, leaves `identityId`'s token balance and becomes one note
+    /// addressed to `shieldedAccount`'s default Orchard address. Rust checks
+    /// that the network serves it and that the token has a pool, watches the
+    /// pool, picks the signing key, checks the identity's credits for the
+    /// fee, builds, broadcasts and requests a shielded sync.
+    ///
+    /// `identitySigner` signs with the identity's AUTHENTICATION key at
+    /// CRITICAL level, as its other token transitions do; the identity pays
+    /// the fee in credits. No mnemonic resolver is involved. Borrowed for the
+    /// duration of the call.
+    ///
+    /// Returns the identity's balance of the token that the result proof
+    /// shows. The note appears in `shieldedTokenPoolBalances(walletId:)`
+    /// once a shielded sync finds it.
+    ///
+    /// Throws `PlatformWalletError.shieldedSpendUnconfirmed` once the shield
+    /// may have reached a node and its result is not proved. Don't repeat
+    /// the call on that error: wait for a shielded sync and read the
+    /// balances first. Rust keeps a record of the shield, and while its
+    /// outcome is still unknown it builds a further shield of this token
+    /// from this identity so that at most one of the two lands, or refuses
+    /// it with `.shieldedIdentityDebitPending` until a shielded sync has
+    /// looked for the first. Once a sync has found the first shield's note,
+    /// a further call is a new shield that moves `amount` again. Other
+    /// refusals (a token without a shielded pool, not
+    /// enough credits, a missing signing key) carry Rust's reason in the
+    /// thrown error.
+    ///
+    /// Admitted until its balance is returned, as [`shieldedTransfer`] is.
+    /// It queues behind an asset-lock funding on the same wallet, as
+    /// [`shieldedShieldFromIdentity`] does.
+    @discardableResult
+    public func shieldedTokenShieldFromIdentity(
+        walletId: Data,
+        shieldedAccount: UInt32 = 0,
+        identityId: Data,
+        dataContractId: Data,
+        tokenContractPosition: UInt16,
+        amount: UInt64,
+        identitySigner: KeychainSigner
+    ) async throws -> UInt64 {
+        guard isConfigured, handle != NULL_HANDLE else {
+            throw PlatformWalletError.invalidHandle(
+                "PlatformWalletManager not configured"
+            )
+        }
+        guard walletId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "walletId must be exactly 32 bytes"
+            )
+        }
+        guard identityId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "identityId must be exactly 32 bytes"
+            )
+        }
+        guard dataContractId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "dataContractId must be exactly 32 bytes"
+            )
+        }
+
+        // Admitted through the call and the delivery of the balance, as in
+        // `shieldedTransfer`.
+        return try await withAdmittedNativeOperation("shieldedTokenShieldFromIdentity") {
+            handle -> UInt64 in
+            // Rust writes the proven token balance here on success and leaves
+            // the slot untouched on every error path, which throws.
+            var newTokenBalance: UInt64 = 0
+            // Guaranteed signer keepalive across the whole FFI call: same
+            // rationale as `shieldedShield`, which also explains why the
+            // signer handle is read in here.
+            try withExtendedLifetime(identitySigner) {
+                let signerHandle = identitySigner.handle
+                try walletId.withUnsafeBytes { widRaw in
+                    guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                    else {
+                        throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
+                    }
+                    try identityId.withUnsafeBytes { idRaw in
+                        guard let idPtr = idRaw.baseAddress?
+                            .assumingMemoryBound(to: UInt8.self)
+                        else {
+                            throw PlatformWalletError.invalidParameter(
+                                "identityId baseAddress is nil"
+                            )
+                        }
+                        try dataContractId.withUnsafeBytes { cidRaw in
+                            guard let cidPtr = cidRaw.baseAddress?
+                                .assumingMemoryBound(to: UInt8.self)
+                            else {
+                                throw PlatformWalletError.invalidParameter(
+                                    "dataContractId baseAddress is nil"
+                                )
+                            }
+                            try platform_wallet_manager_shielded_token_shield_from_identity(
+                                handle,
+                                widPtr,
+                                shieldedAccount,
+                                idPtr,
+                                cidPtr,
+                                tokenContractPosition,
+                                amount,
+                                signerHandle,
+                                &newTokenBalance
+                            ).check()
+                        }
+                    }
+                }
+            }
+            return newTokenBalance
         }
     }
 
@@ -2243,6 +2814,52 @@ extension PlatformWalletManager {
         amount: UInt64,
         coreFeePerByte: UInt32 = 1
     ) async throws {
+        try await spendShieldedWithdraw(
+            walletId: walletId,
+            resolver: resolver,
+            account: account,
+            toCoreAddress: toCoreAddress,
+            amount: amount,
+            coreFeePerByte: coreFeePerByte,
+            plan: nil
+        )
+    }
+
+    /// `shieldedWithdraw` against a plan from `shieldedPlanSpend`: the spend runs
+    /// exactly that plan or throws `PlatformWalletError.shieldedPlanChanged`,
+    /// with nothing reserved or sent, when the wallet's notes no longer
+    /// select it. `coreFeePerByte` has no default here: pass the rate the
+    /// plan was made at (`plan.coreFeePerByte`); another rate also throws
+    /// `shieldedPlanChanged`.
+    public func shieldedWithdraw(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32 = 0,
+        toCoreAddress: String,
+        amount: UInt64,
+        coreFeePerByte: UInt32,
+        plan: ShieldedSpendPlan
+    ) async throws {
+        try await spendShieldedWithdraw(
+            walletId: walletId,
+            resolver: resolver,
+            account: account,
+            toCoreAddress: toCoreAddress,
+            amount: amount,
+            coreFeePerByte: coreFeePerByte,
+            plan: plan
+        )
+    }
+
+    private func spendShieldedWithdraw(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32,
+        toCoreAddress: String,
+        amount: UInt64,
+        coreFeePerByte: UInt32,
+        plan: ShieldedSpendPlan?
+    ) async throws {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(
                 "PlatformWalletManager not configured"
@@ -2277,10 +2894,13 @@ extension PlatformWalletManager {
                         throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
                     }
                     try toCoreAddress.withCString { addrCStr in
-                        try calls.withdraw(
-                            handle, widPtr, resolverHandle, account, addrCStr, amount,
-                            coreFeePerByte
-                        ).check()
+                        try withPlanDigest(plan) { digest in
+                            try (digest.map {
+                                calls.withdrawWithPlan(
+                                    handle, widPtr, resolverHandle, account, addrCStr, amount, coreFeePerByte, $0)
+                            } ?? calls.withdraw(
+                                handle, widPtr, resolverHandle, account, addrCStr, amount, coreFeePerByte)).check()
+                        }
                     }
                 }
             }
@@ -2311,9 +2931,13 @@ extension PlatformWalletManager {
     /// row. This wrapper only marshals it across the FFI.
     ///
     /// `sendToAddressOnCreationFailure` is the REQUIRED fallback
-    /// platform address as raw `PlatformAddress` storage bytes (21
-    /// bytes: 1-byte variant tag + 20-byte hash, the encoding
-    /// `PlatformAddress.toBytes()` produces). If creation fails a
+    /// platform address as raw `PlatformAddress` storage bytes (the
+    /// variant tag and the hash, as `PlatformAddress.toBytes()` writes
+    /// them: 21 bytes for a P2PKH or P2SH address, 33 for a P2PQKH or
+    /// P2PQSH one; see `PlatformAddressDestination`). They go to Rust with
+    /// their length, which decodes them and refuses a malformed address;
+    /// from protocol version 16 the protocol refuses a P2PKH or P2SH
+    /// fallback. If creation fails a
     /// stateful check (a public-key hash already registered to another
     /// identity) the spend is still finalized and the value is credited
     /// to this address minus a penalty. It is bound into the transition
@@ -2347,11 +2971,6 @@ extension PlatformWalletManager {
         guard !identityPubkeys.isEmpty else {
             throw PlatformWalletError.invalidParameter(
                 "identityPubkeys is empty"
-            )
-        }
-        guard sendToAddressOnCreationFailure.count == 21 else {
-            throw PlatformWalletError.invalidParameter(
-                "sendToAddressOnCreationFailure must be exactly 21 PlatformAddress bytes"
             )
         }
         guard resolver.handle != nil else {
@@ -2403,17 +3022,11 @@ extension PlatformWalletManager {
                     else {
                         throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
                     }
-                    // Pin the 21-byte fallback `PlatformAddress` bytes for the whole FFI call so the
-                    // pointer handed to Rust stays valid (validated `== 21` above).
-                    return try fallbackAddressBytes.withUnsafeBytes {
-                        fallbackRaw -> PlatformWalletFFIResult in
-                        guard let fallbackPtr = fallbackRaw.baseAddress?.assumingMemoryBound(
-                            to: UInt8.self
-                        ) else {
-                            throw PlatformWalletError.invalidParameter(
-                                "sendToAddressOnCreationFailure baseAddress is nil"
-                            )
-                        }
+                    // Pin the fallback `PlatformAddress` storage bytes for the whole FFI call so
+                    // the pointer handed to Rust stays valid; Rust reads them with their length.
+                    return PlatformAddressDestinationMarshalling.withBytes(
+                        PlatformAddressDestination(storageBytes: fallbackAddressBytes)
+                    ) { fallbackPtr, fallbackLen -> PlatformWalletFFIResult in
                         return ManagedPlatformWallet.withPubkeyFFIArray(
                             identityPubkeys,
                             buffers: pubkeyBuffers
@@ -2428,6 +3041,7 @@ extension PlatformWalletManager {
                                 UInt(ffiRowsCount),
                                 denomination,
                                 fallbackPtr,
+                                fallbackLen,
                                 identitySignerHandle,
                                 &outIdentityId
                             )
@@ -2455,7 +3069,8 @@ extension PlatformWalletManager {
                 let identityId = withUnsafeBytes(of: outIdentityId) { Data($0) }
                 throw ShieldedIdentityCreateUnconfirmedError(
                     identityId: identityId,
-                    message: wrapped.message ?? "shielded identity-create broadcast unconfirmed"
+                    message: wrapped.message ?? "shielded identity-create broadcast unconfirmed",
+                    payment: wrapped.paymentClass
                 )
             default:
                 throw PlatformWalletError(result: wrapped)
@@ -2474,6 +3089,11 @@ extension PlatformWalletManager {
             )
         }
 
+        // Not admitted (`admitNativeOp`): a sync pass, not a payment, so it
+        // is left outside the admission rule. `shutdown()` stops it through
+        // the native `shielded_sync_stop`, which cancels the pass and waits
+        // for it to drain; the race of a manual pass with a wallet deletion
+        // is tracked separately.
         let handle = self.handle
         let walletIdCopy = walletId
         try await Task.detached(priority: .userInitiated) {

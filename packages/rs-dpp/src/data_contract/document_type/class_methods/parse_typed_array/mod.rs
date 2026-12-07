@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use platform_value::Value;
 use platform_version::version::PlatformVersion;
 
+use crate::data_contract::document_type::definition::v0::property::Property as DefinedProperty;
 use crate::data_contract::document_type::{
     DocumentPropertyType, DocumentPropertyTypeParsingOptions,
 };
@@ -38,6 +39,28 @@ pub(crate) fn parse_typed_array(
     {
         None => Ok(None),
         Some(0) => v0::parse_typed_array_v0(inner_properties, options, platform_version),
+        Some(version) => Err(DataContractError::Unsupported(format!(
+            "parse_typed_array version {version} is not supported"
+        ))),
+    }
+}
+
+/// [`parse_typed_array`] for a property of a typed definition, in the generation the protocol
+/// version selects.
+pub(crate) fn parse_typed_array_from_definition(
+    property: &DefinedProperty,
+    options: &DocumentPropertyTypeParsingOptions,
+    platform_version: &PlatformVersion,
+) -> Result<Option<DocumentPropertyType>, DataContractError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .parse_typed_array
+    {
+        None => Ok(None),
+        Some(0) => v0::parse_typed_array_from_definition_v0(property, options, platform_version),
         Some(version) => Err(DataContractError::Unsupported(format!(
             "parse_typed_array version {version} is not supported"
         ))),

@@ -377,43 +377,6 @@ describe('renderCertificateGuidance', () => {
     });
   });
 
-  // Obtaining by hand repairs this certificate, but the helper that refused to
-  // renew it is still the older one and would fail the next renewal too.
-  it('should tell the operator to restart the node when the helper is outdated', () => {
-    config.set('platform.gateway.ssl.provider', 'letsencrypt');
-
-    const output = render({ isNodeRunning: true, renewal: guidanceFor({ code: 'HELPER_OUTDATED' }) });
-
-    expect(output).to.match(/^ {6}dashmate restart\b/m);
-    // The repair first: a restart reloads whatever pair is on disk.
-    expect(output.indexOf('ssl obtain')).to.be.within(0, output.indexOf('dashmate restart'));
-  });
-
-  it('should still tell the operator to restart while a request is withheld', () => {
-    config.set('platform.gateway.ssl.provider', 'letsencrypt');
-
-    const output = render({
-      isNodeRunning: true,
-      renewal: guidanceFor({ code: 'HELPER_OUTDATED', issuance: 'uncertain' }),
-    });
-
-    expect(output).to.match(/^ {6}dashmate restart\b/m);
-    // Nothing here repairs the pair on disk first, and a restart reloads it.
-    expect(output).to.contain('Once the certificate files on disk work');
-    expect(output).to.not.match(/^ {6}dashmate ssl obtain\b/m);
-  });
-
-  // `restart` refuses a node that is not running. Starting it is already
-  // advised, and that replaces the helper as well.
-  it('should not tell the operator to restart a stopped node', () => {
-    config.set('platform.gateway.ssl.provider', 'letsencrypt');
-
-    const output = render({ isNodeRunning: false, renewal: guidanceFor({ code: 'HELPER_OUTDATED' }) });
-
-    expect(output).to.not.contain('dashmate restart');
-    expect(output).to.match(/^ {6}dashmate start\b/m);
-  });
-
   it('should say when images failed to pull', () => {
     expect(render({ pull: { ok: true, failed: 2, total: 7 } }))
       .to.contain('2 of 7 failed');
@@ -548,6 +511,22 @@ describe('renderCertificateGuidance', () => {
     expect(output).to.contain('dashmate restart --config base --platform');
   });
 
+  it('should load it by restarting the whole node when the quorum list is enabled', () => {
+    config.set('platform.quorumList.enabled', true);
+
+    const output = render({
+      verdict: verdict({
+        reasons: [{
+          code: CERTIFICATE_REASONS.SWITCH_INCOMPLETE,
+          message: 'A switch was interrupted before it finished',
+        }],
+      }),
+    });
+
+    expect(output).to.contain('dashmate restart --config base\n')
+      .and.not.contain('restart --config base --platform');
+  });
+
   // lego installed this certificate and only the saved provider still
   // disagrees, so the certificate itself is sound. Opening with the flat claim
   // that it is not valid sends an operator hunting a problem that is not there.
@@ -673,6 +652,42 @@ describe('renderCertificateGuidance', () => {
 
       expect(output).to.not.contain('ssl obtain');
       expect(output).to.contain('may already have been issued');
+    });
+
+    // The helper refused before it asked for anything, so neither "it would not
+    // succeed" nor "one may already have been issued" is true of it.
+    it('should explain an outdated helper refusal without claiming a request was made or would fail', () => {
+      config.set('platform.gateway.ssl.provider', 'letsencrypt');
+
+      const output = render({
+        verdict: verdict({ provider: 'letsencrypt' }),
+        renewal: guidanceFor({ code: 'HELPER_OUTDATED' }),
+      });
+
+      expect(output).to.contain('so none was requested');
+      // A local check, not a report to send anywhere.
+      expect(output).to.match(/^ {6}dashmate doctor --config/m);
+      expect(output).to.not.contain('doctor report');
+      // The last attempt, described as past: a later start can run a helper
+      // that matches the config.
+      expect(output).to.contain('last attempt');
+      expect(output).to.not.contain('refuses the next renewal');
+      expect(output).to.not.contain('would not succeed');
+      expect(output).to.not.contain('may already have been issued');
+      expect(output).to.not.contain('ssl obtain');
+      expect(output).to.not.contain('dashmate restart');
+    });
+
+    it('should keep the uncertain-issuance message when an outdated helper refusal carries one', () => {
+      config.set('platform.gateway.ssl.provider', 'letsencrypt');
+
+      const output = render({
+        verdict: verdict({ provider: 'letsencrypt' }),
+        renewal: guidanceFor({ code: 'HELPER_OUTDATED', issuance: 'uncertain' }),
+      });
+
+      expect(output).to.contain('may already have been issued');
+      expect(output).to.not.contain('so none was requested');
     });
 
     it('should withhold the obtain command for a cause that established nothing', () => {

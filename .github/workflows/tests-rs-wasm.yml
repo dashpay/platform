@@ -5,7 +5,8 @@ on:
 # proof transport, the browser timers, and `WasmVerifiedContext` going through
 # them. The workspace job builds natively and never reaches them, so their
 # `wasm-bindgen-test` tests run here, under Node.js. Relays are stubbed
-# through the global `fetch`; no test leaves loopback.
+# through the global `fetch`; no test leaves loopback. The job also builds
+# wasm-drive-verify's bindings for wasm32.
 jobs:
   wasm-tests:
     name: Rust wasm32 tests
@@ -13,6 +14,14 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+      # No DWARF in the test modules. With it, wasm-sdk's test module is about
+      # 920 MB, 740 MB of it DWARF, and wasm-bindgen-test-runner parses and
+      # rewrites the DWARF too: on this runner it peaked at 15 GB of the
+      # 15.7 GB there is, deep in swap, and a runner short of memory stops
+      # answering, so the job ran into its time limit and GitHub kept no log.
+      # Without DWARF it peaks at 5.6 GB. Node shows wasm stack traces from
+      # the name section, which stays, so the tests lose nothing they print.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - name: Check out repo
         uses: actions/checkout@v4
@@ -52,5 +61,53 @@ jobs:
           cargo test --locked -p rs-sdk-trusted-context-provider
           --target wasm32-unknown-unknown --lib --test '*' -- --nocapture
 
+      # The tests turn `mocks` on through wasm-sdk's self dev-dependency. A
+      # plain `--lib` check leaves dev-dependencies out, so this type-checks
+      # the library as the release npm build compiles it: without mocks.
+      - name: Check the mock-free wasm-sdk library on wasm32
+        run: cargo check --locked -p wasm-sdk --target wasm32-unknown-unknown --lib
+
+      # Built apart from the run below, so the run can have a short limit: a
+      # test that never settles fails that step with its log, which lists the
+      # tests that finished, instead of running into the job's limit.
+      - name: Build the wasm-sdk tests on wasm32
+        run: cargo test --locked -p wasm-sdk --target wasm32-unknown-unknown --lib --no-run
+
+      # The run's memory grows with the test module (see
+      # CARGO_PROFILE_DEV_DEBUG above). Printed, failed run or not: the peak
+      # of its largest process (the test runner; Node runs beside it) and the
+      # least memory the runner had available, sampled every second, with a
+      # warning while there is still room, so the next squeeze shows before
+      # it hangs. After a failed command `time` writes a line of its own
+      # before the figure, hence `tail`.
       - name: Test wasm-sdk on wasm32
-        run: cargo test --locked -p wasm-sdk --target wasm32-unknown-unknown --lib
+        timeout-minutes: 10
+        run: |
+          available="$RUNNER_TEMP/wasm-sdk-tests-available-mib"
+          ( while :; do awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo; sleep 1; done ) > "$available" &
+          sampler=$!
+          status=0
+          /usr/bin/time -o "$RUNNER_TEMP/wasm-sdk-tests-peak-kib" -f %M \
+            cargo test --locked -p wasm-sdk --target wasm32-unknown-unknown --lib || status=$?
+          kill "$sampler" || true
+          wait "$sampler" 2>/dev/null || true
+          peak_mib=$(( $(tail -n 1 "$RUNNER_TEMP/wasm-sdk-tests-peak-kib") / 1024 ))
+          lowest_mib=$(sort -n "$available" | head -n 1)
+          echo "Largest process of the test run peaked at ${peak_mib} MiB; the runner had ${lowest_mib} MiB available at the least."
+          if [ "$lowest_mib" -lt 4096 ]; then
+            echo "::warning title=wasm-sdk tests near the runner's memory::During the wasm32 test run the runner had as little as ${lowest_mib} MiB of its 15,700 MiB available (largest process ${peak_mib} MiB). Out of memory the runner stops answering and the job dies at its time limit with no log."
+          fi
+          exit "$status"
+
+      # The npm package's bindings, built as its release builds them up to the JS bundle: the
+      # crate, with the features of drive and dpp it selects, which no other crate here selects
+      # alone, linked into a wasm module, and that module through wasm-bindgen with the release's
+      # flags (packages/scripts/build-wasm.sh). Its JS tests run only where `yarn build`
+      # compiles it, which a change to drive or dpp alone does not start; the bundle they test
+      # changes with the package's own sources alone.
+      - name: Build the wasm-drive-verify bindings on wasm32
+        run: |
+          cargo build --locked -p wasm-drive-verify --target wasm32-unknown-unknown --lib
+          wasm-bindgen --typescript --target web --omit-default-module-path \
+            --out-dir "$RUNNER_TEMP/wasm-drive-verify" \
+            target/wasm32-unknown-unknown/debug/wasm_drive_verify.wasm

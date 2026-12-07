@@ -1,3 +1,5 @@
+/// The public keys platform addresses have stored, or that they have none
+pub mod address_public_keys;
 /// Blocks and the transactions in them, verified against Tenderdash block proofs
 pub mod blocks;
 /// Verified chained-document (provable semi-join) result: two grovedb
@@ -41,10 +43,12 @@ pub mod document_split_sum;
 /// Single-value aggregate sum recovered from a sum-tree proof.
 /// Lights up alongside grovedb PR 670; see the file's docs.
 pub mod document_sum;
+pub mod emergency_switches;
 pub mod groups;
 pub mod identity_keys_remaining_budgets;
 pub mod identity_token_balance;
 pub mod private_document_entries;
+pub mod state_before_block;
 pub mod token_contract_info;
 pub mod token_direct_purchase;
 pub mod token_info;
@@ -1360,8 +1364,8 @@ impl FromProof<platform::GetDataContractRequest> for DataContract {
             }
         }?;
 
-        // Extract content from proof and verify Drive/GroveDB proofs
-        let (root_hash, maybe_contract) = Drive::verify_contract(
+        // Verify the Drive/GroveDB proof, which gives the contract's bytes, not read
+        let (root_hash, maybe_contract_bytes) = Drive::verify_contract_bytes(
             supported_grovedb_proof_bytes(proof)?,
             None,
             false,
@@ -1372,6 +1376,12 @@ impl FromProof<platform::GetDataContractRequest> for DataContract {
         .map_drive_error(proof, mtd)?;
 
         verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+
+        // The root is the signed one: the contract is built from bytes a node stored
+        let maybe_contract = maybe_contract_bytes
+            .map(|bytes| bytes.into_contract(platform_version))
+            .transpose()
+            .map_drive_error(proof, mtd)?;
 
         Ok((maybe_contract, mtd.clone(), proof.clone()))
     }
@@ -1407,8 +1417,8 @@ impl FromProof<platform::GetDataContractRequest> for (DataContract, Vec<u8>) {
             }
         }?;
 
-        // Extract content from proof and verify Drive/GroveDB proofs
-        let (root_hash, maybe_contract) = Drive::verify_contract_return_serialization(
+        // Verify the Drive/GroveDB proof, which gives the contract's bytes, not read
+        let (root_hash, maybe_contract_bytes) = Drive::verify_contract_return_serialization_bytes(
             supported_grovedb_proof_bytes(proof)?,
             None,
             false,
@@ -1419,6 +1429,12 @@ impl FromProof<platform::GetDataContractRequest> for (DataContract, Vec<u8>) {
         .map_drive_error(proof, mtd)?;
 
         verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+
+        // The root is the signed one: the contract is built from bytes a node stored
+        let maybe_contract = maybe_contract_bytes
+            .map(|bytes| bytes.into_contract_with_bytes(platform_version))
+            .transpose()
+            .map_drive_error(proof, mtd)?;
 
         Ok((maybe_contract, mtd.clone(), proof.clone()))
     }
@@ -1459,24 +1475,28 @@ impl FromProof<platform::GetDataContractsRequest> for DataContracts {
             })
             .collect::<Result<Vec<[u8; 32]>, Error>>()?;
 
-        // Extract content from proof and verify Drive/GroveDB proofs
-        let (root_hash, contracts) = Drive::verify_contracts(
+        // Verify the Drive/GroveDB proof, which gives each contract's bytes, not read
+        let (root_hash, contracts_bytes) = Drive::verify_contracts_bytes(
             supported_grovedb_proof_bytes(proof)?,
-            false,
             ids.as_slice(),
             platform_version,
         )
         .map_drive_error(proof, mtd)?;
 
         verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
-        let contracts = contracts
+
+        // The root is the signed one: each contract is built from bytes a node stored
+        let contracts = contracts_bytes
             .into_iter()
-            .map(|(k, v)| {
-                Identifier::from_bytes(&k).map(|id| (id, v)).map_err(|e| {
-                    Error::ResultEncodingError {
-                        error: e.to_string(),
-                    }
-                })
+            .map(|(k, maybe_bytes)| {
+                let id = Identifier::from_bytes(&k).map_err(|e| Error::ResultEncodingError {
+                    error: e.to_string(),
+                })?;
+                let maybe_contract = maybe_bytes
+                    .map(|bytes| bytes.into_contract(platform_version))
+                    .transpose()
+                    .map_drive_error(proof, mtd)?;
+                Ok((id, maybe_contract))
             })
             .collect::<Result<DataContracts, Error>>()?;
 
@@ -1524,8 +1544,8 @@ impl FromProof<platform::GetDataContractHistoryRequest> for DataContractHistory 
             }
         };
 
-        // Extract content from proof and verify Drive/GroveDB proofs
-        let (root_hash, maybe_history) = Drive::verify_contract_history(
+        // Verify the Drive/GroveDB proof, which gives each revision's bytes, not read
+        let (root_hash, maybe_history_bytes) = Drive::verify_contract_history_bytes(
             supported_grovedb_proof_bytes(proof)?,
             id.into_buffer(),
             start_at_ms,
@@ -1537,11 +1557,18 @@ impl FromProof<platform::GetDataContractHistoryRequest> for DataContractHistory 
 
         verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
 
-        Ok((
-            maybe_history.map(IndexMap::from_iter),
-            mtd.clone(),
-            proof.clone(),
-        ))
+        // The root is the signed one: each revision is built from bytes a node stored
+        let maybe_history = maybe_history_bytes
+            .map(|revisions| {
+                revisions
+                    .into_iter()
+                    .map(|(date, bytes)| Ok((date, bytes.into_contract(platform_version)?)))
+                    .collect::<Result<DataContractHistory, drive::error::Error>>()
+            })
+            .transpose()
+            .map_drive_error(proof, mtd)?;
+
+        Ok((maybe_history, mtd.clone(), proof.clone()))
     }
 }
 
@@ -1826,8 +1853,8 @@ impl FromProof<platform::BroadcastStateTransitionRequest> for StateTransitionPro
         let request: Self::Request = request.into();
         let response: Self::Response = response.into();
 
-        // Parse response to read proof and metadata
-        let proof = response.proof().or(Err(Error::NoProofInResult))?;
+        // A response without a proof is refused before the transition is decoded
+        response.proof().or(Err(Error::NoProofInResult))?;
 
         let state_transition = StateTransition::deserialize_from_bytes_untrusted(
             &request.state_transition,
@@ -1836,45 +1863,85 @@ impl FromProof<platform::BroadcastStateTransitionRequest> for StateTransitionPro
             error: e.to_string(),
         })?;
 
-        let mtd = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
-
-        let block_info = BlockInfo {
-            time_ms: mtd.time_ms,
-            height: mtd.height,
-            core_height: mtd.core_chain_locked_height,
-            // Response metadata is not part of the authenticated state ID.
-            // Current proof consumers do not require an epoch, so do not
-            // propagate an unsigned selector into the verification context.
-            epoch: Default::default(),
-        };
-
-        let query_platform_version = proof_query_platform_version(mtd)?;
-
-        // Transition families whose proof cannot be bound to execution
-        // (balance top-ups, credit transfers/withdrawals, address funds
-        // movements, shields, no-history token operations) yield a verified
-        // snapshot of the affected keys at the proof's block, tagged
-        // `AffectedState` on the `StateTransitionProofOutcome`. The tag is
-        // preserved here so SDK callers can enforce their required
-        // guarantee: strict waits reject snapshots, snapshot waits treat
-        // them as height-pinned state, never as execution evidence.
-        let (root_hash, outcome) =
-            with_contract_lookup(provider, platform_version, |contracts_provider_fn| {
-                Drive::verify_state_transition_was_executed_with_proof_for_query_version(
-                    &state_transition,
-                    &block_info,
-                    supported_grovedb_proof_bytes(proof)?,
-                    contracts_provider_fn,
-                    query_platform_version,
-                    platform_version,
-                )
-                .map_proved_budget_error(proof, mtd, provider)
-            })?;
-
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
-
-        Ok((Some(outcome), mtd.clone(), proof.clone()))
+        let (outcome, metadata, proof) = verify_state_transition_proof_outcome(
+            &state_transition,
+            &response,
+            provider,
+            platform_version,
+        )?;
+        Ok((Some(outcome), metadata.clone(), proof.clone()))
     }
+}
+
+/// Verifies the proof of a wait's response for a state transition the caller has decoded, as
+/// [`FromProof`] does for [`StateTransitionProofOutcome`]. The proof and its metadata are lent
+/// from `response`, so a caller that does not keep them copies nothing.
+fn verify_state_transition_proof_outcome<'r>(
+    state_transition: &StateTransition,
+    response: &'r platform::WaitForStateTransitionResultResponse,
+    provider: &dyn ContextProvider,
+    platform_version: &PlatformVersion,
+) -> Result<(StateTransitionProofOutcome, &'r ResponseMetadata, &'r Proof), Error> {
+    let proof = response.proof().or(Err(Error::NoProofInResult))?;
+    let mtd = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
+
+    let block_info = BlockInfo {
+        time_ms: mtd.time_ms,
+        height: mtd.height,
+        core_height: mtd.core_chain_locked_height,
+        // Response metadata is not part of the authenticated state ID.
+        // Current proof consumers do not require an epoch, so do not
+        // propagate an unsigned selector into the verification context.
+        epoch: Default::default(),
+    };
+
+    let query_platform_version = proof_query_platform_version(mtd)?;
+
+    // The proof of a contract create or update carries the contract, which the verification
+    // below builds. Its root is read first, with nothing built, and checked against the
+    // signature, so that the contract is built from a proof the network signed
+    let signed_root_hash = match Drive::verify_state_transition_proof_root_before_contract_build(
+        state_transition,
+        supported_grovedb_proof_bytes(proof)?,
+        query_platform_version,
+        platform_version,
+    )
+    .map_drive_error(proof, mtd)?
+    {
+        Some(root_hash) => {
+            verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+            Some(root_hash)
+        }
+        None => None,
+    };
+
+    // Transition families whose proof cannot be bound to execution
+    // (balance top-ups, credit transfers/withdrawals, address funds
+    // movements, shields, no-history token operations) yield a verified
+    // snapshot of the affected keys at the proof's block, tagged
+    // `AffectedState` on the `StateTransitionProofOutcome`. The tag is
+    // preserved here so SDK callers can enforce their required
+    // guarantee: strict waits reject snapshots, snapshot waits treat
+    // them as height-pinned state, never as execution evidence.
+    let (root_hash, outcome) =
+        with_contract_lookup(provider, platform_version, |contracts_provider_fn| {
+            Drive::verify_state_transition_was_executed_with_proof_for_query_version(
+                state_transition,
+                &block_info,
+                supported_grovedb_proof_bytes(proof)?,
+                contracts_provider_fn,
+                query_platform_version,
+                platform_version,
+            )
+            .map_proved_budget_error(proof, mtd, provider)
+        })?;
+
+    // A root checked above is not checked again; any other is checked here
+    if signed_root_hash != Some(root_hash) {
+        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+    }
+
+    Ok((outcome, mtd, proof))
 }
 
 impl FromProof<platform::GetEpochsInfoRequest> for ExtendedEpochInfo {
@@ -4750,6 +4817,7 @@ mod tests {
             version: Some(Version::V0(WaitForStateTransitionResultResponseV0 {
                 result: Some(V0Result::Proof(Proof::default())),
                 metadata: Some(ResponseMetadata::default()),
+                state_before_block: None,
             })),
         };
         let provider = unreachable_provider();
@@ -7058,7 +7126,8 @@ mod tests {
         let response = platform::WaitForStateTransitionResultResponse {
             version: Some(Version::V0(WaitForStateTransitionResultResponseV0 {
                 result: Some(V0Result::Proof(Proof::default())),
-                metadata: None, // missing — would trigger EmptyResponseMetadata if reached
+                metadata: None, // missing — would trigger EmptyResponseMetadata if reached,
+                state_before_block: None,
             })),
         };
         let provider = unreachable_provider();
@@ -7419,6 +7488,21 @@ mod tests {
                     get_addresses_infos_response_v0,
                     GetAddressesInfosResponseV0,
                     GetAddressesInfosResponse
+                )
+            );
+            assert_rejects_legacy_envelope!(
+                AddressPublicKeys,
+                platform::GetAddressesPublicKeysRequest,
+                request!(
+                    get_addresses_public_keys_request,
+                    GetAddressesPublicKeysRequestV0,
+                    GetAddressesPublicKeysRequest { prove: true }
+                ),
+                legacy_response!(
+                    get_addresses_public_keys_response,
+                    get_addresses_public_keys_response_v0,
+                    GetAddressesPublicKeysResponseV0,
+                    GetAddressesPublicKeysResponse
                 )
             );
             assert_rejects_legacy_envelope!(

@@ -16,11 +16,11 @@ use dpp::dashcore::{sign_message, PublicKey};
 use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
-use dpp::secp256k1::{ecdsa::RecoverableSignature, ecdsa::RecoveryId, Message};
 use dpp::serialization::PlatformMessageSignable;
 use dpp::util::ecdsa::verify_data_signature;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
+use secp256k1::{ecdsa::RecoverableSignature, ecdsa::RecoveryId, Message};
 use vectors::{ECDSA_PUBLIC_KEY, TRANSFER_ECDSA_SIGNATURE, TRANSFER_HASH, TRANSFER_SIGNABLE};
 
 fn fixture() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
@@ -36,7 +36,7 @@ fn should_match_historical_verification_for_all_headers_and_scalar_boundaries() 
     let (data, signature, public_key) = fixture();
     let message =
         Message::from_digest(dpp::dashcore::hashes::sha256d::Hash::hash(&data).to_byte_array());
-    let raw_key = dpp::secp256k1::PublicKey::from_slice(&public_key).unwrap();
+    let raw_key = secp256k1::PublicKey::from_slice(&public_key).unwrap();
     let order =
         hex::decode("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141").unwrap();
     let mut signatures = vec![signature.clone(), high_s_twin()];
@@ -77,13 +77,13 @@ fn should_preserve_witness_fee_operations_for_recovery_and_multisig_search() {
     };
     assert_eq!(
         address
-            .verify_bytes_against_witness(&witness, &data, PlatformVersion::latest())
+            .verify_bytes_against_witness(&witness, None, &data, PlatformVersion::latest())
             .unwrap(),
         AddressWitnessVerificationOperations::for_p2pkh(data.len())
     );
 
-    let other = dpp::secp256k1::SecretKey::from_secret_bytes([2; 32]).unwrap();
-    let other_key = dpp::secp256k1::PublicKey::from_secret_key(&other).serialize();
+    let other = secp256k1::SecretKey::from_secret_bytes([2; 32]).unwrap();
+    let other_key = secp256k1::PublicKey::from_secret_key(&other).serialize();
     let mut script = vec![0x51, 33];
     script.extend_from_slice(&other_key);
     script.push(33);
@@ -96,12 +96,17 @@ fn should_preserve_witness_fee_operations_for_recovery_and_multisig_search() {
     };
     assert_eq!(
         address
-            .verify_bytes_against_witness(&witness, &data, PlatformVersion::latest())
+            .verify_bytes_against_witness(&witness, None, &data, PlatformVersion::latest())
             .unwrap(),
         AddressWitnessVerificationOperations::for_p2sh_multisig(2, data.len())
     );
     assert!(address
-        .verify_bytes_against_witness(&witness, b"different message", PlatformVersion::latest())
+        .verify_bytes_against_witness(
+            &witness,
+            None,
+            b"different message",
+            PlatformVersion::latest()
+        )
         .is_err());
 }
 
@@ -276,6 +281,24 @@ fn should_reject_high_s_verification_but_accept_high_s_recovery() {
     .unwrap();
 }
 
+/// A key that does not parse is reported before S is looked at, high or low, as every released
+/// Platform reports it.
+#[test]
+fn should_report_an_unreadable_key_before_a_high_s_value() {
+    let (data, signature, _) = fixture();
+    let unreadable_key = [0u8; 33];
+    let key_error = verify_data_signature(&data, &signature, &unreadable_key)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        verify_data_signature(&data, &high_s_twin(), &unreadable_key)
+            .unwrap_err()
+            .to_string(),
+        key_error
+    );
+    assert!(PublicKey::from_slice(&unreadable_key).is_err());
+}
+
 /// The historical signature with its header rewritten from that of a compressed key to that of
 /// an uncompressed one: R, S and the recovery id are untouched. Key recovery hashes the recovered
 /// key in its compressed form either way.
@@ -303,7 +326,12 @@ fn should_refuse_a_p2pkh_witness_twin_from_protocol_version_15() {
     for platform_version in [last_without_the_check, latest] {
         assert_eq!(
             address
-                .verify_bytes_against_witness(&witness(signature.clone()), &data, platform_version)
+                .verify_bytes_against_witness(
+                    &witness(signature.clone()),
+                    None,
+                    &data,
+                    platform_version
+                )
                 .unwrap(),
             AddressWitnessVerificationOperations::for_p2pkh(data.len())
         );
@@ -311,12 +339,17 @@ fn should_refuse_a_p2pkh_witness_twin_from_protocol_version_15() {
     for twin in [high_s_twin(), uncompressed_header_twin()] {
         assert_eq!(
             address
-                .verify_bytes_against_witness(&witness(twin.clone()), &data, last_without_the_check)
+                .verify_bytes_against_witness(
+                    &witness(twin.clone()),
+                    None,
+                    &data,
+                    last_without_the_check
+                )
                 .unwrap(),
             AddressWitnessVerificationOperations::for_p2pkh(data.len())
         );
         match address
-            .verify_bytes_against_witness(&witness(twin), &data, latest)
+            .verify_bytes_against_witness(&witness(twin), None, &data, latest)
             .unwrap_err()
         {
             ProtocolError::AddressWitnessError(message) => assert_eq!(
@@ -343,10 +376,15 @@ fn should_reject_a_high_s_signature_in_a_multisig_witness() {
         redeem_script: script.clone().into(),
     };
     address
-        .verify_bytes_against_witness(&witness(signature), &data, PlatformVersion::latest())
+        .verify_bytes_against_witness(&witness(signature), None, &data, PlatformVersion::latest())
         .unwrap();
     match address
-        .verify_bytes_against_witness(&witness(high_s_twin()), &data, PlatformVersion::latest())
+        .verify_bytes_against_witness(
+            &witness(high_s_twin()),
+            None,
+            &data,
+            PlatformVersion::latest(),
+        )
         .unwrap_err()
     {
         ProtocolError::AddressWitnessError(message) => {
@@ -375,7 +413,7 @@ fn should_charge_every_verification_a_refused_high_s_twin_takes_in_a_multisig_wi
     };
     assert_eq!(
         address
-            .verify_bytes_against_witness(&witness, &data, PlatformVersion::latest())
+            .verify_bytes_against_witness(&witness, None, &data, PlatformVersion::latest())
             .unwrap(),
         AddressWitnessVerificationOperations::for_p2sh_multisig(3, data.len())
     );
@@ -423,7 +461,7 @@ fn should_preserve_multisig_malformed_signature_error() {
         redeem_script: script.into(),
     };
     let error = address
-        .verify_bytes_against_witness(&witness, &data, PlatformVersion::latest())
+        .verify_bytes_against_witness(&witness, None, &data, PlatformVersion::latest())
         .unwrap_err();
     match error {
         ProtocolError::AddressWitnessError(message) => {
@@ -445,7 +483,7 @@ fn should_preserve_multisig_malformed_public_key_error() {
         redeem_script: script.into(),
     };
     let error = address
-        .verify_bytes_against_witness(&witness, &data, PlatformVersion::latest())
+        .verify_bytes_against_witness(&witness, None, &data, PlatformVersion::latest())
         .unwrap_err();
     match error {
         ProtocolError::AddressWitnessError(message) => {
@@ -495,4 +533,36 @@ fn should_use_core_identity_public_key_errors_and_preserve_encoding() {
             .to_string(),
         "unable to create pub key - key prefix invalid: 6"
     );
+}
+
+#[test]
+fn should_preserve_seeded_key_generation_and_rng_consumption() {
+    use rand::{rngs::StdRng, Rng, SeedableRng};
+    use secp256k1::rand::{rngs::StdRng as LegacyRng, SeedableRng as _};
+    let version = dpp::version::PlatformVersion::latest();
+    for seed in 0..64 {
+        for key_type in [
+            KeyType::ECDSA_SECP256K1,
+            KeyType::ECDSA_HASH160,
+            KeyType::BIP13_SCRIPT_HASH,
+        ] {
+            let mut actual_rng = StdRng::seed_from_u64(seed);
+            let mut expected_rng = actual_rng.clone();
+            let mut seed = [0u8; 32];
+            expected_rng.fill(&mut seed);
+            let secret = secp256k1::SecretKey::new(&mut LegacyRng::from_seed(seed));
+            let public = secp256k1::PublicKey::from_secret_key(&secret).serialize();
+            let expected_public = if key_type == KeyType::ECDSA_SECP256K1 {
+                public.to_vec()
+            } else {
+                hash160::Hash::hash(&public).to_byte_array().to_vec()
+            };
+            let (actual_public, actual_secret) = key_type
+                .random_public_and_private_key_data(&mut actual_rng, version)
+                .unwrap();
+            assert_eq!(actual_secret, secret.to_secret_bytes());
+            assert_eq!(actual_public, expected_public);
+            assert_eq!(actual_rng.gen::<[u8; 32]>(), expected_rng.gen::<[u8; 32]>());
+        }
+    }
 }

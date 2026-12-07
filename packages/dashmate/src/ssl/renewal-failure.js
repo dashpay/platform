@@ -43,6 +43,7 @@ export const RENEWAL_FAILURE_CODES = {
   CERTIFICATE_FILE_MISSING: 'CERTIFICATE_FILE_MISSING',
   RENEWAL_INTERRUPTED: 'RENEWAL_INTERRUPTED',
   HELPER_OUTDATED: 'HELPER_OUTDATED',
+  HELPER_OUTDATED_MID_RENEWAL: 'HELPER_OUTDATED_MID_RENEWAL',
   UNKNOWN: 'UNKNOWN',
 };
 
@@ -68,11 +69,6 @@ export const REMEDY_CLASS = {
   WAIT: 'WAIT',
   /** Nothing actionable was established. */
   SUPPORT: 'SUPPORT',
-  /**
-   * Restart the node so its helper runs the installed dashmate. Renewal resumes
-   * by itself afterwards.
-   */
-  RESTART_NODE: 'RESTART_NODE',
 };
 
 /**
@@ -165,12 +161,22 @@ const DESCRIPTIONS = {
     sentence: 'another dashmate command was changing configuration, so renewal stopped part way',
     remedy: REMEDY_CLASS.WAIT,
   },
-  // Nothing was asked of the authority: the helper refused before starting,
-  // because saving its result would overwrite the newer dashmate's settings.
+  // The cause is known; a safe repair is not. A restart reloads the gateway
+  // from certificate files nothing on this path has checked - so nothing is
+  // prescribed. Worded as what happened on that attempt: a later start can
+  // run a helper that matches the config.
   [RENEWAL_FAILURE_CODES.HELPER_OUTDATED]: {
-    sentence: 'the dashmate helper on this node runs an older dashmate than the one that last'
-      + ' saved its configuration, so it stopped rather than overwrite the newer settings',
-    remedy: REMEDY_CLASS.RESTART_NODE,
+    sentence: 'the dashmate helper that last tried to renew ran an older dashmate than the one'
+      + ' that had saved the configuration, so it stopped rather than overwrite the newer settings',
+    remedy: REMEDY_CLASS.SUPPORT,
+  },
+  // The same refusal met at a save after the renewal started. The lock was
+  // taken over while it ran, so a certificate may already have been asked for,
+  // and the refusal itself says nothing about how that request ended.
+  [RENEWAL_FAILURE_CODES.HELPER_OUTDATED_MID_RENEWAL]: {
+    sentence: 'a newer dashmate saved the configuration while the dashmate helper was renewing,'
+      + ' so the helper stopped rather than overwrite the newer settings',
+    remedy: REMEDY_CLASS.DO_NOT_RETRY,
   },
   [RENEWAL_FAILURE_CODES.UNKNOWN]: {
     sentence: 'dashmate could not work out why',
@@ -449,13 +455,12 @@ function classifyCode(error, message, provider) {
     || candidate instanceof ProviderCredentialsRejectedError
     || candidate instanceof ConfigFileFormatTooNewError);
 
-  // Only a refusal before the renewal started asked the authority for nothing.
-  // Met at a later save it means the lock was taken over mid-renewal, and a
-  // certificate may already have been issued.
+  // Only a refusal made when the lock was taken asked the authority for
+  // nothing. Any later save comes after the renewal started.
   if (carried instanceof ConfigFileFormatTooNewError) {
     return carried.isBeforeAnyWork
       ? RENEWAL_FAILURE_CODES.HELPER_OUTDATED
-      : RENEWAL_FAILURE_CODES.RESULT_UNKNOWN;
+      : RENEWAL_FAILURE_CODES.HELPER_OUTDATED_MID_RENEWAL;
   }
 
   if (carried instanceof ConfigurationLockLostError) {

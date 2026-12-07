@@ -69,14 +69,38 @@ internal object CreditsNative {
     )
 
     /**
-     * Top up [identityId] (32 bytes) from Platform-address inputs, signed
-     * per-address via [signerHandle] (the platform-address signer).
-     * Returns the post-transition credit balance.
+     * Top up [identityId] (32 bytes), whoever owns the identity, from
+     * Platform-address inputs, signed per-address via [signerHandle] (the
+     * platform-address signer). Rust fetches the identity from Platform,
+     * never adds it to the wallet, and updates the balance of an identity
+     * the wallet manages. Returns the identity's post-transition credit
+     * balance.
      *
      * @param inputsBlob big-endian: `u32 rowCount` then per row
      *   `u8 addressType (0 P2PKH / 1 P2SH), u8[20] hash, u64 credits`.
      *   Built by [org.dashfoundation.dashsdk.credits.FundingInput.encode].
      */
+    external fun topUpIdentityFromAddresses(
+        walletHandle: Long,
+        identityId: ByteArray,
+        inputsBlob: ByteArray,
+        signerHandle: Long,
+    ): Long
+
+    /**
+     * Top up [identityId] (32 bytes), an identity the wallet manages, from
+     * Platform-address inputs, signed per-address via [signerHandle] (the
+     * platform-address signer). Returns the post-transition credit balance.
+     *
+     * **Deprecated:** use [topUpIdentityFromAddresses], which tops up any
+     * identity; this one refuses an identity the wallet does not manage.
+     *
+     * @param inputsBlob as for [topUpIdentityFromAddresses].
+     */
+    @Deprecated(
+        "Use topUpIdentityFromAddresses, which tops up any identity.",
+        ReplaceWith("topUpIdentityFromAddresses(walletHandle, identityId, inputsBlob, signerHandle)"),
+    )
     external fun topUpFromAddresses(
         walletHandle: Long,
         identityId: ByteArray,
@@ -95,6 +119,25 @@ internal object CreditsNative {
      *   [org.dashfoundation.dashsdk.credits.FundingInput.encode].
      */
     external fun transferCreditsToAddresses(
+        walletHandle: Long,
+        fromIdentityId: ByteArray,
+        outputsBlob: ByteArray,
+        signerHandle: Long,
+    ): Long
+
+    /**
+     * [transferCreditsToAddresses] to recipients of any address type; binds
+     * `platform_wallet_transfer_credits_to_addresses_with_signer_typed`. The
+     * fixed-row sibling names P2PKH or P2SH addresses only, which protocol
+     * version 16 no longer credits.
+     *
+     * @param outputsBlob big-endian: `u32 rowCount` then per row
+     *   `u8 addressLen, u8[addressLen] address, u64 credits`, each address a
+     *   `PlatformAddress`'s storage bytes (see
+     *   [org.dashfoundation.dashsdk.wallet.PlatformAddressDestination]).
+     *   Rust decodes every address and refuses a malformed or repeated one.
+     */
+    external fun transferCreditsToAddressesTyped(
         walletHandle: Long,
         fromIdentityId: ByteArray,
         outputsBlob: ByteArray,

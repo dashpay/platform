@@ -20,6 +20,76 @@ enum class KeyType(val ffiValue: Int) {
     ECDSA_HASH160(2),
     BIP13_SCRIPT_HASH(3),
     EDDSA_25519_HASH160(4),
+
+    /**
+     * Post-quantum ML-DSA-65 signing key (FIPS 204), from protocol version 16.
+     * Its private key is a 32-byte seed. The wallet does not derive this type;
+     * it signs with one from a stored private key, through Rust.
+     */
+    ML_DSA_65(5),
+
+    /**
+     * Post-quantum ML-KEM-768 key to encrypt to (FIPS 203), from protocol
+     * version 16. Its data is the 1,184-byte encapsulation key. It signs
+     * nothing and is registered for ENCRYPTION or DECRYPTION only. The wallet
+     * does not derive this type.
+     */
+    ML_KEM_768(6),
+
+    /**
+     * Post-quantum ML-KEM-1024 key to encrypt to (FIPS 203), from protocol
+     * version 16. Its data is the 1,568-byte encapsulation key. Same rules as
+     * [ML_KEM_768].
+     */
+    ML_KEM_1024(7),
+
+    /**
+     * Post-quantum SLH-DSA-SHA2-128s signing key (FIPS 205, hash-based), from
+     * protocol version 16. Its data is the 32-byte public key and each of its
+     * signatures is 7,856 bytes. The wallet does not derive this type; it
+     * signs with one from a stored private key (its 32-byte seed), through
+     * Rust.
+     */
+    SLH_DSA_SHA2_128S(8),
+
+    /**
+     * The hashed form of [ML_DSA_65], from protocol version 16. Its data is
+     * the 32-byte SHA-256 of the 1,952-byte ML-DSA-65 public key, and a
+     * signature carries the public key in front of the signature, 5,261 bytes.
+     * The wallet does not derive this type; it signs with one from a stored
+     * private key (the seed of the ML-DSA-65 key pair), through Rust.
+     */
+    ML_DSA_65_HASH256(9),
+
+    /**
+     * ECDSA on NIST P-384 with SHA-384, from protocol version 16, an
+     * AUTHENTICATION key only. Its data is the 49-byte compressed public key,
+     * its private key the 48-byte scalar, and each of its signatures is
+     * 96 bytes (`r || s`). The wallet cannot derive or sign with this type
+     * yet.
+     */
+    ECDSA_P384(10),
+
+    /**
+     * Post-quantum composite of [ML_DSA_65] and [ECDSA_P384] (RFC 10073), from
+     * protocol version 16; a signature is valid only when both halves verify.
+     * Allowed wherever [ML_DSA_65] is: every signing purpose and security
+     * level, MASTER included, never ENCRYPTION or DECRYPTION. Its data is the
+     * 2,001-byte public key (the 1,952-byte ML-DSA-65 key, then the 49-byte
+     * compressed P-384 point), its private key 80 bytes (the 32-byte ML-DSA-65
+     * seed, then the 48-byte P-384 scalar), and each of its signatures is
+     * 3,405 bytes. The wallet cannot derive or sign with this type yet.
+     */
+    ML_DSA_65_ECDSA_P384(11),
+
+    /**
+     * Post-quantum ML-DSA-44 signing key (FIPS 204), the smaller parameter set
+     * beside [ML_DSA_65], from protocol version 16. Allowed wherever
+     * [ML_DSA_65] is. Its data is the 1,312-byte public key, its private key
+     * a 32-byte seed, and each of its signatures is 2,420 bytes. It signs from
+     * a stored private key, through Rust.
+     */
+    ML_DSA_44(12),
 }
 
 /**
@@ -380,8 +450,9 @@ class IdentityUpdates internal constructor(
      * [walletHandle]: port of Swift's `ManagedPlatformWallet.refreshIdentity(identityId:)`,
      * bridging `platform_wallet_refresh_identity`. Keys added or raised on another client
      * are taken in, and a node behind the wallet's copy cannot roll it back. Changed key rows
-     * reach Room through the persister; as for every refresh, a failed store is logged by
-     * Rust, not thrown, so success means the wallet's copy is current.
+     * reach Room through the persister. A failed store is thrown and leaves the wallet's
+     * copy as it was, so a retry still includes those keys: success means the wallet's copy
+     * is current and the rows were stored.
      */
     suspend fun refreshIdentity(walletHandle: Long, identityId: ByteArray) {
         val id = identityId.copyOf()

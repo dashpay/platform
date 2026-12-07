@@ -10,8 +10,12 @@
 //! entry point (no stitching, per `packages/kotlin-sdk/CLAUDE.md`):
 //! - [`platform_wallet_transfer_credits_with_signer`] — identity → identity.
 //! - [`platform_wallet_withdraw_credits_with_signer`] — identity → L1 address.
-//! - [`platform_wallet_top_up_from_addresses_with_signer`] — top up an
-//!   existing identity from Platform-address inputs (ID-06).
+//! - [`platform_wallet_top_up_identity_from_addresses_with_signer`] — top up
+//!   any identity, the wallet's own or someone else's, from Platform-address
+//!   inputs (ID-06).
+//! - [`platform_wallet_top_up_from_addresses_with_signer`] — **deprecated**
+//!   managed-only variant of the above: refuses an identity the wallet does
+//!   not manage.
 //! - [`platform_wallet_top_up_identity_with_funding_signer`] — top up an
 //!   existing identity from a **new Core asset lock** (ID-05); this one
 //!   takes a `MnemonicResolverHandle` (the Core asset-lock signer) rather
@@ -25,16 +29,17 @@
 
 #![allow(clippy::missing_safety_doc)]
 
-use crate::support::{guard, take_pwffi_error, throw_sdk_exception};
+use crate::destinations::{credit_destinations, decode_rows, parse_destination_credit_rows};
+use crate::support::{guard, read_jcstring, take_pwffi_error, throw_sdk_exception, JCStringError};
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jint, jlong};
 use jni::JNIEnv;
 use platform_wallet_ffi::core_wallet_types::OutPointFFI;
+use platform_wallet_ffi::error::PlatformWalletFFIResult;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::identity_registration::IdentityFundingInputFFI;
 use platform_wallet_ffi::identity_transfer::PlatformAddressCreditOutputFFI;
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
-use std::ffi::CString;
 
 /// Read a required 32-byte id from a Java `byte[]`; throws + returns None
 /// on the wrong length or a JNI error.
@@ -135,18 +140,15 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_withdra
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
             return;
         };
-        let addr_str: String = match env.get_string(&to_address) {
-            Ok(s) => s.into(),
-            Err(_) => {
-                let _ = env.exception_clear();
-                throw_sdk_exception(env, 1, "toAddress string was null/invalid");
+        let c_addr = match read_jcstring(env, &to_address) {
+            Ok(c) => c,
+            Err(JCStringError::InteriorNul) => {
+                throw_sdk_exception(env, 1, "toAddress contained an interior NUL");
                 return;
             }
-        };
-        let c_addr = match CString::new(addr_str) {
-            Ok(c) => c,
-            Err(_) => {
-                throw_sdk_exception(env, 1, "toAddress contained an interior NUL");
+            Err(e) => {
+                let _ = env.exception_clear();
+                throw_sdk_exception(env, 1, &format!("toAddress {e}"));
                 return;
             }
         };
@@ -165,14 +167,46 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_withdra
 
 // ── Top up (existing identity ← Platform-address inputs) ───────────────
 
-/// Top up an existing identity's credit balance from one or more
-/// Platform-address inputs, signed per-address via `signerHandle` (the
-/// platform-address signer). Returns the post-transition credit balance.
+/// Top up an identity's credit balance from one or more Platform-address
+/// inputs, whoever owns the identity (the wallet's or someone else's),
+/// signed per-address via `signerHandle` (the platform-address signer).
+/// Returns the identity's post-transition credit balance.
 ///
 /// `inputsBlob` layout (big-endian): `u32 rowCount` then per row
 /// `u8 addressType (0 P2PKH / 1 P2SH), u8[20] hash, u64 credits`.
 ///
-/// Wraps `platform_wallet_top_up_from_addresses_with_signer`.
+/// Wraps `platform_wallet_top_up_identity_from_addresses_with_signer`, which
+/// fetches the identity from Platform, never adds it to the wallet, and
+/// updates the balance of an identity the wallet manages.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpIdentityFromAddresses(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    identity_id: JByteArray,
+    inputs_blob: JByteArray,
+    signer_handle: jlong,
+) -> jlong {
+    address_top_up(
+        &mut env,
+        wallet_handle,
+        identity_id,
+        inputs_blob,
+        signer_handle,
+        platform_wallet_ffi::platform_wallet_top_up_identity_from_addresses_with_signer,
+    )
+}
+
+/// Top up an identity the wallet manages from one or more Platform-address
+/// inputs, signed per-address via `signerHandle` (the platform-address
+/// signer). Returns the post-transition credit balance.
+///
+/// **Deprecated:** use `topUpIdentityFromAddresses`, which tops up any
+/// identity; this one refuses an identity the wallet does not manage.
+///
+/// `inputsBlob` layout as for `topUpIdentityFromAddresses`.
+///
+/// Wraps the deprecated `platform_wallet_top_up_from_addresses_with_signer`.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpFromAddresses(
     mut env: JNIEnv,
@@ -182,21 +216,46 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpFr
     inputs_blob: JByteArray,
     signer_handle: jlong,
 ) -> jlong {
-    guard(&mut env, 0i64, |env| {
+    address_top_up(
+        &mut env,
+        wallet_handle,
+        identity_id,
+        inputs_blob,
+        signer_handle,
+        platform_wallet_ffi::platform_wallet_top_up_from_addresses_with_signer,
+    )
+}
+
+/// The marshalling the address top-up bridges share: decode the arguments,
+/// call `export` and return the balance it writes, or throw its error.
+fn address_top_up(
+    env: &mut JNIEnv,
+    wallet_handle: jlong,
+    identity_id: JByteArray,
+    inputs_blob: JByteArray,
+    signer_handle: jlong,
+    export: unsafe extern "C" fn(
+        Handle,
+        *const [u8; 32],
+        *const IdentityFundingInputFFI,
+        usize,
+        *mut SignerHandle,
+        *mut u64,
+    ) -> PlatformWalletFFIResult,
+) -> jlong {
+    guard(env, 0i64, |env| {
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
             return 0;
         };
+        // Zero decoded rows go through: the wallet refuses them as an
+        // invalid parameter after its handle and generation checks.
         let Some(inputs) = decode_inputs_blob(env, &inputs_blob) else {
             return 0;
         };
-        if inputs.is_empty() {
-            throw_sdk_exception(env, 1, "inputsBlob contained no funding inputs");
-            return 0;
-        }
 
         let mut out_balance: u64 = 0;
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_top_up_from_addresses_with_signer(
+            export(
                 wallet_handle as Handle,
                 &id as *const [u8; 32],
                 inputs.as_ptr(),
@@ -226,6 +285,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpFr
 /// Wraps `platform_wallet_transfer_credits_to_addresses_with_signer`, which
 /// also reconciles any wallet-owned recipient addresses' platform balances
 /// from the transfer proof (third-party recipients are skipped).
+///
+/// The rows name P2PKH or P2SH addresses only, which protocol version 16 no
+/// longer credits; [`transferCreditsToAddressesTyped`] takes recipients of
+/// any address type.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_transferCreditsToAddresses(
     mut env: JNIEnv,
@@ -260,6 +323,60 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_transfe
         let mut out_balance: u64 = 0;
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_transfer_credits_to_addresses_with_signer(
+                wallet_handle as Handle,
+                from_id.as_ptr(),
+                outputs.as_ptr(),
+                outputs.len(),
+                signer_handle as *mut SignerHandle,
+                &mut out_balance as *mut u64,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return 0;
+        }
+        out_balance as i64
+    })
+}
+
+/// [`transferCreditsToAddresses`] to recipients of any address type.
+///
+/// `outputsBlob` (big-endian): `u32 rowCount` then per row
+/// `u8 addressLen, u8[addressLen] address, u64 credits`, each address the
+/// storage bytes of a `PlatformAddress` (21 or 33 bytes). The rows are
+/// framed here and decoded by
+/// `platform_wallet_transfer_credits_to_addresses_with_signer_typed`, which
+/// refuses a malformed address or one named twice; which address types may
+/// be credited is the protocol's decision (from protocol version 16 not a
+/// P2PKH or P2SH one), and an empty list is the payment API's to refuse.
+/// Returns the sender's post-transfer balance.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_transferCreditsToAddressesTyped(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    from_identity_id: JByteArray,
+    outputs_blob: JByteArray,
+    signer_handle: jlong,
+) -> jlong {
+    guard(&mut env, 0i64, |env| {
+        let Some(from_id) = read_id32(env, &from_identity_id, "fromIdentityId") else {
+            return 0;
+        };
+        let Some(rows) = decode_rows(
+            env,
+            &outputs_blob,
+            "outputsBlob",
+            parse_destination_credit_rows,
+        ) else {
+            return 0;
+        };
+        // An empty list goes on as it is: the payment API refuses it.
+        // Borrows `rows`, which outlive the blocking call below.
+        let outputs = credit_destinations(&rows);
+
+        let mut out_balance: u64 = 0;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_transfer_credits_to_addresses_with_signer_typed(
                 wallet_handle as Handle,
                 from_id.as_ptr(),
                 outputs.as_ptr(),

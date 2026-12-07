@@ -31,16 +31,18 @@ use crate::platform::types::epoch::{
 };
 use crate::platform::{Fetch, FetchMany, ProtocolRequirement, Query, QuerySettings};
 use dapi_grpc::platform::v0::ResponseMetadata;
+use dash_async::single_flight::{Flight, SingleFlight};
 use dpp::block::epoch::EpochIndex;
 use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0Getters;
 use dpp::block::extended_epoch_info::ExtendedEpochInfo;
 use dpp::fee::epoch::GENESIS_EPOCH_INDEX;
 use dpp::version::PlatformVersion;
+use futures::future::{BoxFuture, FutureExt};
 use rs_dapi_client::RequestSettings;
 use std::cmp::Ordering as Order;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// What to do with a request that needs a protocol version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,13 +135,16 @@ impl ProbeHold {
     }
 }
 
+/// Why a probe failed, for the call that started it to take.
+type ProbeFailure = Arc<Mutex<Option<Box<Error>>>>;
+
 /// The [`ProbeHold`] an SDK and its clones share, and the probe one of them is running.
 #[derive(Debug, Default)]
 pub(super) struct SharedProbeHold {
     hold: Mutex<Option<ProbeHold>>,
-    /// Locked while a probe runs, so that calls made meanwhile wait for its answer instead
-    /// of asking too.
-    probing: tokio::sync::Mutex<()>,
+    /// The probe running, which calls made meanwhile poll and wait for instead of asking too.
+    /// Dropping the call that started it aborts it, so the others ask under their own settings.
+    probing: SingleFlight<BoxFuture<'static, ProbeFailure>>,
     /// How many probes the network answered, so that a call that waited for one can tell
     /// that it was answered.
     answered: AtomicU64,
@@ -329,7 +334,7 @@ impl Sdk {
         // One probe for every call asking at once, as the gate's own: a pinned SDK asks too,
         // since the question is the network's version, not what this SDK speaks.
         let failure = self
-            .probe_once_while(protocol_version, settings, |sdk| {
+            .probe_once_while(protocol_version, settings, move |sdk| {
                 let state = sdk.gate_state();
                 let verified = state.settings.verified_protocol_version;
                 verified < protocol_version
@@ -368,7 +373,7 @@ impl Sdk {
     ) -> Result<bool, Error> {
         let state = self.gate_state();
         let failure = if state.enforced && state.has_context_provider {
-            self.probe_once_while(protocol_version, settings, |sdk| {
+            self.probe_once_while(protocol_version, settings, move |sdk| {
                 sdk.query_settings().verified_protocol_version < protocol_version
             })
             .await
@@ -381,6 +386,51 @@ impl Sdk {
         match failure {
             Some(failure) => Err(*failure),
             None => Ok(false),
+        }
+    }
+
+    /// The protocol version the network runs as of this call, from a verified answer to a
+    /// proved query that answered during it: the gate's probe, asked past the probe hold
+    /// ([`ProbeHold`]), pinned SDK or not. A call made while another call's probe runs takes
+    /// that probe's answer, and asks itself when that probe fails.
+    ///
+    /// For a caller about to do what it cannot undo and what is valid at some protocol versions
+    /// only, such as locking Core funds for a transition: [`Self::network_proven_below`] may
+    /// answer from the hold, which bounds when the epoch it proved has ended at the latest, so
+    /// it can outlast that epoch when its first block came late, while the next epoch already
+    /// runs a newer version.
+    ///
+    /// The version returned is the newest a verified answer was signed at once that answer
+    /// arrived, so at least the version the answer was signed at: the network's version never
+    /// goes down. The answer raises an unpinned SDK's own version, as every verified answer
+    /// does, and holds no later probe.
+    ///
+    /// Fails with the probe's error, as when no answer can be verified (an SDK whose context
+    /// provider cannot give quorum keys). A mock SDK, whose expectations are not verified
+    /// answers, asks nothing: it answers with the version a test set
+    /// ([`Self::mock_verified_protocol_version`]) as the network's, and fails with
+    /// [`Error::Config`] when no test set one.
+    pub async fn network_protocol_version_now(&self) -> Result<u32, Error> {
+        if !self.enforces_protocol_gate() {
+            return match self.query_settings().verified_protocol_version {
+                0 => Err(Error::Config(
+                    "a mock SDK has no verified answer to read the network's protocol version \
+                     from; set one with Sdk::mock_verified_protocol_version"
+                        .to_string(),
+                )),
+                verified => Ok(verified),
+            };
+        }
+        // With no version required of the network, the probe proves no epoch to hold later
+        // probes with: one proved query.
+        if let Some(failure) = self.probe_once_while(0, None, |_| true).await {
+            return Err(*failure);
+        }
+        match self.query_settings().verified_protocol_version {
+            0 => Err(Error::InvalidProvedResponse(
+                "the network's verified answer names no protocol version".to_string(),
+            )),
+            verified => Ok(verified),
         }
     }
 
@@ -494,8 +544,8 @@ impl Sdk {
     }
 
     /// Probe for `required` ([`Self::probe_network_protocol_version`]) and return why the
-    /// probe failed, if it did, unless another call is probing: then wait for its answer and
-    /// decide from it, as the call that probed does.
+    /// probe failed, if it did, unless another call is probing: then poll that probe too, wait
+    /// for its answer and decide from it, as the call that probed does.
     ///
     /// A call waits for one probe at most, which runs under the settings of the call that
     /// started it. When that probe failed, or its call was dropped, the call asks under its
@@ -505,7 +555,7 @@ impl Sdk {
         required: u32,
         settings: Option<RequestSettings>,
     ) -> Option<Box<Error>> {
-        self.probe_once_while(required, settings, |sdk| {
+        self.probe_once_while(required, settings, move |sdk| {
             decide(required, &sdk.gate_state()) == Gate::Probe
         })
         .await
@@ -518,14 +568,43 @@ impl Sdk {
         &self,
         required: u32,
         settings: Option<RequestSettings>,
-        needed: impl Fn(&Self) -> bool,
+        needed: impl Fn(&Self) -> bool + Clone + Send + 'static,
     ) -> Option<Box<Error>> {
         let answered = self.probe_hold.answered();
-        let probing = self.probe_hold.probing.try_lock();
-        if probing.is_err() {
-            drop(self.probe_hold.probing.lock().await);
-        }
-        // A probe answered since this call decided to ask, or another answer decided it.
+        let started = match self.probe_hold.probing.join_or_start(|| {
+            let sdk = self.clone();
+            let needed = needed.clone();
+            async move {
+                let failure = sdk
+                    .probe_unless_answered(required, settings, answered, needed)
+                    .await;
+                Arc::new(Mutex::new(failure))
+            }
+            .boxed()
+        }) {
+            Flight::Started(started) => started,
+            Flight::Joined(running) => {
+                // Polled here too, as the call that started it may not be polled.
+                let _ = running.await;
+                return self
+                    .probe_unless_answered(required, settings, answered, needed)
+                    .await;
+            }
+        };
+        let failure = started.await.ok()?;
+        let mut failure = failure.lock().unwrap_or_else(PoisonError::into_inner);
+        failure.take()
+    }
+
+    /// Probe for `required` and return why it failed, unless a probe answered since
+    /// `answered` was read, or `needed` no longer holds.
+    async fn probe_unless_answered(
+        &self,
+        required: u32,
+        settings: Option<RequestSettings>,
+        answered: u64,
+        needed: impl Fn(&Self) -> bool,
+    ) -> Option<Box<Error>> {
         if self.probe_hold.answered() != answered || !needed(self) {
             return None;
         }
@@ -535,7 +614,6 @@ impl Sdk {
         if probed.is_ok() {
             self.probe_hold.answered.fetch_add(1, Ordering::AcqRel);
         }
-        drop(probing);
         probed.err().map(Box::new)
     }
 
@@ -565,14 +643,27 @@ impl Sdk {
         {
             return;
         }
-        let Ok(_probing) = self.probe_hold.probing.try_lock() else {
-            drop(self.probe_hold.probing.lock().await);
-            return;
-        };
-        let sdk = &self.probing();
+        let flight = self.probe_hold.probing.join_or_start(|| {
+            let sdk = self.probing();
+            async move {
+                sdk.ask_for_newer_network().await;
+                ProbeFailure::default()
+            }
+            .boxed()
+        });
+        // A joined probe is polled here too, as the call that started it may not be polled.
+        match flight {
+            Flight::Started(started) => drop(started.await),
+            Flight::Joined(running) => drop(running.await),
+        }
+    }
+
+    /// The question of [`Self::probe_for_newer_network`], asked by an SDK that knows it
+    /// probes ([`Self::probing`]).
+    async fn ask_for_newer_network(&self) {
         let Ok(request) = current_epoch_probe_query().query(&QuerySettings {
             prove: true,
-            ..sdk.query_settings()
+            ..self.query_settings()
         }) else {
             return;
         };
@@ -581,7 +672,7 @@ impl Sdk {
             retries: Some(0),
             ..Default::default()
         };
-        if ExtendedEpochInfo::fetch_with_metadata(sdk, request, Some(settings))
+        if ExtendedEpochInfo::fetch_with_metadata(self, request, Some(settings))
             .await
             .is_ok()
         {

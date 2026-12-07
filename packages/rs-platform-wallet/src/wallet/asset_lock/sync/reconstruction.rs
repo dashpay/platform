@@ -50,40 +50,9 @@ use key_wallet_manager::{WalletId, WalletManager};
 use tokio::sync::RwLock;
 
 use crate::changeset::changeset::AssetLockChangeSet;
+use crate::wallet::asset_lock::funding_account::funding_family;
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::platform_wallet::PlatformWalletInfo;
-
-/// Map a record's owning account to the asset-lock funding family it
-/// implies. `None` for every non-funding account (standard, CoinJoin,
-/// provider keys, DashPay, …) — those records never yield a
-/// reconstruction.
-///
-/// For [`AccountType::IdentityTopUp`] the account key *is* the
-/// registration index, so the destination identity index is recovered
-/// exactly. The singleton families (registration, invitation, unbound
-/// top-up, address top-ups) don't encode their destination index in the
-/// account — the credit-output address is just "next unused" there — so
-/// the index is not recoverable from chain and reconstruction reports 0
-/// (see [`reconstruct_candidates`]).
-fn funding_family(account_type: &AccountType) -> Option<(AssetLockFundingType, u32)> {
-    match account_type {
-        AccountType::IdentityRegistration => Some((AssetLockFundingType::IdentityRegistration, 0)),
-        AccountType::IdentityTopUp { registration_index } => {
-            Some((AssetLockFundingType::IdentityTopUp, *registration_index))
-        }
-        AccountType::IdentityTopUpNotBoundToIdentity => {
-            Some((AssetLockFundingType::IdentityTopUpNotBound, 0))
-        }
-        AccountType::IdentityInvitation => Some((AssetLockFundingType::IdentityInvitation, 0)),
-        AccountType::AssetLockAddressTopUp => {
-            Some((AssetLockFundingType::AssetLockAddressTopUp, 0))
-        }
-        AccountType::AssetLockShieldedAddressTopUp => {
-            Some((AssetLockFundingType::AssetLockShieldedAddressTopUp, 0))
-        }
-        _ => None,
-    }
-}
 
 /// Lock-free pre-filter: does this record even *look* like an
 /// asset-lock funding record for one of this wallet's funding
@@ -172,7 +141,7 @@ fn funding_account_index(info: &PlatformWalletInfo, txid: &dashcore::Txid) -> u3
         .chain(accounts.standard_bip32_accounts.iter())
         .chain(accounts.coinjoin_accounts.iter())
         .find(|(_, account)| account.transactions().contains_key(txid))
-        .map(|(index, _)| *index)
+        .map(|(index, _)| index.get())
         .unwrap_or(0)
 }
 
@@ -237,7 +206,7 @@ fn reconstruct_candidates(
                 transaction: record.transaction.clone(),
                 account_index,
                 funding_type,
-                identity_index,
+                identity_index: identity_index.get(),
                 amount: credit_output.value,
                 status,
                 proof,
@@ -546,6 +515,7 @@ mod tests {
     use dashcore::{BlockHash, Network, OutPoint, Transaction};
     use key_wallet::account::account_type::StandardAccountType;
     use key_wallet::account::AccountType;
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::transaction_record::{
         TransactionDirection, TransactionRecord,
     };
@@ -632,7 +602,7 @@ mod tests {
         };
         let mut account = ManagedCoreFundsAccount::new(
             ManagedAccountType::Standard {
-                index: 7,
+                index: ChildIndex::new_const(7),
                 standard_account_type: StandardAccountType::BIP32Account,
                 external_addresses: pool(),
                 internal_addresses: pool(),
@@ -647,7 +617,7 @@ mod tests {
             record_for(
                 &tx,
                 AccountType::Standard {
-                    index: 7,
+                    index: ChildIndex::new_const(7),
                     standard_account_type: StandardAccountType::BIP32Account,
                 },
                 chainlocked_context(9),
@@ -656,7 +626,7 @@ mod tests {
         ctx.managed_wallet
             .accounts
             .standard_bip32_accounts
-            .insert(7, account);
+            .insert(ChildIndex::new_const(7), account);
 
         let info = PlatformWalletInfo {
             observed_input_conflicts: Default::default(),
@@ -668,6 +638,8 @@ mod tests {
             dpns_name_states: BTreeMap::new(),
             dashpay_backfill: Default::default(),
             rewind_barrier: Default::default(),
+            tracked_collaterals: Default::default(),
+            funding_issuance_floors: Default::default(),
         };
         assert_eq!(
             funding_account_index(&info, &txid),
@@ -814,7 +786,7 @@ mod tests {
         let record = record_for(
             &tx,
             AccountType::IdentityTopUp {
-                registration_index: TOPUP_INDEX,
+                registration_index: ChildIndex::new_const(TOPUP_INDEX),
             },
             chainlocked_context(50),
         );
@@ -973,7 +945,7 @@ mod tests {
         // (and must not take the wallet-manager write lock).
         let unrelated: BTreeMap<AccountType, Vec<dashcore::Txid>> = BTreeMap::from([(
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             vec![tx.txid()],
@@ -1053,7 +1025,7 @@ mod tests {
         let standard = record_for(
             &tx,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             chainlocked_context(10),

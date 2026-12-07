@@ -1,3 +1,4 @@
+use crate::address_funds::validate_credited_address_types;
 use crate::consensus::basic::overflow_error::OverflowError;
 use crate::consensus::basic::state_transition::{
     OutputBelowMinimumError, TransitionNoOutputsError, TransitionOverMaxOutputsError,
@@ -66,7 +67,11 @@ impl StateTransitionStructureValidation for IdentityCreditTransferToAddressesTra
             );
         }
 
-        SimpleConsensusValidationResult::new()
+        // A recipient may not be a P2PKH or a P2SH address from protocol version 16, types that may
+        // no longer receive credits. Added in place: `deprecated_output_address_types` is `None` in
+        // the tables of every earlier protocol version, where this refuses nothing and the result
+        // is what it was.
+        validate_credited_address_types(self.recipient_addresses.keys(), platform_version)
     }
 }
 
@@ -74,6 +79,7 @@ impl StateTransitionStructureValidation for IdentityCreditTransferToAddressesTra
 mod tests {
     use super::*;
     use crate::address_funds::PlatformAddress;
+    use crate::consensus::ConsensusError;
     use assert_matches::assert_matches;
     use std::collections::BTreeMap;
 
@@ -94,7 +100,7 @@ mod tests {
 
         assert_matches!(
             result.errors.as_slice(),
-            [crate::consensus::ConsensusError::BasicError(
+            [ConsensusError::BasicError(
                 BasicError::OverflowError(err)
             )] if err.message() == "Recipient addresses sum overflow"
         );
@@ -107,7 +113,7 @@ mod tests {
         let result = transition.validate_structure(platform_version);
         assert_matches!(
             result.errors.as_slice(),
-            [crate::consensus::ConsensusError::BasicError(
+            [ConsensusError::BasicError(
                 BasicError::TransitionNoOutputsError(_)
             )]
         );
@@ -131,7 +137,7 @@ mod tests {
         let result = transition.validate_structure(platform_version);
         assert_matches!(
             result.errors.as_slice(),
-            [crate::consensus::ConsensusError::BasicError(
+            [ConsensusError::BasicError(
                 BasicError::TransitionOverMaxOutputsError(_)
             )]
         );
@@ -149,7 +155,7 @@ mod tests {
         let result = transition.validate_structure(platform_version);
         assert_matches!(
             result.errors.as_slice(),
-            [crate::consensus::ConsensusError::BasicError(
+            [ConsensusError::BasicError(
                 BasicError::OutputBelowMinimumError(_)
             )]
         );
@@ -164,12 +170,64 @@ mod tests {
             .address_funds
             .min_output_amount;
         let mut recipient_addresses = BTreeMap::new();
-        recipient_addresses.insert(PlatformAddress::P2pkh([4u8; 20]), min_output);
+        recipient_addresses.insert(PlatformAddress::P2pqkh([4u8; 32]), min_output);
         let transition = IdentityCreditTransferToAddressesTransitionV0 {
             recipient_addresses,
             ..Default::default()
         };
         let result = transition.validate_structure(platform_version);
+        assert!(result.is_valid(), "{:?}", result.errors);
+    }
+
+    fn transfer_to(
+        recipients: &[PlatformAddress],
+    ) -> IdentityCreditTransferToAddressesTransitionV0 {
+        IdentityCreditTransferToAddressesTransitionV0 {
+            recipient_addresses: recipients
+                .iter()
+                .map(|recipient| (*recipient, 1_000_000))
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn should_refuse_a_p2pkh_or_p2sh_recipient() {
+        let platform_version = PlatformVersion::latest();
+        for recipient in [
+            PlatformAddress::P2pkh([4u8; 20]),
+            PlatformAddress::P2sh([4u8; 20]),
+        ] {
+            let result = transfer_to(&[PlatformAddress::P2pqkh([5u8; 32]), recipient])
+                .validate_structure(platform_version);
+            assert_matches!(
+                result.errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::DeprecatedPlatformAddressTypeError(error)
+                )] if error.address() == &recipient
+            );
+        }
+    }
+
+    #[test]
+    fn should_accept_post_quantum_recipients() {
+        let platform_version = PlatformVersion::latest();
+        let result = transfer_to(&[
+            PlatformAddress::P2pqkh([4u8; 32]),
+            PlatformAddress::P2pqsh([5u8; 32]),
+        ])
+        .validate_structure(platform_version);
+        assert!(result.is_valid(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn should_accept_p2pkh_and_p2sh_recipients_protocol_version_15() {
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
+        let result = transfer_to(&[
+            PlatformAddress::P2pkh([4u8; 20]),
+            PlatformAddress::P2sh([5u8; 20]),
+        ])
+        .validate_structure(platform_version);
         assert!(result.is_valid(), "{:?}", result.errors);
     }
 }

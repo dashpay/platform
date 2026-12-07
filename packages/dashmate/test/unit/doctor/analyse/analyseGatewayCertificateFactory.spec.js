@@ -173,6 +173,37 @@ describe('analyseGatewayCertificateFactory', () => {
     expect(problems[0].getSolution()).to.include('dashmate restart --config base --platform');
   });
 
+  // stop --platform stops Core too when the quorum list is enabled, without
+  // the DKG check a masternode gets before Core stops, and starting Platform
+  // alone then fails.
+  it('should name a restart of the whole node when the quorum list is enabled', () => {
+    config.set('platform.quorumList.enabled', true);
+    installedIsUsable('CC:DD');
+
+    const problems = analyse(served({
+      certificate: { fingerprint256: 'AA:BB', validTo: validTo(-2) },
+      matchesOnDisk: false,
+      onDisk: { fingerprint256: 'CC:DD', validTo: validTo(30) },
+    }));
+
+    expect(problems).to.have.lengthOf(1);
+    expect(stripAnsi(problems[0].getSolution())).to.match(/dashmate restart --config base$/m)
+      .and.not.include('--platform');
+  });
+
+  it('should not call a restart of the whole node a restart of Platform', () => {
+    config.set('platform.quorumList.enabled', true);
+
+    const [problem] = analyse(served({
+      chainVerified: false,
+      chainError: 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+    }));
+
+    const solution = stripAnsi(problem.getSolution());
+    expect(solution).to.match(/dashmate restart --config base$/m);
+    expect(solution).to.not.include('restart Platform');
+  });
+
   it('should warn before the outage when a renewed certificate has not been picked up', () => {
     // Renewed means the disk copy outlives the served one and was judged
     // sound; together that is what makes a restart the right advice here.
@@ -1228,6 +1259,34 @@ describe('analyseGatewayCertificateFactory', () => {
       expect(renewal.getSolution()).to.not.contain('may not be running');
     });
 
+    // The helper knows why it stopped, and doctor says so. It prescribes no
+    // repair: obtaining by hand does not stop the next refusal, and a restart
+    // reloads the gateway from certificate files nothing here has checked.
+    ['a working', 'an expired'].forEach((state) => {
+      it(`should name an outdated helper without prescribing a repair for ${state} certificate`, () => {
+        installedValid(state === 'a working' ? {} : {
+          status: 'INVALID',
+          validTo: validTo(-1),
+          reasons: [{ code: 'EXPIRED', message: 'The installed certificate expired on 2026-08-20' }],
+        });
+        renewalFailed({ code: 'HELPER_OUTDATED', detail: null });
+
+        const problems = analyse(served());
+        const text = problems.map((p) => `${p.getDescription()}\n${p.getSolution()}`).join('\n');
+
+        // What happened on the last attempt, not a claim about the helper now:
+        // a later start can run a helper that matches the config.
+        expect(text).to.contain('ran an older dashmate than the one that had saved the configuration');
+        expect(text).to.contain('newer dashmate');
+        expect(text).to.not.contain('ssl obtain');
+        expect(text).to.not.contain('dashmate restart');
+        expect(text).to.not.contain('could not work out why');
+        // Nothing for this cause is worth sending anywhere.
+        expect(text).to.not.contain('doctor report');
+        expect(text).to.not.contain('Dash support');
+      });
+    });
+
     it('should not ask the authority again when it never established a cause', () => {
       // A HIGH problem ending in a runnable command is an instruction to run
       // it, and this one spends one of the few failed attempts the node gets
@@ -1239,86 +1298,6 @@ describe('analyseGatewayCertificateFactory', () => {
 
       expect(renewal.getSolution()).to.not.contain('ssl obtain');
       expect(renewal.getSolution()).to.contain('doctor report');
-    });
-
-    // The helper container keeps the version that started it, so after a
-    // manual CLI upgrade it refuses to save over the newer config. One restart
-    // fixes it, and nothing was asked of the authority.
-    it('should tell an operator to restart the node when the helper is outdated', () => {
-      installedValid();
-      renewalFailed({ code: 'HELPER_OUTDATED', detail: null });
-
-      const [renewal] = analyse(served()).filter((p) => p.getDescription().includes('not being renewed'));
-
-      expect(renewal.getSolution()).to.contain('dashmate restart');
-      // The dashmate reading the record may be the outdated one itself.
-      expect(renewal.getSolution()).to.contain('the dashmate that last updated its configuration');
-      expect(renewal.getSolution()).to.contain('resumes by itself');
-      // The gateway serves the pair on disk, so restarting loads nothing new.
-      expect(renewal.getSolution()).to.not.contain('Once the certificate files on disk work');
-      expect(renewal.getSolution()).to.not.contain('doctor report');
-      expect(renewal.getSolution()).to.not.contain('ssl obtain');
-    });
-
-    // A restart makes the gateway load the pair on disk. When the gateway is
-    // serving a different pair and the one on disk is not a verified
-    // replacement, the same report says not to restart to load it - the helper
-    // advice must not contradict that by restarting unconditionally.
-    it('should make the helper restart conditional when the pair on disk is not a verified replacement', () => {
-      installedValid();
-      renewalFailed({ code: 'HELPER_OUTDATED', detail: null });
-
-      const problems = analyse(served({
-        certificate: { fingerprint256: 'CC:DD', validTo: validTo(30) },
-        matchesOnDisk: false,
-        // Not the pair the checks passed on, so not known to be a safe replacement.
-        onDisk: { fingerprint256: 'EE:FF', validTo: validTo(60) },
-      }));
-
-      const [renewal] = problems.filter((p) => p.getDescription().includes('not being renewed'));
-      const [stale] = problems.filter((p) => p.getDescription().includes('different certificate'));
-
-      expect(stale.getSolution()).to.contain('do not restart');
-      expect(renewal.getSolution()).to.contain('dashmate restart');
-      expect(renewal.getSolution()).to.contain('Once the certificate files on disk work');
-    });
-
-    it('should obtain and then restart when an outdated helper let the certificate expire', () => {
-      installedValid({
-        status: 'INVALID',
-        validTo: validTo(-1),
-        reasons: [{ code: 'EXPIRED', message: 'The installed certificate expired on 2026-08-20' }],
-      });
-      renewalFailed({ code: 'HELPER_OUTDATED', detail: null });
-
-      const [expired] = analyseGatewayCertificate(samples)
-        .filter((p) => p.getDescription().includes('expired'));
-
-      const solution = expired.getSolution();
-
-      // The certificate first: a restart reloads whatever pair is on disk.
-      expect(solution.indexOf('ssl obtain')).to.be.within(0, solution.indexOf('dashmate restart'));
-      expect(solution).to.not.contain('doctor report');
-    });
-
-    // An outdated helper never succeeds, so a marker an earlier attempt left
-    // stays - and with it the restart that ends the failures.
-    ['issuanceSpentAt', 'issuanceUncertainAt'].forEach((marker) => {
-      it(`should still tell an operator to restart an outdated helper when ${marker} is carried`, () => {
-        installedValid();
-        renewalFailed({
-          code: 'HELPER_OUTDATED',
-          detail: null,
-          [marker]: new Date(Date.now() - DAY_MS).toISOString(),
-        });
-
-        const [renewal] = analyse(served()).filter((p) => p.getDescription().includes('not being renewed'));
-
-        expect(renewal.getSolution()).to.contain('dashmate restart');
-        // Nothing repairs the pair on disk first, and a restart reloads it.
-        expect(renewal.getSolution()).to.contain('Once the certificate files on disk work');
-        expect(renewal.getSolution()).to.not.contain('ssl obtain');
-      });
     });
 
     it('should defuse terminal escapes in a record that came from someone else', () => {

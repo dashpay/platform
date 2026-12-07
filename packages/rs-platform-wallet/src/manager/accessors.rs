@@ -20,6 +20,7 @@ use crate::manager::identity_sync::IdentitySyncManager;
 use crate::manager::platform_address_sync::PlatformAddressSyncManager;
 #[cfg(feature = "shielded")]
 use crate::manager::shielded_sync::ShieldedSyncManager;
+use crate::manager::state_transition_watch::StateTransitionWatch;
 use crate::spv::SpvRuntime;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
@@ -106,7 +107,6 @@ pub struct IdentitySyncConfigSnapshot {
 pub struct CoreWalletStateSnapshot {
     pub synced_height: u32,
     pub last_processed_height: u32,
-    pub monitor_revision: u64,
 }
 
 /// Snapshot of the identity-wallet scan state for a single wallet,
@@ -142,7 +142,7 @@ pub struct PlatformAddressProviderStateSnapshot {
 
 // `WalletInfoMetadataSnapshot` and `wallet_info_metadata_blocking`
 // were removed: the diagnostic explorer's "PlatformWalletInfo Metadata"
-// section duplicated `CoreWalletStateSnapshot` (heights/revision) and
+// section duplicated `CoreWalletStateSnapshot` (heights) and
 // surfaced fields with no active populator (total_transactions is
 // event-driven; first_loaded_at isn't stamped on this path; name /
 // description are wallet-row labels, not part of the in-memory diag
@@ -175,7 +175,6 @@ pub struct TrackedAssetLockSnapshot {
 pub struct AccountMetadataSnapshot {
     pub total_transactions: u64,
     pub total_utxos: u64,
-    pub monitor_revision: u64,
 }
 
 /// Snapshot of one address-pool slot for the per-account drill-down.
@@ -684,6 +683,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         Arc::clone(&self.dashpay_sync_manager)
     }
 
+    /// Access the state transition stream that wakes the platform address
+    /// and DashPay coordinators.
+    pub fn state_transition_watch(&self) -> &StateTransitionWatch {
+        &self.state_transition_watch
+    }
+
     /// Access the recurring DPNS username-marketplace sync coordinator.
     pub fn dpns_sync(&self) -> &DpnsSyncManager {
         &self.dpns_sync_manager
@@ -802,11 +807,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                         // "used" counts only funded addresses; a `Reserved`
                         // address is handed out but not yet used.
                         let pool_used = pool
-                            .addresses
+                            .addresses()
                             .values()
                             .filter(|info| matches!(info.state, AddressState::Used))
                             .count() as u32;
-                        let pool_total = pool.addresses.len() as u32;
+                        let pool_total = pool.addresses().len() as u32;
                         (used + pool_used, total + pool_total)
                     });
                 AccountBalanceRow {
@@ -888,27 +893,16 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     // -----------------------------------------------------------------
 
     /// Snapshot of the core wallet's SPV bookkeeping for a single
-    /// wallet. `monitor_revision` is the max across every account on
-    /// the wallet — the max picks up the most recent address-set
-    /// mutation the bloom-filter rebuilder cares about.
+    /// wallet.
     pub fn core_wallet_state_blocking(
         &self,
         wallet_id: &WalletId,
     ) -> Option<CoreWalletStateSnapshot> {
         let wm = self.wallet_manager.blocking_read();
         let info = wm.get_wallet_info(wallet_id)?;
-        let monitor_revision = info
-            .core_wallet
-            .accounts
-            .all_accounts()
-            .iter()
-            .map(|a| a.monitor_revision())
-            .max()
-            .unwrap_or(0);
         Some(CoreWalletStateSnapshot {
             synced_height: info.core_wallet.metadata.synced_height,
             last_processed_height: info.core_wallet.metadata.last_processed_height,
-            monitor_revision,
         })
     }
 
@@ -1139,7 +1133,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             // 0 in production builds.
             total_transactions: account.transactions().len() as u64,
             total_utxos: funds.map(|a| a.utxos.len() as u64).unwrap_or(0),
-            monitor_revision: account.monitor_revision(),
         })
     }
 
@@ -1319,10 +1312,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         &self,
         wallet_id: &WalletId,
     ) -> Option<ProviderMasternodeTxs> {
+        use crate::wallet::provider_key_at_index::PROVIDER_KEY_WINDOW;
         use key_wallet::managed_account::address_pool::PublicKeyType;
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-        // Default provider-key pre-derivation / scan window.
-        const PROVIDER_KEY_WINDOW: u32 = 20;
 
         // Scope the wallet-manager read lock so it's released before we
         // acquire the SPV client / engine locks for the DML snapshot — the
@@ -1375,7 +1367,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     acct.managed_account_type()
                         .address_pools()
                         .iter()
-                        .filter_map(|p| p.highest_generated)
+                        .filter_map(|p| p.highest_generated())
                         .max()
                 })
                 .map(|h| h.saturating_add(1))
@@ -1393,7 +1385,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 std::collections::HashMap::new();
             if let Some(acct) = info.core_wallet.accounts.provider_platform_keys.as_ref() {
                 for pool in acct.managed_account_type().address_pools() {
-                    for entry in pool.addresses.values() {
+                    for entry in pool.addresses().values() {
                         if let Some(PublicKeyType::EdDSA(pk)) = &entry.public_key {
                             if let Ok(pk32) = <[u8; 32]>::try_from(pk.as_slice()) {
                                 let node_id = EddsaPkHash::from(EddsaPkBytes::from_bytes(pk32))
@@ -1437,15 +1429,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     false,
                 ) {
                     Ok(key) => {
-                        if let Ok(bytes) = <[u8; 48]>::try_from(key.public_key_bytes.as_slice()) {
-                            operator_index.insert(bytes, index);
-                        }
-                        if let Some(legacy) = key
-                            .legacy_public_key_bytes
-                            .as_deref()
-                            .and_then(|b| <[u8; 48]>::try_from(b).ok())
-                        {
-                            operator_index.insert(legacy, index);
+                        if let Some((basic, legacy)) = key.operator_key_forms() {
+                            operator_index.insert(basic, index);
+                            if let Some(legacy) = legacy {
+                                operator_index.insert(legacy, index);
+                            }
                         }
                     }
                     // First failure ⇒ no operator account (or unavailable) ⇒ stop.
@@ -1529,30 +1517,30 @@ fn asset_lock_funding_type_to_u8(
 }
 
 fn pool_snapshot(pool: &AddressPool) -> AccountAddressPoolSnapshot {
-    let pool_type: u8 = match pool.pool_type {
+    let pool_type: u8 = match pool.pool_type() {
         AddressPoolType::External => 0,
         AddressPoolType::Internal => 1,
         AddressPoolType::Absent => 2,
         AddressPoolType::AbsentHardened => 3,
     };
-    let last_used_index: i64 = pool.highest_used.map(|i| i as i64).unwrap_or(-1);
-    let addresses = pool.addresses.values().map(addr_info_snapshot).collect();
+    let last_used_index: i64 = pool.highest_used().map(|i| i as i64).unwrap_or(-1);
+    let addresses = pool.addresses().values().map(addr_info_snapshot).collect();
     AccountAddressPoolSnapshot {
         pool_type,
-        gap_limit: pool.gap_limit,
+        gap_limit: pool.gap_limit(),
         last_used_index,
         addresses,
     }
 }
 
 fn addr_info_snapshot(info: &AddressInfo) -> AccountAddressInfoSnapshot {
-    // The address pool stores `script_pubkey` directly. P2PKH is the
+    // The pool derives P2PKH addresses. P2PKH is the
     // dominant shape here, so pull the 20-byte HASH160 out via
     // `p2pkh_public_key_hash_bytes`. Non-P2PKH script types simply
     // surface zeroed bytes — the diagnostic surface stays a flat
     // `[u8; 20]` either way.
     let mut pubkey_hash = [0u8; 20];
-    if let Some(bytes) = info.script_pubkey.p2pkh_public_key_hash_bytes() {
+    if let Some(bytes) = info.address.script_pubkey().p2pkh_public_key_hash_bytes() {
         if bytes.len() == 20 {
             pubkey_hash.copy_from_slice(bytes);
         }
@@ -1724,6 +1712,7 @@ mod computed_balance_tests {
     use super::spv_rescan_tests::{NoopEventHandler, NoopPersister};
     use super::*;
     use key_wallet::account::StandardAccountType;
+    use key_wallet::bip32::ChildIndex;
     use key_wallet_manager::WalletManager;
     use tokio::sync::RwLock;
 
@@ -1815,7 +1804,7 @@ mod computed_balance_tests {
                 .core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("bip44 account 0");
             account.update_balance(height);
             account.balance
@@ -1842,7 +1831,7 @@ mod computed_balance_tests {
                 .core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("bip44 account 0");
             let first = *account.utxos.keys().next().expect("funded utxo");
             let utxo = account.utxos.get_mut(&first).expect("funded utxo");
@@ -1873,7 +1862,7 @@ mod computed_balance_tests {
                 .core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("bip44 account 0");
             account.utxos.clear();
             assert_eq!(
@@ -1919,7 +1908,7 @@ mod computed_balance_tests {
         // The contact's watch-only chain, built as
         // `register_external_contact_account` builds it, then paid into.
         let external_type = AccountType::DashpayExternalAccount {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: [0xAA; 32],
             friend_identity_id: [0xBB; 32],
         };
@@ -1938,9 +1927,10 @@ mod computed_balance_tests {
                 network: key_wallet::Network::Testnet,
                 account_xpub: contact_xpub,
                 is_watch_only: true,
-            });
+            })
+            .expect("managed contact account");
             let contact_address = managed
-                .next_address_with_info(Some(&contact_xpub), true)
+                .next_address_with_info(Some(&contact_xpub))
                 .expect("contact address")
                 .address;
             wallet
@@ -2044,7 +2034,7 @@ mod computed_balance_tests {
             .core_wallet
             .accounts
             .standard_bip44_accounts
-            .get_mut(&0)
+            .get_mut(&ChildIndex::ZERO)
             .expect("bip44 account 0");
 
         account.update_balance(height);
@@ -2100,6 +2090,7 @@ pub(crate) mod txo_inventory_tests {
 
     use dashcore::{BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness};
     use key_wallet::account::{AccountType, StandardAccountType};
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::test_utils::TestWalletContext;
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
     use key_wallet_manager::WalletManager;
@@ -2114,7 +2105,7 @@ pub(crate) mod txo_inventory_tests {
 
     pub(crate) fn bip44_account_0() -> AccountType {
         AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         }
     }
@@ -2190,6 +2181,8 @@ pub(crate) mod txo_inventory_tests {
             dpns_name_states: BTreeMap::new(),
             dashpay_backfill: Default::default(),
             rewind_barrier: Default::default(),
+            tracked_collaterals: Default::default(),
+            funding_issuance_floors: Default::default(),
             observed_input_conflicts: Default::default(),
             finalized_spends: Default::default(),
         };
@@ -2365,14 +2358,26 @@ pub(crate) mod txo_inventory_tests {
             // The right coin filed under the wrong account: the CoinJoin
             // account exists but its pools never monitored a BIP44 script,
             // so ownership fails before the txid is even consulted.
-            query(AccountType::CoinJoin { index: 0 }, burned_coin, &script),
+            query(
+                AccountType::CoinJoin {
+                    index: ChildIndex::ZERO,
+                },
+                burned_coin,
+                &script,
+            ),
             // A coin filed under an account the wallet does not have at all.
-            query(AccountType::CoinJoin { index: 7 }, burned_coin, &script),
+            query(
+                AccountType::CoinJoin {
+                    index: ChildIndex::new_const(7),
+                },
+                burned_coin,
+                &script,
+            ),
             // A held coin filed under a contact's watch-only chain: the
             // guard answers before the unspent search does.
             query(
                 AccountType::DashpayExternalAccount {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     user_identity_id: [0x11u8; 32],
                     friend_identity_id: [0x22u8; 32],
                 },

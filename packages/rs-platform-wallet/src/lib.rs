@@ -29,7 +29,10 @@ pub mod wallet;
 #[cfg(feature = "spv-context")]
 pub mod spv_context_provider;
 
-pub use error::PlatformWalletError;
+pub use error::{
+    handback_failure_payment_class, panicked_payment_class, PaymentDelivery, PlatformWalletError,
+    ShieldedFreshSelection,
+};
 pub use events::{PlatformEventHandler, PlatformEventManager};
 pub use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 // Surface the upstream `DerivedAddress` event payload through this
@@ -50,7 +53,8 @@ pub use manager::dashpay_sync::{
     DEFAULT_SYNC_INTERVAL_SECS as DASHPAY_SYNC_DEFAULT_INTERVAL_SECS,
 };
 pub use manager::identity_sync::{
-    IdentitySyncManager, IdentityTokenSyncInfo, IdentityTokenSyncState,
+    IdentitySyncManager, IdentitySyncPassSummary, IdentityTokenSyncInfo, IdentityTokenSyncOutcome,
+    IdentityTokenSyncState, TokenBalanceBatchOutcome, TokenBalanceReadError,
     DEFAULT_SYNC_INTERVAL_SECS as IDENTITY_SYNC_DEFAULT_INTERVAL_SECS,
     MAX_TOKENS_PER_BALANCE_BATCH as IDENTITY_SYNC_MAX_TOKENS_PER_BATCH,
 };
@@ -65,8 +69,9 @@ pub use wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 pub use wallet::asset_lock::{AssetLockBuiltObserver, AssetLockFunding};
 pub use wallet::core::WalletBalance;
 pub use wallet::core::{
-    decode_transaction, CoreWallet, DecodedTransaction, DecodedTxInput, DecodedTxOutput,
-    SignedCoreTransaction, ASSET_LOCK_FUNDING_SOURCES, SEND_FUNDING_SOURCES,
+    core_fee_for_size, core_fee_rate, core_transaction_builder, decode_transaction, CoreWallet,
+    DecodedTransaction, DecodedTxInput, DecodedTxOutput, SignedCoreTransaction,
+    ASSET_LOCK_FUNDING_SOURCES, CORE_FEE_RATE_DUFFS_PER_KB, SEND_FUNDING_SOURCES,
 };
 pub use wallet::signed_payment_registry::{
     RegisterWrongGeneration, ReservationToken, SignedPaymentError, SignedPaymentRegistry,
@@ -111,6 +116,7 @@ pub use wallet::identity::{
     ManagedIdentity, PaymentAddressUpdate, PrivateContact, PrivateKeyData, ProfileUpdate,
     RegistrationIndex, DEFAULT_CONTACT_GAP_LIMIT,
 };
+pub use wallet::masternode_vote::MasternodeVotingKey;
 pub use wallet::masternode_withdrawal::{
     MasternodeWithdrawalKey, MasternodeWithdrawalKeys, MasternodeWithdrawalRequest,
 };
@@ -118,6 +124,7 @@ pub use wallet::mnemonic::{
     first_receive_address_for_mnemonic, master_key_for_mnemonic, parse_mnemonic_any_language,
     seed_for_mnemonic, wallet_id_for_mnemonic,
 };
+pub use wallet::outpoint_locks::registered_collaterals;
 pub use wallet::platform_wallet::PlatformWalletInfo;
 #[cfg(feature = "shielded")]
 pub use wallet::platform_wallet::{PrivateReplyPayment, ShieldedShieldPreflight};

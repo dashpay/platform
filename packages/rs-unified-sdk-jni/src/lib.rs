@@ -16,14 +16,17 @@
 
 mod address_history;
 mod address_private_key;
+mod address_public_keys;
 mod contract_moderation;
 mod contract_update;
 mod credits;
 mod dashpay;
 mod dashpay_payment_address;
 mod decision_proposals;
+mod destinations;
 mod dpns_give_up;
 mod dpns_marketplace;
+mod emergency_switches;
 mod events;
 mod funding;
 mod identity;
@@ -35,6 +38,7 @@ mod mnemonic;
 mod multiple_choice_proposals;
 mod parse_state_transition;
 mod persistence;
+mod platform_address_text;
 mod platform_blocks;
 mod private_document_create;
 mod private_documents;
@@ -49,6 +53,8 @@ mod support;
 mod tokens;
 mod transactions;
 mod tx_decode;
+#[cfg(feature = "test-hooks")]
+mod verdict_round_test_hook;
 mod wallet_drain;
 mod wallet_manager;
 

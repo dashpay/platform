@@ -118,6 +118,31 @@ pub fn verify_state_transition_was_executed_with_proof(
     })
 }
 
+/// The root hash the proof of a contract create or update computes to, with no contract
+/// built; `undefined` for a transition of any other kind.
+///
+/// `verifyStateTransitionWasExecutedWithProof` builds the contract such a proof carries
+/// before it returns, so before its caller can check the root hash against a signed one. A
+/// caller that checks the root hash itself calls this first, checks the root hash it gives,
+/// and verifies the proof after: the contract is then built from a proof the network signed.
+#[wasm_bindgen(js_name = "verifyStateTransitionProofRootBeforeContractBuild")]
+pub fn verify_state_transition_proof_root_before_contract_build(
+    state_transition_js: &JsValue,
+    proof: &Uint8Array,
+    platform_version_number: u32,
+) -> Result<Option<Uint8Array>, JsValue> {
+    let state_transition = parse_state_transition(state_transition_js)?;
+    let platform_version = PlatformVersion::get(platform_version_number)
+        .map_err(|e| JsValue::from_str(&format!("Invalid platform version: {:?}", e)))?;
+    let root_hash = crate::native::verify_state_transition_proof_root_before_contract_build(
+        &state_transition,
+        &proof.to_vec(),
+        platform_version,
+    )
+    .map_err(|e| JsValue::from_str(&format!("Verification failed: {:?}", e)))?;
+    Ok(root_hash.map(|root_hash| root_hash.to_uint8array()))
+}
+
 fn parse_state_transition(state_transition_js: &JsValue) -> Result<StateTransition, JsValue> {
     // Parse the state transition from JS value
     // The JS side should provide the state transition as a JS object

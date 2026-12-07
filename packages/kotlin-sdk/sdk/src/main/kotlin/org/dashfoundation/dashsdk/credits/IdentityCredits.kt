@@ -1,6 +1,9 @@
 package org.dashfoundation.dashsdk.credits
 
+import org.dashfoundation.dashsdk.wallet.PlatformAddressDestinationCredit
+import org.dashfoundation.dashsdk.wallet.encodeDestinationCredits
 import org.dashfoundation.dashsdk.wallet.op
+import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -19,10 +22,29 @@ internal fun interface ResumeTopUpNativeCall {
     ): Long
 }
 
+internal fun interface AddressTopUpNativeCall {
+    fun call(
+        walletHandle: Long,
+        identityId: ByteArray,
+        inputsBlob: ByteArray,
+        signerHandle: Long,
+    ): Long
+}
+
+/** The JNI call behind [IdentityCredits.transferToDestinations]. */
+internal fun interface DestinationTransferNativeCall {
+    fun call(
+        walletHandle: Long,
+        fromIdentityId: ByteArray,
+        outputsBlob: ByteArray,
+        signerHandle: Long,
+    ): Long
+}
+
 /**
  * One Platform-address funding input for an identity top-up — port of the
  * `IdentityAddressInput` tuple the Swift `TopUpIdentityView` packs. Encodes
- * to the flat blob [CreditsNative.topUpFromAddresses] consumes.
+ * to the flat blob [CreditsNative.topUpIdentityFromAddresses] consumes.
  *
  * @property addressType 0 = P2PKH, 1 = P2SH.
  * @property hash the 20-byte address hash.
@@ -36,6 +58,12 @@ data class FundingInput(
     init {
         require(hash.size == 20) { "FundingInput.hash must be 20 bytes, got ${hash.size}" }
         require(credits > 0) { "FundingInput.credits must be positive, got $credits" }
+        // The row carries the type as one byte; a wider value would be truncated to another
+        // type (256 → 0, P2PKH) and the signer asked to authorize an address the caller did
+        // not name. Which byte values are supported stays Rust's decision.
+        require(addressType in 0..255) {
+            "FundingInput.addressType must fit in a u8, got $addressType"
+        }
     }
 
     override fun equals(other: Any?): Boolean =
@@ -81,6 +109,13 @@ class IdentityCredits internal constructor(
     private val gate: org.dashfoundation.dashsdk.wallet.TeardownGate? = null,
     private val resumeTopUpNative: ResumeTopUpNativeCall =
         ResumeTopUpNativeCall(CreditsNative::topUpIdentityWithExistingAssetLock),
+    private val addressTopUpNative: AddressTopUpNativeCall =
+        AddressTopUpNativeCall(CreditsNative::topUpIdentityFromAddresses),
+    @Suppress("DEPRECATION")
+    private val managedAddressTopUpNative: AddressTopUpNativeCall =
+        AddressTopUpNativeCall(CreditsNative::topUpFromAddresses),
+    private val destinationTransferNative: DestinationTransferNativeCall =
+        DestinationTransferNativeCall(CreditsNative::transferCreditsToAddressesTyped),
 ) {
 
     /**
@@ -212,17 +247,87 @@ class IdentityCredits internal constructor(
     }
 
     /**
-     * Top up [identityId] (32 bytes) from Platform-address [inputs],
-     * signed via [signerHandle]. Returns the post-transition balance.
+     * Top up [identityId] (32 bytes) from Platform-address [inputs], whoever
+     * owns the identity (one of the wallet's or someone else's), signed via
+     * [signerHandle]. Rust fetches the identity from Platform, never adds it
+     * to the wallet, and updates the balance of an identity the wallet
+     * manages, so the caller does not decide whether it is its own. Returns
+     * the identity's post-transition balance. Rust owns the input rules
+     * (empty or overflowing inputs are refused there).
+     *
+     * Outcomes the caller must tell apart:
+     * - [org.dashfoundation.dashsdk.errors.DashSdkError.NotFound]: Platform
+     *   does not know the identity; nothing was signed or sent.
+     * - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.IdentityLookupFailed]:
+     *   the identity could not be read from Platform; nothing was signed or
+     *   sent, and the call can be retried.
+     * - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]:
+     *   the top-up may have executed or may still execute. Do not submit it
+     *   again; keep it pending. Nothing in the wallet holds its inputs, so a
+     *   resubmission is signed with a fresh nonce and, if this one executed,
+     *   pays twice (dashpay/platform#4270). A nonce refusal from Platform is
+     *   reported this way too: this call never returns
+     *   `ErrorAddressNonceMismatch` (native code 21).
+     * - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.NotFound]:
+     *   the wallet was removed or re-created before anything was sent,
+     *   including while the top-up was being signed.
+     *
+     * Cancellation: the native call cannot observe it, so a top-up can finish
+     * after the caller was cancelled. Its balance is then still returned to
+     * the immediate caller (see `TeardownGate.opReturningCompletedResult`),
+     * but the calling coroutine stays cancelled: record the result before the
+     * next cancellable suspension. Cancellation alone does not mean nothing
+     * was sent.
      */
+    suspend fun topUpIdentityFromAddresses(
+        walletHandle: Long,
+        identityId: ByteArray,
+        inputs: List<FundingInput>,
+        signerHandle: Long,
+    ): Long = gate.opReturningCompletedResult {
+        mapNativeErrors {
+            addressTopUpNative.call(
+                walletHandle,
+                identityId,
+                FundingInput.encode(inputs),
+                signerHandle,
+            )
+        }
+    }
+
+    /**
+     * Top up [identityId] (32 bytes), an identity the wallet manages, from
+     * Platform-address [inputs], signed via [signerHandle]. Returns the
+     * post-transition balance.
+     *
+     * **Deprecated:** use [topUpIdentityFromAddresses], which tops up any
+     * identity and updates a managed one's balance the same way; this one
+     * differs only in refusing an identity the wallet does not manage
+     * (`IdentityNotFound`) before Platform is asked, and in reporting
+     * Platform not showing the wallet's identity yet as the retryable
+     * `IdentityBalanceUnavailable`.
+     *
+     * Outcomes: as for [topUpIdentityFromAddresses], except that
+     * [org.dashfoundation.dashsdk.errors.DashSdkError.NotFound] means the
+     * wallet does not manage the identity, and Platform returning no balance
+     * for it is
+     * [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.IdentityBalanceUnavailable]
+     * (nothing signed or sent; retryable).
+     *
+     * Cancellation: as for [topUpIdentityFromAddresses].
+     */
+    @Deprecated(
+        "Use topUpIdentityFromAddresses, which tops up any identity.",
+        ReplaceWith("topUpIdentityFromAddresses(walletHandle, identityId, inputs, signerHandle)"),
+    )
     suspend fun topUpFromAddresses(
         walletHandle: Long,
         identityId: ByteArray,
         inputs: List<FundingInput>,
         signerHandle: Long,
-    ): Long = gate.op {
+    ): Long = gate.opReturningCompletedResult {
         mapNativeErrors {
-            CreditsNative.topUpFromAddresses(
+            managedAddressTopUpNative.call(
                 walletHandle,
                 identityId,
                 FundingInput.encode(inputs),
@@ -252,6 +357,44 @@ class IdentityCredits internal constructor(
                 walletHandle,
                 fromIdentityId,
                 FundingInput.encode(outputs),
+                signerHandle,
+            )
+        }
+    }
+
+    /**
+     * [transferToAddresses] to recipients of any Platform address type: each
+     * names its address as a
+     * [org.dashfoundation.dashsdk.wallet.PlatformAddressDestination] (storage
+     * bytes, 21 or 33 long), so a P2PQKH or P2PQSH address can be paid. A
+     * [FundingInput] holds a 20-byte hash and so a P2PKH or P2SH address only,
+     * which protocol version 16 no longer credits. Port of Swift's
+     * `ManagedPlatformWallet.transferCreditsToAddresses(destinations:)`.
+     *
+     * Rust decodes every recipient and refuses a malformed or repeated one
+     * before anything is signed; which address types may be credited is the
+     * protocol's decision, and how many recipients a transfer needs is the
+     * payment API's (an empty list goes to Rust, which refuses it). Returns
+     * the sender's post-transfer credit balance.
+     *
+     * Cancellation: the native call cannot observe it, so a transfer can
+     * finish after the caller was cancelled. Its balance is then still
+     * returned to the immediate caller (see
+     * `TeardownGate.opReturningCompletedResult`), but the calling coroutine
+     * stays cancelled: record the result before the next cancellable
+     * suspension. Cancellation alone does not mean nothing was sent.
+     */
+    suspend fun transferToDestinations(
+        walletHandle: Long,
+        fromIdentityId: ByteArray,
+        destinations: List<PlatformAddressDestinationCredit>,
+        signerHandle: Long,
+    ): Long = gate.opReturningCompletedResult {
+        mapNativeErrors {
+            destinationTransferNative.call(
+                walletHandle,
+                fromIdentityId,
+                encodeDestinationCredits(destinations),
                 signerHandle,
             )
         }

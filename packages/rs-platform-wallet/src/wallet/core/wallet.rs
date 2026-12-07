@@ -8,6 +8,7 @@ use super::generation::WalletGeneration;
 use dashcore::Address as DashAddress;
 use tokio::sync::{RwLock, RwLockReadGuard};
 
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::address_pool::KeySource;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
@@ -154,7 +155,10 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         // A caller-argument error, not a lookup miss — the FFI boundary rejects
         // the same class with its invalid-parameter code, so classify it the
         // same way here rather than telling a host the wallet is missing.
-        let concrete = account_type.account_type(account_index).ok_or_else(|| {
+        let index = ChildIndex::new(account_index).map_err(|e| {
+            PlatformWalletError::InvalidParameter(format!("account index {account_index}: {e}"))
+        })?;
+        let concrete = account_type.account_type(index).ok_or_else(|| {
             PlatformWalletError::InvalidParameter(format!(
                 "{account_type:?} names a set of accounts; set a gap limit per account"
             ))
@@ -197,10 +201,10 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             )
         })?;
 
-        let xpub = wallet
-            .accounts
-            .standard_bip44_accounts
-            .get(&account_index)
+        // An index of 2^31 or above names no account.
+        let index = ChildIndex::new(account_index).ok();
+        let xpub = index
+            .and_then(|index| wallet.accounts.standard_bip44_accounts.get(&index))
             .map(|a| a.account_xpub)
             .ok_or_else(|| {
                 PlatformWalletError::WalletNotFound(format!(
@@ -209,11 +213,13 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
                 ))
             })?;
 
-        let account = info
-            .core_wallet
-            .accounts
-            .standard_bip44_accounts
-            .get_mut(&account_index)
+        let account = index
+            .and_then(|index| {
+                info.core_wallet
+                    .accounts
+                    .standard_bip44_accounts
+                    .get_mut(&index)
+            })
             .ok_or_else(|| {
                 PlatformWalletError::WalletNotFound(format!(
                     "BIP-44 managed account {} not found",
@@ -222,7 +228,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             })?;
 
         account
-            .next_receive_address(Some(&xpub), true)
+            .next_receive_address(Some(&xpub))
             .map_err(|e| PlatformWalletError::AddressOperation(e.to_string()))
     }
 
@@ -238,10 +244,10 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             )
         })?;
 
-        let xpub = wallet
-            .accounts
-            .standard_bip44_accounts
-            .get(&account_index)
+        // An index of 2^31 or above names no account.
+        let index = ChildIndex::new(account_index).ok();
+        let xpub = index
+            .and_then(|index| wallet.accounts.standard_bip44_accounts.get(&index))
             .map(|a| a.account_xpub)
             .ok_or_else(|| {
                 PlatformWalletError::WalletNotFound(format!(
@@ -250,11 +256,13 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
                 ))
             })?;
 
-        let account = info
-            .core_wallet
-            .accounts
-            .standard_bip44_accounts
-            .get_mut(&account_index)
+        let account = index
+            .and_then(|index| {
+                info.core_wallet
+                    .accounts
+                    .standard_bip44_accounts
+                    .get_mut(&index)
+            })
             .ok_or_else(|| {
                 PlatformWalletError::WalletNotFound(format!(
                     "BIP-44 managed account {} not found",
@@ -263,7 +271,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             })?;
 
         account
-            .next_receive_address(Some(&xpub), true)
+            .next_receive_address(Some(&xpub))
             .map_err(|e| PlatformWalletError::AddressOperation(e.to_string()))
     }
 
@@ -279,10 +287,10 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             )
         })?;
 
-        let xpub = wallet
-            .accounts
-            .standard_bip44_accounts
-            .get(&account_index)
+        // An index of 2^31 or above names no account.
+        let index = ChildIndex::new(account_index).ok();
+        let xpub = index
+            .and_then(|index| wallet.accounts.standard_bip44_accounts.get(&index))
             .map(|a| a.account_xpub)
             .ok_or_else(|| {
                 PlatformWalletError::WalletNotFound(format!(
@@ -291,11 +299,13 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
                 ))
             })?;
 
-        let account = info
-            .core_wallet
-            .accounts
-            .standard_bip44_accounts
-            .get_mut(&account_index)
+        let account = index
+            .and_then(|index| {
+                info.core_wallet
+                    .accounts
+                    .standard_bip44_accounts
+                    .get_mut(&index)
+            })
             .ok_or_else(|| {
                 PlatformWalletError::WalletNotFound(format!(
                     "BIP-44 managed account {} not found",
@@ -304,7 +314,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             })?;
 
         account
-            .next_change_address(Some(&xpub), true)
+            .next_change_address(Some(&xpub))
             .map_err(|e| PlatformWalletError::AddressOperation(e.to_string()))
     }
 
@@ -320,10 +330,10 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             )
         })?;
 
-        let xpub = wallet
-            .accounts
-            .standard_bip44_accounts
-            .get(&account_index)
+        // An index of 2^31 or above names no account.
+        let index = ChildIndex::new(account_index).ok();
+        let xpub = index
+            .and_then(|index| wallet.accounts.standard_bip44_accounts.get(&index))
             .map(|a| a.account_xpub)
             .ok_or_else(|| {
                 PlatformWalletError::WalletNotFound(format!(
@@ -332,11 +342,13 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
                 ))
             })?;
 
-        let account = info
-            .core_wallet
-            .accounts
-            .standard_bip44_accounts
-            .get_mut(&account_index)
+        let account = index
+            .and_then(|index| {
+                info.core_wallet
+                    .accounts
+                    .standard_bip44_accounts
+                    .get_mut(&index)
+            })
             .ok_or_else(|| {
                 PlatformWalletError::WalletNotFound(format!(
                     "BIP-44 managed account {} not found",
@@ -345,7 +357,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             })?;
 
         account
-            .next_change_address(Some(&xpub), true)
+            .next_change_address(Some(&xpub))
             .map_err(|e| PlatformWalletError::AddressOperation(e.to_string()))
     }
 

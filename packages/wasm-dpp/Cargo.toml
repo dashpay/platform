@@ -37,8 +37,10 @@ dpp = { path = "../rs-dpp", default-features = false, features = [
     "state-transition-validation",
     "extended-document",
     "data-contracts",
+    # key-wallet's Dash hardened tree, which derives post-quantum identity keys
+    "core_key_wallet",
 ] }
-itertools = { version = "0.13" }
+itertools = { version = "0.15" }
 log = { version = "0.4.6" }
 wasm-logger = { version = "0.2.0" }
 num_enum = "0.7"

@@ -14,8 +14,6 @@
 extern crate core;
 
 pub use dashcore;
-/// Low-level ECDSA primitives used by Platform signature validation.
-pub use secp256k1;
 
 #[cfg(feature = "core_key_wallet")]
 pub use key_wallet;
@@ -32,6 +30,14 @@ pub use dashcore_rpc;
 #[cfg(feature = "client")]
 pub use dash_platform_protocol::DashPlatformProtocol;
 pub use errors::*;
+
+/// Whether this build of dpp has its `validation` feature. A client's build, on dpp's default
+/// features, does not, and some behaviour differs between the two: which transitions
+/// `StateTransition::deserialize_from_bytes_untrusted_in_version` holds to their active
+/// version range, for one. Cargo builds dpp once for every crate in a build,
+/// with the features any of them asks for, so a crate cannot tell from its own manifest which
+/// build it got; it can ask this.
+pub const BUILT_WITH_VALIDATION: bool = cfg!(feature = "validation");
 
 pub mod data_contract;
 pub mod document;

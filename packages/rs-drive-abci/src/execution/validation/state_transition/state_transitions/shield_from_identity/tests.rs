@@ -1330,7 +1330,7 @@ mod tests {
                 &TestOrchardProver,
                 [0u8; 36],
                 None,
-                Some(PlatformAddress::P2pkh([0x33; 20])),
+                Some(PlatformAddress::P2pqkh([0x33; 32])),
                 0,
                 platform_version,
             )

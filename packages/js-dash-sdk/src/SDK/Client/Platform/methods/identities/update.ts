@@ -1,4 +1,4 @@
-import { Identity, IdentityPublicKey } from '@dashevo/wasm-dpp';
+import { Identity, IdentityPublicKey, isUniqueKeyType } from '@dashevo/wasm-dpp';
 import { Platform } from '../../Platform';
 import { signStateTransition } from '../../signStateTransition';
 
@@ -10,7 +10,13 @@ import broadcastStateTransition from '../../broadcastStateTransition';
  * @param {Platform} this - bound instance class
  * @param {Identity} identity - identity to update
  * @param {{add: IdentityPublicKey[]; disable: IdentityPublicKey[]}} publicKeys - public keys to add
- * @param {Object<string, any>} privateKeys - public keys to add
+ * @param {Object<string, any>} privateKeys - the private key of each key to add that proves
+ *  possession of it, by key id: a `PrivateKey` of a secp256k1 key, or the bytes dpp signs with for
+ *  any key type (for a post-quantum key, its 32 byte seed, as
+ *  `Identities#getIdentityPrivateKeyById` gives it). Such a key signs in the scheme of its own
+ *  type. Only a key of a unique type proves possession (dpp's rule, `isUniqueKeyType`): a hash key
+ *  (`ECDSA_HASH160`, `ML_DSA_65_HASH256`) or an ML-KEM key is added without a proof and needs no
+ *  private key, and Platform refuses one that carries a proof.
  *
  * @returns {boolean}
  */
@@ -18,7 +24,7 @@ export async function update(
   this: Platform,
   identity: Identity,
   publicKeys: { add?: IdentityPublicKey[]; disable?: IdentityPublicKey[] },
-  privateKeys: { string, any },
+  privateKeys?: { string, any },
 ): Promise<any> {
   this.logger.debug(`[Identity#update] Update identity ${identity.getId().toString()}`, {
     addKeys: publicKeys.add ? publicKeys.add.length : 0,
@@ -52,7 +58,13 @@ export async function update(
     const updatedPublicKeys: any[] = [];
     await identityUpdateTransition.getPublicKeysToAdd().reduce(
       (previousPromise, publicKey) => previousPromise.then(async () => {
-        const privateKey = privateKeys[publicKey.getId()];
+        if (!isUniqueKeyType(publicKey.getType())) {
+          // Added without a proof of possession
+          updatedPublicKeys.push(publicKey);
+          return;
+        }
+
+        const privateKey = privateKeys && privateKeys[publicKey.getId()];
 
         if (!privateKey) {
           throw new Error(`Private key for key ${publicKey.getId()} not found`);
@@ -60,7 +72,9 @@ export async function update(
 
         identityUpdateTransition.setSignaturePublicKeyId(signerKey.getId());
 
-        await identityUpdateTransition.signByPrivateKey(privateKey.toBuffer(), publicKey.getType());
+        const privateKeyBytes = privateKey instanceof Uint8Array ? privateKey : privateKey.toBuffer();
+
+        await identityUpdateTransition.signByPrivateKey(privateKeyBytes, publicKey.getType());
 
         publicKey.setSignature(identityUpdateTransition.getSignature());
         updatedPublicKeys.push(publicKey);

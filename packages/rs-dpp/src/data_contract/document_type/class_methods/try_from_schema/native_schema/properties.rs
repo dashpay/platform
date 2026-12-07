@@ -6,10 +6,10 @@ use crate::data_contract::document_type::property::generated_from::SystemFunctio
 
 /// The regex size limit the meta-schema check read a `pattern` under, and the JSON Schema
 /// validator compiled the schema's patterns under at registration.
-const PATTERN_SIZE_LIMIT: usize = 5 * (1 << 20);
+pub(in super::super) const PATTERN_SIZE_LIMIT: usize = 5 * (1 << 20);
 
 /// The content media type of an identifier.
-pub(super) const IDENTIFIER_MEDIA_TYPE: &str = "application/x.dash.dpp.identifier";
+pub(in super::super) const IDENTIFIER_MEDIA_TYPE: &str = "application/x.dash.dpp.identifier";
 
 /// The keys of a property schema.
 const PROPERTY_SCHEMA_KEYS: [&str; 37] = [
@@ -52,8 +52,19 @@ const PROPERTY_SCHEMA_KEYS: [&str; 37] = [
     "requiredSince",
 ];
 
+/// The functions a `generatedFrom` names, the one protocol version 15 adds last.
+const GENERATED_FROM_FUNCTIONS: [&str; 7] = [
+    "sys.stringTransformations.camelCase",
+    "sys.stringTransformations.capitalize",
+    "sys.stringTransformations.homographSafeASCII",
+    "sys.stringTransformations.lowercase",
+    "sys.stringTransformations.snakeCase",
+    "sys.stringTransformations.uppercase",
+    "sys.tokens.decimals",
+];
+
 /// The keys of the element schema of a typed array.
-const ARRAY_ITEM_KEYS: [&str; 20] = [
+pub(in super::super) const ARRAY_ITEM_KEYS: [&str; 20] = [
     "$comment",
     "description",
     "type",
@@ -116,7 +127,13 @@ impl Checker<'_> {
             "items" => self.array_item(value),
             "encryptedFor" => self.encrypted_for(value),
             "refersTo" => self.refers_to(value),
-            "contains" => self.compiled_patterns(value),
+            // Any schema, as the meta-schema admits one: the compile that follows the
+            // meta-schema's rules checks one it reaches (`compile.rs`), which reaches a
+            // definition of the contract's `$defs` only through a reference an
+            // `unevaluatedProperties` follows; protocol version 15's rules hold its patterns
+            // here
+            "contains" if self.admits_protocol_15_grammar() => self.compiled_patterns(value),
+            "contains" => Ok(()),
             "const" => Ok(()),
             "additionalProperties" => {
                 self.boolean(value)?;
@@ -413,18 +430,13 @@ impl Checker<'_> {
         self.required(map, &["function", "params"])?;
         self.member(map, "function", |c, value| {
             c.string(value)?;
-            c.one_of_strings(
-                value,
-                &[
-                    "sys.stringTransformations.camelCase",
-                    "sys.stringTransformations.capitalize",
-                    "sys.stringTransformations.homographSafeASCII",
-                    "sys.stringTransformations.lowercase",
-                    "sys.stringTransformations.snakeCase",
-                    "sys.stringTransformations.uppercase",
-                    "sys.tokens.decimals",
-                ],
-            )
+            // `sys.tokens.decimals` joined the functions with protocol version 15
+            let functions: &[&str] = if c.admits_protocol_15_grammar() {
+                &GENERATED_FROM_FUNCTIONS
+            } else {
+                &GENERATED_FROM_FUNCTIONS[..GENERATED_FROM_FUNCTIONS.len() - 1]
+            };
+            c.one_of_strings(value, functions)
         })?;
         self.member(map, "params", |c, value| {
             let items = c.array(value)?;

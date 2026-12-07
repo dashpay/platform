@@ -37,16 +37,17 @@ use super::operations::shielded_actions;
 use super::prover::CachedOrchardProver;
 use super::store::{PendingRedrive, ShieldedNote, ShieldedStore, SubwalletId};
 use super::tip_payment::{
-    ensure_expected_identity, parse_shielded_tip_amount, pays_unresolved, recipient_change,
-    resolve_recipient, tip_recipient_label, unresolved_transfer_recipients,
-    ShieldedIdentityBalance, ShieldedTipRecipient, ShieldedTipRecipientChange, ShieldedTipSource,
+    ensure_expected_identity, ensure_recipient_unchanged, parse_shielded_tip_amount,
+    pays_unresolved, recipient_change, resolve_recipient, tip_recipient_label,
+    unresolved_transfer_recipients, ShieldedIdentityBalance, ShieldedTipRecipient,
+    ShieldedTipRecipientChange, ShieldedTipSource,
 };
 use super::viewing_key_bind_tests::{
     add_identity_at_slot, coordinator_at, platform_wallet_with, seed_master_key, temp_dir,
     tip_race_fixture, CapturingPersistence, BIND_SEED,
 };
 use super::{shielded_identity_account_index, FileBackedShieldedStore};
-use crate::PlatformWalletError;
+use crate::{PaymentDelivery, PlatformWalletError};
 
 /// The Orchard note encryptor with Dash's 36-byte memo.
 type OrchardNoteEncryption = grovedb_commitment_tree::OrchardNoteEncryption<DashMemo>;
@@ -132,6 +133,7 @@ fn record_of(
     actions: &[SerializedAction],
 ) -> PendingRedrive {
     PendingRedrive {
+        spend_context: None,
         activity_id: [activity; 32],
         anchor: [0; 32],
         nullifiers: actions.iter().map(|action| action.nullifier).collect(),
@@ -786,10 +788,40 @@ async fn should_refuse_a_name_that_belongs_to_another_identity_than_expected() {
             &prover,
         )
         .await;
+    // The lookup failed before anything was built: proven not sent, with
+    // the lookup's own diagnostic.
+    let error = result.expect_err("the lookup is not answered");
     assert!(
-        matches!(result, Err(PlatformWalletError::Sdk(_))),
-        "{result:?}"
+        matches!(error.dispatched_source(), PlatformWalletError::Sdk(_)),
+        "{error:?}"
     );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+}
+
+/// A recipient that changed since the review is refused, also when only its
+/// shielded address changed; `send_shielded_tip` runs this check with its
+/// other pre-send refusals under `before_dispatch`, so it is `NotSent` and
+/// keeps its diagnostic (the lookup failure above goes the same way).
+#[test]
+fn should_refuse_a_recipient_whose_address_alone_changed_as_not_sent() {
+    let reviewed = recipient(2, [4; 43]);
+    assert!(ensure_recipient_unchanged(&reviewed, &reviewed).is_ok());
+    let moved_address = ShieldedTipRecipient {
+        identity_id: reviewed.identity_id,
+        address: [5; 43],
+    };
+    let refused = ensure_recipient_unchanged(&moved_address, &reviewed)
+        .expect_err("a changed address is a changed recipient");
+    assert!(matches!(
+        refused,
+        PlatformWalletError::InvalidIdentityData(_)
+    ));
+    let refused = refused.before_dispatch();
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(matches!(
+        refused.dispatched_source(),
+        PlatformWalletError::InvalidIdentityData(_)
+    ));
 }
 
 /// The owner of a contact's name is checked as soon as the name is resolved,
@@ -945,7 +977,7 @@ async fn should_not_refuse_a_clear_while_a_balance_read_waits_for_the_store() {
     let account = shielded_identity_account_index(2).unwrap();
     assert!(!coordinator.clear_in_progress());
 
-    // A scan holds the store.
+    // A writer (a sync's commit, a spend) holds the store.
     let scan = coordinator.store().write().await;
     let busy = wallet
         .shielded_identity_balance_now(&coordinator, &id)
@@ -1232,14 +1264,28 @@ async fn should_release_the_claimed_notes_when_the_tips_source_no_longer_stands(
                 &prover,
             )
             .await;
+        // Refused once the notes were claimed, before anything was built:
+        // not sent, with the refusal's own diagnostic.
+        let error = result.expect_err("the source no longer stands");
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{error:?}"
+        );
         match source {
             ShieldedTipSource::Identity(_) => assert!(
-                matches!(result, Err(PlatformWalletError::IdentityNotFound(_))),
-                "{result:?}"
+                matches!(
+                    error.dispatched_source(),
+                    PlatformWalletError::IdentityNotFound(_)
+                ),
+                "{error:?}"
             ),
             ShieldedTipSource::Account(_) => assert!(
-                matches!(result, Err(PlatformWalletError::InvalidIdentityData(_))),
-                "{result:?}"
+                matches!(
+                    error.dispatched_source(),
+                    PlatformWalletError::InvalidIdentityData(_)
+                ),
+                "{error:?}"
             ),
         }
         let store = coordinator.store().read().await;

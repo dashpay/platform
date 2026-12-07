@@ -72,7 +72,11 @@ module.exports = (config) => {
     },
     webpack: {
       mode: 'development',
-      devtool: 'inline-source-map',
+      // Line mappings only, without the sources: a map carrying every module's source
+      // holds the base64 wasm the SDKs embed a second time, and the second batch's bundle
+      // came to 510 MiB, at the most a string may hold in Node (`ERR_STRING_TOO_LONG` once
+      // the wasm grew).
+      devtool: 'inline-nosources-cheap-module-source-map',
       plugins: [
         new webpack.ProvidePlugin({
           Buffer: [require.resolve('buffer/'), 'Buffer'],

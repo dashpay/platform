@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::managed_platform_account::ManagedPlatformAccount;
 use key_wallet::PlatformP2PKHAddress;
 use tokio::sync::RwLock;
@@ -45,7 +46,7 @@ pub(crate) fn platform_payment_account_candidate_addresses(
     merge_platform_payment_candidate_addresses(
         account
             .addresses
-            .addresses
+            .addresses()
             .values()
             .filter_map(|addr_info| PlatformP2PKHAddress::from_address(&addr_info.address).ok()),
         account.address_balances.keys().copied(),
@@ -130,9 +131,12 @@ impl PlatformAddressWallet {
             ))
         })?;
 
-        let account = info
-            .core_wallet
-            .platform_payment_managed_account_at_index(account_index)
+        let account = ChildIndex::new(account_index)
+            .ok()
+            .and_then(|index| {
+                info.core_wallet
+                    .platform_payment_managed_account_at_index(index)
+            })
             .ok_or_else(|| {
                 PlatformWalletError::AddressSync(format!(
                     "No platform payment account at index {}",
@@ -214,10 +218,10 @@ impl PlatformAddressWallet {
             let mut wm = self.wallet_manager.write().await;
             if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
                 for (account_index, account_state) in &persisted.per_account {
-                    if let Some(account) = info
-                        .core_wallet
-                        .platform_payment_managed_account_at_index_mut(*account_index)
-                    {
+                    if let Some(account) = ChildIndex::new(*account_index).ok().and_then(|index| {
+                        info.core_wallet
+                            .platform_payment_managed_account_at_index_mut(index)
+                    }) {
                         for (p2pkh, funds) in account_state.found() {
                             account.set_address_credit_balance(*p2pkh, funds.balance, None);
                         }
@@ -367,12 +371,12 @@ impl PlatformAddressWallet {
                     // The provider tracks key-class-0 accounts only; other
                     // key classes have no per-account provider state to
                     // reconcile against.
-                    if account.key_class != 0 {
+                    if account.key_class != ChildIndex::ZERO {
                         continue;
                     }
-                    for (&index, addr_info) in &account.addresses.addresses {
+                    for (&index, addr_info) in account.addresses.addresses() {
                         if let Ok(p2pkh) = PlatformP2PKHAddress::from_address(&addr_info.address) {
-                            out.entry(p2pkh).or_insert((account.account, index));
+                            out.entry(p2pkh).or_insert((account.account.get(), index));
                         }
                     }
                 }
@@ -434,9 +438,11 @@ impl PlatformAddressWallet {
             let mut wm = self.wallet_manager.write().await;
             if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
                 for entry in &outcome.entries {
-                    if let Some(account) = info
-                        .core_wallet
-                        .platform_payment_managed_account_at_index_mut(entry.account_index)
+                    if let Some(account) =
+                        ChildIndex::new(entry.account_index).ok().and_then(|index| {
+                            info.core_wallet
+                                .platform_payment_managed_account_at_index_mut(index)
+                        })
                     {
                         account.set_address_credit_balance(
                             entry.address,
@@ -708,7 +714,7 @@ impl PlatformAddressWallet {
 
         let address = managed_account
             .addresses
-            .next_unused(&key_source, true)
+            .next_unused(&key_source)
             .map_err(|e| PlatformWalletError::AddressSync(e.to_string()))?;
 
         PlatformAddress::try_from(address).map_err(|e| {

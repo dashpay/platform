@@ -142,6 +142,7 @@ jobs:
               - .github/workflows/tests-rs-wasm.yml
               - .github/workflows/tests.yml
               - .github/scripts/check-wallet-closure.py
+              - .github/scripts/check-crypto-wrappers.py
               - .github/runner-requirements.json
               - .github/runner-requirements.arm64.json
               - .github/scripts/runner-image.py
@@ -164,6 +165,7 @@ jobs:
               - packages/wallet-lib/**
               - packages/wasm-sdk/**
               - packages/wasm-dpp2/**
+              - packages/scripts/build-wasm.sh
               - packages/js-evo-sdk/**
               - packages/dapi/.env.example
               - packages/rs-drive-abci/.env.local
@@ -389,6 +391,7 @@ jobs:
             swift-sdk-changed:
               - .github/workflows/swift-sdk-build.yml
               - .github/workflows/swift-sdk-freeze-release.yml
+              - .github/workflows/swift-sdk-schema-freeze-guard.yml
               - .github/workflows/tests.yml
               - packages/swift-sdk/**
               - packages/app-connect-contract/**
@@ -544,8 +547,9 @@ jobs:
       shielded-changed: true
       coverage: false
 
-  # The wasm32-only code of the browser SDK's quorum context providers. Runs
-  # alongside either Rust job above whenever a crate they build on changes.
+  # The wasm32-only code of the browser SDK's quorum context providers, and
+  # the wasm32 build of wasm-drive-verify. Runs alongside either Rust job above
+  # whenever a crate they build on changes.
   rs-wasm-tests:
     name: Rust wasm32 tests
     needs:
@@ -553,6 +557,7 @@ jobs:
     if: >-
       ${{ contains(fromJson(needs.changes.outputs.rs-packages || '[]'), 'rs-sdk-trusted-context-provider')
       || contains(fromJson(needs.changes.outputs.rs-packages || '[]'), 'wasm-sdk')
+      || contains(fromJson(needs.changes.outputs.rs-packages || '[]'), 'wasm-drive-verify')
       || needs.changes.outputs.rs-workflows-changed == 'true'
       || github.event_name == 'schedule'
       || github.event_name == 'workflow_dispatch' }}

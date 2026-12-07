@@ -22,7 +22,7 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::identity::signer::Signer;
-use dpp::identity::{IdentityPublicKey, KeyType, SecurityLevel};
+use dpp::identity::{IdentityPublicKey, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::DataContract;
 use dpp::prelude::Identifier;
@@ -33,7 +33,7 @@ use crate::error::{promote_identity_insufficient_balance_or, PlatformWalletError
 
 use super::super::contact_requests::GatedSigner;
 use super::super::document::allowed_signing_security_levels;
-use super::super::usable_authentication_key_for_types;
+use super::super::{usable_authentication_key_for_types, SIGNING_KEY_TYPES};
 use super::{now_ms, DpnsDomainState, IdentityWallet, DPNS_DOCUMENT_TYPE};
 
 /// DPNS document type of a name given up for good, from DPNS v3.
@@ -708,13 +708,12 @@ impl IdentityWallet {
             contract.id(),
             document_type_names,
             &security_levels,
-            // Both ECDSA representations sign a document batch, as for DashPay profiles
-            &[KeyType::ECDSA_SECP256K1, KeyType::ECDSA_HASH160],
+            &SIGNING_KEY_TYPES,
         )?
         .cloned()
         .ok_or_else(|| {
             PlatformWalletError::InvalidIdentityData(format!(
-                "No ECDSA (or ECDSA_HASH160) authentication key of identity {identity_id} may sign a DPNS \
+                "No signable authentication key of identity {identity_id} may sign a DPNS \
                  {} transition: none is at a security level every type accepts with \
                  contract bounds covering them all",
                 document_type_names.join(" + ")

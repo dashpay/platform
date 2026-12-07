@@ -17,7 +17,7 @@ use crate::state_transition::state_transitions::contract::stored_contract_format
 use bincode::{Decode, DecodeUntrusted, Encode};
 use platform_serialization_derive::PlatformSignable;
 use platform_version::version::PlatformVersion;
-use platform_version::{TryFromPlatformVersioned, TryIntoPlatformVersioned};
+use platform_version::TryFromPlatformVersioned;
 
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::prelude::{IdentityNonce, UserFeeIncrease};
@@ -98,7 +98,11 @@ impl TryFromPlatformVersioned<(DataContract, IdentityNonce)> for DataContractUpd
     ) -> Result<Self, Self::Error> {
         Ok(DataContractUpdateTransitionV0 {
             identity_contract_nonce: value.1,
-            data_contract: value.0.try_into_platform_versioned(platform_version)?,
+            data_contract:
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &value.0,
+                    platform_version,
+                )?,
             user_fee_increase: 0,
             signature_public_key_id: 0,
             signature: Default::default(),

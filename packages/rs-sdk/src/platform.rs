@@ -5,6 +5,7 @@
 // generated types. Later these re-exports could be swapped with actual dash-platform-sdk's requests
 // and while it will change the substance, the API structure will remain the same.
 
+pub mod address_public_keys;
 pub mod address_sync;
 pub mod block_info_from_metadata;
 pub mod blocks;
@@ -19,6 +20,7 @@ mod delegate;
 pub mod document_history;
 pub mod documents;
 pub mod dpns_usernames;
+pub mod emergency_switches;
 pub mod encrypted_for;
 mod fetch;
 pub mod fetch_current_no_parameters;
@@ -38,6 +40,7 @@ pub mod query;
 pub mod query_settings;
 #[cfg(feature = "shielded")]
 pub mod shielded;
+pub mod subscriptions;
 mod system_data_contract;
 pub mod tokens;
 pub mod transition;

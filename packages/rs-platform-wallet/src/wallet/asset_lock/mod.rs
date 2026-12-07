@@ -11,6 +11,9 @@ use dpp::identity::state_transition::asset_lock_proof::validate_asset_lock_trans
 use crate::error::PlatformWalletError;
 
 mod build;
+#[cfg(test)]
+mod funded_lock_tests;
+pub(crate) mod funding_account;
 mod operation;
 pub use operation::{
     AssetLockOperationContext, AssetLockOperationRegistration, AssetLockOperationSnapshot,
@@ -32,9 +35,9 @@ pub use orchestration::AssetLockFunding;
 /// Dash Core's relay policy refuses the same bound
 /// (`MAX_STANDARD_ASSET_LOCK_INPUTS`, `assetlocktx-too-many-inputs`), and
 /// peers drop such a lock silently, so every broadcasting build refuses it
-/// before anything reaches the wire. The build-only
-/// `build_asset_lock_transaction*` does not check it: refusing it at
-/// construction belongs in key-wallet's builder (dashpay/rust-dashcore#1190).
+/// before anything reaches the wire. key-wallet's builder refuses it too
+/// (`TooManyInputs`, dashpay/rust-dashcore#1541), so the build-only
+/// `build_asset_lock_transaction*` cannot make such a lock either.
 /// Tighter than key-wallet's standard-transaction input limit.
 ///
 /// The shielded pooled drain counts candidates against it before a
@@ -64,11 +67,14 @@ pub(crate) fn max_asset_lock_inputs(version: &dpp::version::PlatformVersion) -> 
 /// Core still refuses to relay a larger lock whichever proof would follow. A funded build asks before the lock is tracked or sent
 /// (`build.rs`), and a resume of a tracked `Built` / `Broadcast` row asks
 /// before any re-send (`sync/recovery.rs`): a row built by a version before
-/// the pre-broadcast check, or by the build-only API, is otherwise re-sent on
+/// the pre-broadcast check, or by the build-only API before key-wallet capped
+/// it, is otherwise re-sent on
 /// every resume, dropped silently by every peer, and never settles.
+/// `resumed` is which of the two asks: `true` for the resume.
 pub(crate) fn input_cap_violation(
     transaction: &Transaction,
     platform_version: &dpp::version::PlatformVersion,
+    resumed: bool,
 ) -> Option<PlatformWalletError> {
     let result = validate_asset_lock_transaction_inputs(transaction, platform_version);
     result.errors.iter().find_map(|error| match error {
@@ -77,6 +83,7 @@ pub(crate) fn input_cap_violation(
         )) => Some(PlatformWalletError::AssetLockTooManyInputs {
             count: usize::from(too_many.actual_inputs()),
             max: usize::from(too_many.max_inputs()),
+            resumed,
         }),
         _ => None,
     })
@@ -96,13 +103,18 @@ mod tests {
         let over_cap = instant_asset_lock_proof_transaction_fixture_with_inputs(None, None, 101);
         let at_cap = instant_asset_lock_proof_transaction_fixture_with_inputs(None, None, 100);
 
-        match input_cap_violation(&over_cap, PlatformVersion::latest()) {
-            Some(PlatformWalletError::AssetLockTooManyInputs { count, max }) => {
+        match input_cap_violation(&over_cap, PlatformVersion::latest(), true) {
+            Some(PlatformWalletError::AssetLockTooManyInputs {
+                count,
+                max,
+                resumed,
+            }) => {
                 assert_eq!(count, 101);
                 assert_eq!(max, 100);
+                assert!(resumed);
             }
             other => panic!("expected AssetLockTooManyInputs, got {other:?}"),
         }
-        assert!(input_cap_violation(&at_cap, PlatformVersion::latest()).is_none());
+        assert!(input_cap_violation(&at_cap, PlatformVersion::latest(), false).is_none());
     }
 }

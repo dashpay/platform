@@ -1,4 +1,4 @@
-use crate::version::system_limits::SystemLimits;
+use crate::version::system_limits::{EmergencySwitchPauseTier, SystemLimits};
 
 /// System limits for protocol version 14 and above. Relative to the last
 /// released table (V3) this changes the withdrawal limit, adds the
@@ -134,7 +134,8 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     credit_pool_nullifier_backfill_page_size: 2048,
     credit_pool_nullifier_backfill_batch_size: 2048,
     estimated_contract_max_serialized_size: 16384,
-    max_field_value_size: 5120, //5 KiB
+    max_field_value_size: 5120,                   //5 KiB
+    max_elected_moderated_field_value_size: None, // backfilled: read from protocol version 16
     // Use the protocol's existing data-contract schema-depth ceiling as the conservative
     // instance budget, bounding pre-schema work well above known document requirements.
     max_document_value_depth: Some(256),
@@ -146,6 +147,7 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     max_contract_schema_pattern_bytes: 4096, // and all of them at most 4 KiB together, one in `$defs` once for each document type
     max_schema_pattern_case_folded_code_points: 4096, // and each is estimated to case-fold at most 4096 code points when it is translated
     max_compiled_contract_size: None, // no contract is stored compiled before protocol version 15
+    max_expanded_definitions_size: None, // no document type is built from a definition before protocol version 16
     max_private_document_entry_size: None, // no private document type before protocol version 15
     private_document_store_target_chunk_bytes: None,
     private_document_store_min_chunk_power: None,
@@ -190,6 +192,26 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     min_yes_no_vote_poll_supermajority_percent: 50,  // a simple majority
     yes_no_vote_poll_masternode_vote_strength: 1,
     yes_no_vote_poll_evonode_vote_strength: 4,
+    emergency_switch_pause_tiers: [
+        EmergencySwitchPauseTier {
+            share_numerator: 1,
+            share_denominator: 4,
+            pause_duration_ms: 60 * 60 * 1000,
+        },
+        EmergencySwitchPauseTier {
+            share_numerator: 1,
+            share_denominator: 2,
+            pause_duration_ms: 6 * 60 * 60 * 1000,
+        },
+        EmergencySwitchPauseTier {
+            share_numerator: 2,
+            share_denominator: 3,
+            pause_duration_ms: 10 * 24 * 60 * 60 * 1000,
+        },
+    ],
+    emergency_switch_off_share_numerator: 3,
+    emergency_switch_off_share_denominator: 4,
+    max_emergency_switch_flip_changes_per_evonode: 4,
     max_contract_warnings_per_identity: 16,
     max_contract_moderation_reason_documents: 16,
     min_mainnet_contract_moderation_election_window_seconds: 86_400, // one day
@@ -210,6 +232,8 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     // only becomes reachable if the size limit is raised. Pinned by dpp's
     // `seed_pool_batch_fits_max_state_transition_size` signing test.
     max_shielded_transition_actions: 16,
+    shielded_action_wire_size: 2_681, // measured, see SystemLimits; client-side only
+    shielded_transition_fixed_wire_size: 3_000, // measured, see SystemLimits; client-side only
     max_token_pool_notes_for_outgoing: 250,
     max_time_range_overlap_factor: Some(24),
     max_time_range_ttl_seconds: Some(604_800), // one week
@@ -228,4 +252,5 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     max_choose_first_candidates: 1_000, // refersTo chooseFirst (new in v14): competitors a create reads, oldest first
     max_rekey_batch_moves: Some(10_000), // the protocol version 14 rewrite of unsigned index value keys applies its moves in batches of this many moves
     max_history_migration_batch_operations: None, // read only by the protocol version 15 upgrade
+    max_p2pqsh_keys: None,               // read only from protocol version 16
 };

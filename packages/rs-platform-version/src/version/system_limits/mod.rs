@@ -3,6 +3,19 @@ pub mod v2;
 pub mod v3;
 pub mod v4;
 pub mod v5;
+pub mod v6;
+
+/// One pause tier of an emergency switch: the share of the evonodes that fires it, as a
+/// fraction, and how long the gated feature is paused when it fires.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmergencySwitchPauseTier {
+    /// The numerator of the share of the evonodes that fires the tier.
+    pub share_numerator: u32,
+    /// The denominator of the share of the evonodes that fires the tier.
+    pub share_denominator: u32,
+    /// How long the feature is paused when the tier fires, in milliseconds of block time.
+    pub pause_duration_ms: u64,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct SystemLimits {
@@ -26,6 +39,14 @@ pub struct SystemLimits {
     pub credit_pool_nullifier_backfill_batch_size: u16,
     pub estimated_contract_max_serialized_size: u16,
     pub max_field_value_size: u32,
+    /// The most bytes one value of a document may take, in place of `max_field_value_size`,
+    /// on a document type an elected moderation team can delete any document of at any time
+    /// (`ElectedModerators::moderates_large_document_values` and the type's own moderator
+    /// abilities, read by `validate_document` 3), except a value a deletion keeps public,
+    /// which stays at `max_field_value_size`: 64,000 from
+    /// `SYSTEM_LIMITS_V6` (protocol version 16), `None` in the earlier tables. Read by
+    /// `validate_document` 3, which no earlier version selects.
+    pub max_elected_moderated_field_value_size: Option<u32>,
     /// Maximum number of nested map/array containers in document properties.
     ///
     /// `None` preserves the behavior of protocol versions that predate this limit.
@@ -80,7 +101,25 @@ pub struct SystemLimits {
     /// it, and a token configuration update one it would take over it
     /// (`DataContractCompiledMaxSizeExceededError`); Drive refuses to store one, and proof
     /// verification refuses a compiled contract over it.
+    ///
+    /// From protocol version 16 a contract held as typed definitions is stored as them alone
+    /// (format version 3) and is held to the same cap, on its stored bytes plus the bytes its
+    /// compiled document types encode to, which are measured and stored nowhere
+    /// (`validate_compiled_size` 1, and Drive): a definition shared through `$defs` is stored
+    /// once and built into every document type that refers to it. Proof verification stops
+    /// building such a contract once its document types provably compile to more.
     pub max_compiled_contract_size: Option<u32>,
+    /// Most bytes the typed definitions of a contract's document types may expand to, every
+    /// `$ref` to one of the contract's definitions counted at the size that definition expands
+    /// to (`expanded_definitions_size`): 262,144 from `SYSTEM_LIMITS_V6` (protocol version 16),
+    /// `None` in the earlier tables, which build no document type from a definition. A
+    /// definition shared through `$defs` is written once and built into every document type
+    /// that refers to it, so a contract within `max_serialized_size` can be built into far
+    /// more: registration and update refuse a contract over it before anything is built
+    /// (`DataContractExpandedDefinitionsSizeExceededError`), and so does a mempool. Four times
+    /// `max_serialized_size`, and about seventeen times what the largest contract registered on
+    /// mainnet and testnet expands to.
+    pub max_expanded_definitions_size: Option<u32>,
     /// Most bytes an entry of a private document type may take (`private.entrySize`, protocol
     /// version 15): 4096 from `SYSTEM_LIMITS_V5`, `None` in the earlier tables, which admit no
     /// private document type. Read by `parse_private_document` 0 of parser generation 3
@@ -187,9 +226,15 @@ pub struct SystemLimits {
     /// only, like `max_property_constraints`. Read by document type parser generation 3
     /// (protocol version 14) and never reached before.
     pub max_property_constraint_aggregates: u16,
-    /// Max size of a state transition in bytes.
+    /// Max size of a serialized state transition in bytes: 20,480 through protocol version 15
+    /// and 65,535 from `SYSTEM_LIMITS_V6` (protocol version 16). Read by
+    /// `decode_raw_state_transitions` 0 and 1, which refuse a larger one before decoding it,
+    /// and by `validate_state_transition_size`, the same check for clients.
     ///
-    /// NOTE: This must be equal to the `max-tx-bytes` in the Tenderdash config
+    /// NOTE: Tenderdash has its own cap on a transaction, `max-tx-bytes` in its config, which
+    /// is not versioned. It must be at least the largest value any protocol version the node
+    /// may run has here, so that Tenderdash hands the transition to this check. Dashmate's
+    /// template sets it.
     pub max_state_transition_size: u64,
     /// Maximum number of batched transitions (document and token transitions counted together)
     /// one batch state transition may carry.
@@ -382,6 +427,20 @@ pub struct SystemLimits {
     /// list total a share minimum is measured against. Read by masternode vote
     /// `transform_into_action` v1 and `check_for_ended_vote_polls` v1 (protocol version 15).
     pub yes_no_vote_poll_evonode_vote_strength: u8,
+    /// The shares of the evonodes that pause the feature an emergency switch gates, in rising
+    /// order, each with how long it pauses. A tier fires once per switch: the first block in
+    /// which the flipped share reaches it. Read by `EmergencySwitchStatus::advance` 0 (protocol
+    /// version 16); no switch exists before that, so nothing reads it there.
+    pub emergency_switch_pause_tiers: [EmergencySwitchPauseTier; 3],
+    /// The share of the evonodes that turns the feature an emergency switch gates off for good,
+    /// as a fraction. Read by `EmergencySwitchStatus::advance` 0 (protocol version 16).
+    pub emergency_switch_off_share_numerator: u32,
+    /// The denominator of the share that turns a gated feature off.
+    pub emergency_switch_off_share_denominator: u32,
+    /// How many times an evonode may change its flip of one emergency switch, its first flip
+    /// included: the votes are free, so this bounds them. Read by masternode vote
+    /// `transform_into_action` 2 (protocol version 16).
+    pub max_emergency_switch_flip_changes_per_evonode: u16,
     /// Maximum number of warnings one identity may carry on a contract's warning list at a
     /// time: a warn that would exceed it is refused until the warnings are cleared. Read by
     /// the `ContractUserModeration` state validation v0 (protocol version 14) and never
@@ -443,6 +502,21 @@ pub struct SystemLimits {
     /// v0 keeps reading.
     pub max_evonode_reward_claim_epochs: u16,
     pub max_shielded_transition_actions: u16,
+    /// Bytes the Halo 2 proof and the action itself add to a serialized shielded transition
+    /// for each Orchard action. Measured on the serialized transitions: every extra action of
+    /// a spend or `ShieldFromAssetLock` transition adds exactly this much (2 actions 8,189 B,
+    /// 3 actions 10,870 B, 6 actions 18,913 B for a transfer). Read only by the client-side
+    /// bounds in `dpp::shielded::max_actions_per_transition`, never by consensus: 2,681 in
+    /// every table.
+    pub shielded_action_wire_size: u64,
+    /// Bytes of a serialized shielded transition that do not depend on its action count: the
+    /// proof base, the anchor, the binding signature and the transition's own fields. Measured
+    /// for 2 actions: transfer 2,827 B, unshield 2,848 B, withdrawal with a P2PKH script
+    /// 2,855 B, identity top-up 2,859 B, `ShieldFromAssetLock` 2,932 B (6 actions: 19,018 B).
+    /// The value is the largest of these rounded up, so it holds for every kind and leaves
+    /// room for a longer Core script. Read only by the client-side bounds in
+    /// `dpp::shielded::max_actions_per_transition`, never by consensus: 3,000 in every table.
+    pub shielded_transition_fixed_wire_size: u64,
     /// Highest `minimumPoolNotesForOutgoing` a token's configuration may set. The threshold
     /// refuses outflows from the token's shielded pool while the pool holds fewer notes, so
     /// without an upper bound an issuer could set one no pool ever reaches and strand every
@@ -639,6 +713,11 @@ pub struct SystemLimits {
     /// `None` in the tables of protocol versions before 15, which never run the migration; every
     /// table from protocol version 15 on sets it.
     pub max_history_migration_batch_operations: Option<u32>,
+    /// Most keys a `P2pqsh` platform address may be the hash of: a witness that spends from
+    /// one lists every key of the set, and one listing more is refused. Read by
+    /// `AddressKeySet::new` from protocol version 16; `None` in the earlier tables,
+    /// where no such address or witness decodes.
+    pub max_p2pqsh_keys: Option<u8>,
 }
 
 #[cfg(test)]
@@ -736,6 +815,45 @@ mod tests {
                 .max_document_value_depth,
             Some(256)
         );
+    }
+
+    /// An emergency switch's pause tiers fire in the order of the table, each spending the ones
+    /// before it (`EmergencySwitchStatus::advance` 0 stops at the first tier the share has not
+    /// reached), so their shares must rise, and the off share must be above all of them: a tier
+    /// out of order would never fire, and an off share below a tier would make that tier dead.
+    #[test]
+    fn should_keep_the_emergency_switch_shares_rising_up_to_the_off_share() {
+        for platform_version in PLATFORM_VERSIONS {
+            let limits = &platform_version.system_limits;
+            let mut shares: Vec<(u64, u64)> = limits
+                .emergency_switch_pause_tiers
+                .iter()
+                .map(|tier| (tier.share_numerator as u64, tier.share_denominator as u64))
+                .collect();
+            shares.push((
+                limits.emergency_switch_off_share_numerator as u64,
+                limits.emergency_switch_off_share_denominator as u64,
+            ));
+            for (numerator, denominator) in &shares {
+                assert!(*denominator > 0 && numerator <= denominator);
+                assert!(
+                    *numerator > 0,
+                    "a share of zero would fire with no flip at all"
+                );
+            }
+            for pair in shares.windows(2) {
+                let ((lower_n, lower_d), (higher_n, higher_d)) = (pair[0], pair[1]);
+                assert!(
+                    lower_n * higher_d < higher_n * lower_d,
+                    "protocol version {}: the emergency switch share {}/{} does not rise to {}/{}",
+                    platform_version.protocol_version,
+                    lower_n,
+                    lower_d,
+                    higher_n,
+                    higher_d
+                );
+            }
+        }
     }
 
     /// The Core-anchored withdrawal limit never drops below its floor, and pooling stops at the

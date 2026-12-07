@@ -23,6 +23,7 @@ use common::{ensure_wallet_meta, fresh_persister, wid};
 use dashcore::address::Payload;
 use dashcore::{Address, Network, PubkeyHash};
 use key_wallet::account::{AccountType, StandardAccountType};
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::address_pool::{AddressPoolType, AddressState};
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
@@ -101,13 +102,16 @@ fn external_infos(seed_byte: u8) -> Vec<AddressInfo> {
     for managed in info.all_managed_accounts() {
         if !matches!(
             managed.managed_account_type().to_account_type(),
-            AccountType::Standard { index: 0, .. }
+            AccountType::Standard {
+                index: ChildIndex::ZERO,
+                ..
+            }
         ) {
             continue;
         }
         for pool in managed.managed_account_type().address_pools() {
-            if pool.pool_type == AddressPoolType::External && !pool.addresses.is_empty() {
-                let mut infos: Vec<AddressInfo> = pool.addresses.values().cloned().collect();
+            if pool.pool_type() == AddressPoolType::External && !pool.addresses().is_empty() {
+                let mut infos: Vec<AddressInfo> = pool.addresses().values().cloned().collect();
                 infos.sort_by_key(|a| a.index);
                 return infos;
             }
@@ -149,7 +153,7 @@ fn used_set_from_pool_not_utxos() {
             PlatformWalletChangeSet {
                 account_address_pools: vec![AccountAddressPoolEntry {
                     account_type: AccountType::Standard {
-                        index: 0,
+                        index: ChildIndex::ZERO,
                         standard_account_type: StandardAccountType::BIP44Account,
                     },
                     pool_type: AddressPoolType::External,
@@ -374,7 +378,7 @@ fn mixed_store_unions_utxo_and_pool_used_sets() {
             PlatformWalletChangeSet {
                 account_address_pools: vec![AccountAddressPoolEntry {
                     account_type: AccountType::Standard {
-                        index: 0,
+                        index: ChildIndex::ZERO,
                         standard_account_type: StandardAccountType::BIP44Account,
                     },
                     pool_type: AddressPoolType::External,
