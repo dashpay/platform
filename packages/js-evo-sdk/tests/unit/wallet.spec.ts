@@ -25,6 +25,8 @@ describe('wallet', () => {
     'generateKeyPairs',
     'keyPairFromWif',
     'keyPairFromHex',
+    'deriveP2pqkhAddressKey',
+    'p2pqkhAddresses',
     'pubkeyToAddress',
     'validateAddress',
     'signMessage',
