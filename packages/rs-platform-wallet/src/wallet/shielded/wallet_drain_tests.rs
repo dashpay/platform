@@ -1294,6 +1294,57 @@ async fn should_refuse_a_p2pkh_surplus_output_before_building_a_shield_lock() {
     );
 }
 
+/// A recipient list the funding cannot carry (here, an explicit amount) is
+/// refused before any lock is built, ahead of the surplus address's own
+/// refusal, and a fresh funding's refusal says nothing was sent.
+#[tokio::test]
+async fn should_refuse_an_invalid_recipient_list_as_not_sent_before_building_a_shield_lock() {
+    let (mut lock, keys) = drain_lock_fixture();
+    lock.operation_id = None;
+    let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
+    let (wallet, _persistence, _coordinator, _dir, signer) =
+        signed_wallet_fixture(&lock, keys).await;
+    let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
+    let tracked_before = wallet.asset_locks.list_tracked_locks().await.len();
+    let seen = Mutex::new(Vec::new());
+    let observer = |out_point: OutPoint| seen.lock().unwrap().push(out_point);
+
+    let error = wallet
+        .shielded_fund_from_asset_lock(
+            AssetLockFunding::FromWalletBalance {
+                amount_duffs: 5_000_000,
+                account_index: 0,
+            },
+            vec![(recipient, Some(1_000))],
+            &signer,
+            prover,
+            Some(P2PKH_SURPLUS_OUTPUT),
+            0,
+            None,
+            None,
+            Some(&observer),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        seen.into_inner().unwrap().is_empty(),
+        "no lock may be built"
+    );
+    assert_eq!(
+        wallet.asset_locks.list_tracked_locks().await.len(),
+        tracked_before
+    );
+    assert!(
+        matches!(
+            error.dispatched_source(),
+            PlatformWalletError::AddressOperation(_)
+        ),
+        "{error:?}"
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+}
+
 /// A cold SDK, unpinned and still at its starting protocol version (14),
 /// admits a P2PKH surplus address by its own version. A verified answer showing
 /// the network at protocol version 16 refuses it all the same, before any lock

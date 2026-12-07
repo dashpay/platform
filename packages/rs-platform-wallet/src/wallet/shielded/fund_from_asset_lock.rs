@@ -381,7 +381,8 @@ impl PlatformWallet {
         // Step 1: pre-flight. Failing fast here avoids broadcasting
         // an unfundable asset-lock tx (or paying for an Orchard proof
         // build, ~30s, only to reject downstream).
-        validate_shielded_recipients(&recipients)?;
+        validate_shielded_recipients(&recipients)
+            .map_err(|error| funding.refused_before_funding(error))?;
         // Nothing is broadcast without a shielded store to receive the
         // funding, or while a Clear's host wipe is pending, which refuses the
         // activity write a funding ends with. Not held: the broadcast and
