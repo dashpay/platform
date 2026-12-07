@@ -16,6 +16,7 @@ describe('PlatformPromiseClient (web)', () => {
       getOwnerTransactionsInBlock: this.sinon.stub().yields(null, response),
       getBlocks: this.sinon.stub().yields(null, response),
       getRecentStateTransitionStatus: this.sinon.stub().yields(null, response),
+      getAddressesPublicKeys: this.sinon.stub().yields(null, response),
     };
   });
 
@@ -68,6 +69,24 @@ describe('PlatformPromiseClient (web)', () => {
       platformPromiseClient.client.getRecentStateTransitionStatus.yields(error);
 
       await expect(platformPromiseClient.getRecentStateTransitionStatus(request))
+        .to.be.rejectedWith(error);
+    });
+  });
+
+  describe('#getAddressesPublicKeys', () => {
+    it('should get the public keys addresses have stored', async () => {
+      const result = await platformPromiseClient.getAddressesPublicKeys(request, metadata);
+
+      expect(result).to.equal(response);
+      expect(platformPromiseClient.client.getAddressesPublicKeys)
+        .to.be.calledOnceWith(request, metadata);
+    });
+
+    it('should reject with the error the service answers', async () => {
+      const error = new Error('unavailable');
+      platformPromiseClient.client.getAddressesPublicKeys.yields(error);
+
+      await expect(platformPromiseClient.getAddressesPublicKeys(request))
         .to.be.rejectedWith(error);
     });
   });
