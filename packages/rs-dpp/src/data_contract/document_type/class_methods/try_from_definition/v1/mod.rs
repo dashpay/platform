@@ -4,8 +4,7 @@
 //! selecting it register schemas with generation 5 (a test over the tables pins the pairing);
 //! none does yet but the mock version exercising document permissions.
 
-use super::v0::held_to_writing_back;
-use super::DefinitionSizeBilling;
+use super::v0::{held_to_writing_back, DefinitionSizeBilling};
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
