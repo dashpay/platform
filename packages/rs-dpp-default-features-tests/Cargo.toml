@@ -9,10 +9,10 @@ publish = false
 description = "Tests of dpp as a client builds it: on its default features, without `validation`"
 
 [dev-dependencies]
-# dpp's default features, as a client gets them, and `json-conversion`, without which nothing
-# outside dpp can write a contract in format version 3 (typed definitions). Neither turns on
-# `validation`.
-dpp = { path = "../rs-dpp", features = ["json-conversion"] }
+# dpp's default features only, as a client gets them. Their `state-transitions` turns on
+# `json-conversion`, which a test needs to write a contract in format version 3 (typed
+# definitions); none of them turns on `validation`.
+dpp = { path = "../rs-dpp" }
 # The version dpp derives `KeyType`'s iterator with
 strum = "0.28"
 
