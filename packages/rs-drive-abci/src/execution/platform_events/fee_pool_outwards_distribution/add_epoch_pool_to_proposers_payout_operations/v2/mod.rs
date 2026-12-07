@@ -136,3 +136,163 @@ impl<C> Platform<C> {
         Ok((storage_and_processing_fees, proposers.into_iter().collect()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::execution::types::unpaid_epoch::v0::UnpaidEpochV0;
+    use crate::rpc::core::MockCoreRPCLike;
+    use crate::test::helpers::fee_pools::create_test_masternode_share_identities_and_documents;
+    use crate::test::helpers::setup::TestPlatformBuilder;
+    use dpp::identity::accessors::IdentityGettersV0;
+    use drive::drive::credit_pools::epochs::operations_factory::EpochOperations;
+    use drive::util::batch::grovedb_op_batch::{GroveDbOpBatch, GroveDbOpBatchV0Methods};
+    use drive::util::test_helpers::test_utils::identities::{
+        create_test_identities_with_rng, create_test_identity,
+        increment_in_epoch_each_proposers_block_count,
+    };
+    use rand::rngs::StdRng;
+    use rand::SeedableRng;
+
+    fn unpaid_epoch_with_proposers(
+        platform: &Platform<MockCoreRPCLike>,
+        proposers: &Vec<[u8; 32]>,
+        transaction: &Transaction,
+        platform_version: &PlatformVersion,
+    ) -> UnpaidEpoch {
+        let epoch = Epoch::new(1).unwrap();
+        let mut batch = GroveDbOpBatch::new();
+        epoch.add_init_current_operations(
+            platform_version
+                .fee_version
+                .uses_version_fee_multiplier_permille
+                .unwrap(),
+            1,
+            1,
+            1,
+            platform_version.protocol_version,
+            &mut batch,
+        );
+        batch.push(epoch.update_processing_fee_pool_operation(101).unwrap());
+        platform
+            .drive
+            .grove_apply_batch(batch, false, Some(transaction), &platform_version.drive)
+            .unwrap();
+        increment_in_epoch_each_proposers_block_count(
+            &platform.drive,
+            &epoch,
+            proposers,
+            Some(transaction),
+            platform_version,
+        );
+        UnpaidEpochV0 {
+            epoch_index: epoch.index,
+            start_block_height: 1,
+            next_epoch_start_block_height: 1 + proposers.len() as u64,
+            ..Default::default()
+        }
+        .into()
+    }
+
+    #[test]
+    fn should_pay_the_full_epoch_reward_to_the_owner_from_protocol_version_16() {
+        let previous = PlatformVersion::get(15).unwrap();
+        let latest = PlatformVersion::latest();
+        let platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(previous.protocol_version)
+            .build_with_mock_rpc()
+            .set_initial_state_structure();
+        let tx = platform.drive.grove.start_transaction();
+        let owner = [1; 32];
+        let proposers = vec![owner];
+        let epoch = unpaid_epoch_with_proposers(&platform, &proposers, &tx, previous);
+        create_test_identity(&platform.drive, owner, Some(0), Some(&tx), previous).unwrap();
+        let contract = platform.create_mn_shares_contract(Some(&tx), previous);
+        let shares = create_test_masternode_share_identities_and_documents(
+            &platform.drive,
+            &contract,
+            &proposers,
+            Some(11),
+            Some(&tx),
+            previous,
+        );
+        let [(recipient, _)] = shares.as_slice() else {
+            panic!("expected one historical reward share");
+        };
+        for (version, expected) in [
+            (
+                previous,
+                vec![(recipient.id().to_buffer(), 50), (owner, 51)],
+            ),
+            (latest, vec![(owner, 101)]),
+        ] {
+            let mut batch = vec![];
+            platform
+                .add_epoch_pool_to_proposers_payout_operations(&epoch, 0, &tx, &mut batch, version)
+                .unwrap();
+            let allocations = batch
+                .into_iter()
+                .map(|operation| match operation {
+                    IdentityOperation(AddToIdentityBalance {
+                        identity_id,
+                        added_balance,
+                    }) => (identity_id, added_balance),
+                    other => panic!("unexpected payout operation {other:?}"),
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(allocations, expected);
+        }
+    }
+
+    #[test]
+    fn should_return_a_missing_proposers_allocation_and_assign_the_remainder_to_the_last_proposer()
+    {
+        let version = PlatformVersion::latest();
+        let platform = TestPlatformBuilder::new()
+            .build_with_mock_rpc()
+            .set_initial_state_structure();
+        let proposers = vec![[1; 32], [2; 32], [3; 32]];
+        for (missing, expected_allocations, expected_return) in [
+            (0, [(proposers[1], 33), (proposers[2], 35)], 33),
+            (2, [(proposers[0], 33), (proposers[1], 33)], 35),
+        ] {
+            let tx = platform.drive.grove.start_transaction();
+            let epoch = unpaid_epoch_with_proposers(&platform, &proposers, &tx, version);
+            let present_proposers = proposers
+                .iter()
+                .copied()
+                .enumerate()
+                .filter_map(|(index, proposer)| (index != missing).then_some(proposer));
+            create_test_identities_with_rng(
+                &platform.drive,
+                present_proposers,
+                &mut StdRng::seed_from_u64(42),
+                Some(&tx),
+                version,
+            )
+            .unwrap();
+            let mut batch = vec![];
+            platform
+                .add_epoch_pool_to_proposers_payout_operations(&epoch, 0, &tx, &mut batch, version)
+                .unwrap();
+            let [IdentityOperation(AddToIdentityBalance {
+                identity_id: first,
+                added_balance: first_amount,
+            }), IdentityOperation(AddToIdentityBalance {
+                identity_id: second,
+                added_balance: second_amount,
+            }), DriveOperation::SystemOperation(
+                SystemOperationType::AddToCurrentEpochProcessingPool { amount },
+            )] = batch.as_slice()
+            else {
+                panic!("expected two owner credits and a processing pool credit, got {batch:?}");
+            };
+            assert_eq!(
+                [(*first, *first_amount), (*second, *second_amount)],
+                expected_allocations
+            );
+            assert_eq!(*amount, expected_return);
+            assert_eq!(first_amount + second_amount + amount, 101);
+        }
+    }
+}

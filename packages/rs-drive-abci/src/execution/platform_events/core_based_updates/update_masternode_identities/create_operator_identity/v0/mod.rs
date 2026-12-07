@@ -19,6 +19,7 @@ where
         let operator_identifier =
             Self::get_operator_identifier_from_masternode_list_item(masternode, platform_version)?;
         let mut identity = Identity::create_basic_identity(operator_identifier, platform_version)?;
+        // The operator TRANSFER key keeps the original 20-byte payout hash.
         identity.add_public_keys(Self::get_operator_identity_keys(
             masternode.state.pub_key_operator.clone(),
             masternode

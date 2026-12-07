@@ -17,6 +17,7 @@ where
         masternode: &MasternodeListItem,
         platform_version: &PlatformVersion,
     ) -> Result<Identity, Error> {
+        // The owner TRANSFER key keeps the original 20-byte payout hash.
         let payout_address = masternode
             .state
             .payout_address

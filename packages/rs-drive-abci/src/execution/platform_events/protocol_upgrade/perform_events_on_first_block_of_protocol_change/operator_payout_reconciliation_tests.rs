@@ -1,5 +1,5 @@
-//! The first block of protocol version 15 reconciles the operator payouts Platform holds with
-//! Dash Core's masternode list, at the last committed chain locked core height.
+//! Operator payout reconciliation in protocol version 15 and owner payout
+//! enrollment and updates in protocol version 16.
 
 use crate::config::PlatformConfig;
 use crate::error::execution::ExecutionError;
@@ -43,6 +43,7 @@ use drive::util::batch::{DriveOperation, IdentityOperationType};
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use simple_signer::signer::SimpleSigner;
+use std::array::from_fn;
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -89,6 +90,16 @@ fn masternode(id: u8, key: u8, operator_payout: Option<u8>) -> MasternodeListIte
 
 fn diff_entry(fields: serde_json::Value) -> DMNStateDiff {
     serde_json::from_value(fields).expect("expected a Core state diff")
+}
+
+fn owner_payout_update(pro_tx_hash: ProTxHash, fields: serde_json::Value) -> MasternodeListDiff {
+    MasternodeListDiff {
+        base_height: COMMITTED_AT,
+        block_height: UPGRADE_AT,
+        added_mns: vec![],
+        removed_mns: vec![],
+        updated_mns: vec![(pro_tx_hash, diff_entry(fields))],
+    }
 }
 
 fn p2sh_address(hash: [u8; 20]) -> Address<NetworkUnchecked> {
@@ -247,7 +258,8 @@ fn should_enroll_owner_payouts_at_the_committed_height_before_the_activation_blo
                 owner_transfer_keys(&platform, p2sh_id, Some(&tx), latest),
                 [(0, vec![0x65; 20], true)]
             );
-            let old_policy = policy(changing_id).expect("Evo owner must be enrolled at H0");
+            let old_policy = policy(changing_id)
+                .expect("Evo owner must be enrolled at the committed Core height");
             assert_eq!(old_policy.entries().len(), 1);
             assert!(policy(Identifier::from(shared.pro_tx_hash.to_byte_array())).is_none());
             if previous == 14 {
@@ -403,54 +415,71 @@ fn should_reject_an_incomplete_core_list_during_owner_payout_backfill() {
 fn should_create_the_same_genesis_owner_and_policy_for_either_core_payout_representation() {
     let version = PlatformVersion::latest();
     let hash = [0x65; 20];
-    let mut legacy = masternode(0x61, 0x61, None);
-    // The canonical owner ID must follow the Core hash's byte order.
-    legacy.pro_tx_hash = ProTxHash::from_byte_array(std::array::from_fn(|i| i as u8));
-    legacy.state.payout_address = Some(legacy_payout_address(hash));
-    let owner = Identifier::from(legacy.pro_tx_hash.to_byte_array());
-    let mut list = legacy.clone();
-    list.state.payout_address = None;
-    list.state.payouts = Some(vec![owner_payout(legacy_payout_address(hash), 10_000)]);
-    let mut outcomes = vec![];
-    for masternode in [legacy, list] {
-        let (platform, _, _) = platform_after_history(
-            version.protocol_version,
-            vec![masternode.clone()],
-            vec![],
-            vec![masternode],
-        );
-        let contract = platform
-            .drive
-            .fetch_contract(
-                SystemDataContract::Withdrawals.id().to_buffer(),
-                None,
-                None,
-                None,
-                version,
-            )
-            .value
-            .unwrap()
-            .unwrap();
-        assert_eq!(contract.contract.version(), 3);
-        let identity = platform
-            .drive
-            .fetch_full_identity(owner.to_buffer(), None, version)
-            .unwrap()
-            .unwrap()
-            .serialize_to_bytes()
-            .unwrap();
-        let policy = platform
-            .drive
-            .fetch_masternode_payout_policy(&owner, None, version)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            owner_transfer_keys(&platform, owner, None, version),
-            [(0, hash.to_vec(), false)]
-        );
-        outcomes.push((identity, policy));
+    for (address, expected_keys) in [
+        (
+            legacy_payout_address(hash),
+            vec![(0, Purpose::TRANSFER), (1, Purpose::OWNER)],
+        ),
+        (p2sh_address(hash), vec![(1, Purpose::OWNER)]),
+    ] {
+        let mut legacy = masternode(0x61, 0x61, None);
+        // The canonical owner ID must follow the Core hash's byte order.
+        legacy.pro_tx_hash = ProTxHash::from_byte_array(from_fn(|i| i as u8));
+        legacy.state.payout_address = Some(address.clone());
+        let owner = Identifier::from(legacy.pro_tx_hash.to_byte_array());
+        let mut list = legacy.clone();
+        list.state.payout_address = None;
+        list.state.payouts = Some(vec![owner_payout(address.clone(), 10_000)]);
+        let expected_policy =
+            PayoutPolicy::from_single_script(address.payload().script_pubkey()).unwrap();
+        let identities = [legacy, list].map(|masternode| {
+            let (platform, _, _) = platform_after_history(
+                version.protocol_version,
+                vec![masternode.clone()],
+                vec![],
+                vec![masternode],
+            );
+            let contract = platform
+                .drive
+                .fetch_contract(
+                    SystemDataContract::Withdrawals.id().to_buffer(),
+                    None,
+                    None,
+                    None,
+                    version,
+                )
+                .value
+                .unwrap()
+                .unwrap();
+            assert_eq!(contract.contract.version(), 3);
+            let identity = platform
+                .drive
+                .fetch_full_identity(owner.to_buffer(), None, version)
+                .unwrap()
+                .unwrap();
+            let keys = identity
+                .public_keys()
+                .values()
+                .map(|key| {
+                    assert!(!key.is_disabled());
+                    if key.purpose() == Purpose::TRANSFER {
+                        assert_eq!(key.data().as_slice(), hash);
+                    }
+                    (key.id(), key.purpose())
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(keys, expected_keys);
+            assert_eq!(
+                platform
+                    .drive
+                    .fetch_masternode_payout_policy(&owner, None, version)
+                    .unwrap(),
+                Some(expected_policy.clone())
+            );
+            identity.serialize_to_bytes().unwrap()
+        });
+        assert_eq!(identities[0], identities[1]);
     }
-    assert_eq!(outcomes[0], outcomes[1]);
 }
 
 #[test]
@@ -479,13 +508,7 @@ fn should_reconcile_single_multi_and_same_hash_script_rotations_and_refuse_inval
     let original = read();
     let apply = |pro_tx_hash, fields| {
         platform.update_masternode_identities(
-            MasternodeListDiff {
-                base_height: COMMITTED_AT,
-                block_height: UPGRADE_AT,
-                added_mns: vec![],
-                removed_mns: vec![],
-                updated_mns: vec![(pro_tx_hash, diff_entry(fields))],
-            },
+            owner_payout_update(pro_tx_hash, fields),
             &BTreeMap::new(),
             &BlockInfo::default(),
             Some(&state),
@@ -551,6 +574,215 @@ fn should_reconcile_single_multi_and_same_hash_script_rotations_and_refuse_inval
         ));
         assert_eq!(read(), original);
         assert_eq!(active_key(), [(0, hash.to_vec(), false)]);
+    }
+}
+
+#[test]
+fn should_allocate_a_new_payout_key_and_reuse_the_original_on_return() {
+    let version = PlatformVersion::latest();
+    let masternode = masternode(0x61, 0x61, None);
+    let hash = [0x61 ^ 0x30; 20];
+    let replacement = [0x65; 20];
+    let owner = Identifier::from(masternode.pro_tx_hash.to_byte_array());
+    let (platform, state, _) = platform_after_history(
+        version.protocol_version,
+        vec![masternode.clone()],
+        vec![],
+        vec![masternode.clone()],
+    );
+    let tx = platform.drive.grove.start_transaction();
+    assert_eq!(
+        owner_transfer_keys(&platform, owner, Some(&tx), version),
+        [(0, hash.to_vec(), false)]
+    );
+    for (payout, expected_keys) in [
+        (
+            replacement,
+            [(0, hash.to_vec(), true), (2, replacement.to_vec(), false)],
+        ),
+        (
+            hash,
+            [(0, hash.to_vec(), false), (2, replacement.to_vec(), true)],
+        ),
+    ] {
+        let address = legacy_payout_address(payout);
+        platform
+            .update_masternode_identities(
+                owner_payout_update(
+                    masternode.pro_tx_hash,
+                    serde_json::json!({"payoutAddress": address}),
+                ),
+                &BTreeMap::new(),
+                &BlockInfo::default(),
+                Some(&state),
+                &tx,
+                version,
+            )
+            .unwrap();
+        assert_eq!(
+            owner_transfer_keys(&platform, owner, Some(&tx), version),
+            expected_keys
+        );
+        assert_eq!(
+            platform
+                .drive
+                .fetch_masternode_payout_policy(&owner, Some(&tx), version)
+                .unwrap(),
+            Some(PayoutPolicy::from_single_script(address.payload().script_pubkey()).unwrap())
+        );
+    }
+}
+
+#[test]
+fn should_abort_an_owner_payout_update_for_an_unlisted_masternode_or_missing_identity() {
+    let version = PlatformVersion::latest();
+    let masternode = masternode(0x61, 0x61, None);
+    let pro_tx_hash = masternode.pro_tx_hash;
+    let owner = Identifier::from(pro_tx_hash.to_byte_array());
+    let (platform, mut state, _) =
+        platform_after_history(version.protocol_version, vec![], vec![], vec![]);
+    let tx = platform.drive.grove.start_transaction();
+    let root = || {
+        platform
+            .drive
+            .grove
+            .root_hash(Some(&tx), &version.drive.grove_version)
+            .unwrap()
+            .unwrap()
+    };
+    let before = root();
+    let update = |state: &PlatformState| {
+        platform.update_masternode_identities(
+            owner_payout_update(
+                pro_tx_hash,
+                serde_json::json!({"payoutAddress": legacy_payout_address([0x65; 20])}),
+            ),
+            &BTreeMap::new(),
+            &BlockInfo::default(),
+            Some(state),
+            &tx,
+            version,
+        )
+    };
+    assert_matches!(update(&state), Err(Error::Execution(ExecutionError::CorruptedCachedState(message)))
+        if message.contains(&pro_tx_hash.to_string()));
+    state.insert_masternode(masternode);
+    assert_matches!(update(&state), Err(Error::Execution(ExecutionError::DriveMissingData(message)))
+        if message.contains(&format!("{owner}")));
+    assert_eq!(root(), before);
+    assert_eq!(
+        platform
+            .drive
+            .fetch_masternode_payout_policy(&owner, Some(&tx), version)
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn should_abort_owner_payout_backfill_when_a_listed_owner_identity_is_missing() {
+    let previous = 15;
+    let version = PlatformVersion::latest();
+    let present = masternode(0x61, 0x61, None);
+    let missing = masternode(0x62, 0x62, None);
+    let present_owner = Identifier::from(present.pro_tx_hash.to_byte_array());
+    let missing_owner = Identifier::from(missing.pro_tx_hash.to_byte_array());
+    let mut ownerless = missing.clone();
+    ownerless.state.owner_address = None;
+    ownerless.state.payout_address = None;
+    let (platform, mut state, _) = platform_after_history(
+        previous,
+        vec![present.clone(), ownerless],
+        vec![MasternodeListDiff {
+            base_height: LISTED_AT,
+            block_height: COMMITTED_AT,
+            added_mns: vec![],
+            removed_mns: vec![],
+            updated_mns: vec![],
+        }],
+        vec![present, missing.clone()],
+    );
+    state.insert_masternode(missing);
+    let root = || {
+        platform
+            .drive
+            .grove
+            .root_hash(None, &version.drive.grove_version)
+            .unwrap()
+            .unwrap()
+    };
+    let before = root();
+    let tx = platform.drive.grove.start_transaction();
+    assert_matches!(
+        platform.perform_events_on_first_block_of_protocol_change(
+            &state, &mut state.clone(), &BlockInfo::default(), &tx, previous, version
+        ),
+        Err(Error::Execution(ExecutionError::DriveMissingData(message))) if message.contains(&format!("{missing_owner}"))
+    );
+    assert_eq!(
+        platform
+            .drive
+            .fetch_masternode_payout_policy(&present_owner, Some(&tx), version)
+            .unwrap(),
+        None
+    );
+    drop(tx);
+    assert_eq!(root(), before);
+}
+
+#[test]
+fn should_revoke_transfer_authority_when_core_changes_only_the_payout_script_type() {
+    let version = PlatformVersion::latest();
+    let masternode = masternode(0x61, 0x61, None);
+    let owner = Identifier::from(masternode.pro_tx_hash.to_byte_array());
+    let hash = [0x61 ^ 0x30; 20];
+    let p2sh = p2sh_address(hash);
+    let expected_policy = PayoutPolicy::from_single_script(p2sh.payload().script_pubkey()).unwrap();
+    for payout in [
+        serde_json::json!({"payoutAddress": p2sh}),
+        serde_json::json!({"payouts": [owner_payout(p2sh.clone(), 10_000)]}),
+    ] {
+        let (platform, state, calls) = platform_with_config_after_history(
+            PlatformConfig::default(),
+            version.protocol_version,
+            vec![masternode.clone()],
+            vec![],
+            vec![masternode.clone()],
+            owner_payout_update(masternode.pro_tx_hash, payout),
+        );
+        assert_eq!(
+            owner_transfer_keys(&platform, owner, None, version),
+            [(0, hash.to_vec(), false)]
+        );
+        let mut block_state = state.clone();
+        let tx = platform.drive.grove.start_transaction();
+        platform
+            .update_core_info(
+                Some(&state),
+                &mut block_state,
+                UPGRADE_AT,
+                false,
+                &BlockInfo {
+                    height: 2,
+                    core_height: UPGRADE_AT,
+                    ..Default::default()
+                },
+                &tx,
+                version,
+            )
+            .unwrap();
+        assert_eq!(*calls.lock().unwrap(), [(Some(COMMITTED_AT), UPGRADE_AT)]);
+        assert_eq!(
+            owner_transfer_keys(&platform, owner, Some(&tx), version),
+            [(0, hash.to_vec(), true)]
+        );
+        assert_eq!(
+            platform
+                .drive
+                .fetch_masternode_payout_policy(&owner, Some(&tx), version)
+                .unwrap(),
+            Some(expected_policy.clone())
+        );
     }
 }
 

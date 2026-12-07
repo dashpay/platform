@@ -122,26 +122,31 @@ where
                 // Operator-only updates also run before this policy store exists
                 // when the upgrade ladder crosses two protocol versions at once.
                 if state_diff.payout_address.is_some() || state_diff.payouts.is_some() {
-                    if let Some(masternode) = platform_state.full_masternode_list().get(pro_tx_hash)
-                    {
-                        if masternode.state.owner_address.is_some() {
-                            let policy = owner_payout_policy(
-                                pro_tx_hash,
-                                state_diff.payout_address.as_ref(),
-                                state_diff.payouts.as_deref(),
-                            )?;
-                            let owner_id = Identifier::from(pro_tx_hash.to_byte_array());
-                            self.reconcile_owner_payout_keys_v2(
-                                &owner_id,
-                                &policy,
-                                transaction,
-                                &mut drive_operations,
-                                platform_version,
-                            )?;
-                            policies.push((owner_id, policy));
-                        } else {
-                            tracing::warn!(%pro_tx_hash, "skipping payouts of a masternode without an owner address");
-                        }
+                    let masternode = platform_state
+                        .full_masternode_list()
+                        .get(pro_tx_hash)
+                        .ok_or_else(|| {
+                            ExecutionError::CorruptedCachedState(format!(
+                                "expected masternode {pro_tx_hash} to be in state"
+                            ))
+                        })?;
+                    if masternode.state.owner_address.is_some() {
+                        let policy = owner_payout_policy(
+                            pro_tx_hash,
+                            state_diff.payout_address.as_ref(),
+                            state_diff.payouts.as_deref(),
+                        )?;
+                        let owner_id = Identifier::from(pro_tx_hash.to_byte_array());
+                        self.reconcile_owner_payout_keys_v2(
+                            &owner_id,
+                            &policy,
+                            transaction,
+                            &mut drive_operations,
+                            platform_version,
+                        )?;
+                        policies.push((owner_id, policy));
+                    } else {
+                        tracing::warn!(%pro_tx_hash, "skipping payouts of a masternode without an owner address");
                     }
                 }
 

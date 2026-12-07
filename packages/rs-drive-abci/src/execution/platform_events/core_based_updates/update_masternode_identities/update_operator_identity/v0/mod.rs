@@ -53,6 +53,7 @@ where
         let needs_change_operator_payout_address = operator_payout_address_change.is_some();
         let needs_change_platform_node_id = platform_node_id_change.is_some();
 
+        // Payout comparisons and inherited keys use the original 20-byte hash.
         let old_masternode = platform_state
             .full_masternode_list()
             .get(masternode_pro_tx_hash)

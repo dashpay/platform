@@ -16,6 +16,7 @@ where
         masternode: &MasternodeListItem,
         platform_version: &PlatformVersion,
     ) -> Result<Identity, Error> {
+        // This generation grants TRANSFER authority using the payout hash alone.
         let payout_address = masternode
             .state
             .payout_address
