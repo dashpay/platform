@@ -13,6 +13,7 @@ use super::book::{P2pqkhAddressBook, P2pqkhAddressEntry, P2pqkhAddressRecord};
 use super::derivation::{
     seed_derives_platform_payment_account, P2pqkhAddressBranch, P2PQKH_KEY_CLASS,
 };
+use super::signer::P2pqkhSeedSigner;
 use crate::changeset::PlatformAddressChangeSet;
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_addresses::PlatformAddressWallet;
@@ -108,19 +109,7 @@ impl PlatformAddressWallet {
         key_type: KeyType,
     ) -> Result<Vec<P2pqkhAddressRecord>, PlatformWalletError> {
         let (network, accounts) = self.platform_payment_accounts().await?;
-        for (account_index, account_xpub) in &accounts {
-            if !seed_derives_platform_payment_account(
-                seed,
-                network,
-                *account_index,
-                P2PQKH_KEY_CLASS,
-                account_xpub,
-            )? {
-                return Err(PlatformWalletError::SeedMismatch {
-                    wallet_id: hex::encode(self.wallet_id),
-                });
-            }
-        }
+        self.refuse_a_seed_of_another_wallet(seed, network, &accounts)?;
 
         let branches = self.p2pqkh_branches(key_type, &accounts);
         // Read the book, derive with no lock held, then write: key generation is the slow
@@ -166,6 +155,56 @@ impl PlatformAddressWallet {
             );
         }
         Ok(records)
+    }
+
+    /// A signer for the `P2pqkh` addresses the wallet holds now, with keys derived from its
+    /// BIP39 `seed`: the address signer of a transfer, a withdrawal or an identity funding
+    /// that spends from them ([`P2pqkhSeedSigner`]). It signs the witness that carries the
+    /// public key and does not ask to have it stored.
+    ///
+    /// The signer keeps a copy of the seed, wiped when it is dropped: build it for the spend
+    /// and drop it after. It signs for the addresses held when it was built, so derive first
+    /// ([`Self::derive_p2pqkh_addresses`]) and build after.
+    ///
+    /// For a spend from addresses of both kinds, put it in front of the wallet's other
+    /// address signer with [`WithP2pqkhSigner`](super::signer::WithP2pqkhSigner).
+    ///
+    /// # Errors
+    /// - [`PlatformWalletError::SeedMismatch`] when `seed` is not the seed of this wallet.
+    /// - [`PlatformWalletError::WalletNotFound`] when the wallet is gone from the manager.
+    pub async fn p2pqkh_signer(
+        &self,
+        seed: &[u8; 64],
+    ) -> Result<P2pqkhSeedSigner, PlatformWalletError> {
+        let (network, accounts) = self.platform_payment_accounts().await?;
+        self.refuse_a_seed_of_another_wallet(seed, network, &accounts)?;
+        Ok(P2pqkhSeedSigner::new(seed, network, &self.p2pqkh_book()))
+    }
+
+    /// Refuses `seed` unless it derives the key of every one of `accounts`, the wallet's
+    /// platform payment accounts: the check in front of everything derived from a seed the
+    /// wallet is handed. A wallet with no such account has nothing to check a seed against,
+    /// and holds no `P2pqkh` address to derive or sign for either.
+    fn refuse_a_seed_of_another_wallet(
+        &self,
+        seed: &[u8; 64],
+        network: Network,
+        accounts: &[(u32, ExtendedPubKey)],
+    ) -> Result<(), PlatformWalletError> {
+        for (account_index, account_xpub) in accounts {
+            if !seed_derives_platform_payment_account(
+                seed,
+                network,
+                *account_index,
+                P2PQKH_KEY_CLASS,
+                account_xpub,
+            )? {
+                return Err(PlatformWalletError::SeedMismatch {
+                    wallet_id: hex::encode(self.wallet_id),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Hands the wallet the `P2pqkh` addresses derived for it while it still held its seed,

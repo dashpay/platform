@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 use dash_sdk::platform::address_sync::{AddressFunds, AddressProvider};
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dpp::address_funds::PlatformAddress;
+use dpp::identity::signer::Signer;
+use dpp::version::PlatformVersion;
 use key_wallet::mnemonic::Mnemonic;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::Network;
@@ -311,6 +313,39 @@ async fn should_derive_a_branch_of_another_key_type_on_request() {
             .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
             .expect("a receive address")
     );
+}
+
+#[tokio::test]
+async fn should_build_a_signer_for_its_addresses_from_its_own_seed_only() {
+    let (wallet, _persister) = registered_wallet().await;
+    let platform = wallet.platform();
+    let addresses = platform.p2pqkh_addresses();
+
+    let mut other = *seed();
+    other[0] ^= 1;
+    assert!(matches!(
+        platform.p2pqkh_signer(&other).await,
+        Err(PlatformWalletError::SeedMismatch { .. })
+    ));
+
+    let signer = platform
+        .p2pqkh_signer(&seed())
+        .await
+        .expect("the wallet's own seed");
+    let data = b"signable bytes";
+    for record in [addresses[0], addresses[19]] {
+        let address = record.address();
+        assert!(signer.can_sign_with(&address));
+        let witness = signer
+            .sign_create_witness(&address, data)
+            .await
+            .expect("signs");
+        address
+            .verify_bytes_against_witness(&witness, None, data, PlatformVersion::latest())
+            .expect("the witness verifies for the wallet's address");
+    }
+    // It holds no key for an address the wallet does not hold.
+    assert!(!signer.can_sign_with(&PlatformAddress::P2pqkh([9; 32])));
 }
 
 #[tokio::test]
