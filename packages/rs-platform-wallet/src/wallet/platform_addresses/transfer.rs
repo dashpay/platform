@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dpp::address_funds::{
     AddressFundsFeeStrategy, AddressFundsFeeStrategyStep, AddressWitness, PlatformAddress,
@@ -8,9 +8,8 @@ use dpp::identity::signer::Signer;
 use dpp::identity::KeyType;
 use dpp::prelude::AddressNonce;
 use dpp::serialization::PlatformSerializable;
-use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
 use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
-use dpp::state_transition::StateTransition;
+use dpp::state_transition::validate_state_transition_size;
 use dpp::version::PlatformVersion;
 
 use crate::error::promote_address_nonce_error_or_sdk;
@@ -482,12 +481,13 @@ impl PlatformAddressWallet {
     ///
     /// The candidates are the account's `P2pkh` addresses and those of its
     /// `P2pqkh` addresses that `address_signer` says it can sign for
-    /// (`can_sign_with`) and that are not proven empty. A `P2pqkh` address is
-    /// spent with a key derived from the wallet's seed, which only a signer
-    /// built for it holds ([`P2pqkhSeedSigner`](super::P2pqkhSeedSigner), by
-    /// itself or inside a [`WithP2pqkhSigner`](super::WithP2pqkhSigner)): with
-    /// any other signer none is a candidate and the selection is the one it
-    /// was before these addresses existed.
+    /// (`can_sign_with`); see [`auto_select_candidate_addresses`]. A `P2pqkh`
+    /// address is spent with a key derived from the wallet's seed, which only
+    /// a signer built for it holds
+    /// ([`P2pqkhSeedSigner`](super::P2pqkhSeedSigner), by itself or inside a
+    /// [`WithP2pqkhSigner`](super::WithP2pqkhSigner)): with any other signer
+    /// none is a candidate and the selection is the one it was before these
+    /// addresses existed.
     async fn auto_select_inputs<S: Signer<PlatformAddress>>(
         &self,
         account_index: u32,
@@ -515,13 +515,14 @@ impl PlatformAddressWallet {
         // on-chain balance here — the SAME `AddressInfo::fetch_many` proof query
         // the transfer spend path re-fetches and hard-checks — keeps the submit
         // gate and the spend path in lockstep and immune to a stale/zero cache.
-        let mut candidate_addresses = self.candidate_address_set(account_index).await?;
-        // The key type of each `P2pqkh` candidate, which decides the size of
-        // its witness. Read here, with the candidates, and the book's guard
-        // released before the proof round-trip below.
-        let p2pqkh_key_types =
-            p2pqkh_auto_select_candidates(&self.p2pqkh_book(), account_index, address_signer);
-        candidate_addresses.extend(p2pqkh_key_types.keys().copied());
+        let p2pkh_addresses = self.candidate_address_set(account_index).await?;
+        // The account's `P2pqkh` addresses, each with its key type, which
+        // decides the size of its witness. Copied out so the book's guard is
+        // released before the caller's signer is asked anything (a signer
+        // may read the wallet itself) and before the proof round-trip below.
+        let p2pqkh_addresses = p2pqkh_addresses_of_account(&self.p2pqkh_book(), account_index);
+        let (candidate_addresses, p2pqkh_key_types) =
+            auto_select_candidate_addresses(p2pkh_addresses, p2pqkh_addresses, address_signer);
 
         // Read the authoritative on-chain balance for each candidate. An
         // address the proof reports as absent / missing (`None`) has no on-chain
@@ -556,47 +557,14 @@ impl PlatformAddressWallet {
             }
         }
 
-        let selected = match fee_strategy {
-            [AddressFundsFeeStrategyStep::DeductFromInput(0)] => select_inputs_deduct_from_input(
-                candidates,
-                outputs,
-                total_output,
-                fee_strategy,
-                platform_version,
-            )?,
-            [AddressFundsFeeStrategyStep::ReduceOutput(0)] => select_inputs_reduce_output(
-                candidates,
-                outputs,
-                total_output,
-                fee_strategy,
-                platform_version,
-            )?,
-            _ => {
-                return Err(PlatformWalletError::AddressOperation(
-                    "auto_select_inputs supports fee_strategy = [DeductFromInput(0)] \
-                     or [ReduceOutput(0)]; other shapes must use InputSelection::Explicit"
-                        .to_string(),
-                ))
-            }
-        };
-
-        // Gate the FINAL selected set against the DPP per-transition input cap.
-        // This is the single chokepoint reached after BOTH the
-        // `[DeductFromInput(0)]` and `[ReduceOutput(0)]` selectors, where
-        // `selected.len()` equals the input count `transfer` will sign — so the
-        // cap is enforced for every Auto fee-strategy shape.
-        enforce_max_address_inputs(&selected, platform_version)?;
-        // And against the size a transition may have, which a post-quantum
-        // witness of several kilobytes reaches long before the input cap.
-        enforce_max_transfer_size(
-            &selected,
+        select_auto_inputs_within_limits(
+            candidates,
             outputs,
+            total_output,
             fee_strategy,
             &p2pqkh_key_types,
             platform_version,
-        )?;
-
-        Ok(selected)
+        )
     }
 
     /// Simulate the fee strategy to determine how much additional balance
@@ -703,28 +671,144 @@ fn enforce_max_address_inputs(
     Ok(())
 }
 
-/// The `P2pqkh` addresses of `account_index` in `book` that automatic selection may spend
-/// from, each with its key type: those `signer` says it can sign for, and that are not
-/// proven empty. An address no proof has spoken for is a candidate: it may hold credits, and
-/// the selection reads every candidate's balance from Platform.
-fn p2pqkh_auto_select_candidates<S: Signer<PlatformAddress>>(
+/// The `P2pqkh` addresses of `account_index` in `book`, each with its key type.
+///
+/// Every one of them, whatever the book holds of its balance: an address proven empty at the
+/// last sync is the one the wallet hands out to receive at, and may have been paid since. The
+/// selection reads each candidate's balance from Platform and drops the empty ones itself.
+fn p2pqkh_addresses_of_account(
     book: &P2pqkhAddressBook,
     account_index: u32,
-    signer: &S,
-) -> BTreeMap<PlatformAddress, KeyType> {
+) -> Vec<(PlatformAddress, KeyType)> {
     book.records()
         .filter(|record| record.slot.branch.account_index == account_index)
-        .filter(|record| record.balance() != Some(0))
         .map(|record| (record.address(), record.slot.branch.key_type))
-        .filter(|(address, _)| signer.can_sign_with(address))
         .collect()
+}
+
+/// The addresses automatic selection may spend from, given the account's `P2pkh` addresses,
+/// its `P2pqkh` addresses and the transfer's signer, and the key type of each `P2pqkh` one
+/// among them.
+///
+/// A `P2pqkh` address is a candidate when `signer` says it can sign for it.
+///
+/// The `P2pkh` addresses are all candidates, unasked, when the signer can sign for no
+/// `P2pqkh` address: that is every signer from before these addresses existed, and their
+/// selection stays what it was. A signer that does sign for `P2pqkh` addresses is asked about
+/// each `P2pkh` address too, since it may hold no key of that kind (a
+/// [`P2pqkhSeedSigner`](super::P2pqkhSeedSigner) by itself), and an input it cannot sign for
+/// would fail the transfer after the selection was made.
+fn auto_select_candidate_addresses<S: Signer<PlatformAddress>>(
+    p2pkh_addresses: BTreeSet<PlatformAddress>,
+    p2pqkh_addresses: Vec<(PlatformAddress, KeyType)>,
+    signer: &S,
+) -> (
+    BTreeSet<PlatformAddress>,
+    BTreeMap<PlatformAddress, KeyType>,
+) {
+    let p2pqkh_key_types: BTreeMap<PlatformAddress, KeyType> = p2pqkh_addresses
+        .into_iter()
+        .filter(|(address, _)| signer.can_sign_with(address))
+        .collect();
+    let mut candidates = if p2pqkh_key_types.is_empty() {
+        p2pkh_addresses
+    } else {
+        p2pkh_addresses
+            .into_iter()
+            .filter(|address| signer.can_sign_with(address))
+            .collect()
+    };
+    candidates.extend(p2pqkh_key_types.keys().copied());
+    (candidates, p2pqkh_key_types)
+}
+
+/// Selects the inputs of a transfer among `candidates` (address and balance) by the selector
+/// of `fee_strategy`, within the two limits a transition has: the input cap
+/// ([`enforce_max_address_inputs`]) and the size ([`enforce_max_transfer_size`]).
+///
+/// The selectors take the largest balances first, which is the fewest inputs but not always
+/// the fewest bytes: a `P2pqkh` input is some fifty times the size of a `P2pkh` one. So when
+/// a selection is too large, the `P2pqkh` input with the smallest balance in it is taken out
+/// of the candidates and the selection is made again, until one fits or the remaining
+/// candidates no longer cover the transfer. The refusal is then the first one, for the
+/// selection the wallet would have preferred.
+fn select_auto_inputs_within_limits(
+    mut candidates: Vec<(PlatformAddress, Credits)>,
+    outputs: &BTreeMap<PlatformAddress, Credits>,
+    total_output: Credits,
+    fee_strategy: &[AddressFundsFeeStrategyStep],
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
+    platform_version: &PlatformVersion,
+) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+    let mut too_large: Option<PlatformWalletError> = None;
+    loop {
+        let selection = match fee_strategy {
+            [AddressFundsFeeStrategyStep::DeductFromInput(0)] => select_inputs_deduct_from_input(
+                candidates.clone(),
+                outputs,
+                total_output,
+                fee_strategy,
+                platform_version,
+            ),
+            [AddressFundsFeeStrategyStep::ReduceOutput(0)] => select_inputs_reduce_output(
+                candidates.clone(),
+                outputs,
+                total_output,
+                fee_strategy,
+                platform_version,
+            ),
+            _ => {
+                return Err(PlatformWalletError::AddressOperation(
+                    "auto_select_inputs supports fee_strategy = [DeductFromInput(0)] \
+                     or [ReduceOutput(0)]; other shapes must use InputSelection::Explicit"
+                        .to_string(),
+                ))
+            }
+        };
+        // Gate the FINAL selected set against the DPP per-transition input cap.
+        // This is the single chokepoint reached after BOTH the
+        // `[DeductFromInput(0)]` and `[ReduceOutput(0)]` selectors, where
+        // `selected.len()` equals the input count `transfer` will sign — so the
+        // cap is enforced for every Auto fee-strategy shape.
+        let selected = match selection.and_then(|selected| {
+            enforce_max_address_inputs(&selected, platform_version).map(|()| selected)
+        }) {
+            Ok(selected) => selected,
+            // Without the inputs taken out for their size, the rest does not make a
+            // transfer: the size is why.
+            Err(error) => return Err(too_large.unwrap_or(error)),
+        };
+        // And against the size a transition may have, which a post-quantum
+        // witness of several kilobytes reaches long before the input cap.
+        let refusal = match enforce_max_transfer_size(
+            &selected,
+            outputs,
+            fee_strategy,
+            p2pqkh_key_types,
+            platform_version,
+        ) {
+            Ok(()) => return Ok(selected),
+            Err(refusal) => refusal,
+        };
+        let smallest_post_quantum_input = candidates
+            .iter()
+            .filter(|(address, _)| address.is_p2pqkh() && selected.contains_key(address))
+            .min_by_key(|(address, balance)| (*balance, *address))
+            .map(|(address, _)| *address);
+        let Some(taken_out) = smallest_post_quantum_input else {
+            return Err(too_large.unwrap_or(refusal));
+        };
+        candidates.retain(|(address, _)| *address != taken_out);
+        too_large.get_or_insert(refusal);
+    }
 }
 
 /// The size, in bytes, the signed transfer of `inputs` to `outputs` will have, when each
 /// input is spent with its full witness: computed by serializing the transition with a
 /// witness of the right size in place of each signature
-/// (`AddressWitness::unsigned_placeholder`), so it is the size dpp gives the transition and
-/// follows any change to its encoding. `p2pqkh_key_types` names the key type of each `P2pqkh`
+/// (`AddressWitness::unsigned_placeholder`) in the format the signing path builds at
+/// `platform_version` (`AddressFundsTransferTransition::from_inputs_with_witnesses`), so it is
+/// the size dpp gives the transition and follows any change to its encoding. `p2pqkh_key_types` names the key type of each `P2pqkh`
 /// input, which decides its witness.
 ///
 /// The nonce of every input is taken at its largest, so the result is never below the
@@ -737,6 +821,7 @@ fn transfer_size_with_full_witnesses(
     outputs: &BTreeMap<PlatformAddress, Credits>,
     fee_strategy: &[AddressFundsFeeStrategyStep],
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
+    platform_version: &PlatformVersion,
 ) -> Result<Option<usize>, PlatformWalletError> {
     let Some(input_witnesses) = inputs
         .keys()
@@ -747,34 +832,38 @@ fn transfer_size_with_full_witnesses(
     else {
         return Ok(None);
     };
-    let transition: StateTransition =
-        AddressFundsTransferTransition::V0(AddressFundsTransferTransitionV0 {
-            inputs: inputs
-                .iter()
-                .map(|(address, credits)| (*address, (AddressNonce::MAX, *credits)))
-                .collect(),
-            outputs: outputs.clone(),
-            fee_strategy: fee_strategy.to_vec(),
-            user_fee_increase: 0,
-            input_witnesses,
-        })
-        .into();
-    transition
-        .serialize_to_bytes()
-        .map(|bytes| Some(bytes.len()))
-        .map_err(|e| {
-            PlatformWalletError::AddressOperation(format!(
-                "could not work out the size of the transfer: {e}"
-            ))
-        })
+    AddressFundsTransferTransition::from_inputs_with_witnesses(
+        inputs
+            .iter()
+            .map(|(address, credits)| (*address, (AddressNonce::MAX, *credits)))
+            .collect(),
+        outputs.clone(),
+        fee_strategy.to_vec(),
+        input_witnesses,
+        0,
+        platform_version,
+    )
+    .and_then(|transition| transition.serialize_to_bytes())
+    .map(|bytes| Some(bytes.len()))
+    .map_err(|e| {
+        PlatformWalletError::AddressOperation(format!(
+            "could not work out the size of the transfer: {e}"
+        ))
+    })
 }
 
 /// Enforce the size a state transition may have on the FINAL Auto-selected input set.
 ///
 /// The witness of a `P2pqkh` input carries a post-quantum public key and signature (5,261
 /// bytes for ML-DSA-65), so a transfer reaches `max_state_transition_size` at about a dozen
-/// such inputs, below the input cap ([`enforce_max_address_inputs`]). A transition above the
-/// limit is refused when it is decoded, after it was signed and sent.
+/// such inputs, below the input cap ([`enforce_max_address_inputs`]). The SDK refuses a
+/// signed transition above the limit before it sends it, so this check saves the signatures
+/// and gives the caller a reason it can act on.
+///
+/// The size is that of the full witness, the one a
+/// [`P2pqkhSeedSigner`](super::P2pqkhSeedSigner) makes. A signer of the caller's own that
+/// leaves stored public keys out makes smaller witnesses, which this cannot know; such a
+/// caller names its inputs ([`InputSelection::Explicit`]), which are not checked here.
 ///
 /// As with the input cap, this errors and does not trim: fewer inputs would fund less than
 /// the caller asked for.
@@ -785,9 +874,13 @@ fn enforce_max_transfer_size(
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
     platform_version: &PlatformVersion,
 ) -> Result<(), PlatformWalletError> {
-    let max_size = platform_version.system_limits.max_state_transition_size as usize;
-    let Some(size) =
-        transfer_size_with_full_witnesses(selected, outputs, fee_strategy, p2pqkh_key_types)?
+    let Some(size) = transfer_size_with_full_witnesses(
+        selected,
+        outputs,
+        fee_strategy,
+        p2pqkh_key_types,
+        platform_version,
+    )?
     else {
         // Every candidate is a `P2pkh` address or a `P2pqkh` one whose key type was read
         // with it, so the selection holds no input of unknown size.
@@ -795,13 +888,17 @@ fn enforce_max_transfer_size(
             "Internal selection error: a selected input has no witness of a known size".to_string(),
         ));
     };
-    if size > max_size {
+    // dpp's own rule for the size of a transition, the one the SDK checks the signed bytes
+    // by before it sends them.
+    if let Err(too_large) = validate_state_transition_size(size as u64, platform_version) {
         let post_quantum = selected.keys().filter(|a| a.is_p2pqkh()).count();
         return Err(PlatformWalletError::AddressOperation(format!(
-            "The addresses needed to cover this transfer make a transition of {size} bytes, \
-             above the limit of {max_size}: {post_quantum} of its {} inputs are post-quantum \
+            "The addresses needed to cover this transfer make a transition of {} bytes, \
+             above the limit of {}: {post_quantum} of its {} inputs are post-quantum \
              addresses, whose witnesses are several kilobytes each. Consolidate funds onto \
              fewer addresses, or send a smaller amount.",
+            too_large.actual_size_bytes(),
+            too_large.max_size_bytes(),
             selected.len(),
         )));
     }
@@ -2479,16 +2576,21 @@ mod auto_select_tests {
     }
 }
 
-/// Automatic selection over `P2pqkh` addresses: which of them are candidates, and the size
+/// Automatic selection over `P2pqkh` addresses: which addresses are candidates, and the size
 /// limit a selection of them meets.
 #[cfg(test)]
 mod p2pqkh_auto_select_tests {
     use super::*;
     use crate::wallet::platform_addresses::p2pqkh::signer::P2pqkhSeedSigner;
-    use crate::wallet::platform_addresses::{P2pqkhAddressBranch, DEFAULT_P2PQKH_KEY_TYPE};
+    use crate::wallet::platform_addresses::{
+        P2pqkhAddressBranch, WithP2pqkhSigner, DEFAULT_P2PQKH_KEY_TYPE,
+    };
     use dash_sdk::platform::address_sync::AddressFunds;
     use dpp::state_transition::address_funds_transfer_transition::methods::AddressFundsTransferTransitionMethodsV0;
     use key_wallet::{Mnemonic, Network};
+
+    /// One Dash, in credits.
+    const DASH: Credits = 100_000_000_000;
 
     // key-wallet's `derivation_hardened` test mnemonic
     const MNEMONIC: &str =
@@ -2515,9 +2617,19 @@ mod p2pqkh_auto_select_tests {
         book
     }
 
-    fn key_types(book: &P2pqkhAddressBook) -> BTreeMap<PlatformAddress, KeyType> {
-        book.records()
-            .map(|record| (record.address(), record.slot.branch.key_type))
+    fn p2pkh(byte: u8) -> PlatformAddress {
+        PlatformAddress::P2pkh([byte; 20])
+    }
+
+    fn p2pqkh(byte: u8) -> PlatformAddress {
+        PlatformAddress::P2pqkh([byte; 32])
+    }
+
+    fn ml_dsa_65(addresses: &[PlatformAddress]) -> BTreeMap<PlatformAddress, KeyType> {
+        addresses
+            .iter()
+            .filter(|address| address.is_p2pqkh())
+            .map(|address| (*address, KeyType::ML_DSA_65))
             .collect()
     }
 
@@ -2531,12 +2643,11 @@ mod p2pqkh_auto_select_tests {
         BTreeMap<PlatformAddress, Credits>,
         Vec<AddressFundsFeeStrategyStep>,
     ) {
-        const AMOUNT: Credits = 100_000_000_000;
-        let inputs: BTreeMap<_, _> = addresses.take(count).map(|a| (a, AMOUNT)).collect();
-        let total = AMOUNT * inputs.len() as u64;
+        let inputs: BTreeMap<_, _> = addresses.take(count).map(|a| (a, DASH)).collect();
+        let total = DASH * inputs.len() as u64;
         (
             inputs,
-            [(PlatformAddress::P2pqkh([0xEE; 32]), total)].into(),
+            [(p2pqkh(0xEE), total)].into(),
             vec![AddressFundsFeeStrategyStep::ReduceOutput(0)],
         )
     }
@@ -2547,13 +2658,19 @@ mod p2pqkh_auto_select_tests {
     async fn should_work_out_the_size_of_the_transfer_its_signer_will_make() {
         let book = book(3);
         let signer = P2pqkhSeedSigner::new(&seed(), Network::Testnet, &book);
-        let (inputs, outputs, fee_strategy) =
-            transfer_of(book.records().map(|record| record.address()), 3);
+        let key_types: BTreeMap<_, _> = p2pqkh_addresses_of_account(&book, 0).into_iter().collect();
+        let (inputs, outputs, fee_strategy) = transfer_of(key_types.keys().copied(), 3);
+        let platform_version = PlatformVersion::latest();
 
-        let estimated =
-            transfer_size_with_full_witnesses(&inputs, &outputs, &fee_strategy, &key_types(&book))
-                .expect("serializes")
-                .expect("every input has a witness of a known size");
+        let estimated = transfer_size_with_full_witnesses(
+            &inputs,
+            &outputs,
+            &fee_strategy,
+            &key_types,
+            platform_version,
+        )
+        .expect("serializes")
+        .expect("every input has a witness of a known size");
 
         let signed = AddressFundsTransferTransition::try_from_inputs_with_signer(
             inputs
@@ -2564,7 +2681,7 @@ mod p2pqkh_auto_select_tests {
             fee_strategy,
             &signer,
             0,
-            PlatformVersion::latest(),
+            platform_version,
         )
         .await
         .expect("signs")
@@ -2583,18 +2700,13 @@ mod p2pqkh_auto_select_tests {
     }
 
     /// At the latest protocol version the size limit holds twelve ML-DSA-65 inputs and not
-    /// thirteen, where the input cap would allow sixteen. The limit is read from the version
-    /// tables, so this pins the count and fails when the limit moves.
+    /// thirteen, where the input cap would allow sixteen. The limit is dpp's, read from the
+    /// version tables, so this pins the count and fails when the limit moves.
     #[test]
     fn should_refuse_a_selection_of_more_post_quantum_inputs_than_a_transition_holds() {
         let platform_version = PlatformVersion::latest();
-        let addresses: Vec<PlatformAddress> = (1..=16)
-            .map(|byte| PlatformAddress::P2pqkh([byte; 32]))
-            .collect();
-        let key_types: BTreeMap<_, _> = addresses
-            .iter()
-            .map(|address| (*address, KeyType::ML_DSA_65))
-            .collect();
+        let addresses: Vec<PlatformAddress> = (1..=16).map(p2pqkh).collect();
+        let key_types = ml_dsa_65(&addresses);
         let check = |count: usize| {
             let (inputs, outputs, fee_strategy) = transfer_of(addresses.iter().copied(), count);
             enforce_max_address_inputs(&inputs, platform_version).expect("within the input cap");
@@ -2622,10 +2734,8 @@ mod p2pqkh_auto_select_tests {
 
         // Sixteen P2PKH inputs, the input cap, are nowhere near the limit, alone or beside
         // post-quantum ones.
-        let p2pkh: Vec<PlatformAddress> = (1..=16)
-            .map(|byte| PlatformAddress::P2pkh([byte; 20]))
-            .collect();
-        let (inputs, outputs, fee_strategy) = transfer_of(p2pkh.iter().copied(), 16);
+        let legacy: Vec<PlatformAddress> = (1..=16).map(p2pkh).collect();
+        let (inputs, outputs, fee_strategy) = transfer_of(legacy.iter().copied(), 16);
         enforce_max_transfer_size(
             &inputs,
             &outputs,
@@ -2635,7 +2745,7 @@ mod p2pqkh_auto_select_tests {
         )
         .expect("sixteen P2PKH inputs fit");
         let (inputs, outputs, fee_strategy) = transfer_of(
-            p2pkh
+            legacy
                 .iter()
                 .take(4)
                 .chain(addresses.iter().take(12))
@@ -2657,9 +2767,7 @@ mod p2pqkh_auto_select_tests {
     #[test]
     fn should_count_the_size_of_each_inputs_own_witness() {
         let platform_version = PlatformVersion::latest();
-        let addresses: Vec<PlatformAddress> = (1..=12)
-            .map(|byte| PlatformAddress::P2pqkh([byte; 32]))
-            .collect();
+        let addresses: Vec<PlatformAddress> = (1..=12).map(p2pqkh).collect();
         let size_with = |key_type: KeyType, count: usize| {
             let key_types: BTreeMap<_, _> = addresses
                 .iter()
@@ -2667,9 +2775,15 @@ mod p2pqkh_auto_select_tests {
                 .collect();
             let (inputs, outputs, fee_strategy) = transfer_of(addresses.iter().copied(), count);
             (
-                transfer_size_with_full_witnesses(&inputs, &outputs, &fee_strategy, &key_types)
-                    .expect("serializes")
-                    .expect("known sizes"),
+                transfer_size_with_full_witnesses(
+                    &inputs,
+                    &outputs,
+                    &fee_strategy,
+                    &key_types,
+                    platform_version,
+                )
+                .expect("serializes")
+                .expect("known sizes"),
                 enforce_max_transfer_size(
                     &inputs,
                     &outputs,
@@ -2690,16 +2804,23 @@ mod p2pqkh_auto_select_tests {
     /// selection that held one would be refused: automatic selection never offers one.
     #[test]
     fn should_know_no_size_for_an_input_without_a_witness_of_a_known_size() {
-        let outputs: BTreeMap<_, _> = [(PlatformAddress::P2pqkh([0xEE; 32]), 5)].into();
+        let platform_version = PlatformVersion::latest();
+        let outputs: BTreeMap<_, _> = [(p2pqkh(0xEE), 5)].into();
         for input in [
-            PlatformAddress::P2pqkh([1; 32]),
+            p2pqkh(1),
             PlatformAddress::P2sh([1; 20]),
             PlatformAddress::P2pqsh([1; 32]),
         ] {
             let inputs: BTreeMap<_, _> = [(input, 5)].into();
             assert_eq!(
-                transfer_size_with_full_witnesses(&inputs, &outputs, &[], &BTreeMap::new())
-                    .expect("no error"),
+                transfer_size_with_full_witnesses(
+                    &inputs,
+                    &outputs,
+                    &[],
+                    &BTreeMap::new(),
+                    platform_version
+                )
+                .expect("no error"),
                 None,
                 "{input}"
             );
@@ -2708,17 +2829,18 @@ mod p2pqkh_auto_select_tests {
                 &outputs,
                 &[],
                 &BTreeMap::new(),
-                PlatformVersion::latest()
+                platform_version
             )
             .is_err());
         }
     }
 
-    /// Automatic selection spends from a `P2pqkh` address only when the transfer's signer
-    /// holds its key, and never offers one that is proven empty or of another account.
+    /// Every `P2pqkh` address of the account is offered to the selection, also one the last
+    /// sync proved empty: that is the address the wallet hands out to receive at, and a
+    /// payment to it since then is read from Platform, not from what the book last saw.
     #[test]
-    fn should_offer_the_p2pqkh_addresses_the_signer_can_sign_for() {
-        let mut book = book(4);
+    fn should_offer_an_address_that_was_empty_at_the_last_sync() {
+        let mut book = book(3);
         let records: Vec<_> = book.records().collect();
         let funds = |balance| AddressFunds {
             balance,
@@ -2727,27 +2849,201 @@ mod p2pqkh_auto_select_tests {
         };
         book.apply_proven(&records[0].hash, funds(700));
         book.apply_proven(&records[1].hash, funds(0));
-        // records[2] and [3] have no proven state: they may hold credits.
+        // records[2] has no proven state.
         let other_account = P2pqkhAddressBranch::new(1, DEFAULT_P2PQKH_KEY_TYPE).slot(0);
         book.insert_derived(other_account, [0x77; 32])
             .expect("a new address");
 
-        let signer = P2pqkhSeedSigner::new(&seed(), Network::Testnet, &book);
-        let candidates = p2pqkh_auto_select_candidates(&book, 0, &signer);
         assert_eq!(
-            candidates,
-            [records[0], records[2], records[3]]
+            p2pqkh_addresses_of_account(&book, 0),
+            records
                 .iter()
                 .map(|record| (record.address(), DEFAULT_P2PQKH_KEY_TYPE))
-                .collect()
+                .collect::<Vec<_>>()
         );
+        assert_eq!(
+            p2pqkh_addresses_of_account(&book, 1),
+            vec![(p2pqkh(0x77), DEFAULT_P2PQKH_KEY_TYPE)]
+        );
+    }
 
-        // A signer that holds no key of theirs is offered none: the selection is the one it
-        // was before these addresses existed.
-        let other_signer = auto_select_tests::NullSigner;
-        assert!(p2pqkh_auto_select_candidates(&book, 0, &other_signer).is_empty());
-        // And a signer built before the last address was derived is not offered that one.
-        let earlier = P2pqkhSeedSigner::new(&seed(), Network::Testnet, &self::book(3));
-        assert_eq!(p2pqkh_auto_select_candidates(&book, 0, &earlier).len(), 2);
+    /// A signer of another kind of address: it signs for every `P2pkh` address it is given
+    /// in `holds`, and for no other.
+    #[derive(Debug)]
+    struct LegacySigner {
+        holds: Vec<PlatformAddress>,
+    }
+
+    #[async_trait::async_trait]
+    impl Signer<PlatformAddress> for LegacySigner {
+        async fn sign(
+            &self,
+            _key: &PlatformAddress,
+            _data: &[u8],
+        ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
+            unreachable!("a candidate rule asks what a signer can sign, and signs nothing")
+        }
+
+        async fn sign_create_witness(
+            &self,
+            _key: &PlatformAddress,
+            _data: &[u8],
+        ) -> Result<AddressWitness, dpp::ProtocolError> {
+            unreachable!("a candidate rule asks what a signer can sign, and signs nothing")
+        }
+
+        fn can_sign_with(&self, key: &PlatformAddress) -> bool {
+            self.holds.contains(key)
+        }
+    }
+
+    /// The selection never holds an input the transfer's signer cannot sign for, and a
+    /// signer from before `P2pqkh` addresses existed gets the candidates it always got.
+    #[test]
+    fn should_offer_only_what_the_signer_can_sign_for() {
+        let book = book(3);
+        let post_quantum = p2pqkh_addresses_of_account(&book, 0);
+        let legacy: BTreeSet<PlatformAddress> = [p2pkh(1), p2pkh(2)].into();
+        let seed_signer = P2pqkhSeedSigner::new(&seed(), Network::Testnet, &book);
+        let candidates_of =
+            |signer: &dyn Fn() -> (BTreeSet<PlatformAddress>, BTreeMap<_, _>)| signer();
+
+        // A signer that signs for no `P2pqkh` address: every `P2pkh` address, unasked (this
+        // one would say no to each), and nothing else.
+        let none = auto_select_tests::NullSigner;
+        let (candidates, key_types) = candidates_of(&|| {
+            auto_select_candidate_addresses(legacy.clone(), post_quantum.clone(), &none)
+        });
+        assert_eq!(candidates, legacy);
+        assert!(key_types.is_empty());
+
+        // The seed signer by itself holds no `P2pkh` key: only the `P2pqkh` addresses, so a
+        // larger `P2pkh` balance is never chosen for it to fail on.
+        let (candidates, key_types) = candidates_of(&|| {
+            auto_select_candidate_addresses(legacy.clone(), post_quantum.clone(), &seed_signer)
+        });
+        assert_eq!(
+            candidates,
+            post_quantum.iter().map(|(address, _)| *address).collect()
+        );
+        assert_eq!(key_types.len(), 3);
+
+        // In front of a signer that holds one of the two `P2pkh` keys: that one and the
+        // `P2pqkh` addresses.
+        let other = LegacySigner {
+            holds: vec![p2pkh(2)],
+        };
+        let both = WithP2pqkhSigner {
+            p2pqkh: &seed_signer,
+            other: &other,
+        };
+        let (candidates, _) = candidates_of(&|| {
+            auto_select_candidate_addresses(legacy.clone(), post_quantum.clone(), &both)
+        });
+        assert_eq!(candidates.len(), 4);
+        assert!(candidates.contains(&p2pkh(2)) && !candidates.contains(&p2pkh(1)));
+
+        // A seed signer built before the last address was derived is not offered that one.
+        let earlier = P2pqkhSeedSigner::new(&seed(), Network::Testnet, &self::book(2));
+        let (_, key_types) = candidates_of(&|| {
+            auto_select_candidate_addresses(BTreeSet::new(), post_quantum.clone(), &earlier)
+        });
+        assert_eq!(key_types.len(), 2);
+    }
+
+    /// The largest balances first is the fewest inputs, not the fewest bytes. Thirteen
+    /// post-quantum addresses of one Dash each rank ahead of a `P2pkh` address of 0.9 Dash, and
+    /// thirteen of them do not fit in a transition. Twelve and the `P2pkh` address cover the
+    /// same 12.8 Dash and do, so that is what is selected.
+    #[test]
+    fn should_select_a_smaller_input_when_the_largest_ones_do_not_fit() {
+        let platform_version = PlatformVersion::latest();
+        let post_quantum: Vec<PlatformAddress> = (1..=13).map(p2pqkh).collect();
+        let legacy = p2pkh(1);
+        let mut candidates: Vec<(PlatformAddress, Credits)> = post_quantum
+            .iter()
+            .map(|address| (*address, DASH))
+            .collect();
+        candidates.push((legacy, DASH / 10 * 9));
+        let amount = DASH / 10 * 128;
+        let outputs: BTreeMap<_, _> = [(p2pqkh(0xEE), amount)].into();
+        let fee_strategy = [AddressFundsFeeStrategyStep::ReduceOutput(0)];
+        let key_types = ml_dsa_65(&post_quantum);
+
+        let selected = select_auto_inputs_within_limits(
+            candidates.clone(),
+            &outputs,
+            amount,
+            &fee_strategy,
+            &key_types,
+            platform_version,
+        )
+        .expect("twelve post-quantum inputs and the P2PKH one cover it and fit");
+
+        assert_eq!(selected.len(), 13);
+        assert_eq!(selected.keys().filter(|a| a.is_p2pqkh()).count(), 12);
+        assert!(selected.contains_key(&legacy));
+        assert_eq!(selected.values().sum::<Credits>(), amount);
+        enforce_max_transfer_size(
+            &selected,
+            &outputs,
+            &fee_strategy,
+            &key_types,
+            platform_version,
+        )
+        .expect("the selection fits");
+
+        // Without the `P2pkh` address nothing smaller covers the amount: the refusal is the
+        // one for the selection the wallet would have made, and says why.
+        candidates.pop();
+        let error = select_auto_inputs_within_limits(
+            candidates,
+            &outputs,
+            amount,
+            &fee_strategy,
+            &key_types,
+            platform_version,
+        )
+        .expect_err("thirteen post-quantum inputs do not fit and twelve do not cover it");
+        assert!(
+            error
+                .to_string()
+                .contains("13 of its 13 inputs are post-quantum addresses"),
+            "{error}"
+        );
+    }
+
+    /// A selection that fits is the one the selector makes: the size check takes nothing out
+    /// of it.
+    #[test]
+    fn should_leave_a_selection_that_fits_as_the_selector_made_it() {
+        let platform_version = PlatformVersion::latest();
+        let candidates = vec![
+            (p2pqkh(1), 3 * DASH),
+            (p2pkh(1), 2 * DASH),
+            (p2pqkh(2), DASH),
+        ];
+        let outputs: BTreeMap<_, _> = [(p2pqkh(0xEE), 4 * DASH)].into();
+        let fee_strategy = [AddressFundsFeeStrategyStep::ReduceOutput(0)];
+        let selected = select_auto_inputs_within_limits(
+            candidates.clone(),
+            &outputs,
+            4 * DASH,
+            &fee_strategy,
+            &ml_dsa_65(&[p2pqkh(1), p2pqkh(2)]),
+            platform_version,
+        )
+        .expect("selects");
+        assert_eq!(
+            selected,
+            select_inputs_reduce_output(
+                candidates,
+                &outputs,
+                4 * DASH,
+                &fee_strategy,
+                platform_version
+            )
+            .expect("selects")
+        );
     }
 }
