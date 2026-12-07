@@ -374,12 +374,32 @@ mod tests {
             path(FFINetwork::Testnet, KeyType::ML_DSA_65_HASH256 as u8, 0, 7).as_deref(),
             Ok("m/9'/1'/5'/0'/9'/0'/7'")
         );
+        assert_eq!(
+            path(FFINetwork::Mainnet, KeyType::ML_KEM_768 as u8, 0, 4).as_deref(),
+            Ok("m/9'/5'/5'/0'/6'/0'/4'")
+        );
+        assert_eq!(
+            path(FFINetwork::Testnet, KeyType::ML_KEM_1024 as u8, 1, 5).as_deref(),
+            Ok("m/9'/1'/5'/0'/7'/1'/5'")
+        );
+        // In the P-384 tree, at the same path shape.
+        assert_eq!(
+            path(FFINetwork::Testnet, KeyType::ECDSA_P384 as u8, 1, 2).as_deref(),
+            Ok("m/9'/1'/5'/0'/10'/1'/2'")
+        );
+        assert_eq!(
+            path(
+                FFINetwork::Mainnet,
+                KeyType::ML_DSA_65_ECDSA_P384 as u8,
+                0,
+                0
+            )
+            .as_deref(),
+            Ok("m/9'/5'/5'/0'/11'/0'/0'")
+        );
         for key_type in [
             KeyType::BLS12_381 as u8,
             KeyType::BIP13_SCRIPT_HASH as u8,
-            KeyType::ML_KEM_768 as u8,
-            KeyType::ML_KEM_1024 as u8,
-            10,
             0xFF,
         ] {
             assert_eq!(

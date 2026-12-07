@@ -35,16 +35,20 @@ use crate::{check_ptr, unwrap_result_or_return};
 /// [`dash_sdk_derived_identity_key_free`], which wipes the private key first.
 #[repr(C)]
 pub struct DerivedIdentityKeyFFI {
-    /// The private key in the form the key's type signs with: a 32-byte
-    /// secp256k1 scalar, or the seed of a post-quantum key. Its length
-    /// depends on the key type; read `private_key_len` bytes.
+    /// The private key in the form dpp takes it for the key's type
+    /// (`KeyType::private_key_size`): a 32-byte secp256k1 scalar or ML-DSA-65
+    /// or SLH-DSA seed, a 64-byte ML-KEM seed (`d || z`), a 48-byte P-384
+    /// scalar, or the 80 bytes of an ML-DSA-65 + P-384 composite key (the
+    /// ML-DSA-65 seed, then the P-384 scalar). Its length depends on the key
+    /// type; read `private_key_len` bytes.
     pub private_key: *mut u8,
     /// Number of bytes at `private_key`.
     pub private_key_len: usize,
     /// The key's data as an identity holds it (`IdentityPublicKey::data()`):
     /// the secp256k1 key, its HASH160, the HASH160 of an Ed25519 key, an
-    /// ML-DSA-65 or SLH-DSA-SHA2-128s public key, or the SHA-256 of an
-    /// ML-DSA-65 key.
+    /// ML-DSA-65 or SLH-DSA-SHA2-128s public key, the SHA-256 of an
+    /// ML-DSA-65 key, an ML-KEM encapsulation key, a compressed P-384 key, or
+    /// a composite ML-DSA-65 + P-384 key.
     ///
     /// A checked derive (`expected_public_key_data` set) hands back the
     /// expected data verbatim, so for an `ECDSA_SECP256K1` key it is in the
@@ -96,7 +100,7 @@ impl DerivedIdentityKeyFFI {
 /// - `Success`: `*out_key` holds the key; free it with
 ///   [`dash_sdk_derived_identity_key_free`].
 /// - `ErrorInvalidParameter`: `key_type` is no key type, or one the wallet
-///   does not derive (BLS, ML-KEM, a script hash); an index at `2^31` or
+///   does not derive (BLS, a script hash); an index at `2^31` or
 ///   above; a mismatched expected-data pointer and length. Checked before the
 ///   resolver is asked.
 /// - `NotFound`: the key derived at the slot is not the expected key.
@@ -335,13 +339,19 @@ mod tests {
     const NETWORK: Network = Network::Testnet;
     const WALLET_ID: [u8; 32] = [7; 32];
 
-    /// The key types the wallet derives and signs with.
-    const DERIVED_TYPES: [KeyType; 5] = [
+    /// The key types the wallet derives, of every private key size: 32 bytes
+    /// (the ECDSA forms and the post-quantum signature types), 64 (ML-KEM), 48
+    /// (ECDSA_P384) and 80 (ML_DSA_65_ECDSA_P384).
+    const DERIVED_TYPES: [KeyType; 9] = [
         KeyType::ECDSA_SECP256K1,
         KeyType::ECDSA_HASH160,
         KeyType::ML_DSA_65,
         KeyType::SLH_DSA_SHA2_128S,
         KeyType::ML_DSA_65_HASH256,
+        KeyType::ML_KEM_768,
+        KeyType::ML_KEM_1024,
+        KeyType::ECDSA_P384,
+        KeyType::ML_DSA_65_ECDSA_P384,
     ];
 
     fn expected(key_type: KeyType, identity_index: u32, key_index: u32) -> DerivedIdentityKey {
@@ -425,6 +435,11 @@ mod tests {
                 assert_eq!(
                     private_key_of(&key),
                     &expected_key.private_key[..],
+                    "{context}"
+                );
+                assert_eq!(
+                    key.private_key_len,
+                    key_type.private_key_size(),
                     "{context}"
                 );
                 assert_eq!(
@@ -571,9 +586,6 @@ mod tests {
         for key_type in [
             KeyType::BLS12_381 as u8,
             KeyType::BIP13_SCRIPT_HASH as u8,
-            KeyType::ML_KEM_768 as u8,
-            KeyType::ML_KEM_1024 as u8,
-            10,
             0xFF,
         ] {
             for expected_data in [None, Some(ecdsa.public_key_data.as_slice())] {

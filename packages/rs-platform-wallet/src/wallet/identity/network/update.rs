@@ -824,9 +824,10 @@ mod update_identity_tests {
         }
     }
 
-    /// The wallet derives no ECDSA_P384 or ML_DSA_65_ECDSA_P384 key, so one an update added came
-    /// from outside the wallet and is stored without a derivation breadcrumb, while an
-    /// ECDSA_SECP256K1 key keeps its slot.
+    /// The wallet derives an ECDSA_P384 key in the P-384 tree and an ML_DSA_65_ECDSA_P384 key in
+    /// the hardened tree, not on the ECDSA identity path, the only one an added key takes its
+    /// slot's breadcrumb on by its type alone. So one an update added is stored without a
+    /// derivation breadcrumb, while an ECDSA_SECP256K1 key keeps its slot.
     #[test]
     fn should_give_an_ecdsa_p384_key_no_derivation_breadcrumb() {
         assert!(!takes_a_derivation_breadcrumb(KeyType::ECDSA_P384));
@@ -898,12 +899,13 @@ mod update_identity_tests {
         }
     }
 
-    /// The wallet derives no ML-KEM key, so one an update added came from
-    /// outside the wallet: it is stored without a derivation breadcrumb,
-    /// whether the cache is behind the update or already holds it, and
-    /// again when a later update disables it. A host that found a wallet
-    /// slot with the key would derive that slot's ECDSA key and keep it
-    /// under the ML-KEM key's name.
+    /// The wallet derives an ML-KEM key in the hardened tree, and nothing here
+    /// checks an added key's bytes against the key it derives at the slot, so
+    /// one an update added is stored without a derivation breadcrumb, whether
+    /// the cache is behind the update or already holds it, and again when a
+    /// later update disables it. A host that re-derives a breadcrumb on the
+    /// ECDSA identity path would otherwise keep that slot's ECDSA key under
+    /// the ML-KEM key's name.
     #[tokio::test]
     async fn should_store_an_ml_kem_key_without_a_derivation_breadcrumb() {
         let identity_id = Identifier::default();

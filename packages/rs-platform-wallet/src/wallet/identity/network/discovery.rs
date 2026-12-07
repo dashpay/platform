@@ -1037,6 +1037,54 @@ mod tests {
         assert_eq!(by_id[&4].breadcrumb, None, "another slot's key");
     }
 
+    /// The keys the wallet derives in the hardened tree that sign nothing or
+    /// sign with two halves (ML-KEM, the ML-DSA-65 + P-384 composite), and the
+    /// ECDSA_P384 key it derives in the P-384 tree, earn their breadcrumb once
+    /// derived at their slot and compared, like a signing key; one of those
+    /// types at a slot whose key is another stays watch-only.
+    #[test]
+    fn should_breadcrumb_ml_kem_p384_and_composite_keys_the_wallet_derives_at_their_slot() {
+        let wallet_id = [0xAB; 32];
+        let identity_index = 1u32;
+        let key_of = |id: KeyID, purpose: Purpose, key_type: KeyType, slot: u32| {
+            IdentityPublicKey::V0(IdentityPublicKeyV0 {
+                id,
+                purpose,
+                security_level: SecurityLevel::MEDIUM,
+                contract_bounds: None,
+                key_type,
+                read_only: false,
+                data: derived_key_data(key_type, identity_index, slot).into(),
+                disabled_at: None,
+            })
+        };
+        let identity = identity_with_keys(vec![
+            key_of(0, Purpose::ENCRYPTION, KeyType::ML_KEM_768, 0),
+            key_of(1, Purpose::DECRYPTION, KeyType::ML_KEM_1024, 1),
+            key_of(2, Purpose::AUTHENTICATION, KeyType::ECDSA_P384, 2),
+            key_of(3, Purpose::TRANSFER, KeyType::ML_DSA_65_ECDSA_P384, 3),
+            // The ECDSA_P384 key of another slot under key id 4.
+            key_of(4, Purpose::AUTHENTICATION, KeyType::ECDSA_P384, 9),
+        ]);
+
+        let decisions = breadcrumb_decisions(
+            &identity,
+            identity_index,
+            wallet_id,
+            Network::Testnet,
+            &seed_candidates(&identity, identity_index),
+        );
+        let by_id = by_id(&decisions);
+        for key_id in 0..4 {
+            assert_eq!(
+                by_id[&key_id].breadcrumb,
+                Some((wallet_id, identity_index, key_id)),
+                "key {key_id}"
+            );
+        }
+        assert_eq!(by_id[&4].breadcrumb, None, "another slot's key");
+    }
+
     /// A BLS key takes no breadcrumb whatever its data: the wallet derives no
     /// BLS key, so no candidate is made for it, not even the ECDSA scalar of
     /// its slot.

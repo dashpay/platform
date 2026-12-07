@@ -113,6 +113,10 @@ mod tests {
             KeyType::ML_DSA_65,
             KeyType::SLH_DSA_SHA2_128S,
             KeyType::ML_DSA_65_HASH256,
+            KeyType::ML_KEM_768,
+            KeyType::ML_KEM_1024,
+            KeyType::ECDSA_P384,
+            KeyType::ML_DSA_65_ECDSA_P384,
         ] {
             let key = derive_identity_key_from_seed(&seed(), NETWORK, key_type, 0, 1)
                 .expect("the wallet derives the key type");
@@ -180,8 +184,8 @@ mod tests {
         }
     }
 
-    /// An ML-KEM key, which the wallet does not derive, matches its 64 byte seed, and a private
-    /// key of another size does not match it.
+    /// An ML-KEM key matches its 64 byte seed, whether the wallet derived it or it came from
+    /// outside, and a private key of another size does not match it.
     #[test]
     fn should_match_an_ml_kem_key_by_its_seed_and_refuse_another_size() {
         for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
@@ -207,10 +211,11 @@ mod tests {
         }
     }
 
-    /// The ECDSA_P384 and ML_DSA_65_ECDSA_P384 keys, which the wallet neither derives nor signs
-    /// with from a stored private key yet, are still checked against their private keys (a 48
-    /// byte scalar, and an 80 byte ML-DSA-65 seed with a P-384 scalar): a key's own private key
-    /// matches it, another one and one of the wrong size do not.
+    /// The ECDSA_P384 and ML_DSA_65_ECDSA_P384 keys, which the wallet does not sign with from a
+    /// stored private key yet, are checked against their private keys (a 48 byte scalar, and an
+    /// 80 byte ML-DSA-65 seed with a P-384 scalar), whether the wallet derived them or they came
+    /// from outside: a key's own private key matches it, another one and one of the wrong size
+    /// do not.
     #[test]
     fn should_match_the_p384_and_composite_keys_by_their_private_keys() {
         for key_type in [KeyType::ECDSA_P384, KeyType::ML_DSA_65_ECDSA_P384] {
