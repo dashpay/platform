@@ -602,25 +602,34 @@ impl PlatformAddressWallet {
 
         if let Some(out_point) = tracked_out_point {
             if !persisted {
-                // The proof-attested balances did not reach disk: they
-                // were applied in memory and the store failed, or the
-                // wallet was removed and nothing was applied. Leave the
-                // lock non-Consumed either way: it
-                // stays in the Resumable Funding list, and a user Resume
-                // gets Platform's deterministic "lock already consumed"
-                // rejection — the same benign recovery path as a failed
-                // consume below — while the next platform-address sync
-                // repairs the stale rows. No sync covers a `P2pqkh`
-                // recipient yet: its row is repaired when the host asks for
-                // it (`refresh_p2pqkh_addresses`), which this path does not
-                // do by itself, since that names the address to a node.
-                // Consuming here would strand the
-                // lock as Consumed over durable balances that under-report
-                // the credit.
+                // The proof-attested balances did not reach disk, so this
+                // call does not mark the lock Consumed. Two cases.
+                //
+                // The balances were applied in memory and the store
+                // failed: the lock stays in the Resumable Funding list,
+                // and a user Resume gets Platform's deterministic "lock
+                // already consumed" rejection — the same benign recovery
+                // path as a failed consume below — while the next
+                // platform-address sync repairs the stale rows. No sync
+                // covers a `P2pqkh` recipient yet: its row is repaired
+                // when the host asks for it (`refresh_p2pqkh_addresses`),
+                // which this path does not do by itself, since that names
+                // the address to a node. Consuming here would strand the
+                // lock as Consumed over durable balances that
+                // under-report the credit.
+                //
+                // The wallet was removed while the funding was on its way
+                // and nothing was applied: there is no list to resume
+                // from. A removed wallet shows no tracked lock, a Resume
+                // needs a registered wallet that tracks the outpoint, and
+                // the host may have deleted the stored row with the
+                // wallet. Not marking the lock Consumed is all this call
+                // does; the lock is resumable only by a wallet that is
+                // registered again with that row still stored.
                 tracing::error!(
                     outpoint = %out_point,
                     "skipping consume_asset_lock: the reconciled balance changeset \
-                     was not durably stored; the lock stays non-Consumed (Resumable) \
+                     was not durably stored; the lock is not marked Consumed \
                      rather than pairing a Consumed lock with stale balance rows on disk"
                 );
                 return Ok(cs);
