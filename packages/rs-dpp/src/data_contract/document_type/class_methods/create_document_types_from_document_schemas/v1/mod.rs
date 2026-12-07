@@ -9,6 +9,7 @@ use crate::data_contract::document_type::class_methods::try_from_schema::{
     validate_property_constraint_aggregates, validate_property_constraint_referenced_reads,
     validate_summable_off_count_indexes_lossless, ContractDefinitions,
 };
+use crate::data_contract::document_type::serialized_version::CompiledSizeFloorBudget;
 use crate::data_contract::document_type::{
     DocumentPropertyReferenceTarget, DocumentPropertyType, DocumentReferenceDeclaration,
     DocumentType, ReferenceHolder,
@@ -36,6 +37,7 @@ impl DocumentType {
         data_contact_config: &DataContractConfig,
         full_validation: bool,
         has_tokens: bool,
+        mut compiled_size_budget: Option<&mut CompiledSizeFloorBudget>,
         validation_operations: &mut Vec<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<BTreeMap<String, DocumentType>, ProtocolError> {
@@ -91,6 +93,14 @@ impl DocumentType {
                     })
                 }
             };
+
+            // Built from bytes nothing has validated yet, the document types may not compile to
+            // more than a registered contract does: counted as each is built, so the build
+            // stops at most one document type past the cap. Edited in place: every build a
+            // block runs passes no budget, and counts nothing
+            if let Some(budget) = compiled_size_budget.as_deref_mut() {
+                budget.charge(document_type.as_ref(), platform_version)?;
+            }
 
             contract_document_types.insert(name.to_string(), document_type);
         }

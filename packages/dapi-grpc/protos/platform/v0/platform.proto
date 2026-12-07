@@ -161,6 +161,10 @@ service Platform {
           returns (GetAddressInfoResponse);
   rpc getAddressesInfos(GetAddressesInfosRequest)
           returns (GetAddressesInfosResponse);
+  // The public key each of some P2PQKH platform addresses has stored, so a
+  // spend can carry a short witness (protocol version 16 and later)
+  rpc getAddressesPublicKeys(GetAddressesPublicKeysRequest)
+          returns (GetAddressesPublicKeysResponse);
   rpc getAddressesTrunkState(GetAddressesTrunkStateRequest)
           returns (GetAddressesTrunkStateResponse);
   rpc getAddressesBranchState(GetAddressesBranchStateRequest)
@@ -4413,6 +4417,44 @@ message GetAddressesInfosResponse {
     ResponseMetadata metadata = 3;
   }
   oneof version { GetAddressesInfosResponseV0 v0 = 1; }
+}
+
+// The public key each address has stored. Only a P2PQKH address stores one:
+// an address of another type, or a P2PQKH address that has not stored its key,
+// is answered without a key. A request names at most max_returned_elements
+// addresses (100 in every protocol version so far), and a proof at least one.
+message GetAddressesPublicKeysRequest {
+  message GetAddressesPublicKeysRequestV0 {
+    // Each address as its storage bytes: the type byte and the hash.
+    repeated bytes addresses = 1;
+    bool prove = 2;
+  }
+  oneof version { GetAddressesPublicKeysRequestV0 v0 = 1; }
+}
+
+message GetAddressesPublicKeysResponse {
+  message GetAddressesPublicKeysResponseV0 {
+    // A public key an address stores: its key type (a KeyType number) and the
+    // encoded key, which hashes to the address.
+    message AddressPublicKey {
+      uint32 key_type = 1;
+      bytes data = 2;
+    }
+    message AddressPublicKeyEntry {
+      bytes address = 1;
+      // Absent when the address stores no public key.
+      optional AddressPublicKey public_key = 2;
+    }
+    message AddressPublicKeyEntries {
+      repeated AddressPublicKeyEntry entries = 1;
+    }
+    oneof result {
+      AddressPublicKeyEntries address_public_key_entries = 1;
+      Proof proof = 2;
+    }
+    ResponseMetadata metadata = 3;
+  }
+  oneof version { GetAddressesPublicKeysResponseV0 v0 = 1; }
 }
 
 message GetAddressesTrunkStateRequest {

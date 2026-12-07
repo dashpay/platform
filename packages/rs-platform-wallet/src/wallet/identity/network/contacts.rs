@@ -4,6 +4,7 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::Identity;
 use dpp::prelude::Identifier;
 use key_wallet::account::AccountType;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 
 use super::*;
@@ -208,6 +209,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // is no resident-seed path — every caller supplies it.
         account_xpub: key_wallet::bip32::ExtendedPubKey,
     ) -> Result<(), PlatformWalletError> {
+        let account_index = ChildIndex::new(account_index).map_err(|e| {
+            PlatformWalletError::InvalidIdentityData(format!("Invalid DashPay account index: {e}"))
+        })?;
         let account_type = AccountType::DashpayReceivingFunds {
             index: account_index,
             user_identity_id: our_identity_id.to_buffer(),
@@ -487,7 +491,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         shared_key: zeroize::Zeroizing<[u8; 32]>,
     ) -> Result<ExternalAccountRegistration, RegisterExternalError> {
         use RegisterExternalError::{Permanent, Transient};
-        let account_index: u32 = 0;
+        let account_index = ChildIndex::ZERO;
         let contact_identity_id = contact_identity.id();
 
         // --- 1. Early-exit if the external account already exists. ---

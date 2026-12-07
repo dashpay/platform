@@ -425,6 +425,7 @@ mod tests {
     use crate::wallet::core::core_transaction_builder;
     use dashcore::{BlockHash, Network, TxOut};
     use key_wallet::account::account_type::StandardAccountType;
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
     use key_wallet::managed_account::transaction_record::{
         TransactionDirection, TransactionRecord,
@@ -651,7 +652,7 @@ mod tests {
                 .core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("bip44 account");
             let record = TransactionRecord::new(
                 registration.clone(),

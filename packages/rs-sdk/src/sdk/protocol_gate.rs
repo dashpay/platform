@@ -389,6 +389,51 @@ impl Sdk {
         }
     }
 
+    /// The protocol version the network runs as of this call, from a verified answer to a
+    /// proved query that answered during it: the gate's probe, asked past the probe hold
+    /// ([`ProbeHold`]), pinned SDK or not. A call made while another call's probe runs takes
+    /// that probe's answer, and asks itself when that probe fails.
+    ///
+    /// For a caller about to do what it cannot undo and what is valid at some protocol versions
+    /// only, such as locking Core funds for a transition: [`Self::network_proven_below`] may
+    /// answer from the hold, which bounds when the epoch it proved has ended at the latest, so
+    /// it can outlast that epoch when its first block came late, while the next epoch already
+    /// runs a newer version.
+    ///
+    /// The version returned is the newest a verified answer was signed at once that answer
+    /// arrived, so at least the version the answer was signed at: the network's version never
+    /// goes down. The answer raises an unpinned SDK's own version, as every verified answer
+    /// does, and holds no later probe.
+    ///
+    /// Fails with the probe's error, as when no answer can be verified (an SDK whose context
+    /// provider cannot give quorum keys). A mock SDK, whose expectations are not verified
+    /// answers, asks nothing: it answers with the version a test set
+    /// ([`Self::mock_verified_protocol_version`]) as the network's, and fails with
+    /// [`Error::Config`] when no test set one.
+    pub async fn network_protocol_version_now(&self) -> Result<u32, Error> {
+        if !self.enforces_protocol_gate() {
+            return match self.query_settings().verified_protocol_version {
+                0 => Err(Error::Config(
+                    "a mock SDK has no verified answer to read the network's protocol version \
+                     from; set one with Sdk::mock_verified_protocol_version"
+                        .to_string(),
+                )),
+                verified => Ok(verified),
+            };
+        }
+        // With no version required of the network, the probe proves no epoch to hold later
+        // probes with: one proved query.
+        if let Some(failure) = self.probe_once_while(0, None, |_| true).await {
+            return Err(*failure);
+        }
+        match self.query_settings().verified_protocol_version {
+            0 => Err(Error::InvalidProvedResponse(
+                "the network's verified answer names no protocol version".to_string(),
+            )),
+            verified => Ok(verified),
+        }
+    }
+
     /// Take `protocol_version` as the network's verified version, as if a proved answer had
     /// shown it, for a mock SDK in a test that needs the network's version known: a mock's
     /// expectations are not verified answers. It never lowers the version. The network then

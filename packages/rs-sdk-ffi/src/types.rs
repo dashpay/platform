@@ -1,5 +1,8 @@
 //! Common types used across the FFI boundary
 
+use crate::address::queries::public_keys::{
+    dash_sdk_address_public_key_map_free, DashSDKAddressPublicKeyMap,
+};
 use std::os::raw::{c_char, c_void};
 
 /// Opaque handle to an SDK instance
@@ -173,6 +176,8 @@ pub enum DashSDKResultDataType {
     IdentityTransferToAddressesResult = 14,
     /// Identity create from addresses result
     IdentityCreateFromAddressesResult = 15,
+    /// The public keys Platform addresses have stored (`DashSDKAddressPublicKeyMap`)
+    AddressPublicKeyMap = 17,
 }
 
 /// Binary data container for results
@@ -397,7 +402,8 @@ pub struct DashSDKCompactedBalanceChanges {
 /// Input entry for address transfer (address with amount and private key)
 #[repr(C)]
 pub struct DashSDKAddressTransferInput {
-    /// Address bytes (variable length, typically 21 bytes: 1 type + 20 hash)
+    /// Address bytes: the `PlatformAddress` storage form (type byte + hash),
+    /// 21 bytes for the P2PKH addresses these ECDSA keys sign for
     pub address: *const u8,
     /// Length of address bytes
     pub address_len: usize,
@@ -412,7 +418,10 @@ pub struct DashSDKAddressTransferInput {
 /// Output entry for address transfer (address with amount)
 #[repr(C)]
 pub struct DashSDKAddressTransferOutput {
-    /// Address bytes (variable length, typically 21 bytes: 1 type + 20 hash)
+    /// Address bytes: the `PlatformAddress` storage form (type byte + hash),
+    /// 21 bytes for a P2PKH or P2SH address and 33 for a P2PQKH or P2PQSH
+    /// one. Decoded exactly: bytes past the address are refused. From
+    /// protocol version 16 only a P2PQKH or P2PQSH address may be credited.
     pub address: *const u8,
     /// Length of address bytes
     pub address_len: usize,
@@ -560,6 +569,15 @@ impl DashSDKResult {
         DashSDKResult {
             data_type: DashSDKResultDataType::CompactedBalanceChanges,
             data: Box::into_raw(Box::new(changes)) as *mut c_void,
+            error: std::ptr::null_mut(),
+        }
+    }
+
+    /// Create a success result with the public keys addresses have stored
+    pub fn success_address_public_key_map(map: DashSDKAddressPublicKeyMap) -> Self {
+        DashSDKResult {
+            data_type: DashSDKResultDataType::AddressPublicKeyMap,
+            data: Box::into_raw(Box::new(map)) as *mut c_void,
             error: std::ptr::null_mut(),
         }
     }
@@ -1472,6 +1490,10 @@ pub unsafe extern "C" fn dash_sdk_result_free(result: *mut DashSDKResult) {
                 // Note: identity_handle inside is intentionally NOT freed here.
                 // The caller must free it separately via dash_sdk_identity_destroy,
                 // consistent with dash_sdk_identity_create_from_addresses_result_free.
+            }
+
+            DashSDKResultDataType::AddressPublicKeyMap => {
+                dash_sdk_address_public_key_map_free(res.data as *mut DashSDKAddressPublicKeyMap);
             }
         }
 

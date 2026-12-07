@@ -365,6 +365,24 @@ describe('ConfigFileJsonRepository', () => {
       expect(saved.configs.base.platform.drive.tenderdash.p2p.seeds).to.deep.equal(seeds);
     });
 
+    it('should re-render a 5.1.1 Tenderdash config with the transaction size of protocol version 16', () => {
+      const data = JSON.parse(seedConfigFile());
+      data.configFormatVersion = '5.1.1';
+      fs.writeFileSync(configFilePath, JSON.stringify(data));
+
+      const repository = createMigratingRepository();
+      const render = renderServiceTemplatesFactory(renderTemplateFactory());
+      let rendered;
+      const { configFile } = repository.readAndMigrate({}, ([config]) => {
+        rendered = render(config)['platform/drive/tenderdash/config.toml'];
+      });
+
+      // No stored option changes, so only the migration entry makes dashmate write
+      // the service configs again.
+      expect(rendered?.split('\n')).to.include('max-tx-bytes = 65535');
+      expect(semver.gte(configFile.getConfigFormatVersion(), '5.2.0-dev.1')).to.equal(true);
+    });
+
     it('should render a migrated config without seeds on a forced hard reset', () => {
       const data = JSON.parse(seedConfigFile());
       data.configFormatVersion = '5.1.0-rc.2';
@@ -855,6 +873,21 @@ describe('ConfigFileJsonRepository', () => {
       repository.release();
 
       expect(fs.existsSync(lockPath)).to.be.false();
+    });
+
+    it('should refuse a contended lease on the first attempt when waiting is disabled', function it() {
+      seedConfigFile();
+      const repository = new ConfigFileJsonRepository(identityMigration, homeDir, createDefaults);
+      const lock = this.sinon.stub(lockfile, 'lockSync');
+      lock.onFirstCall().throws(Object.assign(new Error('already locked'), { code: 'ELOCKED' }));
+      lock.onSecondCall().returns(() => {});
+
+      try {
+        expect(() => repository.acquire({ wait: false })).to.throw('configuration lock');
+        expect(lock).to.have.been.calledOnce();
+      } finally {
+        repository.release();
+      }
     });
 
     // Release runs from several exit paths - normal finish, command failure and

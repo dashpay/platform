@@ -22509,6 +22509,8 @@ const RAW_RUNTIME_STATE =
       ["workspace:packages/wasm-drive-verify", {\
         "packageLocation": "./packages/wasm-drive-verify/",\
         "packageDependencies": [\
+          ["eslint", "virtual:de32c10d523830f1843784ae863166d6ef2e074b6da9615f2b3296a1f90385ed3f59e274e3957326ba7cf3442d82470d9e1ec01e6720989a570c075c95d90dbc#npm:9.39.2"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["wasm-drive-verify", "workspace:packages/wasm-drive-verify"]\
         ],\
         "linkType": "SOFT"\

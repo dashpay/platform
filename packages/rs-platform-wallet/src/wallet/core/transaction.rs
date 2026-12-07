@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use dashcore::{Address, OutPoint, PubkeyHash, ScriptBuf, Transaction};
 use key_wallet::account::AccountType;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::managed_account_collection::ManagedAccountCollection;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionError;
@@ -372,7 +373,14 @@ pub(crate) fn resolve_source_accounts(
             user_identity_id,
             friend_identity_id,
         } => (Some(user_identity_id), Some(friend_identity_id)),
-        _ => return preference.account_type(source_index).into_iter().collect(),
+        // An index of 2^31 or above names no account.
+        _ => {
+            return ChildIndex::new(source_index)
+                .ok()
+                .and_then(|index| preference.account_type(index))
+                .into_iter()
+                .collect()
+        }
     };
     accounts
         .dashpay_receival_accounts
@@ -1026,6 +1034,7 @@ mod tests {
     use dashcore::crypto::ecdsa::{EcdsaPublicKey as PublicKey, EcdsaSignature};
     use dashcore::{Address as DashAddress, Network};
     use key_wallet::account::account_type::StandardAccountType;
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::signer::{Signer, SignerMethod};
     use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
     use key_wallet::wallet::managed_wallet_info::transaction_builder::TransactionBuilder;
@@ -1169,7 +1178,7 @@ mod tests {
             !finalized
                 .funding_accounts()
                 .contains(&key_wallet::account::AccountType::Standard {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     standard_account_type: StandardAccountType::BIP32Account,
                 }),
             "an offered-but-unselected account must not be recorded as a contributor, got {:?}",

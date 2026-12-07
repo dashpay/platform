@@ -133,7 +133,7 @@ The SDK organises its API into domain-specific facades, each accessible as a pro
 
 | Facade | Description |
 |--------|-------------|
-| [`sdk.addresses`](src/addresses/facade.ts) | Query balances, transfer credits, withdraw to L1 |
+| [`sdk.addresses`](src/addresses/facade.ts) | Query balances and stored public keys, transfer credits, withdraw to L1 |
 | [`sdk.identities`](src/identities/facade.ts) | Fetch, create, update, and top up identities |
 | [`sdk.documents`](src/documents/facade.ts) | Query, create, replace, delete, and transfer documents; aggregate `count` / `sum` / `average` over indexed fields; `ranked` top-K and `having` range queries over ranked indexes |
 | [`sdk.contracts`](src/contracts/facade.ts) | Fetch, publish, and update data contracts |
