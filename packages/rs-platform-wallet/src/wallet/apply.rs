@@ -352,6 +352,13 @@ impl PlatformWalletInfo {
         //    `entry.wallet_id` because `PlatformWalletInfo` doesn't
         //    know its own id.
         //
+        //    This write knows no heights and no seed. On a wallet that is
+        //    running, `PlatformWallet::apply` takes these entries out of
+        //    the changeset before it calls this and publishes them through
+        //    the wallet's provider by the height rule
+        //    (`PlatformAddressWallet::publish_replayed`); what arrives here
+        //    is a changeset applied to a `PlatformWalletInfo` directly.
+        //
         //    `p2pqkh_addresses` are not applied here: they belong to the
         //    wallet's `PlatformAddressWallet`. `PlatformWallet::apply`
         //    hands them to it, and a load restores them from the

@@ -500,6 +500,50 @@ impl PlatformPaymentAddressProvider {
         self.last_known_recent_block = last_known_recent_block;
     }
 
+    /// Takes the sync cursor of a replayed changeset or of a stored state
+    /// loaded into a wallet that is running: each part given moves the
+    /// provider's forward and never back. The balances that came with the
+    /// cursor were taken by the height rule
+    /// ([`Self::commit_entries`]), which keeps a later state the wallet
+    /// holds; a cursor below the wallet's own would have the next pass
+    /// fetch again what the wallet already has, and one above it is true
+    /// of the rows that came with it.
+    pub(crate) fn raise_stored_sync_state(
+        &mut self,
+        height: Option<u64>,
+        timestamp: Option<u64>,
+        last_known_recent_block: Option<u64>,
+    ) {
+        self.sync_height = self.sync_height.max(height.unwrap_or(0));
+        self.sync_timestamp = self.sync_timestamp.max(timestamp.unwrap_or(0));
+        self.last_known_recent_block = self
+            .last_known_recent_block
+            .max(last_known_recent_block.unwrap_or(0));
+    }
+
+    /// Whether this provider keeps a seed for `account_index` of
+    /// `wallet_id`.
+    pub(crate) fn tracks_account(&self, wallet_id: &WalletId, account_index: u32) -> bool {
+        self.per_wallet
+            .get(wallet_id)
+            .is_some_and(|state| state.contains_key(&account_index))
+    }
+
+    /// Takes over the stored state of an account this provider does not
+    /// track yet. There is nothing of it here to compare with.
+    pub(crate) fn adopt_account(
+        &mut self,
+        wallet_id: WalletId,
+        account_index: u32,
+        state: PerAccountPlatformAddressState,
+    ) {
+        self.per_wallet
+            .entry(wallet_id)
+            .or_default()
+            .entry(account_index)
+            .or_insert(state);
+    }
+
     /// Reset the incremental-sync watermark and drop every cached
     /// balance so the next `sync_balances` performs a full
     /// trunk/branch/compact rescan from genesis instead of an
@@ -1069,6 +1113,7 @@ impl PlatformPaymentAddressProvider {
     /// `&mut self`) across this commit AND the managed-account balance
     /// write that follows, so a background sync — which holds the same
     /// lock across its scan — can never interleave between the two.
+    #[cfg(test)]
     pub(crate) fn commit_reconciliation(
         &mut self,
         wallet_id: &WalletId,
@@ -1076,12 +1121,26 @@ impl PlatformPaymentAddressProvider {
         pool_indexes: &BTreeMap<PlatformP2PKHAddress, (u32, AddressIndex)>,
         as_of_height: u64,
     ) -> ReconciliationOutcome {
-        let mut outcome = ReconciliationOutcome::default();
-        let Some(wallet_state) = self.per_wallet.get_mut(wallet_id) else {
-            return outcome;
+        let entries =
+            self.resolve_reconciliation(wallet_id, address_infos, pool_indexes, as_of_height);
+        self.commit_entries(wallet_id, entries)
+    }
+
+    /// The first half of a reconciliation: the proof's addresses that are
+    /// `wallet_id`'s, as entries pinned at `as_of_height`. See
+    /// [`Self::commit_reconciliation`] for how an address is resolved.
+    pub(crate) fn resolve_reconciliation(
+        &self,
+        wallet_id: &WalletId,
+        address_infos: &AddressInfos,
+        pool_indexes: &BTreeMap<PlatformP2PKHAddress, (u32, AddressIndex)>,
+        as_of_height: u64,
+    ) -> Vec<PlatformAddressBalanceEntry> {
+        let Some(wallet_state) = self.per_wallet.get(wallet_id) else {
+            return Vec::new();
         };
 
-        let resolved_entries = build_address_balance_entries(
+        build_address_balance_entries(
             *wallet_id,
             |p2pkh| {
                 for (&account_index, account_state) in wallet_state.iter() {
@@ -1103,10 +1162,34 @@ impl PlatformPaymentAddressProvider {
             },
             address_infos,
             as_of_height,
-        );
-        outcome.resolved = resolved_entries.len();
+        )
+    }
 
-        for entry in resolved_entries {
+    /// Commits `entries`, states of `wallet_id`'s addresses that each
+    /// carry the height they are attested at, to the seed by the freshness
+    /// guard described on [`Self::commit_reconciliation`]. The second half
+    /// of a reconciliation, and the way a replayed changeset and a stored
+    /// state loaded into a running wallet reach the seed: every writer
+    /// that knows a balance with its height goes through this one rule.
+    ///
+    /// The outcome's `entries` are the ones the seed took. The caller
+    /// writes exactly those to the managed accounts, under the same hold
+    /// of the provider write lock
+    /// (`PlatformAddressWallet::publish_balances`).
+    pub(crate) fn commit_entries(
+        &mut self,
+        wallet_id: &WalletId,
+        entries: Vec<PlatformAddressBalanceEntry>,
+    ) -> ReconciliationOutcome {
+        let mut outcome = ReconciliationOutcome {
+            resolved: entries.len(),
+            ..Default::default()
+        };
+        let Some(wallet_state) = self.per_wallet.get_mut(wallet_id) else {
+            return outcome;
+        };
+
+        for entry in entries {
             // The resolver only yields accounts present in `wallet_state`,
             // so a miss here is unreachable; skip defensively rather than
             // emit an entry the seed never committed.

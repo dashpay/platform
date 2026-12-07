@@ -4345,10 +4345,45 @@ impl PlatformWallet {
     ///
     /// Consumes the changeset by value — `apply_changeset` drains
     /// every map straight into the wallet maps with no clones.
+    ///
+    /// # Platform address balances
+    ///
+    /// The `P2pkh` balances of the changeset are taken by the height each
+    /// entry carries
+    /// (`PlatformAddressWallet::publish_replayed`): an entry older than
+    /// the state the wallet holds of that address changes nothing, so
+    /// replaying an old changeset into a running wallet does not roll a
+    /// balance back, and an entry without a height stands only where the
+    /// wallet holds nothing or holds a state without a height too. The
+    /// sync cursor of the changeset moves the wallet's forward and never
+    /// back; a host that wants a rescan resets the sync state.
+    ///
+    /// A changeset that speaks of platform addresses waits for a sync pass
+    /// that is running, since it takes the lock a pass holds. It must not
+    /// be applied from inside a persistence callback, which runs under
+    /// that lock.
     pub async fn apply(
         &self,
-        changeset: PlatformWalletChangeSet,
+        mut changeset: PlatformWalletChangeSet,
     ) -> Result<(), crate::wallet::ApplyError> {
+        // A changeset that speaks of platform addresses is replayed under
+        // the provider lock, taken before the wallet-manager lock: the
+        // order every writer of platform address balances takes the two
+        // in. A sync pass holds it while it runs, so the replay waits for
+        // one instead of writing between its callbacks and its commit.
+        let mut provider = match changeset.platform_addresses {
+            Some(_) => Some(self.platform.lock_provider_for_replay().await),
+            None => None,
+        };
+        // The `P2pkh` balances are taken out of the changeset:
+        // `apply_changeset` would write them to the managed accounts
+        // alone, and they are published below with their heights instead,
+        // seed and account together.
+        let replayed_balances = changeset
+            .platform_addresses
+            .as_mut()
+            .map(|pa| std::mem::take(&mut pa.addresses))
+            .unwrap_or_default();
         // The platform-address sync watermark lives on the provider,
         // not on `PlatformWalletInfo`. Pull it out before handing the
         // changeset to `apply_changeset` (which consumes by value), then
@@ -4378,9 +4413,9 @@ impl PlatformWallet {
         // Before the cursor: a wallet resumed from a replayed cursor must already hold the
         // addresses it is to keep watching.
         self.platform.apply_p2pqkh_entries(&p2pqkh_addresses);
-        if let Some((height, timestamp, recent_block)) = pa_sync_state {
+        if let Some(provider) = provider.as_mut() {
             self.platform
-                .apply_sync_state(height, timestamp, recent_block)
+                .publish_replayed(provider, replayed_balances, pa_sync_state)
                 .await;
         }
         Ok(())
