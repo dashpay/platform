@@ -1039,8 +1039,11 @@ pub enum PlatformWalletFFIResultCode {
     /// nothing can send it (`NotSent`): a new call builds another lock and
     /// cannot pay twice. The result's `retryable` says whether the store's
     /// failure was transient, so the same call may get past it; a permanent
-    /// refusal is not retryable. An export that reports the built outpoint
-    /// reports it all zero for this code.
+    /// refusal is not retryable.
+    /// `platform_wallet_top_up_external_identity_with_funding_signer` clears
+    /// its outpoint output for this code. An outpoint an export already
+    /// delivered to a build callback (the CoinJoin account drain's, for one)
+    /// names the abandoned lock: it was never sent and must not be resumed.
     ErrorAssetLockAbandonedBeforeSend = 93,
 
     /// Maps `PlatformWalletError::AssetLockFeeAboveCeiling`: a fixed-amount
