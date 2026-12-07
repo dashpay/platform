@@ -3492,6 +3492,74 @@ fn should_hold_permissions_and_actor_reads_to_the_schema_check_admitting_them() 
     }
 }
 
+/// Whether a reference of a definition may name the writer `$actorId` is a constant of the
+/// generation of the check, set by its entry point, whatever reference parse the version
+/// selects: the check of `check_document_type_schema` 1 refuses it, that of 3 admits it, at
+/// protocol version 16 and at the mock alike.
+#[test]
+fn should_admit_the_actor_in_a_definition_as_a_constant_of_the_check_generation() {
+    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+    let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
+    for platform_version in [version_16, &TEST_PLATFORM_V5] {
+        let definition = |writer: &str| {
+            let DocumentTypeDefinition::V0(definition) = DocumentTypeDefinition::try_from_schema(
+                &Value::from(reading_the_writer("find", writer)),
+                platform_version,
+            )
+            .expect("expected the schema to read as a definition");
+            definition
+        };
+        let protocol_version = platform_version.protocol_version;
+        for (writer, admitted_by_1) in [("$ownerId", true), ("$actorId", false)] {
+            let definition = definition(writer);
+            assert_eq!(
+                check_document_type_definition(NAME, &definition, None, platform_version).is_ok(),
+                admitted_by_1,
+                "protocol version {protocol_version}: the check of generation 1 and {writer}"
+            );
+            assert!(
+                check_document_type_definition_admitting_permissions(
+                    NAME,
+                    &definition,
+                    None,
+                    platform_version
+                )
+                .is_ok(),
+                "protocol version {protocol_version}: the check of generation 3 admits {writer}"
+            );
+        }
+        // A contract's definitions alone are checked with the rules of the generation its
+        // version selects: the actor only where the version checks with generation 3
+        let shared = SchemaDefinitions::try_from_schema_defs(
+            &BTreeMap::from([(
+                "member".to_string(),
+                Value::from(identifier(json!({
+                    "refersTo": {
+                        "type": "permanentDocument",
+                        "documentType": "a",
+                        "findBy": { "a": "$actorId" }
+                    }
+                }))),
+            )]),
+            platform_version,
+        )
+        .expect("expected the definitions to read");
+        let SchemaDefinitions::V0(shared) = &shared;
+        let selects_3 = platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .check_document_type_schema
+            == 3;
+        assert_eq!(
+            super::check_shared_definitions(shared, platform_version).is_ok(),
+            selects_3,
+            "protocol version {protocol_version}: shared definitions naming the actor"
+        );
+    }
+}
+
 /// Every rule the check applies is the only one refusing some case above: with the rule left
 /// out, a test fails. A rule that no case holds this way could be dropped, or never have
 /// been needed, without a test noticing.

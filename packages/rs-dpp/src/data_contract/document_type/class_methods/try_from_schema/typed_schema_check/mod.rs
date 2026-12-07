@@ -23,7 +23,7 @@
 //! A definition breaking a rule is refused with an [`InvalidDocumentTypeDefinitionError`],
 //! which says where in the definition the rule is broken, by the keywords an author writes.
 
-use super::native_schema::{is_path, is_word, number_above, number_below};
+use super::native_schema::{is_path, is_word, number_above, number_below, SchemaRules};
 use crate::consensus::basic::data_contract::InvalidDocumentTypeDefinitionError;
 use crate::consensus::ConsensusError;
 use crate::data_contract::document_type::definition::v0::property::Property;
@@ -86,7 +86,7 @@ pub(super) fn check_document_type_definition(
     definitions: Option<&SortedMap<Property>>,
     platform_version: &PlatformVersion,
 ) -> Checked {
-    let root = Place::root(name, platform_version);
+    let root = Place::root(name, SchemaRules::Protocol15, platform_version);
     if definition.permissions.is_some() {
         root.at("permissions", |place| {
             place.ensure(false, || "is not a keyword of this version".to_string())
@@ -103,7 +103,11 @@ pub(super) fn check_document_type_definition_admitting_permissions(
     definitions: Option<&SortedMap<Property>>,
     platform_version: &PlatformVersion,
 ) -> Checked {
-    let root = Place::root(name, platform_version);
+    let root = Place::root(
+        name,
+        SchemaRules::Protocol15WithPermissions,
+        platform_version,
+    );
     if let Some(permissions) = &definition.permissions {
         root.at("permissions", |place| {
             document_type::permissions(place, permissions)
@@ -141,9 +145,11 @@ pub(in crate::data_contract) fn first_index_listing_too_many_properties(
     let Some(indices) = &definition.indices else {
         return Ok(None);
     };
-    let checked = Place::root(name, platform_version).at("indices", |place| {
-        indexes::check_no_index_lists_too_many_properties(place, indices)
-    });
+    // An index names no writer, which is all the rules of the generations tell apart here
+    let checked = Place::root(name, SchemaRules::Protocol15, platform_version)
+        .at("indices", |place| {
+            indexes::check_no_index_lists_too_many_properties(place, indices)
+        });
     match checked {
         Ok(()) => Ok(None),
         Err(ProtocolError::ConsensusError(error)) => Ok(Some(*error)),
@@ -158,7 +164,24 @@ pub(in crate::data_contract::document_type::class_methods) fn check_shared_defin
     definitions: &SortedMap<Property>,
     platform_version: &PlatformVersion,
 ) -> Checked {
-    Place::root("", platform_version)
+    let rules = match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .check_document_type_schema
+    {
+        0..=2 => SchemaRules::Protocol15,
+        3 => SchemaRules::Protocol15WithPermissions,
+        version => {
+            return Err(ProtocolError::UnknownVersionMismatch {
+                method: "DocumentType::check_document_type_schema (shared definitions)".to_string(),
+                known_versions: vec![0, 1, 2, 3],
+                received: version,
+            })
+        }
+    };
+    Place::root("", rules, platform_version)
         .at("$defs", |place| properties::definitions(place, definitions))
 }
 
@@ -169,15 +192,23 @@ struct Place<'a> {
     parent: Option<(&'a Place<'a>, String)>,
     /// The name of the document type the definition is of.
     document_type_name: &'a str,
+    /// The rules of the generation of the check, chosen by its entry point: under
+    /// [`SchemaRules::Protocol15WithPermissions`] a reference may name the writer `$actorId`.
+    rules: SchemaRules,
     platform_version: &'a PlatformVersion,
 }
 
 impl<'a> Place<'a> {
     /// The check of a definition of the document type `document_type_name`, at its root.
-    fn root(document_type_name: &'a str, platform_version: &'a PlatformVersion) -> Self {
+    fn root(
+        document_type_name: &'a str,
+        rules: SchemaRules,
+        platform_version: &'a PlatformVersion,
+    ) -> Self {
         Self {
             parent: None,
             document_type_name,
+            rules,
             platform_version,
         }
     }
@@ -192,6 +223,7 @@ impl<'a> Place<'a> {
         check(&Place {
             parent: Some((self, segment.to_string())),
             document_type_name: self.document_type_name,
+            rules: self.rules,
             platform_version: self.platform_version,
         })
     }
@@ -223,20 +255,12 @@ impl<'a> Place<'a> {
         )))
     }
 
-    /// Whether `text` names the writer of a reference: `$ownerId`, or `$actorId` where the
-    /// version reads references through `apply_property_reference` 2 or later, as the schema
-    /// check reads the schema the definition writes back to.
+    /// Whether `text` names the writer of a reference: `$ownerId`, or `$actorId` under
+    /// [`SchemaRules::Protocol15WithPermissions`], as the schema check of the same generation
+    /// reads the schema the definition writes back to.
     fn is_writer_name(&self, text: &str) -> bool {
         text == "$ownerId"
-            || (text == ACTOR_ID
-                && self
-                    .platform_version
-                    .dpp
-                    .contract_versions
-                    .document_type_versions
-                    .schema
-                    .apply_property_reference
-                    .is_some_and(|version| version >= 2))
+            || (self.rules == SchemaRules::Protocol15WithPermissions && text == ACTOR_ID)
     }
 
     // ---- limits ----
