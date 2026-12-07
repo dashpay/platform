@@ -330,7 +330,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// The row moves to [`RecoveredFromChain`](AssetLockStatus::RecoveredFromChain),
     /// whose contract is deliberately nonterminal: Core finality is known, but
     /// Platform consumption is not. The proof is retained so a future explicit
-    /// recovery remains possible.
+    /// recovery remains possible. A row already consumed is left as it is and
+    /// the call fails as [`PlatformWalletError::AssetLockAlreadyConsumed`].
     ///
     /// Unlike the ordinary queued status updates, this user-visible recovery
     /// marker is stored and flushed synchronously. A failure rolls back the
@@ -370,6 +371,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 .tracked_asset_locks
                 .get_mut(out_point)
                 .ok_or_else(|| PlatformWalletError::AssetLockNotTracked(*out_point))?;
+            // A tombstone is absorbing here as in `advance_asset_lock_status`:
+            // another consumer of this lock may have recorded its spend while
+            // this report was on its way, and an unauthenticated report never
+            // takes that record back.
+            if entry.status.is_consumed() {
+                return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
+            }
             let previous = entry.clone();
             entry.status = AssetLockStatus::RecoveredFromChain;
             entry.proof = Some(chain_proof);
