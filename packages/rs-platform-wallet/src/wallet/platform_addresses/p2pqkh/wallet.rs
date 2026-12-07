@@ -385,6 +385,10 @@ impl PlatformAddressWallet {
     /// For a spend from addresses of both kinds, put it in front of the wallet's other
     /// address signer with [`WithP2pqkhSigner`](super::signer::WithP2pqkhSigner).
     ///
+    /// Handed to a transfer with [`InputSelection::Auto`](super::super::InputSelection::Auto),
+    /// it makes every address it signs for a candidate, and the transfer then asks Platform
+    /// for the balance of each of them by name, the unused ones included.
+    ///
     /// # Errors
     /// - [`PlatformWalletError::SeedMismatch`] when `seed` is not the seed of this wallet.
     /// - [`PlatformWalletError::AccountNotFound`] when the wallet has no platform payment
