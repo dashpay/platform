@@ -10,6 +10,7 @@ use crate::data_contract::config::v2::DataContractConfigGettersV2;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::DocumentPropertyType;
+use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::data_contract::DataContract;
@@ -36,15 +37,25 @@ fn config_sizing_integers(sized_integer_types: bool) -> DataContractConfig {
 /// `config`, built from its schemas at the latest protocol version as a client builds one from
 /// JSON. It holds its schemas.
 fn contract_of_schemas_under(config: DataContractConfig, schemas: JsonValue) -> DataContract {
+    contract_of_schemas_at(config, schemas, None, PlatformVersion::latest())
+}
+
+/// A contract of the document types `schemas` and the `$defs` `schema_defs` under `config`,
+/// built from its schemas at `platform_version`, in the structure that version reads
+/// contracts into, as a client builds one from JSON. It holds its schemas.
+fn contract_of_schemas_at(
+    config: DataContractConfig,
+    schemas: JsonValue,
+    schema_defs: Option<JsonValue>,
+    platform_version: &PlatformVersion,
+) -> DataContract {
     let format = DataContractInSerializationFormatV1 {
         id: Identifier::new([70; 32]),
         config,
         version: 1,
         owner_id: Identifier::new([71; 32]),
-        schema_defs: None,
-        document_schemas: Value::from(schemas)
-            .into_btree_string_map()
-            .expect("expected a map of schemas"),
+        schema_defs: schema_defs.map(schema_map),
+        document_schemas: schema_map(schemas),
         created_at: None,
         updated_at: None,
         created_at_block_height: None,
@@ -56,13 +67,40 @@ fn contract_of_schemas_under(config: DataContractConfig, schemas: JsonValue) -> 
         keywords: Default::default(),
         description: None,
     };
-    DataContract::try_from_platform_versioned(
-        format.into(),
-        true,
+    DataContract::try_from_platform_versioned(format.into(), true, &mut vec![], platform_version)
+        .expect("expected the contract to build from its schemas")
+}
+
+/// `schemas`, a JSON map of names to schemas, as a map of names to values.
+fn schema_map(schemas: JsonValue) -> BTreeMap<String, Value> {
+    Value::from(schemas)
+        .into_btree_string_map()
+        .expect("expected a map of schemas")
+}
+
+/// `contract`, built from schemas at the latest protocol version, as a client reads it back
+/// held as typed definitions.
+#[cfg(feature = "json-conversion")]
+fn held_as_definitions(contract: &DataContract) -> DataContract {
+    let platform_version = PlatformVersion::latest();
+    let contract = DataContract::try_from_platform_versioned(
+        DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+            contract,
+            platform_version,
+        )
+        .expect("expected the contract as definitions"),
+        false,
         &mut vec![],
-        PlatformVersion::latest(),
+        platform_version,
     )
-    .expect("expected the contract to build from its schemas")
+    .expect("expected the contract to build from its definitions");
+    assert!(contract.is_held_as_definitions());
+    contract
+}
+
+/// Whether `result` is the refusal of an edit with a `NotSupported` error that says `what`.
+fn refused_saying(result: Result<(), ProtocolError>, what: &str) -> bool {
+    matches!(result, Err(ProtocolError::NotSupported(message)) if message.contains(what))
 }
 
 /// One document type, `note`, with an integer property `count` bounded 0..255: a 64-bit
@@ -231,19 +269,10 @@ fn should_carry_a_contract_default_to_the_document_types_that_do_not_declare_it(
 #[test]
 fn should_keep_a_contract_held_as_definitions_held_as_them_and_its_bytes_in_their_format() {
     let platform_version = PlatformVersion::latest();
-    let from_schemas = contract_of_schemas_under(config_sizing_integers(false), counter_note());
-    let mut contract = DataContract::try_from_platform_versioned(
-        DataContractInSerializationFormat::try_from_data_contract_with_definitions(
-            &from_schemas,
-            platform_version,
-        )
-        .expect("expected the contract as definitions"),
-        false,
-        &mut vec![],
-        platform_version,
-    )
-    .expect("expected the contract to build from its definitions");
-    assert!(contract.is_held_as_definitions());
+    let mut contract = held_as_definitions(&contract_of_schemas_under(
+        config_sizing_integers(false),
+        counter_note(),
+    ));
     assert_eq!(client_format_version(&contract, platform_version), 3);
     assert_eq!(
         property_type(&contract, "note", "count"),
@@ -368,4 +397,223 @@ fn should_leave_the_document_types_as_they_were_through_set_config() {
         property_type(&read_back(&contract, platform_version), "note", "count"),
         DocumentPropertyType::U8
     );
+}
+
+/// A contract is edited at a protocol version that reads contracts into the structure it is
+/// held in, and only there: one of protocol versions 1 to 8 (structure 0) edited at a later
+/// version (structure 1), or the reverse, would write its documents in the format of the
+/// structure it holds, and the contract read back at that version in another. Refused, and
+/// nothing changes.
+#[test]
+fn should_refuse_to_edit_a_contract_held_in_another_structure_than_the_protocol_version_reads() {
+    let latest = PlatformVersion::latest();
+    let version_8 = PlatformVersion::get(8).expect("expected protocol version 8");
+    let of_version_8 = contract_of_schemas_at(
+        DataContractConfig::default_for_version(version_8).expect("expected the default config"),
+        counter_note(),
+        None,
+        version_8,
+    );
+    let of_latest = contract_of_schemas_under(config_sizing_integers(false), counter_note());
+    assert!(matches!(of_version_8, DataContract::V0(_)));
+    assert!(matches!(of_latest, DataContract::V1(_)));
+
+    for (contract, platform_version) in [(of_version_8, latest), (of_latest, version_8)] {
+        let mut contract = contract;
+        let before = contract.clone();
+        let config = DataContractConfig::default_for_version(platform_version)
+            .expect("expected the default config");
+
+        assert!(refused_saying(
+            contract.set_config_and_rebuild_document_types(config.clone(), platform_version),
+            "read the contract at protocol version"
+        ));
+        assert_eq!(contract, before);
+
+        // Read at that version, it is edited
+        let mut read = read_back(&contract, platform_version);
+        read.set_config_and_rebuild_document_types(config, platform_version)
+            .expect("expected the contract read at the version to be edited");
+    }
+}
+
+/// Before protocol version 9 the config has no `sizedIntegerTypes`, so the contract read back
+/// would hold every integer property as a 64-bit integer, while documents written under the
+/// edited contract would hold a property of an object at the size its bounds take. A config
+/// that sizes integer properties is refused there, as a contract transition refuses it, and
+/// nothing changes. One that does not size them is admitted.
+#[test]
+fn should_refuse_sized_integer_types_where_the_protocol_version_has_no_such_config_field() {
+    let version_8 = PlatformVersion::get(8).expect("expected protocol version 8");
+    let mut contract = contract_of_schemas_at(
+        DataContractConfig::default_for_version(version_8).expect("expected the default config"),
+        json!({
+            "note": {
+                "type": "object",
+                "properties": {
+                    "meta": {
+                        "type": "object",
+                        "properties": {
+                            "count": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 255,
+                                "position": 0,
+                            },
+                        },
+                        "required": ["count"],
+                        "additionalProperties": false,
+                        "position": 0,
+                    },
+                },
+                "required": ["meta"],
+                "additionalProperties": false,
+            },
+        }),
+        None,
+        version_8,
+    );
+    let before = contract.clone();
+
+    assert!(refused_saying(
+        contract.set_config_and_rebuild_document_types(config_sizing_integers(true), version_8),
+        "sizedIntegerTypes"
+    ));
+    assert_eq!(contract, before);
+
+    contract
+        .set_config_and_rebuild_document_types(config_sizing_integers(false), version_8)
+        .expect("expected a config that does not size integers to be set");
+    assert_eq!(
+        property_type(&contract, "note", "meta.count"),
+        DocumentPropertyType::I64
+    );
+}
+
+/// The `$defs` `set_document_schemas` compiles the document types with are kept with them, so
+/// a later config edit, which rebuilds the types from the contract's `$defs`, keeps a property
+/// they widened. A refused `set_document_schemas` changes neither.
+#[test]
+fn should_keep_the_defs_set_document_schemas_compiles_with_through_a_config_edit() {
+    let platform_version = PlatformVersion::latest();
+    let schemas = json!({
+        "note": {
+            "type": "object",
+            "properties": {
+                "count": { "$ref": "#/$defs/counter", "position": 0 },
+            },
+            "additionalProperties": false,
+        },
+    });
+    let counter_up_to = |maximum: JsonValue| json!({ "counter": { "type": "integer", "minimum": 0, "maximum": maximum } });
+    let mut contract = contract_of_schemas_at(
+        config_sizing_integers(true),
+        schemas.clone(),
+        Some(counter_up_to(json!(255))),
+        platform_version,
+    );
+    assert_eq!(
+        property_type(&contract, "note", "count"),
+        DocumentPropertyType::U8
+    );
+
+    let widened = schema_map(counter_up_to(json!(65535)));
+    contract
+        .set_document_schemas(
+            schema_map(schemas.clone()),
+            Some(widened.clone()),
+            true,
+            &mut vec![],
+            platform_version,
+        )
+        .expect("expected the schemas to compile with the widened $defs");
+    assert_eq!(
+        property_type(&contract, "note", "count"),
+        DocumentPropertyType::U16
+    );
+    assert_eq!(contract.schema_defs(), Some(&widened));
+
+    let before = contract.clone();
+    assert!(contract
+        .set_document_schemas(
+            schema_map(schemas),
+            Some(schema_map(counter_up_to(json!(1.5)))),
+            true,
+            &mut vec![],
+            platform_version,
+        )
+        .is_err());
+    assert_eq!(contract, before);
+
+    let mut config = contract.config().clone();
+    config.set_can_be_deleted(!config.can_be_deleted());
+    contract
+        .set_config_and_rebuild_document_types(config, platform_version)
+        .expect("expected the config to be set");
+    assert_eq!(
+        property_type(&contract, "note", "count"),
+        DocumentPropertyType::U16
+    );
+    assert_eq!(contract.schema_defs(), Some(&widened));
+    assert_eq!(contract, read_back(&contract, platform_version));
+}
+
+/// A contract held as definitions whose one document type a client replaced with a schema
+/// (`set_document_schema`) holds the other as a definition still, and is given to a client as
+/// schemas. Edited, it is rebuilt from schemas: the contract read back from its own bytes.
+#[cfg(feature = "json-conversion")]
+#[test]
+fn should_rebuild_a_contract_of_mixed_forms_as_the_contract_its_bytes_read_back_as() {
+    let platform_version = PlatformVersion::latest();
+    let note = counter_note()["note"].clone();
+    let mut contract = held_as_definitions(&contract_of_schemas_under(
+        config_sizing_integers(false),
+        json!({ "note": note, "tally": note }),
+    ));
+    contract
+        .set_document_schema(
+            "note",
+            Value::from(note),
+            true,
+            &mut vec![],
+            platform_version,
+        )
+        .expect("expected the schema to replace the document type");
+    assert!(contract.document_types()["note"].definition().is_none());
+    assert!(contract.document_types()["tally"].definition().is_some());
+    assert!(!contract.is_held_as_definitions());
+
+    contract
+        .set_config_and_rebuild_document_types(config_sizing_integers(true), platform_version)
+        .expect("expected the config to be set");
+
+    assert!(!contract.is_held_as_definitions());
+    assert_eq!(client_format_version(&contract, platform_version), 1);
+    for name in ["note", "tally"] {
+        assert_eq!(
+            property_type(&contract, name, "count"),
+            DocumentPropertyType::U8
+        );
+    }
+    assert_eq!(contract, read_back(&contract, platform_version));
+}
+
+/// Protocol version 15 builds no contract from typed definitions: a contract held as them is
+/// refused an edit there, and nothing changes.
+#[cfg(feature = "json-conversion")]
+#[test]
+fn should_refuse_to_edit_a_contract_held_as_definitions_before_protocol_version_16() {
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    let mut contract = held_as_definitions(&contract_of_schemas_under(
+        config_sizing_integers(false),
+        counter_note(),
+    ));
+    let before = contract.clone();
+
+    assert!(refused_saying(
+        contract.set_config_and_rebuild_document_types(config_sizing_integers(true), version_15),
+        "typed definitions"
+    ));
+    assert_eq!(contract, before);
+    assert!(contract.is_held_as_definitions());
 }
