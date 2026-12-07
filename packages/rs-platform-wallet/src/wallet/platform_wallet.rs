@@ -4360,6 +4360,12 @@ impl PlatformWallet {
                 pa.last_known_recent_block,
             )
         });
+        // The `P2pqkh` addresses live with the platform address wallet too.
+        let p2pqkh_addresses = changeset
+            .platform_addresses
+            .as_ref()
+            .map(|pa| pa.p2pqkh_addresses.clone())
+            .unwrap_or_default();
 
         {
             let mut wm = self.wallet_manager.write().await;
@@ -4369,6 +4375,9 @@ impl PlatformWallet {
             info.apply_changeset(wallet, changeset)?;
         }
 
+        // Before the cursor: a wallet resumed from a replayed cursor must already hold the
+        // addresses it is to keep watching.
+        self.platform.apply_p2pqkh_entries(&p2pqkh_addresses);
         if let Some((height, timestamp, recent_block)) = pa_sync_state {
             self.platform
                 .apply_sync_state(height, timestamp, recent_block)

@@ -9,20 +9,18 @@
 //! submits a registration.
 
 use dash_sdk::platform::fetch_current_no_parameters::FetchCurrent;
+use dash_sdk::platform::identity_keys::{check_identity_create_keys, IdentityCreateKeysError};
 use dash_sdk::platform::types::epoch::Epoch;
 use dash_sdk::Sdk;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::IdentityPublicKey;
-use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
-use dpp::version::PlatformVersion;
 
 use crate::error::PlatformWalletError;
 
-/// Refuses keys that an identity create at `network_version` cannot register: a key of a type
-/// that does not exist there yet (`KeyType::initial_protocol_version`, the definition the
-/// transitions' activation check uses), or a key set Platform's key structure check of that
-/// version refuses. A version this build has no tables for is refused, as the keys cannot be
-/// checked. Every refusal is marked as made before anything was dispatched.
+/// Refuses keys that an identity create at `network_version` cannot register, by the SDK's rule
+/// (`dash_sdk::platform::identity_keys::check_identity_create_keys`): a key of a type that does
+/// not exist there yet, or a key set Platform's key structure check of that version refuses. A
+/// version this build has no tables for is refused, as the keys cannot be checked. Every refusal
+/// is marked as made before anything was dispatched.
 pub(crate) fn refuse_keys_the_network_refuses<'a>(
     network_version: u32,
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
@@ -34,44 +32,16 @@ fn check_keys<'a>(
     network_version: u32,
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
 ) -> Result<(), PlatformWalletError> {
-    let platform_version = PlatformVersion::get(network_version).map_err(|_| {
-        PlatformWalletError::NetworkProtocolVersionUnsupported {
-            network: network_version,
-            latest_supported: PlatformVersion::latest().protocol_version,
-        }
-    })?;
-    let keys: Vec<&IdentityPublicKey> = keys.into_iter().collect();
-    if let Some(key) = keys
-        .iter()
-        .find(|key| key.key_type().initial_protocol_version() > network_version)
-    {
-        return Err(PlatformWalletError::InvalidIdentityData(format!(
-            "identity key {} is of the type {}, which exists from protocol version {}; the \
-             network runs protocol version {network_version}",
-            key.id(),
-            key.key_type(),
-            key.key_type().initial_protocol_version()
-        )));
-    }
-    let keys: Vec<IdentityPublicKeyInCreation> = keys
-        .into_iter()
-        .map(IdentityPublicKeyInCreation::from)
-        .collect();
-    let result = IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
-        &keys,
-        true,
-        platform_version,
-    )
-    .map_err(|e| {
-        PlatformWalletError::InvalidIdentityData(format!("could not check the identity keys: {e}"))
-    })?;
-    match result.errors.first() {
-        None => Ok(()),
-        Some(error) => Err(PlatformWalletError::InvalidIdentityData(format!(
-            "Platform at protocol version {network_version} would refuse these identity keys: \
-             {error}"
-        ))),
-    }
+    check_identity_create_keys(network_version, keys).map_err(|error| match error {
+        IdentityCreateKeysError::UnknownProtocolVersion {
+            network,
+            latest_supported,
+        } => PlatformWalletError::NetworkProtocolVersionUnsupported {
+            network,
+            latest_supported,
+        },
+        other => PlatformWalletError::InvalidIdentityData(other.to_string()),
+    })
 }
 
 /// [`refuse_keys_the_network_refuses`] at the protocol version the network proves now: the SDK
@@ -178,7 +148,7 @@ mod tests {
         let secp256k1 = secp256k1_master();
         let refused = refuse_keys_the_network_refuses(15, [&secp256k1, &p384]);
         assert!(
-            matches!(&refused, Err(error) if error.to_string().contains("ECDSA_P384")),
+            matches!(&refused, Err(error) if error.to_string().contains("active from protocol version 16")),
             "{refused:?}"
         );
         assert_refused_before_dispatch(refused);

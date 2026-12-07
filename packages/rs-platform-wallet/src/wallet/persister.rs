@@ -1191,6 +1191,14 @@ impl WalletPersister {
         self.inner.persistence_capabilities()
     }
 
+    /// Whether the backend stores and restores the wallet's `P2pqkh` platform
+    /// addresses ([`PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES`]). A
+    /// wallet holds such addresses only when it does.
+    pub(crate) fn persists_p2pqkh_addresses(&self) -> bool {
+        self.persistence_capabilities()
+            .contains(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES)
+    }
+
     /// Whether the backend stores and restores the private contact request
     /// sync's scan state
     /// ([`PersistenceCapabilities::PRIVATE_CONTACT_REQUEST_SCAN_STATE`]).
