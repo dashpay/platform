@@ -1,6 +1,7 @@
 use std::convert::TryFrom;
 
 use dpp::data_contract::created_data_contract::CreatedDataContract;
+use dpp::version::PlatformVersion;
 use dpp::{data_contract::DataContractFactory, platform_value, prelude::Identifier, ProtocolError};
 use wasm_bindgen::prelude::*;
 
@@ -10,17 +11,16 @@ use crate::data_contract::{DataContractCreateTransitionWasm, DataContractWasm};
 use crate::{errors::protocol_error::from_protocol_error, with_js_error};
 
 #[wasm_bindgen(js_name=DataContractFactory)]
-pub struct DataContractFactoryWasm(DataContractFactory);
-
-impl From<DataContractFactory> for DataContractFactoryWasm {
-    fn from(v: DataContractFactory) -> Self {
-        DataContractFactoryWasm(v)
-    }
+pub struct DataContractFactoryWasm {
+    factory: DataContractFactory,
+    /// The protocol version the factory builds and reads contracts at, which every contract
+    /// it gives records: rs-dpp's factory keeps it to itself.
+    platform_version: &'static PlatformVersion,
 }
 
 impl From<DataContractFactoryWasm> for DataContractFactory {
     fn from(val: DataContractFactoryWasm) -> Self {
-        val.0
+        val.factory
     }
 }
 
@@ -28,10 +28,16 @@ impl From<DataContractFactoryWasm> for DataContractFactory {
 impl DataContractFactoryWasm {
     #[wasm_bindgen(constructor)]
     pub fn new(protocol_version: u32) -> DataContractFactoryWasm {
-        DataContractFactory::new(protocol_version)
+        let factory = DataContractFactory::new(protocol_version)
             .with_js_error()
-            .expect("should create a factory")
-            .into()
+            .expect("should create a factory");
+        let platform_version = PlatformVersion::get(protocol_version)
+            .expect("the factory was just created at this protocol version");
+
+        DataContractFactoryWasm {
+            factory,
+            platform_version,
+        }
     }
 
     #[wasm_bindgen(js_name=create)]
@@ -56,7 +62,7 @@ impl DataContractFactoryWasm {
             .map_err(ProtocolError::ValueError)
             .with_js_error()?;
         //todo: contract config
-        self.0
+        self.factory
             .create_with_value_config(
                 identifier,
                 identity_nonce,
@@ -64,7 +70,12 @@ impl DataContractFactoryWasm {
                 contract_config,
                 None,
             )
-            .map(Into::into)
+            .map(|created_data_contract| {
+                DataContractWasm::from_created_data_contract(
+                    created_data_contract,
+                    self.platform_version,
+                )
+            })
             .with_js_error()
     }
 
@@ -94,9 +105,11 @@ impl DataContractFactoryWasm {
         buffer: Vec<u8>,
         skip_validation: Option<bool>,
     ) -> Result<DataContractWasm, JsValue> {
-        self.0
+        self.factory
             .create_from_buffer(buffer, skip_validation.unwrap_or(false))
-            .map(Into::into)
+            .map(|data_contract| {
+                DataContractWasm::from_data_contract(data_contract, self.platform_version)
+            })
             .map_err(from_protocol_error)
     }
 
@@ -105,7 +118,7 @@ impl DataContractFactoryWasm {
         &self,
         data_contract: &DataContractWasm,
     ) -> Result<DataContractCreateTransitionWasm, JsValue> {
-        self.0
+        self.factory
             .create_data_contract_create_transition(
                 CreatedDataContract::try_from(data_contract).with_js_error()?,
             )

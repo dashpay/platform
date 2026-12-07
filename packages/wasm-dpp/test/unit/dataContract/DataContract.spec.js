@@ -1,6 +1,8 @@
+const crypto = require('crypto');
 const bs58 = require('bs58');
 
 const generateRandomIdentifier = require('../../../lib/test/utils/generateRandomIdentifierAsync');
+const getDataContractFixture = require('../../../lib/test/fixtures/getDataContractFixture');
 
 const { default: loadWasmDpp } = require('../../../dist');
 
@@ -16,10 +18,15 @@ describe('DataContract', () => {
 
   let DataContract;
   let Identifier;
+  let getLatestProtocolVersion;
+
+  const doubleSha256 = (bytes) => crypto.createHash('sha256')
+    .update(crypto.createHash('sha256').update(bytes).digest())
+    .digest();
 
   before(async () => {
     ({
-      DataContract, Identifier,
+      DataContract, Identifier, getLatestProtocolVersion,
     } = await loadWasmDpp());
   });
 
@@ -295,17 +302,64 @@ describe('DataContract', () => {
       expect(result).to.be.instanceOf(Buffer);
       expect(result).to.have.lengthOf(236);
     });
+
+    it('should write a contract at the protocol version it was built at', async () => {
+      const latestDataContract = await getDataContractFixture();
+
+      expect(latestDataContract.toBuffer()).to.deep.equal(
+        latestDataContract.toBuffer(getLatestProtocolVersion()),
+      );
+    });
+
+    it('should throw if the protocol version given cannot carry the whole contract', async () => {
+      const latestDataContract = await getDataContractFixture();
+
+      expect(() => latestDataContract.toBuffer(1)).to.throw(
+        'the data contract cannot be written at protocol version 1 without losing part of it',
+      );
+    });
+
+    it('should write a contract at a later protocol version than it was built at', () => {
+      const result = dataContract.toBuffer(getLatestProtocolVersion());
+
+      expect(result).to.be.instanceOf(Buffer);
+      expect(result).to.not.deep.equal(dataContract.toBuffer());
+    });
+
+    it('should throw if a config set later does not fit the protocol version the contract was built at', async () => {
+      const latestDataContract = await getDataContractFixture();
+      dataContract.setConfig(latestDataContract.getConfig());
+
+      expect(() => dataContract.toBuffer()).to.throw(
+        'the data contract cannot be written at protocol version 1 without losing part of it',
+      );
+      expect(dataContract.toBuffer(getLatestProtocolVersion())).to.be.instanceOf(Buffer);
+    });
   });
 
-  // TODO: can not compare to JS because rust
-  //  DataContract does not match JS anymore
   describe('#hash', () => {
     it('should return DataContract hash', () => {
-      // const jsResult = jsDataContract.hash();
       const wasmResult = dataContract.hash();
-      //
-      // expect(wasmResult).to.deep.equal(jsResult);
+
       expect(wasmResult).to.be.instanceOf(Uint8Array);
+      expect(Buffer.from(wasmResult)).to.deep.equal(doubleSha256(dataContract.toBuffer()));
+    });
+
+    it('should hash a contract at the protocol version it was built at', async () => {
+      const latestDataContract = await getDataContractFixture();
+
+      const result = latestDataContract.hash();
+
+      expect(result).to.deep.equal(latestDataContract.hash(getLatestProtocolVersion()));
+      expect(Buffer.from(result)).to.deep.equal(doubleSha256(latestDataContract.toBuffer()));
+    });
+
+    it('should throw if the protocol version given cannot carry the whole contract', async () => {
+      const latestDataContract = await getDataContractFixture();
+
+      expect(() => latestDataContract.hash(1)).to.throw(
+        'the data contract cannot be written at protocol version 1 without losing part of it',
+      );
     });
   });
 

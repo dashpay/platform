@@ -1,23 +1,20 @@
-use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 
 use crate::data_contract::DataContractFacadeWasm;
 use crate::document::factory::DocumentFactoryWASM;
 use crate::document_facade::DocumentFacadeWasm;
 use dpp::dash_platform_protocol::DashPlatformProtocol;
-use dpp::data_contract::DataContractFacade;
 
 use dpp::version::LATEST_VERSION;
 
 use crate::entropy_generator::ExternalEntropyGenerator;
 use crate::identity::identity_facade::IdentityFacadeWasm;
 use crate::state_transition::state_transition_factory::StateTransitionFactoryWasm;
-use crate::utils::WithJsError;
 
 #[wasm_bindgen(js_name=DashPlatformProtocol)]
 pub struct DashPlatformProtocolWasm {
     protocol: DashPlatformProtocol,
-    data_contracts: Arc<DataContractFacade>,
+    data_contracts: DataContractFacadeWasm,
     documents: DocumentFacadeWasm,
 }
 
@@ -43,7 +40,7 @@ impl DashPlatformProtocolWasm {
         let protocol_version = maybe_protocol_version.unwrap_or(LATEST_VERSION);
         let protocol = DashPlatformProtocol::new(protocol_version);
 
-        let data_contracts = Arc::new(DataContractFacade::new(protocol_version).with_js_error()?);
+        let data_contracts = DataContractFacadeWasm::new(protocol_version)?;
 
         let document_factory = DocumentFactoryWASM::new(protocol_version, Some(entropy_generator))?;
 
@@ -56,7 +53,7 @@ impl DashPlatformProtocolWasm {
 
     #[wasm_bindgen(getter = dataContract)]
     pub fn data_contract(&self) -> DataContractFacadeWasm {
-        DataContractFacadeWasm(Arc::clone(&self.data_contracts))
+        self.data_contracts.clone()
     }
 
     #[wasm_bindgen(getter=document)]

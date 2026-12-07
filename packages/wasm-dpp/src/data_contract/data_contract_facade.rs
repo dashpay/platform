@@ -13,27 +13,33 @@ use crate::utils::{
     get_bool_from_options, ToSerdeJSONExt, WithJsError, SKIP_VALIDATION_PROPERTY_NAME,
 };
 
+use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use std::sync::Arc;
 
 use dpp::prelude::IdentityNonce;
 use wasm_bindgen::prelude::*;
 
-impl From<DataContractFacade> for DataContractFacadeWasm {
-    fn from(facade: DataContractFacade) -> Self {
-        Self(Arc::new(facade))
-    }
-}
-
 #[wasm_bindgen(js_name=DataContractFacade)]
 #[derive(Clone)]
-pub struct DataContractFacadeWasm(pub(crate) Arc<DataContractFacade>);
+pub struct DataContractFacadeWasm {
+    facade: Arc<DataContractFacade>,
+    /// The protocol version the facade builds and reads contracts at, which every contract
+    /// it gives records: rs-dpp's facade keeps it to itself.
+    platform_version: &'static PlatformVersion,
+}
 
 impl DataContractFacadeWasm {
-    pub fn new(protocol_version: u32) -> Self {
-        let inner = DataContractFacade::new(protocol_version).expect("should create facade");
+    pub fn new(protocol_version: u32) -> Result<Self, JsValue> {
+        let facade = DataContractFacade::new(protocol_version).with_js_error()?;
+        let platform_version = PlatformVersion::get(protocol_version)
+            .map_err(ProtocolError::PlatformVersionError)
+            .with_js_error()?;
 
-        Self(Arc::new(inner))
+        Ok(Self {
+            facade: Arc::new(facade),
+            platform_version,
+        })
     }
 }
 
@@ -53,7 +59,7 @@ impl DataContractFacadeWasm {
             .with_js_error()?;
 
         //todo: contract config
-        self.0
+        self.facade
             .create(
                 id,
                 identity_nonce,
@@ -63,7 +69,12 @@ impl DataContractFacadeWasm {
                     .map(|definitions| serde_wasm_bindgen::from_value(definitions.into()))
                     .transpose()?,
             )
-            .map(Into::into)
+            .map(|created_data_contract| {
+                DataContractWasm::from_created_data_contract(
+                    created_data_contract,
+                    self.platform_version,
+                )
+            })
             .map_err(from_protocol_error)
     }
 
@@ -80,12 +91,14 @@ impl DataContractFacadeWasm {
             false
         };
 
-        self.0
+        self.facade
             .create_from_object(
                 js_raw_data_contract.with_serde_to_platform_value()?,
                 skip_validation,
             )
-            .map(DataContractWasm::from)
+            .map(|data_contract| {
+                DataContractWasm::from_data_contract(data_contract, self.platform_version)
+            })
             .map_err(from_protocol_error)
     }
 
@@ -101,9 +114,11 @@ impl DataContractFacadeWasm {
         } else {
             false
         };
-        self.0
+        self.facade
             .create_from_buffer(buffer, skip_validation)
-            .map(Into::into)
+            .map(|data_contract| {
+                DataContractWasm::from_data_contract(data_contract, self.platform_version)
+            })
             .map_err(from_protocol_error)
     }
 
@@ -113,7 +128,7 @@ impl DataContractFacadeWasm {
         &self,
         data_contract: &DataContractWasm,
     ) -> Result<DataContractCreateTransitionWasm, JsValue> {
-        self.0
+        self.facade
             .create_data_contract_create_transition(
                 CreatedDataContract::try_from(data_contract).with_js_error()?,
             )
@@ -128,7 +143,7 @@ impl DataContractFacadeWasm {
         data_contract: &DataContractWasm,
         identity_contract_nonce: IdentityNonce,
     ) -> Result<DataContractUpdateTransitionWasm, JsValue> {
-        self.0
+        self.facade
             .create_data_contract_update_transition(
                 data_contract.to_owned().into(),
                 identity_contract_nonce,

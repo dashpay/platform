@@ -8,6 +8,7 @@ const { default: loadWasmDpp } = require('../../..');
 let {
   DashPlatformProtocol, DataContract, ValidationResult,
   DataContractFactory, DataContractCreateTransition, DataContractUpdateTransition,
+  getLatestProtocolVersion,
 } = require('../../..');
 
 describe('DataContractFacade', () => {
@@ -20,7 +21,7 @@ describe('DataContractFacade', () => {
   before(async () => {
     ({
       DashPlatformProtocol, DataContract, ValidationResult, DataContractFactory,
-      DataContractCreateTransition, DataContractUpdateTransition,
+      DataContractCreateTransition, DataContractUpdateTransition, getLatestProtocolVersion,
     } = await loadWasmDpp());
   });
 
@@ -81,6 +82,27 @@ describe('DataContractFacade', () => {
 
       expect(result).to.be.an.instanceOf(DataContract);
       expect(result.toObject()).to.deep.equal(contract.toObject());
+    });
+
+    it('should create the same DataContract from the bytes of one built at the latest protocol version', async () => {
+      const latestDpp = new DashPlatformProtocol(
+        { generate: () => crypto.randomBytes(32) },
+        getLatestProtocolVersion(),
+      );
+
+      const contract = latestDpp.dataContract.create(
+        dataContract.getOwnerId(),
+        BigInt(1),
+        dataContract.getDocumentSchemas(),
+      );
+
+      const result = await latestDpp.dataContract.createFromBuffer(contract.toBuffer());
+
+      expect(result.toObject()).to.deep.equal(contract.toObject());
+      expect(result.toObject().config).to.include({
+        $formatVersion: '2',
+        sizedIntegerTypes: true,
+      });
     });
   });
 

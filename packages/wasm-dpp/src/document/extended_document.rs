@@ -101,7 +101,12 @@ impl ExtendedDocumentWasm {
 
     #[wasm_bindgen(js_name=getDataContract)]
     pub fn get_data_contract(&self) -> DataContractWasm {
-        self.0.data_contract().clone().into()
+        // The document does not say what version its contract was built at, and the latest
+        // version carries every contract
+        DataContractWasm::from_data_contract(
+            self.0.data_contract().clone(),
+            PlatformVersion::latest(),
+        )
     }
 
     #[wasm_bindgen(js_name=setDataContractId)]
