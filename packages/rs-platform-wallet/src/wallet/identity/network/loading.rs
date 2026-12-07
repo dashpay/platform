@@ -115,9 +115,9 @@ impl IdentityWallet {
     /// one the wallet already holds there is loaded, or the first found
     /// when it holds none (`master_key_lookup::identity_for_index`). When
     /// the wallet holds an identity at this index and only another one was
-    /// found, the load fails and the held identity stays as it is. A free
-    /// index takes its identity only once every lookup asked before the one
-    /// that found it was answered; otherwise the load fails and is run again.
+    /// found, the load fails and the held identity stays as it is. An
+    /// identity found is loaded whether or not the other lookups of the
+    /// index were answered.
     ///
     /// This is the historical resident-wallet path: it derives from the
     /// in-memory `Wallet` key material, so it is valid only for wallets
@@ -233,19 +233,10 @@ impl IdentityWallet {
                 ))),
             };
         }
-        let (for_index, left_out) = identity_for_index(lookup, holder);
+        let (for_index, left_out) = identity_for_index(lookup.found, holder);
         warn_of_identities_left_out(&wallet_id, identity_index, &left_out);
         let found = match for_index {
             IdentityForIndex::Taken(found) => *found,
-            // A lookup asked before the one that found an identity went
-            // unanswered: it may find the identity this index takes. A
-            // failed lookup must not decide which identity the wallet keeps.
-            IdentityForIndex::Unsettled => {
-                return Err(PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to fetch identity at index {identity_index}: a lookup that may \
-                     find the identity of this index went unanswered; load it again"
-                )));
-            }
             // The wallet holds an identity at this index, and only another
             // one was found. The held one is not replaced.
             IdentityForIndex::HolderNotFound => {
@@ -832,14 +823,11 @@ mod tests {
         );
     }
 
-    /// A failed lookup does not decide which identity a free index takes. With the lookup
-    /// by the `ML_DSA_65` MASTER key unanswered, the secp256k1 identity found at the index is
-    /// not loaded: the unanswered lookup may find the identity the index takes, and the
-    /// wallet would keep the secp256k1 one from then on. Once every lookup answers, the
-    /// index takes the `ML_DSA_65` identity.
+    /// An identity Platform proved is loaded though another lookup of its index went
+    /// unanswered: with the secp256k1 identity found and every other lookup failing, the
+    /// load returns it and the wallet holds it at the index.
     #[tokio::test]
-    async fn should_not_load_an_identity_while_an_earlier_lookup_went_unanswered() {
-        let post_quantum = post_quantum_identity(0, 0x65);
+    async fn should_load_an_identity_found_though_other_lookups_went_unanswered() {
         let bip32 = bip32_identity(0, 0x01);
         let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
         expect_one_index_lookup(
@@ -853,44 +841,18 @@ mod tests {
         .await;
         let (wallet, _) = restored_wallet(sdk).await;
 
-        let unsettled = wallet
-            .identity()
-            .load_identity_by_index_from_seed(0, &SEED)
-            .await;
-        assert!(
-            matches!(unsettled, Err(PlatformWalletError::InvalidIdentityData(_))),
-            "{unsettled:?}"
-        );
-        {
-            let wm = wallet.identity().wallet_manager.read().await;
-            let info = wm.get_wallet_info(&wallet.wallet_id()).unwrap();
-            assert_eq!(
-                info.identity_manager
-                    .identity_id_at_index(&wallet.wallet_id(), 0),
-                None
-            );
-        }
-
-        // The lookup answers now (the ones asked after it still do not, which settles
-        // nothing less).
-        let mut sdk = (*wallet.identity().sdk).clone();
-        expect_one_index_lookup(
-            &mut sdk,
-            &SEED,
-            NETWORK,
-            0,
-            KeyType::ML_DSA_65,
-            Some(post_quantum.clone()),
-        )
-        .await;
         let loaded = wallet
             .identity()
             .load_identity_by_index_from_seed(0, &SEED)
             .await
             .unwrap();
+        assert_eq!(loaded.map(|identity| identity.id()), Some(bip32.id()));
+        let wm = wallet.identity().wallet_manager.read().await;
+        let info = wm.get_wallet_info(&wallet.wallet_id()).unwrap();
         assert_eq!(
-            loaded.map(|identity| identity.id()),
-            Some(post_quantum.id())
+            info.identity_manager
+                .identity_id_at_index(&wallet.wallet_id(), 0),
+            Some(bip32.id())
         );
     }
 

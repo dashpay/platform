@@ -269,11 +269,6 @@ mod derivation {
         pub found: Vec<IdentityFoundByMasterKey>,
         /// The hashes Platform gave no answer for, by key type, each with its error.
         pub unanswered: Vec<(KeyType, Error)>,
-        /// How many of `unanswered` were asked before the hash that found the first identity
-        /// of `found` (0 when none was found). While it is not 0, the first identity found is
-        /// not yet known to be the first the index holds in the order of the hashes: a hash
-        /// asked earlier may find another one.
-        pub unanswered_before_first_found: usize,
     }
 
     impl IdentityIndexLookup {
@@ -281,13 +276,6 @@ mod derivation {
         /// An index with a hash that went unanswered is not known to be empty.
         pub fn is_empty_index(&self) -> bool {
             self.found.is_empty() && self.unanswered.is_empty()
-        }
-
-        /// Whether the first identity of `found` is the first the index holds in the order of
-        /// the hashes: one was found, and every hash asked before the one that found it was
-        /// answered. A caller that keeps one identity for an index takes it only then.
-        pub fn first_found_is_settled(&self) -> bool {
-            !self.found.is_empty() && self.unanswered_before_first_found == 0
         }
     }
 
@@ -633,7 +621,6 @@ mod derivation {
         let mut lookup = IdentityIndexLookup {
             found: Vec::new(),
             unanswered: Vec::new(),
-            unanswered_before_first_found: 0,
         };
         for (asked, answer) in answers {
             match answer {
@@ -644,9 +631,6 @@ mod derivation {
                             .iter()
                             .any(|found| found.identity.id() == identity.id())
                     {
-                        if lookup.found.is_empty() {
-                            lookup.unanswered_before_first_found = lookup.unanswered.len();
-                        }
                         lookup.found.push(IdentityFoundByMasterKey {
                             key_type: asked.key_type,
                             identity,
@@ -1448,43 +1432,6 @@ mod tests {
             let lookup = look_up_identity_index(&sdk, &hashes).await;
             assert!(lookup.found.is_empty());
             assert!(lookup.is_empty_index());
-        }
-
-        /// The first identity found is settled only when every hash asked before the one
-        /// that found it was answered: an earlier hash that went unanswered may find another
-        /// identity, which would come first.
-        #[tokio::test]
-        async fn should_not_settle_the_first_identity_found_after_an_unanswered_hash() {
-            let hashes = master_key_hashes(&seed(), Network::Testnet, 0).expect("derives");
-            let secp256k1 = identity_with_master(0, KeyType::ECDSA_SECP256K1, 0x01);
-
-            // The ML_DSA_65 hash, asked first, has no answer; the secp256k1 one finds.
-            let mut sdk = mock_sdk();
-            for hash in &hashes[1..] {
-                let answer = (hash.key_type == KeyType::ECDSA_SECP256K1).then(|| secp256k1.clone());
-                sdk.mock()
-                    .expect_fetch(PublicKeyHash(hash.hash), answer)
-                    .await
-                    .expect("expect the lookup");
-            }
-            let lookup = look_up_identity_index(&sdk, &hashes).await;
-            assert_eq!(lookup.found.len(), 1);
-            assert_eq!(lookup.unanswered_before_first_found, 1);
-            assert!(!lookup.first_found_is_settled());
-
-            // A hash asked after the one that found has no answer: the first is settled.
-            let mut sdk = mock_sdk();
-            for hash in &hashes[..2] {
-                let answer = (hash.key_type == KeyType::ECDSA_SECP256K1).then(|| secp256k1.clone());
-                sdk.mock()
-                    .expect_fetch(PublicKeyHash(hash.hash), answer)
-                    .await
-                    .expect("expect the lookup");
-            }
-            let lookup = look_up_identity_index(&sdk, &hashes).await;
-            assert_eq!(lookup.found.len(), 1);
-            assert_eq!(lookup.unanswered.len(), hashes.len() - 2);
-            assert!(lookup.first_found_is_settled());
         }
 
         /// An index is empty only when every hash was answered. One that went unanswered

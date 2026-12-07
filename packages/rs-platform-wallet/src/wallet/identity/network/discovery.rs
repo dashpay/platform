@@ -184,9 +184,8 @@ impl IdentityWallet {
     /// registered at one index with MASTER keys of different types, the
     /// wallet keeps the one it already holds there, or takes the first
     /// found (`master_key_lookup::identity_for_index`), and logs that there
-    /// are others. A free index takes its identity only once every lookup
-    /// asked before the one that found it was answered; until then the index
-    /// is recorded as unanswered and a later scan looks it up again.
+    /// are others. An identity found is taken whether or not the other
+    /// lookups of its index were answered.
     ///
     /// The scan works for the wallet this handle was taken for. Once that
     /// wallet is removed, or re-created under its id, the scan stops as
@@ -443,7 +442,7 @@ impl IdentityWallet {
 
                 // Query Platform for an identity registered with each key
                 // hash. No locks are held during these network calls.
-                let mut lookup = look_up_identity_index(&self.sdk, &hashes).await;
+                let lookup = look_up_identity_index(&self.sdk, &hashes).await;
                 for (key_type, e) in &lookup.unanswered {
                     tracing::warn!(
                         "Failed to query identity at index {} by its {} master key: {}",
@@ -461,23 +460,18 @@ impl IdentityWallet {
                         Some((_, e)) => tally.record_failure(identity_index, e),
                     }
                 } else {
-                    // The index holds an identity. Which one the wallet holds
-                    // there is decided against the one it holds already.
+                    // The index holds an identity, so it is answered whatever
+                    // the other lookups said: an identity Platform proved is
+                    // not held back over a lookup that failed. Which one the
+                    // wallet holds there is decided against the one it holds
+                    // already.
                     let holder = {
                         let wm = self.wallet_manager.read().await;
                         self.current_wallet_info(&wm)?
                             .identity_manager
                             .identity_id_at_index(&wallet_id, identity_index)
                     };
-                    // Kept for the tally: an index left unsettled is recorded
-                    // with the failure that left it so.
-                    let unsettling_failure = if holder.is_none() && !lookup.first_found_is_settled()
-                    {
-                        lookup.unanswered.pop().map(|(_, e)| e)
-                    } else {
-                        None
-                    };
-                    let (for_index, left_out) = identity_for_index(lookup, holder);
+                    let (for_index, left_out) = identity_for_index(lookup.found, holder);
                     warn_of_identities_left_out(&wallet_id, identity_index, &left_out);
 
                     let found = match for_index {
@@ -485,11 +479,6 @@ impl IdentityWallet {
                         // The wallet's own identity was not found; no other
                         // one replaces it, and the index is still a used one.
                         IdentityForIndex::HolderNotFound => None,
-                        // A lookup asked before the one that found an identity
-                        // went unanswered, so which identity the index takes is
-                        // not known yet. Nothing is taken, and the index is on
-                        // record as unanswered for a later scan.
-                        IdentityForIndex::Unsettled => None,
                     };
                     if let Some(found) = found {
                         let identity = found.identity;
@@ -590,10 +579,7 @@ impl IdentityWallet {
                             discovered.push(identity);
                         }
                     }
-                    match unsettling_failure {
-                        None => tally.record_sighting(),
-                        Some(e) => tally.record_unsettled(identity_index, e),
-                    }
+                    tally.record_sighting();
                 }
 
                 identity_index += 1;
@@ -632,7 +618,7 @@ impl IdentityWallet {
         // the strongest possible reason to scan again, and so is a scan that
         // was cut short by a fault on this device.
         let published = self
-            .publish_scan_verdict(wallet_id, tally.verdict(start_index, probed_through))
+            .publish_scan_verdict(tally.verdict(start_index, probed_through))
             .await;
 
         // Only now, with the verdict on record either way.
@@ -713,7 +699,9 @@ impl IdentityWallet {
     }
 
     /// Record and persist what a gap-limit scan managed to probe, for the
-    /// wallet the scan ran for. Returns whether that wallet is still the one
+    /// wallet the scan ran for: the verdict a scan publishes for itself, and
+    /// the one startup publishes for a scan it cut off. One writer, so both
+    /// follow the same rule. Returns whether that wallet is still the one
     /// the manager holds: `false` when it was removed, or re-created under
     /// its id, in which case nothing is recorded or stored. A verdict about
     /// a removed wallet says nothing about its replacement.
@@ -729,11 +717,11 @@ impl IdentityWallet {
     /// store is keyed by wallet id, and released first, a wallet re-created
     /// under the id in between would have the removed one's verdict stored
     /// for it.
-    async fn publish_scan_verdict(
+    pub(crate) async fn publish_scan_verdict(
         &self,
-        wallet_id: crate::wallet::platform_wallet::WalletId,
         verdict: crate::changeset::IdentityScanStateEntry,
     ) -> bool {
+        let wallet_id = self.wallet_id;
         let mut wm = self.wallet_manager.write().await;
         let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
             tracing::warn!(
@@ -795,8 +783,7 @@ struct ScanTally {
     /// which slots were never answered, and a reader of the persisted verdict
     /// can tell an unanswered probe from a scan that was simply cut short.
     failed_indices: Vec<u32>,
-    /// Every index Platform answered with an identity the wallet holds
-    /// there — including ones the
+    /// Every index Platform answered with an identity — including ones the
     /// manager already tracked, which never reach the returned `discovered`
     /// list. A rescan from index 0 (what the app's "Find identities" command
     /// does) re-confirms known identities without adding to `discovered`, so
@@ -842,24 +829,6 @@ impl ScanTally {
         self.failed_probes += 1;
         self.failed_indices.push(index);
         self.consecutive_misses += 1;
-    }
-
-    /// Platform answered with an identity at this index, and a lookup asked
-    /// before the one that found it went unanswered, so the index's identity
-    /// is not settled and nothing was taken. The index is a used one, so it
-    /// ends the run of misses as a sighting does, and it is unanswered, so a
-    /// later scan looks it up again.
-    ///
-    /// It is not counted among [`Self::identities_seen`]: the wallet holds no
-    /// identity for it, so a scan whose only finds were left unsettled has
-    /// nothing to report and is not trustworthy. It ends as
-    /// `IdentityDiscoveryIncomplete`, which a caller retries, and never as an
-    /// empty result, which a caller reads as "this seed owns no identity".
-    fn record_unsettled(&mut self, index: u32, error: dash_sdk::Error) {
-        self.consecutive_misses = 0;
-        self.last_probe_error = Some(error);
-        self.failed_probes += 1;
-        self.failed_indices.push(index);
     }
 
     /// A local fault abandoned the scan at `index` — the walk stopped there,
@@ -1925,19 +1894,16 @@ mod tests {
         );
     }
 
-    /// A failed lookup does not decide which identity a free index takes. With the lookup
-    /// by the `ML_DSA_65` MASTER key unanswered, the secp256k1 identity found at the index is
-    /// not taken: the index is recorded as unanswered, the scan is incomplete, and the scan
-    /// goes on past it, since the index is a used one. The scan holds nothing to report, so
-    /// it ends as incomplete, which a caller (startup among them) retries: an empty result
-    /// would read as "this seed owns no identity". A later scan that gets every answer takes
-    /// the `ML_DSA_65` identity. Had the first scan taken the secp256k1 one, the wallet would
-    /// have kept it.
+    /// An identity Platform proved is taken though another lookup of its index went
+    /// unanswered. With the secp256k1 identity found at index 0 and every other lookup of
+    /// that index failing, the scan stores the identity and its result stands: holding it
+    /// back would keep an identity out of the wallet over lookups that, for every identity
+    /// registered before protocol version 16, find nothing, and a mobile host does not keep
+    /// the record that would bring a later scan back to the index.
     #[tokio::test]
-    async fn should_not_take_an_identity_while_an_earlier_lookup_went_unanswered() {
+    async fn should_take_an_identity_found_though_other_lookups_went_unanswered() {
         const SEED: [u8; 64] = [7; 64];
         let network = Network::Testnet;
-        let post_quantum = post_quantum_identity(&SEED, network, 0, 0x65);
         let bip32 = bip32_identity(&SEED, network, 0, 0x01);
         let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
         expect_one_index_lookup(
@@ -1952,58 +1918,37 @@ mod tests {
         expect_index_lookups(&mut sdk, &SEED, network, 1, &[]).await;
         let (wallet, _) = restored_wallet(sdk, &SEED, network).await;
         let wallet_id = wallet.wallet_id();
-        let opts = IdentityDiscoveryOptions {
-            start_index: Some(0),
-            gap_limit: 1,
-        };
 
-        let unsettled = wallet.identity().discover_from_seed(opts, &SEED).await;
-        assert!(
-            matches!(
-                unsettled,
-                Err(PlatformWalletError::IdentityDiscoveryIncomplete {
-                    failed_probes: 1,
-                    ..
-                })
-            ),
-            "{unsettled:?}"
-        );
-        {
-            let wm = wallet.identity().wallet_manager.read().await;
-            let manager = &wm.get_wallet_info(&wallet_id).unwrap().identity_manager;
-            assert_eq!(manager.identity_id_at_index(&wallet_id, 0), None);
-            let verdict = manager.identity_scan_state(&wallet_id).expect("a verdict");
-            assert!(!verdict.complete);
-            assert_eq!(verdict.failed_indices, vec![0]);
-            assert_eq!(
-                verdict.probed_through, 2,
-                "the scan went on past the used index"
-            );
-        }
-
-        // The lookup answers now (the ones asked after it still do not, which settles
-        // nothing less).
-        let mut sdk = (*wallet.identity().sdk).clone();
-        expect_one_index_lookup(
-            &mut sdk,
-            &SEED,
-            network,
-            0,
-            KeyType::ML_DSA_65,
-            Some(post_quantum.clone()),
-        )
-        .await;
         let discovered = wallet
             .identity()
-            .discover_from_seed(opts, &SEED)
+            .discover_from_seed(
+                IdentityDiscoveryOptions {
+                    start_index: Some(0),
+                    gap_limit: 1,
+                },
+                &SEED,
+            )
             .await
-            .expect("the lookup that decides the index was answered");
+            .expect("the scan found an identity");
         assert_eq!(
             discovered
                 .iter()
                 .map(|identity| identity.id())
                 .collect::<Vec<_>>(),
-            vec![post_quantum.id()]
+            vec![bip32.id()]
+        );
+
+        let wm = wallet.identity().wallet_manager.read().await;
+        let manager = &wm.get_wallet_info(&wallet_id).unwrap().identity_manager;
+        assert_eq!(
+            manager.identity_id_at_index(&wallet_id, 0),
+            Some(bip32.id())
+        );
+        assert!(
+            manager
+                .identity_scan_state(&wallet_id)
+                .expect("a verdict")
+                .complete
         );
     }
 
@@ -2069,10 +2014,7 @@ mod tests {
         // A scan that finished its lookups before the wallet was replaced publishes
         // nothing either.
         let published = stale
-            .publish_scan_verdict(
-                wallet_id,
-                crate::changeset::IdentityScanStateEntry::completed(0, 1),
-            )
+            .publish_scan_verdict(crate::changeset::IdentityScanStateEntry::completed(0, 1))
             .await;
         assert!(!published);
 

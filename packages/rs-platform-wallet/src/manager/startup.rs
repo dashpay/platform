@@ -991,40 +991,25 @@ impl<P: PlatformWalletPersistence + Send + Sync + 'static> PlatformWalletManager
     /// bookkeeping. This is the verdict least affordable to lose — the one that
     /// re-opens the identity question on the next launch.
     ///
-    /// Recorded for the wallet the scan ran for, under the manager's write
-    /// lock and `identity_wallet`'s generation check, the store included: a
-    /// wallet removed, or re-created under its id, while the scan ran gets no
-    /// verdict of a scan that was not its own.
+    /// Published through the scan's own writer
+    /// (`IdentityWallet::publish_scan_verdict`), so it is recorded and stored
+    /// for the wallet the scan ran for and for no wallet re-created under its
+    /// id, as a verdict a scan publishes for itself is. A failed store is
+    /// logged there and swallowed: an abandoned scan must not turn a shutdown
+    /// into an error.
     async fn record_identity_scan_cut_off(
         &self,
         identity_wallet: &crate::wallet::identity::IdentityWallet,
     ) {
-        let wallet_id = identity_wallet.wallet_id();
-        let mut wm = self.wallet_manager.write().await;
-        let Ok(info) = identity_wallet.current_wallet_info_mut(&mut wm) else {
-            return;
-        };
         // Coverage of nothing: the scan was dropped mid-await, so it answered
         // no index and may not clear one an earlier scan left open.
-        let recorded = info.identity_manager.record_identity_scan(
-            *wallet_id,
-            crate::changeset::IdentityScanStateEntry::incomplete(0, 0, Vec::new()),
-        );
-        let changeset = crate::changeset::PlatformWalletChangeSet {
-            identity_scan_state: Some(recorded),
-            ..Default::default()
-        };
-        // Single attempt, not retried — the outcome is logged and swallowed
-        // either way: an abandoned scan must not turn a shutdown into an error.
-        if let Err(e) = self.persister.store(*wallet_id, changeset) {
-            tracing::warn!(
-                wallet_id = %hex::encode(wallet_id),
-                transient = e.is_transient(),
-                error = %e,
-                "abandoned scan's verdict could not be persisted; the next launch will take \
-                 the warm shortcut over an identity set nothing proved complete"
-            );
-        }
+        identity_wallet
+            .publish_scan_verdict(crate::changeset::IdentityScanStateEntry::incomplete(
+                0,
+                0,
+                Vec::new(),
+            ))
+            .await;
     }
 }
 

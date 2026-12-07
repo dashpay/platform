@@ -8,7 +8,7 @@
 //! wallet.
 
 use dash_sdk::platform::identity_keys::{
-    master_key_hashes, IdentityFoundByMasterKey, IdentityIndexLookup, MasterKeyHash,
+    master_key_hashes, IdentityFoundByMasterKey, MasterKeyHash,
 };
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::KeyType;
@@ -92,10 +92,6 @@ impl ResidentMasterKeys {
 pub(super) enum IdentityForIndex {
     /// The identity the wallet holds at the index, or takes there.
     Taken(Box<IdentityFoundByMasterKey>),
-    /// The index is free, and a lookup asked before the one that found the first identity
-    /// went unanswered: it may find another identity, which would be the one the index
-    /// takes. Nothing is taken; the index is looked up again.
-    Unsettled,
     /// The wallet holds an identity at the index that the lookups did not find. No other
     /// identity replaces it.
     HolderNotFound,
@@ -108,26 +104,26 @@ pub(super) enum IdentityForIndex {
 ///
 /// - The index is held (`holder`): the identity that holds it, when it is among those found.
 ///   No other identity replaces it.
-/// - The index is free: the first identity found, once it is known to be the first the index
-///   holds (`IdentityIndexLookup::first_found_is_settled`). A lookup that failed must not
-///   decide which identity a wallet keeps: the wallet would hold on to that identity when a
-///   later scan finds both.
+/// - The index is free: the first identity found.
 ///
 /// Every other identity found is left out. That happens only when identities were registered
 /// at one index with MASTER keys of different types, which a wallet that looks an index up
 /// before it registers there does not do.
 ///
-/// `lookup` must have found an identity.
+/// A free index takes the first identity found whether or not the lookups asked before it
+/// were answered. An identity Platform proved is taken: holding it back until every lookup
+/// answers would keep an identity out of the wallet over a lookup that, for every identity
+/// registered so far, finds nothing. The price is paid only where two identities share an
+/// index: a lookup that failed can then decide which of them the wallet keeps.
+///
+/// `found` must not be empty.
 pub(super) fn identity_for_index(
-    lookup: IdentityIndexLookup,
+    found: Vec<IdentityFoundByMasterKey>,
     holder: Option<Identifier>,
 ) -> (IdentityForIndex, Vec<KeyType>) {
-    if holder.is_none() && !lookup.first_found_is_settled() {
-        return (IdentityForIndex::Unsettled, Vec::new());
-    }
     let mut taken = None;
     let mut left_out = Vec::new();
-    for identity in lookup.found {
+    for identity in found {
         if taken.is_none() && holder.is_none_or(|holder| holder == identity.identity.id()) {
             taken = Some(identity);
         } else {
@@ -351,19 +347,10 @@ mod tests {
         }
     }
 
-    /// A lookup that found `found`, with every hash answered.
-    fn answered(found: Vec<IdentityFoundByMasterKey>) -> IdentityIndexLookup {
-        IdentityIndexLookup {
-            found,
-            unanswered: Vec::new(),
-            unanswered_before_first_found: 0,
-        }
-    }
-
     fn taken_id(choice: &IdentityForIndex) -> Option<Identifier> {
         match choice {
             IdentityForIndex::Taken(taken) => Some(taken.identity.id()),
-            IdentityForIndex::Unsettled | IdentityForIndex::HolderNotFound => None,
+            IdentityForIndex::HolderNotFound => None,
         }
     }
 
@@ -454,73 +441,33 @@ mod tests {
     #[test]
     fn should_take_the_first_identity_found_at_a_free_index() {
         let (choice, left_out) = identity_for_index(
-            answered(vec![
+            vec![
                 found(KeyType::ML_DSA_65, 1),
                 found(KeyType::ECDSA_SECP256K1, 2),
-            ]),
+            ],
             None,
         );
         assert_eq!(taken_id(&choice), Some(Identifier::from([1; 32])));
         assert_eq!(left_out, vec![KeyType::ECDSA_SECP256K1]);
     }
 
-    /// A free index takes no identity while a lookup asked before the one that found it went
-    /// unanswered: that lookup may find the identity the index would take. A lookup asked
-    /// after it does not matter.
-    #[test]
-    fn should_not_take_an_identity_at_a_free_index_after_an_unanswered_lookup() {
-        let unanswered = || {
-            (
-                KeyType::ML_DSA_65,
-                dash_sdk::Error::Generic("no answer".to_string()),
-            )
-        };
-        let (choice, left_out) = identity_for_index(
-            IdentityIndexLookup {
-                found: vec![found(KeyType::ECDSA_SECP256K1, 2)],
-                unanswered: vec![unanswered()],
-                unanswered_before_first_found: 1,
-            },
-            None,
-        );
-        assert!(matches!(choice, IdentityForIndex::Unsettled));
-        assert!(left_out.is_empty());
-
-        let (choice, _) = identity_for_index(
-            IdentityIndexLookup {
-                found: vec![found(KeyType::ML_DSA_65, 1)],
-                unanswered: vec![unanswered()],
-                unanswered_before_first_found: 0,
-            },
-            None,
-        );
-        assert_eq!(taken_id(&choice), Some(Identifier::from([1; 32])));
-    }
-
-    /// An index the wallet holds keeps its identity, whatever the order it was found in and
-    /// whatever went unanswered, and takes no other identity when its own was not found.
+    /// An index the wallet holds keeps its identity, whatever the order it was found in, and
+    /// takes no other identity when its own was not found.
     #[test]
     fn should_keep_the_identity_that_holds_the_index() {
         let holder = Identifier::from([2; 32]);
         let (choice, left_out) = identity_for_index(
-            IdentityIndexLookup {
-                found: vec![
-                    found(KeyType::ECDSA_SECP256K1, 2),
-                    found(KeyType::ML_DSA_44, 1),
-                ],
-                unanswered: vec![(
-                    KeyType::ML_DSA_65,
-                    dash_sdk::Error::Generic("no answer".to_string()),
-                )],
-                unanswered_before_first_found: 1,
-            },
+            vec![
+                found(KeyType::ML_DSA_65, 1),
+                found(KeyType::ECDSA_SECP256K1, 2),
+            ],
             Some(holder),
         );
         assert_eq!(taken_id(&choice), Some(holder));
-        assert_eq!(left_out, vec![KeyType::ML_DSA_44]);
+        assert_eq!(left_out, vec![KeyType::ML_DSA_65]);
 
         let (choice, left_out) =
-            identity_for_index(answered(vec![found(KeyType::ML_DSA_65, 1)]), Some(holder));
+            identity_for_index(vec![found(KeyType::ML_DSA_65, 1)], Some(holder));
         assert!(matches!(choice, IdentityForIndex::HolderNotFound));
         assert_eq!(left_out, vec![KeyType::ML_DSA_65]);
     }

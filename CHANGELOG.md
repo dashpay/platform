@@ -13,9 +13,7 @@
   together instead of one, and counts as empty only when every one of them
   answered and none found an identity. A wallet made from an extended private
   key has no seed and is still looked up by its secp256k1 key alone. Signatures
-  are unchanged. New errors from existing calls: `load_identity_by_index*`
-  returns `InvalidIdentityData` when a lookup that could decide which identity
-  the index holds went unanswered (load again), and `discover*` returns
+  are unchanged. A new error from existing calls: `discover*` returns
   `WalletNotFound` once its wallet was removed or re-created.
 - **platform-wallet:** `IdentityManager::add_identity` returns
   `InvalidIdentityData`, with nothing changed, for an identity index of the
