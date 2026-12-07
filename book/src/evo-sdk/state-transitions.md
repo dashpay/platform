@@ -66,13 +66,24 @@ What the check covers, and what it does not:
 
 An identity registered with `newIdentityKeys` is found from the seed alone: the SDK looks up the
 identity holding the MASTER key of each identity index in turn, by the key's unique hash, and
-stops after `gapLimit` (default 5) indices in a row hold none. Each index costs a key derivation
-and a proved query; a search does as many as the identities it finds plus `gapLimit`.
+stops after `gapLimit` (default 5) indices in a row hold none. An index is looked up by the
+`ML_DSA_65` key `newIdentityKeys` registers and by a MASTER key of each other post-quantum
+signature type the seed derives and Platform indexes by its hash (`SLH_DSA_SHA2_128S`,
+`ML_DSA_65_ECDSA_P384`, `ML_DSA_44`), so an identity another wallet registered from the same
+seed with one of those is found too; identities registered at the same index with MASTER keys of
+different types are all returned, under that index. The Rust wallet finds identities by the
+same rule. Each index costs a key pair and a proved query for each of those key types, the
+queries sent together; a search looks up as many indices as the identities it finds plus
+`gapLimit`.
 
-The proofs authenticate the answers, not the questions: the node answering learns the hash of
-each MASTER key asked for, the empty indices included, so it can link the identities found in one
-search and recognise an identity registered later at an index it was asked about. An app that
-needs its identities kept apart asks a node it trusts with that.
+An identity registered before protocol version 16 with the secp256k1 keys of a wallet's BIP32
+path is not found: the Evo SDK does not derive those keys. The Rust wallet, which does, looks
+an index up by that key too.
+
+The proofs authenticate the answers, not the questions: the nodes answering learn the hash of
+each MASTER key asked for, the empty indices included, so they can link the identities found in
+one search and recognise an identity registered later at an index they were asked about. An app
+that needs its identities kept apart asks a node it trusts with that.
 
 ```typescript
 const found = await sdk.identities.findFromSeed({ seed });

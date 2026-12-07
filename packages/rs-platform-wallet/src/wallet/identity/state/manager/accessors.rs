@@ -213,6 +213,19 @@ impl IdentityManager {
             .and_then(|m| m.keys().last().copied())
     }
 
+    /// The identity `wallet_id` holds at `identity_index`, if it holds one there. A wallet
+    /// holds one identity at an index.
+    pub fn identity_id_at_index(
+        &self,
+        wallet_id: &WalletId,
+        identity_index: RegistrationIndex,
+    ) -> Option<Identifier> {
+        self.wallet_identities
+            .get(wallet_id)?
+            .get(&identity_index)
+            .map(|managed| managed.identity.id())
+    }
+
     /// Verdict of the last gap-limit identity scan for `wallet_id`, if one is
     /// known.
     pub fn identity_scan_state(

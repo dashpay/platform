@@ -199,15 +199,24 @@ export class IdentitiesFacade {
   }
 
   /**
-   * Finds the identities a wallet's BIP39 seed (or its mnemonic) registered with
-   * `wallet.newIdentityKeys`: it looks up the identity holding the `ML_DSA_65` MASTER key of
-   * each identity index in turn, by the key's unique hash, and stops after `gapLimit` (default
-   * 5) indices in a row hold none. Resolves to the identities found, each with its index; pass
-   * the index to `wallet.identitySignerFromSeed` for a signer.
+   * Finds the identities a wallet's BIP39 seed (or its mnemonic) registered: it looks up the
+   * identity holding the MASTER key of each identity index in turn, by the key's unique hash,
+   * and stops after `gapLimit` (default 5) indices in a row hold none. An index is looked up
+   * by the `ML_DSA_65` key `wallet.newIdentityKeys` registers and by a MASTER key of each
+   * other post-quantum signature type the seed derives (`SLH_DSA_SHA2_128S`,
+   * `ML_DSA_65_ECDSA_P384`, `ML_DSA_44`), so an identity another wallet registered from the
+   * same seed with one of those is found too. Resolves to the identities found, each with its
+   * index; pass the index to `wallet.identitySignerFromSeed` for a signer. Identities
+   * registered at the same index with MASTER keys of different types are all returned, under
+   * that index.
    *
-   * Each index costs a key derivation and a proved query. The node answering learns the hash
-   * of each MASTER key asked for, the empty indices included, so it can link the identities
-   * found in one search: an app that needs them kept apart asks a node it trusts with that.
+   * Not found: an identity registered before protocol version 16 with the secp256k1 keys of a
+   * wallet's BIP32 path, which this SDK does not derive.
+   *
+   * Each index costs a key pair and a proved query for each of those key types, the queries
+   * sent together. The nodes answering learn the hash of each MASTER key asked for, the empty
+   * indices included, so they can link the identities found in one search: an app that needs
+   * them kept apart asks a node it trusts with that.
    */
   async findFromSeed(options: wasm.FindIdentitiesFromSeedOptions): Promise<wasm.FoundIdentity[]> {
     const w = await this.sdk.getWasmSdkConnected();

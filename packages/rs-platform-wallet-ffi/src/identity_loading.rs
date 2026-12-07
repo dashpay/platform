@@ -40,8 +40,10 @@
 //!   [`MnemonicResolverHandle`] (its `resolve` callback reads the
 //!   mnemonic from iOS Keychain keyed by the wallet handle's own
 //!   `wallet_id`), turn it into the wallet's BIP-39 seed, and drive
-//!   `load_identity_by_index_from_seed` (the probe uses the ECDSA master
-//!   key it builds from the seed, and each found key's breadcrumb
+//!   `load_identity_by_index_from_seed` (the index is looked up by the
+//!   MASTER key the seed derives there in each type an identity may carry,
+//!   the post-quantum types and the ECDSA key of the BIP32 path, and each
+//!   found key's breadcrumb
 //!   candidate is derived by key type, the keys of the hardened tree and
 //!   the P-384 tree from the seed those trees start at). The mnemonic and
 //!   seed live in `Zeroizing` buffers and are scrubbed before this function
