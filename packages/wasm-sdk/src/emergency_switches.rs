@@ -39,10 +39,16 @@ export interface EmergencySwitchStatus {
    */
   pauseTiersFired: number;
   /**
-   * The block time, in milliseconds, the current or last pause ends at. The feature the
-   * switch gates is paused while the chain's block time is before it.
+   * The block time, in milliseconds, the current or last pause ends at. It stays set after
+   * the pause ended: read `paused` for whether the feature is paused.
    */
   pausedUntilMs?: bigint;
+  /**
+   * Whether the feature is paused, and so resumes at `pausedUntilMs`, at the time of the block
+   * that answered the read. Decided by Platform's rules, not the caller's clock; false once
+   * the switch is off.
+   */
+  paused: boolean;
   /** The time, in milliseconds, of the block that turned the feature off. */
   offSinceMs?: bigint;
   /** Whether the feature is off. Off is latched: only a later protocol version undoes it. */
@@ -134,6 +140,14 @@ fn status_to_js(entry: &EmergencySwitchSnapshotEntry) -> Result<JsValue, WasmSdk
         set(&object, "offSinceMs", BigInt::from(off_since_ms).into())?;
     }
     // Read from the effect rs-dpp decides at the time of the block that answered.
+    set(
+        &object,
+        "paused",
+        JsValue::from(matches!(
+            entry.effect(),
+            EmergencySwitchEffect::Paused { .. }
+        )),
+    )?;
     set(
         &object,
         "off",
