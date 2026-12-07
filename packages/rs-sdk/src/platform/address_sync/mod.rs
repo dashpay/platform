@@ -408,22 +408,6 @@ pub async fn sync_address_balances<P: AddressProvider>(
         scan_height
     };
 
-    // What the scan was asked for and did not resolve, read before anything
-    // else touches `found`: after this point a balance change can put an
-    // address there that the scan never gave a balance to start from.
-    if needs_full_scan {
-        result.unresolved = provider
-            .pending_addresses()
-            .filter(|key| !result.found.contains_key(key) && !result.absent.contains(key))
-            .collect();
-        if !result.unresolved.is_empty() {
-            warn!(
-                "Address sync: the tree scan left {} address(es) unresolved",
-                result.unresolved.len()
-            );
-        }
-    }
-
     // Seed base balances the scan missed (invariant-violating bridge case).
     // Runs after the authoritative scan inserts, so the scan wins on overlap;
     // fills gaps so a later `AddToCredits` delta is `existing + X`, not `0 + X`.

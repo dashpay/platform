@@ -18,16 +18,22 @@ use crate::wallet::platform_addresses::PlatformAddressWallet;
 
 impl PlatformAddressWallet {
     /// Every `P2pqkh` address the wallet holds, by account, key type and index, with what
-    /// Platform is proven to hold for each as of the last sync or transition.
+    /// Platform is proven to hold for each as of the last proof the wallet has for it.
+    ///
+    /// The wallet learns what a `P2pqkh` address holds from the proofs of its own
+    /// transitions (a transfer or a funding that touches the address).
+    /// [`sync_balances`](Self::sync_balances) does not cover these addresses, so a payment
+    /// from elsewhere is not seen here until the wallet next spends from or funds the
+    /// address.
     pub fn p2pqkh_addresses(&self) -> Vec<P2pqkhAddressRecord> {
         self.p2pqkh_book().records().collect()
     }
 
     /// The credits of the wallet's `P2pqkh` addresses as far as proofs have spoken for them:
-    /// the sum over the proven addresses, and how many addresses no sync has reached yet. An
-    /// address in the second count may hold credits, so until it is zero
-    /// ([`P2pqkhBalance::is_complete`]) the sum is a lower bound, not the balance: after a
-    /// restore, a hand-in of the seed or a reset, and before the next sync.
+    /// the sum over the proven addresses, and how many addresses no proof has spoken for
+    /// yet. An address in the second count may hold credits, so until it is zero
+    /// ([`P2pqkhBalance::is_complete`]) the sum is a lower bound, not the balance. See
+    /// [`p2pqkh_addresses`](Self::p2pqkh_addresses) for where the proofs come from.
     pub fn p2pqkh_balance(&self) -> P2pqkhBalance {
         self.p2pqkh_book().balance()
     }
@@ -96,8 +102,7 @@ impl PlatformAddressWallet {
     /// The wallet keeps no seed once it is registered, and these addresses derive from the
     /// seed alone, so this is how it comes by more of them: its host calls it whenever it has
     /// the seed at hand, at unlock or before a spend. An address derived here has no proven
-    /// state yet, so the next [`sync_balances`](Self::sync_balances) scans the address tree
-    /// for it.
+    /// state yet.
     ///
     /// Derivation runs outside the wallet's locks. The new addresses are stored, and
     /// committed to disk on a backend that buffers its writes, before the wallet holds them:
@@ -133,7 +138,7 @@ impl PlatformAddressWallet {
 
         let branches = self.p2pqkh_branches(key_type, &accounts);
         // Read the book, derive with no lock held, then write: key generation is the slow
-        // part, and a sync pass that ends meanwhile must not wait for it.
+        // part, and a reconciliation that ends meanwhile must not wait for it.
         let book: P2pqkhAddressBook = self.p2pqkh_book().clone();
         let derived = book.derive_missing(seed, network, &branches)?;
 

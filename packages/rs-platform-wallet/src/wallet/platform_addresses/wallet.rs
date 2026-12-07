@@ -83,10 +83,9 @@ pub struct PlatformAddressWallet {
     /// The wallet's `P2pqkh` addresses and their proven states. A lock of
     /// its own, taken last and never held across an `.await`: read it
     /// through [`Self::p2pqkh_book`] and write it through
-    /// [`Self::p2pqkh_book_mut`]. The two writers of proven states, a sync
-    /// pass and the post-broadcast reconciliation, hold the `provider`
-    /// write lock around their write, which orders them as it orders their
-    /// `P2pkh` writes.
+    /// [`Self::p2pqkh_book_mut`]. The writer of proven states, the
+    /// post-broadcast reconciliation, holds the `provider` write lock
+    /// around its write, which orders it with the `P2pkh` writes.
     pub(crate) p2pqkh: Arc<SyncRwLock<P2pqkhAddressBook>>,
 }
 
@@ -268,8 +267,8 @@ impl PlatformAddressWallet {
         // The stored `P2pqkh` addresses join the ones the wallet holds: the
         // ones it derived while it had its seed, or everything it holds when
         // this runs on a wallet that is already running. Under the provider
-        // lock, which a sync pass and a reconciliation write the book under,
-        // and by the rule they write it by: a state the wallet proved after
+        // lock, which a reconciliation writes the book under, and by the
+        // rule it writes it by: a state the wallet proved after
         // the snapshot was stored is not rolled back.
         //
         // Only on a backend that stores these addresses: a snapshot handed
@@ -711,9 +710,10 @@ impl PlatformAddressWallet {
         if let Some(provider) = guard.as_mut() {
             provider.reset_sync_state();
         }
-        // The `P2pqkh` addresses stay, their proven states go: the next
-        // sync scans the address tree for every one of them again.
-        self.p2pqkh_book_mut().clear_funds();
+        // The `P2pqkh` address book is left as it is. A sync pass does not
+        // cover those addresses, so what the book holds for them came from
+        // the wallet's own transfers and fundings, and a rescan would not
+        // bring it back.
     }
 
     /// Internal accessor for the diagnostic snapshot path on
@@ -836,8 +836,8 @@ impl PlatformAddressWallet {
     ///
     /// Returns the sum of all cached balances: those of the first platform
     /// payment account's `P2pkh` addresses, and those Platform is proven to
-    /// hold at the wallet's `P2pqkh` addresses. A `P2pqkh` address no sync
-    /// has reached yet adds nothing, though it may hold credits:
+    /// hold at the wallet's `P2pqkh` addresses. A `P2pqkh` address no proof
+    /// has spoken for yet adds nothing, though it may hold credits:
     /// [`p2pqkh_balance`](Self::p2pqkh_balance) says whether any is left.
     ///
     /// Both sums are read under one hold of the wallet-manager lock, which a

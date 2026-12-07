@@ -2,11 +2,10 @@
 //! seed, held and stored once it does not, proven by a transition's proof, and topped up when
 //! the seed is handed in again.
 
-use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use dash_sdk::platform::address_sync::{AddressFunds, AddressProvider};
+use dash_sdk::platform::address_sync::AddressFunds;
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dpp::address_funds::PlatformAddress;
 use key_wallet::mnemonic::Mnemonic;
@@ -16,7 +15,6 @@ use zeroize::Zeroizing;
 
 use super::book::{P2pqkhAddressBook, P2pqkhAddressEntry, P2PQKH_GAP_LIMIT};
 use super::derivation::{P2pqkhAddressBranch, DEFAULT_P2PQKH_KEY_TYPE};
-use super::sync::{P2pqkhSyncSnapshot, UnifiedAddressProvider, UnifiedAddressTag};
 use crate::changeset::{
     ClientStartState, PersistenceCapabilities, PersistenceError, PlatformAddressSyncStartState,
     PlatformWalletChangeSet, PlatformWalletPersistence,
@@ -548,109 +546,24 @@ async fn should_not_hold_derived_addresses_the_store_refused() {
     assert!(platform.p2pqkh_receive_address(0, slh_dsa).is_ok());
 }
 
+/// Resetting the sync state makes the next pass scan again. A pass does not cover the
+/// `P2pqkh` addresses, so the reset leaves what the book holds for them.
 #[tokio::test]
-async fn should_forget_proven_states_on_a_reset_and_keep_the_addresses() {
+async fn should_keep_the_p2pqkh_address_book_across_a_sync_reset() {
     let (wallet, _persister) = registered_wallet().await;
     let platform = wallet.platform();
     let addresses = platform.p2pqkh_addresses();
     platform
         .reconcile_address_infos(&holds(addresses[0].address(), 10, 0), 5, "test")
         .await;
+    let before = platform.p2pqkh_addresses();
     assert_eq!(platform.p2pqkh_balance().proven, 10);
 
     platform.reset_sync_state().await;
-    let after = platform.p2pqkh_addresses();
-    assert_eq!(
-        after.iter().map(|r| r.hash).collect::<Vec<_>>(),
-        addresses.iter().map(|r| r.hash).collect::<Vec<_>>()
-    );
-    // Nothing is proven any more, which is not the same as holding nothing.
-    assert!(after.iter().all(|record| record.balance().is_none()));
-    assert_eq!(platform.p2pqkh_balance().proven, 0);
-    assert_eq!(platform.p2pqkh_balance().unproven_addresses, after.len());
-    // The address that was paid is still known to have been used.
-    assert!(after[0].used);
-    assert_ne!(
-        platform
-            .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
-            .expect("a receive address"),
-        addresses[0].address()
-    );
-}
 
-/// One sync pass offers the wallet's `P2pkh` and `P2pqkh` addresses together, each under the
-/// tag of its own kind, and the proven `P2pqkh` states as base balances.
-#[tokio::test]
-async fn should_offer_both_kinds_of_addresses_to_one_sync_pass() {
-    let (wallet, _persister) = registered_wallet().await;
-    let platform = wallet.platform();
-    let addresses = platform.p2pqkh_addresses();
-    platform
-        .reconcile_address_infos(&holds(addresses[1].address(), 10, 0), 5, "test")
-        .await;
-
-    let snapshot = P2pqkhSyncSnapshot::of(&platform.p2pqkh_book());
-    assert!(snapshot.has_unproven());
-    let mut guard = platform.provider.write().await;
-    let provider = guard.as_mut().expect("registration builds the provider");
-    provider.prepare_for_sync().await.expect("prepares");
-    let p2pkh_pending = provider.pending_addresses().count();
-    assert!(p2pkh_pending > 0);
-
-    let mut seen_used = BTreeSet::new();
-    let mut unified = UnifiedAddressProvider {
-        p2pkh: provider,
-        p2pqkh: &snapshot,
-        p2pqkh_seen_used: &mut seen_used,
-        scan_from_checkpoint: true,
-    };
-    assert!(unified.has_pending());
-    // A pass the wallet asks to scan reports no recent-block cursor, so its catch-up starts
-    // at the scan's checkpoint.
-    assert_eq!(unified.last_known_recent_block_height(), 0);
-    let pending: Vec<_> = unified.pending_addresses().collect();
-    assert_eq!(pending.len(), p2pkh_pending + addresses.len());
-    for (tag, address) in &pending {
-        match (tag, address) {
-            (UnifiedAddressTag::P2pkh(_), PlatformAddress::P2pkh(_)) => {}
-            (UnifiedAddressTag::P2pqkh(slot), PlatformAddress::P2pqkh(hash)) => {
-                assert_eq!(platform.p2pqkh_book().hash_at(*slot), Some(*hash));
-            }
-            other => panic!("an address under the tag of another kind: {other:?}"),
-        }
-    }
-    let balances: Vec<_> = unified.current_balances().collect();
-    assert_eq!(
-        balances,
-        vec![(
-            UnifiedAddressTag::P2pqkh(addresses[1].slot),
-            addresses[1].address(),
-            AddressFunds {
-                balance: 10,
-                nonce: 0,
-                as_of_height: 5,
-            },
-        )]
-    );
-
-    // A pass tells the provider each state it finds. For a `P2pqkh` address only what the
-    // state shows of the address's use is kept: funded by the scan, then emptied by a later
-    // change, is an address that was used though it ends the pass at zero.
-    let (funded, empty) = (addresses[2], addresses[3]);
-    for (record, balance) in [(funded, 500), (funded, 0), (empty, 0)] {
-        unified
-            .on_address_found(
-                UnifiedAddressTag::P2pqkh(record.slot),
-                &record.address(),
-                AddressFunds {
-                    balance,
-                    nonce: 0,
-                    as_of_height: 9,
-                },
-            )
-            .await;
-    }
-    assert_eq!(seen_used, BTreeSet::from([funded.hash]));
+    assert_eq!(platform.p2pqkh_addresses(), before);
+    assert_eq!(platform.p2pqkh_balance().proven, 10);
+    assert!(platform.p2pqkh_addresses()[0].used);
 }
 
 /// Addresses handed in from outside, by a replayed changeset or a restored snapshot, are held
