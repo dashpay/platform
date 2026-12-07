@@ -184,6 +184,53 @@ fn should_start_at_the_checkpoint_when_the_recent_cursor_lies_above_it() {
     assert_eq!(catch_up_start(&result, 100, 80), (100, 80));
 }
 
+/// The case end to end: a scan reads an address at checkpoint 100, the previous pass left
+/// the recent cursor at 105, and the address was paid in block 103. A recent query after 105
+/// does not return block 103, and the compacted query has nothing for a block that is still
+/// recent, so the payment was applied by neither. Starting at the checkpoint, the node hands
+/// block 103 out and the payment is counted, once.
+#[tokio::test]
+async fn should_count_a_payment_between_the_checkpoint_and_the_recent_cursor() {
+    let mut provider = Provider {
+        pending: vec![1],
+        balances: vec![(1, funds(50, 99))],
+        sync_height: 106,
+        recent_block: 105,
+    };
+    let key_to_tag = lookup(&provider);
+    let mut result = Result::new();
+    result.checkpoint_height = 100;
+    result.found.insert(key(1), funds(50, 100));
+    record_scan_outcome(&mut result, &key_to_tag);
+    seed_base_balances(&mut result, &key_to_tag, &provider);
+
+    let (start_height, recent_cursor) = catch_up_start(&result, 100, provider.recent_block);
+    assert_eq!((start_height, recent_cursor), (100, 0));
+
+    // What a node returns for a recent query from `start_height` on, with no cursor: every
+    // recent block from 100, the one at 103 among them. With the cursor at 105 it would
+    // return the blocks after 105 only.
+    let payment = CreditOperation::AddToCredits(7);
+    let later_payment = CreditOperation::AddToCredits(1);
+    let recent_blocks = [(103, &payment), (107, &later_payment)];
+    let mut pending_unknown = Vec::new();
+    for (height, op) in recent_blocks {
+        assert!(height >= start_height, "the node hands this block out");
+        let changes = [(address(1), BalanceOp::Recent(op))];
+        apply_block_changes(
+            &key_to_tag,
+            changes.iter().map(|(address, op)| (address, *op)),
+            height,
+            &mut provider,
+            &mut result,
+            &mut pending_unknown,
+        )
+        .await;
+    }
+
+    assert_eq!(result.found.get(&key(1)), Some(&funds(58, 107)));
+}
+
 /// An address the scan left unresolved keeps the balance the provider handed in, which is
 /// current as of its own height. The catch-up starts there, so that balance is brought up to
 /// date with the rest.
