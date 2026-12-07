@@ -29,11 +29,18 @@ pub trait WithdrawFromIdentity {
     ///
     /// From protocol version 14 the Core fee is taken out of `amount`, so the minimum
     /// withdrawal depends on the rate: 28,360,000 credits at the default of 144 duffs/byte,
-    /// 1,190,000 at an explicit rate of 1. This method does not check the minimum: the
-    /// signer is asked to sign and the node refuses a smaller amount after the broadcast.
-    /// To quote or check an amount before signing, compute the minimum for the rate you
-    /// will pass with [`dpp::withdrawal::min_withdrawal_amount_with_core_fee`] and
-    /// `sdk.version()`; to withdraw a smaller amount, pass a lower `core_fee_per_byte`.
+    /// 1,190,000 at an explicit rate of 1. Earlier protocol versions require only the
+    /// table minimum, `min_withdrawal_amount`, whatever the rate (1,000,000 credits in
+    /// versions 12 and 13).
+    ///
+    /// This method does not check the minimum: the signer is asked to sign and the node
+    /// refuses a smaller amount after the broadcast. The node decides. On a network known
+    /// to run protocol version 14 or later,
+    /// [`dpp::withdrawal::min_withdrawal_amount_with_core_fee`] gives an advisory quote
+    /// for the rate you will pass. It adds the Core fee for any version it is given, so do
+    /// not use it for an earlier version. `sdk.version()` is not necessarily the network's
+    /// active version: it can be the version the SDK was seeded or pinned with. To
+    /// withdraw a smaller amount, pass a lower `core_fee_per_byte`.
     #[allow(clippy::too_many_arguments)]
     async fn withdraw<S: Signer<IdentityPublicKey> + Send>(
         &self,
