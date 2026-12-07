@@ -5,11 +5,11 @@ use crate::data_contract::document_type::accessors::{
 };
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::class_methods::try_from_schema::{
-    resolve_derived_index_properties, validate_contract_permissions,
-    validate_preallocated_indexes_kept_on_removal, validate_property_constraint_aggregates,
-    validate_property_constraint_referenced_reads, validate_summable_off_count_indexes_lossless,
-    ContractDefinitions,
+    resolve_derived_index_properties, validate_preallocated_indexes_kept_on_removal,
+    validate_property_constraint_aggregates, validate_property_constraint_referenced_reads,
+    validate_summable_off_count_indexes_lossless, ContractDefinitions,
 };
+use crate::data_contract::document_type::class_methods::validate_permissions::validate_contract_permissions;
 use crate::data_contract::document_type::serialized_version::CompiledSizeFloorBudget;
 use crate::data_contract::document_type::{
     DocumentPropertyReferenceTarget, DocumentPropertyType, DocumentReferenceDeclaration,

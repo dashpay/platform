@@ -87,7 +87,7 @@ mod v1;
 mod v2;
 mod v3;
 mod v4;
-mod v5;
+pub(in crate::data_contract::document_type::class_methods) mod v5;
 #[cfg(test)]
 pub(crate) mod written_back_decoy;
 
@@ -104,11 +104,6 @@ pub(in crate::data_contract) use typed_schema_check::first_index_listing_too_man
 pub(in crate::data_contract) use v3::{
     resolve_derived_index_properties, validate_preallocated_indexes_kept_on_removal,
     validate_summable_off_count_indexes_lossless,
-};
-pub(in crate::data_contract) use v5::contract::validate_contract_permissions;
-pub use v5::{
-    compile_role, role_source_error, role_where_referenced_side_error,
-    where_referenced_side_unread_error, RoleWhereEntry, RoleWhereRefusal,
 };
 
 const NOT_ALLOWED_SYSTEM_PROPERTIES: [&str; 1] = ["$id"];
@@ -4534,7 +4529,7 @@ fn validate_rule_limits(
 /// ([`AggregateRead::elements_path`]), one per element the array may hold, its
 /// `maxItems`. A path naming no typed array counts as one here and is refused
 /// where the rule's reads are checked.
-fn aggregate_state_reads(
+pub(in crate::data_contract::document_type::class_methods) fn aggregate_state_reads(
     read: &AggregateRead,
     flattened_properties: &IndexMap<String, DocumentProperty>,
 ) -> usize {
@@ -4658,7 +4653,7 @@ fn apply_delete_constraints_v0(
 /// where a string or an identifier belongs. A byte array property is
 /// `EqualityKind::Bytes`, which only a `startsWith` or an `endsWith` tests; a
 /// typed array of byte arrays compares as nothing does.
-pub(super) fn property_equality_kind(
+pub(in crate::data_contract::document_type::class_methods) fn property_equality_kind(
     flattened_properties: &IndexMap<String, DocumentProperty>,
     path: &str,
 ) -> Option<EqualityKind> {
