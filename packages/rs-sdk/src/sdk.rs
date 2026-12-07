@@ -1056,8 +1056,8 @@ impl Sdk {
     /// abandoned and hands them out again. A transition holding one of them
     /// that Platform has not included by then can be refused, even if it was
     /// already broadcast. Until that minute is up, the cache keeps counting
-    /// past the window: Platform refuses those nonces unless it has caught up,
-    /// and the cache does not hold them once it starts again.
+    /// past the window. Platform can refuse those nonces as too far ahead, and
+    /// the cache does not hold them once it starts again.
     pub async fn get_identity_nonce(
         &self,
         identity_id: Identifier,
