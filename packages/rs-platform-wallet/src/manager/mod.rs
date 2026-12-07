@@ -1025,12 +1025,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// One file has one live store. While another manager, in this process
     /// or another, still holds the store of `db_path`, this fails with
     /// [`PlatformWalletError::ShieldedStoreError`] naming the file as
-    /// already open. A manager keeps its store until it is dropped and the
-    /// tasks it started have exited, which happens shortly after the drop,
-    /// not during it; a coordinator or store handle the host cloned keeps
-    /// it too. A host that replaces a manager on the same path shuts the
-    /// old one down, drops it and every handle taken from it, and retries
-    /// this call if the file is still held.
+    /// already open. The lock is released when the store is dropped.
+    /// In-flight work, such as a sync or a send, and cloned coordinator or
+    /// store handles can keep it alive after the manager is dropped. A host
+    /// that replaces a manager on the same path shuts the old one down,
+    /// drops it and every handle taken from it, and retries this call if
+    /// the file is still held.
     #[cfg(feature = "shielded")]
     pub async fn configure_shielded(
         &self,
