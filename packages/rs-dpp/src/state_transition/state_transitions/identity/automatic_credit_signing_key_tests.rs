@@ -123,14 +123,20 @@ async fn transfer_to_addresses(
     .await
 }
 
+/// A chosen withdrawal address, as an output script.
+fn chosen_address() -> Option<CoreScript> {
+    Some(CoreScript::from_bytes(vec![0x51]))
+}
+
 async fn withdrawal(
     identity: &Identity,
     signer: &Arc<RecordingSigner>,
+    output_script: Option<CoreScript>,
     preferred: PreferredKeyPurposeForSigningWithdrawal,
 ) -> Result<StateTransition, ProtocolError> {
     IdentityCreditWithdrawalTransition::try_from_identity(
         identity,
-        Some(CoreScript::from_bytes(vec![0x51])),
+        output_script,
         1_000_000,
         Pooling::Never,
         1,
@@ -184,18 +190,60 @@ async fn should_sign_a_withdrawal_with_an_enabled_key_when_the_preferred_one_is_
     ] {
         let signer = Arc::new(RecordingSigner::default());
         assert_eq!(
-            signed_with(withdrawal(&transfers, &signer, preferred).await),
+            signed_with(withdrawal(&transfers, &signer, chosen_address(), preferred).await),
             1,
             "{label}"
         );
         assert_eq!(signer.asked(), vec![1], "{label}");
     }
 
-    // A disabled OWNER key does not stop OwnerPreferred from falling back to TRANSFER.
+    // A disabled OWNER key does not stop OwnerPreferred from falling back to TRANSFER, for a
+    // withdrawal to the payout address an enabled OWNER key would sign.
     let disabled_owner = identity_with_keys(&[Purpose::OWNER, Purpose::TRANSFER], &[0]);
     let signer = Arc::new(RecordingSigner::default());
     assert_eq!(
-        signed_with(withdrawal(&disabled_owner, &signer, OwnerPreferred).await),
+        signed_with(withdrawal(&disabled_owner, &signer, None, OwnerPreferred).await),
+        1
+    );
+    assert_eq!(signer.asked(), vec![1]);
+}
+
+/// Platform refuses an OWNER key's signature of a withdrawal to a chosen address
+/// (`validate_withdrawal_output_script`), so the automatic choice offers an OWNER key only for a
+/// withdrawal to the payout address, and a TRANSFER key passed over does not fall back to one.
+#[tokio::test]
+async fn should_offer_an_owner_key_only_for_a_withdrawal_to_the_payout_address() {
+    use PreferredKeyPurposeForSigningWithdrawal::*;
+    // TRANSFER key 0 disabled, OWNER key 1 enabled.
+    let identity = identity_with_keys(&[Purpose::TRANSFER, Purpose::OWNER], &[0]);
+    // The preference is not `Copy`: each withdrawal gets its own.
+    for label in ["TransferPreferred", "Any", "OwnerOnly"] {
+        let preferred = || match label {
+            "TransferPreferred" => TransferPreferred,
+            "Any" => Any,
+            _ => OwnerOnly,
+        };
+        let signer = Arc::new(RecordingSigner::default());
+        let to_address = withdrawal(&identity, &signer, chosen_address(), preferred()).await;
+        assert!(
+            matches!(
+                to_address,
+                Err(ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(_))
+            ),
+            "{label}: {to_address:?}"
+        );
+        assert!(signer.asked().is_empty(), "{label}: nothing was signed");
+
+        let to_payout = withdrawal(&identity, &signer, None, preferred()).await;
+        assert_eq!(signed_with(to_payout), 1, "{label}");
+        assert_eq!(signer.asked(), vec![1], "{label}");
+    }
+
+    // OwnerPreferred to a chosen address takes the TRANSFER key over the OWNER one.
+    let identity = identity_with_keys(&[Purpose::OWNER, Purpose::TRANSFER], &[]);
+    let signer = Arc::new(RecordingSigner::default());
+    assert_eq!(
+        signed_with(withdrawal(&identity, &signer, chosen_address(), OwnerPreferred).await),
         1
     );
     assert_eq!(signer.asked(), vec![1]);
@@ -212,7 +260,15 @@ async fn should_refuse_a_credit_transition_whose_only_key_is_disabled_without_as
         withdrawal(
             &identity,
             &signer,
+            chosen_address(),
             PreferredKeyPurposeForSigningWithdrawal::TransferOnly,
+        )
+        .await,
+        withdrawal(
+            &identity_with_keys(&[Purpose::OWNER], &[0]),
+            &signer,
+            None,
+            PreferredKeyPurposeForSigningWithdrawal::OwnerOnly,
         )
         .await,
     ] {
