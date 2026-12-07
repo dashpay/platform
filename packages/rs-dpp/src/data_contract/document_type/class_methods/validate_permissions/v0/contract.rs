@@ -107,9 +107,11 @@ pub(in crate::data_contract::document_type::class_methods::validate_permissions)
     )
     .map_err(consensus_or_protocol_data_contract_error)?;
     // The contract's `$defs` as its types are built from them: its typed definitions for a
-    // contract built from them, held once for the pass, its schemas otherwise
+    // contract built from them, held once for the pass, its schemas otherwise. Only the check
+    // of each role's sources reads them, so a contract compiling no role holds none
     let held = definitions
         .and_then(|definitions| definitions.definitions)
+        .filter(|_| !compiled_roles.is_empty())
         .map(|definitions| HeldSchemaDefinitions::new(SchemaDefinitions::V0(definitions.clone())));
     let source_definitions = match (&held, definitions) {
         (Some(held), _) => ContractSchemaDefinitions::Definitions(held),
