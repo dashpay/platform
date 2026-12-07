@@ -1,6 +1,3 @@
-#[cfg(feature = "validation")]
-pub(crate) use json_schema_validator::JsonSchemaValidator;
-
 pub use validation_result::{
     ConsensusValidationResult, SimpleConsensusValidationResult, SimpleValidationResult,
     ValidationResult,
@@ -10,12 +7,8 @@ pub use validation_result::{
 use crate::version::PlatformVersion;
 #[cfg(feature = "validation")]
 use crate::ProtocolError;
-#[cfg(feature = "validation")]
-pub(crate) mod byte_array_keyword;
-#[cfg(feature = "validation")]
-pub mod json_schema_validator;
-#[cfg(feature = "validation")]
-pub(crate) mod meta_validators;
+#[cfg(all(test, feature = "validation"))]
+pub(crate) mod crate_reference;
 pub mod operations;
 mod validation_result;
 

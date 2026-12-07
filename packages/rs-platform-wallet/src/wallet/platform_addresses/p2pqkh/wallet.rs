@@ -95,6 +95,9 @@ impl PlatformAddressWallet {
     ///   address this wallet holds. Nothing is asked of the network then.
     /// - The SDK's error when a lookup fails. What earlier lookups of the call returned
     ///   stays recorded.
+    /// - [`PlatformWalletError::WalletNotFound`] when the wallet was removed, or is being
+    ///   removed, by the time an answer arrived. Nothing of that answer was recorded or
+    ///   stored.
     /// - [`PlatformWalletError::Persistence`] when an answer was recorded in the wallet but
     ///   could not be stored. The wallet holds it until it restarts; call again once the
     ///   store takes writes.
@@ -125,17 +128,21 @@ impl PlatformAddressWallet {
                 .collect();
             let (address_infos, metadata) =
                 AddressInfo::fetch_many_with_metadata(self.sdk.as_ref(), batch, None).await?;
-            // Their rows are written whatever the answer changes in the book. Marked only
-            // now that there is an answer: a lookup that fails records nothing, and leaves
-            // no address reported as awaiting storage.
-            self.await_storage_of(looked_up);
+            // Their rows are written whatever the answer changes in the book. The
+            // reconciliation marks them, once it knows the wallet is still registered: a
+            // lookup that fails, or a wallet that is gone, records nothing and leaves no
+            // address reported as awaiting storage.
+            // A wallet removed while the lookup was on its way recorded and
+            // stored nothing: that is not a store that failed.
             let (changeset, persisted) = self
-                .reconcile_address_infos_with_persistence(
+                .try_reconcile_address_infos(
                     &address_infos,
                     metadata.height,
                     "refresh of P2PQKH addresses",
+                    &looked_up,
                 )
-                .await;
+                .await
+                .map_err(|_| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
             recorded.merge(changeset);
             stored &= persisted;
         }
@@ -281,9 +288,13 @@ impl PlatformAddressWallet {
                 .collect(),
             ..Default::default()
         };
-        self.persister
-            .store_durably(changeset.into())
+        // For the wallet that is registered under the id now, and no other: the lock is
+        // held from the check through the store (`PlatformAddressWallet::is_registered`).
+        let wm = self.wallet_manager.read().await;
+        self.store_registered(&wm, |persister| persister.store_durably(changeset.into()))
+            .map_err(|_| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?
             .map_err(|not_durable| self.persister.classify_not_durable(not_durable))?;
+        drop(wm);
 
         let mut book = self.p2pqkh_book_mut();
         for record in &records {

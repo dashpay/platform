@@ -1322,7 +1322,7 @@ pub(crate) fn platform_address_wallet_in(
         Arc::new(SpvBroadcaster::new(spv)),
         persister.clone(),
     ));
-    PlatformAddressWallet::new(sdk, wallet_manager, wallet_id, asset_locks, persister)
+    PlatformAddressWallet::new_unbound(sdk, wallet_manager, wallet_id, asset_locks, persister)
 }
 
 /// An unpinned testnet mock SDK still at its starting protocol version (14), as an SDK is

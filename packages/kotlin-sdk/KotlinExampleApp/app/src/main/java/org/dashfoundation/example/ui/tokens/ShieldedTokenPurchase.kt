@@ -14,7 +14,7 @@ import kotlinx.coroutines.CancellationException
 import org.dashfoundation.dashsdk.wallet.ShieldedTokenPurchaseAvailability
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
-import org.dashfoundation.example.ui.wallet.shieldedOperationMayHaveGoneThrough
+import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 
 // Paying for a direct purchase from the shielded pool (transition type 28):
 // the pieces `PurchaseForm` adds for it. Port of the shielded half of
@@ -114,7 +114,7 @@ internal const val SHIELDED_PURCHASE_MAY_HAVE_GONE_THROUGH =
 /**
  * Run [purchase] and return what to tell the buyer. A purchase that returns
  * is submitted; one that fails with an error Rust marks as possibly sent
- * ([shieldedOperationMayHaveGoneThrough]) is reported the same careful way;
+ * ([paymentMayHaveGoneThrough]) is reported the same careful way;
  * any other error means nothing was sent and is rethrown for the form's
  * error dialog. ← Swift `submitShielded`.
  */
@@ -125,7 +125,7 @@ internal suspend fun shieldedPurchaseOutcomeMessage(purchase: suspend () -> Unit
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        if (shieldedOperationMayHaveGoneThrough(e)) SHIELDED_PURCHASE_MAY_HAVE_GONE_THROUGH else throw e
+        if (paymentMayHaveGoneThrough(e)) SHIELDED_PURCHASE_MAY_HAVE_GONE_THROUGH else throw e
     }
 
 /**
