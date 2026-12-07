@@ -881,6 +881,42 @@ mod signing_key_tests {
         }
     }
 
+    /// A key bound to the DashPay contract or to its `contactInfo` type signs a `contactInfo`
+    /// write; a key bound to another contract, or to another DashPay type, does not.
+    #[test]
+    fn should_select_a_bound_key_only_when_its_bounds_cover_dashpay_contact_info() {
+        use super::super::key_selection::tests::bound_key;
+        use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
+
+        let dashpay_id = dashpay().id();
+        let other_contract = Identifier::from([0x0E; 32]);
+        let bound_to = |bounds: ContractBounds| {
+            identity(vec![bound_key(1, SecurityLevel::HIGH, Some(bounds))])
+        };
+        for covering in [
+            ContractBounds::SingleContract { id: dashpay_id },
+            ContractBounds::SingleContractDocumentType {
+                id: dashpay_id,
+                document_type_name: "contactInfo".to_string(),
+            },
+        ] {
+            assert_eq!(pick(&bound_to(covering.clone())), Some(1), "{covering:?}");
+        }
+        for elsewhere in [
+            ContractBounds::SingleContract { id: other_contract },
+            ContractBounds::SingleContractDocumentType {
+                id: other_contract,
+                document_type_name: "contactInfo".to_string(),
+            },
+            ContractBounds::SingleContractDocumentType {
+                id: dashpay_id,
+                document_type_name: "profile".to_string(),
+            },
+        ] {
+            assert_eq!(pick(&bound_to(elsewhere.clone())), None, "{elsewhere:?}");
+        }
+    }
+
     #[test]
     fn should_select_the_high_hash160_key_of_an_all_hash160_authentication_layout() {
         let subject = identity(vec![
