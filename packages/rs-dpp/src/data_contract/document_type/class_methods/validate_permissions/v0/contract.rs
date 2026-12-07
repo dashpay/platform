@@ -33,10 +33,10 @@ use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use crate::data_contract::document_type::class_methods::compile_role::{
     compile_role, is_role_name, role_target_refusal,
 };
+use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::class_methods::try_from_schema::v5::may_be_absent;
 use crate::data_contract::document_type::class_methods::try_from_schema::{
-    validate_property_constraint_aggregates_with, AggregateKeyGrammar, AggregateRules,
-    ContractDefinitions, AGGREGATE_KEY_GRAMMAR_V0, AGGREGATE_KEY_GRAMMAR_V1,
+    validate_property_constraint_aggregates, AggregateRules, ContractDefinitions,
 };
 use crate::data_contract::document_type::class_methods::validate_permissions::role_leaves::{
     role_source_error, role_where_referenced_side_error,
@@ -62,10 +62,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Each role `config` declares, compiled ([`compile_role`]), or the refusal of its declaration.
 /// The outer error is an internal one, a table that compiles no role.
-pub(in crate::data_contract::document_type::class_methods::validate_permissions) type CompiledRoles =
-    BTreeMap<String, Result<RoleTarget, String>>;
+type CompiledRoles = BTreeMap<String, Result<RoleTarget, String>>;
 
-pub(in crate::data_contract::document_type::class_methods::validate_permissions) fn compiled_roles(
+fn compiled_roles(
     config: &DataContractConfig,
     platform_version: &PlatformVersion,
 ) -> Result<CompiledRoles, ProtocolError> {
@@ -82,27 +81,52 @@ pub(in crate::data_contract::document_type::class_methods::validate_permissions)
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Generation 0 of the contract-wide permission checks: the roles `config` declares, compiled;
+/// the totals the `when` of each rule reads, as a rule of the type reads them; then the roles
+/// and rules across the contract ([`validate_roles_and_rules`]).
 pub(in crate::data_contract::document_type::class_methods::validate_permissions) fn validate_contract_permissions_v0(
+    document_types: &BTreeMap<String, DocumentType>,
+    config: &DataContractConfig,
+    data_contract_id: Identifier,
+    data_contract_system_version: u16,
+    schema_defs: Option<&BTreeMap<String, Value>>,
+    definitions: Option<ContractDefinitions<'_>>,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    let compiled_roles = compiled_roles(config, platform_version)?;
+    // A `when` reads its totals as a rule of the type does, one granting a create judging
+    // that write
+    validate_property_constraint_aggregates(
+        document_types,
+        schema_defs,
+        definitions,
+        &permission_aggregate_rules,
+        platform_version,
+    )
+    .map_err(consensus_or_protocol_data_contract_error)?;
+    validate_roles_and_rules(
+        document_types,
+        config,
+        &compiled_roles,
+        data_contract_id,
+        data_contract_system_version,
+        schema_defs,
+        platform_version,
+    )
+    .map_err(consensus_or_protocol_data_contract_error)
+}
+
+/// The checks of the roles and rules across the contract, its roles compiled
+/// (`compiled_roles`).
+fn validate_roles_and_rules(
     document_types: &BTreeMap<String, DocumentType>,
     config: &DataContractConfig,
     compiled_roles: &CompiledRoles,
     data_contract_id: Identifier,
     data_contract_system_version: u16,
     schema_defs: Option<&BTreeMap<String, Value>>,
-    definitions: Option<ContractDefinitions<'_>>,
-    aggregate_grammar: &AggregateKeyGrammar,
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
-    // A `when` reads its totals as a rule of the type does, one granting a create judging
-    // that write
-    validate_property_constraint_aggregates_with(
-        document_types,
-        schema_defs,
-        definitions,
-        aggregate_grammar,
-        &permission_aggregate_rules,
-    )?;
     let limits = &platform_version.system_limits;
     let structure = |message: String| DataContractError::InvalidContractStructure(message);
     let mut budget = StepBudget::new(limits.max_role_classification_steps);
@@ -281,30 +305,6 @@ fn role_expression_error(
         }
     }
     None
-}
-
-/// The keys and values a `countOf` or `sumOf` of a permission condition may name and bind:
-/// those of the `parse_property_constraints` version that parsed it. An unknown version is a
-/// mis-built table, an internal error: the type's own rules, judged first with the same
-/// version, would have met it already.
-pub(in crate::data_contract::document_type::class_methods::validate_permissions) fn permission_aggregate_grammar(
-    platform_version: &PlatformVersion,
-) -> Result<&'static AggregateKeyGrammar, ProtocolError> {
-    match platform_version
-        .dpp
-        .contract_versions
-        .document_type_versions
-        .schema
-        .parse_property_constraints
-    {
-        None | Some(0) => Ok(&AGGREGATE_KEY_GRAMMAR_V0),
-        Some(1) => Ok(&AGGREGATE_KEY_GRAMMAR_V1),
-        Some(version) => Err(ProtocolError::UnknownVersionMismatch {
-            method: "validate_contract_permissions (parse_property_constraints)".to_string(),
-            known_versions: vec![0, 1],
-            received: version,
-        }),
-    }
 }
 
 /// The `when` of each permission rule of `declaring`, as a rule an aggregate check reads: a

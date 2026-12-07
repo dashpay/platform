@@ -6184,6 +6184,9 @@ impl AggregateKeyKind {
 /// count or sum tree does not keep. Registration only: the index and property
 /// settings it relies on do not change on a contract update. `schema_defs`,
 /// the contract's `$defs`, resolves a filter key declared through a `$ref`.
+/// `rules_of` reads the rules of each document type to check: the contract's
+/// build passes [`own_aggregate_rules`], the type's own `propertyConstraints`
+/// and `deleteConstraints`, and the permission checks the `when` of each rule.
 ///
 /// Versioned on `parse_property_constraints`, the version that parsed the rules:
 /// 1 (protocol version 15) also admits a byte array key bound to a byte array
@@ -6195,6 +6198,7 @@ pub(in crate::data_contract::document_type::class_methods) fn validate_property_
     document_types: &BTreeMap<String, DocumentType>,
     schema_defs: Option<&BTreeMap<String, Value>>,
     typed: Option<ContractDefinitions<'_>>,
+    rules_of: &dyn for<'d> Fn(&'d DocumentType) -> AggregateRules<'d>,
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
     match platform_version
@@ -6209,14 +6213,14 @@ pub(in crate::data_contract::document_type::class_methods) fn validate_property_
             schema_defs,
             typed,
             &AGGREGATE_KEY_GRAMMAR_V0,
-            &own_aggregate_rules,
+            rules_of,
         ),
         Some(1) => validate_property_constraint_aggregates_with(
             document_types,
             schema_defs,
             typed,
             &AGGREGATE_KEY_GRAMMAR_V1,
-            &own_aggregate_rules,
+            rules_of,
         ),
         Some(version) => Err(DataContractError::Unsupported(format!(
             "parse_property_constraints version {version} is not supported"
@@ -6227,7 +6231,7 @@ pub(in crate::data_contract::document_type::class_methods) fn validate_property_
 /// The keys a `countOf` or `sumOf` filter may name, and the values it may bind them to, under
 /// one version of `parse_property_constraints`: `kind_of` says how a property compares as
 /// either, and `keys` and `values` say in a refusal what they may be.
-pub(super) struct AggregateKeyGrammar {
+struct AggregateKeyGrammar {
     kind_of: fn(&DocumentPropertyType) -> Option<AggregateKeyKind>,
     keys: &'static str,
     values: &'static str,
@@ -6239,7 +6243,7 @@ const AGGREGATE_ELEMENTS: &str = "an \"in\" names a typed array of the document 
                                   are integers, strings or identifiers";
 
 /// `parse_property_constraints` 0: integer, string and identifier keys.
-pub(super) const AGGREGATE_KEY_GRAMMAR_V0: AggregateKeyGrammar = AggregateKeyGrammar {
+const AGGREGATE_KEY_GRAMMAR_V0: AggregateKeyGrammar = AggregateKeyGrammar {
     kind_of: AggregateKeyKind::of,
     keys: "a key is an integer, string or identifier property, or $ownerId",
     values: "a value matched is an integer, string or identifier property, $ownerId, $id, an \
@@ -6248,7 +6252,7 @@ pub(super) const AGGREGATE_KEY_GRAMMAR_V0: AggregateKeyGrammar = AggregateKeyGra
 
 /// `parse_property_constraints` 1 (protocol version 15): byte array keys too, each bound to a
 /// byte array property of the document.
-pub(super) const AGGREGATE_KEY_GRAMMAR_V1: AggregateKeyGrammar = AggregateKeyGrammar {
+const AGGREGATE_KEY_GRAMMAR_V1: AggregateKeyGrammar = AggregateKeyGrammar {
     kind_of: AggregateKeyKind::of_admitting_byte_arrays,
     keys: "a key is an integer, string, identifier or byte array property, or $ownerId",
     values: "a value matched is an integer, string, identifier or byte array property, \
@@ -6257,12 +6261,14 @@ pub(super) const AGGREGATE_KEY_GRAMMAR_V1: AggregateKeyGrammar = AggregateKeyGra
 
 /// The rules of a document type an aggregate check reads: each with the keyword declaring it,
 /// whether it judges writes, and its name and condition.
-pub(super) type AggregateRules<'d> =
+pub(in crate::data_contract::document_type::class_methods) type AggregateRules<'d> =
     Vec<(&'static str, bool, (&'d String, &'d PropertyConstraint))>;
 
 /// The rules a document type declares itself: its `propertyConstraints`, which judge writes,
 /// and its `deleteConstraints`.
-fn own_aggregate_rules(declaring: &DocumentType) -> AggregateRules<'_> {
+pub(in crate::data_contract::document_type::class_methods) fn own_aggregate_rules(
+    declaring: &DocumentType,
+) -> AggregateRules<'_> {
     // A delete rule judges a total as it stands at the delete, which a document
     // a contest awarded is in like any other, so it may total a contested type's
     // own documents
@@ -6281,7 +6287,7 @@ fn own_aggregate_rules(declaring: &DocumentType) -> AggregateRules<'_> {
 
 /// [`validate_property_constraint_aggregates`] with the keys and values `grammar` admits, over
 /// the rules `rules_of` reads of each document type.
-pub(super) fn validate_property_constraint_aggregates_with(
+fn validate_property_constraint_aggregates_with(
     document_types: &BTreeMap<String, DocumentType>,
     schema_defs: Option<&BTreeMap<String, Value>>,
     typed: Option<ContractDefinitions<'_>>,

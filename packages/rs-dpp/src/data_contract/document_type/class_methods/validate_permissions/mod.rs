@@ -88,21 +88,15 @@ pub(in crate::data_contract) fn validate_contract_permissions(
         .validate_permissions
     {
         None => Ok(()),
-        Some(0) => {
-            let compiled_roles = v0::contract::compiled_roles(config, platform_version)?;
-            v0::contract::validate_contract_permissions_v0(
-                document_types,
-                config,
-                &compiled_roles,
-                data_contract_id,
-                data_contract_system_version,
-                schema_defs,
-                definitions,
-                v0::contract::permission_aggregate_grammar(platform_version)?,
-                platform_version,
-            )
-            .map_err(consensus_or_protocol_data_contract_error)
-        }
+        Some(0) => v0::contract::validate_contract_permissions_v0(
+            document_types,
+            config,
+            data_contract_id,
+            data_contract_system_version,
+            schema_defs,
+            definitions,
+            platform_version,
+        ),
         // Only a mis-built table selects an unknown generation: an internal error
         Some(version) => Err(ProtocolError::UnknownVersionMismatch {
             method: "validate_contract_permissions".to_string(),
