@@ -16,11 +16,11 @@ jobs:
       CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
       # No DWARF in the test modules. With it, wasm-sdk's test module is about
       # 920 MB, 740 MB of it DWARF, and wasm-bindgen-test-runner parses and
-      # rewrites the DWARF too: it peaked at about 18 GB, past the runner's
-      # 16 GB, and a runner short of memory stops answering, so the job ran
-      # into its time limit and GitHub kept no log. Without DWARF it peaks at
-      # about 8 GB. Node shows wasm stack traces from the name section, which
-      # stays, so the tests lose nothing they print.
+      # rewrites the DWARF too: on this runner it peaked at 15 GB of the
+      # 15.7 GB there is, deep in swap, and a runner short of memory stops
+      # answering, so the job ran into its time limit and GitHub kept no log.
+      # Without DWARF it peaks at 5.6 GB. Node shows wasm stack traces from
+      # the name section, which stays, so the tests lose nothing they print.
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - name: Check out repo
