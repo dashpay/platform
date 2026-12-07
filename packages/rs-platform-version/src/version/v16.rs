@@ -345,7 +345,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       `DASH_PLATFORM_P2PQKH`, of the number of a key type as one byte followed by a public
 ///       key of that type. The key type is `ML_DSA_65`, `SLH_DSA_SHA2_128S` or
 ///       `ML_DSA_65_ECDSA_P384` (note 16); no other is taken, an `ECDSA_P384` key by itself
-///       included.
+///       and an `ML_DSA_44` key (note 17) included.
 ///       The address is stored under type byte 2 and its hash, 33 bytes, and is written
 ///       `dash1q…` (bech32m type byte 0).
 ///     - `AddressWitness::P2pqkh` carries the key type, the public key, a signature and a flag
@@ -483,7 +483,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       ENCRYPTION or DECRYPTION, which DashPay contact requests use for their key exchange
 ///       until a post-quantum one replaces it.
 ///     - A new identity's master key is therefore of a post-quantum type: ML_DSA_65,
-///       SLH_DSA_SHA2_128S, ML_DSA_65_HASH256 or ML_DSA_65_ECDSA_P384 (note 16).
+///       SLH_DSA_SHA2_128S, ML_DSA_65_HASH256, ML_DSA_65_ECDSA_P384 (note 16) or ML_DSA_44
+///       (note 17).
 ///     - Keys the system writes are not in a transition and are not checked: the keys of
 ///       masternode identities, which follow Core's masternode list (BLS12_381, ECDSA_HASH160,
 ///       EDDSA_25519_HASH160), and the identities of a devnet's genesis test data.
@@ -520,6 +521,34 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       the hash of one, and a `P2pqsh` set may hold one. There it signs under the context
 ///       string of the witness and not under the empty one, so a signature made for an
 ///       identity is not a witness, and its switch gates the spend.
+///
+/// 17. **ML_DSA_44 identity keys**: the smaller parameter set of the ML-DSA scheme of FIPS 204
+///     exists from this version (`ML_DSA_44_KEY_INITIAL_PROTOCOL_VERSION`), beside ML_DSA_65
+///     (note 4): security category 2 where ML-DSA-65 is at category 3, with a 1,312 byte key
+///     and a 2,420 byte signature against 1,952 and 3,309. Like note 4 it names no table of
+///     its own: the key type is refused while a transition is decoded before this version.
+///     - `KeyType::ML_DSA_44` is 12, which is also the branch of the hardened tree a wallet
+///       derives the key under. Its data is the 1,312 byte public key, stored whole; key
+///       structure validation 1 refuses data of another size
+///       (`InvalidIdentityPublicKeyDataError`, 10511). It belongs to one identity, is found by
+///       `RIPEMD160(SHA256(data))` and is added with a proof of possession.
+///     - A signature is 2,420 bytes over the signable bytes themselves, with the empty context
+///       string, as for ML_DSA_65. The private key is the 32 byte seed; one seed gives a key
+///       pair of each parameter set, two different keys, and a signature by one is not a
+///       signature by the other. A proof of possession that does not verify is
+///       `BasicMLDSA44Error` (20023, a new error appended to `SignatureError`); a transition
+///       signature that does not is `InvalidStateTransitionSignatureError` (20002), unpaid.
+///     - It is a post-quantum key and is allowed wherever an ML_DSA_65 key is: every purpose
+///       and security level a key that signs may have, a MASTER key and a VOTING key included;
+///       not ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`,
+///       10540). Key structure validation 2 (note 15) allows it.
+///     - Checking one signature costs `verify_signature_ml_dsa_44`, 60,000 credits, a new
+///       entry of the signature fee table that no earlier version reads: a check takes about
+///       0.58 times the processor time of an ML_DSA_65 check.
+///     - The key type has its own emergency switch, `KeyTypeMlDsa44`, id 16 (note 2); the
+///       switch of ML_DSA_65 does not reach it.
+///     - It is not a key type of platform addresses (note 12): a `P2pqkh` address and a
+///       `P2pqsh` set take an ML-DSA key of the ML-DSA-65 parameter set only.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5)

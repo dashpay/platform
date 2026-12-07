@@ -16,6 +16,7 @@ use dpp::state_transition::errors::InvalidIdentityPublicKeyTypeError;
 use dpp::util::ecdsa::random_secret_key;
 use dpp::util::ecdsa_p384;
 use dpp::util::hash::ripemd160_sha256;
+use dpp::util::ml_dsa_44;
 use dpp::util::ml_dsa_65;
 use dpp::util::ml_dsa_65_ecdsa_p384;
 use dpp::util::slh_dsa_sha2_128s;
@@ -310,6 +311,11 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
                     .map(Into::into)
                     .map_err(|e| ProtocolError::Generic(e.to_string()))
             }
+            KeyType::ML_DSA_44 => {
+                ml_dsa_44::sign(data, private_key_of_32_bytes.ok_or_else(wrong_size)?)
+                    .map(Into::into)
+                    .map_err(|e| ProtocolError::Generic(e.to_string()))
+            }
             KeyType::SLH_DSA_SHA2_128S => {
                 slh_dsa_sha2_128s::sign(data, private_key_of_32_bytes.ok_or_else(wrong_size)?)
                     .map(Into::into)
@@ -382,6 +388,12 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
             }
             KeyType::BLS12_381 => {
                 // BLS keys are not supported for address witnesses
+                Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
+                    InvalidIdentityPublicKeyTypeError::new(key.key_type()),
+                ))
+            }
+            KeyType::ML_DSA_44 => {
+                // An address takes no ML-DSA-44 key
                 Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
                     InvalidIdentityPublicKeyTypeError::new(key.key_type()),
                 ))

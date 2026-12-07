@@ -35,6 +35,7 @@ pub fn identity_key_derivation(key_type: KeyType) -> Option<IdentityKeyDerivatio
         KeyType::ML_DSA_65
         | KeyType::SLH_DSA_SHA2_128S
         | KeyType::ML_DSA_65_HASH256
+        | KeyType::ML_DSA_44
         | KeyType::BLS12_381
         | KeyType::BIP13_SCRIPT_HASH
         | KeyType::ML_KEM_768

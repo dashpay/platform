@@ -963,6 +963,13 @@ mod tests {
                 0,
                 "3f16dc6a80366e55bfa8e21a87c9da00a2954eb05ee2059c5af8884904196f13",
             ),
+            (
+                Network::Mainnet,
+                KeyType::ML_DSA_44,
+                0,
+                0,
+                "eeebfe568a0e12facfe364ef6da072a4b2d40db9ee546d67a1471eea05cbf155",
+            ),
         ] {
             let derived =
                 derive_identity_key_from_seed(&seed, network, key_type, identity_index, key_index)

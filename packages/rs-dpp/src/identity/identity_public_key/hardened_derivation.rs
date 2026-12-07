@@ -24,6 +24,7 @@ impl KeyType {
             KeyType::ML_DSA_65 => Some(HardenedKeyType::MlDsa65),
             KeyType::SLH_DSA_SHA2_128S => Some(HardenedKeyType::SlhDsaSha2128s),
             KeyType::ML_DSA_65_HASH256 => Some(HardenedKeyType::MlDsa65Hash256),
+            KeyType::ML_DSA_44 => Some(HardenedKeyType::MlDsa44),
             KeyType::ECDSA_SECP256K1
             | KeyType::BLS12_381
             | KeyType::ECDSA_HASH160
@@ -136,6 +137,14 @@ mod tests {
                 0,
                 "m/9'/5'/5'/0'/9'/0'/0'",
                 "3f16dc6a80366e55bfa8e21a87c9da00a2954eb05ee2059c5af8884904196f13",
+            ),
+            (
+                Network::Mainnet,
+                KeyType::ML_DSA_44,
+                0,
+                0,
+                "m/9'/5'/5'/0'/12'/0'/0'",
+                "eeebfe568a0e12facfe364ef6da072a4b2d40db9ee546d67a1471eea05cbf155",
             ),
         ] {
             let key_path = hardened_identity_key_path(network, key_type, identity_index, key_index)

@@ -498,6 +498,19 @@ fn should_refuse_a_signing_key_type_that_does_not_exist_at_the_version_priced() 
     document_create_cost(&contract, note, &document, &assumptions, latest)
         .expect("an ECDSA_P384 signature is priced from protocol version 16");
 
+    // An ML_DSA_44 key exists from the same version, and its signature is priced below an
+    // ML_DSA_65 key's, by the difference of their two entries of the signature fee table.
+    let mut assumptions = CostAssumptions::new(version_15);
+    assumptions.signature_key_type = KeyType::ML_DSA_44;
+    assert!(matches!(
+        document_create_cost(&contract, note, &document, &assumptions, version_15),
+        Err(Error::Drive(DriveError::InvalidInput(message))) if message.contains("ML_DSA_44")
+    ));
+    let mut assumptions = CostAssumptions::new(latest);
+    assumptions.signature_key_type = KeyType::ML_DSA_44;
+    document_create_cost(&contract, note, &document, &assumptions, latest)
+        .expect("an ML_DSA_44 signature is priced from protocol version 16");
+
     // A key type every version has is priced at 15 as before.
     document_create_cost(
         &contract,
