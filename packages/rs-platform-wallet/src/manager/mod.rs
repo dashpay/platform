@@ -1350,8 +1350,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// would leave sibling wallets' in-memory watermarks to
     /// re-populate the deleted rows on the next sync.
     ///
-    /// Each wallet's store is told of its reset, durably, before anything
-    /// of that wallet is cleared in memory
+    /// Each wallet's store is told of its reset, durably
     /// ([`PlatformAddressChangeSet::reset`](crate::PlatformAddressChangeSet::reset)),
     /// so a wallet opened again does not come back with what the reset
     /// dropped. The SQLite store applies it.
@@ -1370,8 +1369,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// or
     /// [`PersisterFlush`](crate::error::PlatformWalletError::PersisterFlush))
     /// when a wallet's store did not take the reset durably. That wallet
-    /// and the ones after it are unchanged in memory, the ones before it
-    /// are reset, and the call can be made again.
+    /// is cleared in memory all the same (its store may still write the
+    /// reset later, and memory must not stay ahead of it), the ones before
+    /// it are reset in both, the ones after it are untouched, and the call
+    /// is to be made again until it returns `Ok`.
     ///
     /// Quiesces the platform-address sync manager first so no in-flight
     /// pass can call `update_sync_state` and re-write the watermark (or

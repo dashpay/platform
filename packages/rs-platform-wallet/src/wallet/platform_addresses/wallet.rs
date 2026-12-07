@@ -738,9 +738,19 @@ impl PlatformAddressWallet {
     /// [`reset`](crate::PlatformAddressChangeSet::reset) is set, and the
     /// call waits until that is durable (stored and flushed, or committed
     /// in one step: `WalletPersister::store_durably`), so that a wallet
-    /// opened again does not come back with what the reset dropped. Only
-    /// then is anything cleared in memory: a reset that returns `Ok` is in
-    /// both.
+    /// opened again does not come back with what the reset dropped. A
+    /// reset that returns `Ok` is in the store and in memory.
+    ///
+    /// Memory is cleared whatever the store answered. A store that failed
+    /// to make the reset durable may still hold it in its write buffer and
+    /// write it with a later flush. Were memory left as it was, the next
+    /// pass would be an incremental one against the balances and the
+    /// cursor the wallet still held: it would store only what changed and
+    /// a new cursor, the buffered reset would land before them, and a
+    /// wallet opened again would miss every unchanged balance and resume
+    /// past the scan that restores them. With memory cleared the next pass
+    /// scans from the start against an empty baseline, so whatever it
+    /// stores after the reset is complete.
     ///
     /// A backend that does not apply the reset (the FFI callbacks do not
     /// carry it) takes the changeset and writes nothing for it. Such a
@@ -752,11 +762,10 @@ impl PlatformAddressWallet {
     /// The persister's failure, classed as for every durable store:
     /// [`PlatformWalletError::PersisterStore`] when the store refused the
     /// reset, [`PlatformWalletError::PersisterFlush`] when it could not be
-    /// made durable. Nothing was cleared in memory, and the call can be
-    /// made again. After a failed flush the reset may still be buffered and
-    /// reach the store with a later flush; the wallet then holds balances
-    /// its store no longer does until the reset is asked for again or a
-    /// restart scans from the start.
+    /// made durable. Memory was cleared all the same. The store may hold
+    /// the reset, hold it buffered, or have dropped it, so a wallet opened
+    /// again before the reset is asked for once more may come back with
+    /// what it dropped: ask again until it returns `Ok`.
     ///
     /// Does NOT route through [`apply_sync_state`] — that helper's
     /// all-None early-return guard is meant for persisted-state replay
@@ -782,17 +791,21 @@ impl PlatformAddressWallet {
             reset: true,
             ..Default::default()
         };
-        // Durable before anything is cleared: a store that only buffers
-        // would let the reset return and be lost with the process.
-        self.persister
+        // Asked for durably: a store that only buffers would let the reset
+        // return and be lost with the process.
+        let stored = self
+            .persister
             .store_durably(reset.into())
-            .map_err(|not_durable| self.persister.classify_not_durable(not_durable))?;
+            .map_err(|not_durable| self.persister.classify_not_durable(not_durable));
+        // Cleared whatever the store answered: a reset it failed to make
+        // durable may still be in its write buffer, and memory must not
+        // stay ahead of a reset that can land later (see the doc above).
         self.clear_platform_address_state(&mut wm);
         drop(wm);
         if let Some(provider) = guard.as_mut() {
             provider.reset_sync_state();
         }
-        Ok(())
+        stored
     }
 
     /// The reset of a replayed changeset

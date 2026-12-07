@@ -607,18 +607,34 @@ async fn should_forget_proven_states_on_a_reset_and_keep_the_addresses() {
     assert_eq!(platform.p2pqkh_balance().proven, 3);
 }
 
-/// A reset is made durable in the store before anything is cleared in memory, so a wallet
-/// opened again does not come back with what the reset dropped. A store that refuses it, or
-/// that takes it and cannot flush it, leaves the wallet as it was, and the reset can be asked
-/// for again.
+/// A reset is made durable in the store, so a wallet opened again does not come back with
+/// what the reset dropped. When the store refuses it, or takes it and cannot flush it, the
+/// call fails and memory is cleared all the same: the store may still write a reset it holds
+/// buffered, and a wallet that kept its balances and its sync cursor would then store only
+/// what changes on top of it. The reset is asked for again until the store has it.
 #[tokio::test]
-async fn should_tell_the_store_of_a_reset_and_clear_nothing_when_it_refuses() {
+async fn should_clear_memory_and_report_a_reset_the_store_did_not_take() {
     let (wallet, persister) = registered_wallet().await;
     let platform = wallet.platform();
     let address = platform.p2pqkh_addresses()[0].address();
-    platform
-        .reconcile_address_infos(&holds(address, 10, 0), 500, "test")
-        .await;
+    let funded = || async {
+        platform
+            .reconcile_address_infos(&holds(address, 10, 0), 500, "test")
+            .await;
+        platform.restore_sync_state(500, 1_700_000_000, 490).await;
+        assert_eq!(platform.p2pqkh_balance().proven, 10);
+        assert_eq!(platform.sync_watermark().await, Some(490));
+    };
+    let cleared = || async {
+        assert_eq!(platform.p2pqkh_balance().proven, 0);
+        assert_eq!(platform.total_credits().await, 0);
+        assert_eq!(
+            platform.sync_watermark().await,
+            None,
+            "the next pass scans from the start"
+        );
+    };
+    funded().await;
     assert_eq!(persister.resets.load(Ordering::SeqCst), 0);
 
     persister.refuse_stores(true);
@@ -627,20 +643,20 @@ async fn should_tell_the_store_of_a_reset_and_clear_nothing_when_it_refuses() {
         matches!(refused, Err(PlatformWalletError::PersisterStore(_))),
         "{refused:?}"
     );
-    assert_eq!(platform.p2pqkh_balance().proven, 10, "nothing was cleared");
-    assert_eq!(platform.total_credits().await, 10);
+    cleared().await;
 
     // Stored and not flushed is not durable: a store that only buffers would lose the reset
-    // with the process.
+    // with the process, or write it later.
     persister.refuse_stores(false);
+    funded().await;
+    persister.take();
     persister.refuse_flushes(true);
     let not_flushed = platform.reset_sync_state().await;
     assert!(
         matches!(not_flushed, Err(PlatformWalletError::PersisterFlush(_))),
         "{not_flushed:?}"
     );
-    assert_eq!(platform.p2pqkh_balance().proven, 10, "nothing was cleared");
-    assert_eq!(platform.total_credits().await, 10);
+    cleared().await;
     assert_eq!(persister.resets.load(Ordering::SeqCst), 1);
 
     persister.refuse_flushes(false);
@@ -649,8 +665,7 @@ async fn should_tell_the_store_of_a_reset_and_clear_nothing_when_it_refuses() {
         .await
         .expect("the store takes it");
     assert_eq!(persister.resets.load(Ordering::SeqCst), 2);
-    assert_eq!(platform.p2pqkh_balance().proven, 0);
-    assert_eq!(platform.total_credits().await, 0);
+    cleared().await;
 }
 
 /// A replayed changeset that carries a reset clears what the wallet holds before the rest of
