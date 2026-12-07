@@ -53,6 +53,10 @@ describe('migrateConfigFileFactory', () => {
         whitelist.splice(whitelist.indexOf(method), 1);
       };
 
+      if (semver.lt(release, '5.2.0-dev.1')) {
+        options.platform.drive.tenderdash.mempool.maxTxsBytes = 1073741824;
+      }
+
       if (semver.lt(release, '5.1.0-dev.1')) {
         removeFromWhitelist('protxinfo');
         options.core.docker.image = 'dashpay/dashd:23';
@@ -319,6 +323,27 @@ describe('migrateConfigFileFactory', () => {
         );
 
         expect(() => new Config(name, options), `migrated ${written} does not load`).to.not.throw();
+      }
+    }
+  });
+
+  it('should lower the mempool byte budget an earlier release wrote to the one this release ships', async () => {
+    const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
+    const defaults = createConfigFile().toObject().configs;
+
+    for (const [release, imageTag] of [['4.0.0', '4'], ['5.0.0-rc.2', null], ['5.1.1', null]]) {
+      const configFileData = getConfigFileDataWrittenBy(release, imageTag);
+      for (const options of Object.values(configFileData.configs)) {
+        expect(options.platform.drive.tenderdash.mempool.maxTxsBytes).to.equal(1073741824);
+      }
+
+      const migrated = migrateConfigFile(configFileData, release, version);
+
+      for (const [name, options] of Object.entries(migrated.configs)) {
+        expect(options.platform.drive.tenderdash.mempool).to.deep.equal(
+          defaults[name].platform.drive.tenderdash.mempool,
+          `${name} config ${release} wrote`,
+        );
       }
     }
   });
