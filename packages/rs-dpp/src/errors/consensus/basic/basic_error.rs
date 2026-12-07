@@ -19,9 +19,10 @@ use crate::consensus::basic::contract_moderation::{
 use crate::consensus::basic::data_contract::data_contract_max_depth_exceed_error::DataContractMaxDepthExceedError;
 use crate::consensus::basic::data_contract::{
     ContestedUniqueIndexOnMutableDocumentTypeError, ContestedUniqueIndexWithUniqueIndexError,
-    DataContractCompiledMaxSizeExceededError, DataContractHaveNewUniqueIndexError,
-    DataContractImmutablePropertiesUpdateError, DataContractInvalidIndexDefinitionUpdateError,
-    DataContractInvalidRequiredFieldsUpdateError, DataContractTokenConfigurationUpdateError,
+    DataContractCompiledMaxSizeExceededError, DataContractExpandedDefinitionsSizeExceededError,
+    DataContractHaveNewUniqueIndexError, DataContractImmutablePropertiesUpdateError,
+    DataContractInvalidIndexDefinitionUpdateError, DataContractInvalidRequiredFieldsUpdateError,
+    DataContractMaxSerializedSizeExceededError, DataContractTokenConfigurationUpdateError,
     DataContractUniqueIndicesChangedError, DecimalsOverLimitError, DuplicateIndexError,
     DuplicateIndexNameError, GroupExceedsMaxMembersError, GroupHasTooFewMembersError,
     GroupMemberHasPowerOfZeroError, GroupMemberHasPowerOverLimitError,
@@ -29,10 +30,11 @@ use crate::consensus::basic::data_contract::{
     GroupRequiredPowerIsInvalidError, GroupTotalPowerLessThanRequiredError,
     IncompatibleDataContractSchemaError, IncompatibleDocumentTypeSchemaError,
     IncompatibleRe2PatternError, InvalidCompoundIndexError, InvalidDataContractIdError,
-    InvalidDataContractVersionError, InvalidDocumentTypeNameError,
-    InvalidDocumentTypeRequiredSecurityLevelError, InvalidIndexPropertyTypeError,
-    InvalidIndexedPropertyConstraintError, InvalidKeywordCharacterError,
-    InvalidTokenBaseSupplyError, InvalidTokenDistributionFunctionDivideByZeroError,
+    InvalidDataContractVersionError, InvalidDocumentTypeDefinitionError,
+    InvalidDocumentTypeNameError, InvalidDocumentTypeRequiredSecurityLevelError,
+    InvalidIndexPropertyTypeError, InvalidIndexedPropertyConstraintError,
+    InvalidKeywordCharacterError, InvalidTokenBaseSupplyError,
+    InvalidTokenDistributionFunctionDivideByZeroError,
     InvalidTokenDistributionFunctionIncoherenceError,
     InvalidTokenDistributionFunctionInvalidParameterError,
     InvalidTokenDistributionFunctionInvalidParameterTupleError, InvalidTokenLanguageCodeError,
@@ -72,9 +74,11 @@ use crate::consensus::basic::document::{
     MissingDocumentTransitionActionError, MissingDocumentTransitionTypeError,
     MissingDocumentTypeError, MissingPositionsInDocumentTypePropertiesError, NonceOutOfBoundsError,
 };
+use crate::consensus::basic::identity::ClassicalIdentityPublicKeyNotAllowedError;
 use crate::consensus::basic::identity::ContractGroupBoundKeyNotAllowedInShieldedIdentityCreationError;
 use crate::consensus::basic::identity::IdentityKeyLimitsUpdateEmptyError;
 use crate::consensus::basic::identity::IdentityPublicKeyLimitsNotAllowedInShieldedIdentityCreationError;
+use crate::consensus::basic::identity::IdentityPublicKeyTypeNotAllowedForPurposeError;
 use crate::consensus::basic::identity::{
     DataContractBoundsNotPresentError, DisablingKeyIdAlsoBeingAddedInSameTransitionError,
     DuplicatedIdentityPublicKeyBasicError, DuplicatedIdentityPublicKeyIdBasicError,
@@ -104,12 +108,12 @@ use crate::consensus::basic::moderation_charter::{
     ModerationCharterMalformedFieldError, ModerationCharterRewardSplitNotOneHundredError,
 };
 use crate::consensus::basic::state_transition::{
-    FeeStrategyDuplicateError, FeeStrategyEmptyError, FeeStrategyIndexOutOfBoundsError,
-    FeeStrategyTooManyStepsError, InputBelowMinimumError, InputOutputBalanceMismatchError,
-    InputWitnessCountMismatchError, InputsNotLessThanOutputsError, InsufficientFundingAmountError,
-    InvalidRemainderOutputCountError, InvalidStateTransitionTypeError,
-    MissingStateTransitionTypeError, OutputAddressAlsoInputError, OutputBelowMinimumError,
-    OutputsNotGreaterThanInputsError, ShieldedEmptyProofError,
+    DeprecatedPlatformAddressTypeError, FeeStrategyDuplicateError, FeeStrategyEmptyError,
+    FeeStrategyIndexOutOfBoundsError, FeeStrategyTooManyStepsError, InputBelowMinimumError,
+    InputOutputBalanceMismatchError, InputWitnessCountMismatchError, InputsNotLessThanOutputsError,
+    InsufficientFundingAmountError, InvalidRemainderOutputCountError,
+    InvalidStateTransitionTypeError, MissingStateTransitionTypeError, OutputAddressAlsoInputError,
+    OutputBelowMinimumError, OutputsNotGreaterThanInputsError, ShieldedEmptyProofError,
     ShieldedEncryptedNoteSizeMismatchError, ShieldedImplicitFeeCapExceededError,
     ShieldedInvalidDenominationError, ShieldedInvalidValueBalanceError, ShieldedNoActionsError,
     ShieldedTooManyActionsError, ShieldedZeroAnchorError, StateTransitionMaxSizeExceededError,
@@ -903,6 +907,37 @@ pub enum BasicError {
 
     #[error(transparent)]
     DuplicatePrivateDocumentEntryError(DuplicatePrivateDocumentEntryError),
+
+    // A key registered for a purpose its key type cannot serve (protocol version 16).
+    #[error(transparent)]
+    IdentityPublicKeyTypeNotAllowedForPurposeError(IdentityPublicKeyTypeNotAllowedForPurposeError),
+
+    // A document type's typed definition that breaks a rule of registration (protocol
+    // version 16).
+    #[error(transparent)]
+    InvalidDocumentTypeDefinitionError(InvalidDocumentTypeDefinitionError),
+
+    // A contract over the size Drive stores a contract at, measured in schema form, which a
+    // transition carrying typed definitions can reach (protocol version 16).
+    #[error(transparent)]
+    DataContractMaxSerializedSizeExceededError(DataContractMaxSerializedSizeExceededError),
+
+    // A contract whose document types expand past the most a contract's may, every reference
+    // to one of its definitions written out (protocol version 16).
+    #[error(transparent)]
+    DataContractExpandedDefinitionsSizeExceededError(
+        DataContractExpandedDefinitionsSizeExceededError,
+    ),
+
+    // A transition crediting a platform address of a type that may no longer receive credits,
+    // P2PKH or P2SH (protocol version 16).
+    #[error(transparent)]
+    DeprecatedPlatformAddressTypeError(DeprecatedPlatformAddressTypeError),
+
+    // A key of a classical key type registered where its type is not allowed (protocol
+    // version 16).
+    #[error(transparent)]
+    ClassicalIdentityPublicKeyNotAllowedError(ClassicalIdentityPublicKeyNotAllowedError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -914,7 +949,9 @@ impl From<BasicError> for ConsensusError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::address_funds::PlatformAddress;
     use crate::consensus::basic::document::PropertyConstraintViolation;
+    use crate::identity::{KeyType, Purpose, SecurityLevel};
     use platform_value::Identifier;
 
     /// `BasicError` is bincode-encoded positionally, so a variant inserted anywhere but the tail
@@ -1168,6 +1205,66 @@ mod tests {
                 DuplicatePrivateDocumentEntryError::new(0, 3)
             )),
             213
+        );
+        // A key registered for a purpose its key type cannot serve (protocol version 16).
+        assert_eq!(
+            discriminant_of(BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(
+                IdentityPublicKeyTypeNotAllowedForPurposeError::new(
+                    1,
+                    KeyType::ML_DSA_65,
+                    Purpose::ENCRYPTION
+                )
+            )),
+            214
+        );
+        // A document type's typed definition that breaks a rule of registration (protocol
+        // version 16).
+        assert_eq!(
+            discriminant_of(BasicError::InvalidDocumentTypeDefinitionError(
+                InvalidDocumentTypeDefinitionError::new(
+                    "note".to_string(),
+                    "indices".to_string(),
+                    "reason".to_string()
+                )
+            )),
+            215
+        );
+        // A contract over the size Drive stores a contract at, in schema form (protocol
+        // version 16).
+        assert_eq!(
+            discriminant_of(BasicError::DataContractMaxSerializedSizeExceededError(
+                DataContractMaxSerializedSizeExceededError::new(65_001, 65_000)
+            )),
+            216
+        );
+        // A contract whose document types expand past the cap (protocol version 16).
+        assert_eq!(
+            discriminant_of(
+                BasicError::DataContractExpandedDefinitionsSizeExceededError(
+                    DataContractExpandedDefinitionsSizeExceededError::new(262_145, 262_144)
+                )
+            ),
+            217
+        );
+        // A transition crediting a P2PKH or a P2SH address (protocol version 16).
+        assert_eq!(
+            discriminant_of(BasicError::DeprecatedPlatformAddressTypeError(
+                DeprecatedPlatformAddressTypeError::new(PlatformAddress::P2pkh([1; 20]))
+            )),
+            218
+        );
+        // A key of a classical key type registered where its type is not allowed (protocol
+        // version 16): the tail of the enum.
+        assert_eq!(
+            discriminant_of(BasicError::ClassicalIdentityPublicKeyNotAllowedError(
+                ClassicalIdentityPublicKeyNotAllowedError::new(
+                    1,
+                    KeyType::ECDSA_P384,
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::HIGH
+                )
+            )),
+            219
         );
     }
 

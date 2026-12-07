@@ -4,6 +4,8 @@ version.workspace = true
 edition = "2021"
 
 [dependencies]
+# platform-encryption exposes raw ECDH keys; Core has no typed ECDH API yet.
+secp256k1 = { workspace = true }
 
 arc-swap = { version = "1.7.1" }
 chrono = { version = "0.4.38" }
@@ -65,6 +67,9 @@ platform-version = { path = "../rs-platform-version", features = [
 ] }
 rs-dapi-client = { path = "../rs-dapi-client" }
 drive-proof-verifier = { path = "../rs-drive-proof-verifier" }
+# Proof tree types (`Tree`, `Child`) that `drive::grovedb` does not re-export, to build a
+# trunk result by hand in the tree scan's tests.
+grovedb-merk = { workspace = true, features = ["verify"] }
 rs-sdk-trusted-context-provider = { path = "../rs-sdk-trusted-context-provider" }
 dash-core-proof = { path = "../rs-core-proof" }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

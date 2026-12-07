@@ -12,6 +12,7 @@ use crate::{request_settings::AppliedRequestSettings, RequestSettings, Uri};
 use dapi_grpc::core::v0::{self as core_proto};
 use dapi_grpc::platform::v0::{self as platform_proto};
 use dapi_grpc::tonic::{IntoRequest, Streaming};
+use dapi_grpc::MAX_DAPI_RESPONSE_BYTES;
 use futures::{future::BoxFuture, FutureExt, TryFutureExt};
 
 impl TransportClient for PlatformGrpcClient {
@@ -322,6 +323,9 @@ impl CanRetry for dapi_grpc::tonic::Status {
 /// This will generate an implementation of the `TransportRequest` trait for `MyRequestType`
 /// that uses `MyClientType` to execute the `my_method` method, with the specified `my_settings`.
 ///
+/// A request type must have a `version` field, which the generated `lacks_version` reads, unless
+/// the invocation starts with `sent_without_version;`.
+///
 /// The generated implementation will:
 /// - Define the associated types `Client` and `Response`.
 /// - Set the `SETTINGS_OVERRIDES` constant to the provided settings.
@@ -330,17 +334,28 @@ impl CanRetry for dapi_grpc::tonic::Status {
 macro_rules! impl_transport_request_grpc {
     // `names_nothing: |request| ...;` gives the request's `TransportRequest::names_nothing`.
     (names_nothing: $names_nothing:expr; $request:ty, $response:ty, $client:ty, $settings:expr, $($method:tt)+) => {
-        impl_transport_request_grpc!(@impl $names_nothing; |_| None; $request, $response, $client, $settings, $($method)+);
+        impl_transport_request_grpc!(@impl |request| request.version.is_none(); $names_nothing; |_| None; $request, $response, $client, $settings, $($method)+);
     };
     // `needs_protocol_version: |request| ...;` gives the request's
     // `TransportRequest::needs_protocol_version`.
     (needs_protocol_version: $needs_protocol_version:expr; $request:ty, $response:ty, $client:ty, $settings:expr, $($method:tt)+) => {
-        impl_transport_request_grpc!(@impl |_| None; $needs_protocol_version; $request, $response, $client, $settings, $($method)+);
+        impl_transport_request_grpc!(@impl |request| request.version.is_none(); |_| None; $needs_protocol_version; $request, $response, $client, $settings, $($method)+);
+    };
+    // Both, in this order.
+    (names_nothing: $names_nothing:expr; needs_protocol_version: $needs_protocol_version:expr; $request:ty, $response:ty, $client:ty, $settings:expr, $($method:tt)+) => {
+        impl_transport_request_grpc!(@impl |request| request.version.is_none(); $names_nothing; $needs_protocol_version; $request, $response, $client, $settings, $($method)+);
+    };
+    // `sent_without_version;` marks a request that is sent as it is when it carries no
+    // version: its message declares none, or nodes serve it without one. Every other request
+    // must have a `version` field, and is refused without it
+    // (`TransportRequest::lacks_version`).
+    (sent_without_version; $request:ty, $response:ty, $client:ty, $settings:expr, $($method:tt)+) => {
+        impl_transport_request_grpc!(@impl |_| false; |_| None; |_| None; $request, $response, $client, $settings, $($method)+);
     };
     ($request:ty, $response:ty, $client:ty, $settings:expr, $($method:tt)+) => {
-        impl_transport_request_grpc!(@impl |_| None; |_| None; $request, $response, $client, $settings, $($method)+);
+        impl_transport_request_grpc!(@impl |request| request.version.is_none(); |_| None; |_| None; $request, $response, $client, $settings, $($method)+);
     };
-    (@impl $names_nothing:expr; $needs_protocol_version:expr; $request:ty, $response:ty, $client:ty, $settings:expr, $($method:tt)+) => {
+    (@impl $lacks_version:expr; $names_nothing:expr; $needs_protocol_version:expr; $request:ty, $response:ty, $client:ty, $settings:expr, $($method:tt)+) => {
         impl TransportRequest for $request {
             type Client = $client;
 
@@ -350,6 +365,11 @@ macro_rules! impl_transport_request_grpc {
 
             fn method_name(&self) -> &'static str {
                 stringify!($($method)+)
+            }
+
+            fn lacks_version(&self) -> bool {
+                let lacks_version: fn(&$request) -> bool = $lacks_version;
+                lacks_version(self)
             }
 
             fn names_nothing(&self) -> Option<&'static str> {
@@ -429,7 +449,16 @@ impl_transport_request_grpc!(
     platform_proto::GetDocumentsRequest,
     platform_proto::GetDocumentsResponse,
     PlatformGrpcClient,
-    RequestSettings::default(),
+    RequestSettings {
+        // A page holds up to 100 documents, and from protocol version 16 one document can
+        // take more than the 65,535 bytes of the transition that wrote it (a moderator's field
+        // change adds to what its owner wrote), so a page can pass tonic's default of 4 MiB.
+        // DAPI answers with at most `MAX_DAPI_RESPONSE_BYTES` (32 MiB), and so much takes the
+        // timeout of a large response on a slow link.
+        max_decoding_message_size: Some(MAX_DAPI_RESPONSE_BYTES),
+        timeout: Some(LARGE_RESPONSE_TIMEOUT),
+        ..RequestSettings::default()
+    },
     get_documents
 );
 
@@ -1109,6 +1138,8 @@ impl_transport_request_grpc!(
 // Link to each core gRPC request what client and method to use:
 
 impl_transport_request_grpc!(
+    // A Core request's message declares no version.
+    sent_without_version;
     core_proto::GetTransactionRequest,
     core_proto::GetTransactionResponse,
     CoreGrpcClient,
@@ -1117,6 +1148,8 @@ impl_transport_request_grpc!(
 );
 
 impl_transport_request_grpc!(
+    // A Core request's message declares no version.
+    sent_without_version;
     core_proto::GetBlockRequest,
     core_proto::GetBlockResponse,
     CoreGrpcClient,
@@ -1125,6 +1158,8 @@ impl_transport_request_grpc!(
 );
 
 impl_transport_request_grpc!(
+    // A Core request's message declares no version.
+    sent_without_version;
     core_proto::GetBlockchainStatusRequest,
     core_proto::GetBlockchainStatusResponse,
     CoreGrpcClient,
@@ -1133,6 +1168,8 @@ impl_transport_request_grpc!(
 );
 
 impl_transport_request_grpc!(
+    // A Core request's message declares no version.
+    sent_without_version;
     core_proto::BroadcastTransactionRequest,
     core_proto::BroadcastTransactionResponse,
     CoreGrpcClient,
@@ -1141,6 +1178,8 @@ impl_transport_request_grpc!(
 );
 
 impl_transport_request_grpc!(
+    // A Core request's message declares no version.
+    sent_without_version;
     core_proto::TransactionsWithProofsRequest,
     Streaming<core_proto::TransactionsWithProofsResponse>,
     CoreGrpcClient,
@@ -1156,6 +1195,8 @@ impl_transport_request_grpc!(
 );
 
 impl_transport_request_grpc!(
+    // A Core request's message declares no version.
+    sent_without_version;
     core_proto::MasternodeListRequest,
     Streaming<core_proto::MasternodeListResponse>,
     CoreGrpcClient,
@@ -1168,6 +1209,9 @@ impl_transport_request_grpc!(
 
 // rpc getStatus(GetStatusRequest) returns (GetStatusResponse);
 impl_transport_request_grpc!(
+    // Version 0 of a status request has no fields, and nodes answer the request with or
+    // without it.
+    sent_without_version;
     platform_proto::GetStatusRequest,
     platform_proto::GetStatusResponse,
     PlatformGrpcClient,
@@ -1367,6 +1411,23 @@ impl_transport_request_grpc!(
     PlatformGrpcClient,
     RequestSettings::default(),
     get_addresses_infos
+);
+
+// rpc getAddressesPublicKeys(GetAddressesPublicKeysRequest) returns (GetAddressesPublicKeysResponse);
+impl_transport_request_grpc!(
+    names_nothing: |request| match &request.version {
+        Some(platform_proto::get_addresses_public_keys_request::Version::V0(v0)) if v0.prove && v0.addresses.is_empty() => Some(
+            "addresses must contain at least one address when requesting a proof",
+        ),
+        _ => None,
+    };
+    // A 5.1 node does not know the method.
+    needs_protocol_version: |_| Some(PROTOCOL_VERSION_OF_5_2);
+    platform_proto::GetAddressesPublicKeysRequest,
+    platform_proto::GetAddressesPublicKeysResponse,
+    PlatformGrpcClient,
+    RequestSettings::default(),
+    get_addresses_public_keys
 );
 
 // rpc getAddressesTrunkState(GetAddressesTrunkStateRequest) returns (GetAddressesTrunkStateResponse);

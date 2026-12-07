@@ -2,6 +2,13 @@
 
 ### Changed
 
+- **platform-wallet (breaking):** the wallet derives ML-KEM-768 and ML-KEM-1024
+  (64-byte), ECDSA P-384 (48-byte) and ML-DSA-65 + ECDSA P-384 (80-byte)
+  identity keys from its seed, so `IdentityWallet::derive_identity_key_bytes`
+  returns `Zeroizing<Vec<u8>>` instead of `Zeroizing<[u8; 32]>` for every key
+  type. Use the returned length (`KeyType::private_key_size`) instead of
+  assuming 32 bytes. `IdentityKeyDerivation` gains a `P384` variant, so a
+  `match` on it needs that arm.
 - **platform-wallet (breaking):** Core → Shielded funding
   (`PlatformWallet::shielded_fund_from_asset_lock`) proves its Orchard bundle
   while the asset lock's InstantSend lock is awaited, on Tokio's blocking pool,
@@ -9,6 +16,14 @@
   moved into that task, so the method now requires
   `P: OrchardProver + Copy + Send + 'static`: pass `&CachedOrchardProver`
   instead of a borrowed, non-`'static` prover.
+
+### [5.1.1](https://github.com/dashpay/platform/compare/v5.1.0...v5.1.1) (2026-11-27)
+
+
+### Bug Fixes
+
+* **dashmate:** keep a node's own ID out of its Tenderdash seeds ([#6349](https://github.com/dashpay/platform/issues/6349))
+* **release:** name the repository for changelog links ([#6348](https://github.com/dashpay/platform/issues/6348))
 
 ## [5.1.0](https://github.com/dashpay/platform/compare/v5.1.0-rc.2...v5.1.0) (2026-11-26)
 

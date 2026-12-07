@@ -2154,6 +2154,37 @@ public final class PlatformGrpc {
     return getGetAddressesInfosMethod;
   }
 
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse> getGetAddressesPublicKeysMethod;
+
+  @io.grpc.stub.annotations.RpcMethod(
+      fullMethodName = SERVICE_NAME + '/' + "getAddressesPublicKeys",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse.class,
+      methodType = io.grpc.MethodDescriptor.MethodType.UNARY)
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse> getGetAddressesPublicKeysMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse> getGetAddressesPublicKeysMethod;
+    if ((getGetAddressesPublicKeysMethod = PlatformGrpc.getGetAddressesPublicKeysMethod) == null) {
+      synchronized (PlatformGrpc.class) {
+        if ((getGetAddressesPublicKeysMethod = PlatformGrpc.getGetAddressesPublicKeysMethod) == null) {
+          PlatformGrpc.getGetAddressesPublicKeysMethod = getGetAddressesPublicKeysMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse>newBuilder()
+              .setType(io.grpc.MethodDescriptor.MethodType.UNARY)
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "getAddressesPublicKeys"))
+              .setSampledToLocalTracing(true)
+              .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest.getDefaultInstance()))
+              .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("getAddressesPublicKeys"))
+              .build();
+        }
+      }
+    }
+    return getGetAddressesPublicKeysMethod;
+  }
+
   private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesTrunkStateRequest,
       org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesTrunkStateResponse> getGetAddressesTrunkStateMethod;
 
@@ -3167,6 +3198,17 @@ public final class PlatformGrpc {
     }
 
     /**
+     * <pre>
+     * The public key each of some P2PQKH platform addresses has stored, so a
+     * spend can carry a short witness (protocol version 16 and later)
+     * </pre>
+     */
+    public void getAddressesPublicKeys(org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetAddressesPublicKeysMethod(), responseObserver);
+    }
+
+    /**
      */
     public void getAddressesTrunkState(org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesTrunkStateRequest request,
         io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesTrunkStateResponse> responseObserver) {
@@ -3764,6 +3806,13 @@ public final class PlatformGrpc {
                 org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesInfosRequest,
                 org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesInfosResponse>(
                   this, METHODID_GET_ADDRESSES_INFOS)))
+          .addMethod(
+            getGetAddressesPublicKeysMethod(),
+            io.grpc.stub.ServerCalls.asyncUnaryCall(
+              new MethodHandlers<
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse>(
+                  this, METHODID_GET_ADDRESSES_PUBLIC_KEYS)))
           .addMethod(
             getGetAddressesTrunkStateMethod(),
             io.grpc.stub.ServerCalls.asyncUnaryCall(
@@ -4480,6 +4529,18 @@ public final class PlatformGrpc {
     }
 
     /**
+     * <pre>
+     * The public key each of some P2PQKH platform addresses has stored, so a
+     * spend can carry a short witness (protocol version 16 and later)
+     * </pre>
+     */
+    public void getAddressesPublicKeys(org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse> responseObserver) {
+      io.grpc.stub.ClientCalls.asyncUnaryCall(
+          getChannel().newCall(getGetAddressesPublicKeysMethod(), getCallOptions()), request, responseObserver);
+    }
+
+    /**
      */
     public void getAddressesTrunkState(org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesTrunkStateRequest request,
         io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesTrunkStateResponse> responseObserver) {
@@ -5149,6 +5210,17 @@ public final class PlatformGrpc {
     public org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesInfosResponse getAddressesInfos(org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesInfosRequest request) {
       return io.grpc.stub.ClientCalls.blockingUnaryCall(
           getChannel(), getGetAddressesInfosMethod(), getCallOptions(), request);
+    }
+
+    /**
+     * <pre>
+     * The public key each of some P2PQKH platform addresses has stored, so a
+     * spend can carry a short witness (protocol version 16 and later)
+     * </pre>
+     */
+    public org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse getAddressesPublicKeys(org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest request) {
+      return io.grpc.stub.ClientCalls.blockingUnaryCall(
+          getChannel(), getGetAddressesPublicKeysMethod(), getCallOptions(), request);
     }
 
     /**
@@ -5880,6 +5952,18 @@ public final class PlatformGrpc {
     }
 
     /**
+     * <pre>
+     * The public key each of some P2PQKH platform addresses has stored, so a
+     * spend can carry a short witness (protocol version 16 and later)
+     * </pre>
+     */
+    public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse> getAddressesPublicKeys(
+        org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest request) {
+      return io.grpc.stub.ClientCalls.futureUnaryCall(
+          getChannel().newCall(getGetAddressesPublicKeysMethod(), getCallOptions()), request);
+    }
+
+    /**
      */
     public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesTrunkStateResponse> getAddressesTrunkState(
         org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesTrunkStateRequest request) {
@@ -6062,20 +6146,21 @@ public final class PlatformGrpc {
   private static final int METHODID_GET_GROUP_ACTION_SIGNERS = 66;
   private static final int METHODID_GET_ADDRESS_INFO = 67;
   private static final int METHODID_GET_ADDRESSES_INFOS = 68;
-  private static final int METHODID_GET_ADDRESSES_TRUNK_STATE = 69;
-  private static final int METHODID_GET_ADDRESSES_BRANCH_STATE = 70;
-  private static final int METHODID_GET_RECENT_ADDRESS_BALANCE_CHANGES = 71;
-  private static final int METHODID_GET_RECENT_COMPACTED_ADDRESS_BALANCE_CHANGES = 72;
-  private static final int METHODID_GET_SHIELDED_ENCRYPTED_NOTES = 73;
-  private static final int METHODID_GET_SHIELDED_ANCHORS = 74;
-  private static final int METHODID_GET_MOST_RECENT_SHIELDED_ANCHOR = 75;
-  private static final int METHODID_GET_SHIELDED_POOL_STATE = 76;
-  private static final int METHODID_GET_SHIELDED_NOTES_COUNT = 77;
-  private static final int METHODID_GET_SHIELDED_NULLIFIERS = 78;
-  private static final int METHODID_GET_PRIVATE_DOCUMENT_ENTRIES = 79;
-  private static final int METHODID_GET_OWNER_TRANSACTIONS_IN_BLOCK = 80;
-  private static final int METHODID_GET_BLOCKS = 81;
-  private static final int METHODID_SUBSCRIBE_TO_STATE_TRANSITIONS = 82;
+  private static final int METHODID_GET_ADDRESSES_PUBLIC_KEYS = 69;
+  private static final int METHODID_GET_ADDRESSES_TRUNK_STATE = 70;
+  private static final int METHODID_GET_ADDRESSES_BRANCH_STATE = 71;
+  private static final int METHODID_GET_RECENT_ADDRESS_BALANCE_CHANGES = 72;
+  private static final int METHODID_GET_RECENT_COMPACTED_ADDRESS_BALANCE_CHANGES = 73;
+  private static final int METHODID_GET_SHIELDED_ENCRYPTED_NOTES = 74;
+  private static final int METHODID_GET_SHIELDED_ANCHORS = 75;
+  private static final int METHODID_GET_MOST_RECENT_SHIELDED_ANCHOR = 76;
+  private static final int METHODID_GET_SHIELDED_POOL_STATE = 77;
+  private static final int METHODID_GET_SHIELDED_NOTES_COUNT = 78;
+  private static final int METHODID_GET_SHIELDED_NULLIFIERS = 79;
+  private static final int METHODID_GET_PRIVATE_DOCUMENT_ENTRIES = 80;
+  private static final int METHODID_GET_OWNER_TRANSACTIONS_IN_BLOCK = 81;
+  private static final int METHODID_GET_BLOCKS = 82;
+  private static final int METHODID_SUBSCRIBE_TO_STATE_TRANSITIONS = 83;
 
   private static final class MethodHandlers<Req, Resp> implements
       io.grpc.stub.ServerCalls.UnaryMethod<Req, Resp>,
@@ -6370,6 +6455,10 @@ public final class PlatformGrpc {
           serviceImpl.getAddressesInfos((org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesInfosRequest) request,
               (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesInfosResponse>) responseObserver);
           break;
+        case METHODID_GET_ADDRESSES_PUBLIC_KEYS:
+          serviceImpl.getAddressesPublicKeys((org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse>) responseObserver);
+          break;
         case METHODID_GET_ADDRESSES_TRUNK_STATE:
           serviceImpl.getAddressesTrunkState((org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesTrunkStateRequest) request,
               (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesTrunkStateResponse>) responseObserver);
@@ -6556,6 +6645,7 @@ public final class PlatformGrpc {
               .addMethod(getGetGroupActionSignersMethod())
               .addMethod(getGetAddressInfoMethod())
               .addMethod(getGetAddressesInfosMethod())
+              .addMethod(getGetAddressesPublicKeysMethod())
               .addMethod(getGetAddressesTrunkStateMethod())
               .addMethod(getGetAddressesBranchStateMethod())
               .addMethod(getGetRecentAddressBalanceChangesMethod())

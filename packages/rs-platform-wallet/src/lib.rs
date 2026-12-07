@@ -69,8 +69,9 @@ pub use wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 pub use wallet::asset_lock::{AssetLockBuiltObserver, AssetLockFunding};
 pub use wallet::core::WalletBalance;
 pub use wallet::core::{
-    decode_transaction, CoreWallet, DecodedTransaction, DecodedTxInput, DecodedTxOutput,
-    SignedCoreTransaction, ASSET_LOCK_FUNDING_SOURCES, SEND_FUNDING_SOURCES,
+    core_fee_for_size, core_fee_rate, core_transaction_builder, decode_transaction, CoreWallet,
+    DecodedTransaction, DecodedTxInput, DecodedTxOutput, SignedCoreTransaction,
+    ASSET_LOCK_FUNDING_SOURCES, CORE_FEE_RATE_DUFFS_PER_KB, SEND_FUNDING_SOURCES,
 };
 pub use wallet::signed_payment_registry::{
     RegisterWrongGeneration, ReservationToken, SignedPaymentError, SignedPaymentRegistry,
@@ -134,6 +135,11 @@ pub use wallet::provider_key_at_index::{ProviderDerivedKey, ProviderKeyKind};
 pub use wallet::shielded::operations::shield_fee_reserve_credits;
 pub use wallet::PlatformAddressTag;
 pub use wallet::PlatformWallet;
+pub use wallet::{
+    P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhAddressEntry, P2pqkhAddressHash,
+    P2pqkhAddressRecord, P2pqkhAddressSlot, P2pqkhBalance, P2pqkhSeedSigner, WithP2pqkhSigner,
+    DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_GAP_LIMIT,
+};
 
 // Re-export changeset types for caller-level staging.
 pub use changeset::Merge;

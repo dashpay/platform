@@ -307,6 +307,7 @@ fn repair_record(
 mod tests {
     use dashcore::TxOut;
     use key_wallet::account::{AccountType, StandardAccountType};
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::transaction_record::TransactionDirection;
     use key_wallet::transaction_checking::{BlockInfo, TransactionType};
     use platform_wallet::changeset::wallet_direction;
@@ -364,7 +365,7 @@ mod tests {
         TransactionRecord::new(
             body,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::Mempool,
@@ -534,7 +535,7 @@ mod tests {
 
     fn bip44() -> AccountType {
         AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         }
     }
@@ -650,7 +651,7 @@ mod tests {
         );
         let mut transfer_receiver = transfer.clone();
         transfer_receiver.account_type = AccountType::Standard {
-            index: 1,
+            index: ChildIndex::new_const(1),
             standard_account_type: StandardAccountType::BIP44Account,
         };
         transfer_receiver.direction = TransactionDirection::Incoming;

@@ -52,6 +52,11 @@ CF_EXTERN_C_BEGIN
 @class GetAddressesBranchStateResponse_GetAddressesBranchStateResponseV0;
 @class GetAddressesInfosRequest_GetAddressesInfosRequestV0;
 @class GetAddressesInfosResponse_GetAddressesInfosResponseV0;
+@class GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0;
+@class GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0;
+@class GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey;
+@class GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries;
+@class GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry;
 @class GetAddressesTrunkStateRequest_GetAddressesTrunkStateRequestV0;
 @class GetAddressesTrunkStateResponse_GetAddressesTrunkStateResponseV0;
 @class GetBlocksRequest_GetBlocksRequestV0;
@@ -14658,6 +14663,162 @@ GPB_FINAL @interface GetAddressesInfosResponse_GetAddressesInfosResponseV0 : GPB
  * Clears whatever value was set for the oneof 'result'.
  **/
 void GetAddressesInfosResponse_GetAddressesInfosResponseV0_ClearResultOneOfCase(GetAddressesInfosResponse_GetAddressesInfosResponseV0 *message);
+
+#pragma mark - GetAddressesPublicKeysRequest
+
+typedef GPB_ENUM(GetAddressesPublicKeysRequest_FieldNumber) {
+  GetAddressesPublicKeysRequest_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetAddressesPublicKeysRequest_Version_OneOfCase) {
+  GetAddressesPublicKeysRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetAddressesPublicKeysRequest_Version_OneOfCase_V0 = 1,
+};
+
+/**
+ * The public key each address has stored. Only a P2PQKH address stores one:
+ * an address of another type, or a P2PQKH address that has not stored its key,
+ * is answered without a key. A request names at most max_returned_elements
+ * addresses (100 in every protocol version so far), and a proof at least one.
+ **/
+GPB_FINAL @interface GetAddressesPublicKeysRequest : GPBMessage
+
+@property(nonatomic, readonly) GetAddressesPublicKeysRequest_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetAddressesPublicKeysRequest_ClearVersionOneOfCase(GetAddressesPublicKeysRequest *message);
+
+#pragma mark - GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0
+
+typedef GPB_ENUM(GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0_FieldNumber) {
+  GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0_FieldNumber_AddressesArray = 1,
+  GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0_FieldNumber_Prove = 2,
+};
+
+GPB_FINAL @interface GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0 : GPBMessage
+
+/** Each address as its storage bytes: the type byte and the hash. */
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<NSData*> *addressesArray;
+/** The number of items in @c addressesArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger addressesArray_Count;
+
+@property(nonatomic, readwrite) BOOL prove;
+
+@end
+
+#pragma mark - GetAddressesPublicKeysResponse
+
+typedef GPB_ENUM(GetAddressesPublicKeysResponse_FieldNumber) {
+  GetAddressesPublicKeysResponse_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetAddressesPublicKeysResponse_Version_OneOfCase) {
+  GetAddressesPublicKeysResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetAddressesPublicKeysResponse_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetAddressesPublicKeysResponse : GPBMessage
+
+@property(nonatomic, readonly) GetAddressesPublicKeysResponse_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetAddressesPublicKeysResponse_ClearVersionOneOfCase(GetAddressesPublicKeysResponse *message);
+
+#pragma mark - GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0
+
+typedef GPB_ENUM(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_FieldNumber) {
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_FieldNumber_AddressPublicKeyEntries = 1,
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_FieldNumber_Proof = 2,
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_FieldNumber_Metadata = 3,
+};
+
+typedef GPB_ENUM(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_Result_OneOfCase) {
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_Result_OneOfCase_AddressPublicKeyEntries = 1,
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_Result_OneOfCase_Proof = 2,
+};
+
+GPB_FINAL @interface GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0 : GPBMessage
+
+@property(nonatomic, readonly) GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_Result_OneOfCase resultOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries *addressPublicKeyEntries;
+
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_ClearResultOneOfCase(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0 *message);
+
+#pragma mark - GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey
+
+typedef GPB_ENUM(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey_FieldNumber) {
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey_FieldNumber_KeyType = 1,
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey_FieldNumber_Data_p = 2,
+};
+
+/**
+ * A public key an address stores: its key type (a KeyType number) and the
+ * encoded key, which hashes to the address.
+ **/
+GPB_FINAL @interface GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey : GPBMessage
+
+@property(nonatomic, readwrite) uint32_t keyType;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *data_p;
+
+@end
+
+#pragma mark - GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry
+
+typedef GPB_ENUM(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry_FieldNumber) {
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry_FieldNumber_Address = 1,
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry_FieldNumber_PublicKey = 2,
+};
+
+GPB_FINAL @interface GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *address;
+
+/** Absent when the address stores no public key. */
+@property(nonatomic, readwrite, strong, null_resettable) GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey *publicKey;
+/** Test to see if @c publicKey has been set. */
+@property(nonatomic, readwrite) BOOL hasPublicKey;
+
+@end
+
+#pragma mark - GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries
+
+typedef GPB_ENUM(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries_FieldNumber) {
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries_FieldNumber_EntriesArray = 1,
+};
+
+GPB_FINAL @interface GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries : GPBMessage
+
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry*> *entriesArray;
+/** The number of items in @c entriesArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger entriesArray_Count;
+
+@end
 
 #pragma mark - GetAddressesTrunkStateRequest
 

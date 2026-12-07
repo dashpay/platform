@@ -359,6 +359,11 @@ class PlatformStub(object):
                 request_serializer=platform__pb2.GetAddressesInfosRequest.SerializeToString,
                 response_deserializer=platform__pb2.GetAddressesInfosResponse.FromString,
                 )
+        self.getAddressesPublicKeys = channel.unary_unary(
+                '/org.dash.platform.dapi.v0.Platform/getAddressesPublicKeys',
+                request_serializer=platform__pb2.GetAddressesPublicKeysRequest.SerializeToString,
+                response_deserializer=platform__pb2.GetAddressesPublicKeysResponse.FromString,
+                )
         self.getAddressesTrunkState = channel.unary_unary(
                 '/org.dash.platform.dapi.v0.Platform/getAddressesTrunkState',
                 request_serializer=platform__pb2.GetAddressesTrunkStateRequest.SerializeToString,
@@ -869,6 +874,14 @@ class PlatformServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def getAddressesPublicKeys(self, request, context):
+        """The public key each of some P2PQKH platform addresses has stored, so a
+        spend can carry a short witness (protocol version 16 and later)
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def getAddressesTrunkState(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -1309,6 +1322,11 @@ def add_PlatformServicer_to_server(servicer, server):
                     servicer.getAddressesInfos,
                     request_deserializer=platform__pb2.GetAddressesInfosRequest.FromString,
                     response_serializer=platform__pb2.GetAddressesInfosResponse.SerializeToString,
+            ),
+            'getAddressesPublicKeys': grpc.unary_unary_rpc_method_handler(
+                    servicer.getAddressesPublicKeys,
+                    request_deserializer=platform__pb2.GetAddressesPublicKeysRequest.FromString,
+                    response_serializer=platform__pb2.GetAddressesPublicKeysResponse.SerializeToString,
             ),
             'getAddressesTrunkState': grpc.unary_unary_rpc_method_handler(
                     servicer.getAddressesTrunkState,
@@ -2560,6 +2578,23 @@ class Platform(object):
         return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getAddressesInfos',
             platform__pb2.GetAddressesInfosRequest.SerializeToString,
             platform__pb2.GetAddressesInfosResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def getAddressesPublicKeys(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getAddressesPublicKeys',
+            platform__pb2.GetAddressesPublicKeysRequest.SerializeToString,
+            platform__pb2.GetAddressesPublicKeysResponse.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 

@@ -67,11 +67,13 @@
 //!   emit it.
 
 use std::collections::BTreeMap;
+use zeroize::Zeroize;
 
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::dashcore::consensus::Decodable;
+use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey as SecretKey;
 use dpp::dashcore::transaction::special_transaction::TransactionPayload;
 use dpp::dashcore::{InstantLock, Network, OutPoint, PrivateKey, ScriptBuf, Transaction, TxOut};
 use dpp::identity::accessors::IdentityGettersV0;
@@ -83,9 +85,8 @@ use dpp::identity::signer::Signer;
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
 use dpp::identity::v0::IdentityV0;
-use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
+use dpp::identity::{Identity, IdentityPublicKey, KeyID, Purpose, SecurityLevel};
 use dpp::prelude::{AssetLockProof, Identifier};
-use dpp::secp256k1::{PublicKey, SecretKey};
 use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::StateTransition;
@@ -316,7 +317,7 @@ impl Drop for ParsedInvitation {
     /// Scrub the voucher scalar on drop — it is literal bearer money. Mirrors
     /// the resolver signer's key hygiene (`WipingSecretKey`).
     fn drop(&mut self) {
-        self.voucher_key.non_secure_erase();
+        self.voucher_key.zeroize();
     }
 }
 
@@ -348,7 +349,7 @@ fn invalid(msg: impl Into<String>) -> InvitationError {
 /// The P2PKH script the voucher key controls (compressed-pubkey hash160). This
 /// is the selector that binds the voucher key to its funded credit output.
 fn voucher_credit_script(voucher_key: &SecretKey) -> ScriptBuf {
-    let pubkey = PublicKey::from_secret_key(voucher_key);
+    let pubkey = voucher_key.public_key();
     let hash = dpp::dashcore::PublicKey::new(pubkey).pubkey_hash();
     ScriptBuf::new_p2pkh(&hash)
 }
@@ -495,7 +496,7 @@ pub fn encode_invitation_uri(
     };
 
     // WIF, compressed (the default for `PrivateKey::new`), network-correct.
-    let private_key = PrivateKey::from_byte_array(&voucher_key.to_secret_bytes(), network)
+    let private_key = PrivateKey::from_byte_array(&voucher_key.to_bytes(), network)
         .map_err(|e| invalid(format!("invalid invitation voucher key: {e}")))?;
     let mut wif = String::with_capacity(52);
     let wif_result = private_key.fmt_wif(&mut wif);
@@ -633,7 +634,7 @@ pub fn parse_invitation_uri(uri: &str) -> Result<ParsedInvitation, InvitationErr
     if !private_key.compressed {
         return Err(invalid("invitation pk must be a compressed WIF key"));
     }
-    let voucher_key = SecretKey::from_secret_bytes(*private_key.inner.to_bytes())
+    let voucher_key = SecretKey::from_bytes(&private_key.inner.to_bytes())
         .map_err(|e| invalid(format!("invalid invitation voucher scalar: {e}")))?;
     let voucher_key_network = private_key.network;
     drop(private_key);
@@ -814,23 +815,25 @@ fn preflight_keys_map(keys_map: &BTreeMap<u32, IdentityPublicKey>) -> Result<(),
     Ok(())
 }
 
-/// The protocol version whose rules judge a claim's keys: the newer of the
-/// version this SDK builds operations with and the one the network signed in a
-/// verified answer, so neither an SDK that starts below its network nor one
-/// pinned below it judges by older rules. Refused when no verified answer
-/// showed the network's version, or when this build lacks its rules: the keys
-/// cannot be checked, and Platform refuses bad ones only after charging part
-/// of the voucher.
+/// The protocol version whose rules judge a claim's keys: the one the network
+/// signed in a verified answer, whose rules Platform applies to the claim. The
+/// version this SDK builds operations with does not judge them: it may be
+/// older or newer than the network's, and from protocol version 16 the rules
+/// are not stricter at each version (16 refuses a lasting secp256k1 key 15
+/// takes, 15 cannot decode a post-quantum key 16 takes). That the SDK can build
+/// the keys' format is checked apart, by [`validate_claim_keys_active`].
+/// Refused when no verified answer showed the network's version, or when this
+/// build lacks its rules: the keys cannot be checked, and Platform refuses bad
+/// ones only after charging part of the voucher.
 fn claim_keys_platform_version(
     info: &ProtocolVersionInfo,
 ) -> Result<&'static PlatformVersion, InvitationError> {
     let network = info.verified_version.ok_or_else(|| {
         invalid("the network's protocol version was not verified, so the identity keys cannot be checked")
     })?;
-    let version = network.max(info.effective_version);
-    PlatformVersion::get(version).map_err(|_| {
+    PlatformVersion::get(network).map_err(|_| {
         invalid(format!(
-            "the network runs protocol version {version}, newer than this SDK knows \
+            "the network runs protocol version {network}, newer than this SDK knows \
              (up to {}), so the identity keys cannot be checked",
             info.maximum_supported_version
         ))
@@ -1117,11 +1120,9 @@ impl Sdk {
             // The voucher key signs the asset lock's outer ST signature (ECDSA
             // over the credit-output pubkey hash), scrubbed on every exit path
             // by the native secret-key owner.
-            let voucher_priv = PrivateKey::from_byte_array(
-                &invitation.voucher_key.to_secret_bytes(),
-                self.network,
-            )
-            .map_err(|e| invalid(format!("invalid invitation voucher scalar: {e}")))?;
+            let voucher_priv =
+                PrivateKey::from_byte_array(&invitation.voucher_key.to_bytes(), self.network)
+                    .map_err(|e| invalid(format!("invalid invitation voucher scalar: {e}")))?;
 
             // Build the placeholder identity ONCE so both the primary attempt
             // and the IS→CL fallback submit the same key set without a
@@ -1604,8 +1605,11 @@ fn reports_consumed_out_point(error: &Error, out_point: &OutPoint) -> bool {
 /// Key data is what only our signer could have produced, so a match means the
 /// identity was created by our claim, not by a finder of the link; the other
 /// fields (purpose, security level, bounds, limits) are what we asked for.
-/// That holds only for ECDSA and BLS keys, which Platform admits with a
-/// signature: a hash-only key set anyone could copy, so it never matches.
+/// That holds only for a key Platform admits with a signature, its proof of
+/// possession: a key of a unique type (`KeyType::is_unique_key_type`, DPP's
+/// own definition, which the post-quantum signing types meet as ECDSA and BLS
+/// do). A set of hash-only or ML-KEM keys anyone could copy, so it never
+/// matches.
 fn identity_carries_keys(
     identity: &Identity,
     expected: &BTreeMap<KeyID, IdentityPublicKey>,
@@ -1616,12 +1620,10 @@ fn identity_carries_keys(
         key
     };
     let actual = identity.public_keys();
-    expected.values().any(|key| {
-        matches!(
-            key.key_type(),
-            KeyType::ECDSA_SECP256K1 | KeyType::BLS12_381
-        )
-    }) && actual.len() == expected.len()
+    expected
+        .values()
+        .any(|key| key.key_type().is_unique_key_type())
+        && actual.len() == expected.len()
         && expected.iter().all(|(id, key)| {
             actual
                 .get(id)
@@ -1800,9 +1802,10 @@ mod tests {
     use super::*;
     use dpp::dashcore::consensus::Encodable;
     use dpp::dashcore::transaction::special_transaction::asset_lock::AssetLockPayload;
+    use dpp::identity::KeyType;
 
     fn voucher() -> SecretKey {
-        SecretKey::from_secret_bytes([0x11u8; 32]).expect("valid scalar")
+        SecretKey::from_bytes(&[0x11u8; 32]).expect("valid scalar")
     }
 
     fn inviter_info() -> InviterInfo {
@@ -1816,7 +1819,7 @@ mod tests {
     /// Build an asset-lock tx whose credit output at `index` pays the voucher
     /// key (and `index` decoy outputs before it that do not).
     fn asset_lock_tx_paying_voucher_at(key: &SecretKey, index: usize) -> Transaction {
-        let decoy = SecretKey::from_secret_bytes([0x22u8; 32]).unwrap();
+        let decoy = SecretKey::from_bytes(&[0x22u8; 32]).unwrap();
         let mut credit_outputs = Vec::new();
         for _ in 0..index {
             credit_outputs.push(TxOut {
@@ -1850,13 +1853,13 @@ mod tests {
     #[test]
     fn should_round_trip_a_wif_keeping_compression_and_network() {
         for (network, first_byte) in [(Network::Mainnet, 204u8), (Network::Testnet, 239u8)] {
-            let wif = PrivateKey::from_byte_array(&voucher().to_secret_bytes(), network)
+            let wif = PrivateKey::from_byte_array(&voucher().to_bytes(), network)
                 .expect("valid voucher")
                 .to_wif();
             let decoded = PrivateKey::from_wif(&wif).expect("wif decodes");
             assert!(decoded.compressed, "voucher WIF must be compressed");
             assert_eq!(decoded.network, network, "network preserved");
-            assert_eq!(*decoded.inner.to_bytes(), voucher().to_secret_bytes());
+            assert_eq!(decoded.inner.to_bytes(), voucher().to_bytes());
             // Network byte matches bitcoinj/legacy (0xCC mainnet, 0xEF testnet).
             let raw = dpp::dashcore::base58::decode_check(&wif).unwrap();
             assert_eq!(raw[0], first_byte);
@@ -1872,10 +1875,7 @@ mod tests {
         assert!(uri.starts_with("dashpay://invite?"));
 
         let parsed = parse_invitation_uri(&uri).expect("parse");
-        assert_eq!(
-            parsed.voucher_key.to_secret_bytes(),
-            voucher().to_secret_bytes()
-        );
+        assert_eq!(parsed.voucher_key.to_bytes(), voucher().to_bytes());
         assert_eq!(parsed.inviter, Some(info));
         assert!(parsed.islock_hex.is_some());
         // The parsed txid matches the proof's transaction id (big-endian).
@@ -1900,7 +1900,7 @@ mod tests {
     /// byte-level, interop — the two legacy wallets differ in order).
     #[test]
     fn should_parse_a_link_regardless_of_field_order() {
-        let wif = PrivateKey::from_byte_array(&voucher().to_secret_bytes(), Network::Testnet)
+        let wif = PrivateKey::from_byte_array(&voucher().to_bytes(), Network::Testnet)
             .expect("valid voucher")
             .to_wif();
         let uri = format!("dashpay://invite?islock=deadbeef&pk={wif}&du=bob&assetlocktx=aabbcc");
@@ -1917,7 +1917,7 @@ mod tests {
     /// first-class alternative to the custom scheme (iOS emits it).
     #[test]
     fn should_parse_a_link_on_the_applink_host() {
-        let wif = PrivateKey::from_byte_array(&voucher().to_secret_bytes(), Network::Testnet)
+        let wif = PrivateKey::from_byte_array(&voucher().to_bytes(), Network::Testnet)
             .expect("valid voucher")
             .to_wif();
         let uri = format!(
@@ -1935,7 +1935,7 @@ mod tests {
     /// accepted over cleartext `http`. Neither mobile wallet emits an `http` link.
     #[test]
     fn should_reject_an_applink_over_plain_http() {
-        let wif = PrivateKey::from_byte_array(&voucher().to_secret_bytes(), Network::Testnet)
+        let wif = PrivateKey::from_byte_array(&voucher().to_bytes(), Network::Testnet)
             .expect("valid voucher")
             .to_wif();
         let uri =
@@ -1951,7 +1951,7 @@ mod tests {
     /// (a ChainLock-confirmed invite Android's own validator accepts).
     #[test]
     fn should_parse_an_islock_that_is_present_absent_or_null() {
-        let wif = PrivateKey::from_byte_array(&voucher().to_secret_bytes(), Network::Testnet)
+        let wif = PrivateKey::from_byte_array(&voucher().to_bytes(), Network::Testnet)
             .expect("valid voucher")
             .to_wif();
         let present = format!("dashpay://invite?assetlocktx=aa&pk={wif}&islock=00aa11");
@@ -1976,7 +1976,7 @@ mod tests {
     /// A `du`-less link still parses (iOS accepts du-less links).
     #[test]
     fn should_parse_a_link_without_a_du_field() {
-        let wif = PrivateKey::from_byte_array(&voucher().to_secret_bytes(), Network::Testnet)
+        let wif = PrivateKey::from_byte_array(&voucher().to_bytes(), Network::Testnet)
             .expect("valid voucher")
             .to_wif();
         let uri = format!("dashpay://invite?assetlocktx=aa&pk={wif}&islock=bb");
@@ -1986,7 +1986,7 @@ mod tests {
 
     #[test]
     fn should_reject_a_link_missing_pk_or_assetlocktx() {
-        let wif = PrivateKey::from_byte_array(&voucher().to_secret_bytes(), Network::Testnet)
+        let wif = PrivateKey::from_byte_array(&voucher().to_bytes(), Network::Testnet)
             .expect("valid voucher")
             .to_wif();
         // No pk.
@@ -2005,9 +2005,8 @@ mod tests {
 
     #[test]
     fn should_reject_an_uncompressed_wif() {
-        let mut private_key =
-            PrivateKey::from_byte_array(&voucher().to_secret_bytes(), Network::Testnet)
-                .expect("valid voucher");
+        let mut private_key = PrivateKey::from_byte_array(&voucher().to_bytes(), Network::Testnet)
+            .expect("valid voucher");
         private_key.compressed = false;
         let uncompressed = private_key.to_wif();
         let uri = format!("dashpay://invite?assetlocktx=aa&pk={uncompressed}");
@@ -2032,7 +2031,7 @@ mod tests {
     /// display-name + avatar-url) parses to the right fields.
     #[test]
     fn should_parse_an_android_style_link() {
-        let wif = PrivateKey::from_byte_array(&voucher().to_secret_bytes(), Network::Mainnet)
+        let wif = PrivateKey::from_byte_array(&voucher().to_bytes(), Network::Mainnet)
             .expect("valid voucher")
             .to_wif();
         // Android order: du, assetlocktx, pk, islock, display-name, avatar-url.
@@ -2080,7 +2079,7 @@ mod tests {
     #[test]
     fn should_reject_a_funding_tx_with_no_output_paying_the_voucher() {
         let key = voucher();
-        let other = SecretKey::from_secret_bytes([0x33u8; 32]).unwrap();
+        let other = SecretKey::from_bytes(&[0x33u8; 32]).unwrap();
         let tx = asset_lock_tx_paying_voucher_at(&other, 0);
         let err = voucher_output_index(&tx, &key).unwrap_err();
         assert!(err.to_string().contains("does not control"));
@@ -2103,7 +2102,7 @@ mod tests {
     /// surface them (the reference wallets emit those independently of `du`).
     #[test]
     fn should_keep_inviter_metadata_when_the_du_field_is_missing() {
-        let wif = PrivateKey::from_byte_array(&voucher().to_secret_bytes(), Network::Testnet)
+        let wif = PrivateKey::from_byte_array(&voucher().to_bytes(), Network::Testnet)
             .expect("valid voucher")
             .to_wif();
         let uri = format!(
@@ -2120,7 +2119,7 @@ mod tests {
     /// first) — reject rather than claim a wallet-dependent key.
     #[test]
     fn should_reject_a_link_with_duplicate_required_keys() {
-        let wif = PrivateKey::from_byte_array(&voucher().to_secret_bytes(), Network::Testnet)
+        let wif = PrivateKey::from_byte_array(&voucher().to_bytes(), Network::Testnet)
             .expect("valid voucher")
             .to_wif();
         let other = PrivateKey::from_byte_array(&[0x44u8; 32], Network::Testnet)
@@ -2145,7 +2144,7 @@ mod tests {
     /// (with a `pk`/`assetlocktx`) would be parsed.
     #[test]
     fn should_reject_a_link_with_a_decoy_scheme_or_host() {
-        let wif = PrivateKey::from_byte_array(&voucher().to_secret_bytes(), Network::Testnet)
+        let wif = PrivateKey::from_byte_array(&voucher().to_bytes(), Network::Testnet)
             .expect("valid voucher")
             .to_wif();
         // Suffixed authority — not exactly `invite`.
@@ -2302,7 +2301,7 @@ mod tests {
     #[test]
     fn should_derive_the_prospective_id_from_the_selected_credit_output() {
         let key = voucher();
-        let decoy = SecretKey::from_secret_bytes([0x22u8; 32]).unwrap();
+        let decoy = SecretKey::from_bytes(&[0x22u8; 32]).unwrap();
         let payload = AssetLockPayload {
             version: 1,
             credit_outputs: vec![
@@ -2452,10 +2451,12 @@ mod tests {
     fn signed_high_key(id: KeyID, byte: u8) -> IdentityPublicKey {
         use dpp::platform_value::BinaryData;
 
-        let secret = SecretKey::from_secret_bytes([byte; 32]).expect("valid scalar");
+        let secret = secp256k1::SecretKey::from_secret_bytes([byte; 32]).expect("valid scalar");
         let mut key = high(test_key(id, byte));
         key.set_data(BinaryData::new(
-            PublicKey::from_secret_key(&secret).serialize().to_vec(),
+            secp256k1::PublicKey::from_secret_key(&secret)
+                .serialize()
+                .to_vec(),
         ));
         key
     }
@@ -2474,7 +2475,9 @@ mod tests {
     /// the tests that use them describe claims that could have landed.
     #[test]
     fn should_build_hash_key_fixtures_platform_accepts() {
-        let platform_version = PlatformVersion::latest();
+        // Protocol version 15, the last that lets a new identity register
+        // these classical keys.
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
         assert!(validate_claim_keys_structure(&hash_master_keys(), platform_version).is_ok());
         assert!(validate_claim_keys_structure(&all_hash_keys(), platform_version).is_ok());
     }
@@ -2511,6 +2514,62 @@ mod tests {
             &identity_with_keys(all_hash.clone()),
             &all_hash
         ));
+    }
+
+    /// The signed key that makes a match ours can be of any type Platform
+    /// admits with a proof of possession, a post-quantum signing key included:
+    /// an invitee whose only signing key is an SLH_DSA_SHA2_128S or an
+    /// ML_DSA_65 master recognizes its own identity. An ML-KEM key carries no
+    /// signature, so beside hash-only keys it proves nothing either.
+    #[test]
+    fn should_recognize_an_exact_match_through_any_key_with_a_proof_of_possession() {
+        use dpp::platform_value::BinaryData;
+
+        let key_of_type = |id: KeyID, key_type: KeyType, purpose: Purpose| {
+            let mut key = test_key(id, 7);
+            key.set_key_type(key_type);
+            key.set_purpose(purpose);
+            key.set_data(BinaryData::new(vec![7; key_type.default_size()]));
+            key
+        };
+        for key_type in [
+            KeyType::SLH_DSA_SHA2_128S,
+            KeyType::ML_DSA_65,
+            KeyType::BLS12_381,
+        ] {
+            assert!(key_type.is_unique_key_type(), "{key_type}");
+            let keys: BTreeMap<KeyID, IdentityPublicKey> = [
+                (0, key_of_type(0, key_type, Purpose::AUTHENTICATION)),
+                (1, high(hash_key(1, 2))),
+            ]
+            .into();
+            assert!(
+                identity_carries_keys(&identity_with_keys(keys.clone()), &keys),
+                "{key_type}"
+            );
+            // The same key set with other key data is somebody else's.
+            let mut theirs = keys.clone();
+            let mut other = key_of_type(0, key_type, Purpose::AUTHENTICATION);
+            other.set_data(BinaryData::new(vec![8; key_type.default_size()]));
+            theirs.insert(0, other);
+            assert!(
+                !identity_carries_keys(&identity_with_keys(theirs), &keys),
+                "{key_type}"
+            );
+        }
+
+        for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+            assert!(!key_type.is_unique_key_type(), "{key_type}");
+            let keys: BTreeMap<KeyID, IdentityPublicKey> = [
+                (0, hash_key(0, 1)),
+                (1, high(key_of_type(1, key_type, Purpose::ENCRYPTION))),
+            ]
+            .into();
+            assert!(
+                !identity_carries_keys(&identity_with_keys(keys.clone()), &keys),
+                "{key_type}"
+            );
+        }
     }
 
     /// Matching key data is not enough: a key that differs from what we
@@ -2669,7 +2728,9 @@ mod tests {
             key.set_security_level(SecurityLevel::HIGH);
             key
         };
-        let platform_version = PlatformVersion::latest();
+        // Protocol version 15, the last that lets a new identity register
+        // secp256k1 keys without an expiry.
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
         let valid: BTreeMap<KeyID, IdentityPublicKey> =
             [(0, test_key(0, 1)), (1, high(1, 2))].into();
         assert!(validate_claim_keys_structure(&valid, platform_version).is_ok());
@@ -2682,12 +2743,13 @@ mod tests {
         ));
     }
 
-    /// The claim's keys are judged by the newer of the SDK's version and the
-    /// network's verified one, so an SDK started or pinned at an older version
-    /// still refuses keys the network's rules refuse. A hash key whose data is
-    /// not 20 bytes passes protocol version 13 and is refused by the latest.
-    /// Without a verified version, or with one this build has no rules for,
-    /// the keys cannot be checked and the claim is refused.
+    /// The claim's keys are judged by the network's verified version, so an
+    /// SDK started or pinned at an older version still refuses keys the
+    /// network's rules refuse, and one pinned at a newer version does not refuse
+    /// keys the network takes. A hash key whose data is not 20 bytes passes
+    /// protocol version 13 and is refused by the latest. Without a verified
+    /// version, or with one this build has no rules for, the keys cannot be
+    /// checked and the claim is refused.
     #[test]
     fn should_judge_claim_keys_by_the_networks_verified_version() {
         use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -2724,9 +2786,9 @@ mod tests {
             Err(InvitationError::Invalid(_))
         ));
 
-        // Pinned ahead of the network: its own, newer rules.
+        // Pinned ahead of the network: the network's rules all the same.
         let rules = claim_keys_platform_version(&info(Some(13), latest)).expect("known");
-        assert_eq!(rules.protocol_version, latest);
+        assert_eq!(rules.protocol_version, 13);
 
         assert!(matches!(
             claim_keys_platform_version(&info(None, latest)),
@@ -3992,9 +4054,9 @@ mod tests {
         use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
         use dpp::platform_value::BinaryData;
         use dpp::prelude::Identifier;
-        use dpp::secp256k1::{PublicKey, SecretKey};
         use dpp::version::PlatformVersion;
         use dpp::ProtocolError;
+        use secp256k1::{PublicKey, SecretKey};
         use std::collections::BTreeMap;
 
         #[derive(Debug)]
@@ -4026,6 +4088,10 @@ mod tests {
                 true
             }
         }
+
+        /// The last protocol version that lets a new identity register a
+        /// secp256k1 key without an expiry.
+        const LAST_VERSION_ADMITTING_CLASSICAL_KEYS: u32 = 15;
 
         /// Two keys with real secp256k1 points, which Platform hashes for
         /// its unique-key index: the master key and one more.
@@ -4072,16 +4138,21 @@ mod tests {
             claim_with_keys(claim_keys(), by_id, by_hash).await
         }
 
-        /// [`claim`] with the given keys, on a network whose verified answers
-        /// are signed at the latest protocol version.
+        /// [`claim`] with the given keys, by an SDK and on a network at
+        /// protocol version 15, the last that admits the secp256k1 keys these
+        /// tests claim with. From 16 a claim carries post-quantum keys, which
+        /// wallets do not derive yet.
         async fn claim_with_keys(
             keys: BTreeMap<KeyID, IdentityPublicKey>,
             by_id: impl FnOnce(Identifier) -> Option<Identity>,
             by_hash: impl Fn([u8; 20], Identifier) -> Option<Identity>,
         ) -> (Result<Identity, InvitationError>, Identifier) {
             claim_on(
-                None,
-                Some(PlatformVersion::latest().protocol_version),
+                Some(
+                    PlatformVersion::get(LAST_VERSION_ADMITTING_CLASSICAL_KEYS)
+                        .expect("protocol version 15"),
+                ),
+                Some(LAST_VERSION_ADMITTING_CLASSICAL_KEYS),
                 keys,
                 by_id,
                 by_hash,
@@ -4285,11 +4356,13 @@ mod tests {
                 "got {result:?}"
             );
 
-            // The same keys reach the signer on the latest network version.
-            let latest = PlatformVersion::latest();
+            // The same keys reach the signer on a network at protocol version
+            // 15, the last that admits secp256k1 keys without an expiry.
+            let version_15 = PlatformVersion::get(LAST_VERSION_ADMITTING_CLASSICAL_KEYS)
+                .expect("protocol version 15");
             let (result, _) = claim_on(
-                Some(latest),
-                Some(latest.protocol_version),
+                Some(version_15),
+                Some(version_15.protocol_version),
                 keys,
                 |_| None,
                 |_, _| None,
@@ -4314,10 +4387,11 @@ mod tests {
             use dpp::identity::identity_public_key::v1::IdentityPublicKeyV1;
 
             let v13 = PlatformVersion::get(13).expect("v13");
-            let latest = PlatformVersion::latest().protocol_version;
+            // A newer network: 15, the last that admits these secp256k1 keys.
+            let newer = LAST_VERSION_ADMITTING_CLASSICAL_KEYS;
 
             let (result, _) =
-                claim_on(Some(v13), Some(latest), claim_keys(), |_| None, |_, _| None).await;
+                claim_on(Some(v13), Some(newer), claim_keys(), |_| None, |_, _| None).await;
             assert!(
                 matches!(
                     &result,
@@ -4335,7 +4409,7 @@ mod tests {
                 0,
                 IdentityPublicKey::V1(IdentityPublicKeyV1::from_v0_with_limits(master, None, None)),
             );
-            let (result, _) = claim_on(Some(v13), Some(latest), keys, |_| None, |_, _| None).await;
+            let (result, _) = claim_on(Some(v13), Some(newer), keys, |_| None, |_, _| None).await;
             assert!(
                 matches!(&result, Err(InvitationError::Invalid(message))
                     if message.starts_with("this SDK builds with protocol version 13, but these identity keys need protocol version 14")),
@@ -4351,6 +4425,53 @@ mod tests {
             assert!(
                 matches!(&result, Err(InvitationError::Invalid(message))
                     if message.contains("protocol version was not verified")),
+                "got {result:?}"
+            );
+        }
+
+        /// An SDK built at the latest protocol version claims on a network that
+        /// still runs protocol version 15 with the keys that network takes:
+        /// secp256k1 keys reach the signer, judged by 15's rules, though the
+        /// SDK's own version would refuse them.
+        #[tokio::test]
+        async fn should_judge_keys_by_the_networks_older_version_on_a_newer_sdk() {
+            let latest = PlatformVersion::latest();
+            let (result, _) = claim_on(
+                Some(latest),
+                Some(LAST_VERSION_ADMITTING_CLASSICAL_KEYS),
+                claim_keys(),
+                |_| None,
+                |_, _| None,
+            )
+            .await;
+            assert!(
+                matches!(
+                    &result,
+                    Err(InvitationError::Sdk(Error::Protocol(ProtocolError::Generic(message))))
+                        if message == "not signing in this test"
+                ),
+                "got {result:?}"
+            );
+        }
+
+        /// From protocol version 16 a new identity cannot register a
+        /// secp256k1 key without an expiry, so a claim carrying such keys is
+        /// refused before anything is signed, by the same structure check
+        /// Platform runs.
+        #[tokio::test]
+        async fn should_refuse_classical_keys_on_a_network_at_the_latest_version() {
+            let latest = PlatformVersion::latest();
+            let (result, _) = claim_on(
+                Some(latest),
+                Some(latest.protocol_version),
+                claim_keys(),
+                |_| None,
+                |_, _| None,
+            )
+            .await;
+            assert!(
+                matches!(&result, Err(InvitationError::Invalid(message))
+                    if message.starts_with("Platform would refuse these identity keys")),
                 "got {result:?}"
             );
         }

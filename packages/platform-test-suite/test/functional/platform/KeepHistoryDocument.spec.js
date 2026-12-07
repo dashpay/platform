@@ -28,16 +28,20 @@ const DOCUMENT_SIGNING_KEY_ID = 1;
 
 async function evoSignerFor(evo, evoSdk, client, identity) {
   const account = await client.getWalletAccount();
-  const { privateKey } = account.identities.getIdentityHDKeyById(
+
+  // The key is of the type the identity registered it with: ML_DSA_65 from protocol
+  // version 16, secp256k1 before it. The wallet derives its private key by that type.
+  const privateKey = await account.identities.getIdentityPrivateKeyById(
     identity.getId().toString(),
     DOCUMENT_SIGNING_KEY_ID,
+    identity.getPublicKeyById(DOCUMENT_SIGNING_KEY_ID).getType(),
   );
-
-  const signer = new evo.IdentitySigner();
-  signer.addKeyFromWif(privateKey.toWIF());
 
   const fetched = await evoSdk.identities.fetch(identity.getId().toString());
   const identityKey = fetched.getPublicKeyById(DOCUMENT_SIGNING_KEY_ID);
+
+  const signer = new evo.IdentitySigner();
+  signer.addIdentityKey(identityKey, privateKey);
 
   return { identityKey, signer };
 }

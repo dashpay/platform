@@ -1,7 +1,7 @@
 use super::MockDashPlatformSdk;
 use dpp::balances::total_single_token_balance::TotalSingleTokenBalance;
 use dpp::bincode::config::standard;
-use dpp::address_funds::PlatformAddress;
+use dpp::address_funds::{AddressPublicKey, PlatformAddress};
 use dpp::data_contract::associated_token::token_perpetual_distribution::reward_distribution_moment::RewardDistributionMoment;
 use dpp::data_contract::group::Group;
 use dpp::group::group_action::GroupAction;
@@ -668,6 +668,19 @@ impl MockResponse for PrivateDocumentEntries {
             total_count,
             chunk_power,
         }
+    }
+}
+
+impl MockResponse for AddressPublicKey {
+    fn mock_serialize(&self, _sdk: &MockDashPlatformSdk) -> Vec<u8> {
+        self.to_storage_bytes()
+    }
+
+    fn mock_deserialize(_sdk: &MockDashPlatformSdk, buf: &[u8]) -> Self
+    where
+        Self: Sized,
+    {
+        AddressPublicKey::from_storage_bytes(buf).expect("decode AddressPublicKey")
     }
 }
 

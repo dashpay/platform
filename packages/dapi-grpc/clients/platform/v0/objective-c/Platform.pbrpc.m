@@ -1643,6 +1643,42 @@
              responseClass:[GetAddressesInfosResponse class]];
 }
 
+#pragma mark getAddressesPublicKeys(GetAddressesPublicKeysRequest) returns (GetAddressesPublicKeysResponse)
+
+/**
+ * The public key each of some P2PQKH platform addresses has stored, so a
+ * spend can carry a short witness (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getAddressesPublicKeysWithRequest:(GetAddressesPublicKeysRequest *)request handler:(void(^)(GetAddressesPublicKeysResponse *_Nullable response, NSError *_Nullable error))handler{
+  [[self RPCTogetAddressesPublicKeysWithRequest:request handler:handler] start];
+}
+// Returns a not-yet-started RPC object.
+/**
+ * The public key each of some P2PQKH platform addresses has stored, so a
+ * spend can carry a short witness (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetAddressesPublicKeysWithRequest:(GetAddressesPublicKeysRequest *)request handler:(void(^)(GetAddressesPublicKeysResponse *_Nullable response, NSError *_Nullable error))handler{
+  return [self RPCToMethod:@"getAddressesPublicKeys"
+            requestsWriter:[GRXWriter writerWithValue:request]
+             responseClass:[GetAddressesPublicKeysResponse class]
+        responsesWriteable:[GRXWriteable writeableWithSingleHandler:handler]];
+}
+/**
+ * The public key each of some P2PQKH platform addresses has stored, so a
+ * spend can carry a short witness (protocol version 16 and later)
+ */
+- (GRPCUnaryProtoCall *)getAddressesPublicKeysWithMessage:(GetAddressesPublicKeysRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
+  return [self RPCToMethod:@"getAddressesPublicKeys"
+                   message:message
+           responseHandler:handler
+               callOptions:callOptions
+             responseClass:[GetAddressesPublicKeysResponse class]];
+}
+
 #pragma mark getAddressesTrunkState(GetAddressesTrunkStateRequest) returns (GetAddressesTrunkStateResponse)
 
 - (void)getAddressesTrunkStateWithRequest:(GetAddressesTrunkStateRequest *)request handler:(void(^)(GetAddressesTrunkStateResponse *_Nullable response, NSError *_Nullable error))handler{

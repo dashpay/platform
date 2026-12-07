@@ -22,6 +22,7 @@ mod spv_quorums;
 #[cfg(feature = "spv-context")]
 pub use spv_quorums::claim_spv_quorum_lease;
 pub mod startup;
+pub mod state_transition_watch;
 mod sync_loop;
 pub mod txo_reconcile;
 mod wallet_lifecycle;
@@ -54,6 +55,7 @@ use crate::manager::identity_sync::IdentitySyncManager;
 use crate::manager::platform_address_sync::PlatformAddressSyncManager;
 #[cfg(feature = "shielded")]
 use crate::manager::shielded_sync::ShieldedSyncManager;
+use crate::manager::state_transition_watch::StateTransitionWatch;
 use crate::manager::txo_reconcile::TxoReconcileSchedule;
 use crate::spv::SpvRuntime;
 use crate::wallet::asset_lock::LockNotifyHandler;
@@ -87,6 +89,9 @@ pub enum WalletWorker {
     DpnsSync,
     /// Shielded (Orchard) note sync coordinator.
     ShieldedSync,
+    /// The state transition stream that wakes the platform address and
+    /// DashPay coordinators, started with the first of them.
+    StateTransitionWatch,
     /// SPV runtime — the network event source feeding every persister-
     /// visible wallet event. Not a registry worker: `SpvRuntime::stop`
     /// owns its teardown task and bounds only the wait for it, and
@@ -459,6 +464,9 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     /// auto-started — call `start` after wallets are registered. See
     /// [`DashPaySyncManager`].
     pub(super) dashpay_sync_manager: Arc<DashPaySyncManager>,
+    /// Keeps a state transition subscription on what the platform address
+    /// and DashPay coordinators sync, and wakes them on a match.
+    pub(super) state_transition_watch: Arc<StateTransitionWatch>,
     /// Periodic DPNS username-marketplace sync coordinator. Drives
     /// `sync_dpns_marketplace()` (owned-name sale state + departure
     /// detection) on **every** registered wallet each sweep; shares the
@@ -602,7 +610,7 @@ pub(crate) fn retain_coverage_for_held_accounts(
             (
                 Identifier::from(key.user_identity_id),
                 Identifier::from(key.friend_identity_id),
-                key.index,
+                key.index.get(),
             )
         })
         .collect();
@@ -729,6 +737,13 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Arc::clone(&wallets),
             Arc::clone(&registry),
         ));
+        let state_transition_watch = StateTransitionWatch::new(
+            Arc::clone(&sdk),
+            Arc::clone(&wallets),
+            Arc::clone(&platform_address_sync),
+            Arc::clone(&dashpay_sync),
+            Arc::clone(&registry),
+        );
         // DPNS marketplace sync also sweeps the `wallets` map; it takes
         // the event manager to dispatch its pass-completion event.
         let dpns_sync = Arc::new(DpnsSyncManager::new(
@@ -755,6 +770,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             platform_address_sync_manager: platform_address_sync,
             identity_sync_manager: identity_sync,
             dashpay_sync_manager: dashpay_sync,
+            state_transition_watch,
             dpns_sync_manager: dpns_sync,
             dashpay_payment_handler,
             #[cfg(feature = "shielded")]
@@ -1334,6 +1350,30 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// would leave sibling wallets' in-memory watermarks to
     /// re-populate the deleted rows on the next sync.
     ///
+    /// Each wallet's store is reset first, whole or not at all
+    /// ([`PlatformWalletPersistence::reset_platform_address_state`](crate::changeset::PlatformWalletPersistence::reset_platform_address_state)),
+    /// and that wallet's memory is cleared only when it was. So a wallet
+    /// opened again does not come back with what the reset dropped. The
+    /// SQLite store implements it.
+    ///
+    /// A store that keeps the default does nothing there. The FFI callbacks
+    /// carry no reset, so for a host that stores through them this resets
+    /// what Rust holds and nothing in the host's store: the host clears
+    /// its own platform address rows after this returns, as the example
+    /// apps do, and a process that ends between the two steps reloads
+    /// those rows at its next start. Carrying the reset to such a host is
+    /// a new persistence callback and a host change.
+    ///
+    /// # Errors
+    ///
+    /// [`PersisterStore`](crate::error::PlatformWalletError::PersisterStore)
+    /// when a wallet's store refused the reset, with the store's own error
+    /// kind. That wallet and the ones after it are not reset, in the store
+    /// or in memory; the ones before it are reset in both; and the call
+    /// can be made again. Writes that were pending in the refusing store
+    /// may have been committed or dropped on the way, by its rules for a
+    /// flush.
+    ///
     /// Quiesces the platform-address sync manager first so no in-flight
     /// pass can call `update_sync_state` and re-write the watermark (or
     /// re-seed balances) *after* the reset. Does NOT restart the loop —
@@ -1367,7 +1407,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         let wallets: Vec<Arc<PlatformWallet>> = self.wallets.load().values().cloned().collect();
 
         for wallet in wallets {
-            wallet.platform().reset_sync_state().await;
+            wallet.platform().reset_sync_state().await?;
         }
         Ok(())
     }
@@ -1661,6 +1701,9 @@ impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
         // The balance emitter exits at its next await once cancelled.
         #[cfg(feature = "shielded")]
         self.shielded_balance_emitter_cancel.cancel();
+        // The stream watch outlives the coordinators that started it, which a host may have
+        // stopped: it exits at its next await once cancelled, persisting nothing.
+        self.registry.cancel(WalletWorker::StateTransitionWatch);
     }
 }
 
@@ -2020,6 +2063,7 @@ mod tests {
             WalletWorker::DpnsSync,
             #[cfg(feature = "shielded")]
             WalletWorker::ShieldedSync,
+            WalletWorker::StateTransitionWatch,
         ] {
             assert_eq!(
                 report.per_worker.get(&worker),

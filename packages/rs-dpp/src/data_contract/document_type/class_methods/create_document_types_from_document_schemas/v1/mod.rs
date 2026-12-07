@@ -7,8 +7,9 @@ use crate::data_contract::document_type::class_methods::consensus_or_protocol_da
 use crate::data_contract::document_type::class_methods::try_from_schema::{
     resolve_derived_index_properties, validate_preallocated_indexes_kept_on_removal,
     validate_property_constraint_aggregates, validate_property_constraint_referenced_reads,
-    validate_summable_off_count_indexes_lossless,
+    validate_summable_off_count_indexes_lossless, ContractDefinitions,
 };
+use crate::data_contract::document_type::serialized_version::CompiledSizeFloorBudget;
 use crate::data_contract::document_type::{
     DocumentPropertyReferenceTarget, DocumentPropertyType, DocumentReferenceDeclaration,
     DocumentType, ReferenceHolder,
@@ -36,6 +37,7 @@ impl DocumentType {
         data_contact_config: &DataContractConfig,
         full_validation: bool,
         has_tokens: bool,
+        mut compiled_size_budget: Option<&mut CompiledSizeFloorBudget>,
         validation_operations: &mut Vec<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<BTreeMap<String, DocumentType>, ProtocolError> {
@@ -92,9 +94,50 @@ impl DocumentType {
                 }
             };
 
+            // Built from bytes nothing has validated yet, the document types may not compile to
+            // more than a registered contract does: counted as each is built, so the build
+            // stops at most one document type past the cap. Edited in place: every build a
+            // block runs passes no budget, and counts nothing
+            if let Some(budget) = compiled_size_budget.as_deref_mut() {
+                budget.charge(document_type.as_ref(), platform_version)?;
+            }
+
             contract_document_types.insert(name.to_string(), document_type);
         }
 
+        // Every document type is parsed: what holds across them follows
+        DocumentType::finish_contract_document_types_v1(
+            contract_document_types,
+            data_contract_id,
+            data_contract_system_version,
+            contract_config_version,
+            schema_defs,
+            None,
+            full_validation,
+            platform_version,
+        )
+    }
+
+    /// What `create_document_types_from_document_schemas_v1` does once every document type of
+    /// the contract is parsed, in its order: the derived index properties that read another
+    /// type resolved, and under full validation every check that needs more than one type.
+    /// It takes parsed document types, so the document types built from typed definitions
+    /// (`create_document_types_from_definitions`) are finished by it too. `schema_defs` are the
+    /// contract's `$defs` as schemas. `definitions` are the definitions the document types and
+    /// the contract's `$defs` were built from, where they were: the checks across the types then
+    /// read a type's property from them, and read neither its schema nor `schema_defs`. `None`
+    /// for a contract built from schemas.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::data_contract::document_type::class_methods) fn finish_contract_document_types_v1(
+        mut contract_document_types: BTreeMap<String, DocumentType>,
+        data_contract_id: Identifier,
+        data_contract_system_version: u16,
+        contract_config_version: u16,
+        schema_defs: Option<&BTreeMap<String, Value>>,
+        definitions: Option<ContractDefinitions<'_>>,
+        full_validation: bool,
+        platform_version: &PlatformVersion,
+    ) -> Result<BTreeMap<String, DocumentType>, ProtocolError> {
         // Protocol version 14 and later: an `identityPublicKey` reference's
         // `keyRequirements.boundTo` must name a document type of this contract, and one a
         // key of the required purpose can be bound to. A document type's parse sees only its
@@ -351,6 +394,7 @@ impl DocumentType {
         validate_property_constraint_aggregates(
             &contract_document_types,
             schema_defs,
+            definitions,
             platform_version,
         )
         .map_err(consensus_or_protocol_data_contract_error)?;
@@ -365,6 +409,7 @@ impl DocumentType {
             data_contract_system_version,
             contract_config_version,
             schema_defs,
+            definitions,
             platform_version,
         )?;
 

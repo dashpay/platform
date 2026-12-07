@@ -560,6 +560,7 @@ mod tests {
     use dash_context_provider::MockContextProvider;
     use dpp::address_funds::AddressWitness;
     use dpp::consensus::state::identity::registered_payout_withdrawal_error::RegisteredPayoutWithdrawalError;
+    use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
     use dpp::dashcore::hashes::hash160;
     use dpp::dashcore::signer;
     use dpp::dashcore::{PubkeyHash, ScriptHash, TxOut};
@@ -568,21 +569,20 @@ mod tests {
     use dpp::identity::v0::IdentityV0;
     use dpp::identity::{KeyType, SecurityLevel};
     use dpp::platform_value::{platform_value, BinaryData, Value};
-    use dpp::secp256k1::SecretKey;
     use dpp::system_data_contracts::withdrawals_contract::WithdrawalStatus;
     use dpp::withdrawal::payout_policy::PayoutPolicyEntry;
     use std::collections::BTreeMap;
 
     #[derive(Debug)]
     struct TestOwnerSigner {
-        secret: SecretKey,
+        secret: EcdsaSecretKey,
         hash: [u8; 20],
     }
 
     impl TestOwnerSigner {
         fn new(seed: u8) -> Self {
-            let secret = SecretKey::from_secret_bytes([seed; 32]).expect("valid secret key");
-            let pubkey = secret.public_key().serialize();
+            let secret = EcdsaSecretKey::from_bytes(&[seed; 32]).expect("valid secret key");
+            let pubkey = secret.public_key().to_compressed();
             let hash = hash160::Hash::hash(&pubkey).to_byte_array();
             Self { secret, hash }
         }
@@ -598,7 +598,7 @@ mod tests {
             if !self.can_sign_with(key) {
                 return Err(ProtocolError::Generic("wrong key".to_string()));
             }
-            let sig = signer::sign(data, self.secret.as_secret_bytes())
+            let sig = signer::sign(data, self.secret.to_bytes().as_ref())
                 .map_err(|e| ProtocolError::Generic(e.to_string()))?;
             Ok(BinaryData::new(sig.to_vec()))
         }

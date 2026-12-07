@@ -32,7 +32,7 @@ describe('Platform', () => {
     let contractId;
 
     before(async () => {
-      dashClient = await createClientWithFundedWallet(1000000);
+      dashClient = await createClientWithFundedWallet(2000000);
 
       await dashClient.platform.initialize();
 
@@ -134,11 +134,13 @@ describe('Platform', () => {
           let identity8PublicKeyHash;
 
           before(async () => {
-            identityAtKey5 = await dashClient.platform.identities.register(230000);
+            // An identity create costs about 328,000 duffs with the ML_DSA_65 keys an identity
+            // registers from protocol version 16
+            identityAtKey5 = await dashClient.platform.identities.register(400000);
 
-            identityAtKey6 = await dashClient.platform.identities.register(230000);
+            identityAtKey6 = await dashClient.platform.identities.register(400000);
 
-            identityAtKey8 = await dashClient.platform.identities.register(230000);
+            identityAtKey8 = await dashClient.platform.identities.register(400000);
 
             // await waitForBalanceToChange(walletAccount);
 

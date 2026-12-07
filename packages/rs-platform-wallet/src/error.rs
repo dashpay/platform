@@ -697,6 +697,15 @@ pub enum PlatformWalletError {
     )]
     AssetLockInsufficientFunds { available: u64, required: u64 },
 
+    /// A fixed-amount asset lock built with a fee ceiling
+    /// (`AssetLockBuildAmount::ExactWithFeeCeiling`) would pay `fee_duffs`,
+    /// above the `max_fee_duffs` the caller allowed. Nothing was sent: the
+    /// build is abandoned before it is tracked or broadcast and its inputs
+    /// are released. A host shows `fee_duffs` to the user and builds again
+    /// with it as the ceiling once they accept it.
+    #[error("asset lock fee {fee_duffs} duffs is above the approved {max_fee_duffs} duffs")]
+    AssetLockFeeAboveCeiling { fee_duffs: u64, max_fee_duffs: u64 },
+
     /// Only coins that are not final yet would fund the asset lock: `waiting`
     /// duffs of them are neither confirmed nor InstantSend-locked. Unlike
     /// [`Self::AssetLockInsufficientFunds`], the build can succeed once they
@@ -1081,6 +1090,23 @@ pub enum PlatformWalletError {
     #[error("input sum overflow: caller-supplied input balances exceed u64::MAX")]
     InputSumOverflow,
 
+    // The `Display` text reaches the user through the withdrawal preflight,
+    // like `OnlyDustInputs` above, so it says what to do and names no API.
+    #[error(
+        "Cannot withdraw {requested} credits: the amount must be between {min} \
+         and {max} credits for this account at the chosen Core fee rate."
+    )]
+    WithdrawalAmountOutOfRange {
+        /// The amount the caller asked to withdraw.
+        requested: Credits,
+        /// The smallest withdrawal the protocol version accepts at the
+        /// chosen Core fee rate.
+        min: Credits,
+        /// The largest amount the account's addresses can withdraw in one
+        /// transition, after the transition fee.
+        max: Credits,
+    },
+
     #[error("Platform address not found in wallet: {0}")]
     AddressNotFound(String),
 
@@ -1302,15 +1328,43 @@ pub enum PlatformWalletError {
     /// fetch/verify failure). The identity with `identity_id` may
     /// already exist on chain, so the caller must NOT treat it as unregistered: the slot stays held
     /// against re-submission and the spent notes' reservations are left in place, with the
-    /// recovery record saved before the broadcast (the next nullifier
-    /// sync reconciles them). `reason` carries the underlying SDK error for diagnostics.
+    /// recovery record saved before the broadcast (kept until a scan sees them spent or
+    /// the spend is proved never to execute). `reason` carries the underlying SDK error for diagnostics.
     #[error(
         "Shielded broadcast succeeded but its execution result could not be confirmed; \
          identity {identity_id} may already exist on chain — do not re-submit \
-         (it will appear after the next sync): {reason}"
+         (a later sync shows it if it was created): {reason}"
     )]
     ShieldedBroadcastUnconfirmed {
         identity_id: Identifier,
+        reason: String,
+    },
+
+    /// The shielded identity create (Type 20) did not create its identity and can never execute,
+    /// as proven reads show: every nullifier it spends is spent at or before
+    /// `consumed_by_height`, and the identity `identity_id` is absent at a height at or above it.
+    /// The notes stay reserved and the create's recovery record is kept, as for an unconfirmed
+    /// create, until a scan sees the notes spent. The error describes what the reads proved, not
+    /// what history shows: the activity row stays as for an unconfirmed create, and a scan may
+    /// confirm it from the outputs the paid failure path appends. Nothing is to be re-submitted.
+    ///
+    /// The reads show that the inputs are taken, not what took them. One possible cause is
+    /// Platform's paid failure path for this transition (a key-state check failing in the block),
+    /// which credits the denomination minus a penalty to the transition's
+    /// `send_to_address_on_creation_failure`; another, for a create of two or more notes, is the
+    /// same notes spent by another transition (another device holding this wallet's keys), which
+    /// credits nothing there. This error does not say which. A single-note create also carries
+    /// the nullifier of the dummy action that pads it, which no other transition spends, so such a
+    /// spend leaves it unconfirmed ([`Self::ShieldedBroadcastUnconfirmed`]). `reason` carries the result-wait failure that led to the reads,
+    /// for diagnostics; it is not part of the proof.
+    #[error(
+        "Shielded identity create {identity_id} did not create its identity and can no longer \
+         execute: every nullifier it carries is spent (by height {consumed_by_height}) and the identity does not \
+         exist: {reason}"
+    )]
+    ShieldedIdentityCreateInputsConsumed {
+        identity_id: Identifier,
+        consumed_by_height: u64,
         reason: String,
     },
 
@@ -1388,7 +1442,8 @@ pub enum PlatformWalletError {
     /// notes' reservations are intentionally left in place rather than released — releasing them
     /// would invite re-selecting notes whose nullifiers may already be consumed. Their recovery
     /// record is saved before the broadcast, so a restart restores the reservations from it, and
-    /// the next sync reconciles the outcome. A shield from Platform addresses spends no notes and
+    /// both are kept until a scan sees the notes spent or the spend is proved never to execute. A
+    /// shield from an identity keeps its record until its output is seen. A shield from Platform addresses spends no notes and
     /// keeps no record: its activity row stays pending until the scan sees its note. `reason`
     /// carries the underlying SDK error for diagnostics.
     ///
@@ -1397,7 +1452,7 @@ pub enum PlatformWalletError {
     #[error(
         "Shielded {operation} was submitted but its execution result could not be \
          confirmed; it may already be executed on chain — do not re-submit \
-         (the next sync reconciles the outcome): {reason}"
+         (a sync can confirm it, but not seeing it yet does not prove it failed): {reason}"
     )]
     ShieldedSpendUnconfirmed {
         operation: &'static str,
@@ -1792,14 +1847,18 @@ impl PlatformWalletError {
     ///
     /// The answer hosts act on after a failed payment (Core asset-lock
     /// funding, identity top-up, Platform address transfer and withdrawal,
-    /// shielded spend and shield): [`PaymentDelivery::NotSent`] offers a
-    /// retry, [`PaymentDelivery::MaybeSent`] waits for sync and never offers a
+    /// shielded spend and shield): [`PaymentDelivery::NotSent`] leaves
+    /// nothing of this attempt to wait for (an earlier payment it was refused
+    /// for may still have to settle), [`PaymentDelivery::MaybeSent`] waits for sync and never offers a
     /// second payment, and [`PaymentDelivery::LockHeld`] names the tracked
     /// asset lock the payment goes on from (resume it, never fund a new one).
     /// An error raised before anything was dispatched is
     /// `NotSent` by construction; one raised after a dispatch follows what the
     /// dispatches proved (the crate-private `BroadcastDelivery`), so only
-    /// "never left the wallet" reads as `NotSent`. A variant whose producers do
+    /// "never left the wallet", or a proof that it can never execute and paid
+    /// nothing, reads as `NotSent`. A proof of nonexecution that leaves a
+    /// payment possible (a shielded identity create whose inputs are consumed,
+    /// which Platform's paid failure path may have charged) is `MaybeSent`. A variant whose producers do
     /// not all prove the payment never left — a stringly catch-all reached
     /// both before and after a broadcast, an SDK error, a consensus verdict
     /// (no proof backs an endpoint's answer) — is `MaybeSent`.
@@ -1878,12 +1937,14 @@ impl PlatformWalletError {
             | Self::AssetLockNotTracked(_)
             | Self::AssetLockFundingMismatch { .. }
             | Self::AssetLockInsufficientFunds { .. }
+            | Self::AssetLockFeeAboveCeiling { .. }
             | Self::AssetLockFundsAwaitingFinality { .. }
             | Self::ShieldedNoUnspentNotes
             | Self::ShieldedInsufficientBalance { .. }
             | Self::ShieldedPlanChanged { .. }
             | Self::ShieldedSpendTooManyNotes { .. }
             | Self::ShieldedWithdrawalAmountOutOfRange { .. }
+            | Self::WithdrawalAmountOutOfRange { .. }
             | Self::NetworkProtocolVersionUnsupported { .. }
             | Self::PlatformShieldCapacityExceeded { .. }
             | Self::ShieldedMerkleWitnessUnavailable(_)
@@ -1944,6 +2005,11 @@ impl PlatformWalletError {
             | Self::ShieldedSpendUnconfirmed { .. }
             | Self::MasternodeWithdrawalUnconfirmed { .. }
             | Self::PublicContactRequestUnconfirmed(_) => MaybeSent,
+            // Never creates its identity, yet it was dispatched, and what took
+            // its notes may be Platform's paid failure path for this very
+            // transition: funds may have moved and a penalty been charged, so a
+            // second create is never offered.
+            Self::ShieldedIdentityCreateInputsConsumed { .. } => MaybeSent,
             // Another payment blocks this request: an earlier one for the
             // same inputs, contact or identity is still settling, or the
             // shielded recovery that would settle it cannot run yet. This
@@ -2132,7 +2198,7 @@ impl PlatformWalletError {
     /// again would fund a second payment while the first lock stays
     /// resumable. That payment goes on only by resuming
     /// [`Self::held_asset_lock`], which a host reads from the delivery, not
-    /// from this flag. Where nothing left the wallet ([`PaymentDelivery::NotSent`]), only for the failures the
+    /// from this flag. Under [`PaymentDelivery::NotSent`], only for the failures the
     /// same call can get past by running again: a commitment tree not yet at
     /// a recorded anchor, a shielded broadcast refused before it was sent, a
     /// drain that ran out of budget, a private-contact store read that did
@@ -2258,6 +2324,7 @@ impl PlatformWalletError {
                 | Self::AssetLockNotTracked(_)
                 | Self::AssetLockFundingMismatch { .. }
                 | Self::AssetLockInsufficientFunds { .. }
+                | Self::AssetLockFeeAboveCeiling { .. }
                 | Self::AssetLockFundsAwaitingFinality { .. }
                 | Self::AssetLockTooManyInputs { .. }
                 | Self::AssetLockInputConflict { .. }
@@ -2268,6 +2335,7 @@ impl PlatformWalletError {
                 | Self::ShieldedPlanChanged { .. }
                 | Self::ShieldedSpendTooManyNotes { .. }
                 | Self::ShieldedWithdrawalAmountOutOfRange { .. }
+                | Self::WithdrawalAmountOutOfRange { .. }
                 | Self::NetworkProtocolVersionUnsupported { .. }
                 | Self::PlatformShieldCapacityExceeded { .. }
                 | Self::ShieldedKeyDerivation(_)
@@ -2286,6 +2354,7 @@ impl PlatformWalletError {
                 Self::TransactionBroadcastUnconfirmed(_)
                 | Self::ShieldedBroadcastMaybeDelivered(_)
                 | Self::ShieldedBroadcastUnconfirmed { .. }
+                | Self::ShieldedIdentityCreateInputsConsumed { .. }
                 | Self::ShieldedSpendUnconfirmed { .. }
                 | Self::MasternodeWithdrawalUnconfirmed { .. }
                 | Self::PublicContactRequestUnconfirmed(_)
@@ -2323,11 +2392,17 @@ impl PlatformWalletError {
 /// [`PlatformWalletError::payment_delivery`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaymentDelivery {
-    /// The payment never left the wallet and can never execute: safe to
-    /// offer a retry.
+    /// Nothing was dispatched, or the payment was proved never to execute and
+    /// to have paid nothing ([`PlatformWalletError::ShieldedSpendNotExecuted`]).
+    /// A proof of nonexecution that leaves a payment possible
+    /// ([`PlatformWalletError::ShieldedIdentityCreateInputsConsumed`]) is
+    /// [`Self::MaybeSent`]. It is about this
+    /// attempt alone: an earlier payment may still have to settle. Whether the same
+    /// call may be run again is [`PlatformWalletError::is_retryable`].
     NotSent,
     /// The payment may have left the wallet and may execute, or already has:
-    /// wait for sync to settle it and do not offer a second payment.
+    /// reconcile it and do not offer a second payment. A sync that does not
+    /// show it yet does not prove it failed.
     MaybeSent,
     /// The payment holds the tracked asset lock at this outpoint: the lock
     /// may be on the network and its funds have left the spendable balance.
@@ -2344,7 +2419,7 @@ pub enum PaymentDelivery {
 ///
 /// A panic can strike after the dispatch, and nothing records how far the
 /// call got, so it is [`PaymentDelivery::MaybeSent`] and never retryable: a
-/// retry could pay twice, and the next sync settles the outcome. A boundary
+/// retry could pay twice, so the host reconciles the original first. A boundary
 /// that catches the panic reports this class; it does not choose its own.
 pub fn panicked_payment_class() -> (PaymentDelivery, bool) {
     (PaymentDelivery::MaybeSent, false)
@@ -2516,8 +2591,8 @@ pub fn as_identity_revision_invalid(
 }
 
 /// Promote a nonce-rejection SDK error to the typed
-/// [`PlatformWalletError::AddressNonceMismatch`] so callers can recover
-/// `expected_nonce` and retry, instead of receiving the rejection flattened
+/// [`PlatformWalletError::AddressNonceMismatch`] so callers can read
+/// `expected_nonce`, instead of receiving the rejection flattened
 /// to a string.
 ///
 /// Returns `None` for any error [`as_address_invalid_nonce`] does not match,
@@ -3357,7 +3432,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 131;
+    const VARIANT_COUNT: usize = 134;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3497,6 +3572,9 @@ mod payment_delivery_tests {
             E::ShieldedWithdrawalAmountOutOfRange { .. } => 128,
             E::NetworkProtocolVersionUnsupported { .. } => 129,
             E::MasternodeVotingKeyNotInWallet { .. } => 130,
+            E::WithdrawalAmountOutOfRange { .. } => 131,
+            E::ShieldedIdentityCreateInputsConsumed { .. } => 132,
+            E::AssetLockFeeAboveCeiling { .. } => 133,
         }
     }
 
@@ -3518,7 +3596,9 @@ mod payment_delivery_tests {
             (E::AccountNotFound(s()), NotSent),
             (
                 E::DashpayAccountBuild {
-                    account_type: key_wallet::AccountType::CoinJoin { index: 0 },
+                    account_type: key_wallet::AccountType::CoinJoin {
+                        index: key_wallet::ChildIndex::ZERO,
+                    },
                     source: key_wallet::Error::KeyError(s()),
                 },
                 NotSent,
@@ -3672,6 +3752,13 @@ mod payment_delivery_tests {
                 NotSent,
             ),
             (E::AssetLockFundsAwaitingFinality { waiting: 1 }, NotSent),
+            (
+                E::AssetLockFeeAboveCeiling {
+                    fee_duffs: 2,
+                    max_fee_duffs: 1,
+                },
+                NotSent,
+            ),
             (
                 E::AssetLockTooManyInputs {
                     count: 101,
@@ -3891,6 +3978,14 @@ mod payment_delivery_tests {
                 NotSent,
             ),
             (
+                E::WithdrawalAmountOutOfRange {
+                    requested: 1,
+                    min: 2,
+                    max: 3,
+                },
+                NotSent,
+            ),
+            (
                 E::NetworkProtocolVersionUnsupported {
                     network: 99,
                     latest_supported: 15,
@@ -3940,6 +4035,14 @@ mod payment_delivery_tests {
                     reason: s(),
                 },
                 NotSent,
+            ),
+            (
+                E::ShieldedIdentityCreateInputsConsumed {
+                    identity_id: id(),
+                    consumed_by_height: 12,
+                    reason: s(),
+                },
+                MaybeSent,
             ),
             (
                 E::ShieldedSpendUnconfirmed {
@@ -4052,6 +4155,13 @@ mod payment_delivery_tests {
             ),
             (
                 E::InvitationNotReady(dash_sdk::Error::Generic(s())),
+                NotSent,
+            ),
+            // No voting key of the wallet matches: nothing was signed or sent.
+            (
+                E::MasternodeVotingKeyNotInWallet {
+                    voting_key_hash: [1; 20],
+                },
                 NotSent,
             ),
         ]
