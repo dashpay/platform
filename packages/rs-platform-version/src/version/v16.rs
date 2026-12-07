@@ -343,7 +343,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     (`StateTransition::active_version_range`), as software that cannot decode it does.
 ///     - `PlatformAddress::P2pqkh` holds 32 bytes: the tagged hash (BIP-340), under the tag
 ///       `DASH_PLATFORM_P2PQKH`, of the number of a key type as one byte followed by a public
-///       key of that type. The key type is `ML_DSA_65` or `SLH_DSA_SHA2_128S`; no other is taken.
+///       key of that type. The key type is `ML_DSA_65`, `SLH_DSA_SHA2_128S` or
+///       `ML_DSA_65_ECDSA_P384` (note 16); no other is taken, an `ECDSA_P384` key by itself
+///       included.
 ///       The address is stored under type byte 2 and its hash, 33 bytes, and is written
 ///       `dash1q…` (bech32m type byte 0).
 ///     - `AddressWitness::P2pqkh` carries the key type, the public key, a signature and a flag
@@ -369,9 +371,18 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       (`store_address_public_key` `Some(0)`, `DRIVE_ADDRESS_FUNDS_METHOD_VERSIONS_V3`). A
 ///       key is written once and never rewritten or removed, whatever its address holds; a
 ///       request for an address that already has one writes nothing.
+///     - An `ML_DSA_65_ECDSA_P384` key is used as the other key types are: its 2,001 bytes
+///       are hashed to the address under its own key type, 11, and are what is stored, and a
+///       witness of it carries one signature of 3,405 bytes, which verifies only if its
+///       ML-DSA-65 half and its P-384 half both do. The context string of the witness's form
+///       is the `ctx` of the composite (note 16), inside the message both halves sign, so it
+///       binds both. A witness that carries the key is 5,415 bytes and one that leaves it out
+///       3,410, where those of an ML-DSA-65 key are 5,270 and 3,314.
 ///     - Fees: each signature is charged at the verification fee of its key type
-///       (`verify_signature_ml_dsa_65`, `verify_signature_slh_dsa_sha2_128s`), the hashing of
-///       a carried public key by its SHA-256 blocks (31 for an ML-DSA-65 key), and each
+///       (`verify_signature_ml_dsa_65`, `verify_signature_slh_dsa_sha2_128s`,
+///       `verify_signature_ml_dsa_65_ecdsa_p384`), the hashing of
+///       a carried public key by its SHA-256 blocks (31 for an ML-DSA-65 key, 32 for an
+///       ML_DSA_65_ECDSA_P384 key), and each
 ///       stored key read at `fetch_address_public_key_processing_cost`, 10,000 credits, a new
 ///       entry of the processing fee table that no earlier version reads. Storing a key is
 ///       charged as the storage it takes, and a request to store one also pays for the hash
@@ -389,13 +400,14 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       type and the tagged hash of its public key under `DASH_PLATFORM_P2PQSH_KEY`. It is
 ///       stored under type byte 3 and written `dash1m…` (bech32m type byte 0xd8). A set
 ///       holds from 1 to `max_p2pqsh_keys` keys (16, `SYSTEM_LIMITS_V6`, `None` before) of
-///       type `ML_DSA_65` or `SLH_DSA_SHA2_128S`, no key twice, and a threshold from 1 to its
+///       type `ML_DSA_65`, `SLH_DSA_SHA2_128S` or `ML_DSA_65_ECDSA_P384`, no key twice, and a
+///       threshold from 1 to its
 ///       number of keys. No other key type is taken: a key of a set is post-quantum. Its
 ///       largest witness, the `threshold` keys with the largest key and signature signing
 ///       and the others given by their hashes, encoded exactly, is at most
 ///       `max_state_transition_size` (note 9), so that any `threshold` of its keys can spend
-///       the credits sent to it: at 65,535 bytes a threshold of up to 12 ML-DSA-65 keys or
-///       8 SLH-DSA-SHA2-128s keys.
+///       the credits sent to it: at 65,535 bytes a threshold of up to 12 ML-DSA-65 keys,
+///       12 ML_DSA_65_ECDSA_P384 keys or 8 SLH-DSA-SHA2-128s keys.
 ///     - `AddressWitness::P2pqsh` lists every key of the set in order, each with its public
 ///       key and signature when it signs or the hash of its public key when it does not. It
 ///       verifies when the set is within those rules, hashes to the address, and exactly
@@ -504,6 +516,10 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       signature fee table that no earlier version reads.
 ///     - The key type has its own emergency switch, `KeyTypeMlDsa65EcdsaP384`, id 15 (note
 ///       2); the switches of ML_DSA_65 and ECDSA_P384 do not reach it.
+///     - It is also a key type of platform addresses (note 12): a `P2pqkh` address may be
+///       the hash of one, and a `P2pqsh` set may hold one. There it signs under the context
+///       string of the witness and not under the empty one, so a signature made for an
+///       identity is not a witness, and its switch gates the spend.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5)
