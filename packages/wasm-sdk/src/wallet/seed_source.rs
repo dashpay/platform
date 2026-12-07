@@ -5,9 +5,11 @@
 use crate::error::WasmSdkError;
 use dash_sdk::dpp::dashcore::Network;
 use dash_sdk::dpp::key_wallet::Mnemonic;
+use js_sys::{JsString, Object, Reflect};
 use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
 use wasm_dpp2::utils::{
-    try_from_options_optional_with, try_from_options_with, try_to_bytes, try_to_string, try_to_u32,
+    try_from_options_optional_with, try_from_options_with, try_to_bytes, try_to_u32,
 };
 use wasm_dpp2::NetworkWasm;
 use zeroize::Zeroizing;
@@ -34,12 +36,8 @@ pub(crate) fn seed_from_options(options: &JsValue) -> Result<Zeroizing<[u8; 64]>
     let seed = try_from_options_optional_with(options, "seed", |value| {
         try_to_bytes(value, "seed").map(Zeroizing::new)
     })?;
-    let mnemonic = try_from_options_optional_with(options, "mnemonic", |value| {
-        try_to_string(value, "mnemonic").map(Zeroizing::new)
-    })?;
-    let passphrase = try_from_options_optional_with(options, "passphrase", |value| {
-        try_to_string(value, "passphrase").map(Zeroizing::new)
-    })?;
+    let mnemonic = secret_string_option(options, "mnemonic")?;
+    let passphrase = secret_string_option(options, "passphrase")?;
     match (seed, mnemonic) {
         (Some(seed), None) => {
             if passphrase.is_some() {
@@ -70,6 +68,62 @@ pub(crate) fn seed_from_options(options: &JsValue) -> Result<Zeroizing<[u8; 64]>
     }
 }
 
+/// A secret JavaScript string (a mnemonic, a passphrase) as UTF-8 in a buffer wiped on drop.
+///
+/// A string wasm-bindgen marshals is copied into the module's memory and freed there without
+/// being wiped. This reads the string through its handle instead: its UTF-16 code units are
+/// decoded straight into a buffer allocated once at the largest size they can need (three
+/// UTF-8 bytes per code unit), so it never reallocates and leaves no partial copy behind. A
+/// string with a lone surrogate is refused, without its content in the error.
+pub(crate) fn secret_string(
+    value: &JsValue,
+    name: &str,
+) -> Result<Zeroizing<String>, WasmSdkError> {
+    let string: &JsString = value
+        .dyn_ref()
+        .ok_or_else(|| WasmSdkError::invalid_argument(format!("'{name}' must be a string")))?;
+    let mut decoded = Zeroizing::new(String::with_capacity(string.length() as usize * 3));
+    for character in char::decode_utf16(string.iter()) {
+        decoded.push(character.map_err(|_| {
+            WasmSdkError::invalid_argument(format!("'{name}' is not valid UTF-16"))
+        })?);
+    }
+    Ok(decoded)
+}
+
+/// The options' secret string property `name` ([`secret_string`]), if given.
+pub(crate) fn secret_string_option(
+    options: &JsValue,
+    name: &str,
+) -> Result<Option<Zeroizing<String>>, WasmSdkError> {
+    let value = Reflect::get(options, &JsValue::from_str(name))
+        .map_err(|_| WasmSdkError::invalid_argument(format!("could not read '{name}'")))?;
+    if value.is_undefined() || value.is_null() {
+        return Ok(None);
+    }
+    secret_string(&value, name).map(Some)
+}
+
+/// The required `mnemonic` and optional `passphrase` of an options object, each in a wiped
+/// buffer ([`secret_string`]), and a copy of the options without them, so the other fields can
+/// be read with serde, which would copy the secrets into buffers it does not wipe.
+pub(crate) fn take_mnemonic_from_options(
+    options: &JsValue,
+) -> Result<(Zeroizing<String>, Zeroizing<String>, JsValue), WasmSdkError> {
+    if options.is_undefined() || options.is_null() {
+        return Err(WasmSdkError::invalid_argument("Options object is required"));
+    }
+    let mnemonic = secret_string_option(options, "mnemonic")?
+        .ok_or_else(|| WasmSdkError::invalid_argument("'mnemonic' is required"))?;
+    let passphrase = secret_string_option(options, "passphrase")?.unwrap_or_default();
+    let rest = Object::assign(&Object::new(), options.unchecked_ref());
+    for name in ["mnemonic", "passphrase"] {
+        Reflect::delete_property(&rest, &JsValue::from_str(name))
+            .map_err(|_| WasmSdkError::invalid_argument(format!("could not read '{name}'")))?;
+    }
+    Ok((mnemonic, passphrase, rest.into()))
+}
+
 /// The 64 byte BIP39 seed of `phrase` and `passphrase`, as key-wallet makes it for every Dash
 /// wallet (`Mnemonic::from_phrase`): the phrase is normalized into a buffer that is wiped, and
 /// its wordlist is the first one whose words and checksum it matches, so a phrase another
@@ -94,4 +148,57 @@ pub(crate) fn u32_from_options(options: &JsValue, name: &str) -> Result<u32, Was
     Ok(try_from_options_with(options, name, |value| {
         try_to_u32(value, name)
     })?)
+}
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod binding_tests {
+    use super::*;
+    use wasm_bindgen_test::wasm_bindgen_test;
+
+    /// Characters of every UTF-8 length, one outside the Basic Multilingual Plane (two UTF-16
+    /// code units, four UTF-8 bytes) included, read back exactly.
+    #[wasm_bindgen_test]
+    fn should_read_a_secret_string_of_every_character_width() {
+        let text = "a é 中 𝄞 phrase";
+        let read = secret_string(&JsValue::from_str(text), "mnemonic").expect("a string");
+        assert_eq!(read.as_str(), text);
+        assert!(read.capacity() >= read.len());
+    }
+
+    #[wasm_bindgen_test]
+    fn should_refuse_a_lone_surrogate_and_a_value_that_is_no_string() {
+        let lone = JsString::from_char_code(&[0x61, 0xD800]);
+        assert!(secret_string(&lone, "mnemonic").is_err());
+        assert!(secret_string(&JsValue::from_f64(1.0), "mnemonic").is_err());
+    }
+
+    /// The secrets come out in wiped buffers and the rest of the options without them.
+    #[wasm_bindgen_test]
+    fn should_leave_the_secrets_out_of_the_rest_of_the_options() {
+        let options = Object::new();
+        for (key, value) in [
+            ("mnemonic", "abandon about"),
+            ("passphrase", "TREZOR"),
+            ("network", "testnet"),
+        ] {
+            Reflect::set(&options, &JsValue::from_str(key), &JsValue::from_str(value))
+                .expect("fixture property");
+        }
+        let (mnemonic, passphrase, rest) =
+            take_mnemonic_from_options(&options.into()).expect("the options");
+        assert_eq!(mnemonic.as_str(), "abandon about");
+        assert_eq!(passphrase.as_str(), "TREZOR");
+        for key in ["mnemonic", "passphrase"] {
+            assert!(Reflect::get(&rest, &JsValue::from_str(key))
+                .expect("a property")
+                .is_undefined());
+        }
+        assert_eq!(
+            Reflect::get(&rest, &JsValue::from_str("network"))
+                .expect("a property")
+                .as_string()
+                .as_deref(),
+            Some("testnet")
+        );
+    }
 }

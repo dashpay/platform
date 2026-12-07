@@ -13,10 +13,10 @@ use crate::wallet::seed_source::{network_from_options, seed_from_options, u32_fr
 use dash_sdk::dpp::address_funds::PlatformAddress;
 use dash_sdk::dpp::identity::KeyType;
 use dash_sdk::platform::address_keys::{derive_p2pqkh_address_key, derive_p2pqkh_address_keys};
-use js_sys::{Array, Reflect, Uint8Array};
+use js_sys::{Array, Uint8Array};
 use wasm_bindgen::prelude::*;
 use wasm_dpp2::enums::keys::key_type::KeyTypeWasm;
-use wasm_dpp2::utils::{try_from_options_mut, try_from_options_optional_with, try_to_u32};
+use wasm_dpp2::utils::{try_from_options_optional_mut, try_from_options_optional_with, try_to_u32};
 use wasm_dpp2::{PlatformAddressSignerWasm, PlatformAddressWasm};
 use zeroize::Zeroizing;
 
@@ -175,24 +175,23 @@ impl WasmSdk {
             start_index,
             u32_from_options(&options, "count")?,
         )?;
-        let signer_given = Reflect::get(&options, &JsValue::from_str("signer"))
-            .map(|signer| !signer.is_undefined() && !signer.is_null())
-            .unwrap_or(false);
         let addresses = Array::new();
-        if signer_given {
-            // A change through this borrow lands on the caller's own signer.
-            let mut signer = try_from_options_mut::<PlatformAddressSignerWasm>(
-                &options,
-                "signer",
-                "PlatformAddressSigner",
-            )?;
-            for key in keys {
-                let address = signer.add_p2pqkh_key_pair(key.public_key, key.private_key);
-                addresses.push(&JsValue::from(address));
+        // Read once; a change through this borrow lands on the caller's own signer.
+        match try_from_options_optional_mut::<PlatformAddressSignerWasm>(
+            &options,
+            "signer",
+            "PlatformAddressSigner",
+        )? {
+            Some(mut signer) => {
+                for key in keys {
+                    let address = signer.add_p2pqkh_key_pair(key.public_key, key.private_key);
+                    addresses.push(&JsValue::from(address));
+                }
             }
-        } else {
-            for key in keys {
-                addresses.push(&JsValue::from(PlatformAddressWasm::from(key.address())));
+            None => {
+                for key in keys {
+                    addresses.push(&JsValue::from(PlatformAddressWasm::from(key.address())));
+                }
             }
         }
         Ok(addresses)
@@ -206,7 +205,7 @@ mod binding_tests {
     use dash_sdk::dpp::dashcore::Network;
     use dash_sdk::dpp::identity::signer::Signer;
     use dash_sdk::dpp::key_wallet::Mnemonic;
-    use js_sys::Object;
+    use js_sys::{Function, Object, Reflect};
     use std::future::Future;
     use std::task::{Context, Poll, Waker};
     use wasm_bindgen::JsCast;
@@ -347,6 +346,27 @@ mod binding_tests {
                 )
                 .expect("the signature verifies");
         }
+    }
+
+    /// A `signer` whose read throws is an error, not an omitted signer: no address comes
+    /// back without its key installed.
+    #[wasm_bindgen_test]
+    fn should_refuse_a_signer_option_whose_read_throws() {
+        let options = object(&[
+            ("seed", seed()),
+            ("network", "testnet".into()),
+            ("count", 1.into()),
+        ]);
+        let descriptor = object(&[(
+            "get",
+            Function::new_no_args("throw new Error('no signer')").into(),
+        )]);
+        Object::define_property(
+            options.unchecked_ref(),
+            &JsValue::from_str("signer"),
+            descriptor.unchecked_ref(),
+        );
+        assert!(WasmSdk::p2pqkh_addresses(options.unchecked_into()).is_err());
     }
 
     #[wasm_bindgen_test]

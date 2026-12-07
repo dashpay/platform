@@ -10,12 +10,11 @@ use async_trait::async_trait;
 use dpp::address_funds::{
     AddressPublicKey, AddressWitness, P2pqkhWitnessForm, PlatformAddress, P2PQKH_HASH_SIZE,
 };
-use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
 use dpp::dashcore::signer;
+use dpp::dashcore::PrivateKey;
 use dpp::identity::signer::Signer;
 use dpp::identity::KeyType;
 use dpp::platform_value::BinaryData;
-use dpp::util::hash::ripemd160_sha256;
 use dpp::ProtocolError;
 use zeroize::Zeroizing;
 
@@ -61,24 +60,35 @@ impl Debug for PlatformAddressKeySigner {
 
 impl PlatformAddressKeySigner {
     /// Adds a secp256k1 private key, replacing one held for the same address, and returns its
-    /// `P2pkh` address: the hash160 of its compressed public key. A private key that is no
-    /// secp256k1 scalar is refused. The signer keeps its own copy and wipes it when it drops
-    /// it; `private_key` stays the caller's to clear.
+    /// `P2pkh` address, dpp's for the key (`PlatformAddress::from(&PrivateKey)`: the hash160 of
+    /// its compressed public key). A key marked uncompressed (an uncompressed WIF) is refused:
+    /// Platform checks a `P2pkh` witness against the hash of the compressed public key, so the
+    /// address of the uncompressed one could never be spent from, and taking the compressed one
+    /// instead would silently name another address. The signer keeps its own copy of the scalar
+    /// and wipes it when it drops it.
     pub fn add_p2pkh_key(
         &mut self,
-        private_key: &[u8; 32],
+        private_key: &PrivateKey,
     ) -> Result<PlatformAddress, ProtocolError> {
-        let public_key = Zeroizing::new(
-            EcdsaSecretKey::from_bytes(private_key)
-                .map_err(|e| ProtocolError::Generic(format!("Invalid ECDSA private key: {e}")))?,
-        )
-        .public_key();
-        let hash = ripemd160_sha256(&public_key.to_compressed());
-        // Copied straight into the box, so no copy is left on the stack.
+        if !private_key.compressed {
+            return Err(ProtocolError::Generic(
+                "an uncompressed private key cannot sign for a platform address, whose witness \
+                 Platform checks against the compressed public key; import its compressed form"
+                    .to_string(),
+            ));
+        }
+        let address = PlatformAddress::from(private_key);
+        let PlatformAddress::P2pkh(hash) = address else {
+            return Err(ProtocolError::Generic(
+                "a secp256k1 key gives a P2pkh address".to_string(),
+            ));
+        };
+        // Core's export of the scalar is wiped when it is dropped; copied straight into the box,
+        // so no copy is left on the stack.
         let mut held = Box::new(Zeroizing::new([0; 32]));
-        held.copy_from_slice(private_key);
+        held.copy_from_slice(&*private_key.inner.to_bytes());
         self.p2pkh_keys.insert(hash, held);
-        Ok(PlatformAddress::P2pkh(hash))
+        Ok(address)
     }
 
     /// Adds the private key of a `P2pqkh` address of `key_type`, replacing one held for the
@@ -225,7 +235,7 @@ impl Signer<PlatformAddress> for PlatformAddressKeySigner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dpp::dashcore::{Network, PrivateKey};
+    use dpp::dashcore::Network;
     use std::future::Future;
     use std::task::{Context, Poll, Waker};
 
@@ -306,8 +316,8 @@ mod tests {
     fn should_sign_p2pkh_and_p2pqkh_addresses_from_one_signer() {
         let scalar = [3; 32];
         let mut signer = PlatformAddressKeySigner::default();
-        let p2pkh = signer.add_p2pkh_key(&scalar).expect("a secp256k1 key");
         let core_key = PrivateKey::from_byte_array(&scalar, Network::Testnet).expect("a key");
+        let p2pkh = signer.add_p2pkh_key(&core_key).expect("a secp256k1 key");
         assert_eq!(p2pkh, PlatformAddress::from(&core_key));
         let p2pqkh = signer
             .add_p2pqkh_key(KeyType::ML_DSA_65, Zeroizing::new(vec![7; 32]))
@@ -331,6 +341,27 @@ mod tests {
         };
         let held: Vec<_> = signer.p2pkh_private_keys().collect();
         assert_eq!(held, vec![(&hash, &scalar)]);
+    }
+
+    /// A key from an uncompressed WIF is refused rather than given the compressed key's
+    /// address; the same key from a compressed WIF is taken.
+    #[test]
+    fn should_refuse_an_uncompressed_key_and_take_its_compressed_form() {
+        let compressed = PrivateKey::from_byte_array(&[5; 32], Network::Testnet).expect("a key");
+        let uncompressed = PrivateKey::from_wif(
+            &PrivateKey {
+                compressed: false,
+                ..compressed.clone()
+            }
+            .to_wif(),
+        )
+        .expect("an uncompressed WIF");
+        assert!(!uncompressed.compressed);
+        let mut signer = PlatformAddressKeySigner::default();
+        assert!(signer.add_p2pkh_key(&uncompressed).is_err());
+        assert!(signer.is_empty());
+        let address = signer.add_p2pkh_key(&compressed).expect("a compressed key");
+        assert_eq!(address, PlatformAddress::from(&compressed));
     }
 
     /// A key type an address may not use is refused, and so are an address the signer holds

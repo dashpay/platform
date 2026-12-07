@@ -6,7 +6,7 @@ use crate::error::WasmSdkError;
 use crate::impl_wasm_serde_conversions;
 use crate::queries::utils::deserialize_required_query;
 use crate::sdk::WasmSdk;
-use crate::wallet::seed_source::seed_of_mnemonic;
+use crate::wallet::seed_source::{seed_of_mnemonic, take_mnemonic_from_options};
 use dash_sdk::dpp::dashcore;
 use dash_sdk::dpp::key_wallet::{bip32, DerivationPath, ExtendedPrivKey};
 use serde::{Deserialize, Serialize};
@@ -36,9 +36,6 @@ extern "C" {
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DeriveFromExtendedPathInput {
-    mnemonic: String,
-    #[serde(default)]
-    passphrase: Option<String>,
     path: String,
     network: String,
 }
@@ -46,9 +43,6 @@ struct DeriveFromExtendedPathInput {
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DeriveDashpayContactKeyInput {
-    mnemonic: String,
-    #[serde(default)]
-    passphrase: Option<String>,
     #[serde(rename = "senderIdentityId")]
     sender_identity_id: IdentifierWasm,
     #[serde(rename = "receiverIdentityId")]
@@ -91,12 +85,12 @@ struct CommonDerivation {
 
 fn derive_common_from_mnemonic(
     mnemonic: &str,
-    passphrase: Option<String>,
+    passphrase: &str,
     network: &str,
     path: &str,
 ) -> Result<CommonDerivation, WasmSdkError> {
     // Get seed from mnemonic
-    let seed = seed_of_mnemonic(mnemonic, passphrase.as_deref().unwrap_or(""))?;
+    let seed = seed_of_mnemonic(mnemonic, passphrase)?;
 
     let network_wasm = NetworkWasm::try_from(JsValue::from_str(network))?;
     let net: dashcore::Network = network_wasm.into();
@@ -243,19 +237,16 @@ impl WasmSdk {
     pub fn derive_key_from_seed_with_extended_path(
         params: DeriveKeyFromSeedWithExtendedPathParamsJs,
     ) -> Result<DerivedKeyInfoWasm, WasmSdkError> {
-        let DeriveFromExtendedPathInput {
-            mnemonic,
-            passphrase,
-            path,
-            network,
-        } = deserialize_required_query(
-            params,
+        // The secrets are read into wiped buffers, the other fields with serde.
+        let (mnemonic, passphrase, rest) = take_mnemonic_from_options(&params.into())?;
+        let DeriveFromExtendedPathInput { path, network } = deserialize_required_query(
+            rest,
             "Options object is required",
             "deriveKeyFromSeedWithExtendedPath options",
         )?;
         // Debug: Log the path being processed
         debug!(target: "wasm_sdk", path, "Processing extended path");
-        let common = derive_common_from_mnemonic(&mnemonic, passphrase, &network, &path)?;
+        let common = derive_common_from_mnemonic(&mnemonic, &passphrase, &network, &path)?;
         Ok(DerivedKeyInfoWasm::from(common))
     }
 
@@ -264,16 +255,16 @@ impl WasmSdk {
     pub fn derive_dashpay_contact_key(
         params: DeriveDashpayContactKeyParamsJs,
     ) -> Result<DashpayContactKeyInfoWasm, WasmSdkError> {
+        // The secrets are read into wiped buffers, the other fields with serde.
+        let (mnemonic, passphrase, rest) = take_mnemonic_from_options(&params.into())?;
         let DeriveDashpayContactKeyInput {
-            mnemonic,
-            passphrase,
             sender_identity_id,
             receiver_identity_id,
             account,
             address_index,
             network,
         } = deserialize_required_query(
-            params,
+            rest,
             "Options object is required",
             "deriveDashpayContactKey options",
         )?;
@@ -302,7 +293,7 @@ impl WasmSdk {
         debug!(target : "wasm_sdk", path = % path, "DashPay contact path");
 
         // Reuse common derivation logic
-        let common = derive_common_from_mnemonic(&mnemonic, passphrase, &network, &path)?;
+        let common = derive_common_from_mnemonic(&mnemonic, &passphrase, &network, &path)?;
         Ok(DashpayContactKeyInfoWasm::from_common(
             common,
             sender_id_hex,

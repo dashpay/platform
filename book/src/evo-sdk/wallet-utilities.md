@@ -115,10 +115,13 @@ const addresses = await wallet.p2pqkhAddresses({
 addresses.map((address) => address.toBech32m('testnet'));
 // ["tdash1qr...", ...]
 
-// Spend: inputs and outputs as plain objects with bech32m (or byte) addresses
+// Spend. Inputs and outputs total the same; by default the fee comes out of what is left
+// on the input address. Until #6619 is fixed, pass them as plain objects with bech32m (or
+// byte) addresses: the PlatformAddressInput / PlatformAddressOutput classes the TypeScript
+// types name are refused before signing.
 await sdk.addresses.transfer({
   inputs: [{ address: addresses[0].toBech32m('testnet'), amount: 1_000_000n }],
-  outputs: [{ address: 'tdash1qr...', amount: 900_000n }],
+  outputs: [{ address: 'tdash1qr...', amount: 1_000_000n }],
   signer,
 });
 

@@ -51,7 +51,9 @@ impl PlatformAddressSignerWasm {
 
     /// Adds a private key and derives the Platform address from it.
     ///
-    /// The address is derived as: P2PKH(Hash160(compressed_public_key))
+    /// The address is derived as: P2PKH(Hash160(compressed_public_key)). A key from an
+    /// uncompressed WIF is refused: Platform checks a P2PKH witness against the compressed
+    /// public key, so the address of the uncompressed one cannot be spent from.
     ///
     /// @param privateKey - The PrivateKey object
     /// @returns The derived Platform address
@@ -60,11 +62,7 @@ impl PlatformAddressSignerWasm {
         &mut self,
         #[wasm_bindgen(js_name = "privateKey")] private_key: &PrivateKeyWasm,
     ) -> WasmDppResult<PlatformAddressWasm> {
-        // Core's export of the scalar is wiped when it is dropped; the signer keeps its own copy.
-        Ok(self
-            .signer
-            .add_p2pkh_key(&private_key.inner().inner.to_bytes())?
-            .into())
+        Ok(self.signer.add_p2pkh_key(private_key.inner())?.into())
     }
 
     /// Adds the private key of a post-quantum `P2PQKH` address of a key type and returns the
