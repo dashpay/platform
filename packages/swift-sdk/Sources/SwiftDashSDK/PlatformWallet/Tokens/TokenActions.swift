@@ -458,7 +458,7 @@ extension ManagedPlatformWallet {
     /// `groupAction` selects single-signer vs group-action semantics.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     ///
     /// - Returns: The proof-verified post-mint balance the broadcast
     ///   already carried, keyed by raw 32-byte identity id — for a
@@ -565,7 +565,7 @@ extension ManagedPlatformWallet {
     /// single-signer vs group-action semantics.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     public func tokenFreeze(
         identityId: Identifier,
         contractId: Identifier,
@@ -716,7 +716,7 @@ extension ManagedPlatformWallet {
     /// it targets the token itself — there is no per-identity target.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     public func tokenPause(
         identityId: Identifier,
         contractId: Identifier,
@@ -763,7 +763,7 @@ extension ManagedPlatformWallet {
     /// it targets the token itself — there is no per-identity target.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     public func tokenResume(
         identityId: Identifier,
         contractId: Identifier,
@@ -814,7 +814,7 @@ extension ManagedPlatformWallet {
     /// call `tokenSetPriceTiers`.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     public func tokenSetPrice(
         identityId: Identifier,
         contractId: Identifier,
@@ -876,7 +876,7 @@ extension ManagedPlatformWallet {
     ///   that is not 32 bytes and for a `publicNote` containing a NUL.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     public func tokenSetPriceTiers(
         identityId: Identifier,
         contractId: Identifier,
@@ -943,7 +943,7 @@ extension ManagedPlatformWallet {
     /// price-change races between fetch and submit.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`. The underlying builder takes no
+    /// `tokenBurn`. The underlying builder takes no
     /// `public_note`, so none is surfaced here.
     public func tokenPurchase(
         identityId: Identifier,
@@ -988,7 +988,7 @@ extension ManagedPlatformWallet {
     /// governs the specific change being made.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     ///
     /// - Throws: a refusal by Platform as
     ///   `PlatformWalletError.consensusRejection`, with its consensus code

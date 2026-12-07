@@ -714,42 +714,6 @@ mod signing_tests {
         );
     }
     #[tokio::test]
-    async fn should_sign_a_lone_token_transfer_or_claim_with_a_transfer_key_when_no_authentication_key_qualifies(
-    ) {
-        let identity = identity_with_keys(
-            Purpose::TRANSFER,
-            SecurityLevel::CRITICAL,
-            KeyType::ECDSA_SECP256K1,
-        );
-        let identity_id = identity.id();
-        let wallet = wallet_with_identity(identity).await;
-        let chosen = wallet
-            .identity()
-            .token_resolve_signing_key(
-                &identity_id,
-                Identifier::default(),
-                0,
-                &KeyFilter(|_| true),
-                TokenTransitionActionType::Transfer,
-            )
-            .await
-            .expect("consensus takes a CRITICAL TRANSFER key for a lone transfer or claim");
-        assert_eq!(chosen.purpose(), Purpose::TRANSFER);
-        let error = wallet
-            .identity()
-            .token_resolve_signing_key(
-                &identity_id,
-                Identifier::default(),
-                0,
-                &KeyFilter(|_| true),
-                TokenTransitionActionType::Burn,
-            )
-            .await
-            .unwrap_err();
-        assert_no_usable_key(error, identity_id, SecurityLevel::CRITICAL);
-    }
-
-    #[tokio::test]
     async fn should_prefer_an_authentication_key_over_a_transfer_key_for_a_lone_token_transfer() {
         use crate::wallet::identity::network::key_selection::tests::identity;
 
@@ -796,7 +760,7 @@ mod signing_tests {
     /// Consensus takes a CRITICAL TRANSFER key for a lone token transfer or claim, and only an
     /// AUTHENTICATION key for any other token operation.
     #[tokio::test]
-    async fn should_pick_a_transfer_key_for_a_token_transfer_or_claim_but_not_for_a_mint() {
+    async fn should_pick_a_transfer_key_for_a_token_transfer_or_claim_but_not_for_a_mint_or_burn() {
         let identity = identity_with_keys(
             Purpose::TRANSFER,
             SecurityLevel::CRITICAL,
@@ -830,9 +794,14 @@ mod signing_tests {
                 "{action:?}: {chosen:?}"
             );
         }
-        let error = pick(TokenTransitionActionType::Mint).await.unwrap_err();
-        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
-        assert_no_usable_key(error, identity_id, SecurityLevel::CRITICAL);
+        for action in [
+            TokenTransitionActionType::Mint,
+            TokenTransitionActionType::Burn,
+        ] {
+            let error = pick(action).await.unwrap_err();
+            assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+            assert_no_usable_key(error, identity_id, SecurityLevel::CRITICAL);
+        }
     }
 
     /// A group-bound AUTHENTICATION key whose group holds the token qualifies, so it signs a
