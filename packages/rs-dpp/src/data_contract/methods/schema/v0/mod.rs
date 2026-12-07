@@ -6,6 +6,9 @@ use platform_version::version::PlatformVersion;
 use std::collections::BTreeMap;
 
 pub trait DataContractSchemaMethodsV0 {
+    /// Replaces the contract's document types with those `schemas` compile to, with `defs` as
+    /// the contract's `$defs`, and keeps `defs` as its `$defs` with them: the contract then
+    /// holds what its types were compiled from. On an error the contract is left as it was.
     fn set_document_schemas(
         &mut self,
         schemas: BTreeMap<DocumentName, Value>,

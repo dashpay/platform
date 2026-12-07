@@ -49,8 +49,28 @@ impl DataContract {
     ///
     /// The document types are built as a reader that does not validate builds them, not under
     /// the rules of registration: those are the node's to apply to the update carrying the
-    /// contract. A config `platform_version` cannot hold is refused as serializing the
-    /// contract refuses it ([`DataContractConfig::ensure_admitted_by_platform_version`]).
+    /// contract.
+    ///
+    /// Refused with `ProtocolError::NotSupported`, the contract left as it was, where
+    /// `platform_version` cannot hold the contract as edited, as a reader of its bytes at that
+    /// version would then hold another contract:
+    ///
+    /// * a contract of another structure than the one `platform_version` reads contracts into
+    ///   (`contract_structure_version`): one of protocol versions 1 to 8 edited at 9 or later,
+    ///   or the reverse. Its documents would be written in the format of the structure it
+    ///   holds, and those of the contract read back in another. Read the contract at
+    ///   `platform_version` first;
+    /// * a moderation declaration before protocol version 14
+    ///   ([`DataContractConfig::ensure_admitted_by_platform_version`]);
+    /// * `sizedIntegerTypes` before protocol version 9, whose config has no such field: the
+    ///   contract read back would hold every integer property as a 64-bit integer
+    ///   ([`DataContractConfig::loses_sized_integer_types_at`], as a contract transition
+    ///   refuses it).
+    ///
+    /// Success means the config and the document types agree, not that every draft the
+    /// contract holds reads back: a reader also refuses what is not the config's to decide,
+    /// such as a property `requiredSince` a contract version later than the contract's own.
+    /// Finish such an edit (bump the version) before saving the contract.
     ///
     /// Not a consensus path: a node builds a contract from the bytes it is given, never
     /// through this.
@@ -59,7 +79,29 @@ impl DataContract {
         config: DataContractConfig,
         platform_version: &PlatformVersion,
     ) -> Result<(), ProtocolError> {
+        let structure_version = platform_version
+            .dpp
+            .contract_versions
+            .contract_structure_version;
+        if self.system_version_type() != structure_version {
+            return Err(ProtocolError::NotSupported(format!(
+                "a contract of structure version {} is not edited at protocol version {}, which \
+                 reads contracts into structure version {structure_version}: read the contract \
+                 at protocol version {} first",
+                self.system_version_type(),
+                platform_version.protocol_version,
+                platform_version.protocol_version
+            )));
+        }
         config.ensure_admitted_by_platform_version(platform_version)?;
+        if config.loses_sized_integer_types_at(platform_version) {
+            return Err(ProtocolError::NotSupported(format!(
+                "a contract at protocol version {} holds contract config version 0, which has no \
+                 `sizedIntegerTypes`: the contract read back would read every integer property \
+                 as a 64-bit integer",
+                platform_version.protocol_version
+            )));
+        }
         let built_from_definitions = self.is_built_from_definitions();
         let rebuilt = match &*self {
             DataContract::V1(v1) if built_from_definitions => {

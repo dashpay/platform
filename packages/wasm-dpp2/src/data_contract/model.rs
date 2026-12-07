@@ -239,6 +239,11 @@ export interface DataContractConfig {
     requiresIdentityEncryptionBoundedKey?: number;
     requiresIdentityDecryptionBoundedKey?: number;
     /**
+     * Whether each integer property takes the size its bounds allow rather than 64 bits
+     * (config version 1 and later, protocol version 9). Absent from a version 0 config.
+     */
+    sizedIntegerTypes?: boolean;
+    /**
      * Contract moderation (protocol version 14): the banlist, suspension list and/or warning
      * list the contract keeps and who may edit them. Absent for an unmoderated contract.
      */

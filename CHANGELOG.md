@@ -31,6 +31,17 @@
   protocol versions 1 to 8 given a config with `sizedIntegerTypes` through
   `setConfig`) is written as that version writes it, still without what that
   version cannot hold.
+- **@dashevo/wasm-dpp2:** `DataContract.setConfig(config, platformVersion)`
+  rebuilds the contract's document types for the new config
+  (`sizedIntegerTypes` sizes integer properties, and the contract defaults fill
+  in what a document type does not declare), where it assigned the config
+  alone. It throws, leaving the contract unchanged, when the schemas cannot be
+  built under the config, when the contract is held in a form the version
+  cannot rebuild (typed definitions before protocol version 16), or when the
+  version cannot hold the config (`sizedIntegerTypes` before protocol
+  version 9, moderation before 14) or the contract's structure (a contract read
+  at protocol version 1 to 8 edited at 9 or later, or the reverse). Read the
+  contract at a version that holds it first.
 
 ### [5.1.1](https://github.com/dashpay/platform/compare/v5.1.0...v5.1.1) (2026-11-27)
 

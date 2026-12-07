@@ -36,6 +36,8 @@ impl DataContractSchemaMethodsV0 for DataContractV0 {
             validation_operations,
             platform_version,
         )?;
+        // The `$defs` the types were compiled with, kept with them
+        self.schema_defs = defs;
 
         Ok(())
     }
@@ -118,15 +120,11 @@ impl DataContractSchemaMethodsV0 for DataContractV0 {
 
         self.set_document_schemas(
             document_schemas,
-            defs.clone(),
+            defs,
             full_validation,
             validation_operations,
             platform_version,
-        )?;
-
-        self.schema_defs = defs;
-
-        Ok(())
+        )
     }
 }
 
