@@ -74,7 +74,8 @@ impl KeyType {
     }
 }
 
-fn child_index(value: u32, name: &str) -> Result<ChildIndex, ProtocolError> {
+/// `value` as the index of a hardened child of the tree, refused at 2^31 or more.
+pub(crate) fn child_index(value: u32, name: &str) -> Result<ChildIndex, ProtocolError> {
     ChildIndex::new(value)
         .map_err(|e| ProtocolError::Generic(format!("invalid {name} {value}: {e}")))
 }
