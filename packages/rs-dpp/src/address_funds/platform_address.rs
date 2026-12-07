@@ -33,6 +33,7 @@ use platform_version::version::{PlatformVersion, ProtocolVersion};
 use serde::{Deserialize, Serialize};
 use std::convert::TryFrom;
 use std::str::FromStr;
+use strum::IntoEnumIterator;
 
 /// The size of the address hash of the two earlier address types (20 bytes for both P2PKH
 /// and P2SH). The hash of a P2PQKH address is `P2PQKH_HASH_SIZE` bytes.
@@ -53,6 +54,7 @@ pub const ADDRESS_HASH_SIZE: usize = 20;
     PlatformDeserializeTrusted,
     PlatformDeserializeUntrusted,
     DecodeUntrusted,
+    strum::EnumIter,
 )]
 #[platform_serialize(unversioned)]
 pub enum PlatformAddress {
@@ -601,22 +603,9 @@ impl PlatformAddress {
     /// as when it starts ([`Self::initial_protocol_version`]) or whether a rule refuses to credit
     /// it.
     pub fn one_of_each_type() -> Vec<Self> {
-        let each = vec![
-            PlatformAddress::P2pkh([0; 20]),
-            PlatformAddress::P2sh([0; 20]),
-            PlatformAddress::P2pqkh([0; 32]),
-            PlatformAddress::P2pqsh([0; 32]),
-        ];
-        // Names every variant, so a type added later does not compile until it is listed above.
-        for address in &each {
-            match address {
-                PlatformAddress::P2pkh(_)
-                | PlatformAddress::P2sh(_)
-                | PlatformAddress::P2pqkh(_)
-                | PlatformAddress::P2pqsh(_) => {}
-            }
-        }
-        each
+        // Derived from the enum (`strum::EnumIter`, each hash its all-zero default, in
+        // declaration order), so a type added later is in it without being listed here
+        Self::iter().collect()
     }
 
     /// The name of the address type: "P2PKH", "P2SH", "P2PQKH" or "P2PQSH".
@@ -691,7 +680,9 @@ impl PlatformAddress {
     /// For P2PQKH addresses:
     /// - The witness must be `AddressWitness::P2pqkh`, which carries the public key: the key
     ///   type and the key must hash to this address, and the signature must be valid for the
-    ///   signable bytes under the context string of the witness's form
+    ///   signable bytes under the context string of the witness's form. The key type is
+    ///   `ML_DSA_65`, `SLH_DSA_SHA2_128S` or `ML_DSA_65_ECDSA_P384`; with the last, both halves
+    ///   of the signature must be valid
     /// - Or the witness is `AddressWitness::P2pqkhStoredKey`, which leaves the public key
     ///   out: a public key must be stored for the address (`stored_public_key`), the key type
     ///   the witness names must be the stored key's, and the signature must be valid for the
@@ -701,8 +692,9 @@ impl PlatformAddress {
     /// For P2PQSH addresses:
     /// - The witness must be `AddressWitness::P2pqsh`, which lists every key of the set
     /// - The set must be one an address can be spent from (`AddressKeySet::new`): its size,
-    ///   its threshold, its key types (`ML_DSA_65` and `SLH_DSA_SHA2_128S`), no key twice, and
-    ///   a largest witness that fits in a state transition
+    ///   its threshold, its key types (`ML_DSA_65`, `SLH_DSA_SHA2_128S` and
+    ///   `ML_DSA_65_ECDSA_P384`), no key twice, and a largest witness that fits in a state
+    ///   transition
     /// - The threshold and the keys must hash to this address
     /// - Exactly `threshold` of the keys must sign, each with a signature valid for the
     ///   signable bytes under the context string that names this set
@@ -850,7 +842,7 @@ impl PlatformAddress {
             ) => {
                 // The key type is one an address may use and the key has its size, or there
                 // is nothing to hash.
-                let public_key = AddressPublicKey::new(*key_type, public_key.clone())?;
+                let public_key = AddressPublicKey::of_size(*key_type, public_key.clone())?;
                 // The hash before the signature: a key that is not this address's costs one
                 // SHA-256 and no signature verification.
                 if &public_key.hash() != address_hash {
@@ -937,7 +929,7 @@ impl PlatformAddress {
                             public_key_hash_blocks = public_key_hash_blocks.saturating_add(
                                 sha256_blocks(AddressKeySet::key_hashed_size(public_key.len())),
                             );
-                            AddressKeySet::key_hash(*key_type, public_key.as_slice())?
+                            AddressKeySet::key_hash_of_size(*key_type, public_key.as_slice())?
                         }
                     };
                     set_keys.push(AddressKeySetKey {

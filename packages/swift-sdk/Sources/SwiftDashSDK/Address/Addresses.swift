@@ -3,7 +3,7 @@ import DashSDKFFI
 
 /// Service for fetching Platform address information
 public class Addresses: @unchecked Sendable {
-    private weak var sdk: SDK?
+    private(set) weak var sdk: SDK?
 
     init(sdk: SDK) {
         self.sdk = sdk

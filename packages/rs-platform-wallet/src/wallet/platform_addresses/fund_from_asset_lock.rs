@@ -598,8 +598,9 @@ pub(super) enum RecipientOwnership {
 /// `AddressFundsFeeStrategyStep::ReduceOutput(i)` is POSITIONAL, and
 /// consensus resolves `i` against the transition's `outputs`
 /// `BTreeMap<PlatformAddress, Option<Credits>>` — i.e. against
-/// `PlatformAddress`'s derived `Ord` (P2PKH before P2SH, then the
-/// 20-byte hash ascending). See
+/// `PlatformAddress`'s derived `Ord` (the address types in the order
+/// the enum declares them, then the hash bytes ascending within a
+/// type). See
 /// `deduct_fee_from_outputs_or_remaining_balance_of_inputs_v0`, which
 /// snapshots `outputs.keys()` before mutating, and
 /// `AddressFundingFromAssetLockTransitionActionV0::resolved_outputs`,

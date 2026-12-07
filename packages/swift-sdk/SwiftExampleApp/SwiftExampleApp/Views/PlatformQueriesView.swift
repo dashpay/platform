@@ -321,7 +321,8 @@ struct QueryCategoryDetailView: View {
             // dedicated `AddressQueriesView`, which lists every address query.
             return [
                 QueryDefinition(name: "getAddressInfo", label: "Get Address Info", description: "Fetch balance and nonce for a single Platform address"),
-                QueryDefinition(name: "getAddressesInfos", label: "Get Addresses Infos", description: "Fetch balance and nonce for multiple Platform addresses")
+                QueryDefinition(name: "getAddressesInfos", label: "Get Addresses Infos", description: "Fetch balance and nonce for multiple Platform addresses"),
+                QueryDefinition(name: "getAddressesPublicKeys", label: "Get Addresses Public Keys", description: "Fetch the public keys Platform addresses have stored (protocol version 16)")
             ]
 
         case .diagnostics:

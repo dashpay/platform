@@ -233,6 +233,29 @@ impl KeyType {
         }
     }
 
+    /// Is the hash a key of this type is found by computed from the key's data? It is for every
+    /// key type but the three whose data is that 20 byte hash already, which `public_key_hash`
+    /// returns as it is. Where it is computed it is `RIPEMD160(SHA256(data))` of the whole
+    /// data, which is what Drive charges for: a key type found by another hash, or by a hash
+    /// of part of its data, needs more than a `true` here.
+    pub const fn public_key_hash_is_computed(&self) -> bool {
+        match self {
+            KeyType::ECDSA_HASH160 | KeyType::BIP13_SCRIPT_HASH | KeyType::EDDSA_25519_HASH160 => {
+                false
+            }
+            KeyType::ECDSA_SECP256K1
+            | KeyType::BLS12_381
+            | KeyType::ML_DSA_65
+            | KeyType::ML_KEM_768
+            | KeyType::ML_KEM_1024
+            | KeyType::SLH_DSA_SHA2_128S
+            // A 32 byte hash is hashed once more to the 20 bytes a key is found by.
+            | KeyType::ML_DSA_65_HASH256
+            | KeyType::ECDSA_P384
+            | KeyType::ML_DSA_65_ECDSA_P384 => true,
+        }
+    }
+
     /// Can this key type be understood as an address on the Core chain?
     pub fn is_core_address_key_type(&self) -> bool {
         match self {
@@ -1008,6 +1031,57 @@ mod tests {
     #[test]
     fn test_ml_dsa_65_hash256_not_unique() {
         assert!(!KeyType::ML_DSA_65_HASH256.is_unique_key_type());
+    }
+
+    // -- public_key_hash_is_computed() --
+
+    /// The hash a key is found by is its data for the three hash key types and
+    /// `RIPEMD160(SHA256(data))` of its whole data for every other: `public_key_hash` is where
+    /// that is decided, and `public_key_hash_is_computed` has to say the same for every key
+    /// type. Drive charges a computed hash as that hash over that many bytes, so a key type
+    /// found by another hash fails here.
+    #[cfg(feature = "random-public-keys")]
+    #[test]
+    fn should_say_the_key_hash_is_computed_for_every_key_type_whose_hash_is_not_its_data() {
+        use crate::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
+        use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use crate::identity::{Purpose, SecurityLevel};
+        use rand::SeedableRng;
+
+        let platform_version = PlatformVersion::latest();
+        let mut rng = StdRng::seed_from_u64(6511);
+        for key_type in KeyType::all_key_types() {
+            let data = key_type
+                .random_public_key_data(&mut rng, platform_version)
+                .expect("expected key data");
+            let key = IdentityPublicKeyV0 {
+                id: 0,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                contract_bounds: None,
+                key_type,
+                read_only: false,
+                data: data.clone().into(),
+                disabled_at: None,
+            };
+            let key_hash = key.public_key_hash().expect("expected the key's hash");
+            if key_type.public_key_hash_is_computed() {
+                assert_eq!(key_hash, ripemd160_sha256(&data), "{key_type}");
+            } else {
+                assert_eq!(key_hash.as_slice(), data.as_slice(), "{key_type}");
+            }
+        }
+        assert_eq!(
+            KeyType::all_key_types()
+                .into_iter()
+                .filter(|key_type| !key_type.public_key_hash_is_computed())
+                .collect::<Vec<_>>(),
+            [
+                KeyType::ECDSA_HASH160,
+                KeyType::BIP13_SCRIPT_HASH,
+                KeyType::EDDSA_25519_HASH160
+            ]
+        );
     }
 
     // -- is_core_address_key_type() --

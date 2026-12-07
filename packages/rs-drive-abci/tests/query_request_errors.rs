@@ -1565,6 +1565,9 @@ async fn should_return_a_verifiable_proof_for_an_empty_root_path_selection() {
     server.abort();
 }
 
+/// A node cannot tell a request without a version from one whose version is newer than its
+/// own, which a newer node may serve, so its answer stays retryable. The client refuses a
+/// request that lacks its version before it sends it (`TransportRequest::lacks_version`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_preserve_missing_request_version_classification() {
     let fixture = QueryFixture::new();

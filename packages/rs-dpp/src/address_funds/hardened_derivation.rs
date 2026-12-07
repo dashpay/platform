@@ -98,16 +98,18 @@ mod tests {
     }
 
     /// key-wallet's pinned vectors (`derivation_hardened::tests`): the path and private key of
-    /// a platform address key of each key type an address may use.
+    /// a platform address key of each key type an address may use, and the SHA-256 of its
+    /// public key where key-wallet pins the same key.
     #[test]
     fn should_derive_the_keys_key_wallet_pins() {
-        for (network, key_type, index, path, private_key) in [
+        for (network, key_type, index, path, private_key, public_key_sha256) in [
             (
                 Network::Mainnet,
                 KeyType::ML_DSA_65,
                 0,
                 "m/9'/5'/17'/0'/0'/5'/0'",
                 "31af06301512b52de9c62e75c87c899c79dc4f4aad343ea791cf3220c95175b0",
+                Some("9c96c6cd3f70b677d6b20fbb5b71890760340a43cc5571d02024f5384c41bafd"),
             ),
             (
                 Network::Testnet,
@@ -115,6 +117,16 @@ mod tests {
                 3,
                 "m/9'/1'/17'/0'/0'/8'/3'",
                 "c1aa188cfc16c77eda247512d28b5e7f4cb60d2162d47a9b1b2903ba1af19340",
+                None,
+            ),
+            // "Platform address composite key": the ML-DSA-65 seed, then the P-384 scalar.
+            (
+                Network::Mainnet,
+                KeyType::ML_DSA_65_ECDSA_P384,
+                0,
+                "m/9'/5'/17'/0'/0'/11'/0'",
+                "e04eeeb3c2bca8ab8647c0233bae861cf8d32f2d3a910a45ce125976cfb8fb61200b6fb6baeb20b04bbb0380c32951addae6591c407ec81c7a525a6f658ccdd6b4f4260c70c4d28bc383a7b775ea0354",
+                Some("2c95f8b2129d9bc8a3874c671edde5efa6e4d86cd7314db9cb436474e865f139"),
             ),
         ] {
             let key_path = hardened_platform_address_key_path(network, 0, 0, key_type, index)
@@ -131,6 +143,17 @@ mod tests {
             )
             .expect("derives");
             assert_eq!(hex::encode(&*derived), private_key, "{key_type}");
+            // The derived key is one an address of the key type can be made of.
+            let public_key =
+                AddressPublicKey::from_private_key(key_type, &derived).expect("a public key");
+            if let Some(expected) = public_key_sha256 {
+                assert_eq!(
+                    hex::encode(hash_single(public_key.data().as_slice())),
+                    expected,
+                    "{key_type}"
+                );
+            }
+            assert!(matches!(public_key.address(), PlatformAddress::P2pqkh(_)));
         }
     }
 
