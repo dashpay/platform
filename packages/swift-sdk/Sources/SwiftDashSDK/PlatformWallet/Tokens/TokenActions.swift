@@ -1021,10 +1021,11 @@ extension ManagedPlatformWallet {
     /// co-signature whose change differs from the proposed one.
     ///
     /// This form only signs the existing proposal `actionId` of the group
-    /// at `groupPosition`; it cannot open a new proposal. `actionIsProposer`
-    /// says whether the signing identity proposed it. The outcome is
-    /// `.pending` while the proposal still waits for signatures, and applied
-    /// once this signature closes it.
+    /// at `groupPosition`, as a member who did not propose it; it cannot
+    /// open a new proposal. The proposer signed when proposing, and Platform
+    /// reads a signature flagged as the proposer's as a new proposal. The
+    /// outcome is `.pending` while the proposal still waits for signatures,
+    /// and applied once this signature closes it.
     public func tokenUpdateConfig(
         identityId: Identifier,
         contractId: Identifier,
@@ -1033,7 +1034,6 @@ extension ManagedPlatformWallet {
         publicNote: String?,
         groupPosition: UInt16,
         actionId: Data,
-        actionIsProposer: Bool,
         signer: KeychainSigner
     ) async throws -> TokenConfigUpdateOutcome {
         guard actionId.count == 32 else {
@@ -1052,7 +1052,7 @@ extension ManagedPlatformWallet {
             groupAction: .signExisting(
                 position: groupPosition,
                 actionId: actionId,
-                actionIsProposer: actionIsProposer
+                actionIsProposer: false
             ),
             signer: signer
         )

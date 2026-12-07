@@ -529,7 +529,7 @@ struct CoSignProposalView: View {
                     userInfo: [NSLocalizedDescriptionKey: "This configuration change can't be co-signed from this app."]
                 )
             }
-            guard case .signExisting(let groupPosition, let actionId, let actionIsProposer) = mode else {
+            guard case .signExisting(let groupPosition, let actionId, _) = mode else {
                 throw NSError(
                     domain: "CoSignProposalView",
                     code: -1,
@@ -547,7 +547,6 @@ struct CoSignProposalView: View {
                 publicNote: configUpdate.publicNote,
                 groupPosition: groupPosition,
                 actionId: actionId,
-                actionIsProposer: actionIsProposer,
                 signer: signer
             )
             return storeCoSignedConfigUpdate(outcome, contractId: contractId)
