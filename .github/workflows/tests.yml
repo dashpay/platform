@@ -74,6 +74,7 @@ jobs:
       js-test-jobs: ${{ steps.js-jobs.outputs.test-jobs }}
       rs-packages: ${{ steps.override.outputs.rs-packages || steps.filter-rs.outputs.changes }}
       rs-workflows-changed: ${{ steps.filter-rs-workflows.outputs.rs-workflows }}
+      rs-root-changed: ${{ steps.filter-rs-workflows.outputs.rs-root }}
       arm64-image-changed: ${{ steps.filter-rs-workflows.outputs.arm64-image }}
       runner-image-changed: ${{ steps.filter-rs-workflows.outputs.runner-image }}
       rs-scope: ${{ steps.rs-scope.outputs.scope }}
@@ -100,6 +101,11 @@ jobs:
         run: |
           python3 .github/scripts/runner-image.py env
           python3 -m unittest discover -s .github/scripts/tests -v
+
+      # Fails when a workspace crate has tests that no Rust test job names.
+      # Clippy still compiles such a crate, so nothing else goes red.
+      - name: Verify every Rust crate with tests is tested
+        run: python3 .github/scripts/check-rust-tests-run.py
 
       - uses: dorny/paths-filter@v4
         id: filter-js
@@ -151,6 +157,14 @@ jobs:
               - .github/runner-requirements.arm64.json
             runner-image:
               - .github/runner-requirements.json
+            # Files at the root that every crate builds with. The per-crate
+            # filters above do not match them, so without this a dependency
+            # bump that touches only Cargo.lock ran no Rust test.
+            rs-root:
+              - Cargo.toml
+              - Cargo.lock
+              - rust-toolchain.toml
+              - .cargo/**
 
       - uses: dorny/paths-filter@v4
         id: filter-e2e
@@ -393,6 +407,12 @@ jobs:
               - .github/workflows/swift-sdk-freeze-release.yml
               - .github/workflows/swift-sdk-schema-freeze-guard.yml
               - .github/workflows/tests.yml
+              # The Rust the Swift SDK links builds with these, like the
+              # Kotlin SDK's build (kotlin-sdk-build.yml) already counts.
+              - Cargo.toml
+              - Cargo.lock
+              - rust-toolchain.toml
+              - .cargo/**
               - packages/swift-sdk/**
               - packages/app-connect-contract/**
               - packages/moderation-charters-contract/**
@@ -509,9 +529,10 @@ jobs:
       - changes
     # The nightly schedule (and a manual dispatch) always runs this job: the
     # nightly is the only run that collects code coverage, so it must not
-    # depend on the change filter.
+    # depend on the change filter. A change to the root Cargo.toml, Cargo.lock
+    # or toolchain runs it too: every crate builds with them.
     if: >-
-      ${{ ((needs.changes.outputs.rs-packages != '[]' || needs.changes.outputs.rs-workflows-changed == 'true') && needs.changes.outputs.rs-scope != 'wallet')
+      ${{ ((needs.changes.outputs.rs-packages != '[]' || needs.changes.outputs.rs-workflows-changed == 'true' || needs.changes.outputs.rs-root-changed == 'true') && needs.changes.outputs.rs-scope != 'wallet')
       || github.event_name == 'schedule'
       || github.event_name == 'workflow_dispatch' }}
     secrets: inherit
@@ -559,6 +580,7 @@ jobs:
       || contains(fromJson(needs.changes.outputs.rs-packages || '[]'), 'wasm-sdk')
       || contains(fromJson(needs.changes.outputs.rs-packages || '[]'), 'wasm-drive-verify')
       || needs.changes.outputs.rs-workflows-changed == 'true'
+      || needs.changes.outputs.rs-root-changed == 'true'
       || github.event_name == 'schedule'
       || github.event_name == 'workflow_dispatch' }}
     secrets: inherit
@@ -577,6 +599,7 @@ jobs:
     with:
       doctests-changed: ${{ needs.changes.outputs.doctests-changed == 'true' }}
       runner-image-changed: ${{ needs.changes.outputs.runner-image-changed != 'false' }}
+      shielded-changed: ${{ needs.changes.outputs.shielded-changed != 'false' }}
 
   swift-sdk-build:
     name: Swift SDK build

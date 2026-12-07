@@ -37,6 +37,12 @@ on:
         description: Whether the pull request changes the AMD64 runner requirements
         type: boolean
         default: true
+      shielded-changed:
+        # Same heuristic as tests-rs-workspace.yml's input of this name. When
+        # false, the Orchard wallet suite is skipped.
+        description: Whether shielded code (or anything affecting the shielded suite) changed
+        type: boolean
+        default: true
 
 jobs:
   select-runner:
@@ -240,7 +246,8 @@ jobs:
             -- --no-deps -D warnings
 
       # The shielded-wallet suite (Orchard proving, viewing-key binds, note
-      # scans) is excluded by MODULE PATH, not by the word "shield". A
+      # scans) is excluded by MODULE PATH, not by the word "shield", and runs
+      # in the next step instead. A
       # `test(~shield)` substring match also swept up ~47 pure-logic tests
       # across the three crates — input selection, FFI error codes, memo
       # encoding, SQLite viewing-key rows — that cost a tenth of a second and
@@ -249,16 +256,42 @@ jobs:
       # `--no-tests fail` is the zero-match guard: a filter that stops
       # selecting anything must fail the step, not pass green. Pinned rather
       # than left to nextest's default, which is a default and not a promise.
+      #
+      # rs-unified-sdk-jni is the one dependent with tests of its own (its JNI
+      # marshalling): a wallet-only change can break them, and this path is
+      # the only one such a PR runs.
       - name: Run wallet tests (non-shielded)
         run: |
           cargo nextest run \
             --package platform-wallet \
             --package platform-wallet-storage \
             --package platform-wallet-ffi \
+            --package rs-unified-sdk-jni \
             --all-features \
             --locked \
             --no-tests fail \
             -E 'not test(~wallet::shielded::)'
+        env:
+          RUST_MIN_STACK: 4194304
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_DEV_CODEGEN_UNITS: "256"
+
+      # The Orchard wallet suite the step above leaves out, in one process so
+      # the proving key is built once, as the full workspace job's shielded
+      # phase runs it. The same packages as above share that step's build;
+      # only platform-wallet's library holds `wallet::shielded::` tests.
+      - name: Run shielded wallet tests (shared process for VK reuse)
+        if: ${{ inputs.shielded-changed }}
+        run: |
+          cargo test \
+            --package platform-wallet \
+            --package platform-wallet-storage \
+            --package platform-wallet-ffi \
+            --package rs-unified-sdk-jni \
+            --lib \
+            --all-features \
+            --locked \
+            -- wallet::shielded::
         env:
           RUST_MIN_STACK: 4194304
           CARGO_PROFILE_DEV_DEBUG: "0"
