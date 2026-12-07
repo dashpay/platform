@@ -631,11 +631,18 @@ impl IdentityWallet {
         // conclusion on. Published on every ending — an unreachable Platform is
         // the strongest possible reason to scan again, and so is a scan that
         // was cut short by a fault on this device.
-        self.publish_scan_verdict(wallet_id, tally.verdict(start_index, probed_through))
+        let published = self
+            .publish_scan_verdict(wallet_id, tally.verdict(start_index, probed_through))
             .await;
 
         // Only now, with the verdict on record either way.
         scan_outcome?;
+        // The wallet was removed, or re-created under its id, after the last
+        // index was looked up: there is no wallet left this scan's result is
+        // about, and the replacement received nothing of it.
+        if !published {
+            return Err(PlatformWalletError::WalletNotFound(hex::encode(wallet_id)));
+        }
 
         if tally.is_trustworthy() {
             // Found something despite a failed probe: the discovered
@@ -705,7 +712,11 @@ impl IdentityWallet {
         Ok(discovered)
     }
 
-    /// Record and persist what a gap-limit scan managed to probe.
+    /// Record and persist what a gap-limit scan managed to probe, for the
+    /// wallet the scan ran for. Returns whether that wallet is still the one
+    /// the manager holds: `false` when it was removed, or re-created under
+    /// its id, in which case nothing is recorded or stored. A verdict about
+    /// a removed wallet says nothing about its replacement.
     ///
     /// Best-effort by design, and on the persist half only: the in-memory
     /// record always lands, so a second bring-up in this process already sees
@@ -714,32 +725,30 @@ impl IdentityWallet {
     /// that just succeeded.
     ///
     /// `store` is attempted once; persistence failures are logged and swallowed.
+    /// It runs under the manager's write lock, with the generation check: the
+    /// store is keyed by wallet id, and released first, a wallet re-created
+    /// under the id in between would have the removed one's verdict stored
+    /// for it.
     async fn publish_scan_verdict(
         &self,
         wallet_id: crate::wallet::platform_wallet::WalletId,
         verdict: crate::changeset::IdentityScanStateEntry,
-    ) {
+    ) -> bool {
+        let mut wm = self.wallet_manager.write().await;
+        let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
+            tracing::warn!(
+                wallet_id = %hex::encode(wallet_id),
+                "identity scan finished for a wallet that is no longer managed; \
+                 dropping its verdict"
+            );
+            return false;
+        };
         // What lands in memory is the verdict folded over the one already on
         // record, so that is what gets persisted too — persisting this scan's
         // own verdict instead would drop the gaps the fold carried forward.
-        let recorded = {
-            let mut wm = self.wallet_manager.write().await;
-            // Only for the wallet the scan ran for: a verdict about a removed
-            // wallet says nothing about one re-created under its id.
-            match self.current_wallet_info_mut(&mut wm) {
-                Ok(info) => info
-                    .identity_manager
-                    .record_identity_scan(wallet_id, verdict),
-                Err(_) => {
-                    tracing::warn!(
-                        wallet_id = %hex::encode(wallet_id),
-                        "identity scan finished for a wallet that is no longer managed; \
-                         dropping its verdict"
-                    );
-                    return;
-                }
-            }
-        };
+        let recorded = info
+            .identity_manager
+            .record_identity_scan(wallet_id, verdict);
 
         let changeset = crate::changeset::PlatformWalletChangeSet {
             identity_scan_state: Some(recorded),
@@ -755,6 +764,7 @@ impl IdentityWallet {
                  until a later scan publishes a verdict that lands"
             );
         }
+        true
     }
 }
 
@@ -785,7 +795,8 @@ struct ScanTally {
     /// which slots were never answered, and a reader of the persisted verdict
     /// can tell an unanswered probe from a scan that was simply cut short.
     failed_indices: Vec<u32>,
-    /// Every index Platform answered with an identity — including ones the
+    /// Every index Platform answered with an identity the wallet holds
+    /// there — including ones the
     /// manager already tracked, which never reach the returned `discovered`
     /// list. A rescan from index 0 (what the app's "Find identities" command
     /// does) re-confirms known identities without adding to `discovered`, so
@@ -838,8 +849,13 @@ impl ScanTally {
     /// is not settled and nothing was taken. The index is a used one, so it
     /// ends the run of misses as a sighting does, and it is unanswered, so a
     /// later scan looks it up again.
+    ///
+    /// It is not counted among [`Self::identities_seen`]: the wallet holds no
+    /// identity for it, so a scan whose only finds were left unsettled has
+    /// nothing to report and is not trustworthy. It ends as
+    /// `IdentityDiscoveryIncomplete`, which a caller retries, and never as an
+    /// empty result, which a caller reads as "this seed owns no identity".
     fn record_unsettled(&mut self, index: u32, error: dash_sdk::Error) {
-        self.identities_seen += 1;
         self.consecutive_misses = 0;
         self.last_probe_error = Some(error);
         self.failed_probes += 1;
@@ -1912,9 +1928,11 @@ mod tests {
     /// A failed lookup does not decide which identity a free index takes. With the lookup
     /// by the `ML_DSA_65` MASTER key unanswered, the secp256k1 identity found at the index is
     /// not taken: the index is recorded as unanswered, the scan is incomplete, and the scan
-    /// goes on past it, since the index is a used one. A later scan that gets every answer
-    /// takes the `ML_DSA_65` identity. Had the first scan taken the secp256k1 one, the
-    /// wallet would have kept it.
+    /// goes on past it, since the index is a used one. The scan holds nothing to report, so
+    /// it ends as incomplete, which a caller (startup among them) retries: an empty result
+    /// would read as "this seed owns no identity". A later scan that gets every answer takes
+    /// the `ML_DSA_65` identity. Had the first scan taken the secp256k1 one, the wallet would
+    /// have kept it.
     #[tokio::test]
     async fn should_not_take_an_identity_while_an_earlier_lookup_went_unanswered() {
         const SEED: [u8; 64] = [7; 64];
@@ -1939,12 +1957,17 @@ mod tests {
             gap_limit: 1,
         };
 
-        let discovered = wallet
-            .identity()
-            .discover_from_seed(opts, &SEED)
-            .await
-            .expect("the scan saw an identity, so its result stands");
-        assert!(discovered.is_empty(), "{discovered:?}");
+        let unsettled = wallet.identity().discover_from_seed(opts, &SEED).await;
+        assert!(
+            matches!(
+                unsettled,
+                Err(PlatformWalletError::IdentityDiscoveryIncomplete {
+                    failed_probes: 1,
+                    ..
+                })
+            ),
+            "{unsettled:?}"
+        );
         {
             let wm = wallet.identity().wallet_manager.read().await;
             let manager = &wm.get_wallet_info(&wallet_id).unwrap().identity_manager;
@@ -1985,7 +2008,8 @@ mod tests {
     }
 
     /// A scan through a handle whose wallet was removed and re-created under the same id
-    /// writes nothing to the replacement: no identity, and no scan verdict.
+    /// writes nothing to the replacement: no identity, and no scan verdict, in memory or in
+    /// the store. A verdict published by a scan that outlived its wallet is dropped too.
     #[tokio::test]
     async fn should_not_write_a_scan_into_a_wallet_recreated_under_the_same_id() {
         use crate::events::{EventHandler, PlatformEventHandler};
@@ -2011,11 +2035,8 @@ mod tests {
         )
         .await;
         expect_index_lookups(&mut sdk, &SEED, network, 1, &[]).await;
-        let manager = PlatformWalletManager::new(
-            Arc::new(sdk),
-            Arc::new(CapturingStore::default()),
-            Arc::new(Events),
-        );
+        let store = Arc::new(CapturingStore::default());
+        let manager = PlatformWalletManager::new(Arc::new(sdk), store.clone(), Arc::new(Events));
         let create = || {
             manager.create_wallet_from_seed_bytes(
                 network,
@@ -2029,6 +2050,7 @@ mod tests {
         manager.remove_wallet(&wallet_id).await.unwrap();
         let replacement = create().await.unwrap();
         assert_eq!(replacement.wallet_id(), wallet_id);
+        store.take();
 
         let result = stale
             .discover_from_seed(
@@ -2044,9 +2066,27 @@ mod tests {
             "a stale handle's scan is refused: {result:?}"
         );
 
+        // A scan that finished its lookups before the wallet was replaced publishes
+        // nothing either.
+        let published = stale
+            .publish_scan_verdict(
+                wallet_id,
+                crate::changeset::IdentityScanStateEntry::completed(0, 1),
+            )
+            .await;
+        assert!(!published);
+
         let wm = replacement.identity().wallet_manager.read().await;
         let identities = &wm.get_wallet_info(&wallet_id).unwrap().identity_manager;
         assert!(identities.identity(&on_chain.id()).is_none());
         assert!(identities.identity_scan_state(&wallet_id).is_none());
+        assert!(
+            store.take().iter().all(|changeset| {
+                changeset.identity_scan_state.is_none()
+                    && changeset.identities.is_none()
+                    && changeset.identity_keys.is_none()
+            }),
+            "nothing of the removed wallet's scan reached the store"
+        );
     }
 }

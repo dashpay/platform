@@ -883,7 +883,7 @@ impl<P: PlatformWalletPersistence + Send + Sync + 'static> PlatformWalletManager
                 // budget-expiry path hides a second identity in its own right
                 // — it consults local state, finds the sighting that was
                 // persisted before cancellation, and records a warm launch.
-                self.record_identity_scan_cut_off(wallet_id).await;
+                self.record_identity_scan_cut_off(identity_wallet).await;
                 // Sightings persist incrementally, so an abandoned scan may
                 // still have folded an identity in before it was cut off.
                 if let Some(known) = self.local_identity_id(wallet_id).await {
@@ -990,19 +990,26 @@ impl<P: PlatformWalletPersistence + Send + Sync + 'static> PlatformWalletManager
     /// needed separately because a scan dropped mid-await never reaches its own
     /// bookkeeping. This is the verdict least affordable to lose — the one that
     /// re-opens the identity question on the next launch.
-    async fn record_identity_scan_cut_off(&self, wallet_id: &WalletId) {
+    ///
+    /// Recorded for the wallet the scan ran for, under the manager's write
+    /// lock and `identity_wallet`'s generation check, the store included: a
+    /// wallet removed, or re-created under its id, while the scan ran gets no
+    /// verdict of a scan that was not its own.
+    async fn record_identity_scan_cut_off(
+        &self,
+        identity_wallet: &crate::wallet::identity::IdentityWallet,
+    ) {
+        let wallet_id = identity_wallet.wallet_id();
+        let mut wm = self.wallet_manager.write().await;
+        let Ok(info) = identity_wallet.current_wallet_info_mut(&mut wm) else {
+            return;
+        };
         // Coverage of nothing: the scan was dropped mid-await, so it answered
         // no index and may not clear one an earlier scan left open.
-        let recorded = {
-            let mut wm = self.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(wallet_id) {
-                Some(info) => info.identity_manager.record_identity_scan(
-                    *wallet_id,
-                    crate::changeset::IdentityScanStateEntry::incomplete(0, 0, Vec::new()),
-                ),
-                None => return,
-            }
-        };
+        let recorded = info.identity_manager.record_identity_scan(
+            *wallet_id,
+            crate::changeset::IdentityScanStateEntry::incomplete(0, 0, Vec::new()),
+        );
         let changeset = crate::changeset::PlatformWalletChangeSet {
             identity_scan_state: Some(recorded),
             ..Default::default()

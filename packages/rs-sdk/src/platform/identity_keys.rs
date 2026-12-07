@@ -13,10 +13,11 @@
 //! JavaScript SDK both find identities through these, so they agree on which identity indices
 //! a seed has used.
 //!
-//! Of the secp256k1 keys of DIP-9's BIP32 path, which a wallet registered an identity with
-//! before protocol version 16, this module derives the MASTER public key alone, to find such an
-//! identity (`master_key_hash_of_type`). It derives none of their private keys: the keys it
-//! signs with are those of the seed's hardened and P-384 trees.
+//! To find an identity a wallet registered before protocol version 16 with the secp256k1
+//! MASTER key of DIP-9's BIP32 path, `master_key_hash_of_type` derives that key's private key
+//! for the length of the call and hashes its public key. It does not return the private key
+//! or give it to a signer: the keys this module signs with are those of the seed's hardened
+//! and P-384 trees.
 
 use dpp::consensus::ConsensusError;
 use dpp::identity::{IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
@@ -510,7 +511,8 @@ mod derivation {
             ChildIndex::new(identity_index).map_err(invalid)?,
             ChildIndex::new(MASTER_KEY_ID).map_err(invalid)?,
         );
-        // The master key and the derived key wipe their secret when dropped.
+        // The master key and the derived private key exist for the length of this call and
+        // wipe their secret when dropped; only the public key leaves it.
         let derived = ExtendedPrivKey::new_master(network, seed)
             .and_then(|master| master.derive_priv(&path))
             .map_err(invalid)?;
