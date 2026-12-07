@@ -24,12 +24,14 @@ use dpp::state_transition::batch_transition::batched_transition::{
 use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
 use dpp::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
+use dpp::ProtocolError;
 
 use grovedb_commitment_tree::ProvingKey;
 use simple_signer::signer::SimpleSigner;
 
 use super::*;
 use crate::broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses};
+use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
 use crate::wallet::identity::network::{
     wallet_with_signing_keys_on, MismatchedStoredKeys, FIXTURE_WALLET_SEED,
 };
@@ -828,13 +830,13 @@ fn should_take_only_the_pool_of_the_bought_token_as_a_purchase_proof() {
     }
 }
 
-/// A buyer whose preferred key passes the signer's availability check but fails when asked to
-/// sign buys with its next eligible key: the first key produced no signature, so nothing was
-/// written down or sent with it. The purchase signed with the second is written down once, on
-/// the nonce after the one Platform holds, and sent: the mock answers no result wait, so its
-/// outcome is unknown.
-#[tokio::test]
-async fn should_buy_into_the_pool_with_the_next_key_when_the_first_cannot_sign() {
+/// A purchase into the pool from the default identity of a wallet whose identity holds the
+/// eligible keys 1 and 2, signed through `signer` with a real prover on a mock SDK that answers
+/// the contract, the buyer's credits and its nonce (3) but no result wait. Returns the
+/// purchase's error and the nonce of every deposit row written down for the buyer, one per row.
+async fn purchase_into_pool_signed_by(
+    signer: &MismatchedStoredKeys,
+) -> (PlatformWalletError, Vec<u64>) {
     let buyer = Identifier::default();
     let mut sdk = SdkBuilder::new_mock()
         .with_network(Network::Testnet)
@@ -864,7 +866,6 @@ async fn should_buy_into_the_pool_with_the_next_key_when_the_first_cannot_sign()
         .bind_shielded(&FIXTURE_WALLET_SEED, &[0], &coordinator)
         .await
         .expect("bound");
-    let signer = MismatchedStoredKeys::new(&[1]);
 
     let error = wallet
         .shielded_token_purchase_to_pool_from_identity(
@@ -875,11 +876,48 @@ async fn should_buy_into_the_pool_with_the_next_key_when_the_first_cannot_sign()
             0,
             7,
             30_000_000,
-            &signer,
+            signer,
             &CachedOrchardProver,
         )
         .await
         .expect_err("the mock answers no result wait");
+
+    let rows = coordinator
+        .store()
+        .read()
+        .await
+        .with_token_pool_conn(|conn| {
+            let mut statement = conn
+                .prepare(
+                    "SELECT nonce FROM shielded_token_pool_deposits \
+                     WHERE wallet_id = ?1 AND identity_id = ?2",
+                )
+                .map_err(storage("test deposits"))?;
+            let rows = statement
+                .query_map(
+                    params![wallet.wallet_id().as_slice(), buyer.as_slice()],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(storage("test deposits"))?;
+            rows.map(|nonce| {
+                from_sql_u64(nonce.map_err(storage("test deposits"))?, "deposit nonce")
+            })
+            .collect()
+        })
+        .expect("read deposits");
+    (error, rows)
+}
+
+/// A buyer whose preferred key passes the signer's availability check but fails when asked to
+/// sign buys with its next eligible key: the first key produced no signature, so nothing was
+/// written down or sent with it. The purchase signed with the second is written down once, on
+/// the nonce after the one Platform holds, and sent: the mock answers no result wait, so its
+/// outcome is unknown.
+#[tokio::test]
+async fn should_buy_into_the_pool_with_the_next_key_when_the_first_cannot_sign() {
+    let signer = MismatchedStoredKeys::new(&[1]);
+
+    let (error, rows) = purchase_into_pool_signed_by(&signer).await;
 
     assert_eq!(signer.asked(), vec![1, 2], "{error:?}");
     assert!(
@@ -892,21 +930,27 @@ async fn should_buy_into_the_pool_with_the_next_key_when_the_first_cannot_sign()
         ),
         "got {error:?}"
     );
-    let recorded: Vec<u64> = coordinator
-        .store()
-        .read()
-        .await
-        .with_token_pool_conn(|conn| {
-            let depositor = TokenPoolDepositor {
-                wallet_id: wallet.wallet_id(),
-                identity_id: buyer,
-                ..depositor()
-            };
-            pending_deposits(conn, &depositor)
-        })
-        .expect("read deposits")
-        .consumed_heights
-        .into_keys()
-        .collect();
-    assert_eq!(recorded, vec![4]);
+    assert_eq!(rows, vec![4], "one deposit row, on nonce 4");
+}
+
+/// When the signer refuses every eligible key at signing, the purchase ends in its
+/// key-unavailable error, as not sent: no key produced a signature, so nothing was written
+/// down or broadcast.
+#[tokio::test]
+async fn should_end_a_pool_purchase_unsent_when_no_key_can_sign() {
+    let signer = MismatchedStoredKeys::new(&[1, 2]);
+
+    let (error, rows) = purchase_into_pool_signed_by(&signer).await;
+
+    assert_eq!(signer.asked(), vec![1, 2], "{error:?}");
+    assert!(
+        matches!(
+            &error,
+            PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(message)))
+                if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX)
+        ),
+        "got {error:?}"
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(rows.is_empty(), "nothing written down: {rows:?}");
 }
