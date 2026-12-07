@@ -1,6 +1,7 @@
 package org.dashfoundation.example.ui.diagnostics
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -27,8 +28,9 @@ import org.dashfoundation.example.ui.components.SubmitButton
  * The public keys some Platform addresses have stored (ADDR-12): port of
  * `GetAddressesPublicKeysView.swift` / `GetAddressesPublicKeysViewModel.swift`, through
  * `Sdk.addresses.fetchPublicKeys` (`dash_sdk_addresses_fetch_public_keys`). One address per
- * line as the hex of its storage bytes, of any type; Rust decodes them. Test tags are the iOS
- * accessibility identifiers.
+ * line, of any type, as bech32m (read by Rust through `PlatformAddressText.storageBytes`) or
+ * as the hex of its storage bytes; Rust decodes them. Test tags are the iOS accessibility
+ * identifiers.
  */
 @Composable
 internal fun AddressPublicKeysSection(sdk: Sdk?) {
@@ -41,20 +43,23 @@ internal fun AddressPublicKeysSection(sdk: Sdk?) {
     FormSection(title = "Get Addresses Public Keys", modifier = Modifier.testTag("addressQueries.getAddressesPublicKeys")) {
         Text(
             "Fetch the public keys Platform addresses have stored (protocol version 16). One " +
-                "address per line as hex storage bytes: 21 bytes for P2PKH or P2SH, 33 for P2PQKH " +
-                "or P2PQSH.",
+                "address per line, as bech32m or as the hex of its storage bytes: 21 bytes for " +
+                "P2PKH or P2SH, 33 for P2PQKH or P2PQSH.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         OutlinedTextField(
             value = addressesText,
             onValueChange = { addressesText = it },
-            label = { Text("Addresses (one per line, hex)") },
+            label = { Text("Addresses (one per line, bech32m or hex)") },
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("addressPublicKeys.addressesInput"),
         )
-        TextButton(onClick = { addressesText = TEST_HEX_ADDRESSES }) { Text("Use Hex Test") }
+        Row {
+            TextButton(onClick = { addressesText = TEST_BECH32M_ADDRESSES }) { Text("Use Bech32m Test") }
+            TextButton(onClick = { addressesText = TEST_HEX_ADDRESSES }) { Text("Use Hex Test") }
+        }
         SubmitButton(
             text = "Fetch Public Keys",
             isLoading = loading,
@@ -62,17 +67,14 @@ internal fun AddressPublicKeysSection(sdk: Sdk?) {
             modifier = Modifier.testTag("addressPublicKeys.fetchButton"),
         ) {
             val currentSdk = sdk ?: return@SubmitButton
-            val lines = addressesText.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
-            val addresses = lines.map { hexToBytes(it) }
-            val badLine = addresses.indexOfFirst { it == null }
-            if (badLine >= 0) {
+            val addresses = addressLinesStorageBytes(addressesText).getOrElse {
                 entries = null
-                error = "Line ${badLine + 1} is not hex"
+                error = it.message
                 return@SubmitButton
             }
             scope.launch {
                 loading = true
-                runCatching { currentSdk.addresses.fetchPublicKeys(addresses.filterNotNull()) }
+                runCatching { currentSdk.addresses.fetchPublicKeys(addresses) }
                     .onSuccess { entries = it; error = null }
                     .onFailure { entries = null; error = it.message ?: "Query failed." }
                 loading = false
@@ -116,10 +118,9 @@ internal fun AddressPublicKeysSection(sdk: Sdk?) {
 /** A P2PQKH address (`02`) and a P2PKH one (`00`), as iOS's "Use Hex Test". */
 private val TEST_HEX_ADDRESSES = "02" + "11".repeat(32) + "\n" + "00" + "22".repeat(20)
 
-/** The bytes of an even-length hex string, or null. The address length is Rust's to judge. */
-private fun hexToBytes(input: String): ByteArray? {
-    if (input.length % 2 != 0 || !input.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' }) return null
-    return input.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-}
+/** A P2PQKH address and a P2PKH one as bech32m strings, as iOS's "Use Bech32m Test". */
+private const val TEST_BECH32M_ADDRESSES =
+    "tdash1qqenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenx2m592q\n" +
+        "tdash1kqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zy6dv7vl"
 
 private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }

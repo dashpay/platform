@@ -23,6 +23,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex as StdMutex};
 
+use dash_sdk::platform::identity_keys;
 use dashcore::crypto::ecdsa::EcdsaPublicKey as PublicKey;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::hardened_derivation;
@@ -56,8 +57,9 @@ use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 /// crate's identity-registration-key preview path) can align their
 /// preview slot count with the scan window `discover()` walks. Keep
 /// this and [`MASTER_KEY_INDEX`] as the single source of truth for
-/// the discovery-scan policy.
-pub const IDENTITY_GAP_LIMIT: u32 = 5;
+/// the discovery-scan policy. The SDK's (`identity_keys::IDENTITY_GAP_LIMIT`),
+/// which the JavaScript SDK's identity search uses too.
+pub const IDENTITY_GAP_LIMIT: u32 = identity_keys::IDENTITY_GAP_LIMIT;
 
 /// Identity-authentication key index that the discovery scan probes
 /// and that every identity this crate registers uses as its MASTER
@@ -1009,6 +1011,14 @@ mod tests {
                 2,
                 "11014b8c4f0b9782ef93e687d5935afe91bfd19bc9321124b7fb740b4682a59c34905614e7677bff917a576bddd2a51173e0f363cf62ff3190211627817261e3",
                 "6815727c287f5def757a4b5d0f183c292f0c2e035cb58c3a31a5899099be3dac",
+            ),
+            (
+                Network::Mainnet,
+                KeyType::ML_DSA_44,
+                0,
+                0,
+                "eeebfe568a0e12facfe364ef6da072a4b2d40db9ee546d67a1471eea05cbf155",
+                "745357017ce93e20c8910e97002b77ec0c252e324880e0afae30f203d070a5f7",
             ),
         ] {
             let derived =

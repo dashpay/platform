@@ -72,6 +72,50 @@ const xpub = await wallet.xprvToXpub(xprv);
 const childPub = await wallet.deriveChildPublicKey(xpub, 0, false);
 ```
 
+## Post-quantum identity keys
+
+From protocol version 16 Platform takes no new classical (ECDSA) master or transfer key, and
+creates no identity with one. A new identity registers post-quantum keys instead, derived from
+the wallet's BIP39 seed (in the Dash hardened tree, or the Dash P-384 tree for `ECDSA_P384`
+keys), the same keys every Dash wallet derives from the same mnemonic.
+
+Each of these functions takes the wallet's secret as either `seed` (the 64 byte BIP39 seed) or
+`mnemonic` (with an optional `passphrase`). The SDK wipes its own copies of the secret once used.
+It cannot wipe a JavaScript string, so an app that holds the seed should pass the seed, and clear
+its own copy when done (`seed.fill(0)`).
+
+```typescript
+const seed = await wallet.mnemonicToSeed(mnemonic);
+
+// One key of a post-quantum type at an identity index and key index
+const key = await wallet.deriveIdentityKey({
+  seed,
+  network: 'testnet',
+  keyType: 'ml_dsa_65',
+  identityIndex: 0,
+  keyIndex: 0,
+});
+// key.privateKey (32 bytes), key.publicKeyData, key.path: "m/9'/1'/5'/0'/5'/0'/0'"
+
+// The four keys a new identity registers, and a signer holding their private keys
+const { publicKeys, signer } = await wallet.newIdentityKeys({
+  seed,
+  network: 'testnet',
+  identityIndex: 0,
+});
+// publicKeys: ML_DSA_65 keys AUTHENTICATION MASTER (id 0), AUTHENTICATION HIGH (1),
+// AUTHENTICATION CRITICAL (2), TRANSFER CRITICAL (3)
+```
+
+Key types derived from no seed alone (the secp256k1 family, BLS, the script hash) are refused.
+
+The private keys stay in wasm memory, where they are wiped when the object holding them is
+freed. `newIdentityKeys` returns an object that holds them and gives a copy of its signer: an
+app that must wipe the keys at a given moment (a wallet locking) keeps the object and frees it,
+and the signer, then (`keys.free()`, `signer.free()`). A `privateKey` read from a
+`DerivedIdentityKey` is the app's copy to clear (`privateKey.fill(0)`). Registering, finding and signing for
+these identities is described in [State Transitions](state-transitions.md#create-an-identity).
+
 ## Key pair generation
 
 ```typescript

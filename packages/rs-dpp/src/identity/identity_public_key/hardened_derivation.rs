@@ -34,8 +34,8 @@ pub enum SeedDerivationTree {
 impl KeyType {
     /// The key-wallet tree an identity key of this type is derived in from a wallet's BIP39 seed:
     /// the hardened tree, under Platform's number for the key type, for `ML_DSA_65`, `ML_KEM_768`,
-    /// `ML_KEM_1024`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_HASH256` and `ML_DSA_65_ECDSA_P384`; the
-    /// P-384 tree for `ECDSA_P384`. `None` for a key type neither tree derives: the secp256k1
+    /// `ML_KEM_1024`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_HASH256`, `ML_DSA_65_ECDSA_P384` and
+    /// `ML_DSA_44`; the P-384 tree for `ECDSA_P384`. `None` for a key type neither tree derives: the secp256k1
     /// family, which BIP32 derives, BLS, and the script hash. The match is exhaustive on purpose:
     /// a key type added later does not compile until it is placed.
     pub fn seed_derivation_tree(&self) -> Option<SeedDerivationTree> {
@@ -49,6 +49,7 @@ impl KeyType {
             KeyType::ML_DSA_65_HASH256 => Some(SeedDerivationTree::Hardened(
                 HardenedKeyType::MlDsa65Hash256,
             )),
+            KeyType::ML_DSA_44 => Some(SeedDerivationTree::Hardened(HardenedKeyType::MlDsa44)),
             KeyType::ML_DSA_65_ECDSA_P384 => Some(SeedDerivationTree::Hardened(
                 HardenedKeyType::MlDsa65EcdsaP384,
             )),
@@ -269,6 +270,15 @@ mod tests {
                 "m/9'/1'/5'/0'/10'/1'/2'",
                 "7af6fe78e83ee778e6c059684480001bd0024e90e2eb567badab1abce4ff365ad75e66f7974eccb33b353fa2205dd595",
                 "02f18a8354677251aa35ee6e654458893134c1cdcfd67fa0e13fa83af79a8fc16cc3252702007f1fce95ee51bf0bb3655d",
+            ),
+            (
+                Network::Mainnet,
+                KeyType::ML_DSA_44,
+                0,
+                0,
+                "m/9'/5'/5'/0'/12'/0'/0'",
+                "eeebfe568a0e12facfe364ef6da072a4b2d40db9ee546d67a1471eea05cbf155",
+                "745357017ce93e20c8910e97002b77ec0c252e324880e0afae30f203d070a5f7",
             ),
         ] {
             let key_path = match key_type.seed_derivation_tree() {

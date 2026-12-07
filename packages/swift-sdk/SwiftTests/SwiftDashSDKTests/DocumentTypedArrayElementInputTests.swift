@@ -216,8 +216,8 @@ final class DocumentTypedArrayElementInputTests: XCTestCase {
         XCTAssertEqual(element.value(fromInput: "0x00ff"), .success(.string("00ff")))
     }
 
-    /// `Data(hexString:)` would drop an odd final digit and accept a `+`
-    /// sign; the element check must not.
+    /// An odd final digit and a `+` sign are not hex; the element check
+    /// refuses them.
     func testByteArrayInputThatIsNotHexIsRefused() {
         let element = Element.byteArray(minSize: nil, maxSize: nil)
 

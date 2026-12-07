@@ -13,9 +13,9 @@
 //!
 //! # Reading
 //!
-//! [`dash_sdk_emergency_switches_get`] returns where every switch stands and
-//! [`dash_sdk_emergency_switch_flips_get`] which evonodes flipped one switch. Both return JSON
-//! arrays.
+//! [`dash_sdk_emergency_switches_get`] returns where every switch stands, as a JSON object
+//! naming the block that answered, and [`dash_sdk_emergency_switch_flips_get`] which evonodes
+//! flipped one switch, as a JSON array.
 //!
 //! # Voting
 //!

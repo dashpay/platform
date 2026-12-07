@@ -14,7 +14,8 @@ mod tests {
         FieldMinMaxBounds, FieldTypeWeights, RandomDocumentTypeParameters,
     };
     use dpp::identity::accessors::IdentityGettersV0;
-    use dpp::identity::Identity;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+    use dpp::identity::{Identity, KeyType};
     use dpp::state_transition::StateTransition;
     use dpp::tests::json_document::json_document_to_created_contract;
     use drive_abci::config::{
@@ -189,7 +190,33 @@ mod tests {
 
         // From protocol version 16 the identity registers post-quantum keys (ML_DSA_65_HASH256
         // keys), which cost more than the ECDSA keys the protocol version 13 twin registers.
-        assert_eq!(balance, 99849473080)
+        let key_types: Vec<KeyType> = outcome
+            .abci_app
+            .platform
+            .drive
+            .fetch_full_identity(
+                outcome.identities.first().unwrap().id().to_buffer(),
+                None,
+                platform_version,
+            )
+            .expect("expected to fetch the identity")
+            .expect("expected the identity to exist")
+            .public_keys()
+            .values()
+            .map(|key| key.key_type())
+            .collect();
+        assert_eq!(key_types, [KeyType::ML_DSA_65_HASH256; 5]);
+
+        // Each of those keys is found by a hash of its 32 bytes, one block, which registering
+        // the key pays for.
+        let hashing = &platform_version.fee_version.hashing;
+        let lookup_hash_price = hashing.sha256_ripe_md160_base + hashing.sha256_per_block;
+        assert_eq!(lookup_hash_price, 11_000);
+        let balance_were_the_lookup_hashes_free = 99849473080;
+        assert_eq!(
+            balance,
+            balance_were_the_lookup_hashes_free - 5 * lookup_hash_price
+        )
     }
 
     #[tokio::test]

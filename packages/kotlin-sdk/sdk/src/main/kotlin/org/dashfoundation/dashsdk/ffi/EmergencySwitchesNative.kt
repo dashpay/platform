@@ -13,8 +13,9 @@ package org.dashfoundation.dashsdk.ffi
 internal object EmergencySwitchesNative {
 
     /**
-     * Where every switch that exists at the SDK's protocol version stands, in id order, as a
-     * JSON array. Bridges `dash_sdk_emergency_switches_get`.
+     * Where every switch stands, as a JSON object: the protocol version, height and time of
+     * the block that answered, and the switches that exist at that protocol version, in id
+     * order. Bridges `dash_sdk_emergency_switches_get`.
      */
     external fun getSwitches(sdk: Long): String?
 
