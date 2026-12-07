@@ -89,6 +89,51 @@ export namespace wallet {
     return wasm.WasmSdk.xprvToXpub(xprv);
   }
 
+  /**
+   * Derives from a wallet's BIP39 seed (or its mnemonic) the identity key of a post-quantum type
+   * the Dash hardened tree derives (such as `ML_DSA_65`) at an identity index and key index, as
+   * every Dash wallet derives it: its private key, public key data and path. Other key types
+   * are refused.
+   *
+   * Pass the 64 byte seed where the app holds it: the SDK wipes its own copies, but cannot wipe
+   * a mnemonic string. Clear the returned private key (`privateKey.fill(0)`) and free the
+   * result (`free()`) when done with them.
+   */
+  export async function deriveIdentityKey(
+    options: wasm.DeriveIdentityKeyOptions,
+  ): Promise<wasm.DerivedIdentityKey> {
+    await wasm.ensureInitialized();
+    return wasm.WasmSdk.deriveIdentityKey(options);
+  }
+
+  /**
+   * Derives the keys a new identity registers from a wallet's BIP39 seed (or its mnemonic), at
+   * an identity index: four `ML_DSA_65` keys, AUTHENTICATION MASTER (key id 0), AUTHENTICATION
+   * HIGH (1), AUTHENTICATION CRITICAL (2) and TRANSFER CRITICAL (3), with a signer holding
+   * their private keys. Add `publicKeys` to the identity and pass `signer` to
+   * `identities.create` or `addresses.createIdentity`. Check the keys with
+   * `identities.checkCreateKeys` before funding the identity.
+   */
+  export async function newIdentityKeys(
+    options: wasm.NewIdentityKeysOptions,
+  ): Promise<wasm.NewIdentityKeys> {
+    await wasm.ensureInitialized();
+    return wasm.WasmSdk.newIdentityKeys(options);
+  }
+
+  /**
+   * A signer for the keys of an identity a wallet registered, derived from the wallet's BIP39
+   * seed (or its mnemonic): it holds each of the identity's keys the seed reproduces at the
+   * identity's index (see `identities.findFromSeed`), and leaves out keys added from
+   * elsewhere. `signer.keyCount` says how many keys it holds.
+   */
+  export async function identitySignerFromSeed(
+    options: wasm.IdentitySignerFromSeedOptions,
+  ): Promise<wasm.IdentitySigner> {
+    await wasm.ensureInitialized();
+    return wasm.WasmSdk.identitySignerFromSeed(options);
+  }
+
   export async function generateKeyPair(network: NetworkLike): Promise<wasm.KeyPair> {
     await wasm.ensureInitialized();
     return wasm.WasmSdk.generateKeyPair(network);

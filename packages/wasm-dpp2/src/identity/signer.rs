@@ -142,6 +142,18 @@ impl IdentitySignerWasm {
     pub fn inner(&self) -> &Self {
         self
     }
+
+    /// [`Self::add_identity_key`] for a caller in Rust that holds the private key already
+    /// wiped on drop, so that no unwiped copy is made on the way in.
+    pub fn add_identity_key_with_private_key(
+        &mut self,
+        public_key: &IdentityPublicKey,
+        private_key: Zeroizing<Vec<u8>>,
+    ) -> WasmDppResult<()> {
+        self.signer
+            .add_identity_key(public_key, private_key, PRIVATE_KEY_CHECK_NETWORK)?;
+        Ok(())
+    }
 }
 
 impl_try_from_js_value!(IdentitySignerWasm, "IdentitySigner");

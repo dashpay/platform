@@ -181,6 +181,31 @@ export class IdentitiesFacade {
     return w.getIdentityTokenBalancesWithProofInfo(identityId, tokenIds);
   }
 
+  /**
+   * Checks the keys of a new identity as Platform checks them at the protocol version the
+   * network runs now (one proved query), and rejects with the reason when Platform would refuse
+   * them: a key type the network does not know yet, a classical key a new identity may no
+   * longer register (from protocol version 16), or a key set the key structure check refuses.
+   * Call it before funding the identity; `create` and `addresses.createIdentity` run it before
+   * they broadcast.
+   */
+  async checkCreateKeys(publicKeys: wasm.IdentityPublicKey[]): Promise<void> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.checkIdentityCreateKeys(publicKeys);
+  }
+
+  /**
+   * Finds the identities a wallet's BIP39 seed (or its mnemonic) registered with
+   * `wallet.newIdentityKeys`: it looks up the identity holding the `ML_DSA_65` MASTER key of
+   * each identity index in turn, by the key's unique hash, and stops after `gapLimit` (default
+   * 5) indices in a row hold none. Resolves to the identities found, each with its index; pass
+   * the index to `wallet.identitySignerFromSeed` for a signer.
+   */
+  async findFromSeed(options: wasm.FindIdentitiesFromSeedOptions): Promise<wasm.FoundIdentity[]> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.findIdentitiesFromSeed(options);
+  }
+
   async create(options: wasm.IdentityCreateOptions): Promise<void> {
     const w = await this.sdk.getWasmSdkConnected();
     return w.identityCreate(options);

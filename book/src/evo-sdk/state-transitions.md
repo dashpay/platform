@@ -24,19 +24,46 @@ credits, and must be signed with a private key.
 
 ### Create an identity
 
-```typescript
-// Generate keys for the new identity
-const keyPair = await wallet.generateKeyPair('testnet');
+A new identity registers keys derived from the wallet's seed (see
+[Post-quantum identity keys](wallet-utilities.md#post-quantum-identity-keys)), and is funded
+either by an asset lock from Dash Core or from Platform addresses.
 
-const identity = await sdk.identities.create({
-  privateKeyWif: fundingKeyWif,     // key with Dash balance for the asset lock
-  identityPublicKeys: [{
-    type: 0,                         // ECDSA_SECP256K1
-    purpose: 0,                      // AUTHENTICATION
-    securityLevel: 0,                // MASTER
-    publicKeyHex: keyPair.publicKeyHex,
-  }],
-});
+```typescript
+import { EvoSDK, Identity, wallet } from '@dashevo/evo-sdk';
+
+const { publicKeys, signer } = await wallet.newIdentityKeys({ seed, network: 'testnet', identityIndex: 0 });
+
+// Check the keys at the protocol version the network runs before funding anything: a network
+// before protocol version 16 refuses ML_DSA_65 keys, and from 16 a classical master key.
+await sdk.identities.checkCreateKeys(publicKeys);
+
+// Fund an asset lock in Dash Core, then:
+const identity = new Identity(assetLockProof.createIdentityId());
+publicKeys.forEach((key) => identity.addPublicKey(key));
+
+await sdk.identities.create({ identity, assetLockProof, assetLockPrivateKey, signer });
+```
+
+`identities.create` and `addresses.createIdentity` check the keys again before they broadcast,
+and reject with the reason when Platform would refuse them.
+
+### Find a wallet's identities again
+
+An identity registered with `newIdentityKeys` is found from the seed alone: the SDK looks up the
+identity holding the MASTER key of each identity index in turn, by the key's unique hash, and
+stops after `gapLimit` (default 5) indices in a row hold none.
+
+```typescript
+const found = await sdk.identities.findFromSeed({ seed });
+for (const { identityIndex, identity } of found) {
+  // A signer for the identity's keys the seed reproduces
+  const signer = await wallet.identitySignerFromSeed({
+    seed,
+    network: 'testnet',
+    identityIndex,
+    publicKeys: identity.publicKeys,
+  });
+}
 ```
 
 ### Top up an identity
