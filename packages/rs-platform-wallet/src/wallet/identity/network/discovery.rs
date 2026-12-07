@@ -685,6 +685,12 @@ impl IdentityWallet {
                         identity_id,
                         e
                     );
+                    // The success branch writes through the generation check;
+                    // this one wrote nothing and met none. The fetch ran
+                    // without the lock, so the identities returned are this
+                    // handle's wallet's only while it is still the one the
+                    // manager holds.
+                    self.ensure_current_generation().await?;
                 }
             }
         }
@@ -695,12 +701,11 @@ impl IdentityWallet {
         let _ = cached_start_index;
         let _ = identity_index;
 
-        // The enrichment above ran without the lock, and a username fetch that
-        // failed wrote nothing, so it met no generation check. The identities
-        // returned are this handle's wallet's only while it is still the one
-        // the manager holds.
-        self.ensure_current_generation().await?;
-
+        // Nothing is awaited between the last username fetch and this return.
+        // A scan that found no new identity has no fetch at all, so it returns
+        // straight after publishing its verdict: a caller's deadline (the
+        // startup sequence's) cannot cut it off in between and record the scan
+        // as abandoned over the verdict it just published.
         Ok(discovered)
     }
 
