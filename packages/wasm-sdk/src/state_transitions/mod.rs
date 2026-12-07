@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod address_key_tests;
 pub mod addresses;
 pub mod broadcast;
 #[cfg(all(test, feature = "mocks", not(target_arch = "wasm32")))]
