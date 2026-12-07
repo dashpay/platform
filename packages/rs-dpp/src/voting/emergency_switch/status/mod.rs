@@ -118,10 +118,17 @@ impl EmergencySwitchStatus {
         self.off_since_ms().is_some()
     }
 
+    /// The end of the pause running in a block of time `time_ms`, if one is: the one place that
+    /// decides when a pause ends, for [`Self::is_paused_at`] (and so [`Self::blocks_at`]) and
+    /// [`Self::effect_at`] alike.
+    fn running_pause_end(&self, time_ms: TimestampMillis) -> Option<TimestampMillis> {
+        self.paused_until_ms()
+            .filter(|paused_until_ms| time_ms < *paused_until_ms)
+    }
+
     /// Whether the feature is paused in a block of time `time_ms`.
     pub fn is_paused_at(&self, time_ms: TimestampMillis) -> bool {
-        self.paused_until_ms()
-            .is_some_and(|paused_until_ms| time_ms < paused_until_ms)
+        self.running_pause_end(time_ms).is_some()
     }
 
     /// Whether the switch refuses the feature it gates in a block of time `time_ms`: the
@@ -139,9 +146,9 @@ impl EmergencySwitchStatus {
         if let Some(since_ms) = self.off_since_ms() {
             return EmergencySwitchEffect::Off { since_ms };
         }
-        match self.paused_until_ms() {
-            Some(until_ms) if time_ms < until_ms => EmergencySwitchEffect::Paused { until_ms },
-            _ => EmergencySwitchEffect::Allowed,
+        match self.running_pause_end(time_ms) {
+            Some(until_ms) => EmergencySwitchEffect::Paused { until_ms },
+            None => EmergencySwitchEffect::Allowed,
         }
     }
 
