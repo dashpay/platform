@@ -26,8 +26,6 @@ use key_wallet::wallet::managed_wallet_info::transaction_builder::BuilderError;
 use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
-use key_wallet_manager::WalletManager;
-use tokio::sync::RwLock;
 
 use crate::changeset::{
     AccountAddressPoolEntry, AccountRegistrationEntry, AssetLockChangeSet, PersistenceCapabilities,
@@ -36,7 +34,7 @@ use crate::changeset::{
 use crate::error::PlatformWalletError;
 use crate::wallet::core::{InBroadcastPin, CORE_FEE_RATE_DUFFS_PER_KB};
 use crate::wallet::persister::NotDurable;
-use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
+use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::ASSET_LOCK_FUNDING_SOURCES;
 
 use super::funding_account::funding_account_type;
@@ -153,7 +151,7 @@ pub enum AssetLockBuildAmount {
 /// ([`min_top_up_duffs`]) wherever it is built, before anything is selected,
 /// reserved or broadcast: Core accepts a smaller lock, but Platform refuses to
 /// top up from it, stranding its funds. An exact amount below the minimum is
-/// refused; a drain gets it as its floor, which the build enforces on the
+/// refused, with or without a fee ceiling; a drain gets it as its floor, which the build enforces on the
 /// built lock's value. Other funding types pass through unchanged.
 fn hold_top_up_to_minimum(
     funding_type: AssetLockFundingType,
@@ -167,12 +165,14 @@ fn hold_top_up_to_minimum(
     }
     let min_duffs = min_top_up_duffs()?;
     match amount {
-        AssetLockBuildAmount::Exact(duffs) if duffs < min_duffs => {
-            Err(PlatformWalletError::InvalidParameter(format!(
-                "a top-up of {duffs} duffs is below the minimum top-up asset-lock balance of \
+        AssetLockBuildAmount::Exact(duffs)
+        | AssetLockBuildAmount::ExactWithFeeCeiling {
+            amount_duffs: duffs,
+            ..
+        } if duffs < min_duffs => Err(PlatformWalletError::InvalidParameter(format!(
+            "a top-up of {duffs} duffs is below the minimum top-up asset-lock balance of \
                  {min_duffs} duffs"
-            )))
-        }
+        ))),
         AssetLockBuildAmount::DrainAll { minimum_lock_duffs } => {
             Ok(AssetLockBuildAmount::DrainAll {
                 minimum_lock_duffs: Some(minimum_lock_duffs.unwrap_or(0).max(min_duffs)),
@@ -1496,7 +1496,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             GateGauge(&self.build_serial_gate)
         };
-        let build_persist_guard = self.build_persist_serial.lock().await;
+        // Owned, so an abandoned build's settling task can carry it past a
+        // cancelled caller.
+        let build_persist_guard = Arc::clone(&self.build_persist_serial).lock_owned().await;
 
         // 1. Build the asset lock transaction. `funding_accounts` are the
         //    accounts that actually contributed inputs — a pooled build
@@ -1849,17 +1851,24 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 // index, inputs and fence stay, as on the send path's
                 // generation check.
                 //
-                // The check and the fence's verdict run in a task of their
-                // own, which owns the pin: a caller cancelled while the
-                // manager read waits must not drop the pin with its default
-                // pending verdict for a lock that is durably gone from a
-                // wallet still current, which nothing would ever clear.
-                let Some((in_broadcast_pin, still_current)) =
-                    settle_abandoned_pin_on_current_generation(
+                // The check, the fence's verdict, the funding index's hand
+                // back and the build gate's release run in a task of their
+                // own, which owns the pin and the gate: a caller cancelled
+                // while the manager lock waits must not drop the pin with its
+                // default pending verdict for a lock that is durably gone
+                // from a wallet still current, which nothing would ever
+                // clear, nor leave the unsent lock's funding index marked
+                // used.
+                let Some((in_broadcast_pin, still_current)) = self
+                    .settle_abandoned_build(
                         in_broadcast_pin,
                         removal.is_ok(),
-                        Arc::clone(&self.wallet_manager),
-                        self.wallet_id,
+                        build_persist_guard,
+                        AbandonedFunding {
+                            funding_type,
+                            identity_index,
+                            path: path.clone(),
+                        },
                     )
                     .await
                 else {
@@ -1874,16 +1883,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         ),
                     ));
                 };
-                if still_current {
-                    self.hand_back_unsent_funding_index(
-                        &in_broadcast_pin,
-                        funding_type,
-                        identity_index,
-                        &path,
-                    )
-                    .await;
-                }
-                drop(build_persist_guard);
                 let kind = if identity_recipient.is_some() {
                     "identity"
                 } else {
@@ -2474,40 +2473,64 @@ fn map_builder_error(e: AssetLockError, requested: u64) -> PlatformWalletError {
     }
 }
 
-/// Whether an abandoned build's wallet is still on the pin's generation, read
-/// once the row's removal is durable (`removal_durable`), with the pin settled
-/// released when it is. Runs in a task of its own that owns the pin until the
-/// verdict is set, so cancelling the caller cannot leave the fence pending for
-/// a lock no wallet can send: the task finishes, and the pin it then drops (or
-/// hands back) carries the verdict the read decided.
-///
-/// `None` when the runtime cancelled the task (it is shutting down): the pin
-/// dropped with it, its verdict still pending. A panic in the task is
-/// resumed.
-async fn settle_abandoned_pin_on_current_generation(
-    mut pin: InBroadcastPin,
-    removal_durable: bool,
-    wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
-    wallet_id: WalletId,
-) -> Option<(InBroadcastPin, bool)> {
-    let task = tokio::spawn(async move {
-        let still_current = removal_durable
-            && wallet_manager
-                .read()
-                .await
-                .get_wallet_info(&wallet_id)
-                .is_some_and(|info| pin.is_on(&info.generation));
-        if still_current {
-            pin.settle_released_on_drop();
+/// The funding of an abandoned build whose index is handed back once the
+/// lock is durably gone from a wallet still current.
+struct AbandonedFunding {
+    funding_type: AssetLockFundingType,
+    identity_index: ChildIndex,
+    path: DerivationPath,
+}
+
+impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
+    /// Whether an abandoned build's wallet is still on the pin's generation,
+    /// read once the row's removal is durable (`removal_durable`), with the
+    /// pin settled released and the build's funding index handed back when it
+    /// is; the build gate is released after both. Runs in a task of its own
+    /// that owns the pin and the gate, so cancelling the caller can neither
+    /// leave the fence pending for a lock no wallet can send nor its funding
+    /// index marked used: the task finishes, and the pin it then drops (or
+    /// hands back) carries the verdict the read decided.
+    ///
+    /// `None` when the runtime cancelled the task (it is shutting down): the
+    /// pin dropped with it, its verdict still pending. A panic in the task is
+    /// resumed.
+    async fn settle_abandoned_build(
+        &self,
+        mut pin: InBroadcastPin,
+        removal_durable: bool,
+        build_persist_guard: tokio::sync::OwnedMutexGuard<()>,
+        funding: AbandonedFunding,
+    ) -> Option<(InBroadcastPin, bool)> {
+        let manager = self.shared_handle();
+        let task = tokio::spawn(async move {
+            let still_current = removal_durable
+                && manager
+                    .wallet_manager
+                    .read()
+                    .await
+                    .get_wallet_info(&manager.wallet_id)
+                    .is_some_and(|info| pin.is_on(&info.generation));
+            if still_current {
+                pin.settle_released_on_drop();
+                manager
+                    .hand_back_unsent_funding_index(
+                        &pin,
+                        funding.funding_type,
+                        funding.identity_index,
+                        &funding.path,
+                    )
+                    .await;
+            }
+            drop(build_persist_guard);
+            (pin, still_current)
+        });
+        match task.await {
+            Ok(settled) => Some(settled),
+            Err(join_error) if join_error.is_panic() => {
+                std::panic::resume_unwind(join_error.into_panic())
+            }
+            Err(_) => None,
         }
-        (pin, still_current)
-    });
-    match task.await {
-        Ok(settled) => Some(settled),
-        Err(join_error) if join_error.is_panic() => {
-            std::panic::resume_unwind(join_error.into_panic())
-        }
-        Err(_) => None,
     }
 }
 
@@ -4427,6 +4450,50 @@ mod tests {
         assert!(persistence.stored.lock().unwrap().is_empty());
     }
 
+    /// A fee ceiling does not lift the top-up minimum: an exact amount below
+    /// it is refused before anything is selected, stored or broadcast,
+    /// whatever ceiling the caller approved.
+    #[tokio::test]
+    async fn should_refuse_a_fee_capped_top_up_lock_below_the_minimum() {
+        let below = super::min_top_up_duffs().unwrap() - 1;
+        let broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let persistence = Arc::new(CapturingPersistence {
+            records_identity_recipients: true,
+            commits_inline: true,
+            ..Default::default()
+        });
+        let (manager, signer) = funded_asset_lock_manager_with_persistence(
+            Arc::clone(&broadcaster),
+            Arc::clone(&persistence),
+        )
+        .await;
+
+        let result = manager
+            .create_funded_asset_lock_proof_with_funding(
+                super::AssetLockBuildAmount::ExactWithFeeCeiling {
+                    amount_duffs: below,
+                    max_fee_duffs: u64::MAX - 1,
+                },
+                AssetLockFundingAccount::Bip44 {
+                    account_index: ChildIndex::ZERO,
+                },
+                AssetLockFundingType::IdentityTopUp,
+                0,
+                &signer,
+            )
+            .await;
+
+        assert!(
+            matches!(&result, Err(PlatformWalletError::InvalidParameter(message))
+                if message.contains("below the minimum top-up")),
+            "{:?}",
+            result.as_ref().err()
+        );
+        assert_eq!(broadcaster.calls(), 0);
+        assert!(manager.list_tracked_locks().await.is_empty());
+        assert!(persistence.stored.lock().unwrap().is_empty());
+    }
+
     /// The build-only (signed-transaction) API is held to the same minimum:
     /// a bound top-up below it is refused before anything is selected, and a
     /// drained one is refused outright, since only the funded pipeline checks
@@ -4730,12 +4797,17 @@ mod tests {
             };
             let pin = manager.generation.pin_in_broadcast(&tx);
 
+            let gate = Arc::clone(&manager.build_persist_serial).lock_owned().await;
             let held = manager.wallet_manager.write().await;
-            let check = super::settle_abandoned_pin_on_current_generation(
+            let check = manager.settle_abandoned_build(
                 pin,
                 removal_durable,
-                Arc::clone(&manager.wallet_manager),
-                manager.wallet_id,
+                gate,
+                super::AbandonedFunding {
+                    funding_type: AssetLockFundingType::IdentityInvitation,
+                    identity_index: ChildIndex::ZERO,
+                    path: DerivationPath::from(Vec::new()),
+                },
             );
             // Cancelled by the timeout. An uncertain removal reads nothing,
             // so its check can finish first; a durable one waits on the lock.
@@ -4756,6 +4828,13 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(5)).await;
                 state = manager.generation.in_broadcast_fence_state(&input);
             }
+            assert!(
+                tokio::time::timeout(Duration::from_secs(1), manager.build_persist_serial.lock())
+                    .await
+                    .is_ok(),
+                "removal_durable={removal_durable}: the task releases the build gate \
+                 its cancelled caller handed it"
+            );
             if removal_durable {
                 assert_eq!(
                     state, None,
