@@ -173,7 +173,12 @@ pub fn seed_derives_platform_payment_account(
     let account_key = master
         .derive_priv(&path)
         .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))?;
-    Ok(ExtendedPubKey::from_priv(&account_key) == *account_xpub)
+    // The key itself and its chain code, not the whole extended key: that also carries a
+    // network label, which a stored key does not keep exactly (a devnet key is written with
+    // the testnet prefix and reads back as a testnet one).
+    let derived = ExtendedPubKey::from_priv(&account_key);
+    Ok(derived.public_key == account_xpub.public_key
+        && derived.chain_code == account_xpub.chain_code)
 }
 
 #[cfg(test)]
@@ -264,6 +269,28 @@ mod tests {
         let mut other = *seed();
         other[0] ^= 1;
         assert!(!owns(&other));
+        // A stored key reads back with the network its prefix names, which for a devnet key
+        // is testnet: the label is not part of what is compared.
+        let mut relabeled = account.account_xpub;
+        relabeled.network = Network::Devnet;
+        assert_ne!(relabeled, account.account_xpub);
+        assert!(seed_derives_platform_payment_account(
+            &seed(),
+            Network::Devnet,
+            key.account.get(),
+            key.key_class.get(),
+            &account.account_xpub,
+        )
+        .expect("derives the account key"));
+        assert!(seed_derives_platform_payment_account(
+            &seed(),
+            network,
+            key.account.get(),
+            key.key_class.get(),
+            &relabeled,
+        )
+        .expect("derives the account key"));
+
         // The same seed on another network derives another account key.
         assert!(!seed_derives_platform_payment_account(
             &seed(),

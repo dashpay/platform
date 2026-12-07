@@ -253,19 +253,7 @@ impl PlatformAddressWallet {
             }
         }
 
-        // The stored `P2pqkh` addresses join the ones this wallet derived
-        // while it held its seed, if it did: the same addresses, now with
-        // the states proofs have attested for them.
-        let left_out = self.p2pqkh_book_mut().restore_from(&persisted.p2pqkh);
-        if left_out > 0 {
-            tracing::error!(
-                wallet_id = %hex::encode(self.wallet_id),
-                left_out,
-                "stored P2PQKH addresses disagree with the ones the wallet holds; \
-                 they were left out"
-            );
-        }
-
+        let stored_p2pqkh = persisted.p2pqkh;
         let mut per_wallet = std::collections::BTreeMap::new();
         per_wallet.insert(self.wallet_id, persisted.per_account);
         let provider = PlatformPaymentAddressProvider::from_persisted(
@@ -277,6 +265,21 @@ impl PlatformAddressWallet {
         )
         .await?;
         let mut guard = self.provider.write().await;
+        // The stored `P2pqkh` addresses join the ones the wallet holds: the
+        // ones it derived while it had its seed, or everything it holds when
+        // this runs on a wallet that is already running. Under the provider
+        // lock, which a sync pass and a reconciliation write the book under,
+        // and by the rule they write it by: a state the wallet proved after
+        // the snapshot was stored is not rolled back.
+        let left_out = self.p2pqkh_book_mut().restore_from(&stored_p2pqkh);
+        if left_out > 0 {
+            tracing::error!(
+                wallet_id = %hex::encode(self.wallet_id),
+                left_out,
+                "stored P2PQKH addresses disagree with the ones the wallet holds; \
+                 they were left out"
+            );
+        }
         *guard = Some(provider);
         Ok(())
     }
@@ -775,6 +778,10 @@ impl PlatformAddressWallet {
     /// Returns the balances from the last call to [`sync_balances`](Self::sync_balances),
     /// [`transfer`](Self::transfer), or [`withdraw`](Self::withdraw).
     ///
+    /// Lists `P2pkh` addresses only; the wallet's `P2pqkh` addresses are read with
+    /// [`p2pqkh_addresses`](Self::p2pqkh_addresses), and
+    /// [`total_credits`](Self::total_credits) covers both.
+    ///
     /// Resolves against the **first** platform-payment account (account index 0,
     /// key class 0). This is a read-only display query; account-scoped input
     /// selection for transfers/withdrawals happens inside
@@ -812,13 +819,20 @@ impl PlatformAddressWallet {
 
     /// Get total platform credits across all addresses.
     ///
-    /// Returns the sum of all cached balances.
+    /// Returns the sum of all cached balances: those of the first platform
+    /// payment account's `P2pkh` addresses, and those Platform is proven to
+    /// hold at the wallet's `P2pqkh` addresses. A `P2pqkh` address no sync
+    /// has reached yet adds nothing, though it may hold credits:
+    /// [`p2pqkh_balance`](Self::p2pqkh_balance) says whether any is left.
     pub async fn total_credits(&self) -> Credits {
-        let wm = self.wallet_manager.read().await;
-        wm.get_wallet_info(&self.wallet_id)
-            .and_then(|info| info.core_wallet.first_platform_payment_managed_account())
-            .map(|account| account.total_credit_balance())
-            .unwrap_or(0)
+        let p2pkh = {
+            let wm = self.wallet_manager.read().await;
+            wm.get_wallet_info(&self.wallet_id)
+                .and_then(|info| info.core_wallet.first_platform_payment_managed_account())
+                .map(|account| account.total_credit_balance())
+                .unwrap_or(0)
+        };
+        p2pkh.saturating_add(self.p2pqkh_balance().proven)
     }
 }
 

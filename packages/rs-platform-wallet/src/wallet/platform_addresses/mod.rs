@@ -51,7 +51,8 @@ pub use balance_history::{
 pub(crate) use fund_from_asset_lock::funds_address_type;
 pub use p2pqkh::{
     P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhAddressEntry, P2pqkhAddressHash,
-    P2pqkhAddressRecord, P2pqkhAddressSlot, DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_GAP_LIMIT,
+    P2pqkhAddressRecord, P2pqkhAddressSlot, P2pqkhBalance, DEFAULT_P2PQKH_KEY_TYPE,
+    P2PQKH_GAP_LIMIT,
 };
 pub use provider::{
     PerAccountPlatformAddressState, PerWalletPlatformAddressState, PlatformAddressTag,

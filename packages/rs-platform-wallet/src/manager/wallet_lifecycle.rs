@@ -14,8 +14,9 @@ use key_wallet::Network;
 use crate::changeset::ProviderKeyExtendedPubKey;
 use crate::changeset::{
     AccountAddressPoolEntry, AccountRegistrationEntry, ClientWalletStartState, CoreChangeSet,
-    PlatformAddressChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
-    PrivateContactRequestsPosition, ProviderKeyAccountEntry, WalletMetadataEntry,
+    PersistenceCapabilities, PlatformAddressChangeSet, PlatformWalletChangeSet,
+    PlatformWalletPersistence, PrivateContactRequestsPosition, ProviderKeyAccountEntry,
+    WalletMetadataEntry,
 };
 use crate::error::PlatformWalletError;
 use crate::wallet::core::WalletGeneration;
@@ -383,14 +384,27 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         // They are handed to the wallet and stored with the registration
         // below. A failure is not fatal: the wallet then holds none until it
         // is handed its seed again (`derive_p2pqkh_addresses`).
-        let p2pqkh_addresses = P2pqkhAddressBook::derive_for_wallet(&wallet).unwrap_or_else(|e| {
-            tracing::warn!(
-                error = %e,
-                "failed to derive the wallet's first P2PQKH addresses at registration; \
-                 it derives them when it is handed its seed"
-            );
-            Default::default()
-        });
+        //
+        // Only on a backend that stores and restores them
+        // (`PLATFORM_P2PQKH_ADDRESSES`). On any other the wallet holds none:
+        // an address it showed would be one it no longer watches after a
+        // restart.
+        let stores_p2pqkh_addresses = self
+            .persister
+            .persistence_capabilities()
+            .contains(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES);
+        let p2pqkh_addresses = if stores_p2pqkh_addresses {
+            P2pqkhAddressBook::derive_for_wallet(&wallet).unwrap_or_else(|e| {
+                tracing::warn!(
+                    error = %e,
+                    "failed to derive the wallet's first P2PQKH addresses at registration; \
+                     it derives them when it is handed its seed"
+                );
+                Default::default()
+            })
+        } else {
+            P2pqkhAddressBook::default()
+        };
 
         wallet.downgrade_to_external_signable();
 
