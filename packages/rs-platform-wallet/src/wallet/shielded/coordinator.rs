@@ -5403,7 +5403,7 @@ mod tests {
 
         // The kept height is on disk: a store reopened on the same file reads it.
         let reopened =
-            FileBackedShieldedStore::open_path(dir.join("tree.sqlite"), 100).expect("reopen");
+            FileBackedShieldedStore::open_file_view(dir.join("tree.sqlite"), 100).expect("reopen");
         assert_eq!(
             reopened
                 .with_token_pool_conn(|conn| raise_sweep_height(conn, 0))

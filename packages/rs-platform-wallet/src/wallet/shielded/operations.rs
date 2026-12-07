@@ -11530,9 +11530,12 @@ mod redrive_tests {
         };
         assert!(failure.never_delivered);
         // The process exits before the failure settles: nothing runs, not even the
-        // reservation's drop, which would release the notes and their record.
+        // reservation's release of the notes and their record. Handed over, the
+        // guard drops without releasing them, and with it goes the last handle
+        // on the store, whose file the restart opens.
         drop(spend);
-        std::mem::forget(reservation);
+        reservation.hand_over();
+        drop(reservation);
         drop(store);
 
         let (mut restarted_sdk, restarted_handle) = pinned_v13_sdk();
