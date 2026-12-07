@@ -175,6 +175,7 @@ pub fn add_staged_keys(signer: &mut SimpleSigner, staged: SimpleSigner) {
         address_private_keys_in_creation,
         p2pqkh_address_private_keys,
         p2pqkh_address_private_keys_in_creation,
+        p2pqkh_address_private_keys_of_other_sizes,
     } = staged;
     signer.private_keys.extend(private_keys);
     signer
@@ -193,6 +194,9 @@ pub fn add_staged_keys(signer: &mut SimpleSigner, staged: SimpleSigner) {
     signer
         .p2pqkh_address_private_keys_in_creation
         .extend(p2pqkh_address_private_keys_in_creation);
+    signer
+        .p2pqkh_address_private_keys_of_other_sizes
+        .extend(p2pqkh_address_private_keys_of_other_sizes);
 }
 
 /// Signs the creation of `identity` from `inputs`, leaving out, and giving back to

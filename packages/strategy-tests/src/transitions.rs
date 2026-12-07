@@ -470,8 +470,9 @@ pub fn make_keys_addable(
 }
 
 /// [`make_keys_addable`] for the keys of `identity`: each replaced key takes its place in the
-/// identity, and `signer` gets its private key. The identity's keys are filed again under their
-/// ids, which callers may have changed after the keys were filed.
+/// identity, and `signer` gets its private key in place of the replaced key's. The identity's
+/// keys are filed again under their ids, which callers may have changed after the keys were
+/// filed.
 pub fn make_identity_keys_addable(
     identity: &mut Identity,
     signer: &mut SimpleSigner,
@@ -488,6 +489,13 @@ pub fn make_identity_keys_addable(
         .partition(|key| key_type_may_be_added(key, platform_version));
     let mut public_keys: BTreeMap<KeyID, IdentityPublicKey> =
         kept.into_iter().map(|key| (key.id(), key)).collect();
+    // A replaced key leaves the identity, so its private key leaves the signer too: the signer
+    // holds the keys of the identities it signs for, and no others.
+    for key in &to_replace {
+        signer.private_keys.remove(key);
+        signer.private_keys_in_creation.remove(key);
+        signer.private_keys_of_other_sizes.remove(key);
+    }
     let to_replace = to_replace.into_iter().map(|key| (key, [0u8; 32])).collect();
     for (key, private_key) in make_keys_addable(to_replace, rng, platform_version) {
         signer.add_identity_public_key(key.clone(), private_key);
@@ -1173,8 +1181,13 @@ pub async fn create_identities_state_transitions(
         .max()
         .map_or(0, |max_key| max_key.id() + 1);
 
-    for (i, identity) in identities.iter_mut().enumerate() {
-        // TODO: deal with the case where there's more than one extra key
+    // Each key's private key, by its public key data, so that a key keeps its private key
+    // through the renumbering below whatever order the keys were made in.
+    let mut private_keys: BTreeMap<Vec<u8>, [u8; 32]> = keys
+        .drain(..)
+        .map(|(key, private_key)| (key.data().to_vec(), private_key))
+        .collect();
+    for identity in identities.iter_mut() {
         for (purpose, security_to_key_type_map) in extra_keys.iter() {
             for (security_level, key_types) in security_to_key_type_map {
                 for key_type in key_types {
@@ -1187,37 +1200,45 @@ pub async fn create_identities_state_transitions(
                         None,
                         platform_version,
                     )?;
-                    identity.add_public_key(key.clone());
-                    let key_num = key_count as usize * (i + 1) + i;
-                    keys.insert(key_num, (key, private_key))
+                    private_keys.insert(key.data().to_vec(), private_key);
+                    identity.add_public_key(key);
                 }
             }
         }
     }
 
-    // Update keys with new KeyIDs and add them to signer
-    for (current_id_num, (key, _)) in (starting_id_num..).zip(keys.iter_mut()) {
-        key.set_id(current_id_num);
+    // Number every key of the batch once, from `starting_id_num`, identity after identity in
+    // key id order, and give the signer the same numbered keys the identities hold.
+    let mut next_id = starting_id_num;
+    for identity in identities.iter_mut() {
+        let numbered: BTreeMap<KeyID, IdentityPublicKey> = identity
+            .public_keys()
+            .values()
+            .cloned()
+            .map(|mut key| {
+                key.set_id(next_id);
+                next_id += 1;
+                (key.id(), key)
+            })
+            .collect();
+        for key in numbered.values() {
+            let private_key = private_keys
+                .get(key.data().as_slice())
+                .copied()
+                .ok_or_else(|| {
+                    ProtocolError::Generic(format!(
+                        "no private key was made for the identity key {}",
+                        key.id()
+                    ))
+                })?;
+            signer.add_identity_public_key(key.clone(), private_key);
+        }
+        identity.set_public_keys(numbered);
     }
-    signer.add_identity_public_keys(keys);
 
     // Generate state transitions for each identity (sequentially)
     let mut results: Vec<(Identity, StateTransition)> = Vec::with_capacity(identities.len());
-    for (index, mut identity) in identities.into_iter().enumerate() {
-        // Calculate the starting KeyID for this identity
-        let identity_starting_id =
-            starting_id_num + index as u32 * (key_count + extra_keys.len() as u32);
-
-        // Update the identity with the new KeyIDs
-        let public_keys_map = identity.public_keys_mut();
-        public_keys_map
-            .values_mut()
-            .enumerate()
-            .for_each(|(key_index, public_key)| {
-                let new_id = identity_starting_id + key_index as u32;
-                public_key.set_id(new_id);
-            });
-
+    for mut identity in identities.into_iter() {
         make_identity_keys_addable(&mut identity, signer, rng, platform_version);
 
         if let Some(proof_and_pk) = asset_lock_proofs.pop() {
@@ -1396,6 +1417,8 @@ mod tests {
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::signer::Signer;
     use dpp::identity::IdentityV0;
+    use dpp::serialization::PlatformMessageSignable;
+    use std::collections::BTreeSet;
 
     fn classical_key(
         id: KeyID,
@@ -1413,6 +1436,93 @@ mod tests {
             disabled_at: None,
         }
         .into()
+    }
+
+    /// A batch of identities with more than one extra key each: every key is numbered once, so
+    /// the signer holds exactly the keys the created identities hold, the post-quantum keys
+    /// that replaced their classical ones from protocol version 16 included, and no replaced
+    /// key. A key the conversion keeps (the ML_DSA_65 one) is paired with its own private key:
+    /// the signer's signature with it verifies against the identity's public key.
+    #[tokio::test]
+    async fn should_give_the_signer_exactly_the_keys_of_a_batch_with_several_extra_keys() {
+        let platform_version = PlatformVersion::latest();
+        let mut rng = StdRng::seed_from_u64(42);
+        let mut signer = SimpleSigner::default();
+        let extra_keys: KeyMaps = BTreeMap::from([
+            (
+                Purpose::AUTHENTICATION,
+                BTreeMap::from([(
+                    SecurityLevel::HIGH,
+                    vec![KeyType::ECDSA_SECP256K1, KeyType::ML_DSA_65],
+                )]),
+            ),
+            (
+                Purpose::TRANSFER,
+                BTreeMap::from([(SecurityLevel::CRITICAL, vec![KeyType::ECDSA_SECP256K1])]),
+            ),
+        ]);
+        let identity_count = 2;
+        let mut asset_lock_proofs = (0..identity_count)
+            .map(|_| {
+                let (_, private_key) = ECDSA_SECP256K1
+                    .random_public_and_private_key_data(&mut rng, platform_version)
+                    .expect("expected a key");
+                let private_key = PrivateKey::from_byte_array(&private_key, Network::Mainnet)
+                    .expect("expected a private key");
+                (
+                    instant_asset_lock_proof_fixture(private_key.clone()),
+                    private_key,
+                )
+            })
+            .collect();
+
+        let created = create_identities_state_transitions(
+            identity_count,
+            2,
+            &extra_keys,
+            0,
+            &mut signer,
+            &mut rng,
+            &mut asset_lock_proofs,
+            platform_version,
+        )
+        .await
+        .expect("expected the identities to be created");
+
+        assert_eq!(created.len(), identity_count as usize);
+        let identity_keys: BTreeSet<IdentityPublicKey> = created
+            .iter()
+            .flat_map(|(identity, _)| identity.public_keys().values().cloned())
+            .collect();
+        // Two main keys and three extra keys per identity.
+        assert_eq!(identity_keys.len(), identity_count as usize * 5);
+        let signer_keys: BTreeSet<IdentityPublicKey> = signer
+            .private_keys
+            .keys()
+            .chain(signer.private_keys_in_creation.keys())
+            .cloned()
+            .collect();
+        assert_eq!(signer_keys, identity_keys);
+
+        let message: &[u8] = b"a message";
+        let retained_keys: Vec<&IdentityPublicKey> = identity_keys
+            .iter()
+            .filter(|key| key.key_type() == KeyType::ML_DSA_65)
+            .collect();
+        assert_eq!(retained_keys.len(), identity_count as usize);
+        for key in retained_keys {
+            let signature = signer
+                .sign(key, message)
+                .await
+                .expect("expected the signer to sign with the key");
+            assert!(
+                message
+                    .verify_signature(key.key_type(), key.data().as_slice(), signature.as_slice())
+                    .is_valid(),
+                "the signer's signature with key {} does not verify",
+                key.id()
+            );
+        }
     }
 
     /// A caller may change the ids of an identity's keys after filing them (the strategy

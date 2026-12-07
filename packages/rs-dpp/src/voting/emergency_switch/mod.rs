@@ -101,9 +101,10 @@ pub enum EmergencySwitch {
     /// Identity keys of type `ECDSA_P384`: a state transition signed with one, or adding one,
     /// is refused.
     KeyTypeEcdsaP384 = 14,
-    /// Identity keys of type `ML_DSA_65_ECDSA_P384`: a state transition signed with one, or
-    /// adding one, is refused. It is a switch of its own: the switches of `ML_DSA_65` and
-    /// `ECDSA_P384` do not reach it.
+    /// Keys of type `ML_DSA_65_ECDSA_P384`: a state transition signed with an identity key of
+    /// the type, adding one, or spending from a `P2pqkh` or a `P2pqsh` platform address with a
+    /// key of the type that signs, is refused. It is a switch of its own: the switches of
+    /// `ML_DSA_65` and `ECDSA_P384` do not reach it.
     KeyTypeMlDsa65EcdsaP384 = 15,
 }
 
