@@ -13,7 +13,9 @@ import Foundation
 /// read (`dash_sdk_emergency_switches_get`, `Sdk::emergency_switch_snapshot`
 /// in rs-sdk). The switches are the ones that exist at that block's protocol
 /// version, in id order; Rust lists them, so the first read of an SDK that
-/// has not learned the network's version yet lists them all too.
+/// has not learned the network's version yet lists them all too. When that
+/// version is newer than this SDK knows, they are the switches of the newest
+/// version it knows, so a switch the network added later is not listed.
 public struct EmergencySwitchSnapshot: Decodable, Sendable, Equatable {
     /// The protocol version of the block that answered.
     public let protocolVersion: UInt32
@@ -23,7 +25,9 @@ public struct EmergencySwitchSnapshot: Decodable, Sendable, Equatable {
     /// epoch: the time ``EmergencySwitchStatus/paused`` and
     /// ``EmergencySwitchStatus/off`` are decided at.
     public let blockTimeMs: UInt64
-    /// Every switch, in id order; empty below protocol version 16.
+    /// The switches listed, in id order (see above for a network newer than
+    /// this SDK). A read below protocol version 16 throws instead of
+    /// returning a snapshot.
     public let switches: [EmergencySwitchStatus]
 
     /// The time of the block that answered.

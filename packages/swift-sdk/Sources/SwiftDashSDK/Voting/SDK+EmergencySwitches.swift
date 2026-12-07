@@ -23,8 +23,10 @@ extension SDK {
     /// Where every emergency switch stands, as of the block that answered
     /// (`dash_sdk_emergency_switches_get`): that block's height, time and
     /// protocol version, and every switch that exists at that version, in id
-    /// order; none below protocol version 16. A switch nobody has voted on
-    /// is listed with the default status.
+    /// order (or, when that version is newer than this SDK knows, the
+    /// switches of the newest version it knows). A switch nobody has voted
+    /// on is listed with the default status. Throws on a network below
+    /// protocol version 16, which refuses the query.
     public nonisolated func emergencySwitches() async throws -> EmergencySwitchSnapshot {
         try await performBlockingQuery { handle in
             let result = dash_sdk_emergency_switches_get(handle)

@@ -14,11 +14,13 @@ use std::ffi::c_char;
 /// Where every emergency switch stands, as of the block that answered the read
 /// (`Sdk::emergency_switch_snapshot`).
 ///
-/// Lists every switch that exists at the protocol version of that block, in id order, none
-/// below protocol version 16: the block's version, not the one the SDK spoke when the read
-/// started, so the first read of an SDK that has not learned the network's version yet lists
-/// every switch too. A switch nobody has voted on is listed with the default status (nothing
-/// flipped, not paused, not off).
+/// Lists every switch that exists at the protocol version of that block, in id order: the
+/// block's version, not the one the SDK spoke when the read started, so the first read of an
+/// SDK that has not learned the network's version yet lists every switch too. When the block's
+/// version is newer than this SDK knows, it lists the switches of the newest version the SDK
+/// knows, so a switch the network added later is not listed. A switch nobody has voted on is
+/// listed with the default status (nothing flipped, not paused, not off). On a network below
+/// protocol version 16 the read fails: the network refuses the query.
 ///
 /// # Parameters
 /// * `sdk_handle` - Handle to the SDK instance.
@@ -30,7 +32,7 @@ use std::ffi::c_char;
 /// {"protocolVersion": 16, "blockHeight": 1234, "blockTimeMs": 1800000000000,
 ///  "switches": [{"emergencySwitch": "stopTransfersToCore", "id": 0,
 ///    "flippedEvonodes": 120, "totalEvonodes": 450, "pauseTiersFired": 1,
-///    "pausedUntilMs": 1800000000000, "paused": true, "offSinceMs": null, "off": false}]}
+///    "pausedUntilMs": 1800003600000, "paused": true, "offSinceMs": null, "off": false}]}
 /// ```
 ///
 /// `protocolVersion`, `blockHeight` and `blockTimeMs` describe the block whose statuses these

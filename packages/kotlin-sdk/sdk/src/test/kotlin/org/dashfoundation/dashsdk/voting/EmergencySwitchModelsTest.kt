@@ -63,7 +63,10 @@ class EmergencySwitchModelsTest {
         )
     }
 
-    /** No switch at the block's protocol version: an empty list, the block still read. */
+    /**
+     * A snapshot with no switch decodes, the block still read. Decoding only: a network below
+     * protocol version 16 refuses the read, so no such response comes back from it.
+     */
     @Test
     fun shouldDecodeASnapshotWithNoSwitches() {
         val snapshot = EmergencySwitchSnapshot.fromJson(snapshotJson(""))

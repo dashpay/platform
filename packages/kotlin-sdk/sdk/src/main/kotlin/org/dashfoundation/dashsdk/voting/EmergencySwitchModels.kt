@@ -28,8 +28,9 @@ data class EmergencySwitchSnapshot(
      */
     val blockTimeMs: Long,
     /**
-     * Every switch that exists at [protocolVersion], in id order; a switch nobody has voted on
-     * is listed with the default status. Empty when no switch exists at that version.
+     * Every switch that exists at [protocolVersion], in id order, or, when that version is newer
+     * than this SDK knows, the switches of the newest version it knows, so a switch the network
+     * added later is not listed. A switch nobody has voted on is listed with the default status.
      */
     val switches: List<EmergencySwitchStatus>,
 ) {

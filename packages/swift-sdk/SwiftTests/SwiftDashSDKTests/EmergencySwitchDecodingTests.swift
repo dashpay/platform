@@ -29,7 +29,9 @@ final class EmergencySwitchDecodingTests: XCTestCase {
         XCTAssertTrue(snapshot.switches[0].paused)
     }
 
-    /// Below protocol version 16 the block that answered has no switch.
+    /// A snapshot with no switch decodes. Decoding only: a network below
+    /// protocol version 16 refuses the read, so no such response comes back
+    /// from it.
     func testShouldDecodeASnapshotWithNoSwitch() throws {
         let snapshot = try DecisionProposalJSON.decode(
             EmergencySwitchSnapshot.self,

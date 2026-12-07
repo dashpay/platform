@@ -24,8 +24,10 @@ class EmergencySwitches internal constructor(private val sdk: Sdk) {
      * Where every switch stands: the switches that exist at the protocol version of the block
      * that answered the read, in id order, with that block's height and time. Rust picks the
      * switches by that block's protocol version, not by the one the SDK has learned, and
-     * decides each one's [EmergencySwitchStatus.paused] against that block's time. A switch
-     * nobody has voted on is listed with the default status.
+     * decides each one's [EmergencySwitchStatus.paused] against that block's time; when that
+     * version is newer than this SDK knows, it lists the switches of the newest version it
+     * knows. A switch nobody has voted on is listed with the default status. Throws on a
+     * network below protocol version 16, which refuses the query.
      */
     suspend fun snapshot(): EmergencySwitchSnapshot = sdk.queryGate.op {
         val json = mapNativeErrors { EmergencySwitchesNative.getSwitches(sdk.handle) }
