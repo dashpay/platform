@@ -175,7 +175,10 @@ data class EmergencySwitchesSummary(val allClear: Boolean, val text: String) {
             if (statuses.isEmpty()) return null
             val off = statuses.count { it.off }
             val paused = statuses.count { it.paused }
-            val total = if (statuses.size == 1) "1 switch" else "${statuses.size} switches"
+            // The count names the switches listed, the ones this SDK knows at the block's
+            // protocol version, rather than claiming to be every switch the network has
+            // (as iOS's `EmergencySwitchUI.switchCount`).
+            val total = if (statuses.size == 1) "1 switch listed" else "${statuses.size} switches listed"
             if (off == 0 && paused == 0) {
                 return EmergencySwitchesSummary(
                     allClear = true,

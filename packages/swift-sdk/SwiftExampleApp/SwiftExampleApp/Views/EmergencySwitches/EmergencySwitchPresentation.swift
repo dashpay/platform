@@ -181,7 +181,9 @@ enum EmergencySwitchUI {
         return formatter.string(from: date)
     }
 
+    /// The count names the switches listed, the ones this SDK knows at the block's protocol
+    /// version, rather than claiming to be every switch the network has.
     private static func switchCount(_ count: Int) -> String {
-        count == 1 ? "1 switch" : "\(count) switches"
+        count == 1 ? "1 switch listed" : "\(count) switches listed"
     }
 }

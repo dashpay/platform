@@ -397,7 +397,7 @@ class EmergencySwitchesViewModelTest {
         )
 
         assertEquals(
-            EmergencySwitchesSummary(true, "All clear: none of the 2 switches is paused or off"),
+            EmergencySwitchesSummary(true, "All clear: none of the 2 switches listed is paused or off"),
             summary,
         )
     }
@@ -415,9 +415,9 @@ class EmergencySwitchesViewModelTest {
         )
 
         assertFalse(summary!!.allClear)
-        assertEquals("1 off, 2 paused of 4 switches", summary.text)
+        assertEquals("1 off, 2 paused of 4 switches listed", summary.text)
         assertEquals(
-            "1 paused of 1 switch",
+            "1 paused of 1 switch listed",
             EmergencySwitchesSummary.of(listOf(status("shieldedPools", paused = true)))!!.text,
         )
     }

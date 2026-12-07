@@ -175,7 +175,7 @@ final class EmergencySwitchPresentationTests: XCTestCase {
         XCTAssertEqual(EmergencySwitchUI.summary(of: try decodedSnapshot(clear)), .allClear(total: 2))
         XCTAssertEqual(
             EmergencySwitchUI.summaryText(.allClear(total: 2)),
-            "All clear: none of the 2 switches is paused or off"
+            "All clear: none of the 2 switches listed is paused or off"
         )
 
         let incident = clear + [
@@ -185,10 +185,10 @@ final class EmergencySwitchPresentationTests: XCTestCase {
         ]
         let summary = EmergencySwitchUI.summary(of: try decodedSnapshot(incident))
         XCTAssertEqual(summary, .incident(off: 1, paused: 1, total: 4))
-        XCTAssertEqual(EmergencySwitchUI.summaryText(summary), "1 off, 1 paused of 4 switches")
+        XCTAssertEqual(EmergencySwitchUI.summaryText(summary), "1 off, 1 paused of 4 switches listed")
         XCTAssertEqual(
             EmergencySwitchUI.summaryText(.incident(off: 0, paused: 1, total: 1)),
-            "1 paused of 1 switch"
+            "1 paused of 1 switch listed"
         )
     }
 
