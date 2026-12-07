@@ -35,16 +35,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// `validate_state_transition_identity_signed`). Pass these as `key_types` to
 /// [`check_signing_key`] for a key the caller chose, so it is refused exactly where Platform
 /// refuses it. The wallet's own choice of a credit transfer or withdrawal key uses them too.
-/// Other automatic selection uses the narrower [`WALLET_SIGNING_KEY_TYPES`]. `ML_DSA_44` and
-/// every type after it sign from protocol version 16; no identity holds a key of one before it.
+/// Other automatic selection uses the narrower [`WALLET_SIGNING_KEY_TYPES`]. Every type from
+/// `ML_DSA_44` on except `BLS12_381` signs from protocol version 16; no identity holds a key of
+/// one before it.
 pub const PLATFORM_SIGNING_KEY_TYPES: [KeyType; 9] = [
     KeyType::ECDSA_SECP256K1,
-    KeyType::BLS12_381,
     KeyType::ECDSA_HASH160,
     KeyType::ML_DSA_44,
     KeyType::ML_DSA_65,
     KeyType::ML_DSA_65_HASH256,
     KeyType::SLH_DSA_SHA2_128S,
+    KeyType::BLS12_381,
     KeyType::ECDSA_P384,
     KeyType::ML_DSA_65_ECDSA_P384,
 ];
@@ -230,7 +231,7 @@ fn document_types_bounds_check<'n>(
 ///    qualifies;
 /// 2. by type in the order of `key_types`: smallest signature first in
 ///    [`WALLET_SIGNING_KEY_TYPES`]; a credit transfer or withdrawal passes
-///    [`PLATFORM_SIGNING_KEY_TYPES`];
+///    [`PLATFORM_SIGNING_KEY_TYPES`], those types in that order, then the rest;
 /// 3. the weakest qualifying security level: DIP-11 has clients ask for stronger authentication
 ///    the stronger the key, so a HIGH write signs with a HIGH key rather than a CRITICAL one,
 ///    and a stronger key signs only when the signer cannot reach a weaker one;

@@ -1015,19 +1015,19 @@ pub(super) mod tests {
         );
     }
 
-    /// Credit selection ranks by [`PLATFORM_SIGNING_KEY_TYPES`], where `BLS12_381` comes before
-    /// `ECDSA_HASH160`: a BLS TRANSFER key signs before a HASH160 one, whatever their ids.
+    /// Credit selection ranks by [`PLATFORM_SIGNING_KEY_TYPES`], smallest signature first: a
+    /// HASH160 TRANSFER key signs before a BLS one, whatever their ids.
     #[test]
-    fn should_take_a_bls_transfer_key_before_a_hash160_one_for_a_credit_operation() {
+    fn should_take_a_hash160_transfer_key_before_a_bls_one_for_a_credit_operation() {
         for ids in [[3, 4], [4, 3]] {
             let identity = transfer_keys_of_types([
-                (ids[0], KeyType::BLS12_381),
-                (ids[1], KeyType::ECDSA_HASH160),
+                (ids[0], KeyType::ECDSA_HASH160),
+                (ids[1], KeyType::BLS12_381),
             ]);
             let chosen = credit_signing_key(&identity, None, &available(&[3, 4]), false)
                 .unwrap()
                 .id();
-            assert_eq!(chosen, ids[0], "the BLS12_381 key signs first");
+            assert_eq!(chosen, ids[0], "the ECDSA_HASH160 key signs first");
         }
     }
 
