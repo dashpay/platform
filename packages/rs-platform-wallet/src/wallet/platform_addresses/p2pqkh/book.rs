@@ -547,10 +547,9 @@ impl P2pqkhAddressBook {
     /// `seen_used` are the addresses the pass saw holding credits, or having spent, at some
     /// point of it, whatever it found for them in the end: each is marked used.
     ///
-    /// Only for a pass whose tree scan resolved every address it was asked for
-    /// ([`P2pqkhSyncOutcome::is_sound`](super::sync::P2pqkhSyncOutcome)): what a pass found
-    /// for an address its scan left unresolved is a sum of balance changes over no balance
-    /// the pass established, and is not a proven state.
+    /// `found` must hold proven states only. What a pass holds for an address its tree scan
+    /// left unresolved is not always one, and the caller leaves those out
+    /// (`P2pqkhSyncOutcome::plan`).
     pub(crate) fn apply_sync(
         &mut self,
         wallet_id: WalletId,
