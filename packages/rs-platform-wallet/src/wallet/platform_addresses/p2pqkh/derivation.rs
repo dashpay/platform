@@ -11,7 +11,7 @@
 //! nothing less. The wallet therefore derives addresses while it holds the seed and keeps them
 //! (see [`P2pqkhAddressBook`](super::P2pqkhAddressBook)).
 
-use dash_sdk::platform::address_keys::derive_p2pqkh_address_key;
+use dash_sdk::platform::address_keys::derive_p2pqkh_address_key_in_class;
 use dpp::address_funds::P2PQKH_HASH_SIZE;
 use dpp::identity::KeyType;
 use key_wallet::account::AccountType;
@@ -75,12 +75,13 @@ pub struct P2pqkhAddressSlot {
 }
 
 /// The key of the `P2pqkh` address at `slot` of the wallet whose BIP39 seed is `seed`, as the
-/// SDK derives it (`address_keys::derive_p2pqkh_address_key`).
+/// SDK derives it (`address_keys::derive_p2pqkh_address_key_in_class`), in the slot's own key
+/// class: the wallet makes its branches in [`P2PQKH_KEY_CLASS`], and a slot its store gave
+/// back in another class is derived where it was recorded.
 ///
 /// # Errors
 /// [`PlatformWalletError::KeyDerivation`] for a key type an address may not use, or one the
-/// hardened tree does not derive, for an account or index of 2^31 or more, and for a key class
-/// other than [`P2PQKH_KEY_CLASS`], the only one `P2pqkh` addresses are derived in.
+/// hardened tree does not derive, and for an account, key class or index of 2^31 or more.
 pub fn derive_p2pqkh_address_key_from_seed(
     seed: &[u8; 64],
     network: Network,
@@ -91,16 +92,12 @@ pub fn derive_p2pqkh_address_key_from_seed(
         key_class,
         key_type,
     } = slot.branch;
-    if key_class != P2PQKH_KEY_CLASS {
-        return Err(PlatformWalletError::KeyDerivation(format!(
-            "P2PQKH addresses are derived in key class {P2PQKH_KEY_CLASS}, not {key_class}"
-        )));
-    }
-    derive_p2pqkh_address_key(
+    derive_p2pqkh_address_key_in_class(
         seed,
         network,
-        Some(account_index),
-        Some(key_type),
+        account_index,
+        key_class,
+        key_type,
         slot.address_index,
     )
     .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))
@@ -247,17 +244,25 @@ mod tests {
         }
     }
 
-    /// The wallet's key class and default key type are the SDK's, and a slot in another key
-    /// class, where no client derives `P2pqkh` addresses, is refused.
+    /// The wallet makes its branches in the SDK's key class, and a slot recorded in another
+    /// key class (one a store gave back) is derived in that class, at its own path, so the
+    /// wallet still signs for an address it holds there.
     #[test]
-    fn should_derive_only_in_the_key_class_the_sdk_derives_in() {
+    fn should_derive_a_slot_in_the_key_class_it_was_recorded_in() {
         assert_eq!(first_slot().branch.key_class, P2PQKH_KEY_CLASS);
+        let first = derive_p2pqkh_address_key_from_seed(&seed(), Network::Testnet, first_slot())
+            .expect("derives");
         let mut slot = first_slot();
         slot.branch.key_class = P2PQKH_KEY_CLASS + 1;
-        assert!(matches!(
-            derive_p2pqkh_address_from_seed(&seed(), Network::Testnet, slot),
-            Err(PlatformWalletError::KeyDerivation(_))
-        ));
+        let other =
+            derive_p2pqkh_address_key_from_seed(&seed(), Network::Testnet, slot).expect("derives");
+        assert_eq!(other.path, "m/9'/1'/17'/0'/1'/5'/0'");
+        assert_ne!(other.public_key.hash(), first.public_key.hash());
+        assert_eq!(
+            other.public_key,
+            AddressPublicKey::from_private_key(DEFAULT_P2PQKH_KEY_TYPE, &other.private_key)
+                .expect("a public key")
+        );
     }
 
     #[test]
