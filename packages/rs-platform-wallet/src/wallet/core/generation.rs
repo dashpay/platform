@@ -360,6 +360,26 @@ enum PendingSpendSettle {
     Released,
 }
 
+/// The shared side of one generation's lifecycle gate, held, with the
+/// generation it belongs to ([`WalletGeneration::hold_payment_gate`]).
+#[derive(Debug)]
+pub struct HeldPaymentGate<'a> {
+    generation: &'a WalletGeneration,
+    guard: RwLockReadGuard<'a, ()>,
+}
+
+impl HeldPaymentGate<'_> {
+    /// Whether this is the gate of `generation`.
+    pub(crate) fn is_of(&self, generation: &WalletGeneration) -> bool {
+        std::ptr::eq(self.generation, generation)
+    }
+
+    /// The guard itself, for a callee that takes the plain guard.
+    pub(crate) fn guard(&self) -> &RwLockReadGuard<'_, ()> {
+        &self.guard
+    }
+}
+
 impl Default for WalletGeneration {
     fn default() -> Self {
         Self::new()
@@ -425,6 +445,18 @@ impl WalletGeneration {
     /// total, so the two locks cannot deadlock.
     pub async fn payment_guard(&self) -> RwLockReadGuard<'_, ()> {
         self.lifecycle.read().await
+    }
+
+    /// [`Self::payment_guard`], as a proof that names the generation whose
+    /// gate it holds. For an operation that hands the proof to a writer of
+    /// another part of the wallet, which then does not enter the gate
+    /// again: that writer checks that the gate is its own wallet's
+    /// ([`HeldPaymentGate::is_of`]).
+    pub async fn hold_payment_gate(&self) -> HeldPaymentGate<'_> {
+        HeldPaymentGate {
+            generation: self,
+            guard: self.lifecycle.read().await,
+        }
     }
 
     /// [`Self::payment_guard`] without waiting: `None` while a teardown holds

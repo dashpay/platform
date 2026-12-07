@@ -946,7 +946,7 @@ async fn should_reconcile_under_a_held_gate_and_refuse_without_one_while_a_remov
     prove(&wallet, address, funds_at(100, 0, 50)).await;
 
     // A payment in flight: it holds the gate.
-    let gate = wallet.generation().payment_guard().await;
+    let gate = wallet.generation().hold_payment_gate().await;
     let removal = {
         let manager = Arc::clone(&manager);
         let wallet_id = wallet.wallet_id();
@@ -983,11 +983,77 @@ async fn should_reconcile_under_a_held_gate_and_refuse_without_one_while_a_remov
         writes + 1
     );
 
+    // The held gate of another wallet proves nothing for this one.
+    let other = running_wallet().await;
+    let other_gate = other.generation().hold_payment_gate().await;
+    wallet
+        .platform()
+        .reconcile_address_infos_holding_gate(
+            &other_gate,
+            &proof_of(address, funds_at(5, 2, 70)),
+            70,
+            "test",
+        )
+        .await;
+    assert_eq!(account_balance(&wallet, &address).await, 60);
+    drop(other_gate);
+
     drop(gate);
     removal
         .await
         .expect("the removal task")
         .expect("the wallet is removed");
+}
+
+/// A reset names the store's rows and the managed accounts by wallet id. Made through the
+/// handle of a wallet that was removed and registered again, it resets nothing: the rows and
+/// the accounts under the id are another registration's.
+#[tokio::test]
+async fn should_reset_nothing_for_a_wallet_registered_again() {
+    let (manager, _store) = manager();
+    let old = register(&manager).await;
+    let address = address_at(&old, 0).await;
+    manager
+        .remove_wallet(&old.wallet_id())
+        .await
+        .expect("the wallet is removed");
+    let current = register(&manager).await;
+    let held = funds_at(40, 1, 60);
+    prove(&current, address, held).await;
+
+    let reset = old.platform().reset_sync_state().await;
+    assert!(
+        matches!(reset, Err(PlatformWalletError::WalletNotFound(_))),
+        "{reset:?}"
+    );
+    assert_eq!(account_balance(&current, &address).await, 40);
+    assert_eq!(seed_of(&current, &address).await, Some(held));
+
+    // The manager's reset skips a wallet that is gone and resets the one registered.
+    manager
+        .reset_platform_address_sync_state()
+        .await
+        .expect("the reset");
+    assert_eq!(account_balance(&current, &address).await, 0);
+}
+
+/// A refresh whose wallet was removed by the time the answer arrives says so. It is not a
+/// store that failed: nothing of the answer was recorded.
+#[tokio::test]
+async fn should_tell_a_removed_wallet_from_a_failed_store() {
+    let (manager, _store) = manager();
+    let old = register(&manager).await;
+    let address = address_at(&old, 0).await;
+    manager
+        .remove_wallet(&old.wallet_id())
+        .await
+        .expect("the wallet is removed");
+
+    let refused = old
+        .platform()
+        .try_reconcile_address_infos(&proof_of(address, funds_at(5, 2, 70)), 70, "test")
+        .await;
+    assert!(refused.is_err(), "{refused:?}");
 }
 
 /// The rule "provider lock first, then the wallet-manager lock" was checked by reading every

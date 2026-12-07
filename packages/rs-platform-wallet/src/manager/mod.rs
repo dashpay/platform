@@ -1407,7 +1407,13 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         let wallets: Vec<Arc<PlatformWallet>> = self.wallets.load().values().cloned().collect();
 
         for wallet in wallets {
-            wallet.platform().reset_sync_state().await?;
+            match wallet.platform().reset_sync_state().await {
+                // Removed since the snapshot above: there is nothing of it
+                // to reset, and a wallet registered again under its id is
+                // not this one's to reset.
+                Err(crate::error::PlatformWalletError::WalletNotFound(_)) => continue,
+                other => other?,
+            }
         }
         Ok(())
     }

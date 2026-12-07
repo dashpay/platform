@@ -95,6 +95,9 @@ impl PlatformAddressWallet {
     ///   address this wallet holds. Nothing is asked of the network then.
     /// - The SDK's error when a lookup fails. What earlier lookups of the call returned
     ///   stays recorded.
+    /// - [`PlatformWalletError::WalletNotFound`] when the wallet was removed, or is being
+    ///   removed, by the time an answer arrived. Nothing of that answer was recorded or
+    ///   stored.
     /// - [`PlatformWalletError::Persistence`] when an answer was recorded in the wallet but
     ///   could not be stored. The wallet holds it until it restarts; call again once the
     ///   store takes writes.
@@ -129,13 +132,16 @@ impl PlatformAddressWallet {
             // now that there is an answer: a lookup that fails records nothing, and leaves
             // no address reported as awaiting storage.
             self.await_storage_of(looked_up);
+            // A wallet removed while the lookup was on its way recorded and
+            // stored nothing: that is not a store that failed.
             let (changeset, persisted) = self
-                .reconcile_address_infos_with_persistence(
+                .try_reconcile_address_infos(
                     &address_infos,
                     metadata.height,
                     "refresh of P2PQKH addresses",
                 )
-                .await;
+                .await
+                .map_err(|_| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
             recorded.merge(changeset);
             stored &= persisted;
         }

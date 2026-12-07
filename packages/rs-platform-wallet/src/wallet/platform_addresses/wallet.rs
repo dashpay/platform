@@ -16,7 +16,7 @@ use tokio::sync::RwLock;
 use crate::broadcaster::SpvBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::manager::AssetLockManager;
-use crate::wallet::core::WalletGeneration;
+use crate::wallet::core::{HeldPaymentGate, WalletGeneration};
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use key_wallet_manager::WalletManager;
 
@@ -103,7 +103,7 @@ pub struct PlatformAddressWallet {
     /// [`Self::is_registered`] and [`Self::enter_gate`]). `None` only for
     /// a handle built without a registered wallet, as unit tests build
     /// them.
-    pub(crate) registration: Option<Arc<WalletGeneration>>,
+    registration: Option<Arc<WalletGeneration>>,
 }
 
 /// A write of platform address state was not made: the wallet it was for
@@ -177,22 +177,27 @@ impl PlatformAddressWallet {
     /// for the write instead of running between its check and its store.
     ///
     /// `held` is the caller's proof that it holds the gate already (a
-    /// payment operation takes it before it sends): nothing is taken then.
+    /// payment operation takes it before it sends): nothing is taken then,
+    /// provided the proof is of this wallet's gate. A proof of another
+    /// wallet's gate proves nothing here and is treated as none.
     /// Otherwise the gate is entered WITHOUT waiting, since the caller
     /// holds the provider lock, which payment operations take after the
     /// gate ([`WalletGeneration::try_payment_guard`]). When a removal
     /// holds the gate or waits for it, the write is refused.
     pub(crate) fn enter_gate(
         &self,
-        held: Option<&tokio::sync::RwLockReadGuard<'_, ()>>,
+        held: Option<&HeldPaymentGate<'_>>,
     ) -> Result<Option<tokio::sync::RwLockReadGuard<'_, ()>>, NotRegistered> {
-        match (&self.registration, held) {
-            (Some(registration), None) => registration
-                .try_payment_guard()
-                .map(Some)
-                .ok_or(NotRegistered),
-            _ => Ok(None),
+        let Some(registration) = &self.registration else {
+            return Ok(None);
+        };
+        if held.is_some_and(|held| held.is_of(registration)) {
+            return Ok(None);
         }
+        registration
+            .try_payment_guard()
+            .map(Some)
+            .ok_or(NotRegistered)
     }
 
     /// The `P2pqkh` addresses whose proven state awaits storage. See
@@ -772,6 +777,21 @@ impl PlatformAddressWallet {
         as_of_height: u64,
         context: &'static str,
     ) -> (crate::PlatformAddressChangeSet, bool) {
+        self.try_reconcile_address_infos(address_infos, as_of_height, context)
+            .await
+            .unwrap_or_else(|NotRegistered| (crate::PlatformAddressChangeSet::default(), false))
+    }
+
+    /// [`Self::reconcile_address_infos_with_persistence`] for a caller that
+    /// has to tell a refusal from a store that failed: [`NotRegistered`]
+    /// when the wallet is no longer the one registered under its id, or is
+    /// being removed, and nothing was applied or stored.
+    pub(super) async fn try_reconcile_address_infos(
+        &self,
+        address_infos: &AddressInfos,
+        as_of_height: u64,
+        context: &'static str,
+    ) -> Result<(crate::PlatformAddressChangeSet, bool), NotRegistered> {
         self.reconcile_address_infos_in_gate(None, address_infos, as_of_height, context)
             .await
     }
@@ -783,14 +803,15 @@ impl PlatformAddressWallet {
     /// was accepted, and the balances it proves have to be recorded.
     pub(crate) async fn reconcile_address_infos_holding_gate(
         &self,
-        gate: &tokio::sync::RwLockReadGuard<'_, ()>,
+        gate: &HeldPaymentGate<'_>,
         address_infos: &AddressInfos,
         as_of_height: u64,
         context: &'static str,
     ) -> crate::PlatformAddressChangeSet {
         self.reconcile_address_infos_in_gate(Some(gate), address_infos, as_of_height, context)
             .await
-            .0
+            .map(|(changeset, _)| changeset)
+            .unwrap_or_default()
     }
 
     /// The reconciliation behind
@@ -799,13 +820,13 @@ impl PlatformAddressWallet {
     /// does ([`Self::enter_gate`]).
     async fn reconcile_address_infos_in_gate(
         &self,
-        held: Option<&tokio::sync::RwLockReadGuard<'_, ()>>,
+        held: Option<&HeldPaymentGate<'_>>,
         address_infos: &AddressInfos,
         as_of_height: u64,
         context: &'static str,
-    ) -> (crate::PlatformAddressChangeSet, bool) {
+    ) -> Result<(crate::PlatformAddressChangeSet, bool), NotRegistered> {
         if address_infos.is_empty() {
-            return (crate::PlatformAddressChangeSet::default(), true);
+            return Ok((crate::PlatformAddressChangeSet::default(), true));
         }
 
         let mut guard = self.provider.write().await;
@@ -820,10 +841,10 @@ impl PlatformAddressWallet {
                 "Address reconciliation refused: the wallet is no longer registered \
                  under its id, or is being removed; nothing was applied or stored"
             );
-            (crate::PlatformAddressChangeSet::default(), false)
+            NotRegistered
         };
         let Ok(_gate) = self.enter_gate(held) else {
-            return not_registered();
+            return Err(not_registered());
         };
         let Some(provider) = guard.as_mut() else {
             tracing::warn!(
@@ -833,7 +854,7 @@ impl PlatformAddressWallet {
                  provider for this wallet; local balances stay stale \
                  until the next platform-address sync"
             );
-            return (crate::PlatformAddressChangeSet::default(), true);
+            return Ok((crate::PlatformAddressChangeSet::default(), true));
         };
         if provider.per_wallet_state(&self.wallet_id).is_none() {
             tracing::warn!(
@@ -843,7 +864,7 @@ impl PlatformAddressWallet {
                  provider state for this wallet; local balances stay \
                  stale until the next platform-address sync"
             );
-            return (crate::PlatformAddressChangeSet::default(), true);
+            return Ok((crate::PlatformAddressChangeSet::default(), true));
         }
 
         // Live-pool fallback indexes for addresses derived since the last
@@ -896,7 +917,7 @@ impl PlatformAddressWallet {
             as_of_height,
         );
         let Ok(outcome) = self.publish_balances(provider, &mut wm, entries) else {
-            return not_registered();
+            return Err(not_registered());
         };
         let p2pqkh =
             self.p2pqkh_book_mut()
@@ -913,7 +934,7 @@ impl PlatformAddressWallet {
                  address belongs to a third party; otherwise local \
                  balances stay stale until the next platform-address sync"
             );
-            return (crate::PlatformAddressChangeSet::default(), true);
+            return Ok((crate::PlatformAddressChangeSet::default(), true));
         }
         let stale_skipped = outcome.stale_skipped + p2pqkh.stale_skipped;
         let unchanged_skipped = outcome.unchanged_skipped + p2pqkh.unchanged_skipped;
@@ -945,7 +966,7 @@ impl PlatformAddressWallet {
                 .filter(|entry| earlier.contains(&entry.hash)),
         );
         if outcome.entries.is_empty() && p2pqkh_entries.is_empty() {
-            return (crate::PlatformAddressChangeSet::default(), true);
+            return Ok((crate::PlatformAddressChangeSet::default(), true));
         }
 
         // Persist BEFORE releasing the provider lock, mirroring
@@ -985,7 +1006,7 @@ impl PlatformAddressWallet {
             }
         };
         drop(guard);
-        (cs, persisted)
+        Ok((cs, persisted))
     }
 
     /// Get the network from the SDK.
@@ -1157,6 +1178,11 @@ impl PlatformAddressWallet {
     /// order `reconcile_address_infos` uses) so the store's reset and the
     /// two clears are atomic with respect to a concurrent sync or
     /// reconciliation.
+    ///
+    /// [`PlatformWalletError::WalletNotFound`] when the wallet is no longer
+    /// the one registered under its id, or is being removed. Nothing is
+    /// reset then: the store's rows and the managed accounts under the id
+    /// would be those of another registration.
     pub async fn reset_sync_state(&self) -> Result<(), PlatformWalletError> {
         // Hold the provider write lock across the store's reset, the
         // managed-account balance clear AND the provider reset, so the
@@ -1173,7 +1199,16 @@ impl PlatformAddressWallet {
         // Stores run under both locks elsewhere too
         // (`reconcile_address_infos_with_persistence`).
         let mut guard = self.provider.write().await;
+        // The reset names the store's rows and the managed accounts by
+        // wallet id, so it is made for this handle's registration only,
+        // and the gate is held through it: a removal waits for the reset
+        // instead of running between the check and the store.
+        let removed = || PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id));
+        let _gate = self.enter_gate(None).map_err(|NotRegistered| removed())?;
         let mut wm = self.wallet_manager.write().await;
+        if !self.is_registered(&wm) {
+            return Err(removed());
+        }
         // The store first, whole or not at all. A refusal is definite:
         // no part of the reset was applied or kept for later, so memory
         // keeps what it holds. The backend's error kind is kept as it is
