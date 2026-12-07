@@ -2623,6 +2623,13 @@ fn rules_no_pair_needs() -> BTreeMap<String, &'static str> {
     ] {
         rules.insert(format!("document type `entryPayload`: {case}"), PARSED);
     }
+    for case in ["add", "remove", "replace"] {
+        rules.insert(
+            format!("document type `permissions`: {case}"),
+            "no protocol version these changes are judged at builds a document type declaring \
+             `permissions`",
+        );
+    }
     rules.insert(
         "property `byteArray`: replace".to_string(),
         "the keyword takes one value, `true`",

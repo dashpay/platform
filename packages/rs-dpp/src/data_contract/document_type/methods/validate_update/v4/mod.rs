@@ -2,8 +2,10 @@
 //!
 //! A type's permissions are frozen: an update can neither add, remove nor change a rule, nor
 //! give `permissions` to a type that has none or take them from one that has. Generation 3
-//! runs first, so a change a type held as its schema makes to the keyword reaches the schema
-//! differ, which freezes `permissions` and reports every change at its own path. The parsed
+//! runs first, so a change to the keyword reaches the schema differ for a type held as its
+//! schema, which reports every change at its own path, and the comparison of the definitions
+//! for a type held as its definition, which reports it at the keyword: both freeze
+//! `permissions` as declared, a respelling the parse reads the same included. The parsed
 //! rules, with the roles they name, are compared after it, for a type held as its schema or as
 //! its definition alike, so that no change the earlier rules do not see (a role whose
 //! declaration parses differently) passes either.
@@ -57,7 +59,12 @@ mod tests {
 
     /// The club's `event` type, parsed at the permission tables.
     fn event() -> DocumentType {
-        let value = platform_value::to_value(club()).expect("the club converts");
+        event_of(club())
+    }
+
+    /// The `event` type of the club `contract`, parsed at the permission tables.
+    fn event_of(contract: serde_json::Value) -> DocumentType {
+        let value = platform_value::to_value(contract).expect("the club converts");
         let contract =
             DataContract::from_value(value, true, &TEST_PLATFORM_V5).expect("the club registers");
         contract
@@ -110,5 +117,47 @@ mod tests {
             .validate_update_v4(stored.as_ref(), 2, &TEST_PLATFORM_V5)
             .expect("generation 4 judges the update");
         assert!(result.is_valid(), "{:?}", result.errors);
+    }
+
+    /// The declared rules are frozen whatever form a type is held in: a subject respelled as
+    /// a list of one (`"@admin"` as `["@admin"]`) parses as the same rule, and an update
+    /// making that edit is refused for a type held as its definition as it is for one held
+    /// as its schema.
+    #[test]
+    fn should_refuse_a_respelled_permission_subject_whether_held_as_schema_or_definition() {
+        let mut respelled = club();
+        respelled["documentSchemas"]["event"]["permissions"]["adminsCancel"]["roles"] =
+            serde_json::json!(["@admin"]);
+        let stored = event();
+        let changed = event_of(respelled);
+        assert_eq!(
+            stored.as_ref().permissions(),
+            changed.as_ref().permissions(),
+            "the two spellings parse as the same rule"
+        );
+
+        let result = stored
+            .as_ref()
+            .validate_update_v4(changed.as_ref(), 2, &TEST_PLATFORM_V5)
+            .expect("generation 4 judges the update");
+        assert!(!result.is_valid(), "held as schemas: refused");
+
+        let held = |document_type: &DocumentType| {
+            document_type
+                .holding_its_definition(&TEST_PLATFORM_V5)
+                .expect("the event type reads as its definition")
+        };
+        let (stored, changed) = (held(&stored), held(&changed));
+        assert!(stored.as_ref().definition().is_some());
+        let result = stored
+            .as_ref()
+            .validate_update_v4(changed.as_ref(), 2, &TEST_PLATFORM_V5)
+            .expect("generation 4 judges the update");
+        assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
+        assert!(
+            result.errors[0].to_string().contains("permissions"),
+            "held as definitions: refused at the keyword, {:?}",
+            result.errors
+        );
     }
 }
