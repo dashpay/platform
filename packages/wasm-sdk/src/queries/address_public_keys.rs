@@ -13,7 +13,6 @@ use crate::impl_wasm_serde_conversions;
 use crate::queries::ProofMetadataResponseWasm;
 use crate::sdk::WasmSdk;
 use dash_sdk::dpp::address_funds::{AddressPublicKey, PlatformAddress};
-use dash_sdk::dpp::identity::KeyType;
 use dash_sdk::platform::address_public_keys::AddressPublicKeys;
 use dash_sdk::platform::FetchMany;
 use js_sys::{Map, Uint8Array};
@@ -27,60 +26,19 @@ use wasm_dpp2::{PlatformAddressLikeArrayJs, PlatformAddressWasm};
 
 /// The public key a P2PQKH Platform address has stored: the key type and the encoded public
 /// key the address is the hash of.
+///
+/// A transparent wrapper of dpp's `AddressPublicKey`, whose serde form is the form of
+/// `toObject` and `toJSON`: `{ keyType, data }`, the key type as its number. `fromObject` and
+/// `fromJSON` read it through `AddressPublicKey::new`, which owns the rule for which key types
+/// and key sizes an address takes.
 #[wasm_bindgen(js_name = "PlatformAddressPublicKey")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(
-    into = "PlatformAddressPublicKeySerde",
-    try_from = "PlatformAddressPublicKeySerde"
-)]
+#[serde(transparent)]
 pub struct PlatformAddressPublicKeyWasm(AddressPublicKey);
 
 impl From<AddressPublicKey> for PlatformAddressPublicKeyWasm {
     fn from(public_key: AddressPublicKey) -> Self {
         PlatformAddressPublicKeyWasm(public_key)
-    }
-}
-
-/// The object and JSON form of a [`PlatformAddressPublicKeyWasm`]:
-/// `{ address, keyType, data }`, the key type as its number.
-#[dpp_json_convertible_derive::json_safe_fields(crate = "dash_sdk::dpp")]
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PlatformAddressPublicKeySerde {
-    /// Written for the reader. The address is the hash of the key, so on the way in it is
-    /// optional, and one that is given must be that hash.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    address: Option<PlatformAddressWasm>,
-    key_type: u8,
-    data: Vec<u8>,
-}
-
-impl From<PlatformAddressPublicKeyWasm> for PlatformAddressPublicKeySerde {
-    fn from(public_key: PlatformAddressPublicKeyWasm) -> Self {
-        let address = public_key.0.address();
-        let (key_type, data) = public_key.0.into_parts();
-        PlatformAddressPublicKeySerde {
-            address: Some(address.into()),
-            key_type: key_type as u8,
-            data: data.0,
-        }
-    }
-}
-
-impl TryFrom<PlatformAddressPublicKeySerde> for PlatformAddressPublicKeyWasm {
-    type Error = String;
-
-    fn try_from(serde: PlatformAddressPublicKeySerde) -> Result<Self, Self::Error> {
-        let key_type = KeyType::try_from(serde.key_type).map_err(|e| e.to_string())?;
-        // `AddressPublicKey::new` owns the rule for which key types and key sizes an address
-        // takes.
-        let public_key = AddressPublicKey::new(key_type, serde.data).map_err(|e| e.to_string())?;
-        if let Some(address) = serde.address {
-            if PlatformAddress::from(address) != public_key.address() {
-                return Err("address is not the address of the public key".to_string());
-            }
-        }
-        Ok(PlatformAddressPublicKeyWasm(public_key))
     }
 }
 
@@ -196,77 +154,11 @@ impl WasmSdk {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn ml_dsa_65_key() -> AddressPublicKey {
-        AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &[7; 32])
-            .expect("an ML-DSA-65 public key")
-    }
-
-    fn serde_form(public_key: &AddressPublicKey) -> PlatformAddressPublicKeySerde {
-        PlatformAddressPublicKeyWasm::from(public_key.clone()).into()
-    }
-
-    #[test]
-    fn should_write_the_address_the_key_type_number_and_the_key() {
-        let public_key = ml_dsa_65_key();
-        let serde = serde_form(&public_key);
-
-        assert_eq!(
-            serde.address.map(PlatformAddress::from),
-            Some(public_key.address())
-        );
-        assert_eq!(serde.key_type, KeyType::ML_DSA_65 as u8);
-        assert_eq!(serde.data, public_key.data().to_vec());
-    }
-
-    #[test]
-    fn should_read_a_key_with_or_without_its_address() {
-        let public_key = ml_dsa_65_key();
-
-        let with_address = PlatformAddressPublicKeyWasm::try_from(serde_form(&public_key))
-            .expect("a key with its address");
-        assert_eq!(with_address.0, public_key);
-
-        let mut serde = serde_form(&public_key);
-        serde.address = None;
-        let without_address =
-            PlatformAddressPublicKeyWasm::try_from(serde).expect("a key without an address");
-        assert_eq!(without_address.0, public_key);
-    }
-
-    /// The rules are `AddressPublicKey::new`'s; what is checked here is that reading goes
-    /// through it, and that a given address must be the key's.
-    #[test]
-    fn should_refuse_what_is_not_the_public_key_of_its_address() {
-        let public_key = ml_dsa_65_key();
-
-        let mut another_address = serde_form(&public_key);
-        another_address.address = Some(PlatformAddress::P2pqkh([9; 32]).into());
-        assert_eq!(
-            PlatformAddressPublicKeyWasm::try_from(another_address).unwrap_err(),
-            "address is not the address of the public key"
-        );
-
-        let mut short_key = serde_form(&public_key);
-        short_key.data.pop();
-        assert!(PlatformAddressPublicKeyWasm::try_from(short_key).is_err());
-
-        let mut classical_key_type = serde_form(&public_key);
-        classical_key_type.key_type = KeyType::ECDSA_SECP256K1 as u8;
-        assert!(PlatformAddressPublicKeyWasm::try_from(classical_key_type).is_err());
-
-        let mut unknown_key_type = serde_form(&public_key);
-        unknown_key_type.key_type = u8::MAX;
-        assert!(PlatformAddressPublicKeyWasm::try_from(unknown_key_type).is_err());
-    }
-}
-
 #[cfg(all(test, target_arch = "wasm32"))]
 mod wasm_tests {
     use super::*;
+    use base64::prelude::{Engine, BASE64_STANDARD};
+    use dash_sdk::dpp::identity::KeyType;
     use dash_sdk::dpp::version::PlatformVersion;
     use dash_sdk::SdkBuilder;
     use js_sys::{Array, Reflect};
@@ -396,15 +288,80 @@ mod wasm_tests {
         );
     }
 
-    /// The object and JSON forms go through the same checked constructor as the answer.
+    fn own_keys(value: &JsValue) -> Vec<String> {
+        js_sys::Object::keys(value.unchecked_ref())
+            .iter()
+            .filter_map(|key| key.as_string())
+            .collect()
+    }
+
+    /// The object form is dpp's serde form with the key as a `Uint8Array`, and it reads back
+    /// to the same key.
     #[wasm_bindgen_test]
-    fn should_round_trip_through_its_object_form() {
-        let public_key = PlatformAddressPublicKeyWasm::from(ml_dsa_65_key());
+    fn should_write_and_read_the_object_form() {
+        let key = ml_dsa_65_key();
+        let public_key = PlatformAddressPublicKeyWasm::from(key.clone());
 
         let object = public_key.to_object().expect("the object form");
+
+        assert_eq!(own_keys(&object), ["keyType", "data"]);
+        let get = |name: &str| Reflect::get(&object, &name.into()).expect("a property");
+        assert_eq!(
+            get("keyType").as_f64(),
+            Some(f64::from(KeyType::ML_DSA_65 as u8))
+        );
+        let data = get("data");
+        assert!(data.is_instance_of::<Uint8Array>(), "{data:?}");
+        assert_eq!(
+            data.unchecked_into::<Uint8Array>().to_vec(),
+            key.data().to_vec()
+        );
+
         let read = PlatformAddressPublicKeyWasm::from_object(object.unchecked_into())
             .expect("a key from its object form");
-
         assert_eq!(read, public_key);
+    }
+
+    /// The JSON form is dpp's serde form with the key as base64, and it reads back to the
+    /// same key.
+    #[wasm_bindgen_test]
+    fn should_write_and_read_the_json_form() {
+        let key = ml_dsa_65_key();
+        let public_key = PlatformAddressPublicKeyWasm::from(key.clone());
+
+        let json = public_key.to_json().expect("the JSON form");
+
+        assert_eq!(own_keys(&json), ["keyType", "data"]);
+        let get = |name: &str| Reflect::get(&json, &name.into()).expect("a property");
+        assert_eq!(
+            get("keyType").as_f64(),
+            Some(f64::from(KeyType::ML_DSA_65 as u8))
+        );
+        assert_eq!(
+            get("data").as_string(),
+            Some(BASE64_STANDARD.encode(key.data().as_slice()))
+        );
+
+        let read = PlatformAddressPublicKeyWasm::from_json(json.unchecked_into())
+            .expect("a key from its JSON form");
+        assert_eq!(read, public_key);
+    }
+
+    /// Reading goes through dpp's checked constructor: a key one byte short is refused in
+    /// both forms.
+    #[wasm_bindgen_test]
+    fn should_refuse_a_form_dpp_refuses() {
+        let key = ml_dsa_65_key();
+        let short = &key.data().as_slice()[..1951];
+
+        let object = js_sys::Object::new();
+        Reflect::set(&object, &"keyType".into(), &JsValue::from(5u8)).expect("set");
+        Reflect::set(&object, &"data".into(), &Uint8Array::from(short).into()).expect("set");
+        assert!(PlatformAddressPublicKeyWasm::from_object(object).is_err());
+
+        let json = js_sys::Object::new();
+        Reflect::set(&json, &"keyType".into(), &JsValue::from(5u8)).expect("set");
+        Reflect::set(&json, &"data".into(), &BASE64_STANDARD.encode(short).into()).expect("set");
+        assert!(PlatformAddressPublicKeyWasm::from_json(json).is_err());
     }
 }
