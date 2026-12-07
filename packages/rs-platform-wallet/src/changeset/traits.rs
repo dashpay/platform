@@ -650,7 +650,7 @@ pub trait PlatformWalletPersistence: Send + Sync {
     ///
     /// A reload of a running wallet (`PlatformWallet::load_and_apply_persisted`)
     /// calls this while it holds that wallet's platform address state
-    /// exclusively, so that the state it reads is the one it merges. An
+    /// exclusively, so that nothing changes it between the read and the load. An
     /// implementation must not wait, inside `load`, for wallet work that
     /// reads or writes that wallet's platform address state (its sync
     /// watermark, its balances, a sync pass): that work waits for the

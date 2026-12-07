@@ -4346,60 +4346,52 @@ impl PlatformWallet {
     /// Consumes the changeset by value — `apply_changeset` drains
     /// every map straight into the wallet maps with no clones.
     ///
-    /// # Platform address balances
-    ///
-    /// The `P2pkh` balances of the changeset are taken by the height each
-    /// entry carries
-    /// (`PlatformAddressWallet::publish_replayed`): an entry older than
-    /// the state the wallet holds of that address changes nothing, so
-    /// replaying an old changeset into a running wallet does not roll a
-    /// balance back, and an entry without a height stands only where the
-    /// wallet holds nothing or holds a state without a height too. The
-    /// sync cursor of the changeset moves the wallet's forward and never
-    /// back; a host that wants a rescan resets the sync state.
-    ///
-    /// A changeset that speaks of platform addresses waits for a sync pass
-    /// that is running, since it takes the lock a pass holds. It must not
-    /// be applied from inside a persistence callback, which runs under
-    /// that lock.
+    /// A changeset that speaks of platform addresses waits for a balance
+    /// sync pass that is running, since it takes the lock a pass holds
+    /// before it writes anything. It must not be applied from inside a
+    /// persistence callback, which runs under that lock. What such a
+    /// changeset writes is unchanged: its `P2pkh` balances go to the
+    /// managed accounts as they are given, and its sync cursor replaces
+    /// the wallet's.
     pub async fn apply(
         &self,
-        mut changeset: PlatformWalletChangeSet,
+        changeset: PlatformWalletChangeSet,
     ) -> Result<(), crate::wallet::ApplyError> {
+        // The platform-address sync watermark lives on the provider,
+        // not on `PlatformWalletInfo`. Pull it out before handing the
+        // changeset to `apply_changeset` (which consumes by value), then
+        // feed it to the providers once apply completes.
+        let pa_sync_state = changeset.platform_addresses.as_ref().map(|pa| {
+            (
+                pa.sync_height,
+                pa.sync_timestamp,
+                pa.last_known_recent_block,
+            )
+        });
+        // The `P2pqkh` addresses live with the platform address wallet too.
+        let p2pqkh_addresses = changeset
+            .platform_addresses
+            .as_ref()
+            .map(|pa| pa.p2pqkh_addresses.clone())
+            .unwrap_or_default();
+
         // A changeset that speaks of platform addresses is replayed under
         // the provider lock, taken before the wallet-manager lock: the
         // order every writer of platform address balances takes the two
         // in. A sync pass holds it while it runs, so the replay waits for
-        // one instead of writing between its callbacks and its commit. A
-        // changeset with nothing of platform addresses in it, an empty
-        // section included, does not wait for a sync.
-        let mut address_state = changeset
+        // one instead of writing the managed accounts between its
+        // callbacks and its commit. A changeset with nothing of platform
+        // addresses in it, an empty section included, does not wait for a
+        // sync.
+        let speaks_of_addresses = changeset
             .platform_addresses
-            .take()
-            .filter(|addresses| !addresses.is_empty());
-        let mut provider = match address_state {
-            Some(_) => Some(self.platform.lock_provider_for_replay().await),
-            None => None,
+            .as_ref()
+            .is_some_and(|addresses| !addresses.is_empty());
+        let mut provider = if speaks_of_addresses {
+            Some(self.platform.lock_provider_for_replay().await)
+        } else {
+            None
         };
-        // `apply_changeset` would write the `P2pkh` balances to the managed
-        // accounts alone. They are published below with their heights
-        // instead, seed and account together, with the `P2pqkh` addresses,
-        // which live with the platform address wallet too, and the sync
-        // cursor, which lives on the provider.
-        let (replayed_balances, p2pqkh_addresses, pa_sync_state) = address_state
-            .as_mut()
-            .map(|addresses| {
-                (
-                    std::mem::take(&mut addresses.addresses),
-                    std::mem::take(&mut addresses.p2pqkh_addresses),
-                    Some((
-                        addresses.sync_height,
-                        addresses.sync_timestamp,
-                        addresses.last_known_recent_block,
-                    )),
-                )
-            })
-            .unwrap_or_default();
 
         // One hold of the wallet-manager lock for the whole changeset,
         // with no point to wait at inside it: a replay that is dropped has
@@ -4410,14 +4402,14 @@ impl PlatformWallet {
             .ok_or(crate::wallet::ApplyError::WalletNotFound(self.wallet_id))?;
         info.apply_changeset(wallet, changeset)?;
         if let Some(provider) = provider.as_mut() {
-            self.platform.publish_replayed(
-                provider,
-                &mut wm,
-                replayed_balances,
-                &p2pqkh_addresses,
-                pa_sync_state,
-            );
+            // Before the cursor: a wallet resumed from a replayed cursor must already hold
+            // the addresses it is to keep watching.
+            self.platform.apply_p2pqkh_entries(&p2pqkh_addresses);
+            if let Some((height, timestamp, recent_block)) = pa_sync_state {
+                PlatformAddressWallet::set_sync_state(provider, height, timestamp, recent_block);
+            }
         }
+        drop(wm);
         Ok(())
     }
 
@@ -4441,15 +4433,6 @@ impl PlatformWallet {
     ///
     /// Inherits [`load_persisted`](Self::load_persisted)'s inline read with no
     /// offload. A host that wants one must wrap this call itself.
-    ///
-    /// # Platform address state
-    ///
-    /// The stored `P2pkh` balances are taken by the height each row
-    /// carries, as [`apply`](Self::apply) takes a replayed changeset's: a
-    /// row older than the state the wallet holds of that address changes
-    /// nothing, and the sync cursor never moves back. So loading a state
-    /// stored before the wallet's last payment does not bring the balance
-    /// from before that payment back.
     ///
     /// # Errors
     ///
