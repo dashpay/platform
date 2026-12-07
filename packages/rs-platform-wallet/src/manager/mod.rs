@@ -1401,8 +1401,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ///   before any wallet is touched: nothing was reset.
     /// - A wallet was being registered under the id of a wallet this call
     ///   was to reset, and its handle was not published yet. Returned
-    ///   after the loop: every wallet that could be reached has been
-    ///   reset, in memory and in its store; that one has not.
+    ///   after the loop: every wallet that could be reached was reset in
+    ///   memory, and in its store if the backend implements the reset (see
+    ///   above: a host that stores through the FFI callbacks keeps its
+    ///   rows). The unreachable wallet was not reset.
     ///
     /// The error does not say which. Either way a host must not treat the
     /// state as cleared and must not go on to clear its own platform

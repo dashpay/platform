@@ -1533,7 +1533,8 @@ pub enum PlatformWalletError {
     /// sync-state reset that found a wallet being registered under an id it
     /// was to reset, with no handle published to reset it through yet. In
     /// that case, unlike the others, part of the work was done: the wallets
-    /// the reset could reach are reset and that one is not. The host still
+    /// the reset could reach are reset in memory, and in their store where
+    /// the backend implements the reset, and that one is not. The host still
     /// must not commit its paired wipe, and resets again once the
     /// registration has finished.
     /// FFI mirror: `PlatformWalletFFIResultCode::ErrorShutdownIncomplete`.

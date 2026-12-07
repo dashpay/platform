@@ -255,7 +255,9 @@ pub enum PlatformWalletFFIResultCode {
     /// Also returned by the platform address sync-state reset when a
     /// wallet was being registered under the id of a wallet it was to
     /// reset and could not be reached yet. That case is not all-or-nothing:
-    /// the wallets the reset could reach ARE reset, that one is not. The
+    /// the wallets the reset could reach ARE reset in Rust's memory, that
+    /// one is not. (The persistence callbacks carry no reset, so nothing in
+    /// the host's store changed in either case.) The
     /// code does not tell the two reset cases apart, and the host does the
     /// same for both: it does not clear its own platform address rows, and
     /// calls the reset again once sync is idle or the registration has
