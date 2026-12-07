@@ -278,6 +278,29 @@ fn earlier_give_up_unconfirmed(name: &str) -> PlatformWalletError {
     )))
 }
 
+/// The security levels the one key signing a give-up acting on `document_type_names` of
+/// `contract` may have: those of the strongest requirement among the types, as Platform takes
+/// for the batch.
+pub(super) fn give_up_signing_levels(
+    contract: &DataContract,
+    document_type_names: &[&str],
+) -> Result<Vec<SecurityLevel>, PlatformWalletError> {
+    let requirements = document_type_names
+        .iter()
+        .map(|document_type_name| {
+            contract
+                .document_type_for_name(document_type_name)
+                .map(|document_type| document_type.security_level_requirement())
+                .map_err(|error| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "DPNS contract has no {document_type_name:?} document type: {error}"
+                    ))
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(SecurityLevel::strongest(requirements).document_signing_levels())
+}
+
 impl IdentityWallet {
     /// Which ways the network accepts for `owner_identity_id` to give up `name` ("alice" or
     /// "alice.dash"): a delete, a tombstone, or either. Nothing is signed or broadcast.
@@ -709,7 +732,7 @@ impl IdentityWallet {
 
     /// The signing key of a give-up in `scope`, acting on `document_type_names` of
     /// `contract`: an AUTHENTICATION key of one of [`WALLET_SIGNING_KEY_TYPES`] of
-    /// `identity_id` at a security level every one of those types accepts, whose contract
+    /// `identity_id` at a level of the strongest of those types' requirements, whose contract
     /// bounds cover `scope` ([`usable_signing_key`]). A key bound to one of the types alone
     /// is skipped for a later key that covers both, rather than signing a transition the
     /// network refuses.
@@ -721,26 +744,7 @@ impl IdentityWallet {
         scope: SigningScope<'_>,
         signer: &impl Signer<IdentityPublicKey>,
     ) -> Result<IdentityPublicKey, PlatformWalletError> {
-        let mut security_levels: Option<Vec<SecurityLevel>> = None;
-        for document_type_name in document_type_names {
-            let required = contract
-                .document_type_for_name(document_type_name)
-                .map_err(|error| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "DPNS contract has no {document_type_name:?} document type: {error}"
-                    ))
-                })?
-                .security_level_requirement();
-            let allowed = required.document_signing_levels();
-            security_levels = Some(match security_levels {
-                None => allowed,
-                Some(levels) => levels
-                    .into_iter()
-                    .filter(|level| allowed.contains(level))
-                    .collect(),
-            });
-        }
-        let security_levels = security_levels.unwrap_or_default();
+        let security_levels = give_up_signing_levels(contract, document_type_names)?;
         let identity = {
             let wm = self.wallet_manager.read().await;
             self.current_wallet_info(&wm)?
