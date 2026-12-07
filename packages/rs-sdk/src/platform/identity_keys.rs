@@ -3,7 +3,8 @@
 //! seed registered, and the check a registration's keys must pass at the network's protocol
 //! version before anything is paid.
 //!
-//! The derivation is dpp's (`identity::hardened_derivation`, key-wallet's Dash hardened tree),
+//! The derivation is dpp's (`identity::hardened_derivation`, key-wallet's Dash hardened and
+//! P-384 trees),
 //! which every wallet follows, so one mnemonic gives the same keys in every client. This module
 //! only decides which keys a new identity registers and how its identities are found again.
 
@@ -157,7 +158,8 @@ pub async fn check_identity_create_keys_now<'a>(
 mod derivation {
     use dpp::dashcore::Network;
     use dpp::identity::hardened_derivation::{
-        derive_hardened_identity_private_key, hardened_identity_key_path,
+        derive_seed_tree_identity_private_key, hardened_identity_key_path, p384_identity_key_path,
+        SeedDerivationTree,
     };
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
@@ -216,27 +218,42 @@ mod derivation {
     }
 
     /// The path dpp derives the identity key of `key_type` at `identity_index` and `key_index`
-    /// at, or [`Error::InvalidRequest`] when it derives none there: a key type the Dash hardened
-    /// tree does not derive (`KeyType::hardened_tree_key_type`), an index of 2^31 or more.
+    /// at, in the tree it places the type in (`KeyType::seed_derivation_tree`), or
+    /// [`Error::InvalidRequest`] when it derives none there: a key type neither tree derives,
+    /// an index of 2^31 or more.
     fn identity_key_path(
         network: Network,
         key_type: KeyType,
         identity_index: u32,
         key_index: u32,
     ) -> Result<String, Error> {
-        hardened_identity_key_path(network, key_type, identity_index, key_index)
-            .map(|path| path.path().to_string())
-            .map_err(|error| match error {
-                ProtocolError::Generic(message) => Error::InvalidRequest(message),
-                other => Error::InvalidRequest(other.to_string()),
-            })
+        let path = match key_type.seed_derivation_tree() {
+            Some(SeedDerivationTree::Hardened(_)) => {
+                hardened_identity_key_path(network, key_type, identity_index, key_index)
+                    .map(|path| path.path().to_string())
+            }
+            Some(SeedDerivationTree::P384) => {
+                p384_identity_key_path(network, identity_index, key_index)
+                    .map(|path| path.path().to_string())
+            }
+            None => {
+                return Err(Error::InvalidRequest(format!(
+                    "{key_type} identity keys are not derived from the seed alone"
+                )))
+            }
+        };
+        path.map_err(|error| match error {
+            ProtocolError::Generic(message) => Error::InvalidRequest(message),
+            other => Error::InvalidRequest(other.to_string()),
+        })
     }
 
     /// Derives from a wallet's 64 byte BIP39 seed the identity key of `key_type` at
-    /// `identity_index` and `key_index`: its private key (dpp's
-    /// `derive_hardened_identity_private_key`) and its public key data. A key type the Dash
-    /// hardened tree does not derive (`KeyType::hardened_tree_key_type`) and an index of 2^31
-    /// or more are refused as [`Error::InvalidRequest`].
+    /// `identity_index` and `key_index`, in the tree dpp places the type in: its private key
+    /// (dpp's `derive_seed_tree_identity_private_key`, in the size dpp takes for the type) and
+    /// its public key data. A key type neither tree derives (`KeyType::seed_derivation_tree`:
+    /// the secp256k1 family, BLS, the script hash) and an index of 2^31 or more are refused as
+    /// [`Error::InvalidRequest`].
     pub fn derive_identity_key(
         seed: &[u8; 64],
         network: Network,
@@ -245,7 +262,7 @@ mod derivation {
         key_index: u32,
     ) -> Result<DerivedIdentityKey, Error> {
         let path = identity_key_path(network, key_type, identity_index, key_index)?;
-        let private_key = derive_hardened_identity_private_key(
+        let private_key = derive_seed_tree_identity_private_key(
             seed,
             network,
             key_type,
@@ -311,12 +328,13 @@ mod derivation {
     }
 
     /// The keys among `public_keys` of the identity at `identity_index` of a wallet that the
-    /// wallet's seed reproduces, each with its private key: a key the Dash hardened tree derives
-    /// a key for at its type and key id, whose data is that key's ([`derive_identity_key`]).
-    /// The others (a key added from elsewhere, a key type the tree does not derive, a key id of
-    /// 2^31 or more, a disabled key) are left out, as a signer cannot sign for them. An identity
-    /// index of 2^31 or more is refused as [`Error::InvalidRequest`].
-    pub fn derive_identity_private_keys<'a>(
+    /// wallet's seed reproduces and a signer signs with, each with its private key: an enabled
+    /// key of a type a private key signs for (`KeyType::signs_with_private_key`), at a type and
+    /// key id the seed derives a key at, whose data is that key's ([`derive_identity_key`]). The
+    /// others (a key added from elsewhere, an encryption key, a key type the seed does not
+    /// derive, a key id of 2^31 or more, a disabled key) are left out. An identity index of
+    /// 2^31 or more is refused as [`Error::InvalidRequest`].
+    pub fn derive_identity_signing_keys<'a>(
         seed: &[u8; 64],
         network: Network,
         identity_index: u32,
@@ -331,7 +349,8 @@ mod derivation {
         let mut found = Vec::new();
         for public_key in public_keys {
             if public_key.disabled_at().is_some()
-                || hardened_identity_key_path(
+                || !public_key.key_type().signs_with_private_key()
+                || identity_key_path(
                     network,
                     public_key.key_type(),
                     identity_index,
@@ -630,6 +649,66 @@ mod tests {
             );
         }
 
+        /// A key the seed derives in the P-384 tree, and one in the hardened tree that is not a
+        /// post-quantum signing key, at the paths and with the private keys dpp pins
+        /// (`hardened_derivation::tests`).
+        #[test]
+        fn should_derive_the_keys_of_both_seed_trees_dpp_pins() {
+            for (network, key_type, identity_index, key_index, path, private_key) in [
+                (
+                    Network::Mainnet,
+                    KeyType::ECDSA_P384,
+                    0,
+                    0,
+                    "m/9'/5'/5'/0'/10'/0'/0'",
+                    "6b2093d435d053097917a9984f633aaea89c5f7963aeca304267f4db391077e3ad7d2fe76177e3d7608480db6c7aec95",
+                ),
+                (
+                    Network::Mainnet,
+                    KeyType::ML_DSA_65_ECDSA_P384,
+                    0,
+                    0,
+                    "m/9'/5'/5'/0'/11'/0'/0'",
+                    "691fe6336c332b8b4e4c15e7e1deb170c0c80a4e3b3adac05f1f612a2ffbb2b9b71ef91d32ae3c6763af3897275b4b701e0d2fdf1c2a88b362ccdf8bacba63efbc458bdf52a09d7d6863cf0bc8216fe9",
+                ),
+            ] {
+                let derived =
+                    derive_identity_key(&seed(), network, key_type, identity_index, key_index)
+                        .expect("derives");
+                assert_eq!(derived.path, path, "{key_type}");
+                assert_eq!(hex::encode(&*derived.private_key), private_key, "{key_type}");
+                assert_eq!(
+                    derived.public_key_data,
+                    key_type
+                        .public_key_data_from_private_key_slice(&derived.private_key, network)
+                        .expect("public key data"),
+                    "{key_type}"
+                );
+            }
+        }
+
+        /// A signer rebuilt from the seed holds the signing keys it reproduces and leaves out
+        /// an encryption key, which no private key signs for, though the seed reproduces it.
+        #[test]
+        fn should_leave_an_encryption_key_out_of_the_signing_keys() {
+            let keys = derive_new_identity_keys(&seed(), Network::Testnet, 0).expect("derives");
+            let mut public_keys: Vec<IdentityPublicKey> =
+                keys.iter().map(|key| key.public_key.clone()).collect();
+            let ml_kem = derive_identity_key(&seed(), Network::Testnet, KeyType::ML_KEM_768, 0, 4)
+                .expect("derives");
+            let mut encryption = public_keys[1].clone();
+            encryption.set_id(4);
+            encryption.set_key_type(KeyType::ML_KEM_768);
+            encryption.set_data(ml_kem.public_key_data.into());
+            public_keys.push(encryption);
+            let signing = derive_identity_signing_keys(&seed(), Network::Testnet, 0, &public_keys)
+                .expect("derives");
+            assert_eq!(signing.len(), 4);
+            assert!(signing
+                .iter()
+                .all(|key| key.public_key.key_type() == KeyType::ML_DSA_65));
+        }
+
         #[test]
         fn should_refuse_a_key_type_the_hardened_tree_does_not_derive() {
             assert!(
@@ -673,7 +752,7 @@ mod tests {
                 keys.iter().map(|key| key.public_key.clone()).collect();
 
             let reproduced =
-                derive_identity_private_keys(&seed(), Network::Testnet, 0, &public_keys)
+                derive_identity_signing_keys(&seed(), Network::Testnet, 0, &public_keys)
                     .expect("derives");
             assert_eq!(reproduced.len(), 4);
             for (reproduced, key) in reproduced.iter().zip(&keys) {
@@ -682,7 +761,7 @@ mod tests {
             }
 
             let other_index =
-                derive_identity_private_keys(&seed(), Network::Testnet, 1, &public_keys)
+                derive_identity_signing_keys(&seed(), Network::Testnet, 1, &public_keys)
                     .expect("derives");
             assert!(other_index.is_empty());
 
@@ -694,7 +773,7 @@ mod tests {
                 SecurityLevel::HIGH,
                 vec![2; 33],
             );
-            assert!(derive_identity_private_keys(
+            assert!(derive_identity_signing_keys(
                 &seed(),
                 Network::Testnet,
                 0,
@@ -716,12 +795,12 @@ mod tests {
             out_of_reach.set_id(1 << 31);
             public_keys.push(out_of_reach);
             let reproduced =
-                derive_identity_private_keys(&seed(), Network::Testnet, 0, &public_keys)
+                derive_identity_signing_keys(&seed(), Network::Testnet, 0, &public_keys)
                     .expect("derives");
             assert_eq!(reproduced.len(), 4);
 
             assert!(matches!(
-                derive_identity_private_keys(&seed(), Network::Testnet, 1 << 31, &public_keys),
+                derive_identity_signing_keys(&seed(), Network::Testnet, 1 << 31, &public_keys),
                 Err(crate::Error::InvalidRequest(_))
             ));
             assert!(matches!(

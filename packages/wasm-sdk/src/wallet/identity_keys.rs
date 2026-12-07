@@ -13,7 +13,7 @@ use crate::sdk::WasmSdk;
 use crate::wallet::seed_source::{network_from_options, seed_from_options, u32_from_options};
 use dash_sdk::dpp::identity::{IdentityPublicKey, KeyType};
 use dash_sdk::platform::identity_keys::{
-    check_identity_create_keys_now, derive_identity_key, derive_identity_private_keys,
+    check_identity_create_keys_now, derive_identity_key, derive_identity_signing_keys,
     derive_new_identity_keys, find_identities_from_seed,
 };
 use js_sys::{Array, Uint8Array};
@@ -34,8 +34,9 @@ export type DeriveIdentityKeyOptions = WalletSeedSource & {
   /** The network the key is for: mainnet derives at coin type 5, every other network at 1. */
   network: NetworkLike;
   /**
-   * The key's type: a post-quantum type the Dash hardened tree derives, such as `ML_DSA_65`
-   * (which types it derives is the SDK's rule). Others are refused.
+   * The key's type: one the SDK derives from the seed alone, such as `ML_DSA_65` (which types,
+   * and in which tree, is the SDK's rule). The secp256k1 family, BLS and the script hash are
+   * refused.
    */
   keyType: KeyTypeLike;
   /** The identity's index in the wallet, an integer below 2^31. */
@@ -203,10 +204,11 @@ impl FoundIdentityWasm {
 
 #[wasm_bindgen]
 impl WasmSdk {
-    /// Derives from a wallet's BIP39 seed (or mnemonic) the identity key of a post-quantum
-    /// type at an identity index and key index, in the Dash hardened tree every wallet derives
-    /// these keys in: its private key, its public key data and its path. Key types the tree does
-    /// not derive (the secp256k1 family, BLS, ML-KEM, P-384) are refused.
+    /// Derives from a wallet's BIP39 seed (or mnemonic) the identity key of a type at an
+    /// identity index and key index, in the tree every wallet derives keys of that type in (the
+    /// Dash hardened tree, or the P-384 tree for `ECDSA_P384`): its private key, its public key
+    /// data and its path. Key types derived from no seed alone (the secp256k1 family, BLS, the
+    /// script hash) are refused.
     #[wasm_bindgen(js_name = "deriveIdentityKey")]
     pub fn derive_identity_key(
         options: DeriveIdentityKeyOptionsJs,
@@ -261,9 +263,10 @@ impl WasmSdk {
     }
 
     /// A signer for the keys of the identity at an identity index of a wallet that the wallet's
-    /// seed reproduces: each key whose type the Dash hardened tree derives and whose data is
-    /// that of the key of its type derived at its key id. Keys added from elsewhere, keys of
-    /// other types and disabled keys are left out; `signer.keyCount` says how many it holds.
+    /// seed reproduces and that sign: each enabled key of a type a private key signs for, whose
+    /// data is that of the key of its type derived at its key id. Keys added from elsewhere,
+    /// encryption keys, keys of other types and disabled keys are left out; `signer.keyCount`
+    /// says how many it holds.
     /// For an identity found with `findIdentitiesFromSeed`.
     #[wasm_bindgen(js_name = "identitySignerFromSeed")]
     pub fn identity_signer_from_seed(
@@ -273,7 +276,7 @@ impl WasmSdk {
         let seed = seed_from_options(&options)?;
         let public_keys = try_from_options_with(&options, "publicKeys", |value| Ok(value.clone()))?;
         let public_keys = public_keys_from_js(&public_keys, "publicKeys")?;
-        let keys = derive_identity_private_keys(
+        let keys = derive_identity_signing_keys(
             &seed,
             network_from_options(&options)?,
             u32_from_options(&options, "identityIndex")?,

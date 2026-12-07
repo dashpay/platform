@@ -76,8 +76,8 @@ const childPub = await wallet.deriveChildPublicKey(xpub, 0, false);
 
 From protocol version 16 Platform takes no new classical (ECDSA) master or transfer key, and
 creates no identity with one. A new identity registers post-quantum keys instead, derived from
-the wallet's BIP39 seed in the Dash hardened tree, the same keys every Dash wallet derives from
-the same mnemonic.
+the wallet's BIP39 seed (in the Dash hardened tree, or the Dash P-384 tree for `ECDSA_P384`
+keys), the same keys every Dash wallet derives from the same mnemonic.
 
 Each of these functions takes the wallet's secret as either `seed` (the 64 byte BIP39 seed) or
 `mnemonic` (with an optional `passphrase`). The SDK wipes its own copies of the secret once used.
@@ -107,7 +107,7 @@ const { publicKeys, signer } = await wallet.newIdentityKeys({
 // AUTHENTICATION CRITICAL (2), TRANSFER CRITICAL (3)
 ```
 
-Key types the hardened tree does not derive are refused.
+Key types derived from no seed alone (the secp256k1 family, BLS, the script hash) are refused.
 
 The private keys stay in wasm memory, where they are wiped when the object holding them is
 freed. `newIdentityKeys` returns an object that holds them and gives a copy of its signer: an

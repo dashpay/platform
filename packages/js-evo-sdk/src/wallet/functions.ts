@@ -90,10 +90,10 @@ export namespace wallet {
   }
 
   /**
-   * Derives from a wallet's BIP39 seed (or its mnemonic) the identity key of a post-quantum type
-   * the Dash hardened tree derives (such as `ML_DSA_65`) at an identity index and key index, as
-   * every Dash wallet derives it: its private key, public key data and path. Other key types
-   * are refused.
+   * Derives from a wallet's BIP39 seed (or its mnemonic) the identity key of a type derived
+   * from the seed alone (such as `ML_DSA_65`) at an identity index and key index, as every Dash
+   * wallet derives it: its private key, public key data and path. The secp256k1 family, BLS and
+   * the script hash are refused.
    *
    * Pass the 64 byte seed where the app holds it: the SDK wipes its own copies, but cannot wipe
    * a mnemonic string. Clear the returned private key (`privateKey.fill(0)`) and free the
