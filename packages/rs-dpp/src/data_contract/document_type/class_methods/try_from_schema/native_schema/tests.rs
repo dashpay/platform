@@ -3,7 +3,6 @@
 //! check (0), on hand-written document types, on every document type of the contract corpus
 //! and on schemas generated from both.
 
-use super::super::common::select_document_meta_schema;
 use super::super::written_back_decoy;
 use super::document_type::DOCUMENT_SCHEMA_URI;
 use super::properties::IDENTIFIER_MEDIA_TYPE;
@@ -38,6 +37,7 @@ use crate::serialization::{
     PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted,
     PlatformSerializable,
 };
+use crate::validation::crate_reference::select_document_meta_schema;
 use crate::validation::operations::ProtocolValidationOperation;
 use crate::ProtocolError;
 use platform_value::string_encoding::{decode, Encoding};
@@ -8635,5 +8635,106 @@ fn build_every_definition_alike_whatever_its_core_parse_is_handed() {
     assert!(
         checked_as_a_definition > 0,
         "no registration refused by the check of a definition"
+    );
+}
+
+/// Whether a reference may name the writer `$actorId` is a constant of the generation of the
+/// native check, set by its entry point, whatever reference parse the version selects:
+/// generation 1 refuses it, generation 3 admits it wherever it admits `$ownerId`. Both admit
+/// `$ownerId`.
+#[test]
+fn should_admit_the_actor_as_a_constant_of_the_check_generation() {
+    use crate::data_contract::document_type::DocumentType;
+    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+    let reading = |writer: &str| {
+        json!({
+            "type": "object",
+            "properties": {
+                "label": { "type": "string", "maxLength": 20, "position": 0 },
+                "r": {
+                    "type": "array",
+                    "byteArray": true,
+                    "minItems": 32,
+                    "maxItems": 32,
+                    "contentMediaType": IDENTIFIER_MEDIA_TYPE,
+                    "position": 1,
+                    "refersTo": {
+                        "type": "permanentDocument",
+                        "documentType": "a",
+                        "findBy": { "a": writer }
+                    }
+                }
+            },
+            "additionalProperties": false
+        })
+    };
+    let root = |schema: JsonValue, platform_version: &PlatformVersion| {
+        DocumentType::enrich_with_base_schema(Value::from(schema), None, platform_version)
+            .expect("expected the schema to enrich")
+    };
+    let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
+    let mock = &TEST_PLATFORM_V5;
+    for platform_version in [version_16, mock] {
+        let owner = root(reading("$ownerId"), platform_version);
+        let actor = root(reading("$actorId"), platform_version);
+        let protocol_version = platform_version.protocol_version;
+        assert!(
+            super::check_document_type_schema(&owner, platform_version).is_ok(),
+            "protocol version {protocol_version}: generation 1 admits the owner"
+        );
+        assert!(
+            super::check_document_type_schema(&actor, platform_version).is_err(),
+            "protocol version {protocol_version}: generation 1 refuses the actor"
+        );
+        assert!(
+            super::check_document_type_schema_admitting_permissions(&owner, platform_version)
+                .is_ok(),
+            "protocol version {protocol_version}: generation 3 admits the owner"
+        );
+        assert!(
+            super::check_document_type_schema_admitting_permissions(&actor, platform_version)
+                .is_ok(),
+            "protocol version {protocol_version}: generation 3 admits the actor"
+        );
+    }
+}
+
+/// A version whose references read the actor (`apply_property_reference` 2) checks schemas
+/// with the generation of the native check admitting it (3), and only such a version selects
+/// that generation: every protocol version and mock pairs the two.
+#[test]
+fn should_pair_the_reference_parse_reading_the_actor_with_the_check_admitting_it() {
+    use platform_version::version::mocks::v2_test::TEST_PLATFORM_V2;
+    use platform_version::version::mocks::v3_test::TEST_PLATFORM_V3;
+    use platform_version::version::mocks::v4_test::TEST_PLATFORM_V4;
+    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+    use platform_version::version::PLATFORM_VERSIONS;
+    let mocks = [
+        TEST_PLATFORM_V2,
+        TEST_PLATFORM_V3,
+        TEST_PLATFORM_V4,
+        TEST_PLATFORM_V5,
+    ];
+    let mut pairing = 0;
+    for platform_version in PLATFORM_VERSIONS.iter().chain(mocks.iter()) {
+        let schema = &platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema;
+        let reads_the_actor = schema.apply_property_reference == Some(2);
+        assert_eq!(
+            reads_the_actor,
+            schema.check_document_type_schema == 3,
+            "protocol version {}: reference parse {:?} beside native check {}",
+            platform_version.protocol_version,
+            schema.apply_property_reference,
+            schema.check_document_type_schema
+        );
+        pairing += usize::from(reads_the_actor);
+    }
+    assert!(
+        pairing > 0,
+        "no table selects the reference parse reading the actor"
     );
 }

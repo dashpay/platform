@@ -4,6 +4,8 @@ mod basic_structure;
 mod contract_group_tests;
 #[cfg(test)]
 mod contract_structure_error_tests;
+#[cfg(test)]
+mod document_permissions_tests;
 mod gained_requirements;
 mod identity_nonce;
 mod state;

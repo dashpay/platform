@@ -150,7 +150,7 @@ extension ManagedPlatformWallet {
             guard let jsonPtr else {
                 throw PlatformWalletError.walletOperation(
                     "contract_fee_claim returned no JSON",
-                    payment: .maybeSent
+                    payment: .handbackFailure
                 )
             }
             let json = String(cString: jsonPtr)

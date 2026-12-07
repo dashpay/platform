@@ -292,6 +292,26 @@ mod tests {
     use dpp::state_transition::errors::PublicKeySecurityLevelNotMetError;
     use dpp::state_transition::errors::WrongPublicKeyPurposeError;
 
+    /// platform-wallet's `PLATFORM_SIGNING_KEY_TYPES` mirrors this set for its pre-signing key
+    /// check; change both together.
+    #[test]
+    fn should_verify_identity_signatures_by_the_key_types_the_wallet_mirrors() {
+        assert_eq!(
+            *SUPPORTED_KEY_TYPES,
+            HashSet::from([
+                KeyType::ECDSA_SECP256K1,
+                KeyType::BLS12_381,
+                KeyType::ECDSA_HASH160,
+                KeyType::ML_DSA_44,
+                KeyType::ML_DSA_65,
+                KeyType::ML_DSA_65_HASH256,
+                KeyType::SLH_DSA_SHA2_128S,
+                KeyType::ECDSA_P384,
+                KeyType::ML_DSA_65_ECDSA_P384,
+            ])
+        );
+    }
+
     mod convert_to_consensus_signature_error_tests {
         use super::*;
 

@@ -7,6 +7,7 @@ pub mod auto_accept;
 pub mod contact_info;
 pub mod dip14;
 pub mod key_derivation;
+pub mod private_key_match;
 pub mod validation;
 
 pub use auto_accept::derive_auto_accept_private_key;
@@ -23,5 +24,9 @@ pub use dip14::{
     derive_contact_xpub, unmask_account_reference, ContactXpubData, DEFAULT_CONTACT_GAP_LIMIT,
 };
 pub(crate) use key_derivation::takes_a_derivation_breadcrumb;
-pub use key_derivation::{identity_key_derivation, IdentityKeyDerivation};
+pub use key_derivation::{
+    identity_key_derivation, signs_with_derived_identity_key, IdentityKeyDerivation,
+};
+pub(crate) use private_key_match::identity_key_with_data;
+pub use private_key_match::{identity_private_key_match, IdentityPrivateKeyMatch};
 pub use validation::pubkey_binds_expected_key_data;

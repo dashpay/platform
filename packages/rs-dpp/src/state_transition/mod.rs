@@ -1236,12 +1236,17 @@ impl IdentityPublicKeyInCreation {
 /// charging, as they do. From that version a contract is registered and updated from its
 /// definitions only, so formats 0 and 1, which carry JSON schemas, are active up to the version
 /// before it, whatever their config.
+///
+/// A config of version 3 carries the contract's shared roles, which only document permissions
+/// read. It is active at no protocol version: no protocol version admits permissions, and an
+/// earlier binary could not decode the config.
 fn active_version_range_for_contract(
     contract: &DataContractInSerializationFormat,
 ) -> RangeInclusive<ProtocolVersion> {
     let last_version_carrying_schemas = CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION - 1;
     match contract {
         DataContractInSerializationFormat::V2(_) => NO_VERSION,
+        _ if matches!(contract.config(), DataContractConfig::V3(_)) => NO_VERSION,
         DataContractInSerializationFormat::V3(_) => {
             CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
         }
@@ -2305,15 +2310,15 @@ impl StateTransition {
         &self,
         identity_public_key: &IdentityPublicKey,
     ) -> Result<(), ProtocolError> {
-        if identity_public_key.purpose() != Purpose::AUTHENTICATION {
-            return Ok(());
-        }
-        let Some(bounds) = identity_public_key.contract_bounds() else {
-            return Ok(());
-        };
         match self {
             StateTransition::Batch(batch) => {
                 use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+                if identity_public_key.purpose() != Purpose::AUTHENTICATION {
+                    return Ok(());
+                }
+                let Some(bounds) = identity_public_key.contract_bounds() else {
+                    return Ok(());
+                };
                 if batch.transitions_iter().all(|member| {
                     bounds.check_batched_transition(member) != BatchedTransitionBoundsCheck::Denied
                 }) {
@@ -2324,6 +2329,7 @@ impl StateTransition {
                     )))
                 }
             }
+            _ if identity_public_key.can_sign_non_batch() => Ok(()),
             _ => Err(ProtocolError::ConsensusError(Box::new(
                 ContractBoundedKeyNonBatchError::new(identity_public_key.id()).into(),
             ))),
@@ -3887,6 +3893,55 @@ mod tests {
         ))
     }
 
+    #[cfg(feature = "state-transition-signing")]
+    #[test]
+    fn should_refuse_only_a_contract_bound_authentication_key_for_a_non_batch_transition() {
+        use crate::consensus::signature::ContractBoundedKeyNonBatchError;
+        use crate::identity::contract_bounds::ContractBounds;
+        use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use strum::IntoEnumIterator;
+
+        let every_bounds = [
+            None,
+            Some(ContractBounds::SingleContract {
+                id: Identifier::from([2; 32]),
+            }),
+            Some(ContractBounds::SingleContractDocumentType {
+                id: Identifier::from([2; 32]),
+                document_type_name: "preorder".to_string(),
+            }),
+            Some(ContractBounds::ContractGroup {
+                id: Identifier::from([3; 32]),
+            }),
+        ];
+        let transfer = sample_transfer_st();
+        for purpose in Purpose::iter() {
+            for contract_bounds in &every_bounds {
+                let key: IdentityPublicKey = IdentityPublicKeyV0 {
+                    id: 7,
+                    purpose,
+                    contract_bounds: contract_bounds.clone(),
+                    ..Default::default()
+                }
+                .into();
+                let expected = purpose != Purpose::AUTHENTICATION || contract_bounds.is_none();
+                assert_eq!(
+                    key.can_sign_non_batch(),
+                    expected,
+                    "{purpose:?} {contract_bounds:?}"
+                );
+                match transfer.verify_identity_key_bounds(&key) {
+                    Ok(()) => assert!(expected, "{purpose:?} {contract_bounds:?}"),
+                    Err(ProtocolError::ConsensusError(error)) => {
+                        assert!(!expected, "{purpose:?} {contract_bounds:?}");
+                        assert_eq!(*error, ContractBoundedKeyNonBatchError::new(7).into());
+                    }
+                    Err(other) => panic!("{purpose:?} {contract_bounds:?}: {other:?}"),
+                }
+            }
+        }
+    }
+
     #[cfg(all(feature = "state-transition-signing", feature = "bls-signatures"))]
     #[test]
     fn should_enforce_contract_bounds_before_private_key_signing() {
@@ -5004,6 +5059,77 @@ mod tests {
             signature_public_key_id: 7,
             signature: BinaryData::new(vec![0xEE; 65]),
         }))
+    }
+
+    #[test]
+    fn should_activate_a_contract_transition_carrying_a_config_with_shared_roles_at_no_version() {
+        use crate::data_contract::config::role::ContractRole;
+        use crate::data_contract::config::v3::DataContractConfigV3;
+        use crate::serialization::PlatformSerializable;
+        use crate::version::TryIntoPlatformVersioned;
+        let carried: DataContractInSerializationFormat = sample_data_contract()
+            .try_into_platform_versioned(PlatformVersion::latest())
+            .expect("expected the contract to convert");
+        let DataContractInSerializationFormat::V1(mut carried) = carried else {
+            panic!("the latest version carries contracts in format 1");
+        };
+        carried.config = DataContractConfig::V3(DataContractConfigV3 {
+            roles: [(
+                "member".to_string(),
+                platform_value::from_value::<ContractRole>(platform_value::platform_value!({
+                    "$formatVersion": "0",
+                    "documentType": "member",
+                    "findBy": { "identityId": "." }
+                }))
+                .expect("the role reads"),
+            )]
+            .into(),
+            ..DataContractConfigV3::default()
+        });
+        let carried = DataContractInSerializationFormat::V1(carried);
+        let transitions = [
+            StateTransition::DataContractCreate(DataContractCreateTransition::V0(
+                DataContractCreateTransitionV0 {
+                    data_contract: carried.clone(),
+                    identity_nonce: 1,
+                    user_fee_increase: 0,
+                    signature_public_key_id: 2,
+                    signature: BinaryData::new(vec![0xAB; 65]),
+                },
+            )),
+            StateTransition::DataContractUpdate(DataContractUpdateTransition::V0(
+                DataContractUpdateTransitionV0 {
+                    identity_contract_nonce: 4,
+                    data_contract: carried,
+                    user_fee_increase: 0,
+                    signature_public_key_id: 6,
+                    signature: BinaryData::new(vec![0xCD; 65]),
+                },
+            )),
+        ];
+        for transition in transitions {
+            // The roles serve document permissions, which no protocol version admits
+            assert!(transition.active_version_range().is_empty());
+            let bytes =
+                PlatformSerializable::serialize_to_bytes(&transition).expect("serialize succeeds");
+            for protocol_version in 1..=LATEST_VERSION {
+                let platform_version =
+                    PlatformVersion::get(protocol_version).expect("known version");
+                let decoded = StateTransition::deserialize_from_bytes_untrusted_in_version(
+                    &bytes,
+                    platform_version,
+                );
+                assert!(
+                    matches!(
+                        decoded,
+                        Err(ProtocolError::StateTransitionError(
+                            StateTransitionIsNotActiveError { .. }
+                        ))
+                    ),
+                    "protocol version {protocol_version}: {decoded:?}"
+                );
+            }
+        }
     }
 
     // Format version 2 of a contract is the stored format, which only state holds. Software

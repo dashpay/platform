@@ -5,7 +5,8 @@ import {
 } from './checkGatewayCertificateFactory.js';
 import deriveRenewalGuidance, { ISSUANCE_STATUS, SAFE_ACTION } from './renewalGuidance.js';
 import renderObtainCommand from './renderObtainCommand.js';
-import renderGatewayRestartCommand from './renderGatewayRestartCommand.js';
+import renderGatewayRestartCommand, { renderGatewayStartCommand } from './renderGatewayRestartCommand.js';
+import { NODE_STATE } from './readNodeState.js';
 import { RENEWAL_FAILURE_CODES } from './renewal-failure.js';
 
 /**
@@ -113,15 +114,17 @@ function renderPortEightyPermanence() {
  *
  * @param {Config} config
  * @param {string} cfg
+ * @param {string} loadCommand - the command that has the gateway load the
+ *   pair in the state the node is in
  * @return {string}
  */
-function renderSwitchIncompleteGuidance(config, cfg) {
+function renderSwitchIncompleteGuidance(config, cfg, loadCommand) {
   return `  A Let's Encrypt certificate is installed, but the configuration still says
   ${config.get('platform.gateway.ssl.provider')}. Nothing needs to be obtained - save the setting,
   then load the certificate that is already there:
 
       dashmate config set ${cfg} platform.gateway.ssl.provider letsencrypt
-      ${renderGatewayRestartCommand(config)}
+      ${loadCommand}
 `;
 }
 
@@ -205,12 +208,13 @@ function renderWithheldObtain(cfg, renewal) {
   }
 
   // Refused before an issuance task existed, so nothing was asked of the
-  // authority and nothing about a request can be claimed either way.
+  // authority. Withheld only while the certificate still works: a request
+  // repairs nothing about the helper, which renews by itself once the node
+  // runs the newer dashmate.
   if (renewal.code === RENEWAL_FAILURE_CODES.HELPER_OUTDATED) {
     return `  On its last attempt the dashmate helper refused to save over the newer
-  configuration before it asked for a certificate, so none was requested. Use
-  the newer dashmate for every dashmate command on this node, and check the
-  certificate here before obtaining one:
+  configuration before it asked for a certificate, so none was requested. It
+  renews by itself once the node runs the newer dashmate. Check:
 
       dashmate doctor ${cfg}
 `;
@@ -268,6 +272,30 @@ function renderFixLocallyThenWait(cfg) {
 }
 
 /**
+ * What to say in place of a certificate request the guidance does not allow
+ * yet, or null when it allows one.
+ *
+ * Shared by every update surface that would otherwise print a request, so the
+ * expired-certificate report and the working-certificate warning cannot give
+ * two different reasons for the same withheld command.
+ *
+ * @param {string} cfg
+ * @param {Object} guidance - derived by deriveRenewalGuidance
+ * @return {string|null}
+ */
+export function renderHeldRequest(cfg, guidance) {
+  if (guidance.safeAction === SAFE_ACTION.DO_NOT_OBTAIN) {
+    return renderWithheldObtain(cfg, guidance);
+  }
+
+  if (guidance.safeAction === SAFE_ACTION.WAIT_AFTER_LOCAL_FIX) {
+    return renderFixLocallyThenWait(cfg);
+  }
+
+  return null;
+}
+
+/**
  * Build the guidance printed after a run whose certificate was not resolved.
  *
  * Written to stderr directly and never handed to oclif's error printer: that
@@ -281,8 +309,10 @@ function renderFixLocallyThenWait(cfg) {
  * @param {Object} options
  * @param {Config} options.config
  * @param {Object} options.verdict
- * @param {boolean|null} options.isNodeRunning - null when it could not be
- *   determined, in which case nothing is said about the node's state
+ * @param {string|null} options.nodeState - one of NODE_STATE, or null when it
+ *   could not be determined, in which case nothing is said about it
+ * @param {boolean} [options.isHelperOutdated] - the running helper is known to
+ *   come from an earlier dashmate
  * @param {boolean} [options.obtainAttemptFailed] - an obtain was run and threw
  * @param {{ok: boolean, failed: number, total: number}|null} options.pull
  * @param {Object|null} [options.renewal] - the recorded renewal failure, when
@@ -293,7 +323,8 @@ function renderFixLocallyThenWait(cfg) {
 export default function renderCertificateGuidance({
   config,
   verdict,
-  isNodeRunning,
+  nodeState,
+  isHelperOutdated = false,
   pull,
   obtainAttemptFailed = false,
   renewal = null,
@@ -330,22 +361,42 @@ ${obtainAttemptFailed
   // Only when the state is known. Docker being unreachable establishes nothing,
   // and telling an operator their running node is stopped is worse than
   // saying nothing.
-  if (isNodeRunning === false) {
+  const isGatewayLoadable = !gatewayCannotLoadCertificate(verdict);
+
+  if (nodeState === NODE_STATE.STOPPED) {
     // Only when the files themselves are sound. Telling an operator to start a
     // node whose gateway cannot load the pair sends them to a command that
     // fails, at the moment they are already dealing with a broken certificate.
-    blocks.push(gatewayCannotLoadCertificate(verdict)
-      ? `  Your node is stopped, and the gateway cannot start until the certificate
-  files are repaired.
-`
-      : `  Your node is stopped. The certificate does not prevent it starting:
+    blocks.push(isGatewayLoadable
+      ? `  Your node is stopped. The certificate does not prevent it starting:
 
       dashmate start ${cfg}
+`
+      : `  Your node is stopped, and the gateway cannot start until the certificate
+  files are repaired.
+`);
+  }
+
+  // A gateway down beside a running Core is not started by `dashmate start`,
+  // which refuses while anything runs, nor by a new certificate, whose signal
+  // a stopped gateway never receives. Its own command comes once, after the
+  // repair: starting it first would only serve the certificate being replaced.
+  const gatewayStart = renderGatewayStartCommand(config, nodeState, { isHelperOutdated });
+
+  if (gatewayStart !== null) {
+    blocks.push(isGatewayLoadable
+      ? '  The gateway is stopped while Core runs.\n'
+      : `  The gateway is stopped while Core runs, and it cannot start until the
+  certificate files are repaired.
 `);
   }
 
   if (isSwitchIncomplete) {
-    blocks.push(renderSwitchIncompleteGuidance(config, cfg));
+    blocks.push(renderSwitchIncompleteGuidance(
+      config,
+      cfg,
+      gatewayStart ?? renderGatewayRestartCommand(config),
+    ));
   } else {
     if (provider === SSL_PROVIDERS.ZEROSSL) {
       blocks.push(renderZeroSslExplanation(guidance));
@@ -366,10 +417,10 @@ ${obtainAttemptFailed
       ));
     }
 
-    if (guidance.safeAction === SAFE_ACTION.DO_NOT_OBTAIN) {
-      blocks.push(renderWithheldObtain(cfg, guidance));
-    } else if (guidance.safeAction === SAFE_ACTION.WAIT_AFTER_LOCAL_FIX) {
-      blocks.push(renderFixLocallyThenWait(cfg));
+    const heldRequest = renderHeldRequest(cfg, guidance);
+
+    if (heldRequest !== null) {
+      blocks.push(heldRequest);
     } else if (!guidance.prerequisites.includes('EXTERNAL_IP')) {
       blocks.push(renderFix(
         cfg,
@@ -378,6 +429,25 @@ ${obtainAttemptFailed
         config.getName(),
         guidance,
       ));
+    }
+
+    // Only after a request this guidance offers: installing a certificate
+    // signals a running gateway only, so this one has to be started on it.
+    // This is not the restart a running node is spared after obtaining - this
+    // gateway is not running to be signalled. With the request withheld
+    // nothing replaces the certificate, and starting the gateway on the one it
+    // has changes nothing for clients.
+    if (gatewayStart !== null && heldRequest === null) {
+      blocks.push(isHelperOutdated
+        ? `  Once a certificate is installed, restart the whole node - its helper still
+  runs an earlier dashmate, and starting Platform alone would leave Core on it:
+
+      ${gatewayStart}
+`
+        : `  Once a certificate is installed, start the gateway:
+
+      ${gatewayStart}
+`);
     }
 
     blocks.push(renderPortEightyPermanence());

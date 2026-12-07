@@ -255,12 +255,12 @@ pub struct ContactProfileRowFFI {
 
 /// Flat C mirror of [`IdentityKeyEntry`] for forwarding across FFI.
 ///
-/// No private material crosses here. For a key this wallet's seed reproduced
-/// under discovery's verify gate, the client gets the
-/// `(wallet_id, identity_index, key_index)` breadcrumb and derives the key on
-/// demand from the Keychain seed at the DIP-9 path when it needs to sign; a
-/// watch-only key carries no breadcrumb. `public_key_hash` is the precomputed
-/// RIPEMD160(SHA256) of the pubkey so clients without a RIPEMD-160
+/// No private material crosses here. A key the wallet holds a slot for
+/// carries the `(wallet_id, identity_index, key_index)` breadcrumb; a
+/// watch-only key carries none. The breadcrumb names a slot, not a
+/// derivation: the key's `key_type` decides how the key is derived at it (see
+/// the breadcrumb fields below). `public_key_hash` is the precomputed
+/// RIPEMD160(SHA256) of the key's data so clients without a RIPEMD-160
 /// implementation can still round-trip it into the keychain.
 ///
 /// `public_key_data_ptr` / `public_key_data_len` own a heap-allocated
@@ -288,11 +288,23 @@ pub struct IdentityKeyEntryFFI {
     pub public_key_hash: [u8; 20],
 
     // Derivation breadcrumb. When both `wallet_id_is_some` and
-    // `derivation_indices_is_some` are true the client should
-    // re-derive the 32-byte ECDSA scalar from the named wallet's
-    // mnemonic at the DIP-9 identity authentication path
-    // `m/9'/coin'/5'/0'/ECDSA'/identity_index'/key_index'` and
-    // persist it locally. When either flag is false the key is
+    // `derivation_indices_is_some` are true, `(identity_index,
+    // key_index)` is the key's slot in the named wallet. The client
+    // derives the key there by the row's `key_type`, never on the
+    // ECDSA path whatever the type: through
+    // `dash_sdk_derive_identity_key_of_type_at_slot_with_resolver`
+    // with the row's public key data as the expected data (Rust
+    // hands the private key back only when it is this key, NotFound
+    // otherwise), or it signs at the path
+    // `platform_wallet_identity_key_derivation_path` formats for the
+    // key type with
+    // `dash_sdk_sign_with_identity_key_at_path_with_resolver`.
+    // Registration and identity updates stamp an ECDSA key's slot by
+    // its type alone, unchecked against the key's bytes; a
+    // post-quantum key gets a slot only from discovery and loading,
+    // after Rust derived the key of its type there and found it is
+    // this key. Either way the client checks what it derives against
+    // the key's data. When either flag is false the key is
     // watch-only.
     pub wallet_id_is_some: bool,
     pub wallet_id: [u8; 32],

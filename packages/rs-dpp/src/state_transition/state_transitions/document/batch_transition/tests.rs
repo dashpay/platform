@@ -783,6 +783,110 @@ mod batch_transition_tests {
         assert_eq!(purposes, vec![Purpose::AUTHENTICATION]);
     }
 
+    /// Every token action, alone in a batch: only a transfer or a claim may also be signed by a
+    /// TRANSFER key. Any other batch, `None`, takes AUTHENTICATION only.
+    #[test]
+    fn v1_signing_key_purposes_pin_every_lone_token_action_and_any_other_batch() {
+        use crate::identity::Purpose;
+        use TokenTransitionActionType::*;
+
+        let authentication_or_transfer = [Purpose::AUTHENTICATION, Purpose::TRANSFER];
+        let authentication = [Purpose::AUTHENTICATION];
+        let expected: [(TokenTransitionActionType, &[Purpose]); 18] = [
+            (Burn, &authentication),
+            (Mint, &authentication),
+            (Transfer, &authentication_or_transfer),
+            (Freeze, &authentication),
+            (Unfreeze, &authentication),
+            (DestroyFrozenFunds, &authentication),
+            (Claim, &authentication_or_transfer),
+            (EmergencyAction, &authentication),
+            (ConfigUpdate, &authentication),
+            (DirectPurchase, &authentication),
+            (SetPriceForDirectPurchase, &authentication),
+            (Shield, &authentication),
+            (MintToPool, &authentication),
+            (BurnFromPool, &authentication),
+            (ClaimToPool, &authentication),
+            (DirectPurchaseToPool, &authentication),
+            (Unshield, &authentication),
+            (ShieldedTransfer, &authentication),
+        ];
+        for (action, purposes) in expected {
+            assert_eq!(
+                BatchTransitionV1::signing_key_purposes(Some(action)),
+                purposes,
+                "a batch holding only a {action} transition"
+            );
+        }
+        assert_eq!(
+            BatchTransitionV1::signing_key_purposes(None),
+            authentication
+        );
+    }
+
+    /// The version 1 `purpose_requirement` body consensus shipped with (protocol 9 onwards),
+    /// frozen: the version that answers from `signing_key_purposes` must give every batch the
+    /// same purposes in the same order.
+    fn shipped_v1_purpose_requirement(batch: &BatchTransitionV1) -> Vec<Purpose> {
+        if batch.transitions_len() == 1 {
+            if let Some(first) = batch.first_transition() {
+                if first.as_transition_token_claim().is_some()
+                    || first.as_transition_token_transfer().is_some()
+                {
+                    return vec![Purpose::AUTHENTICATION, Purpose::TRANSFER];
+                }
+            }
+        }
+
+        vec![Purpose::AUTHENTICATION]
+    }
+
+    /// Every batch shape: each token action and document action alone, two tokens, a token and
+    /// a document either way round, and none.
+    #[test]
+    fn should_keep_v1_purpose_requirement_as_shipped_for_every_batch() {
+        use crate::identity::identity_public_key::contract_bounds::batched_transition_tests::{
+            documents, tokens,
+        };
+        use crate::state_transition::StateTransitionIdentitySigned;
+
+        let mut cases: Vec<Vec<BatchedTransition>> = tokens()
+            .into_iter()
+            .map(|token| vec![BatchedTransition::Token(token)])
+            .collect();
+        assert_eq!(cases.len(), 18);
+        cases.extend(
+            documents()
+                .into_iter()
+                .map(|document| vec![BatchedTransition::Document(document)]),
+        );
+        cases.push(vec![]);
+        for token in tokens() {
+            cases.push(vec![
+                BatchedTransition::Token(token.clone()),
+                BatchedTransition::Token(token.clone()),
+            ]);
+            cases.push(vec![
+                BatchedTransition::Token(token.clone()),
+                BatchedTransition::Document(make_delete_transition(2)),
+            ]);
+            cases.push(vec![
+                BatchedTransition::Document(make_delete_transition(2)),
+                BatchedTransition::Token(token),
+            ]);
+        }
+
+        for transitions in cases {
+            let batch = make_batch_v1(transitions);
+            assert_eq!(
+                batch.purpose_requirement(),
+                shipped_v1_purpose_requirement(&batch),
+                "{batch:?}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn signing_single_token_transfer_accepts_critical_authentication_key() {
         let platform_version = PlatformVersion::latest();

@@ -603,7 +603,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             dashpay_contract.id(),
             "contactInfo",
             &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
-            &SIGNING_KEY_TYPES,
+            &WALLET_SIGNING_KEY_TYPES,
         )?
         .cloned()
         .ok_or_else(|| {

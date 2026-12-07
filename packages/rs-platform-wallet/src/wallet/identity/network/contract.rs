@@ -26,6 +26,8 @@
 //!     the rs-sdk-ffi path — classic stack-guard fingerprint, not
 //!     memory unsafety.
 
+use super::key_selection::WALLET_SIGNING_KEY_TYPES;
+use super::signing_key::{CONTRACT_CREATE_SIGNING_LEVELS, CONTRACT_UPDATE_SIGNING_LEVELS};
 use async_trait::async_trait;
 
 use dpp::address_funds::AddressWitness;
@@ -33,8 +35,9 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::config::v2::DataContractConfigGettersV2;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::INITIAL_DATA_CONTRACT_VERSION;
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, PartialIdentity, SecurityLevel};
+use dpp::identity::{Identity, IdentityPublicKey, PartialIdentity, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
@@ -91,28 +94,25 @@ where
 }
 
 /// The key a data contract create or update (`transition`) of `identity` is
-/// signed with: a CRITICAL AUTHENTICATION key with no contract bounds that
-/// `signer` can sign with. A key with limits is taken only when no unlimited
-/// key qualifies (protocol version 15 refuses one here, unpaid; 14 accepts
-/// it).
+/// signed with: an AUTHENTICATION key at one of `security_levels`
+/// ([`CONTRACT_CREATE_SIGNING_LEVELS`] or [`CONTRACT_UPDATE_SIGNING_LEVELS`])
+/// with no contract bounds that `signer` can sign with, in
+/// [`super::signing_key::contract_signing_key`]'s order.
 fn contract_signing_key(
     identity: &Identity,
     signer: &impl Signer<IdentityPublicKey>,
+    security_levels: &[SecurityLevel],
     transition: &str,
 ) -> Result<IdentityPublicKey, PlatformWalletError> {
-    unbound_authentication_key(
-        identity,
-        signer,
-        &[SecurityLevel::CRITICAL],
-        &SIGNING_KEY_TYPES,
-    )?
-    .cloned()
-    .ok_or_else(|| {
-        PlatformWalletError::InvalidIdentityData(format!(
-            "No CRITICAL authentication key found on owner identity \
-             (required to sign a contract-{transition} state transition)"
-        ))
-    })
+    super::signing_key::contract_signing_key(identity, signer, security_levels)?
+        .cloned()
+        .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
+            identity_id: identity.id(),
+            purposes: vec![Purpose::AUTHENTICATION],
+            security_levels: security_levels.to_vec(),
+            key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
+            transition: format!("a contract-{transition} state transition"),
+        })
 }
 
 impl IdentityWallet {
@@ -124,6 +124,7 @@ impl IdentityWallet {
         &self,
         owner_identity_id: &Identifier,
         signer: &impl Signer<IdentityPublicKey>,
+        security_levels: &[SecurityLevel],
         transition: &str,
     ) -> Result<IdentityPublicKey, PlatformWalletError> {
         let identity = {
@@ -138,7 +139,7 @@ impl IdentityWallet {
                 .map(|m| m.identity.clone())
                 .ok_or(PlatformWalletError::IdentityNotFound(*owner_identity_id))?
         };
-        contract_signing_key(&identity, signer, transition)
+        contract_signing_key(&identity, signer, security_levels, transition)
     }
 
     /// Create a new data contract owned by `owner_identity_id` and
@@ -148,9 +149,10 @@ impl IdentityWallet {
     /// beyond `documents_schema_json` is optional and absent when
     /// `None`. The function:
     ///   1. Looks up `owner_identity_id` in the in-memory wallet
-    ///      manager, picks a CRITICAL + AUTHENTICATION + ECDSA
-    ///      key (DPP requires that exact triple for a contract-
-    ///      create signature).
+    ///      manager and picks an AUTHENTICATION key of one of
+    ///      `WALLET_SIGNING_KEY_TYPES` at HIGH or stronger short of
+    ///      MASTER, the levels DPP accepts for a contract-create signature
+    ///      (HIGH preferred).
     ///   2. Generates the deterministic contract id from
     ///      `(owner_id, identity_nonce)`.
     ///   3. Assembles a V1 serialization-format payload carrying
@@ -205,7 +207,12 @@ impl IdentityWallet {
         //    key is refused here, before the contract is built.
         let signer = &SigningAttempts::new(signer);
         let first_key = self
-            .contract_signing_key_now(owner_identity_id, signer, "create")
+            .contract_signing_key_now(
+                owner_identity_id,
+                signer,
+                &CONTRACT_CREATE_SIGNING_LEVELS,
+                "create",
+            )
             .await?;
 
         // Protocol-required config version. Since protocol v12 the
@@ -326,7 +333,14 @@ impl IdentityWallet {
         let confirmed = signer
             .sign_with_a_usable_key_after(
                 first_key,
-                || self.contract_signing_key_now(owner_identity_id, signer, "create"),
+                || {
+                    self.contract_signing_key_now(
+                        owner_identity_id,
+                        signer,
+                        &CONTRACT_CREATE_SIGNING_LEVELS,
+                        "create",
+                    )
+                },
                 |signing_key| async move {
                     data_contract
                         .put_to_platform_and_wait_for_response(
@@ -365,8 +379,9 @@ impl IdentityWallet {
     /// from `existing` keeps every untouched section intact. The
     /// function:
     ///   1. Looks up `owner_identity_id` in the in-memory wallet
-    ///      manager and picks the CRITICAL + AUTHENTICATION + ECDSA
-    ///      key (same triple a contract-create signature requires).
+    ///      manager and picks a CRITICAL AUTHENTICATION key of one of
+    ///      `WALLET_SIGNING_KEY_TYPES`, the only level DPP accepts for a
+    ///      contract-update signature.
     ///   2. Fetches the *current* contract from Platform and validates
     ///      that it is actually owned by `owner_identity_id` — this
     ///      runs *before* any nonce fetch/bump so a bad (owner,
@@ -432,7 +447,12 @@ impl IdentityWallet {
         //    here, before the contract is fetched.
         let signer = &SigningAttempts::new(signer);
         let first_key = self
-            .contract_signing_key_now(owner_identity_id, signer, "update")
+            .contract_signing_key_now(
+                owner_identity_id,
+                signer,
+                &CONTRACT_UPDATE_SIGNING_LEVELS,
+                "update",
+            )
             .await?;
 
         // 2 + 3. Fetch the live contract and build the contract the
@@ -478,7 +498,14 @@ impl IdentityWallet {
         let transition = signer
             .sign_with_a_usable_key_after(
                 first_key,
-                || self.contract_signing_key_now(owner_identity_id, signer, "update"),
+                || {
+                    self.contract_signing_key_now(
+                        owner_identity_id,
+                        signer,
+                        &CONTRACT_UPDATE_SIGNING_LEVELS,
+                        "update",
+                    )
+                },
                 |signing_key| async move {
                     let key_id = {
                         use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;

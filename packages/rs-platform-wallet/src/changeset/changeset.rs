@@ -1037,19 +1037,27 @@ impl IdentityEntry {
     }
 }
 
-/// DIP-9 derivation coordinates for an identity key.
+/// The wallet slot `(identity_index, key_index)` of an identity key.
 ///
-/// Paired with `wallet_id` on [`IdentityKeyEntry`], this is
-/// everything a client needs to reproduce the signing private key
-/// from the wallet's mnemonic at the DIP-9 identity authentication
-/// path — platform-wallet itself never carries or persists the key
-/// bytes.
+/// Paired with `wallet_id` on [`IdentityKeyEntry`] and the key's own type and
+/// data, this is what a client needs to derive a candidate private key from
+/// the wallet's mnemonic and check it against the key. It is a slot to check,
+/// not a promise of recovery: only a candidate the check accepts is the key's
+/// private key (an identity update can stamp the slot on an ECDSA key the
+/// wallet did not derive, which the check then refuses). The slot does not
+/// name the derivation: the key type does (DIP-9's ECDSA identity path for an
+/// ECDSA key, the hardened tree for a post-quantum one), so a client derives
+/// by the key's type through the typed, checked derive
+/// (`derive_identity_key_from_seed_for_key`, over FFI
+/// `dash_sdk_derive_identity_key_of_type_at_slot_with_resolver`) with the
+/// key's data as the expected data, never on the ECDSA path whatever the
+/// type. platform-wallet itself never carries or persists the key bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct IdentityKeyDerivationIndices {
-    /// DIP-9 identity index (hardened).
+    /// Identity index (hardened).
     pub identity_index: u32,
-    /// DIP-9 key index within the identity (hardened).
+    /// Key index within the identity (hardened).
     pub key_index: u32,
 }
 
@@ -1065,11 +1073,11 @@ pub type KeyDerivationBreadcrumb = ([u8; 32], u32, u32);
 /// `ManagedIdentity::add_keys` consumes and `discovery::breadcrumb_decisions`
 /// produces.
 ///
-/// Discovery derives a candidate scalar, validates it against the on-chain
-/// key, and emits a breadcrumb (the DIP-9 coordinates) only when it matches.
-/// The scalar itself is never carried out — the client derives the key on
-/// demand from the Keychain seed at the breadcrumb path. A `None`
-/// `breadcrumb` gives no coordinates (see
+/// Discovery and loading derive a candidate private key of each key's type,
+/// validate it against the on-chain key, and emit a breadcrumb (the slot)
+/// only when it matches. The candidate itself is never carried out: the
+/// client derives the key on demand from the Keychain seed at the
+/// breadcrumb. A `None` `breadcrumb` gives no coordinates (see
 /// [`IdentityKeyEntry::derivation_indices`]).
 pub struct KeyWithBreadcrumb {
     /// The DPP public-key record.
@@ -1081,12 +1089,14 @@ pub struct KeyWithBreadcrumb {
 /// A single identity-key entry in an [`IdentityKeysChangeSet`].
 ///
 /// Carries the DPP public-key record and a breadcrumb pointing at the wallet
-/// derivation that produced it. No private material crosses here: the client
-/// derives the key on demand from the Keychain seed at the breadcrumb path
-/// (`m/9'/coin'/5'/0'/ECDSA'/identity_index'/key_index'`). When
-/// `derivation_indices` is `None`, the entry supplies no new coordinates;
-/// an update preserves any breadcrumb the persister already holds (see the
-/// field).
+/// slot that produced it. No private material crosses here: the client
+/// derives the key on demand from the Keychain seed at the breadcrumb, by the
+/// key's type (see [`IdentityKeyDerivationIndices`]): DIP-9's ECDSA path
+/// `m/9'/coin'/5'/0'/0'/identity_index'/key_index'` for an ECDSA key, the
+/// hardened tree's `m/9'/coin'/5'/0'/key_type'/identity_index'/key_index'`
+/// for a post-quantum one. When `derivation_indices` is `None`, the entry
+/// supplies no new coordinates; an update preserves any breadcrumb the
+/// persister already holds (see the field).
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct IdentityKeyEntry {
@@ -1105,8 +1115,16 @@ pub struct IdentityKeyEntry {
     /// either, and an update to a held row keeps the `wallet_id` the row
     /// already holds, as it keeps the breadcrumb.
     pub wallet_id: Option<[u8; 32]>,
-    /// DIP-9 `(identity_index, key_index)` pair the client needs to
-    /// re-derive the private key.
+    /// `(identity_index, key_index)` slot the client needs to re-derive the
+    /// private key, by the key's type, with the key's data as the expected
+    /// data of the typed derive (see [`IdentityKeyDerivationIndices`]).
+    ///
+    /// An ECDSA key gets its slot from the flow that added it (registration,
+    /// an identity update) by its type alone, as before post-quantum keys; a
+    /// post-quantum key gets one only where Rust derived the key of its type
+    /// at the slot and found it is the key (discovery, loading). A client
+    /// must still check what it derives against the key's data: the ECDSA
+    /// slots a flow stamps are not checked against the key's bytes.
     ///
     /// `None` gives no coordinates: for a row the persister does not hold
     /// yet it means "view-only, no private key recoverable", but for an
@@ -1115,7 +1133,11 @@ pub struct IdentityKeyEntry {
     /// holds. A refresh emits such entries for keys a wallet derived, so a
     /// persister that replaced the held breadcrumb with `None` would lose
     /// the key's signing recovery. The SQLite writer, the Swift and the
-    /// Kotlin persisters all keep it, and changeset merges do the same.
+    /// Kotlin persisters all keep it. A changeset merge
+    /// ([`IdentityKeysChangeSet`]) keeps an earlier entry's breadcrumb only
+    /// for the same key (same public key hash, type and data) in the same
+    /// wallet scope (the later entry names the same wallet or none): a row
+    /// id whose key was replaced does not carry the old key's coordinates.
     pub derivation_indices: Option<IdentityKeyDerivationIndices>,
 }
 
