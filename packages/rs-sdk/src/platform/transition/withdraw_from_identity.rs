@@ -24,6 +24,16 @@ pub trait WithdrawFromIdentity {
     /// If signing_withdrawal_key_to_use is not set, we will try to use one in the signer that is
     /// available for withdrawal. A `core_fee_per_byte` of `None` pays
     /// [`DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`].
+    ///
+    /// # Minimum amount
+    ///
+    /// From protocol version 14 the Core fee is taken out of `amount`, so the minimum
+    /// withdrawal depends on the rate: 28,360,000 credits at the default of 144 duffs/byte,
+    /// 1,190,000 at an explicit rate of 1. This method does not check the minimum: the
+    /// signer is asked to sign and the node refuses a smaller amount after the broadcast.
+    /// To quote or check an amount before signing, compute the minimum for the rate you
+    /// will pass with [`dpp::withdrawal::min_withdrawal_amount_with_core_fee`] and
+    /// `sdk.version()`; to withdraw a smaller amount, pass a lower `core_fee_per_byte`.
     #[allow(clippy::too_many_arguments)]
     async fn withdraw<S: Signer<IdentityPublicKey> + Send>(
         &self,
@@ -40,7 +50,9 @@ pub trait WithdrawFromIdentity {
 /// Balance operations that also expose the committed proof metadata.
 #[async_trait::async_trait]
 pub trait WithdrawFromIdentityWithMetadata {
-    /// Returns the confirmed balance result and its proof metadata.
+    /// Returns the confirmed balance result and its proof metadata. Takes the same
+    /// arguments as [`WithdrawFromIdentity::withdraw`], including its default Core fee
+    /// rate and the minimum amount described there.
     #[allow(clippy::too_many_arguments)]
     async fn withdraw_with_metadata<S: Signer<IdentityPublicKey> + Send>(
         &self,
