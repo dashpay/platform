@@ -128,10 +128,10 @@ impl PlatformAddressWallet {
                 .collect();
             let (address_infos, metadata) =
                 AddressInfo::fetch_many_with_metadata(self.sdk.as_ref(), batch, None).await?;
-            // Their rows are written whatever the answer changes in the book. Marked only
-            // now that there is an answer: a lookup that fails records nothing, and leaves
-            // no address reported as awaiting storage.
-            self.await_storage_of(looked_up);
+            // Their rows are written whatever the answer changes in the book. The
+            // reconciliation marks them, once it knows the wallet is still registered: a
+            // lookup that fails, or a wallet that is gone, records nothing and leaves no
+            // address reported as awaiting storage.
             // A wallet removed while the lookup was on its way recorded and
             // stored nothing: that is not a store that failed.
             let (changeset, persisted) = self
@@ -139,6 +139,7 @@ impl PlatformAddressWallet {
                     &address_infos,
                     metadata.height,
                     "refresh of P2PQKH addresses",
+                    &looked_up,
                 )
                 .await
                 .map_err(|_| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
@@ -287,9 +288,18 @@ impl PlatformAddressWallet {
                 .collect(),
             ..Default::default()
         };
+        // For the wallet that is registered under the id now, and no other: the lock is
+        // held from the check through the store (`PlatformAddressWallet::is_registered`).
+        let wm = self.wallet_manager.read().await;
+        if !self.is_registered(&wm) {
+            return Err(PlatformWalletError::WalletNotFound(hex::encode(
+                self.wallet_id,
+            )));
+        }
         self.persister
             .store_durably(changeset.into())
             .map_err(|not_durable| self.persister.classify_not_durable(not_durable))?;
+        drop(wm);
 
         let mut book = self.p2pqkh_book_mut();
         for record in &records {

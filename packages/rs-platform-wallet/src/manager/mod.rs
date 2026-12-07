@@ -1409,9 +1409,19 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         for wallet in wallets {
             match wallet.platform().reset_sync_state().await {
                 // Removed since the snapshot above: there is nothing of it
-                // to reset, and a wallet registered again under its id is
-                // not this one's to reset.
-                Err(crate::error::PlatformWalletError::WalletNotFound(_)) => continue,
+                // to reset. A wallet registered again under its id has
+                // loaded the rows this call is to reset, so that one is
+                // reset in its place.
+                Err(crate::error::PlatformWalletError::WalletNotFound(_)) => {
+                    let current = self.wallets.load().get(&wallet.wallet_id()).cloned();
+                    if let Some(current) = current.filter(|current| !Arc::ptr_eq(current, &wallet))
+                    {
+                        match current.platform().reset_sync_state().await {
+                            Err(crate::error::PlatformWalletError::WalletNotFound(_)) => {}
+                            other => other?,
+                        }
+                    }
+                }
                 other => other?,
             }
         }

@@ -909,7 +909,7 @@ impl PlatformWallet {
         // signing the top-up (a short input, an oversized transition) is a
         // refusal before dispatch, keeping its diagnostic.
         let signed = sign.await.map_err(PlatformWalletError::before_dispatch)?;
-        let lifecycle = self.generation.hold_payment_gate().await;
+        let lifecycle = self.core().generation_payment_guard().await;
         if !self.core().is_current_generation().await {
             return Err(removed());
         }
@@ -917,15 +917,10 @@ impl PlatformWallet {
         let proof_height = metadata.height;
         let new_balance = self
             .identity
-            .record_top_up_balance(identity_id, new_balance, metadata, lifecycle.guard())
+            .record_top_up_balance(identity_id, new_balance, metadata, &lifecycle)
             .await;
         self.platform
-            .reconcile_address_infos_holding_gate(
-                &lifecycle,
-                &address_infos,
-                proof_height,
-                "identity top-up",
-            )
+            .reconcile_address_infos(&address_infos, proof_height, "identity top-up")
             .await;
         Ok(new_balance)
     }

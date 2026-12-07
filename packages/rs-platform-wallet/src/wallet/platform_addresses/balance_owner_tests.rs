@@ -1362,23 +1362,20 @@ async fn should_write_nothing_for_a_wallet_that_was_removed() {
     assert_eq!(store.platform_address_writes.load(Ordering::SeqCst), writes);
 }
 
-/// A removal of the wallet waits for a payment that holds the wallet's lifecycle gate. While
-/// it waits:
-///
-/// * the payment's own reconciliation, which shows the gate it holds, is made: Platform took
-///   the transition, and the balances it proves are recorded and stored;
-/// * a write that does not hold the gate is refused at once, and reports that nothing was
-///   persisted, so its caller does not go on to a step it cannot undo. It cannot wait for
-///   the gate: it holds the provider lock, which the payment may be waiting for.
+/// A removal of the wallet waits for a payment that holds the wallet's lifecycle gate, and
+/// may never happen: the wait can be given up. While it waits the wallet is registered, and
+/// nothing is refused: a proof is recorded and stored, a sync pass ends and stores, a reset
+/// resets. Once the removal has happened, the same handle is refused everything.
 #[tokio::test]
-async fn should_reconcile_under_a_held_gate_and_refuse_without_one_while_a_removal_waits() {
+async fn should_refuse_nothing_while_a_removal_only_waits_and_everything_once_it_happened() {
     let (manager, store) = manager();
     let wallet = register(&manager).await;
+    let platform = wallet.platform();
     let address = address_at(&wallet, 0).await;
     prove(&wallet, address, funds_at(100, 0, 50)).await;
 
-    // A payment in flight: it holds the gate.
-    let gate = wallet.generation().hold_payment_gate().await;
+    // A payment in flight holds the gate, and a removal waits behind it.
+    let gate = wallet.generation().payment_guard().await;
     let removal = {
         let manager = Arc::clone(&manager);
         let wallet_id = wallet.wallet_id();
@@ -1387,54 +1384,69 @@ async fn should_reconcile_under_a_held_gate_and_refuse_without_one_while_a_remov
     let_others_run().await;
     assert!(!removal.is_finished(), "the removal waits for the payment");
 
+    // A proof.
     let writes = store.platform_address_writes.load(Ordering::SeqCst);
-    let (_, persisted) = wallet
-        .platform()
+    let (_, persisted) = platform
         .reconcile_address_infos_with_persistence(
             &proof_of(address, funds_at(60, 1, 60)),
             60,
             "test",
         )
         .await;
-    assert!(!persisted, "refused: a removal is waiting");
-    assert_eq!(account_balance(&wallet, &address).await, 100);
-    assert_eq!(store.platform_address_writes.load(Ordering::SeqCst), writes);
-
-    wallet
-        .platform()
-        .reconcile_address_infos_holding_gate(
-            &gate,
-            &proof_of(address, funds_at(60, 1, 60)),
-            60,
-            "test",
-        )
-        .await;
+    assert!(persisted);
     assert_eq!(account_balance(&wallet, &address).await, 60);
     assert_eq!(
         store.platform_address_writes.load(Ordering::SeqCst),
         writes + 1
     );
 
-    // The held gate of another wallet proves nothing for this one.
-    let other = running_wallet().await;
-    let other_gate = other.generation().hold_payment_gate().await;
-    wallet
-        .platform()
-        .reconcile_address_infos_holding_gate(
-            &other_gate,
-            &proof_of(address, funds_at(5, 2, 70)),
-            70,
-            "test",
-        )
-        .await;
-    assert_eq!(account_balance(&wallet, &address).await, 60);
-    drop(other_gate);
+    // A sync pass.
+    {
+        let mut pass = platform.provider.write().await;
+        let provider = pass.as_mut().expect("provider");
+        let before = before_a_pass(provider);
+        let found = funds_at(55, 2, 70);
+        provider
+            .on_address_found(tag(&wallet, 0), &address, found)
+            .await;
+        provider.sync_finished().await;
+        let mut result = AddressSyncResult::new();
+        result.found.insert((tag(&wallet, 0), address), found);
+        result.new_sync_height = 71;
+        platform
+            .finish_pass(provider, &before, &result)
+            .await
+            .expect("the pass ends");
+    }
+    assert_eq!(account_balance(&wallet, &address).await, 55);
+    assert_eq!(
+        store.platform_address_writes.load(Ordering::SeqCst),
+        writes + 2,
+        "the pass stored its row and its cursor"
+    );
 
+    // A reset.
+    platform.reset_sync_state().await.expect("the reset");
+    assert_eq!(account_balance(&wallet, &address).await, 0);
+
+    // The payment ends, and the removal happens.
     drop(gate);
     removal
         .await
         .expect("the removal task")
         .expect("the wallet is removed");
+    let (_, persisted) = platform
+        .reconcile_address_infos_with_persistence(
+            &proof_of(address, funds_at(5, 3, 80)),
+            80,
+            "test",
+        )
+        .await;
+    assert!(!persisted);
+    assert!(matches!(
+        platform.reset_sync_state().await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    ));
 }
 
 /// A reset names the store's rows and the managed accounts by wallet id. Made through the
@@ -1469,6 +1481,100 @@ async fn should_reset_nothing_for_a_wallet_registered_again() {
     assert_eq!(account_balance(&current, &address).await, 0);
 }
 
+/// Deriving addresses stores them. Through the handle of a wallet that was removed it stores
+/// nothing: the rows would land under an id that is no longer this wallet's.
+#[tokio::test]
+async fn should_store_no_derived_address_for_a_wallet_that_was_removed() {
+    let (manager, store) = manager();
+    let old = register(&manager).await;
+    let seed = Mnemonic::from_phrase(MNEMONIC)
+        .expect("valid mnemonic")
+        .to_seed("");
+    manager
+        .remove_wallet(&old.wallet_id())
+        .await
+        .expect("the wallet is removed");
+    let current = register(&manager).await;
+    let writes = store.platform_address_writes.load(Ordering::SeqCst);
+
+    // A branch the wallet has not derived yet, so there is something to store.
+    let derived = old
+        .platform()
+        .derive_p2pqkh_addresses(&seed, dpp::identity::KeyType::SLH_DSA_SHA2_128S)
+        .await;
+    assert!(
+        matches!(derived, Err(PlatformWalletError::WalletNotFound(_))),
+        "{derived:?}"
+    );
+    assert_eq!(store.platform_address_writes.load(Ordering::SeqCst), writes);
+
+    // The wallet registered now derives and stores them.
+    let derived = current
+        .platform()
+        .derive_p2pqkh_addresses(&seed, dpp::identity::KeyType::SLH_DSA_SHA2_128S)
+        .await
+        .expect("the registered wallet derives");
+    assert!(!derived.is_empty());
+    assert!(store.platform_address_writes.load(Ordering::SeqCst) > writes);
+}
+
+/// A refresh asks for the rows of the addresses it looked up to be written whatever the
+/// proof changes. On a registered wallet the row is written, also when the proof says what
+/// the wallet already holds and has stored. On a wallet that was removed nothing is written,
+/// and no address is left reported as awaiting storage: nothing was recorded for it.
+#[tokio::test]
+async fn should_rewrite_a_refreshed_row_only_for_a_registered_wallet() {
+    let (manager, store) = manager();
+    let wallet = register(&manager).await;
+    let platform = wallet.platform();
+    let record = platform.p2pqkh_addresses()[0];
+    let proof = |balance| {
+        let address = record.address();
+        let mut infos = AddressInfos::new();
+        infos.insert(
+            address,
+            Some(AddressInfo {
+                address,
+                nonce: 0,
+                balance,
+            }),
+        );
+        infos
+    };
+    platform
+        .reconcile_address_infos_with_persistence(&proof(25), 9, "a transfer")
+        .await;
+    assert!(platform.p2pqkh_addresses_awaiting_storage().is_empty());
+
+    // The same state again, asked to be rewritten.
+    let writes = store.platform_address_writes.load(Ordering::SeqCst);
+    let (rewritten, persisted) = platform
+        .try_reconcile_address_infos(&proof(25), 9, "a refresh", &[record.hash])
+        .await
+        .expect("the wallet is registered");
+    assert!(persisted);
+    assert_eq!(rewritten.p2pqkh_addresses.len(), 1);
+    assert_eq!(
+        store.platform_address_writes.load(Ordering::SeqCst),
+        writes + 1
+    );
+    assert!(platform.p2pqkh_addresses_awaiting_storage().is_empty());
+
+    manager
+        .remove_wallet(&wallet.wallet_id())
+        .await
+        .expect("the wallet is removed");
+    let refused = platform
+        .try_reconcile_address_infos(&proof(30), 10, "a refresh", &[record.hash])
+        .await;
+    assert!(refused.is_err());
+    assert!(platform.p2pqkh_addresses_awaiting_storage().is_empty());
+    assert_eq!(
+        store.platform_address_writes.load(Ordering::SeqCst),
+        writes + 1
+    );
+}
+
 /// A refresh whose wallet was removed by the time the answer arrives says so. It is not a
 /// store that failed: nothing of the answer was recorded.
 #[tokio::test]
@@ -1483,7 +1589,7 @@ async fn should_tell_a_removed_wallet_from_a_failed_store() {
 
     let refused = old
         .platform()
-        .try_reconcile_address_infos(&proof_of(address, funds_at(5, 2, 70)), 70, "test")
+        .try_reconcile_address_infos(&proof_of(address, funds_at(5, 2, 70)), 70, "test", &[])
         .await;
     assert!(refused.is_err(), "{refused:?}");
 }

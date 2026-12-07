@@ -133,8 +133,8 @@ impl PlatformAddressWallet {
     /// # Errors
     ///
     /// Besides the SDK's errors: [`PlatformWalletError::WalletNotFound`]
-    /// when the wallet was removed while the pass ran, or is being
-    /// removed. A pass keeps its wallet's handle across its network
+    /// when the wallet was removed while the pass ran. A pass keeps its
+    /// wallet's handle across its network
     /// requests, and a wallet can be registered again under the same id
     /// meanwhile; nothing of such a pass is written to a managed account
     /// or stored.
@@ -198,19 +198,17 @@ impl PlatformAddressWallet {
         // wallet may have been removed, and registered again under the
         // same id, meanwhile. Nothing of the pass is stored then: its rows
         // would go through this handle's store over the rows of the
-        // wallet registered now. The gate is held through the store, so a
-        // removal cannot run between this check and the store. (The
-        // pass's callbacks made the same check before they wrote a
-        // managed account.)
-        let removed = || {
-            PlatformWalletError::WalletNotFound(format!(
+        // wallet registered now. The wallet-manager lock is held from
+        // this check through the store, so a removal cannot run in
+        // between (`PlatformAddressWallet::is_registered`). (The pass's
+        // callbacks made the same check before they wrote a managed
+        // account.)
+        let wm = self.wallet_manager.read().await;
+        if !self.is_registered(&wm) {
+            return Err(PlatformWalletError::WalletNotFound(format!(
                 "{}: removed while its platform address sync ran; nothing was stored",
                 hex::encode(self.wallet_id)
-            ))
-        };
-        let _gate = self.enter_gate(None).map_err(|_| removed())?;
-        if !self.is_registered(&*self.wallet_manager.read().await) {
-            return Err(removed());
+            )));
         }
 
         // Found-and-changed entries plus zeroing entries for addresses
@@ -251,6 +249,7 @@ impl PlatformAddressWallet {
                 tracing::error!("Failed to persist address sync changeset: {}", e);
             }
         }
+        drop(wm);
         Ok(())
     }
 }
