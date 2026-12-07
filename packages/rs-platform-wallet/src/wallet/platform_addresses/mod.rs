@@ -1,6 +1,6 @@
 //! DIP-17 platform payment address wallet and provider.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
@@ -109,4 +109,18 @@ pub enum InputSelection {
     /// [`PlatformWalletError::WithdrawalAmountOutOfRange`] when the amount is
     /// below the protocol minimum or above what the account can withdraw.
     AutoForAmount(Credits),
+}
+
+/// `addresses` in batches of at most `limit`, the number of addresses a node answers for in
+/// one query. Every address is in exactly one batch; no address makes no batch.
+pub(crate) fn address_lookup_batches(
+    addresses: BTreeSet<PlatformAddress>,
+    limit: usize,
+) -> Vec<BTreeSet<PlatformAddress>> {
+    addresses
+        .into_iter()
+        .collect::<Vec<_>>()
+        .chunks(limit.max(1))
+        .map(|batch| batch.iter().copied().collect())
+        .collect()
 }

@@ -3,6 +3,8 @@
 
 use std::collections::BTreeSet;
 
+use dash_sdk::platform::FetchMany;
+use dash_sdk::query_types::AddressInfo;
 use dpp::address_funds::PlatformAddress;
 use dpp::identity::KeyType;
 use key_wallet::bip32::ExtendedPubKey;
@@ -13,9 +15,9 @@ use super::derivation::{
     seed_derives_platform_payment_account, P2pqkhAddressBranch, P2PQKH_KEY_CLASS,
 };
 use super::signer::P2pqkhSeedSigner;
-use crate::changeset::{PersistenceCapabilities, PlatformAddressChangeSet};
+use crate::changeset::{Merge, PersistenceCapabilities, PlatformAddressChangeSet};
 use crate::error::PlatformWalletError;
-use crate::wallet::platform_addresses::PlatformAddressWallet;
+use crate::wallet::platform_addresses::{address_lookup_batches, PlatformAddressWallet};
 
 impl PlatformAddressWallet {
     /// Every `P2pqkh` address the wallet holds, by account, key type and index, with what
@@ -45,6 +47,74 @@ impl PlatformAddressWallet {
     /// Whether `address` is a `P2pqkh` address the wallet holds.
     pub fn holds_p2pqkh_address(&self, address: &PlatformAddress) -> bool {
         self.p2pqkh_book().contains(address)
+    }
+
+    /// Asks Platform, with a proof, what the named `P2pqkh` addresses of this wallet hold now,
+    /// records the answer in the address book and stores it. Returns what was recorded.
+    ///
+    /// For a host that knows an address needs looking at: the recipients of a funding whose
+    /// balance write failed (the funding returns without marking its lock consumed, and a
+    /// restart then shows the balance from before), an address it handed out and expects a
+    /// payment at, or the addresses of a wallet after a reset. Until the balance sync covers
+    /// `P2pqkh` addresses this is the only way a balance the wallet's own transitions did not
+    /// prove reaches the book.
+    ///
+    /// The wallet never calls this itself. It names exactly the addresses passed, and no
+    /// others, to the node it asks: that node learns that they belong together. The answer
+    /// is recorded by the rule every proven state is
+    /// ([`reconcile_address_infos`](Self::reconcile_address_infos)): the later height
+    /// stands, so an answer from a node that lags the wallet's own last proof changes
+    /// nothing. An address the proof shows no state for holds nothing.
+    ///
+    /// More addresses than a node answers for in one query are asked for in several, each
+    /// recorded as it arrives.
+    ///
+    /// # Errors
+    /// - [`PlatformWalletError::AddressOperation`] when one of `addresses` is not a `P2pqkh`
+    ///   address this wallet holds. Nothing is asked of the network then.
+    /// - The SDK's error when a lookup fails. What earlier lookups of the call returned
+    ///   stays recorded.
+    /// - [`PlatformWalletError::Persistence`] when an answer was recorded in the wallet but
+    ///   could not be stored. The wallet holds it until it restarts; call again once the
+    ///   store takes writes.
+    pub async fn refresh_p2pqkh_addresses(
+        &self,
+        addresses: impl IntoIterator<Item = PlatformAddress>,
+    ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+        let addresses: BTreeSet<PlatformAddress> = addresses.into_iter().collect();
+        if let Some(foreign) = addresses
+            .iter()
+            .find(|address| !self.holds_p2pqkh_address(address))
+        {
+            return Err(PlatformWalletError::AddressOperation(format!(
+                "{foreign} is not a P2PQKH address this wallet holds; no address was looked up"
+            )));
+        }
+
+        let lookup_limit = self.sdk.version().drive_abci.query.max_returned_elements as usize;
+        let mut recorded = PlatformAddressChangeSet::default();
+        let mut stored = true;
+        for batch in address_lookup_batches(addresses, lookup_limit) {
+            let (address_infos, metadata) =
+                AddressInfo::fetch_many_with_metadata(self.sdk.as_ref(), batch, None).await?;
+            let (changeset, persisted) = self
+                .reconcile_address_infos_with_persistence(
+                    &address_infos,
+                    metadata.height,
+                    "refresh of P2PQKH addresses",
+                )
+                .await;
+            recorded.merge(changeset);
+            stored &= persisted;
+        }
+        if !stored {
+            return Err(PlatformWalletError::Persistence(
+                "the balances Platform proved for the P2PQKH addresses were recorded in the \
+                 wallet but could not be stored; refresh them again once the store takes writes"
+                    .to_string(),
+            ));
+        }
+        Ok(recorded)
     }
 
     /// The `P2pqkh` address of `key_type` to receive at next in `account_index`: the lowest
