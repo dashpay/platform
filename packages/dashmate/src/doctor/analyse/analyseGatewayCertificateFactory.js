@@ -23,6 +23,7 @@ import LegoCertificate from '../../ssl/letsencrypt/LegoCertificate.js';
 import ZeroSslCertificate from '../../ssl/zerossl/Certificate.js';
 import renderObtainCommand from '../../ssl/renderObtainCommand.js';
 import isCertificateInUseUsable from './isCertificateInUseUsable.js';
+import { isOnDiskVerifiedReplacement } from './isReplacementCertificateSaved.js';
 import renderGatewayRestartCommand from '../../ssl/renderGatewayRestartCommand.js';
 import { DOCS_LINKS } from '../../docsLinks.js';
 
@@ -840,28 +841,9 @@ ${certificateRequest(' --force')}`,
     const isServedExpired = servedExpiresAt <= now;
     const onDiskDiffers = served.matchesOnDisk === false;
 
-    // A restart makes the gateway load whatever is on disk, so it may only be
-    // advised once the disk copy is known to be better on every count that
-    // matters. Outliving what is on the wire is necessary and nowhere near
-    // sufficient: the wire sample carries a fingerprint and a date, while
-    // whether the pair matches its key, names this address, or is self-signed
-    // comes from the checks run over the files in the same collection.
-    const onDiskExpiresAt = served.onDisk
-      ? new Date(served.onDisk.validTo).getTime()
-      : null;
-    const isOnDiskNewer = onDiskExpiresAt !== null && onDiskExpiresAt > servedExpiresAt;
-    //
-    // Fails closed. An absent verdict is not a passing one - a report collected
-    // by an older dashmate carries none at all - and neither is one that merely
-    // stopped short of failing. The verdict must also be about the pair the
-    // probe measured: the two samples are taken moments apart, and a renewal
-    // landing between them means the file that was judged is not the file that
-    // would be loaded.
-    const isOnDiskUsable = isOnDiskNewer
-      && onDiskExpiresAt > now
-      && installed?.status === 'CHECKS_PASSED'
-      && Boolean(installed.fingerprint256)
-      && installed.fingerprint256 === served.onDisk?.fingerprint256;
+    // Judged by the same check the config analyser asks, so the two cannot
+    // disagree about whether loading the saved pair is the repair.
+    const isOnDiskUsable = isOnDiskVerifiedReplacement(served, installed, now);
 
     if (isServedExpired && onDiskDiffers && isOnDiskUsable) {
       // A failure recorded since the saved certificate was issued still

@@ -31,6 +31,7 @@ import {
 import isEnvironmentFlagSet from '../util/isEnvironmentFlagSet.js';
 import isInteractiveSession from '../util/isInteractiveSession.js';
 import quoteShellArgument from '../util/quoteShellArgument.js';
+import renderConfigFlag from '../util/renderConfigFlag.js';
 import { INSTALL_METHODS } from '../update/detectInstallMethod.js';
 import restartUpdatedNode, { probeUpdatedNode } from '../update/restartUpdatedNode.js';
 import { CANDIDATE_STATE } from '../update/resolveUpdateCandidate.js';
@@ -46,6 +47,26 @@ const APPLY_COMMAND = 'dashmate update --apply';
  */
 function formatApplyCommand(configName) {
   return configName ? `${APPLY_COMMAND} --config ${quoteShellArgument(configName)}` : APPLY_COMMAND;
+}
+
+/**
+ * The command that restarts the whole node.
+ *
+ * Every service is recreated on the images this dashmate pins, Core included.
+ * Starting or restarting Platform alone does not do that: the helper belongs to
+ * no Compose profile, so it is recreated on this dashmate while Core keeps the
+ * image an earlier one started it with - and `update --apply` then finds the
+ * helper current and leaves Core behind.
+ *
+ * @param {Config} config
+ * @return {string}
+ */
+function renderNodeRestartCommand(config) {
+  // Without --safe the stop refuses inside a DKG window, so a masternode is
+  // restarted in the next window that is safe for it instead.
+  const safe = config.get('core.masternode.enable') === true ? ' --safe' : '';
+
+  return `dashmate restart ${renderConfigFlag(config.getName())}${safe}`;
 }
 
 /**
@@ -735,6 +756,44 @@ export default class UpdateCommand extends ConfigBaseCommand {
   }
 
   /**
+   * The dashmate whose helper the node runs, when that one is known to be older
+   * than this dashmate; null otherwise.
+   *
+   * The helper's image is pinned to the dashmate that started the node, so it
+   * says which one that was. Only a version known to be older counts. A newer
+   * one is not a node to apply this dashmate over, since the restart would take
+   * it back to older services; one that cannot be read, is built locally or is
+   * not running is left to doctor. A local network is not restarted by
+   * --apply, so nothing is read there. Never throws.
+   *
+   * @param {Config} config
+   * @param {Object} options
+   * @param {Docker} options.docker
+   * @param {DockerCompose} options.dockerCompose
+   * @return {Promise<string|null>}
+   */
+  async readOlderHelperVersion(config, { docker, dockerCompose }) {
+    if (config.get('network') === NETWORK_LOCAL) {
+      return null;
+    }
+
+    const helper = await probeHelperRestarted(config, { dockerCompose, docker });
+
+    if (helper.reason !== ACTIVATION_REASON.HELPER_IMAGE_MISMATCH) {
+      return null;
+    }
+
+    const running = readHelperImageVersion(helper.runningImage);
+
+    if (running === null || semver.valid(DASHMATE_VERSION) === null
+      || !semver.lt(running, DASHMATE_VERSION)) {
+      return null;
+    }
+
+    return running;
+  }
+
+  /**
    * Say that the node still runs services an earlier dashmate started, when
    * this run does not apply the update.
    *
@@ -743,40 +802,23 @@ export default class UpdateCommand extends ConfigBaseCommand {
    * which this one has, on reading it. Nothing else here says so: the renewal
    * record describes a failed attempt only until a certificate overtakes it.
    * The running helper's own image is what is read, so a certificate repaired
-   * by hand cannot hide it.
-   *
-   * Only a helper whose version is known to be older is reported. A newer one
-   * is not a node to apply this dashmate over, since the restart would take it
-   * back to older services; one that cannot be read, is built locally or is not
-   * running is left to doctor. Nothing here fails the update.
+   * by hand cannot hide it. Nothing here fails the update.
    *
    * @param {Config} config
    * @param {Object} options
-   * @param {Docker} options.docker
    * @param {DockerCompose} options.dockerCompose
    * @param {getConfigProfiles} options.getConfigProfiles
    * @param {boolean} options.isGated - the certificate is enforced on this node
    * @param {boolean} options.isCertificateUnresolved
+   * @param {function(): Promise<string|null>} options.readOlderHelper
    * @return {Promise<void>}
    */
   async reportOutdatedHelper(config, {
-    docker, dockerCompose, getConfigProfiles, isGated, isCertificateUnresolved,
+    dockerCompose, getConfigProfiles, isGated, isCertificateUnresolved, readOlderHelper,
   }) {
-    // A local network is not restarted by --apply, so there is nothing to offer.
-    if (config.get('network') === NETWORK_LOCAL) {
-      return;
-    }
+    const running = await readOlderHelper();
 
-    const helper = await probeHelperRestarted(config, { dockerCompose, docker });
-
-    if (helper.reason !== ACTIVATION_REASON.HELPER_IMAGE_MISMATCH) {
-      return;
-    }
-
-    const running = readHelperImageVersion(helper.runningImage);
-
-    if (running === null || semver.valid(DASHMATE_VERSION) === null
-      || !semver.lt(running, DASHMATE_VERSION)) {
+    if (running === null) {
       return;
     }
 
@@ -803,23 +845,24 @@ export default class UpdateCommand extends ConfigBaseCommand {
       isCertificateUnresolved ? 'the certificate above is repaired' : null,
     ].filter(Boolean);
     const once = waitsFor.length > 0 ? `Once ${waitsFor.join(' and ')}, ` : '';
-    const applyCommand = `    ${formatApplyCommand(config.getName())}`;
+    const lead = (verb) => (once ? `${once}${verb}` : `${verb[0].toUpperCase()}${verb.slice(1)}`);
 
     // The update restart refuses a node with a stopped service, so a gateway
-    // down beside a running Core is started first. Read only now, once there is
-    // something to apply.
-    const gatewayStart = config.get('platform.enable') === true
-      ? renderGatewayStartCommand(
+    // down beside a running Core is brought back by restarting the whole node
+    // instead - which also runs Core on this dashmate, where starting Platform
+    // alone would not. Read only now, once there is something to apply.
+    const isGatewayStopped = config.get('platform.enable') === true
+      && renderGatewayStartCommand(
         config,
         await readNodeState(config, { dockerCompose, getConfigProfiles }),
-      )
-      : null;
+      ) !== null;
 
-    const steps = gatewayStart === null
-      ? `${once ? `${once}apply` : 'Apply'} the update with a DKG-safe restart:\n${applyCommand}`
-      : `${once ? `${once}start` : 'Start'} the gateway first, since the restart refuses a node whose`
-        + ` gateway is stopped:\n    ${gatewayStart}\n`
-        + `Then apply the update with a DKG-safe restart:\n${applyCommand}`;
+    const steps = isGatewayStopped
+      ? `${lead('restart')} the whole node instead: \`${APPLY_COMMAND}\` refuses a node whose gateway`
+        + ' is stopped, and a full restart brings the gateway back and runs Core and Platform on'
+        + ` dashmate ${DASHMATE_VERSION} together:\n    ${renderNodeRestartCommand(config)}`
+      : `${lead('apply')} the update with a DKG-safe restart:`
+        + `\n    ${formatApplyCommand(config.getName())}`;
 
     process.stderr.write(`Node ${config.getName()} still runs services started by dashmate`
       + ` ${running}${state}. ${steps}\n\n`);
@@ -832,24 +875,37 @@ export default class UpdateCommand extends ConfigBaseCommand {
    * It never received the signal to load the certificate, and beside a
    * running Core neither `dashmate start` nor the certificate brings it back.
    * A stopped node is left alone: the documented upgrade starts it afterwards.
+   * With the helper still on an earlier dashmate, the whole node is restarted
+   * instead of Platform alone, so Core is not left on the earlier one.
    *
    * @param {Config} config
    * @param {Object} options
    * @param {DockerCompose} options.dockerCompose
    * @param {getConfigProfiles} options.getConfigProfiles
+   * @param {function(): Promise<string|null>} options.readOlderHelper
    * @return {Promise<void>}
    */
-  async reportStoppedGateway(config, { dockerCompose, getConfigProfiles }) {
+  async reportStoppedGateway(config, { dockerCompose, getConfigProfiles, readOlderHelper }) {
     const gatewayStart = renderGatewayStartCommand(
       config,
       await readNodeState(config, { dockerCompose, getConfigProfiles }),
     );
 
-    if (gatewayStart !== null) {
-      process.stderr.write('The new certificate was installed, but the gateway is stopped while'
-        + ' Core runs, so it is not serving the new certificate. Start it:'
-        + `\n    ${gatewayStart}\n\n`);
+    if (gatewayStart === null) {
+      return;
     }
+
+    const running = await readOlderHelper();
+
+    const start = running === null
+      ? `Start it:\n    ${gatewayStart}`
+      : `The node also still runs services started by dashmate ${running}, and starting`
+        + ' Platform alone would leave Core on them - restart the whole node, which starts the'
+        + ` gateway and runs every service on dashmate ${DASHMATE_VERSION}:`
+        + `\n    ${renderNodeRestartCommand(config)}`;
+
+    process.stderr.write('The new certificate was installed, but the gateway is stopped while'
+      + ` Core runs, so it is not serving the new certificate. ${start}\n\n`);
   }
 
   async updateNodeSoftware(config, {
@@ -1051,11 +1107,22 @@ export default class UpdateCommand extends ConfigBaseCommand {
     // certificate and the wire: not when the run failed, a pull included,
     // whose own report comes first. An apply says it only if its restart did
     // not happen - the restart starts the gateway anyway.
+    // Both notices below ask which dashmate the running helper came from, so
+    // it is read at most once per run - and only when one of them needs it.
+    let olderHelperVersion;
+    const readOlderHelper = () => {
+      olderHelperVersion ??= this.readOlderHelperVersion(config, { docker, dockerCompose });
+
+      return olderHelperVersion;
+    };
+
     const isStoppedGatewayReportable = context.isGatewayReloadSkipped === true
       && !unresolved && !unexpected && !this.hasPullFailed();
 
-    if (isStoppedGatewayReportable && !apply) {
-      await this.reportStoppedGateway(config, { dockerCompose, getConfigProfiles });
+    // Without an apply, a helper on an earlier dashmate is reported below with
+    // the restart that brings the gateway back too, so it is not said twice.
+    if (isStoppedGatewayReportable && !apply && await readOlderHelper() === null) {
+      await this.reportStoppedGateway(config, { dockerCompose, getConfigProfiles, readOlderHelper });
     }
 
     // A lost lock, a failed reload or a programming error is a real failure and
@@ -1124,7 +1191,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
         // re-check before the restart found broken, whose report comes first.
         if (isStoppedGatewayReportable && this.appliedNode?.state !== 'restarted'
           && preStopCertificate?.status !== CERTIFICATE_STATUS.INVALID) {
-          await this.reportStoppedGateway(config, { dockerCompose, getConfigProfiles });
+          await this.reportStoppedGateway(config, { dockerCompose, getConfigProfiles, readOlderHelper });
         }
       }
       const certificateFailed = preStopCertificate
@@ -1139,11 +1206,11 @@ export default class UpdateCommand extends ConfigBaseCommand {
     // Before either failure is raised, so a muted certificate error cannot
     // swallow it.
     await this.reportOutdatedHelper(config, {
-      docker,
       dockerCompose,
       getConfigProfiles,
       isGated,
       isCertificateUnresolved: unresolved !== undefined,
+      readOlderHelper,
     });
 
     // A pull that fetched nothing is what this command exists to do, so it

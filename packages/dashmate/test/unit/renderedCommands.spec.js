@@ -92,7 +92,9 @@ const RESTART_ADVICE_ALLOWED = {
     'a certificate was installed for a gateway stopped while Core and other Platform services '
     + 'run - `dashmate start` refuses while Core runs, the install signals only a running gateway, '
     + 'and the update restart refuses a node with a stopped service, so restarting Platform is the '
-    + 'only command that brings the gateway back',
+    + 'only command that brings the gateway back; and when the helper still runs an earlier '
+    + 'dashmate, the whole node is restarted instead, because restarting Platform alone would '
+    + 'recreate the profile-less helper on this dashmate and leave Core on the earlier one',
   'src/commands/ssl/obtain.js':
     'the pair just obtained is on disk, and the running gateway cannot load it: the obtain wrote '
     + 'the bundle as a new file, or the gateway still serves another certificate after the '

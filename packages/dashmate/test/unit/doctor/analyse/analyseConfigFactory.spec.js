@@ -430,6 +430,51 @@ describe('analyseConfigFactory', () => {
       });
     });
 
+    // The gateway serves an expired certificate, and a newer one has been
+    // saved and checked but not yet loaded. Loading it is the repair, as the
+    // renewal-aware analyser in the same report says - so this one must not
+    // print a request beside it, even when the saved one is itself close to
+    // expiry.
+    describe('a working replacement saved and waiting to be loaded', () => {
+      const HOUR_MS = 60 * 60 * 1000;
+
+      const servedExpired = (overrides = {}) => samples.setServiceInfo('gateway', 'servedCertificate', {
+        state: 'served',
+        port: 443,
+        identityVerified: true,
+        certificate: { fingerprint256: 'AA:BB', validTo: new Date(Date.now() - HOUR_MS).toUTCString() },
+        matchesOnDisk: false,
+        onDisk: { fingerprint256: 'CC:DD', validTo: new Date(Date.now() + 36 * HOUR_MS).toUTCString() },
+        ...overrides,
+      });
+
+      beforeEach(() => {
+        samples.setServiceInfo('gateway', 'installedCertificate', {
+          status: 'CHECKS_PASSED',
+          fingerprint256: 'CC:DD',
+          validFrom: new Date(Date.now() - 4 * 24 * HOUR_MS).toISOString(),
+        });
+      });
+
+      it('should not print a request beside the certificate waiting to be loaded', () => {
+        servedExpired();
+
+        const [problem] = analyseWithRecord(helperOutdated);
+
+        expect(problem.getSolution()).to.not.contain('ssl obtain');
+      });
+
+      // The control: with nothing saved to load, the broken certificate is
+      // replaced by a request.
+      it('should still print the request when nothing is saved to load', () => {
+        servedExpired({ onDisk: undefined });
+
+        const [problem] = analyseWithRecord(helperOutdated);
+
+        expect(problem.getSolution()).to.contain('ssl obtain');
+      });
+    });
+
     it('should still print it when nothing forbids one', () => {
       const [problem] = analyseWithRecord({ state: 'ABSENT' });
 
