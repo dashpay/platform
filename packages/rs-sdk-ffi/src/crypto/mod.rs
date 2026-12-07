@@ -2,11 +2,51 @@
 
 use crate::types::{FFINetwork, Network};
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult};
-use dash_sdk::dpp::identity::KeyType;
+use dash_sdk::dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
+use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+use dash_sdk::dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dash_sdk::dpp::ProtocolError;
 use simple_signer::private_key_from_text;
 use std::ffi::{c_char, CStr};
 use zeroize::Zeroizing;
+
+/// The private key bytes in `private_key_hex`, wiped when dropped.
+fn decode_private_key(private_key_hex: &str) -> Result<Zeroizing<Vec<u8>>, DashSDKError> {
+    hex::decode(private_key_hex)
+        .map(Zeroizing::new)
+        .map_err(|e| {
+            DashSDKError::new(
+                DashSDKErrorCode::InvalidParameter,
+                format!("Invalid private key hex: {}", e),
+            )
+        })
+}
+
+/// The key type whose byte is `key_type`.
+fn decode_key_type(key_type: u8) -> Result<KeyType, DashSDKError> {
+    KeyType::try_from(key_type).map_err(|_| {
+        DashSDKError::new(
+            DashSDKErrorCode::InvalidParameter,
+            format!("Invalid key type: {}", key_type),
+        )
+    })
+}
+
+/// dpp's refusal of a private key, with a code: a private key of the wrong size is dpp's
+/// verdict, in dpp's words, and only gets the code of a bad argument; any other failure is
+/// `CryptoError`, its message prefixed with `context`.
+fn private_key_error(error: ProtocolError, context: &str) -> DashSDKError {
+    match error {
+        ProtocolError::PrivateKeySizeError { .. }
+        | ProtocolError::PrivateKeyWrongSizeError { .. } => {
+            DashSDKError::new(DashSDKErrorCode::InvalidParameter, error.to_string())
+        }
+        error => DashSDKError::new(
+            DashSDKErrorCode::CryptoError,
+            format!("{}: {}", context, error),
+        ),
+    }
+}
 
 /// The public key data DPP derives from the private key in `private_key_hex` for `key_type`.
 ///
@@ -20,47 +60,62 @@ fn derive_public_key_data(
     key_type: u8,
     network: FFINetwork,
 ) -> Result<Vec<u8>, DashSDKError> {
-    let private_key_bytes = Zeroizing::new(hex::decode(private_key_hex).map_err(|e| {
-        DashSDKError::new(
-            DashSDKErrorCode::InvalidParameter,
-            format!("Invalid private key hex: {}", e),
-        )
-    })?);
-
-    let key_type = KeyType::try_from(key_type).map_err(|_| {
-        DashSDKError::new(
-            DashSDKErrorCode::InvalidParameter,
-            format!("Invalid key type: {}", key_type),
-        )
-    })?;
-
+    let private_key_bytes = decode_private_key(private_key_hex)?;
+    let key_type = decode_key_type(key_type)?;
     let network: Network = network.into();
     key_type
         .public_key_data_from_private_key_slice(&private_key_bytes, network)
-        .map_err(|e| match e {
-            // A private key of the wrong size is dpp's verdict, in dpp's words; here it only
-            // gets the code of a bad argument.
-            ProtocolError::PrivateKeySizeError { .. }
-            | ProtocolError::PrivateKeyWrongSizeError { .. } => {
-                DashSDKError::new(DashSDKErrorCode::InvalidParameter, e.to_string())
-            }
-            e => DashSDKError::new(
-                DashSDKErrorCode::CryptoError,
-                format!("Failed to derive public key: {}", e),
-            ),
-        })
+        .map_err(|e| private_key_error(e, "Failed to derive public key"))
+}
+
+/// Whether the private key in `private_key_hex` is the private key of the identity key of
+/// `key_type` whose data is `public_key_hex`: dpp's ownership check
+/// (`IdentityPublicKey::validate_private_key_slice`), asked of a key holding that data. This
+/// decodes the arguments and gives dpp's error a code, as [`derive_public_key_data`] does.
+fn private_key_matches_public_key_data(
+    private_key_hex: &str,
+    public_key_hex: &str,
+    key_type: u8,
+    network: FFINetwork,
+) -> Result<bool, DashSDKError> {
+    let private_key_bytes = decode_private_key(private_key_hex)?;
+    let key_type = decode_key_type(key_type)?;
+    let public_key_data = hex::decode(public_key_hex).map_err(|e| {
+        DashSDKError::new(
+            DashSDKErrorCode::InvalidParameter,
+            format!("Invalid public key hex: {}", e),
+        )
+    })?;
+    // Only the key type and data are read by the check; the rest is any valid key's.
+    let key: IdentityPublicKey = IdentityPublicKeyV0 {
+        id: 0,
+        purpose: Purpose::AUTHENTICATION,
+        security_level: SecurityLevel::MASTER,
+        contract_bounds: None,
+        key_type,
+        read_only: false,
+        data: public_key_data.into(),
+        disabled_at: None,
+    }
+    .into();
+    let network: Network = network.into();
+    key.validate_private_key_slice(&private_key_bytes, network)
+        .map_err(|e| private_key_error(e, "Failed to check private key"))
 }
 
 /// Validate that a private key corresponds to a public key.
 ///
-/// The public key is derived by DPP's `KeyType::public_key_data_from_private_key_slice`: for
-/// `ML_KEM_768` and `ML_KEM_1024` the private key is the 64 byte FIPS 203 seed and the public
-/// key its encapsulation key, for `ECDSA_P384` the 48 byte scalar and the compressed point, for
-/// `ML_DSA_65_ECDSA_P384` the 80 byte seed and scalar and the composite key, for every other
-/// key type the private key is 32 bytes.
+/// The decision is DPP's ownership check (`IdentityPublicKey::validate_private_key_slice`), the
+/// one the wallet's discovery and signer bindings use. For `ML_KEM_768` and `ML_KEM_1024` the
+/// private key is the 64 byte FIPS 203 seed and the public key its encapsulation key, for
+/// `ECDSA_P384` the 48 byte scalar and the compressed point, for `ML_DSA_65_ECDSA_P384` the 80
+/// byte seed and scalar and the composite key, for every other key type the private key is 32
+/// bytes. An `ECDSA_SECP256K1` public key is matched by its point, compressed (33 bytes) or
+/// uncompressed (65 bytes); an `ECDSA_HASH160` one by the hash of the compressed point.
 ///
-/// Returns the string "true" when the derived public key equals `public_key_hex` and "false"
-/// otherwise. A private key of the wrong size for its key type is an `InvalidParameter` error.
+/// Returns the string "true" when the private key is the public key's and "false" otherwise
+/// (also for a private key that is no valid key of its type). A private key of the wrong size
+/// for its key type is an `InvalidParameter` error.
 ///
 /// # Safety
 /// - `private_key_hex` and `public_key_hex` must be valid, non-null pointers to NUL-terminated C strings that
@@ -103,24 +158,15 @@ pub unsafe extern "C" fn dash_sdk_validate_private_key_for_public_key(
         }
     };
 
-    let derived_public_key_data = match derive_public_key_data(private_key_str, key_type, network) {
-        Ok(data) => data,
+    let is_valid = match private_key_matches_public_key_data(
+        private_key_str,
+        public_key_str,
+        key_type,
+        network,
+    ) {
+        Ok(is_valid) => is_valid,
         Err(error) => return DashSDKResult::error(error),
     };
-
-    // Decode the expected public key
-    let expected_public_key_bytes = match hex::decode(public_key_str) {
-        Ok(bytes) => bytes,
-        Err(e) => {
-            return DashSDKResult::error(DashSDKError::new(
-                DashSDKErrorCode::InvalidParameter,
-                format!("Invalid public key hex: {}", e),
-            ))
-        }
-    };
-
-    // Compare
-    let is_valid = derived_public_key_data == expected_public_key_bytes;
 
     // Return boolean as a string
     let result_str = if is_valid { "true" } else { "false" };
@@ -478,6 +524,54 @@ mod tests {
                 DashSDKErrorCode::InvalidParameter,
                 "Private key wrong size: expected 32, got 64".to_string()
             ))
+        );
+    }
+
+    /// An `ECDSA_SECP256K1` key Platform holds uncompressed (65 bytes) is matched by its point,
+    /// as dpp's ownership check and the signer match it; the uncompressed key of another point
+    /// is not. A secp256k1 scalar of zero is no key's private key.
+    #[test]
+    fn should_match_an_uncompressed_ecdsa_key_by_its_point() {
+        use dash_sdk::dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
+
+        let point = |secret: &[u8; 32]| {
+            EcdsaSecretKey::from_bytes(secret)
+                .expect("a valid scalar")
+                .public_key()
+        };
+        let secret = [2u8; 32];
+        let uncompressed = point(&secret).to_uncompressed();
+        assert_eq!(
+            validate(&secret, &uncompressed, KeyType::ECDSA_SECP256K1),
+            Ok("true".to_string())
+        );
+        assert_eq!(
+            validate(
+                &secret,
+                &point(&secret).to_compressed(),
+                KeyType::ECDSA_SECP256K1
+            ),
+            Ok("true".to_string())
+        );
+        assert_eq!(
+            validate(
+                &secret,
+                &point(&[3u8; 32]).to_uncompressed(),
+                KeyType::ECDSA_SECP256K1
+            ),
+            Ok("false".to_string())
+        );
+        assert_eq!(
+            validate(&[0u8; 32], &uncompressed, KeyType::ECDSA_SECP256K1),
+            Ok("false".to_string())
+        );
+        // An ECDSA_HASH160 key is matched by the hash of the compressed point, as before.
+        let hash = KeyType::ECDSA_HASH160
+            .public_key_data_from_private_key_data(&secret, Network::Testnet)
+            .expect("a key hash");
+        assert_eq!(
+            validate(&secret, &hash, KeyType::ECDSA_HASH160),
+            Ok("true".to_string())
         );
     }
 

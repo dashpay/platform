@@ -6,9 +6,11 @@
 use dash_sdk::platform::dashpay::{
     recipient_key_purpose_is_acceptable_on_receive, sender_key_purpose_is_acceptable_on_receive,
 };
+use dpp::dashcore::crypto::ecdsa::EcdsaPublicKey;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{Identity, KeyType};
+use dpp::util::hash::ripemd160_sha256;
 
 /// Result of validating a contact request before it is sent.
 #[derive(Debug, Clone)]
@@ -369,26 +371,28 @@ pub(crate) fn validate_recipient_key(
 ///
 /// - **33 bytes** → the on-chain key is an `ECDSA_SECP256K1` key whose `data`
 ///   is the compressed pubkey; binds iff the two byte strings are equal.
+/// - **65 bytes** → the on-chain key is an `ECDSA_SECP256K1` key whose `data`
+///   is the uncompressed pubkey (Platform accepts both encodings of a point);
+///   binds iff it is the uncompressed encoding of the derived point.
 /// - **20 bytes** → the on-chain key is an `ECDSA_HASH160` key whose `data` is
 ///   `ripemd160_sha256` of the compressed pubkey; binds iff that hash equals
 ///   the expected bytes.
 /// - **any other length** → fails closed (`false`), never binds.
 ///
-/// This is byte-for-byte the same decision
-/// `IdentityPublicKey::validate_private_key_bytes` makes from the secret
-/// scalar: for `ECDSA_SECP256K1` it compares `data` to the compressed pubkey,
-/// and for `ECDSA_HASH160` it compares `data` to `ripemd160_sha256` of that
-/// same compressed pubkey (`identity_public_key/v0/methods/mod.rs`). Length is
-/// the wire discriminator here because the caller (the FFI resolver-signing
+/// This is the same decision `IdentityPublicKey::validate_private_key_bytes`
+/// makes from the secret scalar: an `ECDSA_SECP256K1` key matched by its point
+/// in either encoding, an `ECDSA_HASH160` key by `ripemd160_sha256` of the
+/// compressed pubkey (`identity_public_key/v0/methods/mod.rs`). Length is the
+/// wire discriminator here because the caller (the FFI resolver-signing
 /// binding, `sign_with_mnemonic_resolver.rs`) holds raw expected bytes rather
-/// than a typed `IdentityPublicKey`; the 33/20 split is exactly the ECDSA
-/// arms' two representations, so the policies stay aligned. The
-/// `pubkey_reproduces` / `validate_private_key_bytes` equivalence is pinned in
-/// `discovery.rs::pubkey_verify_matches_scalar_verify_for_every_key`.
+/// than a typed `IdentityPublicKey`; the 33/65/20 split is exactly the ECDSA
+/// arms' three representations, so the policies stay aligned. The equivalence
+/// is pinned by `binding_matches_validate_private_key_bytes_for_every_ecdsa_encoding`.
 pub fn pubkey_binds_expected_key_data(derived_pubkey: &[u8; 33], expected_key_data: &[u8]) -> bool {
-    use dpp::util::hash::ripemd160_sha256;
     match expected_key_data.len() {
         33 => derived_pubkey.as_slice() == expected_key_data,
+        65 => EcdsaPublicKey::from_bytes(derived_pubkey)
+            .is_ok_and(|point| point.to_uncompressed().as_slice() == expected_key_data),
         20 => ripemd160_sha256(derived_pubkey.as_slice()).as_slice() == expected_key_data,
         _ => false,
     }
@@ -890,24 +894,50 @@ mod tests {
         assert!(!pubkey_binds_expected_key_data(&pubkey, &wrong));
     }
 
-    /// An expected length that is neither 33 nor 20 must fail closed — never
-    /// silently bind (guards a caller passing a 32-byte scalar or a 65-byte
-    /// uncompressed key by mistake).
+    /// An expected length that is none of 33, 65 and 20 must fail closed —
+    /// never silently bind (guards a caller passing a 32-byte scalar by
+    /// mistake).
     #[test]
     fn malformed_expected_length_fails_closed() {
         let (_scalar, pubkey) = fixed_scalar_and_compressed_pubkey();
         assert!(!pubkey_binds_expected_key_data(&pubkey, &[0x02u8; 32]));
-        assert!(!pubkey_binds_expected_key_data(&pubkey, &[0x02u8; 65]));
+        assert!(!pubkey_binds_expected_key_data(&pubkey, &[0x02u8; 64]));
         assert!(!pubkey_binds_expected_key_data(&pubkey, &[]));
     }
 
-    /// The pubkey-only binding decision is byte-for-byte identical to
-    /// `IdentityPublicKey::validate_private_key_bytes` (which decides from the
-    /// secret scalar) for both ECDSA representations — the guarantee that the
-    /// FFI sign-time binding cannot drift from the discovery-time ownership
-    /// decision. Mirrors `discovery.rs::pubkey_verify_matches_scalar_verify_*`.
+    /// A 65-byte expected key is an `ECDSA_SECP256K1` key held uncompressed:
+    /// it binds when it is the uncompressed encoding of the derived point, and
+    /// not when it is another point's or no point's encoding.
     #[test]
-    fn binding_matches_validate_private_key_bytes_for_both_ecdsa_types() {
+    fn binds_the_uncompressed_encoding_of_the_derived_point_only() {
+        let (_scalar, pubkey) = fixed_scalar_and_compressed_pubkey();
+        let point = EcdsaPublicKey::from_bytes(&pubkey).expect("a compressed key");
+        assert!(pubkey_binds_expected_key_data(
+            &pubkey,
+            &point.to_uncompressed()
+        ));
+
+        let mut other_scalar = [0u8; 32];
+        other_scalar[31] = 8;
+        let other = dpp::dashcore::crypto::ecdsa::EcdsaSecretKey::from_bytes(&other_scalar)
+            .expect("in-range scalar")
+            .public_key();
+        assert!(!pubkey_binds_expected_key_data(
+            &pubkey,
+            &other.to_uncompressed()
+        ));
+        assert!(!pubkey_binds_expected_key_data(&pubkey, &[0x04u8; 65]));
+    }
+
+    /// The pubkey-only binding decision is the decision
+    /// `IdentityPublicKey::validate_private_key_bytes` makes from the secret
+    /// scalar, for every ECDSA representation (a compressed and an
+    /// uncompressed `ECDSA_SECP256K1` key, an `ECDSA_HASH160` key), for the
+    /// key's own scalar and for another one — the guarantee that the FFI
+    /// sign-time binding cannot drift from the discovery-time ownership
+    /// decision.
+    #[test]
+    fn binding_matches_validate_private_key_bytes_for_every_ecdsa_encoding() {
         use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
         use dpp::util::hash::ripemd160_sha256;
 
@@ -937,19 +967,47 @@ mod tests {
             disabled_at: None,
         });
 
-        for key in [&secp_key, &hash160_key] {
+        // ECDSA_SECP256K1 held uncompressed: on-chain data = the 65-byte
+        // uncompressed encoding of the same point.
+        let mut uncompressed_key = secp_key.clone();
+        uncompressed_key.set_data(dpp::platform_value::BinaryData::new(
+            EcdsaPublicKey::from_bytes(&pubkey)
+                .expect("a compressed key")
+                .to_uncompressed()
+                .to_vec(),
+        ));
+
+        let mut other_scalar = [0u8; 32];
+        other_scalar[31] = 8;
+        let other_pubkey = dpp::dashcore::crypto::ecdsa::EcdsaSecretKey::from_bytes(&other_scalar)
+            .expect("in-range scalar")
+            .public_key()
+            .to_compressed();
+
+        for key in [&secp_key, &uncompressed_key, &hash160_key] {
             let expected = key.data().as_slice();
-            let scalar_decision = key
-                .validate_private_key_bytes(&scalar, network)
-                .unwrap_or(false);
-            let pubkey_decision = pubkey_binds_expected_key_data(&pubkey, expected);
-            assert_eq!(
-                scalar_decision,
-                pubkey_decision,
-                "pubkey-binding diverged from validate_private_key_bytes for {:?}",
-                key.key_type()
-            );
-            assert!(pubkey_decision, "the correct key must bind");
+            for (scalar, pubkey, owns) in
+                [(scalar, pubkey, true), (other_scalar, other_pubkey, false)]
+            {
+                let scalar_decision = key
+                    .validate_private_key_bytes(&scalar, network)
+                    .unwrap_or(false);
+                let pubkey_decision = pubkey_binds_expected_key_data(&pubkey, expected);
+                assert_eq!(
+                    scalar_decision,
+                    pubkey_decision,
+                    "pubkey-binding diverged from validate_private_key_bytes for {:?} of {} bytes",
+                    key.key_type(),
+                    expected.len()
+                );
+                assert_eq!(
+                    pubkey_decision,
+                    owns,
+                    "{:?} of {} bytes",
+                    key.key_type(),
+                    expected.len()
+                );
+            }
         }
     }
 }

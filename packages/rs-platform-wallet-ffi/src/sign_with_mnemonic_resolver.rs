@@ -123,9 +123,10 @@ pub unsafe extern "C" fn dash_sdk_resolver_supports_key_type(key_type: u8) -> bo
 /// [`SIGN_WITH_RESOLVER_ERR_UNSUPPORTED_KEY_TYPE`].
 ///
 /// When `expected_key_data` is non-null it binds the derived key to a
-/// known on-chain key BEFORE signing: the derived compressed public key
-/// (or, for a 20-byte `expected_key_data_len`, its `ripemd160_sha256`
-/// hash) must equal the supplied bytes, else
+/// known on-chain key BEFORE signing: the supplied bytes must be the derived
+/// public key, compressed (33 bytes) or uncompressed (65 bytes), or, for a
+/// 20-byte `expected_key_data_len`, the `ripemd160_sha256` hash of the
+/// compressed key, else
 /// [`SIGN_WITH_RESOLVER_ERR_PUBKEY_MISMATCH`] and no signature is
 /// produced. Pass null / `0` to skip the check (e.g. the address path,
 /// whose key is already bound by its own derivation).
@@ -145,7 +146,8 @@ pub unsafe extern "C" fn dash_sdk_resolver_supports_key_type(key_type: u8) -> bo
 ///   only if `data_len == 0`).
 /// - `expected_key_data`, when non-null, must point at
 ///   `expected_key_data_len` readable bytes (33 for a compressed
-///   pubkey, 20 for its hash).
+///   pubkey, 65 for an uncompressed one, 20 for the hash of the compressed
+///   one).
 /// - `out_signature` must point at `out_signature_capacity`
 ///   writable bytes; `out_signature_len` and `out_error` must be
 ///   writable.
@@ -282,23 +284,24 @@ pub unsafe extern "C" fn dash_sdk_sign_with_mnemonic_resolver_and_path(
     // ---- Bind the derived key to the expected on-chain key -------------------
     // Reject before signing if the key derived here doesn't reproduce the
     // caller's known key, so a stale/wrong path or a mis-mapped mnemonic can
-    // never yield a valid signature under the wrong key. The 33-vs-20-byte
-    // binding policy lives in `platform_wallet::pubkey_binds_expected_key_data`
-    // so it stays byte-for-byte aligned with the discovery-time
-    // `validate_private_key_bytes` decision (33-byte expected = compressed
-    // pubkey equality; 20-byte expected = `ripemd160_sha256` of it).
+    // never yield a valid signature under the wrong key. The binding policy
+    // lives in `platform_wallet::pubkey_binds_expected_key_data` so it stays
+    // aligned with the discovery-time `validate_private_key_bytes` decision
+    // (33- or 65-byte expected = the derived point, compressed or
+    // uncompressed; 20-byte expected = `ripemd160_sha256` of the compressed
+    // pubkey).
     if !expected_key_data.is_null() && expected_key_data_len > 0 {
         let derived_pubkey = key_wallet::bip32::ExtendedPubKey::from_priv(&derived)
             .public_key
             .to_compressed();
-        // Build the expected slice only for the two lengths the binding
-        // policy accepts (33 or 20), never from the caller-supplied
+        // Build the expected slice only for the lengths the binding
+        // policy accepts (33, 65 or 20), never from the caller-supplied
         // `expected_key_data_len` directly: a malformed huge length must not
         // widen the `from_raw_parts` read into UB. Any other length takes the
         // `_` arm and never dereferences — same fail-closed answer the helper
         // gives for unknown lengths.
         let matches = match expected_key_data_len {
-            33 | 20 => {
+            33 | 65 | 20 => {
                 let expected = std::slice::from_raw_parts(expected_key_data, expected_key_data_len);
                 platform_wallet::pubkey_binds_expected_key_data(&derived_pubkey, expected)
             }
@@ -571,6 +574,83 @@ mod tests {
         unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
     }
 
+    /// An `ECDSA_SECP256K1` identity key Platform holds uncompressed (65 bytes)
+    /// binds by its point: the key derived at the path signs for it, as it does
+    /// for the compressed form, and the uncompressed key of another point is
+    /// refused before signing. dpp's ownership check
+    /// (`IdentityPublicKey::validate_private_key_bytes`) and the signer match
+    /// such a key the same way.
+    #[test]
+    fn binding_accepts_an_uncompressed_key_of_the_derived_point() {
+        use dash_sdk::dpp::dashcore::crypto::ecdsa::EcdsaPublicKey;
+        use key_wallet::bip32::ExtendedPubKey;
+
+        let path_str = "m/9'/1'/5'/0'/0'/3'/2'";
+        let mnemonic = parse_mnemonic_any_language(ENGLISH_PHRASE).expect("mnemonic");
+        let seed = mnemonic.to_seed("");
+        let master = ExtendedPrivKey::new_master(Network::Testnet, &*seed).expect("master");
+        let derived = master
+            .derive_priv(&DerivationPath::from_str(path_str).unwrap())
+            .expect("derive");
+        let compressed = ExtendedPubKey::from_priv(&derived)
+            .public_key
+            .to_compressed();
+        let uncompressed = EcdsaPublicKey::from_bytes(&compressed)
+            .expect("a compressed secp256k1 key")
+            .to_uncompressed();
+        // The uncompressed key of another point.
+        let other = master
+            .derive_priv(&DerivationPath::from_str("m/9'/1'/5'/0'/0'/3'/3'").unwrap())
+            .expect("derive");
+        let other_uncompressed = EcdsaPublicKey::from_bytes(
+            &ExtendedPubKey::from_priv(&other).public_key.to_compressed(),
+        )
+        .expect("a compressed secp256k1 key")
+        .to_uncompressed();
+
+        let sign = |expected: &[u8]| {
+            let resolver = make_resolver(english_resolve);
+            let path = CString::new(path_str).unwrap();
+            let wallet_id = [0u8; 32];
+            let data = b"uncompressed identity key";
+            let mut sig_buf = [0u8; 128];
+            let mut sig_len: usize = 0;
+            let mut err: u8 = 0;
+            let rc = unsafe {
+                dash_sdk_sign_with_mnemonic_resolver_and_path(
+                    resolver,
+                    wallet_id.as_ptr(),
+                    path.as_ptr(),
+                    data.as_ptr(),
+                    data.len(),
+                    0, // ECDSA_SECP256K1
+                    FFINetwork::Testnet,
+                    expected.as_ptr(),
+                    expected.len(),
+                    sig_buf.as_mut_ptr(),
+                    sig_buf.len(),
+                    &mut sig_len,
+                    &mut err,
+                )
+            };
+            unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
+            (rc, err, sig_buf[..sig_len].to_vec())
+        };
+
+        let (rc, err, signature) = sign(&uncompressed);
+        assert_eq!((rc, err), (0, SIGN_WITH_RESOLVER_OK));
+        dash_sdk::dpp::dashcore::signer::verify_data_signature(
+            b"uncompressed identity key",
+            &signature,
+            &uncompressed,
+        )
+        .expect("the signature verifies against the uncompressed key");
+
+        let (rc, err, signature) = sign(&other_uncompressed);
+        assert_eq!((rc, err), (-1, SIGN_WITH_RESOLVER_ERR_PUBKEY_MISMATCH));
+        assert!(signature.is_empty(), "no signature for another point");
+    }
+
     /// A `HASH160` identity key (key_type 2) binds by the 20-byte
     /// `ripemd160_sha256` of the derived pubkey and signs via the same
     /// secp256k1 path — proving the resolver covers every wallet-derivable
@@ -623,17 +703,17 @@ mod tests {
         unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
     }
 
-    /// An `expected_key_data` whose length is neither 33 (pubkey) nor 20 (hash)
-    /// hits the `_ => false` arm and fails closed — it must NOT silently skip
-    /// the binding or sign. Guards against a caller passing, e.g., a 32-byte
-    /// scalar or a 65-byte uncompressed key by mistake.
+    /// An `expected_key_data` whose length is none of 33 or 65 (pubkey) and 20
+    /// (hash) hits the `_ => false` arm and fails closed — it must NOT silently
+    /// skip the binding or sign. Guards against a caller passing, e.g., a
+    /// 32-byte scalar by mistake.
     #[test]
     fn binding_rejects_malformed_expected_length() {
         let resolver = make_resolver(english_resolve);
         let path = CString::new("m/9'/1'/5'/0'/0'/3'/2'").unwrap();
         let wallet_id = [0u8; 32];
         let data = b"x";
-        let malformed = [0x02u8; 32]; // 32 bytes — neither 33 nor 20
+        let malformed = [0x02u8; 32]; // 32 bytes — none of 33, 65 and 20
         let mut sig_buf = [0u8; 128];
         let mut sig_len: usize = 0;
         let mut err: u8 = 0;

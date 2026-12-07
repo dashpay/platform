@@ -226,6 +226,26 @@ pub(in crate::identity::identity_public_key) fn validate_private_key_slice_for_k
     }
 }
 
+/// Whether `private_key` is the private key of the `ECDSA_SECP256K1` key whose data is
+/// `key_data`, matched by its point: 33 bytes against the compressed encoding, 65 against the
+/// uncompressed one, any other size never. A private key that is no secp256k1 scalar matches
+/// nothing. The one match for such a key: the ownership checks (`validate_private_key_bytes`,
+/// `validate_private_key_slice`) and the signing check (`IdentityPublicKey::check_private_key`,
+/// `StateTransition::sign`) all ask it.
+pub(in crate::identity::identity_public_key) fn ecdsa_secp256k1_key_matches(
+    key_data: &[u8],
+    private_key: &[u8; 32],
+) -> bool {
+    EcdsaSecretKey::from_bytes(private_key).is_ok_and(|secret_key| {
+        let point = secret_key.public_key();
+        match key_data.len() {
+            33 => point.to_compressed().as_slice() == key_data,
+            65 => point.to_uncompressed().as_slice() == key_data,
+            _ => false,
+        }
+    })
+}
+
 /// Whether `private_key` is the private key of the `ECDSA_HASH160` key whose data is
 /// `key_data`: the hash160 of its compressed public key. A private key that is no secp256k1
 /// scalar matches nothing. The one match for such a key: wallet discovery
@@ -249,15 +269,10 @@ pub(in crate::identity::identity_public_key) fn validate_private_key_bytes_for_k
     _network: Network,
 ) -> Result<bool, ProtocolError> {
     match key_type {
-        KeyType::ECDSA_SECP256K1 => {
-            let secret_key = match EcdsaSecretKey::from_bytes(private_key_bytes) {
-                Ok(secret_key) => secret_key,
-                Err(_) => return Ok(false),
-            };
-            let public_key = secret_key.public_key();
-
-            Ok(public_key.to_compressed().as_slice() == data.as_slice())
-        }
+        KeyType::ECDSA_SECP256K1 => Ok(ecdsa_secp256k1_key_matches(
+            data.as_slice(),
+            private_key_bytes,
+        )),
         KeyType::BLS12_381 => {
             #[cfg(feature = "bls-signatures")]
             {

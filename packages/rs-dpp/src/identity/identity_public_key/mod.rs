@@ -4,7 +4,9 @@ use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGetter
 #[cfg(feature = "state-transition-signing")]
 use crate::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
 #[cfg(feature = "state-transition-signing")]
-use crate::identity::identity_public_key::v0::methods::ecdsa_hash160_key_matches;
+use crate::identity::identity_public_key::v0::methods::{
+    ecdsa_hash160_key_matches, ecdsa_secp256k1_key_matches,
+};
 use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use crate::identity::identity_public_key::v1::IdentityPublicKeyV1;
 #[cfg(feature = "json-conversion")]
@@ -18,8 +20,6 @@ use crate::state_transition::errors::{
 #[cfg(feature = "state-transition-signing")]
 use crate::util::slh_dsa_sha2_128s;
 use bincode::{Decode, DecodeUntrusted, Encode};
-#[cfg(feature = "state-transition-signing")]
-use dashcore::crypto::ecdsa::EcdsaSecretKey;
 #[cfg(feature = "state-transition-signing")]
 use dashcore::Network;
 use derive_more::From;
@@ -202,26 +202,19 @@ fn ecdsa_private_key_bytes(private_key: &[u8]) -> Result<&[u8; 32], ProtocolErro
 }
 
 /// Whether `private_key` is the private key of the `ECDSA_SECP256K1` key whose data is
-/// `key_data`, matched by its point: 33 bytes against the compressed encoding, 65 against the
-/// uncompressed one, any other size never. A private key that is not 32 bytes is
-/// `PrivateKeySizeError`; one that is no secp256k1 scalar matches nothing. The one check
+/// `key_data`. A private key that is not 32 bytes is `PrivateKeySizeError`. The match itself,
+/// by the key's point, is `v0::methods::ecdsa_secp256k1_key_matches`, the one the ownership
+/// checks (`validate_private_key_bytes`, `validate_private_key_slice`) use too. The one check
 /// [`IdentityPublicKey::check_private_key`] and `StateTransition::sign` make for such a key.
 #[cfg(feature = "state-transition-signing")]
 pub(crate) fn ecdsa_secp256k1_private_key_matches(
     key_data: &[u8],
     private_key: &[u8],
 ) -> Result<bool, ProtocolError> {
-    let private_key = ecdsa_private_key_bytes(private_key)?;
-    Ok(
-        EcdsaSecretKey::from_bytes(private_key).is_ok_and(|secret_key| {
-            let point = secret_key.public_key();
-            match key_data.len() {
-                33 => point.to_compressed().as_slice() == key_data,
-                65 => point.to_uncompressed().as_slice() == key_data,
-                _ => false,
-            }
-        }),
-    )
+    Ok(ecdsa_secp256k1_key_matches(
+        key_data,
+        ecdsa_private_key_bytes(private_key)?,
+    ))
 }
 
 /// Whether `private_key` is the private key of the `ECDSA_HASH160` key whose data is
@@ -307,11 +300,9 @@ impl IdentityPublicKey {
     /// A key type no private key signs for is refused with `InvalidIdentityPublicKeyTypeError`
     /// before the private key is read; a private key that is not this key's with
     /// `InvalidSignaturePublicKeyError`. An `ECDSA_SECP256K1` key is matched by its point, so a
-    /// key held uncompressed (65 bytes) matches as one held compressed (33 bytes).
-    /// `validate_private_key_bytes` and `validate_private_key_slice` answer `false` for the same
-    /// 65-byte key: they compare the compressed encoding, which wallet discovery and the
-    /// mnemonic resolver's binding rely on (#6553 changes them together). `network` is passed to
-    /// the check of the other key types and does not change its answer.
+    /// key held uncompressed (65 bytes) matches as one held compressed (33 bytes), as
+    /// `validate_private_key_bytes` and `validate_private_key_slice` match it. `network` is
+    /// passed to the check of the other key types and does not change its answer.
     #[cfg(feature = "state-transition-signing")]
     pub fn check_private_key(
         &self,
@@ -1011,16 +1002,33 @@ mod sign_with_private_key_tests {
                 Err(ProtocolError::InvalidSignaturePublicKeyError(_))
             ));
         }
-        // The ownership check compares the compressed encoding only: wallet discovery and the
-        // mnemonic resolver's binding rely on it, and #6553 changes them together.
-        assert!(matches!(
-            compressed.validate_private_key_slice(&private_key, Network::Testnet),
-            Ok(true)
-        ));
-        assert!(matches!(
-            uncompressed.validate_private_key_slice(&private_key, Network::Testnet),
-            Ok(false)
-        ));
+        // The ownership checks match the key by its point too, in either form, and refuse the
+        // private key of another point.
+        for key in [&compressed, &uncompressed] {
+            assert!(matches!(
+                key.validate_private_key_slice(&private_key, Network::Testnet),
+                Ok(true)
+            ));
+            assert!(matches!(
+                key.validate_private_key_bytes(&private_key, Network::Testnet),
+                Ok(true)
+            ));
+            assert!(matches!(
+                key.validate_private_key_bytes(&[10u8; 32], Network::Testnet),
+                Ok(false)
+            ));
+        }
+        // Key data of any other size is no point's encoding, so no private key matches it.
+        for data in [
+            point.to_compressed()[1..].to_vec(),
+            point.to_uncompressed()[..64].to_vec(),
+        ] {
+            assert!(matches!(
+                key_of(KeyType::ECDSA_SECP256K1, data)
+                    .validate_private_key_bytes(&private_key, Network::Testnet),
+                Ok(false)
+            ));
+        }
     }
 
     /// A key type that does not sign with a private key is refused before the private key is

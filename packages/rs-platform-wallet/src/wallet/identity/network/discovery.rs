@@ -56,10 +56,12 @@ enum KeyHashSource<'a> {
 /// ECDSA_P384 key's in the P-384 tree. Whether a candidate is the key is
 /// dpp's decision (`IdentityPublicKey::validate_private_key_slice`), the rule
 /// the hosts' derive export checks with too, so a change to it reaches both.
+/// An `ECDSA_SECP256K1` key is matched by its point, so a key another tool
+/// registered uncompressed (65 bytes) at a point the wallet derives is the
+/// wallet's, as the signer and the resolver binding
+/// (`pubkey_binds_expected_key_data`) accept it.
 /// A key that is NOT reproducible from this wallet's seed stays watch-only: a
-/// foreign key, a BLS key (the wallet derives none), or an uncompressed
-/// externally-registered ECDSA key (Platform's signature checks accept
-/// uncompressed keys, but the wallet only ever derives the compressed form).
+/// foreign key or a BLS key (the wallet derives none).
 /// So a non-reproducible key is never handed a (wrong) breadcrumb, the
 /// load-bearing guard that stops the client from materializing and signing
 /// with a key the identity does not authorize on-chain. A key of a type the
@@ -1148,11 +1150,7 @@ mod tests {
 
     /// An on-chain key typed `ECDSA_HASH160` (data = the 20-byte hash of
     /// the pubkey) is matched by its hash: the candidate is the data the
-    /// wallet derives for a key of that type. (Uncompressed 65-byte ECDSA
-    /// keys are deliberately NOT tested: the wallet only ever derives the
-    /// compressed pubkey form, so an uncompressed externally-registered key
-    /// is simply not wallet-derivable and stays watch-only by graceful
-    /// non-match — not because the protocol forbids such keys.)
+    /// wallet derives for a key of that type.
     #[test]
     fn breadcrumb_decisions_matches_hash160_key() {
         use dpp::util::hash::ripemd160_sha256;
@@ -1173,6 +1171,47 @@ mod tests {
             Some((wallet_id, 0, 0)),
             "HASH160 key must verify by hash"
         );
+    }
+
+    /// An `ECDSA_SECP256K1` key registered uncompressed (65 bytes) by another
+    /// tool, at a point the wallet derives, is matched by its point: it gets
+    /// its breadcrumb, as the signer and the resolver binding accept it. The
+    /// uncompressed key of a point the wallet does not derive at the slot stays
+    /// watch-only.
+    #[test]
+    fn breadcrumb_decisions_matches_an_uncompressed_ecdsa_key_by_its_point() {
+        use dpp::dashcore::crypto::ecdsa::EcdsaPublicKey;
+
+        let uncompressed = |compressed: Vec<u8>| {
+            EcdsaPublicKey::from_bytes(&compressed)
+                .expect("a compressed secp256k1 key")
+                .to_uncompressed()
+                .to_vec()
+        };
+        let wallet_id = [0xAB; 32];
+        let identity = identity_with_keys(vec![
+            auth_key(
+                0,
+                KeyType::ECDSA_SECP256K1,
+                uncompressed(derived_key_data(KeyType::ECDSA_SECP256K1, 0, 0)),
+            ),
+            auth_key(
+                1,
+                KeyType::ECDSA_SECP256K1,
+                uncompressed(derived_key_data(KeyType::ECDSA_SECP256K1, 9, 9)),
+            ),
+        ]);
+
+        let decisions = breadcrumb_decisions(
+            &identity,
+            0,
+            wallet_id,
+            Network::Testnet,
+            &seed_candidates(&identity, 0),
+        );
+        let by_id = by_id(&decisions);
+        assert_eq!(by_id[&0].breadcrumb, Some((wallet_id, 0, 0)));
+        assert_eq!(by_id[&1].breadcrumb, None, "another point stays watch-only");
     }
 
     /// The ownership decision made from the derived PUBLIC key data is the
