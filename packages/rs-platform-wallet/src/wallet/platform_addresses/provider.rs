@@ -556,9 +556,17 @@ impl PlatformPaymentAddressProvider {
     }
 
     /// Records, with a height, the addresses a pass that succeeded proved
-    /// absent: each is kept in the seed as a zero row pinned at the scan's
-    /// `checkpoint`, unless the provider held the address before the pass
-    /// (`before`) at a later height, in which case that state stands.
+    /// absent and the provider held a state of before the pass (`before`):
+    /// each is kept in the seed as a zero row pinned at the scan's
+    /// `checkpoint`, unless the state held was from a later height, in
+    /// which case that state stands.
+    ///
+    /// An address the provider held nothing of is left out, as before: a
+    /// scan proves every unused address of the gap pool absent, and a zero
+    /// row for each would be handed to every later pass as a balance the
+    /// wallet holds, and on to hosts in the pass's result. The cost is
+    /// that such an address has no height to refuse an older row with; it
+    /// is the one that was never the wallet's to forget.
     ///
     /// `sync_finished` has dropped these addresses from the seed already.
     /// It is not told the checkpoint, so it can neither pin the absence
@@ -588,13 +596,17 @@ impl PlatformPaymentAddressProvider {
             else {
                 continue;
             };
-            let settled = match before.get(&tag) {
-                Some(held) if held.as_of_height > result.checkpoint_height => *held,
-                _ => AddressFunds {
+            let Some(held) = before.get(&tag) else {
+                continue;
+            };
+            let settled = if held.as_of_height > result.checkpoint_height {
+                *held
+            } else {
+                AddressFunds {
                     balance: 0,
                     nonce: 0,
                     as_of_height: result.checkpoint_height,
-                },
+                }
             };
             account_state.found.insert(address, settled);
         }
@@ -2501,10 +2513,12 @@ mod tests {
         );
     }
 
-    /// A pass that succeeded keeps each address it proved absent as a zero
-    /// row at the scan's checkpoint, and does not let an absence from a
-    /// checkpoint before the state the provider held take that state away.
-    /// An address the pass also found keeps the find.
+    /// A pass that succeeded keeps each address it proved absent, and the
+    /// provider held a state of, as a zero row at the scan's checkpoint,
+    /// and does not let an absence from a checkpoint before the state the
+    /// provider held take that state away. An address the pass also found
+    /// keeps the find, and one the provider never held gets no row: a scan
+    /// proves the whole unused gap pool absent.
     #[test]
     fn settle_absences_pins_an_absence_and_refuses_an_older_one() {
         let (gone, newer, refound) = (p2pkh(0x11), p2pkh(0x22), p2pkh(0x33));
@@ -2536,7 +2550,8 @@ mod tests {
         }
         let mut result = AddressSyncResult::new();
         result.checkpoint_height = 70;
-        for (index, address) in [(0, gone), (1, newer), (2, refound)] {
+        let never_held = p2pkh(0x44);
+        for (index, address) in [(0, gone), (1, newer), (2, refound), (3, never_held)] {
             result.absent.insert(((WALLET, ACCOUNT, index), address));
         }
         result
@@ -2556,6 +2571,10 @@ mod tests {
         );
         assert_eq!(seed[&newer], funds_at(8, 0, 90), "held from a later block");
         assert_eq!(seed[&refound], funds_at(4, 0, 75), "the find stands");
+        assert_eq!(seed.len(), 3, "an address never held gets no row");
+        assert!(!provider.per_wallet[&WALLET][&ACCOUNT]
+            .found
+            .contains_key(&never_held));
     }
 
     /// The live-pool fallback must NOT resolve addresses belonging to an
