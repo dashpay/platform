@@ -1191,6 +1191,14 @@ impl WalletPersister {
         self.inner.persistence_capabilities()
     }
 
+    /// Whether the backend applies a platform address reset it is handed
+    /// ([`PersistenceCapabilities::PLATFORM_ADDRESS_RESET`]). Only such a
+    /// backend is asked to store one.
+    pub(crate) fn applies_platform_address_reset(&self) -> bool {
+        self.persistence_capabilities()
+            .contains(PersistenceCapabilities::PLATFORM_ADDRESS_RESET)
+    }
+
     /// Whether the backend stores and restores the wallet's `P2pqkh` platform
     /// addresses ([`PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES`]). A
     /// wallet holds such addresses only when it does.

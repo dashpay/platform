@@ -396,6 +396,15 @@ fn should_declare_that_it_stores_p2pqkh_addresses() {
         .contains(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES));
 }
 
+/// It applies a platform address reset, so the wallet asks it to store one.
+#[test]
+fn should_declare_that_it_applies_a_platform_address_reset() {
+    let (persister, _tmp, _path) = fresh_persister();
+    assert!(persister
+        .persistence_capabilities()
+        .contains(PersistenceCapabilities::PLATFORM_ADDRESS_RESET));
+}
+
 /// Deleting the wallet deletes its addresses.
 #[test]
 fn should_delete_the_addresses_with_their_wallet() {

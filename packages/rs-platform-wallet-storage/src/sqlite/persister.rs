@@ -1436,7 +1436,10 @@ impl PlatformWalletPersistence for SqlitePersister {
             .union(PersistenceCapabilities::OUTPOINT_LOCKS)
             // `platform_addrs::apply` writes the `P2pqkh` entries and
             // `platform_addrs::load_all` hands every row back.
-            .union(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES);
+            .union(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES)
+            // `platform_addrs::apply` applies a changeset's `reset` before
+            // its rows.
+            .union(PersistenceCapabilities::PLATFORM_ADDRESS_RESET);
         #[cfg(feature = "shielded")]
         {
             capabilities.union(PersistenceCapabilities::SHIELDED_VIEWING_KEYS)

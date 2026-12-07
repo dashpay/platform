@@ -1565,10 +1565,16 @@ pub struct PlatformAddressChangeSet {
     /// stay: they cannot be derived again without the seed. Whatever else
     /// this changeset carries is state from after the reset.
     ///
-    /// A persister that does not apply this field writes nothing for it.
-    /// The FFI callbacks do not carry it: a host that stores through them
-    /// clears its own rows after the reset returns; see
+    /// The wallet sets it only for a persister that declares
+    /// `PersistenceCapabilities::PLATFORM_ADDRESS_RESET`. The FFI
+    /// callbacks do not carry it: a host that stores through them clears
+    /// its own rows after the reset returns; see
     /// `PlatformWalletManager::reset_platform_address_sync_state`.
+    ///
+    /// It can come with rows: a reset the store did not take durably goes
+    /// again with the wallet's next platform address write, so that the
+    /// store ends with the reset and everything after it, whatever became
+    /// of the first attempt.
     #[cfg_attr(feature = "serde", serde(default))]
     pub reset: bool,
     /// Updated platform addresses produced by the last sync pass.

@@ -1350,13 +1350,16 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// would leave sibling wallets' in-memory watermarks to
     /// re-populate the deleted rows on the next sync.
     ///
-    /// Each wallet's store is told of its reset, durably
+    /// A store that applies a reset
+    /// ([`PersistenceCapabilities::PLATFORM_ADDRESS_RESET`](crate::changeset::PersistenceCapabilities::PLATFORM_ADDRESS_RESET),
+    /// the SQLite store) is told of each wallet's reset, durably
     /// ([`PlatformAddressChangeSet::reset`](crate::PlatformAddressChangeSet::reset)),
     /// so a wallet opened again does not come back with what the reset
-    /// dropped. The SQLite store applies it.
+    /// dropped.
     ///
-    /// The FFI callbacks do not carry it, so for a host that stores through
-    /// them this resets what Rust holds and nothing in the host's store:
+    /// The FFI callbacks do not carry it and the store is not asked, so for
+    /// a host that stores through them this resets what Rust holds and
+    /// nothing in the host's store, and no store failure can come of it:
     /// the host clears its own platform address rows after this returns, as
     /// the example apps do, and a process that ends between the two steps
     /// reloads those rows at its next start. Carrying the reset to such a
@@ -1369,10 +1372,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// or
     /// [`PersisterFlush`](crate::error::PlatformWalletError::PersisterFlush))
     /// when a wallet's store did not take the reset durably. That wallet
-    /// is cleared in memory all the same (its store may still write the
-    /// reset later, and memory must not stay ahead of it), the ones before
-    /// it are reset in both, the ones after it are untouched, and the call
-    /// is to be made again until it returns `Ok`.
+    /// is cleared in memory all the same and its reset goes again with its
+    /// next platform address write, the ones before it are reset in both,
+    /// the ones after it are untouched, and the call is to be made again
+    /// until it returns `Ok`.
     ///
     /// Quiesces the platform-address sync manager first so no in-flight
     /// pass can call `update_sync_state` and re-write the watermark (or

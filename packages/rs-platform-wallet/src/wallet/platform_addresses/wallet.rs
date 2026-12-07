@@ -1,6 +1,7 @@
 //! Platform address wallet for DIP-17 platform payment addresses.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{
     Arc, Mutex as SyncMutex, MutexGuard, PoisonError, RwLock as SyncRwLock, RwLockReadGuard,
     RwLockWriteGuard,
@@ -96,6 +97,11 @@ pub struct PlatformAddressWallet {
     /// and written through [`Self::p2pqkh_unstored`], never held across an
     /// `.await`.
     pub(crate) p2pqkh_unstored: Arc<SyncMutex<BTreeSet<P2pqkhAddressHash>>>,
+    /// Whether the store still owes this wallet a reset: one was asked for
+    /// and the store did not take it durably. It then goes again with the
+    /// wallet's next platform address write. See
+    /// [`Self::with_owed_reset`].
+    reset_owed: Arc<AtomicBool>,
 }
 
 impl PlatformAddressWallet {
@@ -118,7 +124,39 @@ impl PlatformAddressWallet {
             persister,
             p2pqkh: Arc::new(SyncRwLock::new(P2pqkhAddressBook::default())),
             p2pqkh_unstored: Arc::new(SyncMutex::new(BTreeSet::new())),
+            reset_owed: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// `changeset`, a write of this wallet's platform address state, as it
+    /// is handed to the store: carrying the reset the store still owes,
+    /// when it owes one.
+    ///
+    /// A reset the store did not take durably may have been dropped, or may
+    /// sit in a write buffer and land later; the wallet cannot tell which.
+    /// Memory was cleared all the same, so everything the wallet writes
+    /// from then on is state from after the reset. Sending the reset again
+    /// with the first such write makes the store end with exactly that:
+    /// the reset, then the rows, in one changeset. Rows the first attempt
+    /// left behind are gone, also ones no later pass speaks for (an address
+    /// a chain started again no longer holds), and a sync cursor is never
+    /// stored beside them.
+    ///
+    /// Call [`Self::owed_reset_stored`] when the store took it. Every
+    /// platform address write of the wallet goes through this pair.
+    pub(crate) fn with_owed_reset(
+        &self,
+        mut changeset: crate::PlatformAddressChangeSet,
+    ) -> crate::PlatformAddressChangeSet {
+        if self.reset_owed.load(Ordering::SeqCst) {
+            changeset.reset = true;
+        }
+        changeset
+    }
+
+    /// The store took a changeset built by [`Self::with_owed_reset`].
+    pub(crate) fn owed_reset_stored(&self) {
+        self.reset_owed.store(false, Ordering::SeqCst);
     }
 
     /// The `P2pqkh` addresses whose proven state awaits storage. See
@@ -570,8 +608,12 @@ impl PlatformAddressWallet {
             ..Default::default()
         };
 
-        let persisted = match self.persister.store(cs.clone().into()) {
+        let persisted = match self
+            .persister
+            .store(self.with_owed_reset(cs.clone()).into())
+        {
             Ok(()) => {
+                self.owed_reset_stored();
                 let mut unstored = self.p2pqkh_unstored();
                 for entry in &cs.p2pqkh_addresses {
                     unstored.remove(&entry.hash);
@@ -734,38 +776,38 @@ impl PlatformAddressWallet {
     /// The proven states of the wallet's `P2pqkh` addresses go with them;
     /// the addresses and their used markers stay.
     ///
-    /// The store is told first, with a changeset whose
+    /// A store that applies a reset
+    /// ([`PersistenceCapabilities::PLATFORM_ADDRESS_RESET`](crate::changeset::PersistenceCapabilities::PLATFORM_ADDRESS_RESET),
+    /// the SQLite store) is told first, with a changeset whose
     /// [`reset`](crate::PlatformAddressChangeSet::reset) is set, and the
     /// call waits until that is durable (stored and flushed, or committed
     /// in one step: `WalletPersister::store_durably`), so that a wallet
     /// opened again does not come back with what the reset dropped. A
     /// reset that returns `Ok` is in the store and in memory.
     ///
-    /// Memory is cleared whatever the store answered. A store that failed
-    /// to make the reset durable may still hold it in its write buffer and
-    /// write it with a later flush. Were memory left as it was, the next
-    /// pass would be an incremental one against the balances and the
-    /// cursor the wallet still held: it would store only what changed and
-    /// a new cursor, the buffered reset would land before them, and a
-    /// wallet opened again would miss every unchanged balance and resume
-    /// past the scan that restores them. With memory cleared the next pass
-    /// scans from the start against an empty baseline, so whatever it
-    /// stores after the reset is complete.
+    /// Memory is cleared whatever the store answered, and a reset the
+    /// store did not take durably is owed: it goes again with the wallet's
+    /// next platform address write ([`Self::with_owed_reset`]). The store
+    /// may have dropped the first attempt or may still write it; either
+    /// way it ends with the reset followed by what the wallet wrote after
+    /// it, never with rows from before the reset beside a cursor from
+    /// after it.
     ///
-    /// A backend that does not apply the reset (the FFI callbacks do not
-    /// carry it) takes the changeset and writes nothing for it. Such a
-    /// host clears its own rows after this returns, as the example apps
-    /// do, and until it has, a restart reloads them.
+    /// A store that does not apply a reset is not asked. The FFI callbacks
+    /// do not carry one, so for a host that stores through them this
+    /// clears what Rust holds, cannot fail on the store, and leaves the
+    /// host's rows to the host: it clears them after this returns, as the
+    /// example apps do, and until it has, a restart reloads them.
     ///
     /// # Errors
     ///
     /// The persister's failure, classed as for every durable store:
     /// [`PlatformWalletError::PersisterStore`] when the store refused the
     /// reset, [`PlatformWalletError::PersisterFlush`] when it could not be
-    /// made durable. Memory was cleared all the same. The store may hold
-    /// the reset, hold it buffered, or have dropped it, so a wallet opened
-    /// again before the reset is asked for once more may come back with
-    /// what it dropped: ask again until it returns `Ok`.
+    /// made durable. Memory was cleared all the same and the reset goes
+    /// with the next write. A wallet closed before that write, or before
+    /// the reset is asked for again, may come back with what the reset
+    /// dropped.
     ///
     /// Does NOT route through [`apply_sync_state`] — that helper's
     /// all-None early-return guard is meant for persisted-state replay
@@ -792,14 +834,23 @@ impl PlatformAddressWallet {
             ..Default::default()
         };
         // Asked for durably: a store that only buffers would let the reset
-        // return and be lost with the process.
-        let stored = self
-            .persister
-            .store_durably(reset.into())
-            .map_err(|not_durable| self.persister.classify_not_durable(not_durable));
+        // return and be lost with the process. A store that applies no
+        // reset is not asked at all: it would write nothing for it.
+        let stored = if self.persister.applies_platform_address_reset() {
+            let stored = self
+                .persister
+                .store_durably(reset.into())
+                .map_err(|not_durable| self.persister.classify_not_durable(not_durable));
+            // Owed until a write has carried it.
+            self.reset_owed.store(stored.is_err(), Ordering::SeqCst);
+            stored
+        } else {
+            Ok(())
+        };
         // Cleared whatever the store answered: a reset it failed to make
         // durable may still be in its write buffer, and memory must not
-        // stay ahead of a reset that can land later (see the doc above).
+        // stay ahead of a reset that can land later. What is written from
+        // here on carries the reset again (`with_owed_reset`).
         self.clear_platform_address_state(&mut wm);
         drop(wm);
         if let Some(provider) = guard.as_mut() {
