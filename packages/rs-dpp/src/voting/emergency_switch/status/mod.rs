@@ -49,6 +49,26 @@ pub enum EmergencySwitchStatus {
     V0(EmergencySwitchStatusV0),
 }
 
+/// What an emergency switch does to the feature it gates in one block, from its status and the
+/// block's time: [`EmergencySwitchStatus::effect_at`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmergencySwitchEffect {
+    /// The feature is allowed.
+    Allowed,
+    /// The feature is paused. It resumes in the first block whose time is at or past
+    /// `until_ms`.
+    Paused {
+        /// The block time the pause ends at.
+        until_ms: TimestampMillis,
+    },
+    /// The feature is off for good. Off is latched, so a pause that had not ended when the
+    /// feature went off says nothing about resuming: off wins over it.
+    Off {
+        /// The time of the block that turned the feature off.
+        since_ms: TimestampMillis,
+    },
+}
+
 impl Default for EmergencySwitchStatus {
     fn default() -> Self {
         EmergencySwitchStatus::V0(EmergencySwitchStatusV0::default())
@@ -110,6 +130,21 @@ impl EmergencySwitchStatus {
         self.is_off() || self.is_paused_at(time_ms)
     }
 
+    /// What the switch does to the feature it gates in a block of time `time_ms`: whether it
+    /// is allowed, paused and until when, or off. The feature is refused exactly when
+    /// [`Self::blocks_at`] says so; this also says whether it resumes. A report of where a
+    /// switch stands reads this rather than combining [`Self::is_off`] and
+    /// [`Self::is_paused_at`] itself.
+    pub fn effect_at(&self, time_ms: TimestampMillis) -> EmergencySwitchEffect {
+        if let Some(since_ms) = self.off_since_ms() {
+            return EmergencySwitchEffect::Off { since_ms };
+        }
+        match self.paused_until_ms() {
+            Some(until_ms) if time_ms < until_ms => EmergencySwitchEffect::Paused { until_ms },
+            _ => EmergencySwitchEffect::Allowed,
+        }
+    }
+
     /// The status after a block of time `block_time_ms` in which `flipped_evonodes` of
     /// `total_evonodes` evonodes have the switch flipped, counting only evonodes that are not
     /// banned.
@@ -159,6 +194,74 @@ impl EmergencySwitchStatus {
                 "EmergencySwitchStatus::advance is not active before protocol version 16"
                     .to_string(),
             )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::voting::emergency_switch::status::v0::EmergencySwitchStatusV0;
+
+    const NOW: TimestampMillis = 1_800_000_000_000;
+
+    fn status(
+        paused_until_ms: Option<TimestampMillis>,
+        off_since_ms: Option<TimestampMillis>,
+    ) -> EmergencySwitchStatus {
+        EmergencySwitchStatusV0 {
+            flipped_evonodes: 3,
+            total_evonodes: 4,
+            pause_tiers_fired: 3,
+            paused_until_ms,
+            off_since_ms,
+        }
+        .into()
+    }
+
+    #[test]
+    fn should_allow_the_feature_of_a_switch_nobody_flipped() {
+        assert_eq!(
+            EmergencySwitchStatus::default().effect_at(NOW),
+            EmergencySwitchEffect::Allowed
+        );
+    }
+
+    #[test]
+    fn should_pause_until_the_end_and_allow_from_it() {
+        let paused = status(Some(NOW + 10), None);
+        assert_eq!(
+            paused.effect_at(NOW + 9),
+            EmergencySwitchEffect::Paused { until_ms: NOW + 10 }
+        );
+        assert_eq!(paused.effect_at(NOW + 10), EmergencySwitchEffect::Allowed);
+    }
+
+    #[test]
+    fn should_say_off_while_an_earlier_pause_has_not_ended() {
+        let off = status(Some(NOW + 10), Some(NOW - 1));
+        assert_eq!(
+            off.effect_at(NOW),
+            EmergencySwitchEffect::Off { since_ms: NOW - 1 }
+        );
+    }
+
+    #[test]
+    fn should_refuse_the_feature_exactly_when_blocks_at_does() {
+        for status in [
+            EmergencySwitchStatus::default(),
+            status(Some(NOW + 10), None),
+            status(Some(NOW - 10), None),
+            status(Some(NOW + 10), Some(NOW - 1)),
+            status(None, Some(NOW - 1)),
+        ] {
+            for time_ms in [NOW - 20, NOW, NOW + 9, NOW + 10, NOW + 20] {
+                assert_eq!(
+                    status.effect_at(time_ms) != EmergencySwitchEffect::Allowed,
+                    status.blocks_at(time_ms),
+                    "{status:?} at {time_ms}"
+                );
+            }
         }
     }
 }
