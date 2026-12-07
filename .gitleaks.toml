@@ -47,6 +47,7 @@ paths = [
   '''^packages/kotlin-sdk/KotlinExampleApp/app/src/main/java/org/dashfoundation/example/ui/contracts/QueryRegistry\.kt$''',
   '''^packages/rs-dpp/src/(?:data_contract/associated_token/(?:token_distribution_key\.rs|token_distribution_rules/mod\.rs)|tokens/token_payment_info/mod\.rs)$''',
   '''^packages/swift-sdk/SwiftExampleApp/SwiftExampleApp/(?:AppState|Views/(?:DiagnosticsView|LocalDataContractsView))\.swift$''',
+  '''^packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PlatformQueryOffMainTests\.swift$''',
   '''^packages/wasm-dpp2/tests/unit/TokenDistributionRules\.spec\.ts$''',
   '''^packages/wasm-sdk/tests/(?:functional/transitions/tokens\.spec\.ts|unit/fixtures/data-contract-v1-with-docs-tokens-groups\.ts)$''',
 ]
@@ -352,6 +353,13 @@ condition = "AND"
 regexTarget = "match"
 paths = ['''^packages/dashmate/src/tenderdash/parseTenderdashNodeKey\.js$''']
 regexes = ['''^ED25519_KEY_TYPE = 'tendermint/PrivKeyEd25519'$''']
+
+[[rules.allowlists]]
+description = "ML-DSA test key data derived from a fixed seed"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^packages/wasm-dpp2/tests/unit/mocks/MlDsa/index\.(?:ts|js)$''']
+regexes = ['''^mlDsa65Hash256KeyDataHex[ \t]*=[ \t]*'[a-f0-9]{64}'$''']
 
 [[rules]]
 id = "private-key"
