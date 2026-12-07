@@ -587,3 +587,250 @@ fn should_hold_a_whole_document_of_a_qualifying_type_to_the_same_cap() {
         Some(ELECTED_CAP as u64)
     );
 }
+
+/// A byte array of `size` bytes as the list of bytes it may also arrive as.
+fn byte_list(size: usize) -> Value {
+    Value::Array(vec![Value::U8(7); size])
+}
+
+/// Document validation's verdict on a `post` holding `properties`, at `platform_version`.
+fn errors_at(
+    contract: &DataContract,
+    properties: Vec<(&str, Value)>,
+    platform_version: &PlatformVersion,
+) -> Vec<ConsensusError> {
+    contract
+        .validate_document_properties(
+            "post",
+            Value::Map(
+                properties
+                    .into_iter()
+                    .map(|(name, value)| (Value::Text(name.to_string()), value))
+                    .collect(),
+            ),
+            &DocumentSystemValues::default(),
+            platform_version,
+        )
+        .expect("expected document validation to run")
+        .errors
+}
+
+/// A byte array is held to the cap of its document type whether it arrives as bytes or as a
+/// list of bytes, both of which the document serializer stores as the same binary field: at
+/// the cap both pass, a byte more and both are refused naming the property and the cap. A
+/// type without an elected team that deletes its documents refuses a 64,000 byte array in
+/// either form.
+#[test]
+fn should_hold_a_byte_array_to_the_cap_in_either_form() {
+    let ordinary = post_contract(None);
+    let qualifying = qualifying_contract();
+    let cases = [
+        (&ordinary, DEFAULT_CAP, DEFAULT_CAP),
+        (&ordinary, ELECTED_CAP, DEFAULT_CAP),
+        (&qualifying, ELECTED_CAP, ELECTED_CAP),
+    ];
+    for (contract, size, cap) in cases {
+        for (form, blob) in [
+            ("bytes", Value::Bytes(vec![7; size])),
+            ("a list of bytes", byte_list(size)),
+        ] {
+            assert_eq!(
+                refused_field(&errors_with(contract, vec![("blob", blob)])),
+                (size > cap).then(|| ("blob".to_string(), cap as u64)),
+                "{size} bytes as {form} under a cap of {cap}"
+            );
+        }
+        for (form, blob) in [
+            ("bytes", Value::Bytes(vec![7; cap + 1])),
+            ("a list of bytes", byte_list(cap + 1)),
+        ] {
+            assert_eq!(
+                refused_field(&errors_with(contract, vec![("blob", blob)])),
+                Some(("blob".to_string(), cap as u64)),
+                "{} bytes as {form} under a cap of {cap}",
+                cap + 1
+            );
+        }
+    }
+}
+
+/// A byte array a moderator's deletion keeps (`deleteKeepsFields`) is held to the ordinary
+/// cap in either form, on a type whose other values take 64,000 bytes.
+#[test]
+fn should_hold_a_kept_byte_array_to_the_ordinary_cap_in_either_form() {
+    let contract = post_contract_with(
+        Some(platform_value!({ "delete": true, "deleteKeepsFields": ["blob"] })),
+        Some(elected(
+            InterimModerators::ContractOwner,
+            &[ModerationAbility::DeleteDocuments],
+        )),
+    );
+    let body = || ("body", Value::Text("x".repeat(ELECTED_CAP)));
+    for (form, blob) in [
+        ("bytes", Value::Bytes(vec![7; DEFAULT_CAP])),
+        ("a list of bytes", byte_list(DEFAULT_CAP)),
+    ] {
+        assert_eq!(
+            refused_field(&errors_with(&contract, vec![body(), ("blob", blob)])),
+            None,
+            "{form}"
+        );
+    }
+    for (form, blob) in [
+        ("bytes", Value::Bytes(vec![7; DEFAULT_CAP + 1])),
+        ("a list of bytes", byte_list(DEFAULT_CAP + 1)),
+    ] {
+        assert_eq!(
+            refused_field(&errors_with(&contract, vec![body(), ("blob", blob)])),
+            Some(("blob".to_string(), DEFAULT_CAP as u64)),
+            "{form}"
+        );
+    }
+}
+
+/// A byte array inside an object, and each byte array of a typed array of them, is measured
+/// as one value in either form too, the refusal naming the top-level property holding it.
+#[test]
+fn should_hold_a_nested_byte_array_to_the_cap_in_either_form() {
+    let latest = PlatformVersion::latest();
+    let mut contract = post_contract(None);
+    contract
+        .set_document_schema(
+            "post",
+            platform_value!({
+                "type": "object",
+                "properties": {
+                    "meta": {
+                        "type": "object",
+                        "properties": {
+                            "data": { "type": "array", "byteArray": true, "position": 0 },
+                        },
+                        "additionalProperties": false,
+                        "position": 0,
+                    },
+                    "parts": {
+                        "type": "array",
+                        "items": { "type": "array", "byteArray": true },
+                        "maxItems": 2,
+                        "position": 1,
+                    },
+                },
+                "additionalProperties": false,
+            }),
+            true,
+            &mut Vec::new(),
+            latest,
+        )
+        .expect("expected the document type to register");
+    let meta = |data: Value| {
+        (
+            "meta",
+            Value::Map(vec![(Value::Text("data".to_string()), data)]),
+        )
+    };
+    let parts = |part: Value| ("parts", Value::Array(vec![Value::Bytes(vec![1]), part]));
+    for size in [DEFAULT_CAP, DEFAULT_CAP + 1] {
+        let refused =
+            |name: &str| (size > DEFAULT_CAP).then(|| (name.to_string(), DEFAULT_CAP as u64));
+        for (form, data) in [
+            ("bytes", Value::Bytes(vec![7; size])),
+            ("a list of bytes", byte_list(size)),
+        ] {
+            assert_eq!(
+                refused_field(&errors_with(&contract, vec![meta(data.clone())])),
+                refused("meta"),
+                "{size} bytes as {form} in an object"
+            );
+            assert_eq!(
+                refused_field(&errors_with(&contract, vec![parts(data)])),
+                refused("parts"),
+                "{size} bytes as {form} in a typed array"
+            );
+        }
+    }
+}
+
+/// Only a declared byte array is measured as one value: a list holding a member that is not a
+/// byte is not read as bytes and is measured element by element, as are a list the type does
+/// not declare a byte array and a typed array of strings, exactly as
+/// `Value::has_data_larger_than` measures them.
+#[test]
+fn should_measure_every_other_list_element_by_element() {
+    use super::value_sizes::{first_value_larger_than, Declared};
+    use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+
+    let contract = post_contract(None);
+    let document_type = contract
+        .document_type_for_name("post")
+        .expect("expected the post type");
+    let declared = Declared::Object(document_type.properties());
+    let size = DEFAULT_CAP as u32;
+    let mut mixed = vec![Value::U8(7); DEFAULT_CAP + 1];
+    mixed.push(Value::U64(7));
+    let properties =
+        |name: &str, value: Value| Value::Map(vec![(Value::Text(name.to_string()), value)]);
+    let cases = [
+        properties("blob", Value::Array(mixed)),
+        properties("undeclared", byte_list(DEFAULT_CAP + 1)),
+        properties(
+            "meta",
+            Value::Map(vec![(
+                Value::Text("note".to_string()),
+                byte_list(DEFAULT_CAP + 1),
+            )]),
+        ),
+        properties(
+            "tags",
+            Value::Array(vec![Value::Text("t".repeat(DEFAULT_CAP + 1)), Value::U8(1)]),
+        ),
+        properties("body", Value::Text("x".repeat(DEFAULT_CAP + 1))),
+        properties("blob", Value::Bytes(vec![7; DEFAULT_CAP + 1])),
+    ];
+    for value in cases {
+        assert_eq!(
+            first_value_larger_than(&value, declared, size),
+            value.has_data_larger_than(size),
+            "{value:?}"
+        );
+    }
+    // The declared byte array as a list of bytes is the one value measured otherwise
+    let blob = properties("blob", byte_list(DEFAULT_CAP + 1));
+    assert_eq!(blob.has_data_larger_than(size), None);
+    assert_eq!(
+        first_value_larger_than(&blob, declared, size),
+        Some((
+            Some(&Value::Text("blob".to_string())),
+            (DEFAULT_CAP + 1) as u32
+        ))
+    );
+}
+
+/// Protocol versions 14 and 15 select generations 1 and 2, which measure a list one element
+/// at a time: a byte array of a byte more than the cap is refused as bytes and accepted as a
+/// list of bytes, as before generation 3.
+#[test]
+fn should_keep_measuring_a_list_of_bytes_element_by_element_before_protocol_version_16() {
+    let contract = post_contract(None);
+    for protocol_version in [14, 15] {
+        let platform_version =
+            PlatformVersion::get(protocol_version).expect("expected the protocol version");
+        assert_eq!(
+            refused_field(&errors_at(
+                &contract,
+                vec![("blob", Value::Bytes(vec![7; DEFAULT_CAP + 1]))],
+                platform_version
+            )),
+            Some(("blob".to_string(), DEFAULT_CAP as u64)),
+            "protocol version {protocol_version}"
+        );
+        assert_eq!(
+            refused_field(&errors_at(
+                &contract,
+                vec![("blob", byte_list(DEFAULT_CAP + 1))],
+                platform_version
+            )),
+            None,
+            "protocol version {protocol_version}"
+        );
+    }
+}
