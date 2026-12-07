@@ -11,6 +11,7 @@ import kotlinx.serialization.json.JsonObject
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
+import org.dashfoundation.dashsdk.ffi.AddressPublicKeysNative
 import org.dashfoundation.dashsdk.ffi.NativeCleaner
 import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.QueriesNative
@@ -178,6 +179,16 @@ class Addresses internal constructor(private val sdk: Sdk) {
         val flat = ByteArray(addresses.size * len)
         addresses.forEachIndexed { i, a -> a.copyInto(flat, i * len) }
         mapNativeErrors { QueriesNative.addressesFetchInfos(sdk.handle, flat, len) }
+    }
+
+    /**
+     * The public keys [addresses] (storage bytes of any type) have stored, verified against a
+     * proof: one entry per distinct address, in Rust's order. Port of Swift's
+     * `Addresses.getPublicKeys(addressesBytesList:)` (`Address/AddressPublicKeys.swift`).
+     */
+    suspend fun fetchPublicKeys(addresses: List<ByteArray>): List<AddressPublicKeyEntry> = sdk.queryGate.op {
+        val rows = encodeAddressRows(addresses)
+        decodeAddressPublicKeys(mapNativeErrors { AddressPublicKeysNative.fetchPublicKeys(sdk.handle, rows) })
     }
 }
 
