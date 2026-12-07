@@ -78,21 +78,47 @@ pub(super) const MAX_DEPTH: usize = 1 << 16;
 /// calls whatever its depth: under 256 KiB unoptimized.
 const CALLED: usize = 8;
 
-/// How many results the check of one value keeps: what a schema holding schemas decided of a
-/// value, and what the keywords beside an `unevaluatedProperties` made of a property. A
-/// schema holding no schema is checked in a time its own size bounds, so what it decides is
-/// not kept. Past this many, a check goes on without keeping more, deciding the same.
+/// How many results the check of one value keeps by what they are of ([`Place`],
+/// [`Annotation`]): what a schema holding schemas decided of a value, and what the keywords
+/// beside an `unevaluatedProperties` made of a property. A schema holding no schema is
+/// checked in a time its own size bounds, so what it decides is not kept. Over every document
+/// type the two networks registered through protocol version 14, the check of a schema
+/// against its document meta-schema and of a document against its type's schema kept 2,303
+/// results at most.
 ///
-/// Up to the cap each of those checks is made once for a value, so the work is bounded by
-/// the number of schemas holding schemas times the number of values they are held to, and
-/// the keywords beside an `unevaluatedProperties` are read once for a property however many
-/// references lead to them. Over every document type the two networks registered through
-/// protocol version 14, the check of a schema against its document meta-schema and of a
-/// document against its type's schema kept 2,303 results at most. A check reaches the cap
-/// only with that many schemas holding schemas times values, a list of 600 items each held
-/// to 440 such schemas for one; from there it makes again what several references share,
-/// as the validator of those versions made everything again each time.
+/// Past this many, results are kept in a table two bits each ([`PastTheCap`]), so that a
+/// check keeps every result however many it makes, within the sizes a schema and a value can
+/// have.
 pub(super) const MEMO_CAP: usize = 1 << 18;
+
+/// How many results one chunk of [`PastTheCap`] holds for one row: those of 256 values, each
+/// in the two ways a value is checked, two bits a result.
+const CHUNK_VALUES: usize = 256;
+
+/// The bytes of a chunk.
+const CHUNK_BYTES: usize = CHUNK_VALUES / 2;
+
+/// How many chunks [`PastTheCap`] holds: 117 million results in 59 MiB of chunks, 75 MiB with
+/// what finds them.
+///
+/// That is every result of every check a schema and a value of protocol versions 1 to 14 can
+/// lead to, where the schema names no base URI beneath its root's and its
+/// `unevaluatedProperties` are `true` or `false`. A schema and a document each fit a state
+/// transition of 20,480 bytes, a schema object taking 7 at least, a value 1 (a byte of a byte
+/// array is a number of the value checked) and a property 5: so no more than 2,925 schemas
+/// holding schemas are each held to no more than 20,480 values (80 chunks a schema), and the
+/// keywords of no more than 2,925 objects are read for no more than 4,096 properties, with
+/// the unevaluated ones admitted and with them refused (16 chunks each way), 327,600 chunks
+/// in all. Each such check is then made once for a value, and each such reading once for a
+/// property, whatever leads to it and however often: no more than 2 x 2,925 x 20,480 checks
+/// of a value against a schema holding schemas and 4 x 2,925 x 4,096 readings of what
+/// evaluates a property, each of them one pass over the keywords of its schema.
+///
+/// A base URI named beneath the root, and an `unevaluatedProperties` holding a schema, each
+/// make a row of their own for every schema held under them, so a schema with enough of both
+/// can lead to more results than the table holds; a check goes on without keeping the rest,
+/// deciding the same, and what several references share is then made again for each.
+const CHUNK_CAP: usize = 7 << 16;
 
 /// The JSON types, in the order a violation of a `type` naming several lists them.
 const JSON_TYPES: [&str; 7] = [
@@ -235,6 +261,25 @@ struct Place {
     mode: Mode,
 }
 
+/// What stands for an `unevaluatedProperties` of `true`, and of `false`, in an
+/// [`Annotation`] and in a row of [`PastTheCap`]: no schema lies at either address, and
+/// neither is the zero a row of a [`Place`] holds there.
+const UNEVALUATED_ADMITTED: usize = 1;
+const UNEVALUATED_REFUSED: usize = 2;
+
+/// The two bits [`PastTheCap`] keeps of a result: nothing kept; of what evaluates a property,
+/// that nothing does; a refusal; an admission.
+const NOTHING_EVALUATES: u8 = 1;
+const DECIDED_AGAINST: u8 = 2;
+const DECIDED_FOR: u8 = 3;
+
+impl Place {
+    /// The row and the value of this check in [`PastTheCap`].
+    fn past_the_cap(&self) -> ((usize, usize, usize), Of) {
+        ((self.schema, 0, self.base), Of::Value(self.value.1))
+    }
+}
+
 /// What the keywords of an object make of a property of a value
 /// ([`Run::evaluated_within`]): the object, the schema of its unevaluated properties, its
 /// base URI, the value, the property, and the way the value is checked.
@@ -298,6 +343,100 @@ type Kept<K, V> = HashMap<K, V, BuildHasherDefault<WordHasher>>;
 /// under, the base URI of the schema named and that schema.
 type Targets<'a> = Kept<(usize, usize), Option<(usize, &'a JsonValue)>>;
 
+/// The results a run keeps once it holds [`MEMO_CAP`] of them by what they are of: two bits a
+/// result, in rows of one schema (or of the keywords of one object, read for what evaluates a
+/// property) under one base URI, each row in chunks of [`CHUNK_VALUES`] values, made as a
+/// value of them is reached. Rows and values are numbered as they are first kept, so a row
+/// takes the chunks of the values it was held to and no others.
+#[derive(Default)]
+struct PastTheCap {
+    /// The number of each row: a schema and its base URI ([`Place`]), or an object, the
+    /// schema of its unevaluated properties and its base URI ([`Annotation`]).
+    rows: Kept<(usize, usize, usize), u32>,
+    /// The number of each value a schema was held to, and of each property read.
+    values: Kept<usize, u32>,
+    properties: Kept<usize, u32>,
+    chunks: Kept<(u32, u32), Box<[u8; CHUNK_BYTES]>>,
+    /// How many results are kept.
+    kept: usize,
+}
+
+/// Which of the values of a run a result past the cap is of.
+#[derive(Clone, Copy)]
+enum Of {
+    /// A value a schema was held to.
+    Value(usize),
+    /// A property the keywords of an object were read for.
+    Property(usize),
+}
+
+impl PastTheCap {
+    /// Where the result of `mode` for the value numbered `value` lies in its chunk: the byte,
+    /// and how far into it.
+    fn within(value: u32, mode: Mode) -> (usize, u32) {
+        let place = value as usize % CHUNK_VALUES;
+        let way = match mode {
+            Mode::Reporting => 0,
+            Mode::Deciding => 2,
+        };
+        (place / 2, (place as u32 % 2) * 4 + way)
+    }
+
+    /// The two bits kept for `of` in `row`, checked in `mode`: zero when none are.
+    fn kept(&self, row: (usize, usize, usize), of: Of, mode: Mode) -> u8 {
+        if self.chunks.is_empty() {
+            return 0;
+        }
+        let value = match of {
+            Of::Value(value) => self.values.get(&value),
+            Of::Property(property) => self.properties.get(&property),
+        };
+        let (Some(row), Some(value)) = (self.rows.get(&row), value) else {
+            return 0;
+        };
+        let (byte, shift) = Self::within(*value, mode);
+        self.chunks
+            .get(&(*row, *value / CHUNK_VALUES as u32))
+            .and_then(|chunk| chunk.get(byte))
+            .map_or(0, |bits| (bits >> shift) & 3)
+    }
+
+    /// Keeps the two bits `result`, not zero, for `of` in `row`, checked in `mode`, while
+    /// there is room for the chunk they lie in. A row and a value are numbered when a result
+    /// of theirs is first kept.
+    fn keep(&mut self, row: (usize, usize, usize), of: Of, mode: Mode, result: u8) {
+        let (values, value) = match of {
+            Of::Value(value) => (&mut self.values, value),
+            Of::Property(property) => (&mut self.properties, property),
+        };
+        let (Ok(next_row), Ok(next_value)) =
+            (u32::try_from(self.rows.len()), u32::try_from(values.len()))
+        else {
+            return;
+        };
+        let row_number = self.rows.get(&row).copied().unwrap_or(next_row);
+        let value_number = values.get(&value).copied().unwrap_or(next_value);
+        let full = self.chunks.len() >= CHUNK_CAP;
+        let chunk = match self
+            .chunks
+            .entry((row_number, value_number / CHUNK_VALUES as u32))
+        {
+            Entry::Occupied(found) => found.into_mut(),
+            Entry::Vacant(_) if full => return,
+            Entry::Vacant(vacant) => vacant.insert(Box::new([0; CHUNK_BYTES])),
+        };
+        self.rows.entry(row).or_insert(row_number);
+        values.entry(value).or_insert(value_number);
+        let (byte, shift) = Self::within(value_number, mode);
+        if let Some(bits) = chunk.get_mut(byte) {
+            if (*bits >> shift) & 3 == 0 {
+                self.kept += 1;
+            }
+            *bits = (*bits & !(3 << shift)) | (result << shift);
+        }
+    }
+}
+
 /// A check one check waits on.
 enum Asked<'a, 'i> {
     /// A value against a schema.
@@ -347,8 +486,9 @@ enum Entered {
 pub(crate) struct Measures {
     /// The most checks that waited on one another.
     pub(crate) deepest: usize,
-    /// The results kept.
+    /// The results kept by what they are of, and those kept past the cap of them.
     pub(crate) kept: usize,
+    pub(crate) kept_past_the_cap: usize,
     /// The checks begun: of a value against a schema holding schemas, and of what the
     /// keywords of an object make of a property.
     pub(crate) made: usize,
@@ -374,6 +514,8 @@ pub(super) struct Run<'v, 'a, 'i> {
     annotated: RefCell<Kept<Annotation, Option<bool>>>,
     /// How many results `known` and `annotated` keep.
     kept: Cell<usize>,
+    /// The results kept once those two hold [`MEMO_CAP`].
+    past_the_cap: RefCell<PastTheCap>,
     /// What each reference of the schema resolves to under each base URI it is read under:
     /// the schema it names and the base URI that schema is held under, or nothing. The
     /// second holds it only where that schema compiles, which a value reaching the reference
@@ -473,6 +615,7 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
             known: RefCell::new(Kept::default()),
             annotated: RefCell::new(Kept::default()),
             kept: Cell::new(0),
+            past_the_cap: RefCell::new(PastTheCap::default()),
             targets: RefCell::new(Kept::default()),
             reached: RefCell::new(Kept::default()),
             names_made: Cell::new(0),
@@ -532,6 +675,7 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
     pub(super) fn measures(&self) -> Measures {
         Measures {
             kept: self.kept.get(),
+            kept_past_the_cap: self.past_the_cap.borrow().kept,
             cut_short: self.cut_short.get(),
             ..self.measures.get()
         }
@@ -671,13 +815,28 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
     }
 
     /// Begins the check at `place`, unless it was made or is being made.
-    fn enter(&self, place: Place) -> Entered {
+    /// What a refusal kept broke was not noted when it was made: with `noting`, a check
+    /// refused before is made again, to note what the value breaks first.
+    fn enter(&self, place: Place, noting: bool) -> Entered {
         match self.known.borrow_mut().entry(place) {
-            Entry::Occupied(found) => match found.get() {
-                Some(valid) => Entered::Known(*valid),
+            Entry::Occupied(mut found) => match *found.get() {
+                Some(false) if noting => {
+                    found.insert(None);
+                    self.kept.set(self.kept.get().saturating_sub(1));
+                    Entered::First
+                }
+                Some(valid) => Entered::Known(valid),
                 None => Entered::Again,
             },
             Entry::Vacant(vacant) => {
+                // Nothing is kept of a name made a value
+                let (name, _) = place.value;
+                let (row, of) = place.past_the_cap();
+                match self.past_the_cap.borrow().kept(row, of, place.mode) {
+                    DECIDED_FOR if !name => return Entered::Known(true),
+                    DECIDED_AGAINST if !name && !noting => return Entered::Known(false),
+                    _ => {}
+                }
                 vacant.insert(None);
                 Entered::First
             }
@@ -688,11 +847,19 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
     /// room and the run was not cut short.
     fn leave(&self, place: Place, valid: bool, keep: bool) {
         let mut known = self.known.borrow_mut();
-        if keep && self.cut_short.get().is_none() && self.kept.get() < MEMO_CAP {
+        let keep = keep && self.cut_short.get().is_none();
+        if keep && self.kept.get() < MEMO_CAP {
             known.insert(place, Some(valid));
             self.kept.set(self.kept.get() + 1);
-        } else {
-            known.remove(&place);
+            return;
+        }
+        known.remove(&place);
+        if keep {
+            let (row, of) = place.past_the_cap();
+            let result = if valid { DECIDED_FOR } else { DECIDED_AGAINST };
+            self.past_the_cap
+                .borrow_mut()
+                .keep(row, of, place.mode, result);
         }
     }
 
@@ -735,13 +902,9 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
             value: checked.mark(),
             mode,
         };
-        match self.enter(place) {
-            // What a kept refusal broke was not noted when it was made: it is made again
-            // where it is the first thing the value breaks
-            Entered::Known(false) if self.notes(mode) && self.violation.borrow().is_none() => {
-                self.known.borrow_mut().insert(place, None);
-                self.kept.set(self.kept.get().saturating_sub(1));
-            }
+        // What a kept refusal broke is noted where it is the first thing the value breaks
+        let noting = self.notes(mode) && self.violation.borrow().is_none();
+        match self.enter(place, noting) {
             Entered::Known(valid) => return valid,
             Entered::Again => {
                 self.cut_short.set(Some(CutShort::WithoutEnd));
@@ -1659,7 +1822,13 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
         }
         let annotation = Annotation {
             parent: parent as *const JsonMap<String, JsonValue> as usize,
-            unevaluated: unevaluated as *const JsonValue as usize,
+            // `true` and `false` are each one schema wherever they are written: what they
+            // make of a property is theirs, not that of the keyword holding them
+            unevaluated: match unevaluated {
+                JsonValue::Bool(true) => UNEVALUATED_ADMITTED,
+                JsonValue::Bool(false) => UNEVALUATED_REFUSED,
+                schema => schema as *const JsonValue as usize,
+            },
             base,
             instance: instance as *const JsonValue as usize,
             member: member as *const JsonValue as usize,
@@ -1668,6 +1837,14 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
         let known = self.annotated.borrow().get(&annotation).copied();
         if let Some(evaluated) = known {
             return evaluated;
+        }
+        let row = (annotation.parent, annotation.unevaluated, base);
+        let of = Of::Property(annotation.member);
+        match self.past_the_cap.borrow().kept(row, of, mode) {
+            NOTHING_EVALUATES => return None,
+            DECIDED_AGAINST => return Some(false),
+            DECIDED_FOR => return Some(true),
+            _ => {}
         }
         let evaluated = self
             .call(Asked::Evaluated {
@@ -1680,9 +1857,18 @@ impl<'v, 'a, 'i> Run<'v, 'a, 'i> {
                 mode,
             })
             .await;
-        if self.cut_short.get().is_none() && self.kept.get() < MEMO_CAP {
-            self.annotated.borrow_mut().insert(annotation, evaluated);
-            self.kept.set(self.kept.get() + 1);
+        if self.cut_short.get().is_none() {
+            if self.kept.get() < MEMO_CAP {
+                self.annotated.borrow_mut().insert(annotation, evaluated);
+                self.kept.set(self.kept.get() + 1);
+            } else {
+                let result = match evaluated {
+                    None => NOTHING_EVALUATES,
+                    Some(false) => DECIDED_AGAINST,
+                    Some(true) => DECIDED_FOR,
+                };
+                self.past_the_cap.borrow_mut().keep(row, of, mode, result);
+            }
         }
         evaluated
     }
@@ -2461,4 +2647,79 @@ fn format_admits_named(format: &str, text: &str, size_limit: Option<usize>) -> b
         _ => return false,
     };
     format_admits(format, text)
+}
+
+#[cfg(test)]
+mod past_the_cap {
+    use super::{Mode, Of, PastTheCap, CHUNK_CAP, CHUNK_VALUES};
+
+    /// What a test keeps for a row, a value and a way: one of the three results.
+    fn result(row: usize, value: usize, mode: Mode) -> u8 {
+        let way = usize::from(mode == Mode::Deciding);
+        ((row * 7 + value * 3 + way) % 3) as u8 + 1
+    }
+
+    #[test]
+    fn should_keep_each_result_apart_by_row_value_kind_and_way() {
+        let mut table = PastTheCap::default();
+        let rows = [(8, 0, 0), (8, 0, 1), (8, 1, 0), (16, 0, 0)];
+        let values = 3 * CHUNK_VALUES + 5;
+        let kinds = [Of::Value as fn(usize) -> Of, Of::Property];
+        // Nothing is kept before it is
+        assert_eq!(table.kept(rows[0], Of::Value(0), Mode::Reporting), 0);
+        for (number, row) in rows.iter().enumerate() {
+            // A row holds values, or properties
+            let kind = kinds[number % 2];
+            for value in (0..values).rev() {
+                for mode in [Mode::Reporting, Mode::Deciding] {
+                    table.keep(*row, kind(value * 8), mode, result(number, value, mode));
+                }
+            }
+        }
+        assert_eq!(table.kept, rows.len() * values * 2);
+        for (number, row) in rows.iter().enumerate() {
+            let (kind, other) = (kinds[number % 2], kinds[(number + 1) % 2]);
+            for value in 0..values {
+                for mode in [Mode::Reporting, Mode::Deciding] {
+                    assert_eq!(
+                        table.kept(*row, kind(value * 8), mode),
+                        result(number, value, mode)
+                    );
+                }
+            }
+            // A value never held to the row, and a number of the other kind
+            assert_eq!(table.kept(*row, kind(values * 8), Mode::Reporting), 0);
+            assert_eq!(table.kept(*row, other(usize::MAX), Mode::Deciding), 0);
+        }
+        // A result kept again takes the place of the first
+        table.keep(rows[0], Of::Value(0), Mode::Reporting, 3);
+        table.keep(rows[0], Of::Value(0), Mode::Reporting, 2);
+        assert_eq!(table.kept(rows[0], Of::Value(0), Mode::Reporting), 2);
+        assert_eq!(table.kept, rows.len() * values * 2);
+    }
+
+    #[test]
+    fn should_keep_no_more_chunks_than_the_cap_and_go_on_reading_those_kept() {
+        let mut table = PastTheCap::default();
+        for row in 0..CHUNK_CAP + 100 {
+            table.keep((row, 0, 0), Of::Value(8), Mode::Deciding, 3);
+        }
+        assert_eq!(table.chunks.len(), CHUNK_CAP);
+        assert_eq!(table.rows.len(), CHUNK_CAP);
+        assert_eq!(table.kept((0, 0, 0), Of::Value(8), Mode::Deciding), 3);
+        assert_eq!(
+            table.kept((CHUNK_CAP + 1, 0, 0), Of::Value(8), Mode::Deciding),
+            0
+        );
+        // A row with a chunk keeps what lies in it, and nothing past it
+        table.keep((0, 0, 0), Of::Value(16), Mode::Reporting, 2);
+        assert_eq!(table.kept((0, 0, 0), Of::Value(16), Mode::Reporting), 2);
+        for value in 0..2 * CHUNK_VALUES {
+            table.keep((1, 0, 0), Of::Value(1_000 + value * 8), Mode::Reporting, 3);
+        }
+        assert_eq!(table.chunks.len(), CHUNK_CAP);
+        assert_eq!(table.kept((1, 0, 0), Of::Value(1_000), Mode::Reporting), 3);
+        let past = 1_000 + (2 * CHUNK_VALUES - 1) * 8;
+        assert_eq!(table.kept((1, 0, 0), Of::Value(past), Mode::Reporting), 0);
+    }
 }

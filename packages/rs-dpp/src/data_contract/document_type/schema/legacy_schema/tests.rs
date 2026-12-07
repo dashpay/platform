@@ -1795,10 +1795,9 @@ fn should_refuse_a_value_whose_check_reaches_itself() {
     );
 }
 
-/// A check keeps no more results than [`MEMO_CAP`], and goes on past it deciding the same:
-/// a list of many items, each held to many schemas holding a schema, makes more checks than
-/// the cap. Past it, a schema two references lead to is checked twice, neither check taken
-/// for one still being made, and what evaluates a property is read without being kept.
+/// A run keeps no more results by what they are of than [`MEMO_CAP`], and decides the same
+/// past it: a list of many items, each held to many schemas holding a schema, makes more
+/// checks than the cap.
 #[test]
 fn should_keep_no_more_results_than_the_cap_and_decide_the_same_past_it() {
     let items = 620;
@@ -1961,4 +1960,153 @@ fn should_reach_each_meta_schema_held_by_its_url() {
     .expect("expected it to compile");
     assert!(title.validate(&json!("a title")).is_ok());
     assert!(title.validate(&json!(5)).is_err());
+}
+
+/// A list of `items` whole numbers, and a schema for its items that holds each to
+/// `alternatives` schemas holding a schema: more checks than [`MEMO_CAP`].
+fn more_checks_than_the_cap() -> (JsonValue, Vec<JsonValue>) {
+    let (items, alternatives) = (620, 440);
+    let held = json!({
+        "allOf": (0..alternatives)
+            .map(|index| json!({ "not": { "const": format!("not {index}") } }))
+            .collect::<Vec<_>>(),
+    });
+    (held, (0..items).map(|index| json!(index)).collect())
+}
+
+/// `levels` definitions `l1` up, each made by `level` of its number and a reference to the
+/// one below, above the definition `l0`, `last`.
+fn levels_of_references(
+    levels: usize,
+    last: JsonValue,
+    level: impl Fn(usize, JsonValue) -> JsonValue,
+) -> JsonMap<String, JsonValue> {
+    let mut definitions = JsonMap::new();
+    definitions.insert("l0".into(), last);
+    for number in 1..=levels {
+        let below = json!({ "$ref": format!("#/$defs/l{}", number - 1) });
+        definitions.insert(format!("l{number}"), level(number, below));
+    }
+    definitions
+}
+
+/// Once a run holds [`MEMO_CAP`] results it keeps the rest two bits each, so that what is
+/// reached after is still made once: a first property makes more checks than the cap, and a
+/// later one is an object whose unevaluated properties are read through 24 levels of two
+/// references each, 16 million readings of the last were each made again. A property after
+/// it is held to one schema in both of the ways a value is checked, which are kept apart.
+#[test]
+fn should_make_each_check_once_past_the_cap_of_what_is_kept() {
+    let (held, list) = more_checks_than_the_cap();
+    let schema = |levels: usize| {
+        let definitions = levels_of_references(
+            levels,
+            json!({ "properties": { "a": { "type": "integer" } } }),
+            |_, below| json!({ "allOf": [below.clone(), below] }),
+        );
+        let mut definitions = definitions;
+        definitions.insert("bytes".into(), json!({ "allOf": [{ "byteArray": true }] }));
+        json!({
+            "properties": {
+                "list": { "items": held },
+                "object": { "$ref": format!("#/$defs/l{levels}"), "unevaluatedProperties": false },
+                // Decided first, where any value is a byte array, then reported on
+                "bytes": {
+                    "anyOf": [{ "$ref": "#/$defs/bytes" }],
+                    "allOf": [{ "$ref": "#/$defs/bytes" }],
+                },
+            },
+            "$defs": definitions,
+        })
+    };
+    let instances = [
+        (
+            json!({ "list": list, "object": { "a": 1 }, "bytes": [1, 2] }),
+            true,
+        ),
+        (json!({ "list": list, "object": { "a": 1, "b": 2 } }), false),
+        (
+            json!({ "list": list, "object": { "a": "not an integer" } }),
+            false,
+        ),
+        (json!({ "list": list, "bytes": "not bytes" }), false),
+    ];
+    // As the crate decides it, on a graph it reads in a time a test has
+    let values: Vec<JsonValue> = instances.iter().map(|(value, _)| value.clone()).collect();
+    assert!(assert_decided_alike(&schema(8), &values, None));
+
+    let ours = LegacySchema::compile(schema(24), None).expect("expected it to compile");
+    for (instance, admitted) in &instances {
+        let (valid, measures) = ours.measured(instance);
+        assert_eq!(valid, *admitted, "{measures:?}");
+        // The checks of the list, one of each item against each schema, and under a thousand
+        // more
+        assert!(
+            measures.made < list.len() * 441 + 1_000,
+            "{} checks made",
+            measures.made
+        );
+        assert_eq!(measures.kept, MEMO_CAP);
+        assert!(measures.kept_past_the_cap > 0);
+        assert_eq!(ours.validate(instance).is_ok(), *admitted);
+    }
+}
+
+/// The same where each level of the references makes checks of its own between its two
+/// references to the level below: the first makes more than [`MEMO_CAP`], which every level
+/// shares, and each makes 1,240 more that are its own.
+#[test]
+fn should_make_each_check_once_where_every_level_of_references_makes_its_own() {
+    let (held, list) = more_checks_than_the_cap();
+    let schema = |levels: usize| {
+        let mut definitions = levels_of_references(
+            levels,
+            json!({ "properties": { "a": { "type": "integer" }, "list": {} } }),
+            |number, below| {
+                let own = json!({
+                    "properties": {
+                        "list": {
+                            "items": {
+                                "allOf": [
+                                    { "$ref": "#/$defs/held" },
+                                    { "not": { "const": format!("level {number}") } },
+                                ],
+                            },
+                        },
+                    },
+                });
+                json!({ "allOf": [below.clone(), own, below] })
+            },
+        );
+        definitions.insert("held".into(), held.clone());
+        json!({
+            "$ref": format!("#/$defs/l{levels}"),
+            "unevaluatedProperties": false,
+            "$defs": definitions,
+        })
+    };
+    let mut refused_by_a_level = list.clone();
+    refused_by_a_level.push(json!("level 3"));
+    let instances = [
+        (json!({ "a": 1, "list": list }), true),
+        (json!({ "a": 1, "list": list, "b": 2 }), false),
+        (json!({ "a": 1, "list": refused_by_a_level }), false),
+    ];
+    let values: Vec<JsonValue> = instances.iter().map(|(value, _)| value.clone()).collect();
+    assert!(assert_decided_alike(&schema(4), &values, None));
+
+    let ours = LegacySchema::compile(schema(24), None).expect("expected it to compile");
+    for (instance, admitted) in &instances {
+        let (valid, measures) = ours.measured(instance);
+        assert_eq!(valid, *admitted, "{measures:?}");
+        // The checks all levels share, and those of each level: three for an item
+        assert!(
+            measures.made < list.len() * 441 + 24 * 3 * (list.len() + 1) + 2_000,
+            "{} checks made",
+            measures.made
+        );
+        assert_eq!(measures.kept, MEMO_CAP);
+        assert!(measures.kept_past_the_cap > 24 * list.len());
+        assert_eq!(ours.validate(instance).is_ok(), *admitted);
+    }
 }
