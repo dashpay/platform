@@ -97,7 +97,10 @@ rs-dapi-client = { path = "../rs-dapi-client", default-features = false }
 hyper-util = { version = "0.1", features = ["tokio"] }
 tower = { version = "0.5", features = ["util"] }
 tokio-stream = "0.1"
-tokio = { workspace = true, features = ["io-util"] }
+tokio = { workspace = true, features = ["io-util", "net"] }
+# An HTTP/2 server that sends response headers and never the message, for the emergency
+# switch report's deadline test
+h2 = "0.4"
 platform-version = { path = "../rs-platform-version", features = [
   "mock-versions",
 ] }

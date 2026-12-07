@@ -57,6 +57,9 @@ run time: which switches exist at a protocol version is
 | `KeyTypeMlKem1024` | Adding a key of that type (it signs nothing). Keys already registered stay readable, and encrypting to one is done by clients. |
 | `KeyTypeSlhDsaSha2128s` | State transitions signed with an `SLH_DSA_SHA2_128S` identity key, adding one, and spending from a P2PQKH or a P2PQSH platform address with an `SLH_DSA_SHA2_128S` key. |
 | `KeyTypeMlDsa65Hash256` | State transitions signed with an `ML_DSA_65_HASH256` identity key, the hashed form of `ML_DSA_65`, and adding one. |
+| `KeyTypeEcdsaP384` | State transitions signed with an `ECDSA_P384` identity key, and adding one. |
+| `KeyTypeMlDsa65EcdsaP384` | State transitions signed with an `ML_DSA_65_ECDSA_P384` identity key, adding one, and spending from a P2PQKH or a P2PQSH platform address with an `ML_DSA_65_ECDSA_P384` key. |
+| `KeyTypeMlDsa44` | State transitions signed with an `ML_DSA_44` identity key, and adding one. `KeyTypeMlDsa65` does not reach it. |
 
 What a switch gates is decided in one function,
 `StateTransition::gating_emergency_switches`.
@@ -71,11 +74,14 @@ Things worth knowing before anyone flips one:
   `PlatformAddressSpends` does not gate them, and neither does an ECDSA key
   type switch, as their keys are post-quantum.
 - **A post-quantum key type switch also stops the addresses of that scheme.**
-  `KeyTypeMlDsa65` and `KeyTypeSlhDsaSha2128s` gate identity keys of the type,
-  spends from P2PQKH addresses whose witness names it, in either form of the
-  witness, and spends from P2PQSH addresses that a key of the type signs. A
-  P2PQSH set with a backup key of another scheme still spends through the
-  backup.
+  `KeyTypeMlDsa65`, `KeyTypeSlhDsaSha2128s` and `KeyTypeMlDsa65EcdsaP384` gate
+  identity keys of the type, spends from P2PQKH addresses whose witness names
+  it, in either form of the witness, and spends from P2PQSH addresses that a
+  key of the type signs. A P2PQSH set with a backup key of another scheme still
+  spends through the backup. The composite key type has a switch of its own
+  here too: `KeyTypeMlDsa65` does not stop an address of an
+  `ML_DSA_65_ECDSA_P384` key, whose signature still needs its P-384 half, and
+  `KeyTypeMlDsa65EcdsaP384` does not stop an address of an `ML_DSA_65` key.
 - **A key type that goes off freezes every identity whose keys are all of that
   type.** Such an identity cannot sign the update that would add a key of
   another type. Bringing it back takes a protocol version with a recovery path.

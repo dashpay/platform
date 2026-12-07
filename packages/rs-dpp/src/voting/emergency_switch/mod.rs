@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 pub use flip::{EmergencySwitchFlip, EvonodeEmergencySwitchFlip};
-pub use status::EmergencySwitchStatus;
+pub use status::{EmergencySwitchEffect, EmergencySwitchStatus};
 
 /// A feature the evonodes can pause and turn off.
 ///
@@ -98,10 +98,22 @@ pub enum EmergencySwitch {
     /// Identity keys of type `ML_DSA_65_HASH256`: a state transition signed with one, or adding
     /// one, is refused.
     KeyTypeMlDsa65Hash256 = 13,
+    /// Identity keys of type `ECDSA_P384`: a state transition signed with one, or adding one,
+    /// is refused.
+    KeyTypeEcdsaP384 = 14,
+    /// Keys of type `ML_DSA_65_ECDSA_P384`: a state transition signed with an identity key of
+    /// the type, adding one, or spending from a `P2pqkh` or a `P2pqsh` platform address with a
+    /// key of the type that signs, is refused. It is a switch of its own: the switches of
+    /// `ML_DSA_65` and `ECDSA_P384` do not reach it.
+    KeyTypeMlDsa65EcdsaP384 = 15,
+    /// Identity keys of type `ML_DSA_44`: a state transition signed with one, or adding one, is
+    /// refused. It is a switch of its own: the switch of `ML_DSA_65`, the larger parameter set
+    /// of the same scheme, does not reach it.
+    KeyTypeMlDsa44 = 16,
 }
 
 /// The switches of protocol version 16, in id order.
-const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 14] = [
+const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 17] = [
     EmergencySwitch::StopTransfersToCore,
     EmergencySwitch::PlatformAddressSpends,
     EmergencySwitch::KeyTypeEcdsaSecp256k1,
@@ -116,6 +128,9 @@ const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 14] = [
     EmergencySwitch::KeyTypeMlKem1024,
     EmergencySwitch::KeyTypeSlhDsaSha2128s,
     EmergencySwitch::KeyTypeMlDsa65Hash256,
+    EmergencySwitch::KeyTypeEcdsaP384,
+    EmergencySwitch::KeyTypeMlDsa65EcdsaP384,
+    EmergencySwitch::KeyTypeMlDsa44,
 ];
 
 impl EmergencySwitch {
@@ -174,6 +189,9 @@ impl EmergencySwitch {
             KeyType::ML_KEM_1024 => EmergencySwitch::KeyTypeMlKem1024,
             KeyType::SLH_DSA_SHA2_128S => EmergencySwitch::KeyTypeSlhDsaSha2128s,
             KeyType::ML_DSA_65_HASH256 => EmergencySwitch::KeyTypeMlDsa65Hash256,
+            KeyType::ECDSA_P384 => EmergencySwitch::KeyTypeEcdsaP384,
+            KeyType::ML_DSA_65_ECDSA_P384 => EmergencySwitch::KeyTypeMlDsa65EcdsaP384,
+            KeyType::ML_DSA_44 => EmergencySwitch::KeyTypeMlDsa44,
         }
     }
 }
@@ -195,6 +213,9 @@ impl fmt::Display for EmergencySwitch {
             EmergencySwitch::KeyTypeMlKem1024 => "KeyTypeMlKem1024",
             EmergencySwitch::KeyTypeSlhDsaSha2128s => "KeyTypeSlhDsaSha2128s",
             EmergencySwitch::KeyTypeMlDsa65Hash256 => "KeyTypeMlDsa65Hash256",
+            EmergencySwitch::KeyTypeEcdsaP384 => "KeyTypeEcdsaP384",
+            EmergencySwitch::KeyTypeMlDsa65EcdsaP384 => "KeyTypeMlDsa65EcdsaP384",
+            EmergencySwitch::KeyTypeMlDsa44 => "KeyTypeMlDsa44",
         };
         write!(f, "{}", name)
     }

@@ -52,6 +52,15 @@ lazy_static! {
         // In place, for the same reason: an ML_DSA_65_HASH256 key signs from protocol version
         // 16, as an ECDSA_HASH160 key does, and no identity holds one before it.
         keys.insert(KeyType::ML_DSA_65_HASH256);
+        // In place, for the same reason: an ECDSA_P384 key signs from protocol version 16 and
+        // no identity holds one before it.
+        keys.insert(KeyType::ECDSA_P384);
+        // In place, for the same reason: an ML_DSA_65_ECDSA_P384 key signs from protocol
+        // version 16 and no identity holds one before it.
+        keys.insert(KeyType::ML_DSA_65_ECDSA_P384);
+        // In place, for the same reason: an ML_DSA_44 key signs from protocol version 16 and no
+        // identity holds one before it.
+        keys.insert(KeyType::ML_DSA_44);
         keys
     };
 }

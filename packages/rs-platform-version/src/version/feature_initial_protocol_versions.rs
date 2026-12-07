@@ -81,6 +81,21 @@ pub const SLH_DSA_SHA2_128S_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
 /// software that predates the key type cannot decode one, so no identity holds such a key
 /// earlier.
 pub const ML_DSA_65_HASH256_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// ECDSA_P384 identity keys (key type 10, ECDSA on the NIST P-384 curve with SHA-384, FIPS
+/// 186-5) exist from protocol version 16: a transition that registers one is not active before
+/// it, as software that predates the key type cannot decode one, so no identity holds such a
+/// key earlier.
+pub const ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// ML_DSA_65_ECDSA_P384 identity keys (key type 11, the ML-DSA-65 and ECDSA P-384 composite of
+/// RFC 10073, `id-MLDSA65-ECDSA-P384-SHA512`) exist from protocol version 16: a transition that
+/// registers one is not active before it, as software that predates the key type cannot decode
+/// one, so no identity holds such a key earlier.
+pub const ML_DSA_65_ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// ML_DSA_44 identity keys (key type 12, the ML-DSA-44 signature scheme of FIPS 204, the
+/// smaller parameter set beside ML-DSA-65) exist from protocol version 16: a transition that
+/// registers one is not active before it, as software that predates the key type cannot decode
+/// one, so no identity holds such a key earlier.
+pub const ML_DSA_44_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
 /// Contract create and update transitions carry a contract's document types as typed
 /// definitions (format version 3 of a contract) from protocol version 16, and their JSON
 /// schemas (format versions 0 and 1) only before it: a transition carrying a format outside its

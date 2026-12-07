@@ -74,13 +74,14 @@ class KeystoreSignerInstrumentedTest {
      * Rust decides which key types a stored private key signs
      * ([SignerNative.identityPrivateKeySignsKeyType]). An entry stored under
      * a key of a type it does not sign (BLS, BIP13 script hash, EdDSA,
-     * ML-KEM) is neither reported signable nor signed, before it is
-     * decrypted. Under a post-quantum signing type (ML-DSA-65,
-     * SLH-DSA-SHA2-128s, ML-DSA-65 Hash256) the entry is reported signable,
-     * but the stored bytes are not the private key of this 32-byte key, so
-     * Rust refuses to sign and the request completes as key unavailable
-     * rather than with a signature of any scheme. The entry itself is stored
-     * and decryptable throughout.
+     * ML-KEM, ECDSA P-384, ML-DSA-65 ECDSA P-384) is neither reported
+     * signable nor signed, before it is decrypted. Under a post-quantum
+     * signing type (ML-DSA-65, SLH-DSA-SHA2-128s, ML-DSA-65 Hash256,
+     * ML-DSA-44) the
+     * entry is reported signable, but the stored bytes are not the private
+     * key of this 32-byte key, so Rust refuses to sign and the request
+     * completes as key unavailable rather than with a signature of any
+     * scheme. The entry itself is stored and decryptable throughout.
      */
     /**
      * Storage whose identity keys decrypt without the device-unlock window. CI unlocks the
@@ -108,8 +109,8 @@ class KeystoreSignerInstrumentedTest {
             platformAddressDao = database.platformAddressDao(),
         ).use { signer ->
             // BLS12_381, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160, ML_KEM_768,
-            // ML_KEM_1024.
-            for (keyType in listOf(1, 3, 4, 6, 7)) {
+            // ML_KEM_1024, ECDSA_P384, ML_DSA_65_ECDSA_P384.
+            for (keyType in listOf(1, 3, 4, 6, 7, 10, 11)) {
                 assertFalse("key type $keyType", signer.canSignWith(publicKey, keyType))
                 val refused = signer.signWithStoredKeyForTesting(publicKey, keyType, payload)
                 assertNull("key type $keyType", refused.signature)
@@ -121,16 +122,17 @@ class KeystoreSignerInstrumentedTest {
                 assertNotNull("key type $keyType", refused.message)
             }
 
-            // ML_DSA_65, SLH_DSA_SHA2_128S, ML_DSA_65_HASH256.
-            for (keyType in listOf(5, 8, 9)) {
+            // ML_DSA_65, SLH_DSA_SHA2_128S, ML_DSA_65_HASH256, ML_DSA_44.
+            for (keyType in listOf(5, 8, 9, 12)) {
                 assertTrue("key type $keyType", signer.canSignWith(publicKey, keyType))
             }
             // Signing decrypts the auth-gated entry, which the CI emulator allows only within
             // KeystoreManager.AUTH_VALIDITY_SECONDS (30 s) of its single unlock, for every
             // Keystore test after this one too. Rust's check of an SLH_DSA_SHA2_128S seed
             // generates its key pair, which takes seconds in a debug build, so the refusal is
-            // exercised with the two ML-DSA-65 forms only; it is the same Rust check.
-            for (keyType in listOf(5, 9)) {
+            // exercised with the two ML-DSA-65 forms and ML-DSA-44 only; it is the same Rust
+            // check.
+            for (keyType in listOf(5, 9, 12)) {
                 val refused = signer.signWithStoredKeyForTesting(publicKey, keyType, payload)
                 assertNull("key type $keyType", refused.signature)
                 assertEquals(

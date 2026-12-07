@@ -218,6 +218,8 @@ fun AddressQueriesScreen(navController: NavHostController) {
                 }
             }
 
+            AddressPublicKeysSection(sdk)
+
             FormSection(title = "Local Addresses (${localAddresses.size})") {
                 Text(
                     "Platform addresses with a non-zero balance in the local " +

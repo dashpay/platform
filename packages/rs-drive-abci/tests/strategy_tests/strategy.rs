@@ -142,7 +142,8 @@ use strategy_tests::transitions::{
     create_identity_credit_transfer_to_addresses_transition_with_outputs,
     create_identity_credit_transfer_transition, create_state_transitions_for_identities,
     create_state_transitions_for_identities_and_proofs,
-    instant_asset_lock_proof_fixture_with_dynamic_range,
+    instant_asset_lock_proof_fixture_with_dynamic_range, make_identity_keys_addable,
+    signing_key_types,
 };
 use strategy_tests::Strategy;
 use tenderdash_abci::proto::abci::{ExecTxResult, ValidatorSetUpdate};
@@ -782,7 +783,7 @@ impl NetworkStrategy {
                                 .get_first_public_key_matching(
                                     Purpose::AUTHENTICATION,
                                     HashSet::from([SecurityLevel::HIGH, SecurityLevel::CRITICAL]),
-                                    HashSet::from([KeyType::ECDSA_SECP256K1, KeyType::BLS12_381]),
+                                    signing_key_types(),
                                     false,
                                 )
                                 .expect("expected to get a signing key");
@@ -908,7 +909,7 @@ impl NetworkStrategy {
                                 .get_first_public_key_matching(
                                     Purpose::AUTHENTICATION,
                                     HashSet::from([SecurityLevel::HIGH, SecurityLevel::CRITICAL]),
-                                    HashSet::from([KeyType::ECDSA_SECP256K1, KeyType::BLS12_381]),
+                                    signing_key_types(),
                                     false,
                                 )
                                 .expect("expected to get a signing key");
@@ -1661,7 +1662,7 @@ impl NetworkStrategy {
                                 .get_first_public_key_matching(
                                     Purpose::AUTHENTICATION,
                                     HashSet::from([SecurityLevel::CRITICAL]),
-                                    HashSet::from([KeyType::ECDSA_SECP256K1]),
+                                    signing_key_types(),
                                     false,
                                 )
                                 .expect("Expected to get identity public key in ContractCreate");
@@ -2472,6 +2473,8 @@ impl NetworkStrategy {
 
         // Stage all keys
         candidate_keys.add_identity_public_keys(keys);
+        // From protocol version 16 a new identity's keys must be of a type a transition may add.
+        make_identity_keys_addable(&mut identity, &mut candidate_keys, rng, platform_version);
 
         // Determine fee strategy
         let fee_strategy = fee_strategy

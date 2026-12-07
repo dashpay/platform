@@ -45,10 +45,12 @@ internal object SignerNative {
      * Whether [signWithIdentityPrivateKey] signs for an identity key of the
      * DPP [keyType]: Rust's answer
      * (`dash_sdk_identity_private_key_signs_key_type`), true for the ECDSA
-     * key types and the post-quantum signature types (ML-DSA-65,
-     * SLH-DSA-SHA2-128s, ML-DSA-65 Hash256), false for every other type and
-     * for a value outside a byte. Needs no private key, so it is asked before
-     * one is decrypted.
+     * secp256k1 key types (ECDSA_SECP256K1, ECDSA_HASH160) and the
+     * post-quantum signature types (ML-DSA-65, SLH-DSA-SHA2-128s, ML-DSA-65
+     * Hash256, ML-DSA-44), false for every other type (ECDSA_P384 and
+     * ML_DSA_65_ECDSA_P384 among them: Rust does not sign either from a
+     * stored private key yet) and for a value outside a byte. Needs no
+     * private key, so it is asked before one is decrypted.
      */
     external fun identityPrivateKeySignsKeyType(keyType: Int): Boolean
 

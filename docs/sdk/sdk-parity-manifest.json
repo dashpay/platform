@@ -179,7 +179,8 @@
     "dash_sdk_emergency_switch_vote_with_signer": "packages/rs-sdk-ffi/src/emergency_switch/transitions.rs",
     "platform_wallet_manager_platform_address_sync_sync_now": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs",
     "platform_wallet_manager_platform_address_sync_is_syncing": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs",
-    "platform_wallet_manager_platform_address_sync_last_sync_unix_seconds": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs"
+    "platform_wallet_manager_platform_address_sync_last_sync_unix_seconds": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs",
+    "dash_sdk_addresses_fetch_public_keys": "packages/rs-sdk-ffi/src/address/queries/public_keys.rs"
   },
   "capabilities": [
     {
@@ -4488,6 +4489,85 @@
           "kind": "manual",
           "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
           "id": "ADDR-10",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "addresses.stored_public_keys",
+      "title": "Public keys Platform addresses have stored (getAddressesPublicKeys, protocol version 16)",
+      "area": "shared_policy",
+      "shared_apis": [
+        "dash_sdk_addresses_fetch_public_keys"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "Addresses.getPublicKeys(addressesBytesList:) marshals the addresses in and the FFI map out; the version gate, the limit, which addresses store a key and the proof are rs-sdk's. AddressPublicKeysMarshallingTests is written but has not been run, and GetAddressesPublicKeysView (TEST_PLAN ADDR-12) has not been run on a simulator or device."
+        },
+        "kotlin": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "Addresses.fetchPublicKeys wraps the JNI export (rs-unified-sdk-jni address_public_keys.rs), whose BLOB AddressPublicKeysDecodingTest pins against the Rust encoder. AddressPublicKeysBindingTest resolves the JNI symbol and descriptor but has not been run on an emulator or device, and the AddressQueriesScreen section (TEST_PLAN ADDR-12) has not been run either."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/address/queries/public_keys.rs",
+          "id": "should_copy_out_a_stored_key_and_no_key_for_the_rest_in_the_sdk_order",
+          "command": "cargo test -p rs-sdk-ffi --features mocks --lib public_keys",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/address_public_keys.rs",
+          "id": "should_encode_each_entry_with_its_key_or_none_in_the_map_order",
+          "command": "cargo test -p rs-unified-sdk-jni --lib address_public_keys",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/AddressPublicKeysMarshallingTests.swift",
+          "id": "testShouldReadEachEntrysKeyOrNoneInMapOrder",
+          "command": "swift test --package-path packages/swift-sdk --filter AddressPublicKeysMarshallingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "ADDR-12",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/queries/AddressPublicKeysDecodingTest.kt",
+          "id": "should decode a stored key and an address without one in Rust's order",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*AddressPublicKeysDecodingTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/queries/AddressPublicKeysBindingTest.kt",
+          "id": "shouldCarryAWellFormedFrameIntoTheFfi",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.queries.AddressPublicKeysBindingTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "ADDR-12",
           "covers_restart": false
         }
       ]
