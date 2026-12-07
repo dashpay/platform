@@ -731,6 +731,9 @@ impl DataContractWasm {
         Ok(())
     }
 
+    /// Replaces the config and rebuilds the document types from it, which are compiled from
+    /// the config too. Throws, leaving the contract as it was, where they do not build under
+    /// it.
     #[wasm_bindgen(js_name = "setConfig")]
     pub fn set_config(
         &mut self,
@@ -738,14 +741,15 @@ impl DataContractWasm {
         #[wasm_bindgen(js_name = "platformVersion")] platform_version: PlatformVersionLikeJs,
     ) -> WasmDppResult<()> {
         let config: JsValue = config.into();
-        let platform_version = PlatformVersionWasm::try_from(platform_version)?;
+        let platform_version: PlatformVersion = platform_version.try_into()?;
 
         let config_value: Value = serde_wasm_bindgen::from_value(config)
             .map_err(|err| WasmDppError::serialization(err.to_string()))?;
 
-        let config = DataContractConfig::from_value(config_value, &platform_version.into())?;
+        let config = DataContractConfig::from_value(config_value, &platform_version)?;
 
-        self.0.set_config(config);
+        self.0
+            .set_config_and_rebuild_document_types(config, &platform_version)?;
 
         Ok(())
     }

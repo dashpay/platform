@@ -33,6 +33,7 @@ use platform_version::version::{PlatformVersion, ProtocolVersion};
 use serde::{Deserialize, Serialize};
 use std::convert::TryFrom;
 use std::str::FromStr;
+use strum::IntoEnumIterator;
 
 /// The size of the address hash of the two earlier address types (20 bytes for both P2PKH
 /// and P2SH). The hash of a P2PQKH address is `P2PQKH_HASH_SIZE` bytes.
@@ -53,6 +54,7 @@ pub const ADDRESS_HASH_SIZE: usize = 20;
     PlatformDeserializeTrusted,
     PlatformDeserializeUntrusted,
     DecodeUntrusted,
+    strum::EnumIter,
 )]
 #[platform_serialize(unversioned)]
 pub enum PlatformAddress {
@@ -601,22 +603,9 @@ impl PlatformAddress {
     /// as when it starts ([`Self::initial_protocol_version`]) or whether a rule refuses to credit
     /// it.
     pub fn one_of_each_type() -> Vec<Self> {
-        let each = vec![
-            PlatformAddress::P2pkh([0; 20]),
-            PlatformAddress::P2sh([0; 20]),
-            PlatformAddress::P2pqkh([0; 32]),
-            PlatformAddress::P2pqsh([0; 32]),
-        ];
-        // Names every variant, so a type added later does not compile until it is listed above.
-        for address in &each {
-            match address {
-                PlatformAddress::P2pkh(_)
-                | PlatformAddress::P2sh(_)
-                | PlatformAddress::P2pqkh(_)
-                | PlatformAddress::P2pqsh(_) => {}
-            }
-        }
-        each
+        // Derived from the enum (`strum::EnumIter`, each hash its all-zero default, in
+        // declaration order), so a type added later is in it without being listed here
+        Self::iter().collect()
     }
 
     /// The name of the address type: "P2PKH", "P2SH", "P2PQKH" or "P2PQSH".
