@@ -725,6 +725,16 @@ export default class UpdateCommand extends ConfigBaseCommand {
   }
 
   /**
+   * Whether the images this run was to fetch did not all arrive: none were
+   * pulled at all, or one of them failed to download.
+   *
+   * @return {boolean}
+   */
+  hasPullFailed() {
+    return Boolean(this.pullError) || this.pullResult?.failed > 0;
+  }
+
+  /**
    * Say that the node still runs services an earlier dashmate started, when
    * this run does not apply the update.
    *
@@ -781,9 +791,10 @@ export default class UpdateCommand extends ConfigBaseCommand {
 
     // The restart reloads the gateway from the files on disk, and with images
     // missing it has nothing new to start, so it waits for whichever of the two
-    // has not happened yet.
+    // has not happened yet. An image that failed to download is reported as a
+    // row rather than thrown, and is as missing as one never fetched.
     const waitsFor = [
-      this.pullError ? 'the images pull' : null,
+      this.hasPullFailed() ? 'the images pull' : null,
       isCertificateUnresolved ? 'the certificate above is repaired' : null,
     ].filter(Boolean);
     const apply = waitsFor.length > 0
@@ -994,8 +1005,9 @@ export default class UpdateCommand extends ConfigBaseCommand {
     // `dashmate start` nor the new certificate brings it back. Not said before
     // an apply, whose restart starts the gateway anyway, nor for a stopped
     // node, which the documented upgrade starts afterwards - nor when the run
-    // failed, whose own report comes first.
-    if (context.isGatewayReloadSkipped && !apply && !unresolved && !unexpected) {
+    // failed, a pull included, whose own report comes first.
+    if (context.isGatewayReloadSkipped && !apply && !unresolved && !unexpected
+      && !this.hasPullFailed()) {
       const gatewayStart = renderGatewayStartCommand(
         config,
         await readNodeState(config, { dockerCompose, getConfigProfiles }),

@@ -2301,6 +2301,22 @@ describe('Update command', () => {
       expect(stderr).to.contain('Once the images pull, apply the update with a DKG-safe restart:');
     });
 
+    // An image that failed to download is reported as a row, not thrown, and
+    // the restart needs it as much as one that was never fetched at all.
+    it('should apply only once the images pull when one of them failed', async function it() {
+      this.sinon.stub(console, 'log');
+
+      await update({
+        updateNode: () => Promise.resolve([
+          { name: 'fake', title: 'FAKE', updated: 'error', image: 'fake', error: 'registry down' },
+        ]),
+      });
+
+      expect(stderr).to.contain('Once the images pull, apply the update with a DKG-safe restart:');
+      expect(stderr).to.not.contain('\nApply the update with a DKG-safe restart:');
+      expect(process.exitCode).to.equal(1);
+    });
+
     it('should wait for both the images and the certificate when both failed', async () => {
       const verdict = invalidVerdict();
 
@@ -2447,6 +2463,26 @@ describe('Update command', () => {
 
       expect(error).to.be.an.instanceOf(MuteOneLineError);
       expect(stderr).to.not.contain('The new certificate was installed');
+    });
+
+    // The images are what this command exists to fetch, and their failure is
+    // the report that comes first; a gateway started now would run what the
+    // failed pull left behind.
+    [
+      ['no image was pulled', () => Promise.reject(new Error('registry down'))],
+      ['an image failed to pull', () => Promise.resolve([
+        { name: 'fake', title: 'FAKE', updated: 'error', image: 'fake', error: 'registry down' },
+      ])],
+    ].forEach(([name, updateNode]) => {
+      it(`should say nothing about starting the gateway when ${name}`, async function it() {
+        this.sinon.stub(console, 'log');
+        dockerCompose.isNodeRunning = runningServices(['core', 'drive_abci']);
+
+        await runUpdate({ updateNode, gatewayCertificateTask: installedWithoutReload }).catch((e) => e);
+
+        expect(stderr).to.contain('Certificate obtained for 1.2.3.4.');
+        expect(stderr).to.not.contain('The new certificate was installed');
+      });
     });
 
     it('should say nothing more when the gateway was reloaded', async () => {

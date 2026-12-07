@@ -112,6 +112,39 @@ describe('deriveRenewalGuidance', () => {
     });
   });
 
+  // A working certificate is already saved and only waits to be loaded, so
+  // asking the authority for another is never the next step - whatever the
+  // cause would allow on its own. The cause still needs repairing, and the
+  // renewal after it comes back around by itself.
+  it('should allow no request while a working replacement waits to be loaded', () => {
+    [
+      RENEWAL_FAILURE_CODES.PORT_80_IN_USE,
+      RENEWAL_FAILURE_CODES.PROVIDER_UNREACHABLE,
+      RENEWAL_FAILURE_CODES.QUOTA_EXHAUSTED,
+      RENEWAL_FAILURE_CODES.CERTIFICATE_FILE_MISSING,
+    ].forEach((code) => {
+      expect(deriveRenewalGuidance({
+        record: failed(code),
+        isCertificateUsable: true,
+        isReplacementSaved: true,
+      }).safeAction, code).to.equal(SAFE_ACTION.WAIT_AFTER_LOCAL_FIX);
+    });
+  });
+
+  it('should keep withholding while a working replacement waits to be loaded', () => {
+    [
+      failed(RENEWAL_FAILURE_CODES.HELPER_OUTDATED),
+      failed(RENEWAL_FAILURE_CODES.UNKNOWN),
+      failed(RENEWAL_FAILURE_CODES.PORT_80_IN_USE, { issuanceUncertainAt: new Date().toISOString() }),
+    ].forEach((record) => {
+      expect(deriveRenewalGuidance({
+        record,
+        isCertificateUsable: true,
+        isReplacementSaved: true,
+      }).safeAction, record.getCode()).to.equal(SAFE_ACTION.DO_NOT_OBTAIN);
+    });
+  });
+
   it('should carry the address prerequisite whatever the cause says', () => {
     expect(deriveRenewalGuidance({ hasNoExternalIp: true }).prerequisites)
       .to.contain('EXTERNAL_IP');

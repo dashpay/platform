@@ -364,6 +364,71 @@ describe('analyseConfigFactory', () => {
       expect(problem.getSolution()).to.contain('retries by itself');
     });
 
+    // A setting or a file the node is missing asks the authority for nothing,
+    // so no renewal record has a say over it: replacing it with advice about
+    // requests would leave the operator without the one step that fixes it.
+    describe('a repair that requests no certificate', () => {
+      const transientFailure = {
+        state: 'PRESENT',
+        provider: 'zerossl',
+        outcome: 'failed',
+        code: 'PROVIDER_UNREACHABLE',
+        attemptedAt: new Date().toISOString(),
+        consecutiveFailures: 1,
+      };
+
+      beforeEach(() => {
+        samples.setServiceInfo('gateway', 'installedCertificate', {
+          status: 'CHECKS_PASSED',
+          validFrom: new Date(Date.now() - 4 * 24 * 60 * 60 * 1000).toISOString(),
+        });
+      });
+
+      [
+        ['the ZeroSSL API key', 'zerossl', ZEROSSL_ERRORS.API_KEY_IS_NOT_SET,
+          'dashmate config set platform.gateway.ssl.providerConfigs.zerossl.apiKey'],
+        ['the address, on ZeroSSL', 'zerossl', ZEROSSL_ERRORS.EXTERNAL_IP_IS_NOT_SET,
+          'dashmate config set externalIp'],
+        ["the address, on Let's Encrypt", 'letsencrypt', LETSENCRYPT_ERRORS.EXTERNAL_IP_IS_NOT_SET,
+          'dashmate config set externalIp'],
+        ['certificate files that are not valid', 'file', 'not-valid', 'Certificate chain file path'],
+        ['certificate files that are missing', 'file', 'not-exist', 'Certificate chain file path'],
+      ].forEach(([name, provider, error, expected]) => {
+        [
+          ['a transient failure', transientFailure],
+          ['a spent issuance', {
+            ...transientFailure,
+            code: 'CERTIFICATE_ISSUED_NOT_SAVED',
+            issuanceSpentAt: new Date().toISOString(),
+          }],
+        ].forEach(([recordName, record]) => {
+          it(`should keep the repair for ${name} after ${recordName}`, () => {
+            samples.setServiceInfo('gateway', 'certificateRenewal', { ...record, provider });
+
+            const [problem] = analyseSslSample({ error, data: {} }, provider);
+
+            expect(problem.getSolution()).to.contain(expected);
+            expect(problem.getSolution()).to.not.contain('retries by itself');
+            expect(problem.getSolution()).to.not.contain('Send a report');
+          });
+        });
+      });
+
+      // The control: a repair that is a request stays withheld for the same
+      // record.
+      it('should still withhold a repair that is a request', () => {
+        samples.setServiceInfo('gateway', 'certificateRenewal', transientFailure);
+
+        const [problem] = analyseSslSample({
+          error: ZEROSSL_ERRORS.CERTIFICATE_EXPIRES_SOON,
+          data: { certificate: { expires: '2026-01-01' } },
+        }, 'zerossl');
+
+        expect(problem.getSolution()).to.not.contain('ssl obtain');
+        expect(problem.getSolution()).to.contain('retries by itself');
+      });
+    });
+
     it('should still print it when nothing forbids one', () => {
       const [problem] = analyseWithRecord({ state: 'ABSENT' });
 

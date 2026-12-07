@@ -1339,6 +1339,28 @@ describe('analyseGatewayCertificateFactory', () => {
         .to.have.lengthOf(0);
     });
 
+    // Loading the saved certificate brings the node back, but a failure the
+    // helper recorded after that certificate was issued still stands, and the
+    // next renewal meets it again. It is said beside the load - and never with
+    // a request for another certificate, which the saved one makes pointless.
+    it('should name a renewal failure that still needs repairing beside loading a saved replacement', () => {
+      installedValid({ fingerprint256: 'CC:DD', validTo: validTo(5) });
+      renewalFailed({ code: 'PORT_80_IN_USE', detail: null });
+
+      const problems = analyse(served({
+        certificate: { fingerprint256: 'AA:BB', validTo: validTo(-1) },
+        matchesOnDisk: false,
+        onDisk: { fingerprint256: 'CC:DD', validTo: validTo(5) },
+      }));
+      const text = asText(problems);
+
+      expect(text).to.contain('Load it');
+      expect(text).to.contain('dashmate restart');
+      expect(text).to.contain('something on this machine is already using port 80');
+      expect(text).to.contain('Find what is using port 80 on this machine');
+      expect(text).to.not.contain('ssl obtain');
+    });
+
     it('should request a certificate for an outdated helper when the served one has expired', () => {
       renewalFailed({ code: 'HELPER_OUTDATED', detail: null });
 

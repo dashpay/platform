@@ -606,9 +606,11 @@ export default function analyseGatewayCertificateFactory() {
      * What the record says went wrong, and what to do about it.
      *
      * @param {boolean} isCertificateWorking - said beside a certificate that works
+     * @param {Object} [renewalGuidance] - the derivation the ending follows, when
+     *   it is said beside something other than the certificate in use
      * @return {string}
      */
-    const renderRenewalCause = (isCertificateWorking) => {
+    const renderRenewalCause = (isCertificateWorking, renewalGuidance = guidance) => {
       const { remedy, sentence } = describeRenewalFailure(failedRenewal.getCode());
       // Only the cause that actually produced this state may claim the
       // issuance. Carried forward from an earlier attempt it still forbids
@@ -630,11 +632,11 @@ export default function analyseGatewayCertificateFactory() {
         cfg,
         configName: config.getName(),
         force: installedForce,
-        isIssuanceSpent: guidance.issuanceStatus === ISSUANCE_STATUS.SPENT,
-        isIssuanceUncertain: guidance.issuanceStatus === ISSUANCE_STATUS.UNCERTAIN,
+        isIssuanceSpent: renewalGuidance.issuanceStatus === ISSUANCE_STATUS.SPENT,
+        isIssuanceUncertain: renewalGuidance.issuanceStatus === ISSUANCE_STATUS.UNCERTAIN,
         isCertificateUsable: isCertificateWorking,
-        safeAction: guidance.safeAction,
-        issuanceStatus: guidance.issuanceStatus,
+        safeAction: renewalGuidance.safeAction,
+        issuanceStatus: renewalGuidance.issuanceStatus,
       });
 
       if (ending) {
@@ -854,11 +856,26 @@ ${certificateRequest(' --force')}`,
       && installed.fingerprint256 === served.onDisk?.fingerprint256;
 
     if (isServedExpired && onDiskDiffers && isOnDiskUsable) {
+      // A failure recorded since the saved certificate was issued still
+      // stands: the next renewal meets the same cause. It is said beside the
+      // load, derived for a node with a working certificate saved, so it never
+      // asks for another certificate next to the instruction to load that one.
+      const renewalAfterLoad = failedRenewal
+        ? renderRenewalCause(false, deriveRenewalGuidance({
+          record: failedRenewal,
+          isCertificateUsable: true,
+          isReplacementSaved: true,
+        }))
+        : null;
+
       problems.push(new Problem(
         `This node is using a certificate that expired on ${served.certificate.validTo}. `
         + 'A newer one has already been saved and is ready to use',
-        chalk`The new certificate was saved but the node never picked it up. Load it:
+        [
+          chalk`The new certificate was saved but the node never picked it up. Load it:
 {bold.cyanBright ${renderGatewayRestartCommand(config)}}`,
+          renewalAfterLoad,
+        ].filter(Boolean).join('\n\n'),
         SEVERITY.HIGH,
       ));
     } else if (isServedExpired && onDiskDiffers) {

@@ -205,10 +205,15 @@ for the registered node ID if it is missing or wrong:
             }
             break;
           default: {
+            // An entry marked requestsNoCertificate is repaired by a setting or
+            // a file, and asks the certificate authority for nothing - so the
+            // renewal record, which only decides whether asking is safe, has
+            // no say over it. Every other entry ends in a request.
             const fileProblems = {
               // File provider error
               'not-valid': {
                 description: 'SSL certificate files are not valid',
+                requestsNoCertificate: true,
                 solution: chalk`Please make sure the certificate chain contains the actual server certificate at the top of the file, and it corresponds to the private key
 
 Certificate chain file path: {bold.cyanBright ${ssl?.data?.chainFilePath}}
@@ -217,6 +222,7 @@ Private key file path: {bold.cyanBright ${ssl?.data?.privateFilePath}}`,
               // File provider error
               'not-exist': {
                 description: 'SSL certificate files are not found',
+                requestsNoCertificate: true,
                 solution: chalk`Please get an SSL certificate and place the certificate files in the correct location.
 
 Certificate chain file path: {bold.cyanBright ${ssl?.data?.chainFilePath}}
@@ -229,11 +235,13 @@ Or use ZeroSSL ${DOCS_LINKS.SSL_CERTIFICATES}`,
             const zeroSslProblems = {
               [ZEROSSL_ERRORS.API_KEY_IS_NOT_SET]: {
                 description: 'ZeroSSL API key is not set.',
+                requestsNoCertificate: true,
                 solution: chalk`Please obtain your API key from {underline.cyanBright https://app.zerossl.com/developer}
 And then update your configuration with {bold.cyanBright dashmate config set platform.gateway.ssl.providerConfigs.zerossl.apiKey [KEY]}`,
               },
               [ZEROSSL_ERRORS.EXTERNAL_IP_IS_NOT_SET]: {
                 description: 'External IP is not set.',
+                requestsNoCertificate: true,
                 solution: chalk`Please update your configuration to include your external IP using {bold.cyanBright dashmate config set externalIp [IP]}`,
               },
               [ZEROSSL_ERRORS.CERTIFICATE_ID_IS_NOT_SET]: {
@@ -291,6 +299,7 @@ ${LETSENCRYPT_ALTERNATIVE}`,
             const letsEncryptProblems = {
               [LETSENCRYPT_ERRORS.EXTERNAL_IP_IS_NOT_SET]: {
                 description: 'External IP is not set.',
+                requestsNoCertificate: true,
                 solution: chalk`Please update your configuration to include your external IP using {bold.cyanBright dashmate config set externalIp [IP]}`,
               },
               [LETSENCRYPT_ERRORS.CERTIFICATE_NOT_FOUND]: {
@@ -339,20 +348,23 @@ a working certificate.`,
               description,
               solution,
               severity = SEVERITY.HIGH,
+              requestsNoCertificate = false,
             } = {
               ...fileProblems,
               ...providerProblems,
             }[ssl.error] ?? {};
 
             if (description) {
-              // These checks predate the renewal record and each ends in its
+              // These checks predate the renewal record and most end in their
               // own request. They run before the renewal-aware analyser in the
               // same report, so a node whose recorded cause forbids asking
               // again would read "do not obtain" from one and a runnable
-              // command from the other - and follow the command.
+              // command from the other - and follow the command. A repair that
+              // is not a request is kept: replacing it would leave the node
+              // without the one step that fixes it.
               const problem = new Problem(
                 description,
-                withheldRequest(samples, config) ?? solution,
+                (requestsNoCertificate ? null : withheldRequest(samples, config)) ?? solution,
                 severity,
               );
 

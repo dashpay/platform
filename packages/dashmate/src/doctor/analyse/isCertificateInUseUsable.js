@@ -9,10 +9,12 @@
  * The files on disk failing their checks settle it. So does a certificate the
  * gateway serves that has already expired, which matters most when the sample
  * of the files is missing: the wire shows the node is dark whatever that sample
- * would have said. A served sample is only evidence once it is known to come
- * from this node's gateway - something else answering on the port says nothing
- * about it - and its expiry only once it is a date: a missing one is no evidence
- * of anything. Anything not shown to be broken counts as working.
+ * would have said. A served sample whose identity check failed is ignored:
+ * something else answering on the port says nothing about this node. One whose
+ * identity was not checked - no public address is set, or the report predates
+ * the check - is still read. Its expiry counts only once it is a date: a missing
+ * one is no evidence of anything. Anything not shown to be broken counts as
+ * working.
  *
  * @param {Samples} samples
  * @return {boolean}

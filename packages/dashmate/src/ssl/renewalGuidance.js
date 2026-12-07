@@ -101,6 +101,8 @@ function safeActionForRemedy(remedy, isCertificateUsable) {
  *   address, so this outranks every other prerequisite
  * @param {boolean} [options.isCertificateUsable] - whether the node still has a
  *   working certificate, which decides whether waiting is affordable
+ * @param {boolean} [options.isReplacementSaved] - a working certificate is
+ *   already saved and only waits to be loaded, so no request is the next step
  * @return {{cause: string|null, code: string|null, safeAction: string,
  *   issuanceStatus: string, prerequisites: string[]}}
  */
@@ -109,6 +111,7 @@ export default function deriveRenewalGuidance({
   isRecordUnreadable = false,
   hasNoExternalIp = false,
   isCertificateUsable = true,
+  isReplacementSaved = false,
 }) {
   const prerequisites = hasNoExternalIp ? ['EXTERNAL_IP'] : [];
 
@@ -143,14 +146,24 @@ export default function deriveRenewalGuidance({
     issuanceStatus = ISSUANCE_STATUS.UNCERTAIN;
   }
 
+  // An outstanding issuance outranks the cause's own remedy: it is spent, or
+  // may be, whether or not this particular failure could be repaired.
+  let safeAction = issuanceStatus === ISSUANCE_STATUS.NONE
+    ? safeActionForRemedy(remedy, isCertificateUsable)
+    : SAFE_ACTION.DO_NOT_OBTAIN;
+
+  // With a working certificate saved and waiting to be loaded, another one is
+  // never the next step, whatever the cause would allow on its own: loading
+  // that one brings the node back, and once the cause is repaired renewal
+  // comes back around by itself.
+  if (isReplacementSaved && safeAction !== SAFE_ACTION.DO_NOT_OBTAIN) {
+    safeAction = SAFE_ACTION.WAIT_AFTER_LOCAL_FIX;
+  }
+
   return {
     cause: sentence,
     code: record.getCode(),
-    // An outstanding issuance outranks the cause's own remedy: it is spent, or
-    // may be, whether or not this particular failure could be repaired.
-    safeAction: issuanceStatus === ISSUANCE_STATUS.NONE
-      ? safeActionForRemedy(remedy, isCertificateUsable)
-      : SAFE_ACTION.DO_NOT_OBTAIN,
+    safeAction,
     issuanceStatus,
     prerequisites,
   };
