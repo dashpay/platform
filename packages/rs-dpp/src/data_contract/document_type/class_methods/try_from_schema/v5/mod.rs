@@ -379,7 +379,7 @@ pub(super) fn parse_permissions(
                     "document type \"{type_name}\" names the role \"@{role}\", which {refusal}"
                 ))
             })?;
-        let target = roles::parse_role(document_type, type_name, &role, &target)?;
+        roles::parse_role(document_type, type_name, &role, &target)?;
         parsed_roles.insert(role, target);
     }
     Ok(Some(DocumentPermissions {

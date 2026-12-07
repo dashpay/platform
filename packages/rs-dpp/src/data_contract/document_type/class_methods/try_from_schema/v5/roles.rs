@@ -62,17 +62,19 @@ fn document_reads<'a>(leaf: RoleLeaf<'a>) -> Vec<&'a str> {
     reads
 }
 
-/// The role `role`, `target` as [`compile_role`] compiles it, as the document type `declaring`, named
-/// `type_name`, reads it: a role registration takes ([`role_target_refusal`]); every value it
-/// reads of the acted-on document a stored (not transient), required single value of the type,
-/// frozen once written and not under a field the type's moderators change; the id property of a
-/// by-id leaf an identifier; a creation time a `where` bounds by one the type records.
+/// Checks the role `role`, `target` as
+/// [`compile_role`](crate::data_contract::document_type::class_methods::compile_role) compiles
+/// it, as the document type `declaring`, named `type_name`, reads it: a role registration takes
+/// ([`role_target_refusal`]); every value it reads of the acted-on document a stored (not
+/// transient), required single value of the type, frozen once written and not under a field the
+/// type's moderators change; the id property of a by-id leaf an identifier; a creation time a
+/// `where` bounds by one the type records. The caller keeps `target` once it is judged.
 pub(super) fn parse_role(
     declaring: &DocumentTypeV2,
     type_name: &str,
     role: &str,
     target: &RoleTarget,
-) -> Result<RoleTarget, DataContractError> {
+) -> Result<(), DataContractError> {
     let error = |message: String| {
         DataContractError::InvalidContractStructure(format!(
             "document type \"{type_name}\" names the role \"@{role}\", which {message}"
@@ -162,5 +164,5 @@ pub(super) fn parse_role(
             }
         }
     }
-    Ok(target.clone())
+    Ok(())
 }
