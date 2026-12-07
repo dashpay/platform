@@ -1999,32 +1999,53 @@ fn should_read_what_evaluates_a_property_once_however_many_references_lead_to_it
 }
 
 /// The unevaluated properties of an object are compiled through each reference beside them,
-/// one after another: a chain of references as long as a state transition of 20,480 bytes
-/// holds (13 bytes a reference at the least, so under 1,600) compiles on a stack of 512 KiB,
-/// and a property is read through it on the same stack.
+/// one after another, and a property is read through them: a chain of references as long as
+/// a state transition of 20,480 bytes holds (13 bytes a reference at the least, so under
+/// 1,600), the last of which evaluates the property `a`, compiles on a stack of 512 KiB, and
+/// on the same stack admits a value holding `a` alone and refuses one holding a property
+/// nothing evaluates, each property read through every reference of the chain.
 #[test]
 fn should_compile_unevaluated_properties_through_as_many_references_as_a_transition_holds() {
-    let mut schema = chain(1_600, |next| next);
-    if let JsonValue::Object(map) = &mut schema {
-        map.insert("unevaluatedProperties".into(), json!(false));
+    let links = 1_600;
+    let mut definitions = JsonMap::new();
+    for index in 0..links {
+        definitions.insert(
+            format!("d{index}"),
+            json!({ "$ref": format!("#/$defs/d{}", index + 1) }),
+        );
     }
-    let (compiled, admitted) = std::thread::scope(|scope| {
+    definitions.insert(format!("d{links}"), json!({ "properties": { "a": {} } }));
+    let schema = json!({
+        "$ref": "#/$defs/d0",
+        "unevaluatedProperties": false,
+        "$defs": definitions,
+    });
+    let checked = std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(512 * 1024)
             .spawn_scoped(scope, || {
-                let compiled = LegacySchema::compile(schema.clone(), None);
-                let admitted = compiled
-                    .as_ref()
-                    .map(|compiled| compiled.validate(&json!({ "a": 1 })).is_ok());
-                (compiled.is_ok(), admitted.ok())
+                let compiled = LegacySchema::compile(schema.clone(), None).ok()?;
+                let checked = [json!({ "a": 1 }), json!({ "a": 1, "b": 2 })]
+                    .map(|instance| (compiled.measured(&instance), compiled.validate(&instance)));
+                Some(checked)
             })
             .expect("expected a thread")
             .join()
-            .expect("expected the compile to end")
+            .expect("expected the compile and the checks to end")
     });
-    assert!(compiled);
-    // The last of the chain is `{"type": "integer"}`, which no object follows
-    assert_eq!(admitted, Some(false));
+    let [(evaluated, admitted), (unevaluated, refused)] = checked.expect("expected it to compile");
+    assert_eq!((evaluated.0, admitted.is_ok()), (true, true));
+    assert_eq!((unevaluated.0, refused.is_ok()), (false, false));
+    // The value is held to the chain once, and each property read through it once: a check
+    // waits for each reference either way
+    for (measures, properties) in [(evaluated.1, 1), (unevaluated.1, 2)] {
+        assert_eq!(measures.cut_short, None);
+        assert!(measures.deepest > links, "{measures:?}");
+        assert!(measures.made > (1 + properties) * links, "{measures:?}");
+    }
+    let unexpected = refused.expect_err("expected the value to be refused");
+    assert_eq!(unexpected.keyword, "unevaluatedProperties");
+    assert_eq!(unexpected.params.get("unexpected"), Some(&json!(["b"])));
 }
 
 /// Each meta-schema the validator held is held here and parses, and a value a reference

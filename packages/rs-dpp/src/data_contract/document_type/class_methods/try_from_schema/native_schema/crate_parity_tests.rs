@@ -1851,7 +1851,8 @@ fn should_hold_a_document_to_the_schema_as_registration_compiled_it_on_the_type_
         (by_format, json!({ "p": between })),
         (by_reference, json!({ "p": "é".repeat(175) })),
     ];
-    let mut compared = 0;
+    // How many registered types were compared, for each of the two cases
+    let mut compared = BTreeMap::new();
     for platform_version in protocol_versions_through_14() {
         for (case, document) in &cases {
             let Some(registered) = contract_registered(case, platform_version) else {
@@ -1889,10 +1890,16 @@ fn should_hold_a_document_to_the_schema_as_registration_compiled_it_on_the_type_
                 );
                 assert_none(&found);
             }
-            compared += 1;
+            *compared.entry(case.origin.as_str()).or_insert(0_usize) += 1;
         }
     }
-    assert!(compared >= 2, "{compared} registered types compared");
+    for (case, _) in &cases {
+        assert!(
+            compared.contains_key(case.origin.as_str()),
+            "{}: registered at no protocol version, so nothing was compared",
+            case.origin
+        );
+    }
 }
 
 /// A document type whose schema holds, `levels` deep, a schema two references lead to at
