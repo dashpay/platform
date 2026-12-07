@@ -60,14 +60,18 @@ const SLOT_CONDITION_KEYS: [&str; 12] = [
     "ifThenElse",
 ];
 
-/// The keys of a `refersTo` declaration.
-const REFERS_TO_KEYS: [&str; 15] = [
+/// The keys of a `refersTo` declaration under protocol version 15's rules: meta-schema v3's,
+/// and the one protocol version 15 adds.
+const REFERS_TO_KEYS: [&str; 15] =
+    concatenated(META_SCHEMA_V3_REFERS_TO_KEYS, ["documentTypeRequirements"]);
+
+/// The keys meta-schema v3 admits in a `refersTo` declaration.
+const META_SCHEMA_V3_REFERS_TO_KEYS: [&str; 14] = [
     "type",
     "anyOf",
     "allOf",
     "contractId",
     "documentType",
-    "documentTypeRequirements",
     "contractRequirements",
     "keyIdProperty",
     "identityProperty",
@@ -83,7 +87,11 @@ impl Checker<'_> {
     /// A `refersTo` declaration: its keys, their placement and the grammar of each.
     pub(super) fn refers_to(&self, value: &JsonValue) -> Checked {
         let map = self.object(value)?;
-        self.closed(map, &REFERS_TO_KEYS)?;
+        if self.admits_protocol_15_grammar() {
+            self.closed(map, &REFERS_TO_KEYS)?;
+        } else {
+            self.closed(map, &META_SCHEMA_V3_REFERS_TO_KEYS)?;
+        }
         let has = |key: &str| map.contains_key(key);
         if has("anyOf") || has("allOf") {
             self.property_count(map, None, Some(1))?;
@@ -94,8 +102,12 @@ impl Checker<'_> {
         for (key, keyword) in map {
             self.at(key, |c| {
                 // Both kinds, which only a reference naming its target through the
-                // referring document lists
-                if key == "type" && reads_its_target && keyword.is_array() {
+                // referring document lists (protocol version 15)
+                if key == "type"
+                    && reads_its_target
+                    && keyword.is_array()
+                    && c.admits_protocol_15_grammar()
+                {
                     return c.reference_kind_list(keyword);
                 }
                 c.refers_to_keyword(key, keyword)
@@ -247,7 +259,7 @@ impl Checker<'_> {
             ),
             "anyOf" | "allOf" => self.reference_operands(key, value),
             "contractId" => {
-                if is_read_from_referring_document(value) {
+                if is_read_from_referring_document(value) && self.admits_protocol_15_grammar() {
                     return self.read_from_referring_document(value);
                 }
                 if let Some(text) = value.as_str() {
@@ -274,7 +286,7 @@ impl Checker<'_> {
                 Err(self.fail("oneOfNotValid", format!("{value} is not a contract id")))
             }
             "documentType" => {
-                if is_read_from_referring_document(value) {
+                if is_read_from_referring_document(value) && self.admits_protocol_15_grammar() {
                     return self.read_from_referring_document(value);
                 }
                 self.string_of_length(value, 1, Some(64))?;

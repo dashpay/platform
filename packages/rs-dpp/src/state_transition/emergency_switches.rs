@@ -558,6 +558,124 @@ mod tests {
         assert_eq!(EmergencySwitch::KeyTypeMlDsa65Hash256.id(), 13);
     }
 
+    /// An ECDSA_P384 key has a switch of its own, apart from the one of ECDSA_SECP256K1: the
+    /// evonodes can stop one curve and leave the other signing.
+    #[test]
+    fn should_gate_an_ecdsa_p384_key_with_its_own_switch() {
+        let update_adding = |key_type| {
+            StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(
+                IdentityUpdateTransitionV0 {
+                    add_public_keys: vec![IdentityPublicKeyInCreation::V0(
+                        IdentityPublicKeyInCreationV0 {
+                            key_type,
+                            ..Default::default()
+                        },
+                    )],
+                    ..Default::default()
+                },
+            ))
+        };
+        assert_eq!(EmergencySwitch::KeyTypeEcdsaP384.id(), 14);
+        assert_eq!(
+            switches(&batch(), Some(KeyType::ECDSA_P384)),
+            vec![EmergencySwitch::KeyTypeEcdsaP384]
+        );
+        assert_eq!(
+            switches(
+                &update_adding(KeyType::ECDSA_P384),
+                Some(KeyType::ML_DSA_65)
+            ),
+            vec![
+                EmergencySwitch::KeyTypeMlDsa65,
+                EmergencySwitch::KeyTypeEcdsaP384
+            ]
+        );
+        assert!(!switches(
+            &update_adding(KeyType::ECDSA_SECP256K1),
+            Some(KeyType::ECDSA_SECP256K1)
+        )
+        .contains(&EmergencySwitch::KeyTypeEcdsaP384));
+    }
+
+    /// An ML_DSA_65_ECDSA_P384 key has a switch of its own: stopping ML_DSA_65 or ECDSA_P384
+    /// keys leaves it signing, and stopping it leaves them signing.
+    #[test]
+    fn should_gate_an_ml_dsa_65_ecdsa_p384_key_with_its_own_switch() {
+        let update_adding = |key_type| {
+            StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(
+                IdentityUpdateTransitionV0 {
+                    add_public_keys: vec![IdentityPublicKeyInCreation::V0(
+                        IdentityPublicKeyInCreationV0 {
+                            key_type,
+                            ..Default::default()
+                        },
+                    )],
+                    ..Default::default()
+                },
+            ))
+        };
+        assert_eq!(EmergencySwitch::KeyTypeMlDsa65EcdsaP384.id(), 15);
+        assert_eq!(
+            switches(&batch(), Some(KeyType::ML_DSA_65_ECDSA_P384)),
+            vec![EmergencySwitch::KeyTypeMlDsa65EcdsaP384]
+        );
+        assert_eq!(
+            switches(
+                &update_adding(KeyType::ML_DSA_65_ECDSA_P384),
+                Some(KeyType::ML_DSA_65)
+            ),
+            vec![
+                EmergencySwitch::KeyTypeMlDsa65,
+                EmergencySwitch::KeyTypeMlDsa65EcdsaP384
+            ]
+        );
+        for other in [KeyType::ML_DSA_65, KeyType::ECDSA_P384] {
+            assert!(!switches(&update_adding(other), Some(other))
+                .contains(&EmergencySwitch::KeyTypeMlDsa65EcdsaP384));
+        }
+    }
+
+    /// An ML_DSA_44 key has a switch of its own: stopping ML_DSA_65 keys, the larger parameter
+    /// set of the same scheme, leaves it signing, and stopping it leaves them signing.
+    #[test]
+    fn should_gate_an_ml_dsa_44_key_with_its_own_switch() {
+        let update_adding = |key_type| {
+            StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(
+                IdentityUpdateTransitionV0 {
+                    add_public_keys: vec![IdentityPublicKeyInCreation::V0(
+                        IdentityPublicKeyInCreationV0 {
+                            key_type,
+                            ..Default::default()
+                        },
+                    )],
+                    ..Default::default()
+                },
+            ))
+        };
+        assert_eq!(EmergencySwitch::KeyTypeMlDsa44.id(), 16);
+        assert_eq!(
+            switches(&batch(), Some(KeyType::ML_DSA_44)),
+            vec![EmergencySwitch::KeyTypeMlDsa44]
+        );
+        assert_eq!(
+            switches(&update_adding(KeyType::ML_DSA_44), Some(KeyType::ML_DSA_65)),
+            vec![
+                EmergencySwitch::KeyTypeMlDsa65,
+                EmergencySwitch::KeyTypeMlDsa44
+            ]
+        );
+        for other in [
+            KeyType::ML_DSA_65,
+            KeyType::ML_DSA_65_HASH256,
+            KeyType::ML_DSA_65_ECDSA_P384,
+        ] {
+            assert!(!switches(&update_adding(other), Some(other))
+                .contains(&EmergencySwitch::KeyTypeMlDsa44));
+        }
+        assert!(!switches(&batch(), Some(KeyType::ML_DSA_44))
+            .contains(&EmergencySwitch::KeyTypeMlDsa65));
+    }
+
     #[test]
     fn should_gate_a_spend_from_a_platform_address_and_not_a_transition_without_inputs() {
         let transfer = StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(
@@ -601,6 +719,12 @@ mod tests {
             (
                 KeyType::SLH_DSA_SHA2_128S,
                 EmergencySwitch::KeyTypeSlhDsaSha2128s,
+            ),
+            // The switch of the composite key type alone: not that of ML_DSA_65, whose scheme
+            // is one of its halves, nor that of ECDSA_P384.
+            (
+                KeyType::ML_DSA_65_ECDSA_P384,
+                EmergencySwitch::KeyTypeMlDsa65EcdsaP384,
             ),
         ] {
             let carrying = spend(AddressWitness::P2pqkh {
@@ -716,6 +840,31 @@ mod tests {
                 EmergencySwitch::KeyTypeMlDsa65,
                 EmergencySwitch::KeyTypeSlhDsaSha2128s
             ]
+        );
+        // A composite key that signs is gated by its own switch, beside that of each other
+        // key that signs, and gates nothing when it does not sign.
+        assert_eq!(
+            switches(
+                &spend(vec![
+                    signing(KeyType::ML_DSA_65),
+                    signing(KeyType::ML_DSA_65_ECDSA_P384)
+                ]),
+                None
+            ),
+            vec![
+                EmergencySwitch::KeyTypeMlDsa65,
+                EmergencySwitch::KeyTypeMlDsa65EcdsaP384
+            ]
+        );
+        assert_eq!(
+            switches(
+                &spend(vec![
+                    signing(KeyType::SLH_DSA_SHA2_128S),
+                    not_signing(KeyType::ML_DSA_65_ECDSA_P384)
+                ]),
+                None
+            ),
+            vec![EmergencySwitch::KeyTypeSlhDsaSha2128s]
         );
         // A key of a type a set may not hold adds no switch: the witness does not verify.
         assert_eq!(

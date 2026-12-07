@@ -47,6 +47,40 @@ class TeardownGateTest {
         assertTrue(rejected.exceptionOrNull() is IllegalStateException)
     }
 
+    /**
+     * A timer the wait cannot allocate (OutOfMemoryError) does not end the
+     * wait: teardown has already claimed the native bundle, so it must go on
+     * until the in-flight operation leaves, and then return.
+     */
+    @Test
+    fun closeKeepsWaitingWhenAPollTimerRunsOutOfMemory() = runBlocking {
+        val pauseFailed = CompletableDeferred<Unit>()
+        val gate = TeardownGate(pause = {
+            pauseFailed.complete(Unit)
+            throw OutOfMemoryError("timer")
+        })
+        val opEntered = CompletableDeferred<Unit>()
+        val opRelease = CompletableDeferred<Unit>()
+        val op = async(Dispatchers.Default) {
+            gate.withOp {
+                opEntered.complete(Unit)
+                opRelease.await()
+            }
+        }
+        opEntered.await()
+
+        val closer = async(Dispatchers.Default) { runCatching { gate.closeAndAwait() } }
+        // The wait went through a failing timer, and still waits.
+        withTimeout(5_000) { pauseFailed.await() }
+        assertFalse("closeAndAwait returned while an op was in flight", closer.isCompleted)
+
+        opRelease.complete(Unit)
+        withTimeout(5_000) {
+            op.await()
+            assertTrue("the wait ends normally", closer.await().isSuccess)
+        }
+    }
+
     @Test
     fun closeAwaitsInFlightOp() = runBlocking {
         val gate = TeardownGate()
@@ -97,8 +131,8 @@ class TeardownGateTest {
         opEntered.await()
         op.cancelAndJoin()
 
-        // The cancelled op's finally-decrement must have run (it is
-        // NonCancellable) — otherwise this hangs and times out.
+        // The cancelled op's finally-decrement must have run (it does not
+        // suspend) — otherwise this hangs and times out.
         withTimeout(5_000) { gate.closeAndAwait() }
     }
 
@@ -194,5 +228,42 @@ class TeardownGateTest {
         }.exceptionOrNull()
         assertTrue(error is IllegalStateException)
         assertEquals("native failed", error?.message)
+    }
+
+    @Test
+    fun shouldPassAFailedOperationsErrorThroughUnchangedAndReleaseItsSlot() = runBlocking {
+        val gate = TeardownGate()
+        // An Error thrown after a paid call (the prepared handback failure's
+        // stand-in) reaches the caller: releasing the slot does not replace
+        // it. (JVM tests run with assertions on, so kotlinx's stack-trace
+        // recovery may hand back a copy with the original as its cause.)
+        val thrown = OutOfMemoryError("heap")
+        val caught = runCatching { gate.withOp<Int> { throw thrown } }.exceptionOrNull()
+        assertTrue(caught === thrown || caught?.cause === thrown)
+        withTimeout(5_000) { gate.closeAndAwait() }
+    }
+
+    @Test
+    fun shouldReturnFromEveryCloseOnceTheLastOperationEnds() = runBlocking {
+        val gate = TeardownGate()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val op = async(Dispatchers.Default) {
+            gate.withOp {
+                entered.complete(Unit)
+                release.await()
+            }
+        }
+        entered.await()
+        val closers = List(2) { launch(Dispatchers.Default) { gate.closeAndAwait() } }
+        kotlinx.coroutines.delay(50)
+        assertTrue(closers.none { it.isCompleted })
+        release.complete(Unit)
+        withTimeout(5_000) {
+            op.await()
+            closers.forEach { it.join() }
+        }
+        // A close after the gate went idle returns at once.
+        withTimeout(5_000) { gate.closeAndAwait() }
     }
 }

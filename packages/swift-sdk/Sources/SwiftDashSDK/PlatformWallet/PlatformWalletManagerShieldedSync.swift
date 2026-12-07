@@ -2413,6 +2413,123 @@ extension PlatformWalletManager {
         }
     }
 
+    /// An identity's credits → tokens in the token's shielded pool. A batch
+    /// carrying `TokenTransition::DirectPurchaseToPool`: `identityId` buys
+    /// `tokenCount` of the token at `tokenContractPosition` of
+    /// `dataContractId`, in the token's smallest unit, at its direct purchase
+    /// price, and the tokens become one note addressed to `shieldedAccount`'s
+    /// default Orchard address. The identity's token balance does not change.
+    /// Rust checks that the network serves it and that the token has a pool,
+    /// watches the pool, picks the signing key, checks the identity's
+    /// credits, builds, broadcasts and requests a shielded sync.
+    ///
+    /// `totalAgreedPrice` is the most the buyer agrees to pay for the whole
+    /// count, in credits, passed to Rust as given. Platform resolves the
+    /// price from the token's schedule, charges it when it is no more than
+    /// the agreed one and refuses the purchase otherwise.
+    ///
+    /// `identitySigner` signs with the identity's AUTHENTICATION key at
+    /// CRITICAL level, as its other token transitions do; the identity pays
+    /// the price and the fee in credits. No mnemonic resolver is involved.
+    /// Borrowed for the duration of the call.
+    ///
+    /// Returning means the result proof showed the token's pool, not that
+    /// the note is there yet: it appears in
+    /// `shieldedTokenPoolBalances(walletId:)` once a shielded sync finds it.
+    ///
+    /// Throws `PlatformWalletError.shieldedSpendUnconfirmed` once the
+    /// purchase may have reached a node and its result is not proved; a
+    /// refusal by Platform after the broadcast, a price above the agreed one
+    /// included, reads the same. Don't repeat the call on that error: wait
+    /// for a shielded sync, then read the price and the balances first. Rust
+    /// keeps a record of the purchase, shared with
+    /// [`shieldedTokenShieldFromIdentity`], and while its outcome is still
+    /// unknown it builds a further deposit of this token from this identity
+    /// so that at most one of the two lands, or refuses it with
+    /// `.shieldedIdentityDebitPending` until a shielded sync has looked for
+    /// the first. Once a sync has found the note, a further call is a new
+    /// purchase that pays again. Other refusals (a token without a shielded
+    /// pool, not enough credits for the agreed price and the fee, a missing
+    /// signing key) carry Rust's reason in the thrown error.
+    ///
+    /// Admitted until it returns, as [`shieldedTokenShieldFromIdentity`] is.
+    public func shieldedTokenPurchaseToPoolFromIdentity(
+        walletId: Data,
+        shieldedAccount: UInt32 = 0,
+        identityId: Data,
+        dataContractId: Data,
+        tokenContractPosition: UInt16,
+        tokenCount: UInt64,
+        totalAgreedPrice: UInt64,
+        identitySigner: KeychainSigner
+    ) async throws {
+        guard isConfigured, handle != NULL_HANDLE else {
+            throw PlatformWalletError.invalidHandle(
+                "PlatformWalletManager not configured"
+            )
+        }
+        guard walletId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "walletId must be exactly 32 bytes"
+            )
+        }
+        guard identityId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "identityId must be exactly 32 bytes"
+            )
+        }
+        guard dataContractId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "dataContractId must be exactly 32 bytes"
+            )
+        }
+
+        try await withAdmittedNativeOperation("shieldedTokenPurchaseToPoolFromIdentity") {
+            handle in
+            // Guaranteed signer keepalive across the whole FFI call: same
+            // rationale as `shieldedShield`, which also explains why the
+            // signer handle is read in here.
+            try withExtendedLifetime(identitySigner) {
+                let signerHandle = identitySigner.handle
+                try walletId.withUnsafeBytes { widRaw in
+                    guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                    else {
+                        throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
+                    }
+                    try identityId.withUnsafeBytes { idRaw in
+                        guard let idPtr = idRaw.baseAddress?
+                            .assumingMemoryBound(to: UInt8.self)
+                        else {
+                            throw PlatformWalletError.invalidParameter(
+                                "identityId baseAddress is nil"
+                            )
+                        }
+                        try dataContractId.withUnsafeBytes { cidRaw in
+                            guard let cidPtr = cidRaw.baseAddress?
+                                .assumingMemoryBound(to: UInt8.self)
+                            else {
+                                throw PlatformWalletError.invalidParameter(
+                                    "dataContractId baseAddress is nil"
+                                )
+                            }
+                            try platform_wallet_manager_shielded_token_purchase_to_pool_from_identity(
+                                handle,
+                                widPtr,
+                                shieldedAccount,
+                                idPtr,
+                                cidPtr,
+                                tokenContractPosition,
+                                tokenCount,
+                                totalAgreedPrice,
+                                signerHandle
+                            ).check()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// A token's shielded pool → an existing identity's token balance. The
     /// Type 27 `TokenUnshieldWithShieldedFee` transition: `amount` of the
     /// token at `tokenContractPosition` of `dataContractId`, in the token's

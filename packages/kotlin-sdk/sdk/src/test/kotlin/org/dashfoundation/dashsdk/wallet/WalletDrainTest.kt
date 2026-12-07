@@ -2,6 +2,7 @@ package org.dashfoundation.dashsdk.wallet
 
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
+import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.WalletDrainNative
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
 import org.junit.Assert.assertArrayEquals
@@ -277,13 +278,77 @@ class WalletDrainTest {
         val walletId = ByteArray(32) { 3 }
         val id = UUID.randomUUID()
         assertTrue(!WalletDrainActiveCalls.isActive(7L, walletId, id))
-        WalletDrainActiveCalls.enter(7L, walletId, id)
-        WalletDrainActiveCalls.enter(7L, walletId, id)
-        WalletDrainActiveCalls.leave(7L, walletId, id)
+        val first = WalletDrainActiveCalls.enter(7L, walletId, id)
+        val second = WalletDrainActiveCalls.enter(7L, walletId, id)
+        WalletDrainActiveCalls.leave(first)
         assertTrue("one returning call does not clear another's", WalletDrainActiveCalls.isActive(7L, walletId, id))
         assertTrue("another manager's call is not this one's", !WalletDrainActiveCalls.isActive(8L, walletId, id))
-        WalletDrainActiveCalls.leave(7L, walletId, id)
+        WalletDrainActiveCalls.leave(second)
         assertTrue(!WalletDrainActiveCalls.isActive(7L, walletId, id))
+    }
+
+    /**
+     * Leaving only decrements the counter it was handed (nothing is built or
+     * removed after the drain ran); the next call in drops counters left at
+     * zero, and an operation entered again is counted afresh.
+     */
+    @Test
+    fun shouldDropFinishedCallsOnTheNextEnterAndCountAReturningOperationAgain() {
+        val walletId = ByteArray(32) { 4 }
+        val first = UUID.randomUUID()
+        val second = UUID.randomUUID()
+        val a = WalletDrainActiveCalls.enter(9L, walletId, first)
+        val b = WalletDrainActiveCalls.enter(9L, walletId, second)
+        WalletDrainActiveCalls.leave(a)
+        WalletDrainActiveCalls.leave(b)
+        assertTrue(!WalletDrainActiveCalls.isActive(9L, walletId, first))
+        val tracked = WalletDrainActiveCalls.trackedForTest()
+        assertTrue(tracked >= 2)
+
+        // An unrelated operation enters: both finished counters are dropped.
+        val other = WalletDrainActiveCalls.enter(9L, walletId, UUID.randomUUID())
+        assertTrue("finished counters are removed", WalletDrainActiveCalls.trackedForTest() <= tracked - 1)
+        WalletDrainActiveCalls.leave(other)
+
+        val again = WalletDrainActiveCalls.enter(9L, walletId, first)
+        assertTrue("an operation entered again is counted afresh", WalletDrainActiveCalls.isActive(9L, walletId, first))
+        WalletDrainActiveCalls.leave(again)
+        assertTrue(!WalletDrainActiveCalls.isActive(9L, walletId, first))
+    }
+
+    /**
+     * After the drain ran, an outcome the heap cannot hold for its error
+     * falls back to the one built before dispatch (Rust's prepared handback
+     * failure), not to a bare OutOfMemoryError; with none prepared, the OOM
+     * propagates.
+     */
+    @Test
+    fun shouldReturnThePreparedOutcomeWhenTheHeapCannotHoldOne() {
+        val error = DashSdkError.SerializationError("unreadable")
+        val prepared = WalletDrainOutcome.unresolved(DashSdkError.InternalError("prepared"))
+        val oom: (DashSdkError) -> WalletDrainOutcome = { throw OutOfMemoryError("heap") }
+        assertSame(prepared, unresolvedOrPrepared(error, prepared, oom))
+        assertSame(error, unresolvedOrPrepared(error, prepared).error)
+        assertThrows(OutOfMemoryError::class.java) { unresolvedOrPrepared(error, null, oom) }
+    }
+
+    /**
+     * A drain that ran and whose outcome Kotlin could not read in full
+     * reports the handback class, not decode's classless error; an error
+     * Rust returned keeps its own class, and an outcome with none is kept.
+     */
+    @Test
+    fun shouldClassAnUnreadableOutcomeOfADrainThatRan() {
+        val handback = DashSdkError.InternalError("handback")
+        val failure: (String, Throwable) -> DashSdkError = { _, _ -> handback }
+        val unreadable = WalletDrainOutcome.decode(ByteArray(3)).withHandbackClass(failure)
+        assertSame(handback, unreadable.error)
+        assertEquals(WalletDrainOutcome.State.Pending, unreadable.state)
+        val returned = DashSdkError.SerializationError("rust", DashSDKException(4, "rust"))
+        val fromRust = WalletDrainOutcome(WalletDrainOutcome.State.Pending, null, returned)
+        assertSame(fromRust, fromRust.withHandbackClass(failure))
+        val clean = WalletDrainOutcome(WalletDrainOutcome.State.Pending, null)
+        assertSame(clean, clean.withHandbackClass(failure))
     }
 
     @Test

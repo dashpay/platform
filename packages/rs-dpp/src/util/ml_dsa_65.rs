@@ -108,7 +108,7 @@ impl MlDsa65Error {
     /// the scheme dpp called before reported it as a failure to sign or to verify:
     /// `refused_context` is that failure. Every context string dpp signs or verifies under is
     /// a constant far shorter than 255 bytes, so no transition reaches it.
-    fn from_library(error: LibraryError, refused_context: MlDsa65Error) -> Self {
+    pub(crate) fn from_library(error: LibraryError, refused_context: MlDsa65Error) -> Self {
         match error {
             LibraryError::InvalidPublicKeyLength(size) => MlDsa65Error::InvalidPublicKeySize(size),
             LibraryError::InvalidSignatureLength(size) => MlDsa65Error::InvalidSignatureSize(size),
@@ -130,34 +130,56 @@ pub fn seed_from_private_key(private_key: &[u8]) -> Result<&[u8; SEED_SIZE], Pro
         })
 }
 
+// Stack use. Expanding a key and signing with it each take several hundred KiB of stack inside
+// the scheme, and a wasm32 module has 1 MiB in all, so what this module adds is kept off the
+// frames above them:
+// - a function that expands a key or runs the scheme is `#[inline(never)]`, so its frame is its
+//   own and is given back when it returns. Inlined into a caller that derives a public key and
+//   then signs, the two frames were laid side by side and their sizes added up;
+// - an expanded key is held on the heap, so a caller that keeps one while it signs, or a `match`
+//   with an arm that makes one, does not carry its tens of KiB in its own frame.
+
+/// The key pair `seed` expands into, on the heap: it is some 60 KiB, which a caller that goes on
+/// to sign with it would otherwise hold in its frame beneath the signing.
+#[inline(never)]
+fn expand_seed(seed: &[u8; SEED_SIZE]) -> Box<MlDsa65SecretKey> {
+    Box::new(MlDsa65SecretKey::from_seed(seed))
+}
+
+/// The encoded public key of `secret_key`.
+#[inline(never)]
+fn encode_public_key(secret_key: &MlDsa65SecretKey) -> Vec<u8> {
+    secret_key.public_key().to_bytes().to_vec()
+}
+
 /// The encoded public key of the key pair `seed` expands into.
+#[inline(never)]
 pub fn public_key_from_seed(seed: &[u8; SEED_SIZE]) -> Vec<u8> {
-    MlDsa65SecretKey::from_seed(seed)
-        .public_key()
-        .to_bytes()
-        .to_vec()
+    encode_public_key(&expand_seed(seed))
 }
 
 /// Signs `data` under `context` with `secret_key`: the deterministic variant.
+#[inline(never)]
 fn sign_under_context(
     secret_key: &MlDsa65SecretKey,
     data: &[u8],
     context: &[u8],
-) -> Result<[u8; SIGNATURE_SIZE], MlDsa65Error> {
+) -> Result<Vec<u8>, MlDsa65Error> {
     secret_key
         .sign(data, context)
+        .map(|signature| signature.to_vec())
         .map_err(|error| MlDsa65Error::from_library(error, MlDsa65Error::SigningFailed))
 }
 
 /// Signs `data` with the key pair `seed` expands into.
 pub fn sign(data: &[u8], seed: &[u8; SEED_SIZE]) -> Result<Vec<u8>, MlDsa65Error> {
-    sign_under_context(&MlDsa65SecretKey::from_seed(seed), data, &[])
-        .map(|signature| signature.to_vec())
+    sign_under_context(&expand_seed(seed), data, &[])
 }
 
 /// Verifies that `signature` is a signature over `data` made by the owner of `public_key` under
 /// `context`. The sizes of the key and of the signature are checked first, in that order, then
 /// that the signature is one `sigDecode` accepts, then the signature itself.
+#[inline(never)]
 fn verify_under_context(
     data: &[u8],
     signature: &[u8],
@@ -200,8 +222,7 @@ pub fn sign_with_context(
     seed: &[u8; SEED_SIZE],
     context: &[u8],
 ) -> Result<Vec<u8>, MlDsa65Error> {
-    sign_under_context(&MlDsa65SecretKey::from_seed(seed), data, context)
-        .map(|signature| signature.to_vec())
+    sign_under_context(&expand_seed(seed), data, context)
 }
 
 /// Verifies that `signature` is a signature over `data` made by the owner of `public_key`
@@ -242,10 +263,10 @@ pub fn public_key_hash_from_seed(seed: &[u8; SEED_SIZE]) -> [u8; PUBLIC_KEY_HASH
 /// [`PUBLIC_KEY_HASH_SIGNING_CONTEXT`], and puts the public key in front of the signature: the
 /// form an ML_DSA_65_HASH256 key signs in.
 pub fn sign_with_public_key(data: &[u8], seed: &[u8; SEED_SIZE]) -> Result<Vec<u8>, MlDsa65Error> {
-    let secret_key = MlDsa65SecretKey::from_seed(seed);
+    let secret_key = expand_seed(seed);
     let signature = sign_under_context(&secret_key, data, PUBLIC_KEY_HASH_SIGNING_CONTEXT)?;
     let mut signature_with_public_key = Vec::with_capacity(SIGNATURE_WITH_PUBLIC_KEY_SIZE);
-    signature_with_public_key.extend_from_slice(&secret_key.public_key().to_bytes());
+    signature_with_public_key.extend_from_slice(&encode_public_key(&secret_key));
     signature_with_public_key.extend_from_slice(signature.as_slice());
     Ok(signature_with_public_key)
 }

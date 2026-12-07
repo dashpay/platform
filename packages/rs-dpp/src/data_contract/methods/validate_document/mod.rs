@@ -66,12 +66,13 @@ impl DataContractDocumentValidationMethodsV0 for DataContract {
             0 => self.validate_document_properties_v0(name, properties, system, platform_version),
             1 => self.validate_document_properties_v1(name, properties, system, platform_version),
             // Generation 2 holds every document type to `max_field_value_size`, the number it
-            // always read for itself.
+            // always read for itself, measured as it always measured.
             2 => self.validate_document_properties_v2(
                 name,
                 properties,
                 system,
                 platform_version.system_limits.max_field_value_size,
+                Value::has_data_larger_than,
                 platform_version,
             ),
             3 => self.validate_document_properties_v3(name, properties, system, platform_version),

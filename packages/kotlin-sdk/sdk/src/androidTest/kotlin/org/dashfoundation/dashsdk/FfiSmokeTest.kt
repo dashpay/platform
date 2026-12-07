@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.Dispatchers
 import org.dashfoundation.dashsdk.credits.FundingInput
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.AddressHistoryNative
 import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
 import org.dashfoundation.dashsdk.ffi.ContractModerationNative
@@ -14,6 +15,7 @@ import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.DashpayNative
 import org.dashfoundation.dashsdk.ffi.DpnsGiveUpNative
 import org.dashfoundation.dashsdk.ffi.FundingNative
+import org.dashfoundation.dashsdk.ffi.HandbackNative
 import org.dashfoundation.dashsdk.ffi.IdentityKeyLimitsNative
 import org.dashfoundation.dashsdk.ffi.IdentityNative
 import org.dashfoundation.dashsdk.ffi.IdentityRemovalNative
@@ -36,6 +38,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -78,6 +81,46 @@ class FfiSmokeTest {
         assertTrue(DpnsGiveUpNative.clearsMainName("alice7.dash", "Alice7"))
         assertFalse(DpnsGiveUpNative.clearsMainName("Keeper77", "Alice7"))
         assertFalse(DpnsGiveUpNative.clearsMainName(null, "Alice7"))
+    }
+
+    @Test
+    fun handbackFailureCarriesTheWalletsClass() {
+        NativeLoader.ensureLoaded()
+        val failure = assertThrows(DashSDKException::class.java) {
+            HandbackNative.throwFailure("the output: unreadable")
+        }
+        assertEquals(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 5, failure.code)
+        assertEquals("the output: unreadable", failure.message)
+        assertEquals(PaymentDelivery.MAYBE_SENT, failure.paymentDelivery)
+        assertFalse(failure.retryable)
+    }
+
+    /**
+     * Loading maps Rust's prepared failures: the handback failure is Rust's
+     * (`ErrorSerialization`, MAYBE_SENT, not retryable), and each class falls
+     * back where `support::fallback_for` sends it.
+     */
+    @Test
+    fun loadingMapsRustsPreparedFallbacks() {
+        NativeLoader.ensureLoaded()
+        val handback = checkNotNull(DashSdkError.preparedHandbackFailure)
+        assertEquals(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 4, handback.native?.code)
+        assertEquals(PaymentDelivery.MAYBE_SENT, handback.delivery)
+        assertFalse(handback.isRetryable)
+        // One slot per `PlatformWalletFFIPaymentDelivery` class, at its
+        // discriminant (None 0 … Unknown 4).
+        assertEquals(5, DashSdkError.preparedFallbackSlots)
+        for ((delivery, expected) in listOf(0 to null, 1 to null, 2 to handback, 3 to handback)) {
+            val native = DashSDKException(1006, "failure", 0, 0, delivery, false)
+            assertSame("class $delivery", expected, DashSdkError.preparedFallback(native))
+        }
+        val unclassified = checkNotNull(
+            DashSdkError.preparedFallback(DashSDKException(1099, "failure", 0, 0, 4, false)),
+        )
+        assertEquals(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 99, unclassified.native?.code)
+        assertNull(unclassified.delivery)
+        assertFalse(unclassified.isRetryable)
+        assertNull(DashSdkError.preparedFallback(DashSDKException(3, "network")))
     }
 
     @Test
@@ -227,15 +270,16 @@ class FfiSmokeTest {
     @Test
     fun identityPrivateKeySignerKeyTypeSymbolBindsAndNamesTheSigningKeyTypes() {
         NativeLoader.ensureLoaded()
-        // ECDSA_SECP256K1, ECDSA_HASH160, ML_DSA_65, SLH_DSA_SHA2_128S and
-        // ML_DSA_65_HASH256.
-        for (keyType in listOf(0, 2, 5, 8, 9)) {
+        // ECDSA_SECP256K1, ECDSA_HASH160, ML_DSA_65, SLH_DSA_SHA2_128S,
+        // ML_DSA_65_HASH256 and ML_DSA_44.
+        for (keyType in listOf(0, 2, 5, 8, 9, 12)) {
             assertTrue("key type $keyType", SignerNative.identityPrivateKeySignsKeyType(keyType))
         }
         // BLS12_381, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160, ML_KEM_768,
-        // ML_KEM_1024, a number that names no key type, the platform-address
-        // tag, and values outside a byte.
-        for (keyType in listOf(1, 3, 4, 6, 7, 200, 0xFF, 256, -1)) {
+        // ML_KEM_1024, ECDSA_P384 and ML_DSA_65_ECDSA_P384 (Rust does not
+        // sign either from a stored private key yet), a number that names no
+        // key type, the platform-address tag, and values outside a byte.
+        for (keyType in listOf(1, 3, 4, 6, 7, 10, 11, 200, 0xFF, 256, -1)) {
             assertFalse("key type $keyType", SignerNative.identityPrivateKeySignsKeyType(keyType))
         }
     }

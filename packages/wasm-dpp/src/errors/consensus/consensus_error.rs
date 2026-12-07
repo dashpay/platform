@@ -147,12 +147,16 @@ use dpp::consensus::state::group::{GroupActionAlreadyCompletedError, GroupAction
 use dpp::consensus::state::identity::identity_for_token_configuration_not_found_error::IdentityInTokenConfigurationNotFoundError;
 use dpp::consensus::state::identity::identity_public_key_already_exists_for_unique_contract_bounds_error::IdentityPublicKeyAlreadyExistsForUniqueContractBoundsError;
 use dpp::consensus::basic::identity::{
-    IdentityKeyLimitsUpdateEmptyError, IdentityPublicKeyLimitsNotAllowedError,
+    ClassicalIdentityPublicKeyNotAllowedError, IdentityKeyLimitsUpdateEmptyError,
+    IdentityPublicKeyLimitsNotAllowedError,
     IdentityPublicKeyLimitsNotAllowedInShieldedIdentityCreationError,
     IdentityPublicKeyTypeNotAllowedForPurposeError, InvalidIdentityPublicKeyBudgetError,
 };
 use dpp::consensus::signature::{
-    BasicMLDSAError, BasicSLHDSAError, PublicKeyBudgetExhaustedError, PublicKeyExpiredError,
+    BasicECDSAP384Error, BasicMLDSA44Error, BasicMLDSAECDSAP384Error, BasicMLDSAError,
+    BasicSLHDSAError,
+    PublicKeyBudgetExhaustedError,
+    PublicKeyExpiredError,
     PublicKeyWithLimitsCannotSignDataContractTransitionError,
     PublicKeyWithLimitsCannotUpdateKeyLimitsError,
 };
@@ -1524,6 +1528,9 @@ fn from_basic_error(basic_error: &BasicError) -> JsValue {
         BasicError::DeprecatedPlatformAddressTypeError(e) => {
             generic_consensus_error!(DeprecatedPlatformAddressTypeError, e).into()
         }
+        BasicError::ClassicalIdentityPublicKeyNotAllowedError(e) => {
+            generic_consensus_error!(ClassicalIdentityPublicKeyNotAllowedError, e).into()
+        }
     }
 }
 
@@ -1581,6 +1588,15 @@ fn from_signature_error(signature_error: &SignatureError) -> JsValue {
         }
         SignatureError::BasicMLDSAError(e) => generic_consensus_error!(BasicMLDSAError, e).into(),
         SignatureError::BasicSLHDSAError(e) => generic_consensus_error!(BasicSLHDSAError, e).into(),
+        SignatureError::BasicECDSAP384Error(e) => {
+            generic_consensus_error!(BasicECDSAP384Error, e).into()
+        }
+        SignatureError::BasicMLDSA44Error(e) => {
+            generic_consensus_error!(BasicMLDSA44Error, e).into()
+        }
+        SignatureError::BasicMLDSAECDSAP384Error(e) => {
+            generic_consensus_error!(BasicMLDSAECDSAP384Error, e).into()
+        }
     }
 }
 

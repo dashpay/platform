@@ -273,7 +273,9 @@ impl DocumentCreateCost {
 /// document with a `ttl` pays for its bytes by its lifetime, carries no flags
 /// (so nothing is refunded) and prepays its deletion. The storage is an
 /// uncontested create's: a value that starts a contest is stored in the
-/// contest's vote poll until it ends, which this does not price.
+/// contest's vote poll until it ends, which this does not price. A signing key
+/// type that does not exist at `platform_version` (an ECDSA_P384 key before
+/// protocol version 16, say) is refused: no such key can sign there.
 pub fn document_create_cost(
     contract: &DataContract,
     document_type: DocumentTypeRef,
@@ -282,6 +284,15 @@ pub fn document_create_cost(
     platform_version: &PlatformVersion,
 ) -> Result<DocumentCreateCost, Error> {
     check_mirrored_method_versions(platform_version)?;
+    let key_type = assumptions.signature_key_type;
+    if key_type.initial_protocol_version() > platform_version.protocol_version {
+        return Err(Error::Drive(DriveError::InvalidInput(format!(
+            "a {key_type} key exists from protocol version {}, so it signs nothing at protocol \
+             version {}",
+            key_type.initial_protocol_version(),
+            platform_version.protocol_version
+        ))));
+    }
     let fee_version = &platform_version.fee_version;
     // A document with a `ttl` pays for its bytes by the lifetime it has
     // left, all of its `ttl` when it is created.

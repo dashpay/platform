@@ -92,6 +92,12 @@ mod tests {
             .expect("expected a public key")
     }
 
+    /// The ML_DSA_65_ECDSA_P384 key of the private key of 80 bytes `seed`.
+    fn composite_key(seed: u8) -> AddressPublicKey {
+        AddressPublicKey::from_private_key(KeyType::ML_DSA_65_ECDSA_P384, &[seed; 80])
+            .expect("expected a public key")
+    }
+
     fn store(drive: &Drive, public_key: &AddressPublicKey) -> FeeResult {
         let platform_version = PlatformVersion::latest();
         drive
@@ -247,6 +253,79 @@ mod tests {
             estimated.storage_fee,
             applied.storage_fee
         );
+    }
+
+    /// The largest key an address may use, an ML_DSA_65_ECDSA_P384 key: it is stored and read
+    /// back with its key type, its hash to the address is charged by its 32 blocks, and the
+    /// estimate a transition is admitted on covers what storing it then costs.
+    #[test]
+    fn should_store_a_composite_public_key_and_estimate_no_less_than_it_costs() {
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(None);
+        let public_key = composite_key(7);
+        let address = public_key.address();
+        let operation = || {
+            vec![DriveOperation::AddressFundsOperation(
+                AddressFundsOperationType::StoreAddressPublicKey {
+                    address,
+                    public_key: public_key.clone(),
+                },
+            )]
+        };
+
+        let estimated = drive
+            .apply_drive_operations(
+                operation(),
+                false,
+                &BlockInfo::default(),
+                None,
+                platform_version,
+            )
+            .expect("expected to estimate");
+        let mut estimated_layers = Some(Default::default());
+        let estimated_operations = drive
+            .store_address_public_key_operations(
+                address,
+                public_key.clone(),
+                &mut estimated_layers,
+                None,
+                platform_version,
+            )
+            .expect("expected the estimated operations");
+        assert!(
+            estimated_operations.contains(&LowLevelDriveOperation::FunctionOperation(
+                FunctionOp::new_with_round_count(HashFunction::Sha256, 32)
+            ))
+        );
+
+        let applied = store(&drive, &public_key);
+        let bytes_per_credit = platform_version
+            .fee_version
+            .storage
+            .storage_disk_usage_credit_per_byte;
+        assert!(
+            applied.storage_fee >= (1 + 2001 + 33) * bytes_per_credit,
+            "{}",
+            applied.storage_fee
+        );
+        assert!(
+            estimated.storage_fee >= applied.storage_fee,
+            "estimated {} applied {}",
+            estimated.storage_fee,
+            applied.storage_fee
+        );
+        assert!(
+            estimated.processing_fee >= applied.processing_fee,
+            "estimated {} applied {}",
+            estimated.processing_fee,
+            applied.processing_fee
+        );
+
+        let stored = drive
+            .fetch_address_public_keys([&address], None, platform_version)
+            .expect("expected to read the stored key");
+        assert_eq!(stored, [(address, public_key.clone())].into());
+        assert_eq!(store(&drive, &public_key).storage_fee, 0);
     }
 
     #[test]

@@ -24,7 +24,7 @@ use crate::util::now_ms;
 /// ECDSA key keeps signing with it. No key of a post-quantum type exists before protocol
 /// version 16. Listing a type does not make a signer sign it: a key the host's signer cannot
 /// sign with is passed over through `can_sign_with`.
-pub(crate) const SIGNING_KEY_TYPES: [KeyType; 5] = KeyType::PRIVATE_KEY_SIGNING_TYPES;
+pub(crate) const SIGNING_KEY_TYPES: [KeyType; 6] = KeyType::PRIVATE_KEY_SIGNING_TYPES;
 
 /// The first AUTHENTICATION key of `identity` at one of `security_levels`, of one of
 /// `key_types`, that can sign a `document_type_name` document of `contract_id` now
@@ -575,6 +575,7 @@ mod tests {
     #[test]
     fn should_take_a_post_quantum_key_of_an_identity_without_an_ecdsa_key() {
         for key_type in [
+            KeyType::ML_DSA_44,
             KeyType::ML_DSA_65,
             KeyType::ML_DSA_65_HASH256,
             KeyType::SLH_DSA_SHA2_128S,
@@ -606,7 +607,7 @@ mod tests {
     }
 
     /// Where the types are taken in order, the smallest signature comes first: ECDSA, then
-    /// ML_DSA_65, then its hashed form, then SLH_DSA_SHA2_128S.
+    /// ML_DSA_44, then ML_DSA_65, then its hashed form, then SLH_DSA_SHA2_128S.
     #[test]
     fn should_prefer_the_smallest_signature_when_the_types_are_taken_in_order() {
         let pick_preferring = |keys: Vec<IdentityPublicKey>| {
@@ -626,6 +627,24 @@ mod tests {
                 key_of_type(1, KeyType::SLH_DSA_SHA2_128S),
                 key_of_type(2, KeyType::ML_DSA_65),
                 key_of_type(3, KeyType::ECDSA_SECP256K1),
+            ]),
+            Some(KeyType::ECDSA_SECP256K1)
+        );
+        // An ML_DSA_44 signature is 2,420 bytes against the 3,309 of ML_DSA_65, so an identity
+        // that holds an eligible key of each signs with the ML_DSA_44 one, and with its ECDSA
+        // key before either.
+        assert_eq!(
+            pick_preferring(vec![
+                key_of_type(1, KeyType::ML_DSA_65),
+                key_of_type(2, KeyType::ML_DSA_65_HASH256),
+                key_of_type(3, KeyType::ML_DSA_44),
+            ]),
+            Some(KeyType::ML_DSA_44)
+        );
+        assert_eq!(
+            pick_preferring(vec![
+                key_of_type(1, KeyType::ML_DSA_44),
+                key_of_type(2, KeyType::ECDSA_SECP256K1),
             ]),
             Some(KeyType::ECDSA_SECP256K1)
         );

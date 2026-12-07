@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.wallet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
+import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.AssetLockBuiltBridge
 import org.dashfoundation.dashsdk.ffi.NativeCleaner
 import org.dashfoundation.dashsdk.ffi.TokensNative
@@ -1636,21 +1637,13 @@ class ManagedPlatformWallet internal constructor(
     /**
      * Decode a funding changeset blob (`u32 rowCount` then per row
      * `u8 addressType, u8[20] hash, u64 balance`) into [UpdatedBalance]s.
+     * Every caller is a paid call that already went through, so a blob that
+     * does not hold exactly its declared rows is Rust's handback failure
+     * ([readingPaidOutput]), never a short or empty result; a well-formed
+     * zero-row changeset is an empty list.
      */
-    private fun decodeChangeset(blob: ByteArray): List<UpdatedBalance> {
-        if (blob.size < 4) return emptyList()
-        val buffer = java.nio.ByteBuffer.wrap(blob)
-        val count = buffer.int
-        val out = ArrayList<UpdatedBalance>(count.coerceAtLeast(0))
-        repeat(count) {
-            if (buffer.remaining() < 1 + 20 + 8) return out
-            val addressType = buffer.get().toInt() and 0xFF
-            val hash = ByteArray(20)
-            buffer.get(hash)
-            out.add(UpdatedBalance(addressType, hash, buffer.long))
-        }
-        return out
-    }
+    private fun decodeChangeset(blob: ByteArray): List<UpdatedBalance> =
+        readingPaidOutput("the address changeset") { decodeChangesetRows(blob) }
 
     /**
      * Decode the address-balances blob (`u32 rowCount` then per row
@@ -1751,6 +1744,30 @@ internal fun splitIds(flat: ByteArray): List<ByteArray> {
     while (offset + 32 <= flat.size) {
         out.add(flat.copyOfRange(offset, offset + 32))
         offset += 32
+    }
+    return out
+}
+
+private const val CHANGESET_ROW_BYTES = 1 + 20 + 8
+
+/**
+ * The rows of a funding changeset blob (`u32 rowCount` then per row
+ * `u8 addressType, u8[20] hash, u64 balance`); throws unless the blob holds
+ * exactly its declared rows.
+ */
+internal fun decodeChangesetRows(blob: ByteArray): List<ManagedPlatformWallet.UpdatedBalance> {
+    require(blob.size >= 4) { "changeset is ${blob.size} bytes, shorter than its row count" }
+    val buffer = java.nio.ByteBuffer.wrap(blob)
+    val count = buffer.int.toLong() and 0xFFFF_FFFFL
+    require(blob.size.toLong() == 4 + count * CHANGESET_ROW_BYTES) {
+        "changeset declares $count rows but holds ${blob.size - 4} row bytes"
+    }
+    val out = ArrayList<ManagedPlatformWallet.UpdatedBalance>(count.toInt())
+    repeat(count.toInt()) {
+        val addressType = buffer.get().toInt() and 0xFF
+        val hash = ByteArray(20)
+        buffer.get(hash)
+        out.add(ManagedPlatformWallet.UpdatedBalance(addressType, hash, buffer.long))
     }
     return out
 }

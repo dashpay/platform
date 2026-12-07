@@ -1044,6 +1044,20 @@ impl Sdk {
     /// Treats a missing nonce as `0` before applying the optional bump; on first
     /// interaction this may return `0` or `1` depending on `bump_first`. Does not
     /// verify identity existence.
+    ///
+    /// # Holding a nonce
+    ///
+    /// With `bump_first`, the nonce is reserved for one transition: send that
+    /// transition at once, or give it up. The cache's window ends 24 above the
+    /// nonce Platform reports, or at 23 when Platform reports 0 (Platform
+    /// stores none for an identity-contract pair before its first transition).
+    /// Once the window is full and a minute passes with no new nonce handed
+    /// out inside it, the cache presumes the ones Platform has not seen were
+    /// abandoned and hands them out again. A transition holding one of them
+    /// that Platform has not included by then can be refused, even if it was
+    /// already broadcast. Until that minute is up, the cache keeps counting
+    /// past the window. Platform can refuse those nonces as too far ahead, and
+    /// the cache does not hold them once it starts again.
     pub async fn get_identity_nonce(
         &self,
         identity_id: Identifier,
@@ -1070,6 +1084,9 @@ impl Sdk {
     /// Treats a missing nonce as `0` before applying the optional bump; on first
     /// interaction this may return `0` or `1` depending on `bump_first`. Does not
     /// verify identity or contract existence.
+    ///
+    /// How long a reserved nonce is held is described under "Holding a nonce"
+    /// on [`Sdk::get_identity_nonce`].
     pub async fn get_identity_contract_nonce(
         &self,
         identity_id: Identifier,
@@ -2155,6 +2172,72 @@ pub(crate) mod test {
             super::SdkInstance::Dapi { dapi } => assert_eq!(dapi.proxy, Some(proxy)),
             super::SdkInstance::Mock { .. } => panic!("expected a network SDK"),
         }
+    }
+
+    /// A request that lacks its version is refused before a node is asked on the fetch paths
+    /// too: handing `fetch_many` a default-constructed request ends in INVALID_ARGUMENT, and
+    /// no node is banned for it.
+    #[cfg(all(feature = "mocks", not(target_arch = "wasm32")))]
+    #[tokio::test]
+    async fn should_refuse_a_fetch_of_a_request_without_a_version_before_asking_a_node() {
+        use crate::platform::FetchMany;
+        use dapi_grpc::platform::v0::GetDataContractsRequest;
+        use dapi_grpc::tonic::Code;
+        use rs_dapi_client::transport::TransportError;
+        use rs_dapi_client::DapiClientError;
+
+        let sdk = SdkBuilder::new(
+            "https://127.0.0.1:1443,https://127.0.0.1:1444"
+                .parse()
+                .expect("address list"),
+        )
+        .with_context_provider(dash_context_provider::MockContextProvider::new())
+        .build()
+        .expect("sdk");
+
+        let error = DataContract::fetch_many(&sdk, GetDataContractsRequest::default())
+            .await
+            .expect_err("a request without a version is refused");
+
+        assert!(
+            matches!(
+                &error,
+                crate::Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
+                    status
+                ))) if status.code() == Code::InvalidArgument
+                    && status.message() == "missing request version"
+            ),
+            "{error:?}"
+        );
+        let addresses = sdk.address_list();
+        assert_eq!(addresses.get_live_addresses().len(), 2);
+        assert!(addresses.ban_info().iter().all(|info| !info.banned));
+
+        // A request only nodes from protocol version 14 serve: without its version it
+        // declares no protocol requirement, so the SDK does not first ask the network
+        // which version it runs. Asking these addresses would fail and ban them.
+        use crate::platform::identity_keys_remaining_budgets::IdentityKeysRemainingBudgets;
+        use crate::platform::{Fetch, ProtocolRequirement};
+        use dapi_grpc::platform::v0::GetIdentityKeysRemainingBudgetsRequest;
+
+        let gated = GetIdentityKeysRemainingBudgetsRequest::default();
+        assert_eq!(gated.needs_protocol_version(), Some(14));
+        assert_eq!(ProtocolRequirement::of_request(&gated), None);
+        let error = IdentityKeysRemainingBudgets::fetch(&sdk, gated)
+            .await
+            .expect_err("a request without a version is refused");
+        assert!(
+            matches!(
+                &error,
+                crate::Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
+                    status
+                ))) if status.code() == Code::InvalidArgument
+                    && status.message() == "missing request version"
+            ),
+            "{error:?}"
+        );
+        assert_eq!(addresses.get_live_addresses().len(), 2);
+        assert!(addresses.ban_info().iter().all(|info| !info.banned));
     }
 
     #[test]

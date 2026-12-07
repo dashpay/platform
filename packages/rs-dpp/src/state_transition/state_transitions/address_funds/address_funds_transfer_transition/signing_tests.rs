@@ -17,8 +17,8 @@ use platform_value::BinaryData;
 use secp256k1::{PublicKey as RawPublicKey, SecretKey as RawSecretKey};
 
 use crate::address_funds::{
-    AddressKeySet, AddressPublicKey, AddressWitness, P2pqkhWitnessForm, P2pqshKeyWitness,
-    P2pqshSigningKey, PlatformAddress,
+    AddressKeySet, AddressKeySetKey, AddressPublicKey, AddressWitness, P2pqkhWitnessForm,
+    P2pqshKeyWitness, P2pqshSigningKey, PlatformAddress,
 };
 use crate::identity::signer::Signer;
 use crate::identity::KeyType;
@@ -33,7 +33,7 @@ use platform_version::version::feature_initial_protocol_versions::{
     ADDRESS_FUNDS_INITIAL_PROTOCOL_VERSION,
     POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION,
 };
-use platform_version::version::{PlatformVersion, LATEST_VERSION};
+use platform_version::version::{PlatformVersion, LATEST_VERSION, PLATFORM_VERSIONS};
 
 // ============================================================================
 // Test Infrastructure
@@ -2166,5 +2166,474 @@ async fn should_activate_a_transition_naming_a_p2pqsh_address_at_protocol_versio
                 .expect("expected to decode at protocol version 16"),
             state_transition
         );
+    }
+}
+
+// ============================================================================
+// ML_DSA_65_ECDSA_P384 (composite) keys in P2PQKH and P2PQSH addresses
+// ============================================================================
+
+const COMPOSITE: KeyType = KeyType::ML_DSA_65_ECDSA_P384;
+
+/// The private key of a composite key: the ML-DSA-65 seed `07…07`, then the P-384 scalar
+/// `07…07`.
+const COMPOSITE_PRIVATE_KEY: [u8; 80] = [7; 80];
+
+/// A transfer from `input`, not yet signed, and its signable bytes.
+fn unsigned_transfer_from(input: PlatformAddress) -> (AddressFundsTransferTransitionV0, Vec<u8>) {
+    let transition = AddressFundsTransferTransitionV0 {
+        inputs: [(input, (1u32, 1000u64))].into(),
+        outputs: [(PlatformAddress::P2pqkh([99u8; 32]), 900u64)].into(),
+        fee_strategy: vec![],
+        user_fee_increase: 0,
+        input_witnesses: vec![],
+    };
+    let signable_bytes = StateTransition::from(transition.clone())
+        .signable_bytes()
+        .expect("expected signable bytes");
+    (transition, signable_bytes)
+}
+
+/// A P2PQKH address of a composite key is spent with each form of witness as one of an
+/// ML-DSA-65 key is: the key it carries is hashed to the address, 32 SHA-256 blocks, and one
+/// signature is verified at the cost of its key type; the witness that leaves the key out
+/// verifies with the stored key alone.
+#[test]
+fn should_verify_the_p2pqkh_witnesses_of_a_composite_key() {
+    let platform_version = get_platform_version();
+    let public_key = AddressPublicKey::from_private_key(COMPOSITE, &COMPOSITE_PRIVATE_KEY)
+        .expect("expected a public key");
+    let address = public_key.address();
+    let (mut transition, signable_bytes) = unsigned_transfer_from(address);
+
+    for store_public_key in [false, true] {
+        let witness = AddressWitness::p2pqkh_from_private_key(
+            COMPOSITE,
+            &COMPOSITE_PRIVATE_KEY,
+            &signable_bytes,
+            store_public_key,
+        )
+        .expect("expected a witness");
+        let operations = address
+            .verify_bytes_against_witness(&witness, None, &signable_bytes, platform_version)
+            .expect("the witness should verify");
+        assert_eq!(operations.public_key_hash_blocks, 32);
+        assert_eq!(
+            operations.keyed_signature_verifications,
+            [(COMPOSITE, 1)].into()
+        );
+        assert_eq!(operations.ecdsa_signature_verifications, 0);
+        assert_eq!(operations.message_hash_count, 0);
+
+        transition.input_witnesses = vec![witness.clone()];
+        let to_store = transition.public_keys_to_store();
+        if store_public_key {
+            assert_eq!(to_store, [(address, public_key.clone())].into());
+        } else {
+            assert!(to_store.is_empty());
+        }
+
+        // The request to store the key is bound by both halves of the signature.
+        let AddressWitness::P2pqkh {
+            key_type,
+            public_key: carried,
+            signature,
+            ..
+        } = witness
+        else {
+            panic!("expected a witness that carries the public key");
+        };
+        let flipped = AddressWitness::P2pqkh {
+            key_type,
+            public_key: carried,
+            signature,
+            store_public_key: !store_public_key,
+        };
+        let error = address
+            .verify_bytes_against_witness(&flipped, None, &signable_bytes, platform_version)
+            .expect_err("should not verify");
+        assert!(
+            error.to_string().contains("signature verification failed"),
+            "{error}"
+        );
+    }
+
+    let stored = AddressWitness::p2pqkh_stored_key_from_private_key(
+        COMPOSITE,
+        &COMPOSITE_PRIVATE_KEY,
+        &signable_bytes,
+    )
+    .expect("expected a witness");
+    let error = address
+        .verify_bytes_against_witness(&stored, None, &signable_bytes, platform_version)
+        .expect_err("should not verify without the stored key");
+    assert!(error.to_string().contains("none is stored"), "{error}");
+    let operations = address
+        .verify_bytes_against_witness(
+            &stored,
+            Some(&public_key),
+            &signable_bytes,
+            platform_version,
+        )
+        .expect("should verify with the stored key");
+    assert_eq!(operations.public_key_hash_blocks, 0);
+    assert_eq!(
+        operations.keyed_signature_verifications,
+        [(COMPOSITE, 1)].into()
+    );
+}
+
+/// A composite key and the ML-DSA-65 key of the same seed are two keys with two addresses.
+/// A witness of one does not spend from the address of the other, whichever key type it
+/// names, and neither half of a composite key spends from the composite address by itself.
+#[test]
+fn should_not_spend_from_a_composite_address_with_one_half_or_from_a_half_with_the_composite() {
+    let platform_version = get_platform_version();
+    let composite_key = AddressPublicKey::from_private_key(COMPOSITE, &COMPOSITE_PRIVATE_KEY)
+        .expect("expected a public key");
+    let ml_dsa_key =
+        AddressPublicKey::from_private_key(ML_DSA, &[7; 32]).expect("expected a public key");
+    let composite_address = composite_key.address();
+    let ml_dsa_address = ml_dsa_key.address();
+    assert_ne!(composite_address, ml_dsa_address);
+
+    let (_, signable_bytes) = unsigned_transfer_from(composite_address);
+    let composite_witness = AddressWitness::p2pqkh_from_private_key(
+        COMPOSITE,
+        &COMPOSITE_PRIVATE_KEY,
+        &signable_bytes,
+        false,
+    )
+    .expect("expected a witness");
+    let ml_dsa_witness =
+        AddressWitness::p2pqkh_from_private_key(ML_DSA, &[7; 32], &signable_bytes, false)
+            .expect("expected a witness");
+    let AddressWitness::P2pqkh {
+        signature: composite_signature,
+        ..
+    } = &composite_witness
+    else {
+        panic!("expected a witness that carries the public key");
+    };
+
+    let refusal = |address: &PlatformAddress, witness: &AddressWitness| {
+        address
+            .verify_bytes_against_witness(witness, None, &signable_bytes, platform_version)
+            .expect_err("should not verify")
+            .to_string()
+    };
+    // The ML-DSA-65 half, as its own witness, is the witness of another address.
+    let error = refusal(&composite_address, &ml_dsa_witness);
+    assert!(error.contains("does not hash"), "{error}");
+    let error = refusal(&ml_dsa_address, &composite_witness);
+    assert!(error.contains("does not hash"), "{error}");
+
+    // The composite key under the key type of its first half is not an ML-DSA-65 key, and
+    // its first half under the composite key type is not a composite key.
+    let composite_named_ml_dsa = AddressWitness::P2pqkh {
+        key_type: ML_DSA,
+        public_key: composite_key.data().clone(),
+        signature: composite_signature.clone(),
+        store_public_key: false,
+    };
+    let error = refusal(&composite_address, &composite_named_ml_dsa);
+    assert!(error.contains("the public key is 2001 bytes"), "{error}");
+    let half_named_composite = AddressWitness::P2pqkh {
+        key_type: COMPOSITE,
+        public_key: ml_dsa_key.data().clone(),
+        signature: composite_signature.clone(),
+        store_public_key: false,
+    };
+    let error = refusal(&composite_address, &half_named_composite);
+    assert!(error.contains("the public key is 1952 bytes"), "{error}");
+
+    // The composite key with the ML-DSA-65 half of its signature alone.
+    let half_signed = AddressWitness::P2pqkh {
+        key_type: COMPOSITE,
+        public_key: composite_key.data().clone(),
+        signature: BinaryData::new(composite_signature.as_slice()[..3309].to_vec()),
+        store_public_key: false,
+    };
+    let error = refusal(&composite_address, &half_signed);
+    assert!(error.contains("the signature is 3309 bytes"), "{error}");
+
+    // A P-384 key by itself is not a key an address takes.
+    let p384_alone = AddressWitness::P2pqkh {
+        key_type: KeyType::ECDSA_P384,
+        public_key: BinaryData::new(composite_key.data().as_slice()[1952..].to_vec()),
+        signature: BinaryData::new(composite_signature.as_slice()[3309..].to_vec()),
+        store_public_key: false,
+    };
+    let error = refusal(&composite_address, &p384_alone);
+    assert!(error.contains("does not take a key"), "{error}");
+
+    // The stored key of a composite address is not used under another key type.
+    let stored_named_ml_dsa = AddressWitness::P2pqkhStoredKey {
+        key_type: ML_DSA,
+        signature: BinaryData::new(composite_signature.as_slice()[..3309].to_vec()),
+    };
+    let error = composite_address
+        .verify_bytes_against_witness(
+            &stored_named_ml_dsa,
+            Some(&composite_key),
+            &signable_bytes,
+            platform_version,
+        )
+        .expect_err("should not verify")
+        .to_string();
+    assert!(error.contains("names a"), "{error}");
+}
+
+/// A node holds the key a witness carries to its size, hashes it to the address, and reads it
+/// where it verifies the signature. A composite key whose P-384 half is no point of the curve,
+/// carried for the address that is its hash, is refused there: nothing spends from that
+/// address. A client is refused the address itself (`AddressPublicKey::new`).
+#[test]
+fn should_not_spend_from_the_address_of_a_malformed_composite_key() {
+    let platform_version = get_platform_version();
+    let well_formed = AddressPublicKey::from_private_key(COMPOSITE, &COMPOSITE_PRIVATE_KEY)
+        .expect("expected a public key");
+    let mut data = well_formed.data().to_vec();
+    data[1952] = 0x04;
+    assert!(AddressPublicKey::new(COMPOSITE, data.clone()).is_err());
+    let malformed = AddressPublicKey::of_size(COMPOSITE, data).expect("expected 2,001 bytes");
+    let address = malformed.address();
+    assert_ne!(address, well_formed.address());
+
+    let (mut transition, signable_bytes) = unsigned_transfer_from(address);
+    let AddressWitness::P2pqkh { signature, .. } = AddressWitness::p2pqkh_from_private_key(
+        COMPOSITE,
+        &COMPOSITE_PRIVATE_KEY,
+        &signable_bytes,
+        true,
+    )
+    .expect("expected a witness") else {
+        panic!("expected a witness that carries the public key");
+    };
+    let witness = AddressWitness::P2pqkh {
+        key_type: COMPOSITE,
+        public_key: malformed.data().clone(),
+        signature,
+        store_public_key: true,
+    };
+    let error = address
+        .verify_bytes_against_witness(&witness, None, &signable_bytes, platform_version)
+        .expect_err("should not verify");
+    assert!(
+        error.to_string().contains("signature verification failed"),
+        "{error}"
+    );
+    // The witness asks for the key to be stored. It names it, and it is not stored: only the
+    // key of a witness that verified is.
+    transition.input_witnesses = vec![witness];
+    assert_eq!(
+        transition.public_keys_to_store(),
+        [(address, malformed)].into()
+    );
+}
+
+/// The size of a transfer from a P2PQKH address of a composite key, against the limit a
+/// network sets: a witness that carries the key takes 5,415 bytes and one that leaves it out
+/// 3,410, 145 and 96 more than those of an ML-DSA-65 key.
+#[test]
+fn should_fit_a_composite_p2pqkh_transfer_in_the_state_transition_size_limit() {
+    let platform_version = get_platform_version();
+    let max_size = platform_version.system_limits.max_state_transition_size as usize;
+    let address = AddressPublicKey::from_private_key(COMPOSITE, &COMPOSITE_PRIVATE_KEY)
+        .expect("expected a public key")
+        .address();
+    let (mut transition, signable_bytes) = unsigned_transfer_from(address);
+    let witnesses = [
+        AddressWitness::p2pqkh_from_private_key(
+            COMPOSITE,
+            &COMPOSITE_PRIVATE_KEY,
+            &signable_bytes,
+            false,
+        )
+        .expect("expected a witness"),
+        AddressWitness::p2pqkh_stored_key_from_private_key(
+            COMPOSITE,
+            &COMPOSITE_PRIVATE_KEY,
+            &signable_bytes,
+        )
+        .expect("expected a witness"),
+    ];
+    let mut sizes = Vec::new();
+    for witness in witnesses {
+        sizes.push(
+            bincode::encode_to_vec(&witness, bincode::config::standard())
+                .expect("expected to encode the witness")
+                .len(),
+        );
+        transition.input_witnesses = vec![witness];
+        let state_transition = StateTransition::from(transition.clone());
+        let bytes = state_transition
+            .serialize_to_bytes()
+            .expect("expected to serialize");
+        assert!(bytes.len() <= max_size, "{} > {max_size}", bytes.len());
+        // The witness names a key type and an address type of protocol version 16.
+        assert_eq!(
+            state_transition.active_version_range(),
+            POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
+        );
+        assert_eq!(
+            StateTransition::deserialize_from_bytes_untrusted_in_version(&bytes, platform_version)
+                .expect("expected to decode"),
+            state_transition
+        );
+        assert!(matches!(
+            StateTransition::deserialize_from_bytes_untrusted_in_version(
+                &bytes,
+                PlatformVersion::get(15).expect("expected protocol version 15")
+            ),
+            Err(ProtocolError::StateTransitionError(_))
+        ));
+    }
+    assert_eq!(sizes, [1 + 1 + 3 + 2001 + 3 + 3405 + 1, 1 + 1 + 3 + 3405]);
+}
+
+/// A key set holds a composite key beside keys of the other schemes. Two of three: the
+/// composite key signs with its 80 byte private key, under the context that names the set,
+/// and its signature is charged at the cost of its own key type.
+#[test]
+fn should_verify_a_p2pqsh_witness_signed_by_a_composite_key_of_its_set() {
+    let platform_version = get_platform_version();
+    let ml_dsa_private_key = [1u8; 32];
+    let slh_dsa_public_key = AddressKeySet::public_key_from_private_key(SLH_DSA, &[3; 32])
+        .expect("expected a public key");
+    let keys = [
+        (ML_DSA, P2pqshSigningKey::PrivateKey(&ml_dsa_private_key)),
+        (
+            COMPOSITE,
+            P2pqshSigningKey::PrivateKey(&COMPOSITE_PRIVATE_KEY),
+        ),
+        (SLH_DSA, P2pqshSigningKey::PublicKey(&slh_dsa_public_key)),
+    ];
+    // The address does not depend on what is signed: built once over nothing to learn it.
+    let AddressWitness::P2pqsh {
+        keys: unsigned_keys,
+        ..
+    } = AddressWitness::p2pqsh_from_keys(2, &keys, b"").expect("expected a witness")
+    else {
+        panic!("expected a P2pqsh witness");
+    };
+    let set_keys = unsigned_keys
+        .iter()
+        .map(|key| match key {
+            P2pqshKeyWitness::Hash { key_type, key_hash } => AddressKeySetKey {
+                key_type: *key_type,
+                key_hash: key_hash.to_buffer(),
+            },
+            P2pqshKeyWitness::Signature {
+                key_type,
+                public_key,
+                ..
+            } => AddressKeySetKey {
+                key_type: *key_type,
+                key_hash: AddressKeySet::key_hash(*key_type, public_key.as_slice())
+                    .expect("expected a key hash"),
+            },
+        })
+        .collect();
+    let address = AddressKeySet::new(2, set_keys, platform_version)
+        .expect("expected a set an address can be spent from")
+        .address();
+
+    let (_, signable_bytes) = unsigned_transfer_from(address);
+    let witness =
+        AddressWitness::p2pqsh_from_keys(2, &keys, &signable_bytes).expect("expected a witness");
+    assert_eq!(
+        witness.post_quantum_signing_key_types(),
+        [ML_DSA, COMPOSITE]
+    );
+    let operations =
+        verify_p2pqsh(&address, &witness, &signable_bytes).expect("the witness should verify");
+    assert_eq!(
+        operations.keyed_signature_verifications,
+        [(ML_DSA, 1), (COMPOSITE, 1)].into()
+    );
+    // The two revealed keys, 31 and 32 blocks, and the set of three keys, 2 blocks.
+    assert_eq!(operations.public_key_hash_blocks, 31 + 32 + 2);
+
+    // The composite key's signature made for its own P2PQKH address is not one for the set.
+    let AddressWitness::P2pqkh {
+        signature: for_its_address,
+        ..
+    } = AddressWitness::p2pqkh_from_private_key(
+        COMPOSITE,
+        &COMPOSITE_PRIVATE_KEY,
+        &signable_bytes,
+        false,
+    )
+    .expect("expected a witness")
+    else {
+        panic!("expected a witness that carries the public key");
+    };
+    let AddressWitness::P2pqsh { threshold, keys } = witness else {
+        panic!("expected a P2pqsh witness");
+    };
+    let mut replayed = keys.clone();
+    let P2pqshKeyWitness::Signature { signature, .. } = &mut replayed[1] else {
+        panic!("expected the composite key to sign");
+    };
+    *signature = for_its_address;
+    let error = verify_p2pqsh(
+        &address,
+        &AddressWitness::P2pqsh {
+            threshold,
+            keys: replayed,
+        },
+        &signable_bytes,
+    )
+    .expect_err("should not verify");
+    assert!(error.contains("signature verification failed"), "{error}");
+}
+
+/// A transfer is sized before it is signed, with
+/// `AddressFundsTransferTransition::from_inputs_with_witnesses`, which selects the transition's
+/// format by the same version field as the signing constructor but in a match of its own. At
+/// every protocol version the two must know the same formats and build the same transition, or
+/// a transfer that can be signed could not be sized.
+#[tokio::test]
+async fn should_build_with_given_witnesses_the_transition_the_signer_builds_at_every_protocol_version(
+) {
+    let mut signer = TestAddressSigner::new();
+    let input_address = signer.add_p2pkh([1u8; 32]);
+    let inputs = BTreeMap::from([(input_address, (1u32, 1000u64))]);
+    let outputs = BTreeMap::from([(PlatformAddress::P2pkh([99u8; 20]), 900u64)]);
+
+    for platform_version in PLATFORM_VERSIONS {
+        let version = platform_version.protocol_version;
+        let signed = AddressFundsTransferTransition::try_from_inputs_with_signer(
+            inputs.clone(),
+            outputs.clone(),
+            vec![],
+            &signer,
+            0,
+            platform_version,
+        )
+        .await;
+        let witnesses = match &signed {
+            Ok(StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(v0))) => {
+                v0.input_witnesses.clone()
+            }
+            Ok(other) => panic!("protocol version {version}: not a transfer: {other:?}"),
+            Err(_) => Vec::new(),
+        };
+        let given = AddressFundsTransferTransition::from_inputs_with_witnesses(
+            inputs.clone(),
+            outputs.clone(),
+            vec![],
+            witnesses,
+            0,
+            platform_version,
+        );
+        match (signed, given) {
+            (Ok(signed), Ok(given)) => assert_eq!(signed, given, "protocol version {version}"),
+            (Err(_), Err(_)) => {}
+            (signed, given) => {
+                panic!("protocol version {version}: signing gave {signed:?}, sizing gave {given:?}")
+            }
+        }
     }
 }

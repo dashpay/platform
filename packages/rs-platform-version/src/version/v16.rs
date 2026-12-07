@@ -1,4 +1,5 @@
 use crate::version::dpp_versions::dpp_contract_versions::v8::CONTRACT_VERSIONS_V8;
+use crate::version::dpp_versions::dpp_state_transition_method_versions::v4::STATE_TRANSITION_METHOD_VERSIONS_V4;
 use crate::version::dpp_versions::dpp_state_transition_versions::v6::STATE_TRANSITION_VERSIONS_V6;
 use crate::version::dpp_versions::dpp_validation_versions::v7::DPP_VALIDATION_VERSIONS_V7;
 use crate::version::dpp_versions::dpp_voting_versions::v4::VOTING_VERSION_V4;
@@ -158,6 +159,16 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      register somebody else's public key first and keep its owner from registering it.
 ///    - `KeyType::signature_verify_cost` is 0 for both: there is no signature to check. Adding
 ///      a key is charged for the bytes it stores, like every key.
+///    - Adding a key of either type is also charged for the hash the key is found by, which
+///      the node computes from the key's 1,184 or 1,568 bytes:
+///      `insert_reference_to_non_unique_key` 1 (`DRIVE_VERSION_V11`) returns the
+///      `Sha256RipeMD160` operation, 101,000 and 131,000 credits at the hashing rates of the
+///      fee schedule, when the cost is estimated and when the key is written. Generation 0
+///      built that operation and left it out of what it returned, which cost nothing while
+///      the data of every key of a type that is not unique was its hash already. An
+///      ML_DSA_65_HASH256 key (note 8) is found by a hash of its 32 bytes and pays for it the
+///      same way, 11,000 credits. A key of the three hash key types, whose data is the hash,
+///      pays nothing for one, as before.
 ///    - Each type has its own emergency switch, `KeyTypeMlKem768` (10) and `KeyTypeMlKem1024`
 ///      (11) (note 2). As for the hash key types, which sign nothing either, the switch
 ///      refuses adding a key of the type. Keys already registered stay readable, and
@@ -321,6 +332,10 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - A larger value is refused with `DocumentFieldMaxSizeExceededError` (10417), naming
 ///      the cap of its type, in check tx and with a fee in a block, as before. The same cap
 ///      holds a moderator's `changeFields`.
+///    - A byte array the document type declares is measured as one value whether it arrives
+///      as bytes or as a list of bytes, which the document is stored with as the same bytes,
+///      on every document type and in the kept values; before, a list was measured one
+///      element at a time. Every other list is measured element by element, as before.
 ///    - Nothing else changes: a value is still paid per byte stored, and the whole transition
 ///      is still held to `max_state_transition_size` (note 9).
 ///
@@ -332,7 +347,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     (`StateTransition::active_version_range`), as software that cannot decode it does.
 ///     - `PlatformAddress::P2pqkh` holds 32 bytes: the tagged hash (BIP-340), under the tag
 ///       `DASH_PLATFORM_P2PQKH`, of the number of a key type as one byte followed by a public
-///       key of that type. The key type is `ML_DSA_65` or `SLH_DSA_SHA2_128S`; no other is taken.
+///       key of that type. The key type is `ML_DSA_65`, `SLH_DSA_SHA2_128S` or
+///       `ML_DSA_65_ECDSA_P384` (note 16); no other is taken, an `ECDSA_P384` key by itself
+///       and an `ML_DSA_44` key (note 17) included.
 ///       The address is stored under type byte 2 and its hash, 33 bytes, and is written
 ///       `dash1q…` (bech32m type byte 0).
 ///     - `AddressWitness::P2pqkh` carries the key type, the public key, a signature and a flag
@@ -358,9 +375,18 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       (`store_address_public_key` `Some(0)`, `DRIVE_ADDRESS_FUNDS_METHOD_VERSIONS_V3`). A
 ///       key is written once and never rewritten or removed, whatever its address holds; a
 ///       request for an address that already has one writes nothing.
+///     - An `ML_DSA_65_ECDSA_P384` key is used as the other key types are: its 2,001 bytes
+///       are hashed to the address under its own key type, 11, and are what is stored, and a
+///       witness of it carries one signature of 3,405 bytes, which verifies only if its
+///       ML-DSA-65 half and its P-384 half both do. The context string of the witness's form
+///       is the `ctx` of the composite (note 16), inside the message both halves sign, so it
+///       binds both. A witness that carries the key is 5,415 bytes and one that leaves it out
+///       3,410, where those of an ML-DSA-65 key are 5,270 and 3,314.
 ///     - Fees: each signature is charged at the verification fee of its key type
-///       (`verify_signature_ml_dsa_65`, `verify_signature_slh_dsa_sha2_128s`), the hashing of
-///       a carried public key by its SHA-256 blocks (31 for an ML-DSA-65 key), and each
+///       (`verify_signature_ml_dsa_65`, `verify_signature_slh_dsa_sha2_128s`,
+///       `verify_signature_ml_dsa_65_ecdsa_p384`), the hashing of
+///       a carried public key by its SHA-256 blocks (31 for an ML-DSA-65 key, 32 for an
+///       ML_DSA_65_ECDSA_P384 key), and each
 ///       stored key read at `fetch_address_public_key_processing_cost`, 10,000 credits, a new
 ///       entry of the processing fee table that no earlier version reads. Storing a key is
 ///       charged as the storage it takes, and a request to store one also pays for the hash
@@ -378,13 +404,14 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       type and the tagged hash of its public key under `DASH_PLATFORM_P2PQSH_KEY`. It is
 ///       stored under type byte 3 and written `dash1m…` (bech32m type byte 0xd8). A set
 ///       holds from 1 to `max_p2pqsh_keys` keys (16, `SYSTEM_LIMITS_V6`, `None` before) of
-///       type `ML_DSA_65` or `SLH_DSA_SHA2_128S`, no key twice, and a threshold from 1 to its
+///       type `ML_DSA_65`, `SLH_DSA_SHA2_128S` or `ML_DSA_65_ECDSA_P384`, no key twice, and a
+///       threshold from 1 to its
 ///       number of keys. No other key type is taken: a key of a set is post-quantum. Its
 ///       largest witness, the `threshold` keys with the largest key and signature signing
 ///       and the others given by their hashes, encoded exactly, is at most
 ///       `max_state_transition_size` (note 9), so that any `threshold` of its keys can spend
-///       the credits sent to it: at 65,535 bytes a threshold of up to 12 ML-DSA-65 keys or
-///       8 SLH-DSA-SHA2-128s keys.
+///       the credits sent to it: at 65,535 bytes a threshold of up to 12 ML-DSA-65 keys,
+///       12 ML_DSA_65_ECDSA_P384 keys or 8 SLH-DSA-SHA2-128s keys.
 ///     - `AddressWitness::P2pqsh` lists every key of the set in order, each with its public
 ///       key and signature when it signs or the hash of its public key when it does not. It
 ///       verifies when the set is within those rules, hashes to the address, and exactly
@@ -415,18 +442,130 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       `deprecated_output_address_types` (`Some(0)`, `STATE_TRANSITION_VERSIONS_V6`; `None`
 ///       before, where every address type may be credited). Its match over the address types is
 ///       exhaustive, so a type added later has to say whether it may be credited.
+///
+/// 14. **ECDSA_P384 identity keys**: ECDSA on the NIST P-384 curve with SHA-384 (FIPS 186-5)
+///     exists from this version (`ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION`). It is a classical
+///     key, which a quantum computer breaks, on a larger curve than ECDSA_SECP256K1: a 49 byte
+///     key and a 96 byte signature, for uses where a post-quantum signature is too large. Like
+///     note 4 it names no table of its own: the key type is refused while a transition is
+///     decoded before this version.
+///     - `KeyType::ECDSA_P384` is 10. Its data is the compressed point; key structure
+///       validation 1 refuses data of another size, another encoding of the point and 49 bytes
+///       that are no point of the curve (`InvalidIdentityPublicKeyDataError`, 10511). It
+///       belongs to one identity, is found by `RIPEMD160(SHA256(data))` and is added with a
+///       proof of possession.
+///     - A signature is `r || s` over the SHA-384 of the signable bytes, with `s` in the lower
+///       half of its range so that one signature has one encoding. A proof of possession that
+///       does not verify is `BasicECDSAP384Error` (20021); a transition signature that does not
+///       is `InvalidStateTransitionSignatureError` (20002), unpaid.
+///     - By itself it is allowed for AUTHENTICATION only, and there at the MEDIUM security
+///       level or with an expiry (a temporary key, which the limit rule allows below MASTER
+///       only). Key structure validation 1 refuses one for another purpose
+///       (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540) and one above MEDIUM
+///       without an expiry, a MASTER key included (`ClassicalIdentityPublicKeyNotAllowedError`,
+///       10541, a new error appended to `BasicError`).
+///     - Checking one signature costs `verify_signature_ecdsa_p384`, 400,000 credits, a new
+///       entry of the signature fee table that no earlier version reads.
+///     - The key type has its own emergency switch, `KeyTypeEcdsaP384`, id 14 (note 2).
+///
+/// 15. **No new classical identity keys**: from this version a key of a classical type, one a
+///     quantum computer breaks (ECDSA_SECP256K1, BLS12_381, ECDSA_HASH160, BIP13_SCRIPT_HASH,
+///     EDDSA_25519_HASH160 and ECDSA_P384), cannot be added to an identity, and a new identity
+///     cannot be registered with one. Keys already registered keep working: they sign and are
+///     read as before, and their emergency switches are untouched.
+///     - Key structure validation 2 (`STATE_TRANSITION_METHOD_VERSIONS_V4`) refuses such a key
+///       in every transition that carries keys in creation (`IdentityCreate`,
+///       `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool`, `IdentityUpdate`)
+///       with `ClassicalIdentityPublicKeyNotAllowedError` (10541): unpaid in an identity
+///       update and in an identity create from the shielded pool (refused before any note is
+///       spent), charged to the asset lock or the input addresses in the other identity
+///       creates, as every key structure failure there is.
+///     - It is allowed as a temporary key, an ECDSA_SECP256K1 or ECDSA_P384 key with an expiry
+///       (which the limit rule allows for AUTHENTICATION below MASTER only, and an identity
+///       created from the shielded pool not at all); as an ECDSA_P384
+///       key at the MEDIUM security level (note 14); and as an ECDSA_SECP256K1 key for
+///       ENCRYPTION or DECRYPTION, which DashPay contact requests use for their key exchange
+///       until a post-quantum one replaces it.
+///     - A new identity's master key is therefore of a post-quantum type: ML_DSA_65,
+///       SLH_DSA_SHA2_128S, ML_DSA_65_HASH256, ML_DSA_65_ECDSA_P384 (note 16) or ML_DSA_44
+///       (note 17).
+///     - Keys the system writes are not in a transition and are not checked: the keys of
+///       masternode identities, which follow Core's masternode list (BLS12_381, ECDSA_HASH160,
+///       EDDSA_25519_HASH160), and the identities of a devnet's genesis test data.
+///
+/// 16. **ML_DSA_65_ECDSA_P384 identity keys**: the composite of an ML-DSA-65 key and an ECDSA
+///     P-384 key, `id-MLDSA65-ECDSA-P384-SHA512` of RFC 10073, exists from this version
+///     (`ML_DSA_65_ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION`). A signature verifies only if
+///     both halves do, so the key holds while either scheme holds. Like note 4 it names no
+///     table of its own: the key type is refused while a transition is decoded before this
+///     version.
+///     - `KeyType::ML_DSA_65_ECDSA_P384` is 11. Its data is 2,001 bytes: the ML-DSA-65 key,
+///       then the compressed P-384 point. Key structure validation 1 refuses data of another
+///       size and a P-384 half that is no compressed point of the curve
+///       (`InvalidIdentityPublicKeyDataError`, 10511). It belongs to one identity, is found by
+///       `RIPEMD160(SHA256(data))` and is added with a proof of possession.
+///     - A signature is 3,405 bytes: the ML-DSA-65 signature, then the P-384 `r || s` with the
+///       lower `s`. Both halves sign `M' = Prefix || Label || len(ctx) || ctx ||
+///       SHA-512(signable bytes)` with the empty context: ML-DSA-65 under the label as its
+///       context, P-384 over its SHA-384. The encoding differs from the RFC's only in the
+///       P-384 half (a compressed point and `r || s`, where the RFC has an uncompressed point
+///       and DER). A proof of possession that does not verify is `BasicMLDSAECDSAP384Error`
+///       (20022, a new error appended to `SignatureError`); a transition signature that does
+///       not is `InvalidStateTransitionSignatureError` (20002), unpaid.
+///     - It is a post-quantum key and is allowed wherever an ML_DSA_65 key is: every purpose
+///       and security level a key that signs may have, a MASTER key included; not ENCRYPTION
+///       or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540). Key
+///       structure validation 2 (note 15) allows it.
+///     - Checking one signature costs `verify_signature_ml_dsa_65_ecdsa_p384`, 500,000
+///       credits, the sum of the ML_DSA_65 and ECDSA_P384 entries, a new entry of the
+///       signature fee table that no earlier version reads.
+///     - The key type has its own emergency switch, `KeyTypeMlDsa65EcdsaP384`, id 15 (note
+///       2); the switches of ML_DSA_65 and ECDSA_P384 do not reach it.
+///     - It is also a key type of platform addresses (note 12): a `P2pqkh` address may be
+///       the hash of one, and a `P2pqsh` set may hold one. There it signs under the context
+///       string of the witness and not under the empty one, so a signature made for an
+///       identity is not a witness, and its switch gates the spend.
+///
+/// 17. **ML_DSA_44 identity keys**: the smaller parameter set of the ML-DSA scheme of FIPS 204
+///     exists from this version (`ML_DSA_44_KEY_INITIAL_PROTOCOL_VERSION`), beside ML_DSA_65
+///     (note 4): security category 2 where ML-DSA-65 is at category 3, with a 1,312 byte key
+///     and a 2,420 byte signature against 1,952 and 3,309. Like note 4 it names no table of
+///     its own: the key type is refused while a transition is decoded before this version.
+///     - `KeyType::ML_DSA_44` is 12, which is also the branch of the hardened tree a wallet
+///       derives the key under. Its data is the 1,312 byte public key, stored whole; key
+///       structure validation 1 refuses data of another size
+///       (`InvalidIdentityPublicKeyDataError`, 10511). It belongs to one identity, is found by
+///       `RIPEMD160(SHA256(data))` and is added with a proof of possession.
+///     - A signature is 2,420 bytes over the signable bytes themselves, with the empty context
+///       string, as for ML_DSA_65. The private key is the 32 byte seed; one seed gives a key
+///       pair of each parameter set, two different keys, and a signature by one is not a
+///       signature by the other. A proof of possession that does not verify is
+///       `BasicMLDSA44Error` (20023, a new error appended to `SignatureError`); a transition
+///       signature that does not is `InvalidStateTransitionSignatureError` (20002), unpaid.
+///     - It is a post-quantum key and is allowed wherever an ML_DSA_65 key is: every purpose
+///       and security level a key that signs may have, a MASTER key and a VOTING key included;
+///       not ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`,
+///       10540). Key structure validation 2 (note 15) allows it.
+///     - Checking one signature costs `verify_signature_ml_dsa_44`, 60,000 credits, a new
+///       entry of the signature fee table that no earlier version reads: a check takes about
+///       0.58 times the processor time of an ML_DSA_65 check.
+///     - The key type has its own emergency switch, `KeyTypeMlDsa44`, id 16 (note 2); the
+///       switch of ML_DSA_65 does not reach it.
+///     - It is not a key type of platform addresses (note 12): a `P2pqkh` address and a
+///       `P2pqsh` set take an ML-DSA key of the ML-DSA-65 parameter set only.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
-    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12)
+    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2)
         validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12)
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
-        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values (note 11)
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
+        state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions (note 15)
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13)
         ..PLATFORM_V15.dpp
     },
