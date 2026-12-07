@@ -593,4 +593,59 @@ mod signing_tests {
         );
         assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     }
+
+    /// The only eligible key is disabled while the host refuses it, so the next selection
+    /// finds no eligible key at all. The operation still ends with the signer's own report
+    /// (not sent, key unavailable), not with the selection's "no key" refusal.
+    #[tokio::test]
+    async fn should_end_with_the_signers_report_when_the_refused_key_stops_being_eligible() {
+        use crate::wallet::identity::network::signing_key::tests::DisablesAKeyWhileRefusingKey1;
+        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+
+        let wallet = token_wallet().await;
+        {
+            let identity_wallet = wallet.identity();
+            let mut wm = identity_wallet.wallet_manager.write().await;
+            wm.get_wallet_info_mut(&identity_wallet.wallet_id)
+                .unwrap()
+                .identity_manager
+                .managed_identity_mut(&Identifier::default())
+                .unwrap()
+                .identity
+                .public_keys_mut()
+                .get_mut(&2)
+                .unwrap()
+                .set_disabled_at(1);
+        }
+        let signer = DisablesAKeyWhileRefusingKey1 {
+            wallet: Arc::clone(&wallet),
+            disables: 1,
+            asked: Default::default(),
+        };
+        let error = wallet
+            .identity()
+            .token_burn_with_external_signer(
+                Identifier::default(),
+                Identifier::from(TOKEN_CONTRACT),
+                0,
+                5,
+                None,
+                None,
+                &signer,
+            )
+            .await
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(*signer.asked.lock().unwrap(), vec![1]);
+        assert!(
+            matches!(
+                &error,
+                PlatformWalletError::Sdk(dash_sdk::Error::Protocol(
+                    dpp::ProtocolError::Generic(message)
+                )) if message.starts_with(crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX)
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    }
 }

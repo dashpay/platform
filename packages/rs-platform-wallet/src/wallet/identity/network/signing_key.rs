@@ -30,22 +30,27 @@ pub(super) fn reports_key_unavailable(error: &ProtocolError) -> bool {
         if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX))
 }
 
-/// An error that may be the signer-unavailable one: a key selection's answer when the signer
-/// can sign with none of the eligible keys ([`signing_key_unavailable`]), or a signer's own
-/// report.
-pub(crate) trait MaybeKeyUnavailable {
-    fn is_key_unavailable(&self) -> bool;
+/// How a key selection failed, once a key was passed over: with no key left to choose, or
+/// without finding out whether one is.
+pub(crate) trait SelectionFailure {
+    /// Whether the selection could not judge the keys that are left, because something it
+    /// had to read first failed: the wallet's refusal before dispatch
+    /// ([`PlatformWalletError::RefusedBeforeDispatch`]), as a failed read of a token
+    /// contract's groups is reported. Every other failure after a key was passed over means
+    /// no key is left: the signer can sign with none of the eligible ones, or none is
+    /// eligible any more (the key passed over was disabled or expired meanwhile).
+    fn could_not_find_out(&self) -> bool;
 }
 
-impl MaybeKeyUnavailable for dash_sdk::Error {
-    fn is_key_unavailable(&self) -> bool {
-        matches!(self, dash_sdk::Error::Protocol(error) if reports_key_unavailable(error))
+impl SelectionFailure for dash_sdk::Error {
+    fn could_not_find_out(&self) -> bool {
+        false
     }
 }
 
-impl MaybeKeyUnavailable for PlatformWalletError {
-    fn is_key_unavailable(&self) -> bool {
-        matches!(self, PlatformWalletError::Sdk(error) if error.is_key_unavailable())
+impl SelectionFailure for PlatformWalletError {
+    fn could_not_find_out(&self) -> bool {
+        matches!(self, PlatformWalletError::RefusedBeforeDispatch { .. })
     }
 }
 
@@ -92,11 +97,11 @@ impl<'a, S: ?Sized> SigningAttempts<'a, S> {
     ///
     /// When `submit` fails and the key is [passed over](Self::passes_over), nothing was sent,
     /// and `submit` runs again with the next key `select` chooses. When `select` then has no
-    /// key left (it answers that the signer can sign with none), the failed attempt is the
-    /// result: the signer's own report about the key, as before. When `select` fails any other
-    /// way, such as a read it needs to judge the next key, that failure is the result. Any
-    /// other outcome of `submit` is the result at once, and `select` failing before anything
-    /// was signed ends the operation as it always did.
+    /// key left, the failed attempt is the result: the signer's own report about the key, as
+    /// before. When `select` could not find out ([`SelectionFailure`]), because a read it
+    /// needs to judge the next key failed, that failure is the result. Any other outcome of
+    /// `submit` is the result at once, and `select` failing before anything was signed ends
+    /// the operation as it always did.
     ///
     /// A `submit` that reserves its own identity nonce before it signs, as the SDK's write
     /// calls do, leaves that nonce unused for each key passed over: the SDK's nonce cache
@@ -109,7 +114,7 @@ impl<'a, S: ?Sized> SigningAttempts<'a, S> {
         submit: Submit,
     ) -> Result<T, E>
     where
-        E: MaybeKeyUnavailable,
+        E: SelectionFailure,
         Select: Fn() -> Selected,
         Selected: Future<Output = Result<IdentityPublicKey, E>>,
         Submit: Fn(IdentityPublicKey) -> Submitted,
@@ -130,7 +135,7 @@ impl<'a, S: ?Sized> SigningAttempts<'a, S> {
         submit: Submit,
     ) -> Result<T, E>
     where
-        E: MaybeKeyUnavailable,
+        E: SelectionFailure,
         Select: Fn() -> Selected,
         Selected: Future<Output = Result<IdentityPublicKey, E>>,
         Submit: Fn(IdentityPublicKey) -> Submitted,
@@ -144,8 +149,8 @@ impl<'a, S: ?Sized> SigningAttempts<'a, S> {
             }
             match select().await {
                 Ok(next) => key = next,
-                Err(no_key_left) if no_key_left.is_key_unavailable() => return attempt,
-                Err(selection_failed) => return Err(selection_failed),
+                Err(failure) if failure.could_not_find_out() => return Err(failure),
+                Err(_no_key_left) => return attempt,
             }
         }
     }
@@ -407,16 +412,17 @@ pub(super) mod tests {
     }
 
     /// A host signer like [`MismatchedStoredKeys`] refusing key 1, during whose refusal the
-    /// wallet's copy of the default identity changes: key 2 is disabled, as an identity
-    /// update landing meanwhile leaves it.
+    /// wallet's copy of the default identity changes: the key `disables` is disabled, as an
+    /// identity update landing meanwhile leaves it.
     #[derive(Debug)]
-    pub(crate) struct DisablesKey2WhileRefusingKey1 {
+    pub(crate) struct DisablesAKeyWhileRefusingKey1 {
         pub(crate) wallet: std::sync::Arc<crate::PlatformWallet>,
+        pub(crate) disables: KeyID,
         pub(crate) asked: Mutex<Vec<KeyID>>,
     }
 
     #[async_trait]
-    impl Signer<IdentityPublicKey> for DisablesKey2WhileRefusingKey1 {
+    impl Signer<IdentityPublicKey> for DisablesAKeyWhileRefusingKey1 {
         async fn sign(
             &self,
             key: &IdentityPublicKey,
@@ -435,7 +441,7 @@ pub(super) mod tests {
                 .unwrap()
                 .identity
                 .public_keys_mut()
-                .get_mut(&2)
+                .get_mut(&self.disables)
                 .unwrap()
                 .set_disabled_at(1);
             Err(ProtocolError::Generic(format!(
@@ -460,7 +466,7 @@ pub(super) mod tests {
         sdk: dash_sdk::Sdk,
     ) -> (
         std::sync::Arc<crate::PlatformWallet>,
-        DisablesKey2WhileRefusingKey1,
+        DisablesAKeyWhileRefusingKey1,
     ) {
         let wallet = wallet_with_signing_keys_on(
             sdk,
@@ -488,8 +494,9 @@ pub(super) mod tests {
                     .into(),
                 );
         }
-        let signer = DisablesKey2WhileRefusingKey1 {
+        let signer = DisablesAKeyWhileRefusingKey1 {
             wallet: std::sync::Arc::clone(&wallet),
+            disables: 2,
             asked: Mutex::default(),
         };
         (wallet, signer)
