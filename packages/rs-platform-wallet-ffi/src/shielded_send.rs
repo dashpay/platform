@@ -5904,20 +5904,32 @@ mod tests {
 
     /// The public recipient ceiling must equal the EFFECTIVE per-transition action ceiling
     /// (derived in dpp from BOTH `max_shielded_transition_actions` and
-    /// `max_state_transition_size`) minus the unconditional change output. If a versioned limit
+    /// `max_state_transition_size`) minus the unconditional change output, at the newest
+    /// protocol version a live network runs (15). The constant is not versioned, so it must
+    /// fit every network the build talks to: protocol 16 raises the size limit (#6535) and
+    /// with it the ceiling, which must not fall below the constant. If a live version's limit
     /// moves, this fails and the constant — plus its Kotlin mirror in
-    /// `PlatformWalletManager.kt` — must be raised in lockstep.
+    /// `PlatformWalletManager.kt` — must be changed in lockstep.
     #[test]
     fn max_recipients_matches_the_effective_action_ceiling() {
-        let effective = usize::from(dpp::shielded::max_shielded_actions_per_transition(
-            dpp::version::PlatformVersion::latest(),
+        const NEWEST_LIVE_PROTOCOL_VERSION: u32 = 15;
+        let live = usize::from(dpp::shielded::max_shielded_actions_per_transition(
+            dpp::version::PlatformVersion::get(NEWEST_LIVE_PROTOCOL_VERSION)
+                .expect("protocol version 15"),
         ));
         assert_eq!(
             MAX_SHIELDED_TRANSFER_RECIPIENTS + 1,
-            effective,
+            live,
             "recipients + the unconditional change output must equal the effective action \
-             ceiling; update MAX_SHIELDED_TRANSFER_RECIPIENTS (and the Kotlin mirror) in \
-             lockstep with the versioned limits"
+             ceiling on the newest live protocol version; update MAX_SHIELDED_TRANSFER_RECIPIENTS \
+             (and the Kotlin mirror) in lockstep with the versioned limits"
+        );
+        let latest = usize::from(dpp::shielded::max_shielded_actions_per_transition(
+            dpp::version::PlatformVersion::latest(),
+        ));
+        assert!(
+            latest >= MAX_SHIELDED_TRANSFER_RECIPIENTS + 1,
+            "the latest protocol version must not lower the ceiling below the constant: {latest}"
         );
     }
 
