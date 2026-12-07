@@ -156,6 +156,7 @@ describe('getPlatformScopeFactory', () => {
           serviceStatus: ServiceStatusEnum.up,
           version: '1.4.1',
         },
+        emergencySwitches: null,
       };
 
       mockFetch
@@ -315,6 +316,83 @@ describe('getPlatformScopeFactory', () => {
       expect(scope.tenderdash.desiredProtocolVersion).to.equal(12);
     });
 
+    describe('emergency switches', () => {
+      const emergencySwitchesCommand = 'drive-abci emergency-switches';
+      const report = {
+        protocolVersion: 16,
+        blockHeight: 1234,
+        blockTimeMs: 1800000000000,
+        switches: [
+          {
+            emergencySwitch: 'stopTransfersToCore',
+            id: 0,
+            flippedEvonodes: 2,
+            totalEvonodes: 4,
+            pauseTiersFired: 2,
+            pausedUntilMs: 1800021600000,
+            offSinceMs: null,
+            off: false,
+            paused: true,
+          },
+        ],
+      };
+
+      beforeEach(() => {
+        mockHealthyPlatform({
+          nodeInfoApp: '16',
+          abciAppVersion: 16,
+          consensusParams: { consensus_params: { version: { app_version: '16' } } },
+        });
+      });
+
+      it('should read where every switch stands from Drive', async () => {
+        mockDockerCompose.execCommand.withArgs(config, 'drive_abci', emergencySwitchesCommand)
+          .resolves({ exitCode: 0, out: `${JSON.stringify(report)}\n` });
+
+        const scope = await getPlatformScope(config);
+
+        expect(scope.emergencySwitches).to.deep.equal(report);
+      });
+
+      it('should report the switches as not available when Drive cannot tell, below protocol version 16 or on a Drive without the command', async () => {
+        // drive-abci exits non-zero when its gRPC server refuses the query, as it does below
+        // protocol version 16, and when it has no such command
+        const error = new DockerComposeError({
+          exitCode: 1,
+          out: '',
+          err: 'can\'t request the emergency switches: status: InvalidArgument',
+        });
+        mockDockerCompose.execCommand.withArgs(config, 'drive_abci', emergencySwitchesCommand)
+          .rejects(error);
+
+        const scope = await getPlatformScope(config);
+
+        expect(scope.emergencySwitches).to.be.null();
+        expect(scope.drive.serviceStatus).to.equal(ServiceStatusEnum.up);
+      });
+
+      it('should report the switches as not available when Drive prints no report', async () => {
+        mockDockerCompose.execCommand.withArgs(config, 'drive_abci', emergencySwitchesCommand)
+          .resolves({ exitCode: 0, out: 'not json' });
+
+        const scope = await getPlatformScope(config);
+
+        expect(scope.emergencySwitches).to.be.null();
+      });
+
+      it('should not ask Drive for the switches when Drive is not up', async () => {
+        mockDockerCompose.execCommand.withArgs(config, 'drive_abci', 'drive-abci status')
+          .rejects(new DockerComposeError({ exitCode: 1, out: '', err: '' }));
+
+        const scope = await getPlatformScope(config);
+
+        expect(scope.drive.serviceStatus).to.equal(ServiceStatusEnum.error);
+        expect(scope.emergencySwitches).to.be.null();
+        expect(mockDockerCompose.execCommand)
+          .to.not.have.been.calledWith(config, 'drive_abci', emergencySwitchesCommand);
+      });
+    });
+
     it('should return platform syncing when it is catching up', async () => {
       mockDetermineDockerStatus.returns(DockerStatusEnum.running);
       mockRpcClient.mnsync.withArgs('status').returns({ result: { IsSynced: true } });
@@ -402,6 +480,7 @@ describe('getPlatformScopeFactory', () => {
           serviceStatus: ServiceStatusEnum.up,
           version: '1.4.1',
         },
+        emergencySwitches: null,
       };
 
       mockFetch
@@ -461,6 +540,7 @@ describe('getPlatformScopeFactory', () => {
           serviceStatus: null,
           version: null,
         },
+        emergencySwitches: null,
       };
 
       const scope = await getPlatformScope(config);
@@ -516,6 +596,7 @@ describe('getPlatformScopeFactory', () => {
           serviceStatus: ServiceStatusEnum.wait_for_core,
           version: '1.4.1',
         },
+        emergencySwitches: null,
       };
 
       const scope = await getPlatformScope(config);
@@ -575,6 +656,7 @@ describe('getPlatformScopeFactory', () => {
           serviceStatus: ServiceStatusEnum.up,
           version: '1.4.1',
         },
+        emergencySwitches: null,
       };
 
       const scope = await getPlatformScope(config);
@@ -687,6 +769,7 @@ describe('getPlatformScopeFactory', () => {
           serviceStatus: ServiceStatusEnum.stopped,
           version: null,
         },
+        emergencySwitches: null,
       };
 
       const scope = await getPlatformScope(config);
@@ -745,6 +828,7 @@ describe('getPlatformScopeFactory', () => {
           serviceStatus: ServiceStatusEnum.up,
           version: '1.4.1',
         },
+        emergencySwitches: null,
       };
 
       const scope = await getPlatformScope(config);

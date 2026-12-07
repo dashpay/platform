@@ -6,6 +6,7 @@ import { ServiceStatusEnum } from '../enums/serviceStatus.js';
 import determineStatus from '../determineStatus.js';
 import ContainerIsNotPresentError from '../../docker/errors/ContainerIsNotPresentError.js';
 import ServiceIsNotRunningError from '../../docker/errors/ServiceIsNotRunningError.js';
+import { parseEmergencySwitchReport } from '../emergencySwitches.js';
 
 function parseProtocolVersion(protocolVersion) {
   // The value is Tenderdash serializing a uint64. Accept only a primitive
@@ -269,6 +270,33 @@ export default function getPlatformScopeFactory(
   };
 
   /**
+   * Where every emergency switch stands, read by Drive from its own gRPC server
+   *
+   * @param {Config} config
+   * @returns {Promise<EmergencySwitchReport|null>} null when Drive could not tell: it is down,
+   *   its version has no such command, or the network is below protocol version 16
+   */
+  async function getEmergencySwitches(config) {
+    try {
+      const result = await dockerCompose.execCommand(
+        config,
+        'drive_abci',
+        'drive-abci emergency-switches',
+      );
+
+      return parseEmergencySwitchReport(result?.out);
+    } catch (e) {
+      // A status command does not fail because one of its parts is not available
+      if (process.env.DEBUG) {
+        // eslint-disable-next-line no-console
+        console.error('Could not read the emergency switches from Drive', e);
+      }
+
+      return null;
+    }
+  }
+
+  /**
    * Get platform status scope
    *
    * @typedef {Promise} getPlatformScope
@@ -317,6 +345,7 @@ export default function getPlatformScopeFactory(
         serviceStatus: null,
         version: null,
       },
+      emergencySwitches: null,
     };
 
     if (!config.get('platform.enable')) {
@@ -357,9 +386,16 @@ export default function getPlatformScopeFactory(
         scope.platformActivation = `Waiting for activation on height ${mnRRSoftFork.height}`;
       }
 
-      const [tenderdash, drive] = await Promise.all([
+      const [tenderdash, [drive, emergencySwitches]] = await Promise.all([
         getTenderdashInfo(config, scope.coreIsSynced, coreInfo.mnRRSoftFork),
-        getDriveInfo(config, scope.coreIsSynced, coreInfo.mnRRSoftFork),
+        getDriveInfo(config, scope.coreIsSynced, coreInfo.mnRRSoftFork)
+          .then(async (driveInfo) => [
+            driveInfo,
+            // Only a Drive that answered `drive-abci status` is asked
+            driveInfo.serviceStatus === ServiceStatusEnum.up
+              ? await getEmergencySwitches(config)
+              : null,
+          ]),
       ]);
 
       if (tenderdash) {
@@ -372,6 +408,8 @@ export default function getPlatformScopeFactory(
       if (drive) {
         scope.drive = drive;
       }
+
+      scope.emergencySwitches = emergencySwitches;
     }
 
     return scope;
