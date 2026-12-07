@@ -16,6 +16,7 @@ use key_wallet::{Network, PlatformP2PKHAddress};
 
 use super::p2pqkh::P2pqkhAddressEntry;
 use super::provider::{PerAccountPlatformAddressState, PlatformPaymentAddressProvider};
+use super::sync::compute_address_balance_diff;
 use super::{PlatformAddressTag, PlatformAddressWallet};
 use crate::changeset::{
     ClientStartState, PersistenceCapabilities, PersistenceError, PlatformAddressBalanceEntry,
@@ -261,15 +262,27 @@ async fn stored_account(wallet: &PlatformWallet) -> PerAccountPlatformAddressSta
     )
 }
 
+/// The balances a pass is compared with: what the provider holds before it.
+fn before_a_pass(
+    provider: &PlatformPaymentAddressProvider,
+) -> BTreeMap<PlatformAddressTag, AddressFunds> {
+    provider
+        .current_balances()
+        .map(|(tag, _, funds)| (tag, funds))
+        .collect()
+}
+
 /// How a pass that succeeded ends, after its callbacks: the SDK tells the provider it is
 /// finished, which commits what the callbacks staged to the seed, and `sync_balances` takes
-/// the cursor of the result.
+/// the cursor of the result and settles the addresses the pass proved absent.
 async fn end_a_pass(
     provider: &mut PlatformPaymentAddressProvider,
+    before: &BTreeMap<PlatformAddressTag, AddressFunds>,
     result: &AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>,
 ) {
     provider.sync_finished().await;
     provider.update_sync_state(result);
+    provider.settle_absences(before, result);
 }
 
 /// Lets tasks that are ready run, so that one that could finish has.
@@ -300,6 +313,7 @@ async fn should_keep_a_spend_replayed_while_a_lagging_pass_runs() {
     // The pass in flight: it holds the provider lock, and its scan has called back.
     let mut pass = platform.provider.write().await;
     let provider = pass.as_mut().expect("provider");
+    let before = before_a_pass(provider);
     provider
         .on_address_found(tag(&wallet, 0), &paid, funded)
         .await;
@@ -323,7 +337,7 @@ async fn should_keep_a_spend_replayed_while_a_lagging_pass_runs() {
     let mut result = AddressSyncResult::new();
     result.found.insert((tag(&wallet, 0), paid), funded);
     result.new_sync_height = 56;
-    end_a_pass(provider, &result).await;
+    end_a_pass(provider, &before, &result).await;
     drop(pass);
 
     replay.await.expect("the replay task").expect("the replay");
@@ -351,6 +365,7 @@ async fn should_keep_a_newer_credit_loaded_while_a_pass_that_proved_the_address_
     // The pass in flight: it holds the provider lock, and its scan has called back.
     let mut pass = platform.provider.write().await;
     let provider = pass.as_mut().expect("provider");
+    let before = before_a_pass(provider);
     provider.on_address_absent(tag(&wallet, 0), &credited).await;
     assert_eq!(account_balance(&wallet, &credited).await, 0);
 
@@ -366,7 +381,7 @@ async fn should_keep_a_newer_credit_loaded_while_a_pass_that_proved_the_address_
     result.absent.insert((tag(&wallet, 0), credited));
     result.checkpoint_height = 60;
     result.new_sync_height = 61;
-    end_a_pass(provider, &result).await;
+    end_a_pass(provider, &before, &result).await;
     drop(pass);
 
     load.await.expect("the load task").expect("the load");
@@ -422,6 +437,383 @@ async fn should_keep_what_the_wallet_learned_when_an_older_state_is_loaded_into_
     assert_eq!(seed_of(&wallet, &unknown).await, Some(funds_at(5, 0, 95)));
     assert_eq!(account_balance(&wallet, &unknown).await, 5);
     assert_eq!(sync_height(&wallet).await, 106);
+}
+
+/// A replay names an address whose managed account a failed pass left behind the seed. The
+/// replayed row is the one the seed already holds, so nothing changes in the seed, and the
+/// managed account is put right: the step writes it from the seed.
+#[tokio::test]
+async fn should_bring_the_account_back_to_the_seed_when_a_replayed_row_changes_nothing() {
+    let wallet = running_wallet().await;
+    let address = address_at(&wallet, 0).await;
+    let held = funds_at(100, 0, 100);
+    prove(&wallet, address, held).await;
+    {
+        // A pass answered by a lagging node calls back, then fails.
+        let mut pass = wallet.platform().provider.write().await;
+        pass.as_mut()
+            .expect("provider")
+            .on_address_found(tag(&wallet, 0), &address, funds_at(50, 0, 90))
+            .await;
+    }
+    assert_eq!(account_balance(&wallet, &address).await, 50);
+
+    wallet
+        .apply(changeset(vec![entry(&wallet, 0, address, held)], None))
+        .await
+        .expect("the replay");
+
+    assert_eq!(account_balance(&wallet, &address).await, 100);
+    assert_eq!(seed_of(&wallet, &address).await, Some(held));
+}
+
+/// The sync cursor is taken whole or not at all. A wallet whose last scan left an address
+/// unresolved holds a cursor without a timestamp: its next pass has to scan again. A stored
+/// state from before that scan, loaded now, has a lower height and a timestamp. Nothing of it
+/// is taken: the height of one cursor with the timestamp of the other would tell the next
+/// pass the scan it owes has been made. A cursor that is ahead is taken with all its parts.
+#[tokio::test]
+async fn should_take_a_replayed_or_loaded_cursor_whole_or_not_at_all() {
+    let wallet = running_wallet().await;
+    let platform = wallet.platform();
+    {
+        let mut guard = platform.provider.write().await;
+        guard
+            .as_mut()
+            .expect("provider")
+            .set_stored_sync_state(121, 0, 121);
+    }
+    let cursor = |wallet: Arc<PlatformWallet>| async move {
+        let guard = wallet.platform().provider.read().await;
+        let provider = guard.as_ref().expect("provider");
+        (
+            provider.last_sync_height(),
+            provider.last_sync_timestamp(),
+            provider.last_known_recent_block(),
+        )
+    };
+
+    platform
+        .initialize_from_persisted(PlatformAddressSyncStartState {
+            sync_height: 91,
+            sync_timestamp: 1_700_000_000,
+            last_known_recent_block: 90,
+            ..Default::default()
+        })
+        .await
+        .expect("the load");
+    assert_eq!(cursor(Arc::clone(&wallet)).await, (121, None, 121));
+
+    let ahead = PlatformAddressChangeSet {
+        sync_height: Some(130),
+        sync_timestamp: Some(1_700_000_500),
+        last_known_recent_block: Some(129),
+        ..Default::default()
+    };
+    wallet.apply(ahead.into()).await.expect("the replay");
+    assert_eq!(
+        cursor(Arc::clone(&wallet)).await,
+        (130, Some(1_700_000_500), 129)
+    );
+}
+
+/// An address the wallet saw removed keeps the height of the removal. A replay of the funding
+/// from before it, and a load of a stored state from before it, change nothing: the spent
+/// credits do not come back into the seed or the managed account. A credit after the removal
+/// is taken.
+#[tokio::test]
+async fn should_not_bring_back_a_balance_from_before_a_removal() {
+    let wallet = running_wallet().await;
+    let platform = wallet.platform();
+    let address = address_at(&wallet, 0).await;
+    let funded = funds_at(100, 0, 50);
+    prove(&wallet, address, funded).await;
+    let removed = funds_at(0, 0, 60);
+    prove(&wallet, address, removed).await;
+    assert_eq!(seed_of(&wallet, &address).await, Some(removed));
+
+    wallet
+        .apply(changeset(vec![entry(&wallet, 0, address, funded)], None))
+        .await
+        .expect("the replay");
+    platform
+        .initialize_from_persisted(stored_state(&wallet, &[(0, address, funded)], 0).await)
+        .await
+        .expect("the load");
+    assert_eq!(seed_of(&wallet, &address).await, Some(removed));
+    assert_eq!(account_balance(&wallet, &address).await, 0);
+
+    let credited = funds_at(7, 0, 70);
+    wallet
+        .apply(changeset(vec![entry(&wallet, 0, address, credited)], None))
+        .await
+        .expect("the replay");
+    assert_eq!(seed_of(&wallet, &address).await, Some(credited));
+    assert_eq!(account_balance(&wallet, &address).await, 7);
+}
+
+/// How many addresses the pool of the wallet's account has derived, and the highest index
+/// it counts as used.
+async fn pool_state(wallet: &PlatformWallet) -> (usize, Option<u32>) {
+    let wm = wallet.platform().wallet_manager.read().await;
+    let account = wm
+        .get_wallet_info(&wallet.wallet_id())
+        .expect("wallet info")
+        .core_wallet
+        .platform_payment_managed_account_at_index(ChildIndex::new_const(ACCOUNT))
+        .expect("platform payment account");
+    (
+        account.addresses.addresses().len(),
+        account.addresses.highest_used(),
+    )
+}
+
+/// What an incremental pass hands back for the balances the provider gave it and it learned
+/// nothing about: the SDK copies each into its result, and calls back for none of them.
+fn carried_by_an_incremental_pass(
+    before: &BTreeMap<PlatformAddressTag, AddressFunds>,
+    provider: &PlatformPaymentAddressProvider,
+    new_sync_height: u64,
+) -> AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress> {
+    let mut result = AddressSyncResult::new();
+    for (tag, address, funds) in provider.current_balances() {
+        assert_eq!(before.get(&tag), Some(&funds));
+        result.found.insert((tag, address), funds);
+    }
+    result.new_sync_height = new_sync_height;
+    result
+}
+
+/// The sequence the height of a removal exists for. An address is funded, and a scan then
+/// proves it absent: its credits were spent. The host replays the changeset of the funding.
+/// Later incremental passes carry what the wallet holds.
+///
+/// The spent credits come back nowhere: not into the seed, not into the managed account, and
+/// not into a row the passes hand the store.
+#[tokio::test]
+async fn should_not_bring_back_a_balance_a_scan_proved_gone_when_its_funding_is_replayed() {
+    let wallet = running_wallet().await;
+    let platform = wallet.platform();
+    let address = address_at(&wallet, 0).await;
+    let funded = funds_at(100, 0, 50);
+    prove(&wallet, address, funded).await;
+
+    // A scan at checkpoint 60 proves the address absent.
+    {
+        let mut pass = platform.provider.write().await;
+        let provider = pass.as_mut().expect("provider");
+        let before = before_a_pass(provider);
+        provider.on_address_absent(tag(&wallet, 0), &address).await;
+        let mut result = AddressSyncResult::new();
+        result.absent.insert((tag(&wallet, 0), address));
+        result.checkpoint_height = 60;
+        result.new_sync_height = 61;
+        end_a_pass(provider, &before, &result).await;
+    }
+    let gone = funds_at(0, 0, 60);
+    assert_eq!(seed_of(&wallet, &address).await, Some(gone));
+    assert_eq!(account_balance(&wallet, &address).await, 0);
+
+    // The funding is replayed.
+    wallet
+        .apply(changeset(
+            vec![entry(&wallet, 0, address, funded)],
+            Some(51),
+        ))
+        .await
+        .expect("the replay");
+    assert_eq!(seed_of(&wallet, &address).await, Some(gone));
+    assert_eq!(account_balance(&wallet, &address).await, 0);
+
+    // Two incremental passes carry what the wallet holds. Nothing of the address is stored.
+    for new_sync_height in [70, 80] {
+        let mut pass = platform.provider.write().await;
+        let provider = pass.as_mut().expect("provider");
+        let before = before_a_pass(provider);
+        let result = carried_by_an_incremental_pass(&before, provider, new_sync_height);
+        let to_store = compute_address_balance_diff(
+            &before,
+            &result.found,
+            &result.absent,
+            result.checkpoint_height,
+        );
+        assert!(to_store.is_empty(), "{to_store:?}");
+        end_a_pass(provider, &before, &result).await;
+    }
+    assert_eq!(seed_of(&wallet, &address).await, Some(gone));
+    assert_eq!(account_balance(&wallet, &address).await, 0);
+    assert_eq!(platform.total_credits().await, 0);
+}
+
+/// A zero row with a height is, for every reader of the seed but the height rule, what a
+/// missing entry was. The readers, and what each sees for an address that was never used and
+/// for which the wallet took a removal:
+///
+/// * totals and input selection read the managed account: it holds no credits, and the
+///   address is not among the ones with a balance to spend;
+/// * the used marker and the gap limit: the address is not marked used, and the pool derives
+///   no further address;
+/// * a pass's result: the SDK copies the row into it as a balance of zero, which its own
+///   rule for "seen used" (credits, or a nonce) does not count, and it calls back for
+///   nothing, so nothing is stored and nothing is written;
+/// * a later proof: one that shows the address funded is taken, and one that shows it gone
+///   again moves the height.
+///
+/// The height rule is the one reader for which the row differs from a missing entry: a row
+/// from before it is refused.
+#[tokio::test]
+async fn should_read_a_zero_row_with_a_height_as_no_balance_everywhere_but_the_height_rule() {
+    let wallet = running_wallet().await;
+    let platform = wallet.platform();
+    let address = address_at(&wallet, 3).await;
+    let pool_before = pool_state(&wallet).await;
+    let with_balances_before = platform.addresses_with_balances().await;
+    assert_eq!(pool_before.1, None, "nothing is used in a fresh wallet");
+
+    // A removal of an address the wallet never held anything of.
+    let gone = funds_at(0, 0, 60);
+    prove(&wallet, address, gone).await;
+    assert_eq!(seed_of(&wallet, &address).await, Some(gone));
+
+    // Totals and input selection.
+    assert_eq!(platform.total_credits().await, 0);
+    assert_eq!(account_balance(&wallet, &address).await, 0);
+    let spendable = |balances: Vec<(PlatformAddress, u64)>| {
+        balances
+            .into_iter()
+            .filter(|(_, balance)| *balance > 0)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        spendable(platform.addresses_with_balances().await),
+        spendable(with_balances_before)
+    );
+    // The used marker and the gap limit.
+    assert_eq!(pool_state(&wallet).await, pool_before);
+
+    // A pass that carries the row: nothing to store, nothing changes, nothing becomes used.
+    {
+        let mut pass = platform.provider.write().await;
+        let provider = pass.as_mut().expect("provider");
+        let before = before_a_pass(provider);
+        let result = carried_by_an_incremental_pass(&before, provider, 70);
+        let carried = result.found[&(tag(&wallet, 3), address)];
+        assert_eq!((carried.balance, carried.nonce), (0, 0));
+        assert!(compute_address_balance_diff(
+            &before,
+            &result.found,
+            &result.absent,
+            result.checkpoint_height
+        )
+        .is_empty());
+        end_a_pass(provider, &before, &result).await;
+    }
+    assert_eq!(seed_of(&wallet, &address).await, Some(gone));
+    assert_eq!(pool_state(&wallet).await, pool_before);
+
+    // The height rule: a funding from before the removal is refused.
+    prove(&wallet, address, funds_at(100, 0, 50)).await;
+    assert_eq!(seed_of(&wallet, &address).await, Some(gone));
+    assert_eq!(account_balance(&wallet, &address).await, 0);
+
+    // A later proof of presence is taken, and marks the address used as any funding does.
+    let funded = funds_at(8, 0, 70);
+    prove(&wallet, address, funded).await;
+    assert_eq!(seed_of(&wallet, &address).await, Some(funded));
+    assert_eq!(account_balance(&wallet, &address).await, 8);
+    assert_eq!(pool_state(&wallet).await.1, Some(3));
+    // And a later proof of absence moves the height.
+    prove(&wallet, address, funds_at(0, 0, 80)).await;
+    assert_eq!(seed_of(&wallet, &address).await, Some(funds_at(0, 0, 80)));
+    assert_eq!(account_balance(&wallet, &address).await, 0);
+}
+
+/// The state this change keeps within a running wallet is the one a wallet has always
+/// started with: the store keeps a removed address as a zero row, and startup loads it into
+/// the seed as it is. A wallet started from such a row runs its passes with it: an
+/// incremental pass carries it and stores nothing, a scan that proves the address absent
+/// again stores nothing, and a credit proven later is taken.
+#[tokio::test]
+async fn should_run_passes_from_a_zero_row_loaded_at_startup() {
+    let wallet = running_wallet().await;
+    let platform = wallet.platform();
+    let address = address_at(&wallet, 0).await;
+    let gone = funds_at(0, 0, 80);
+    let stored = stored_state(&wallet, &[(0, address, gone)], 81).await;
+    // Startup: the wallet has no provider yet, and builds it from the stored state.
+    *platform.provider.write().await = None;
+    platform
+        .initialize_from_persisted(stored)
+        .await
+        .expect("the startup load");
+    assert_eq!(seed_of(&wallet, &address).await, Some(gone));
+    assert_eq!(account_balance(&wallet, &address).await, 0);
+    assert_eq!(sync_height(&wallet).await, 81);
+
+    {
+        // An incremental pass.
+        let mut pass = platform.provider.write().await;
+        let provider = pass.as_mut().expect("provider");
+        let before = before_a_pass(provider);
+        let result = carried_by_an_incremental_pass(&before, provider, 90);
+        assert!(compute_address_balance_diff(&before, &result.found, &result.absent, 0).is_empty());
+        end_a_pass(provider, &before, &result).await;
+    }
+    {
+        // A scan at checkpoint 95 that proves the address absent again.
+        let mut pass = platform.provider.write().await;
+        let provider = pass.as_mut().expect("provider");
+        let before = before_a_pass(provider);
+        provider.on_address_absent(tag(&wallet, 0), &address).await;
+        let mut result = AddressSyncResult::new();
+        result.absent.insert((tag(&wallet, 0), address));
+        result.checkpoint_height = 95;
+        result.new_sync_height = 96;
+        assert!(
+            compute_address_balance_diff(&before, &result.found, &result.absent, 95).is_empty()
+        );
+        end_a_pass(provider, &before, &result).await;
+    }
+    assert_eq!(seed_of(&wallet, &address).await, Some(funds_at(0, 0, 95)));
+    assert_eq!(account_balance(&wallet, &address).await, 0);
+    assert_eq!(platform.total_credits().await, 0);
+
+    let credited = funds_at(12, 0, 100);
+    prove(&wallet, address, credited).await;
+    assert_eq!(seed_of(&wallet, &address).await, Some(credited));
+    assert_eq!(account_balance(&wallet, &address).await, 12);
+}
+
+/// A stored state holds an address as removed at block 80, and is loaded into a wallet that
+/// holds nothing of the address. A scan answered by a node at block 70, where the address was
+/// still funded, does not put the funding into the seed: the loaded removal kept its height.
+#[tokio::test]
+async fn should_keep_a_loaded_removal_against_a_scan_from_before_it() {
+    let wallet = running_wallet().await;
+    let platform = wallet.platform();
+    let address = address_at(&wallet, 0).await;
+    let removed = funds_at(0, 0, 80);
+    platform
+        .initialize_from_persisted(stored_state(&wallet, &[(0, address, removed)], 0).await)
+        .await
+        .expect("the load");
+    assert_eq!(seed_of(&wallet, &address).await, Some(removed));
+
+    let mut pass = platform.provider.write().await;
+    let provider = pass.as_mut().expect("provider");
+    let before = before_a_pass(provider);
+    let funded = funds_at(100, 0, 70);
+    provider
+        .on_address_found(tag(&wallet, 0), &address, funded)
+        .await;
+    let mut result = AddressSyncResult::new();
+    result.found.insert((tag(&wallet, 0), address), funded);
+    result.checkpoint_height = 70;
+    result.new_sync_height = 71;
+    end_a_pass(provider, &before, &result).await;
+    drop(pass);
+
+    assert_eq!(seed_of(&wallet, &address).await, Some(removed));
 }
 
 /// A sync pass's callbacks write the managed account without the height rule, so a pass
@@ -497,7 +889,8 @@ async fn should_take_stored_addresses_without_a_balance_and_removals_without_an_
         Some(900)
     );
     drop(guard);
-    assert_eq!(seed_of(&wallet, &removed).await, None);
+    // The removal stays in the seed with its height.
+    assert_eq!(seed_of(&wallet, &removed).await, Some(funds_at(0, 0, 60)));
     assert_eq!(account_balance(&wallet, &removed).await, 0);
 }
 
@@ -523,6 +916,40 @@ async fn should_not_take_a_stored_account_the_wallet_has_no_managed_account_for(
         .as_ref()
         .expect("provider")
         .tracks_account(&wallet.wallet_id(), 7));
+}
+
+/// The step takes no balance for an account the wallet has no managed account for, though
+/// the provider keeps a seed for that account: the seed would hold credits nothing can
+/// spend, and would call them held from then on.
+#[tokio::test]
+async fn should_not_take_a_balance_the_wallet_has_no_managed_account_for() {
+    let wallet = running_wallet().await;
+    let platform = wallet.platform();
+    let address = PlatformP2PKHAddress::new([0x66; 20]);
+    {
+        let account = stored_account(&wallet).await;
+        let mut guard = platform.provider.write().await;
+        guard
+            .as_mut()
+            .expect("provider")
+            .adopt_account(wallet.wallet_id(), 7, account);
+    }
+
+    let mut replayed = entry(&wallet, 0, address, funds_at(9, 0, 10));
+    replayed.account_index = 7;
+    wallet
+        .apply(changeset(vec![replayed], None))
+        .await
+        .expect("the replay");
+
+    let guard = platform.provider.read().await;
+    assert_eq!(
+        guard
+            .as_ref()
+            .expect("provider")
+            .seed_balance(&wallet.wallet_id(), 7, &address),
+        None
+    );
 }
 
 /// A changeset with nothing of platform addresses in it does not wait for a balance sync
@@ -659,8 +1086,9 @@ async fn should_write_a_replayed_balance_to_the_account_of_a_wallet_without_a_pr
 /// * a proof, a replay or a load never moves the sync cursor back. A pass sets the cursor the SDK
 ///   returns; the passes of this test never return one below where they started.
 ///
-/// An address stops being dirty when the seed takes a state of it: from the pass whose
-/// callback wrote it, or from a proof, a replay or a load.
+/// An address stops being dirty when the pass whose callback wrote it commits that state to
+/// the seed, or when a proof, a replay or a load names it: the step then writes its managed
+/// account from the seed, whether or not the seed took the state it was given.
 #[tokio::test]
 async fn should_keep_the_account_at_the_seeds_balance_whatever_the_order_of_writers() {
     const ADDRESSES: u32 = 4;
@@ -731,6 +1159,7 @@ async fn should_keep_the_account_at_the_seeds_balance_whatever_the_order_of_writ
                 0 => {
                     if let Some(funds) = shown(index) {
                         prove(&wallet, addresses[index as usize], funds).await;
+                        dirty.remove(&index);
                     }
                 }
                 1 => {
@@ -745,6 +1174,7 @@ async fn should_keep_the_account_at_the_seeds_balance_whatever_the_order_of_writ
                         .apply(changeset(entries, Some(seen_from + 1)))
                         .await
                         .expect("the replay");
+                    dirty.retain(|index| shown(*index).is_none());
                 }
                 2 => {
                     let rows: Vec<_> = (0..ADDRESSES)
@@ -757,11 +1187,13 @@ async fn should_keep_the_account_at_the_seeds_balance_whatever_the_order_of_writ
                         .initialize_from_persisted(stored)
                         .await
                         .expect("the load");
+                    dirty.retain(|index| shown(*index).is_none());
                 }
                 _ => {
                     let fails = random.next(4) == 0;
                     let mut pass = platform.provider.write().await;
                     let provider = pass.as_mut().expect("provider");
+                    let before = before_a_pass(provider);
                     let mut result = AddressSyncResult::new();
                     for index in 0..ADDRESSES {
                         let Some(funds) = shown(index) else {
@@ -777,7 +1209,7 @@ async fn should_keep_the_account_at_the_seeds_balance_whatever_the_order_of_writ
                     if !fails {
                         // A pass never returns a cursor below the one it started from.
                         result.new_sync_height = provider.last_sync_height().max(seen_from + 1);
-                        end_a_pass(provider, &result).await;
+                        end_a_pass(provider, &before, &result).await;
                         for (&(found_tag, _), funds) in &result.found {
                             let held = provider
                                 .current_balances()
