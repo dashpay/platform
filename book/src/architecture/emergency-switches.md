@@ -204,8 +204,8 @@ const switches = await sdk.voting.emergencySwitches();
 const core = switches.find((s) => s.emergencySwitch === 'stopTransfersToCore');
 if (core.off) {
   // withdrawals to Core are off
-} else if (core.pausedUntilMs !== undefined) {
-  // paused while the chain's block time is before core.pausedUntilMs
+} else if (core.paused) {
+  // paused at the block that answered, until core.pausedUntilMs
 }
 ```
 

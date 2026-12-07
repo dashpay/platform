@@ -1,8 +1,11 @@
 //! Emergency switches (protocol version 16): off switches for single Platform features, each
 //! defined in code and flipped by the evonodes.
 //!
-//! - [`EmergencySwitchStatuses`] is fetched with [`EmergencySwitchStatusesQuery`]: where each
-//!   switch stands.
+//! - [`EmergencySwitchStatuses`] is fetched with [`EmergencySwitchStatusesQuery`]: the stored
+//!   status of each switch that has one.
+//! - [`Sdk::emergency_switch_snapshot`] fetches them into an [`EmergencySwitchSnapshot`]:
+//!   every switch that exists at the protocol version of the block that answered, with its
+//!   status and its [`EmergencySwitchEffect`] at that block's time.
 //! - [`EmergencySwitchFlips`] is fetched with [`EmergencySwitchFlipsQuery`]: which evonodes
 //!   voted on one switch, and how.
 //! - [`Sdk::emergency_switch_vote`] builds the vote an evonode casts with
@@ -14,11 +17,14 @@ use dapi_grpc::platform::v0::get_emergency_switch_flips_request::GetEmergencySwi
 use dapi_grpc::platform::v0::get_emergency_switches_request::GetEmergencySwitchesRequestV0;
 use dapi_grpc::platform::v0::{
     get_emergency_switch_flips_request, get_emergency_switches_request,
-    GetEmergencySwitchFlipsRequest, GetEmergencySwitchesRequest,
+    GetEmergencySwitchFlipsRequest, GetEmergencySwitchesRequest, ResponseMetadata,
 };
+use dpp::prelude::TimestampMillis;
 use dpp::version::feature_initial_protocol_versions::EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION;
+use dpp::version::PlatformVersion;
 pub use dpp::voting::emergency_switch::{
-    EmergencySwitch, EmergencySwitchFlip, EmergencySwitchStatus, EvonodeEmergencySwitchFlip,
+    EmergencySwitch, EmergencySwitchEffect, EmergencySwitchFlip, EmergencySwitchStatus,
+    EvonodeEmergencySwitchFlip,
 };
 use dpp::voting::votes::emergency_switch_vote::EmergencySwitchVote;
 use dpp::voting::votes::Vote;
@@ -50,6 +56,124 @@ impl Query<GetEmergencySwitchesRequest> for EmergencySwitchStatusesQuery {
 impl Fetch for EmergencySwitchStatuses {
     type Query = GetEmergencySwitchesRequest;
     type Request = GetEmergencySwitchesRequest;
+}
+
+/// Where every emergency switch stood in the block that answered a read of the statuses: the
+/// switches that exist at that block's protocol version, in id order, each with its status and
+/// what it does to the feature it gates at that block's time.
+///
+/// Fetched with [`Sdk::emergency_switch_snapshot`]; built from an answer fetched otherwise
+/// with [`EmergencySwitchSnapshot::new`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmergencySwitchSnapshot {
+    protocol_version: u32,
+    block_height: u64,
+    block_time_ms: TimestampMillis,
+    switches: Vec<EmergencySwitchSnapshotEntry>,
+}
+
+/// One switch of an [`EmergencySwitchSnapshot`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmergencySwitchSnapshotEntry {
+    switch: EmergencySwitch,
+    status: EmergencySwitchStatus,
+    effect: EmergencySwitchEffect,
+}
+
+impl EmergencySwitchSnapshot {
+    /// The snapshot of an answer to [`EmergencySwitchStatusesQuery`].
+    ///
+    /// The switches listed are those that exist at the protocol version of the block that
+    /// answered, not at the version the SDK speaks: an SDK that has not learned the network's
+    /// version yet still lists every switch the network has. A block at a protocol version
+    /// newer than this SDK knows is read at the newest version it knows, as the SDK verifies
+    /// such an answer. A switch with no stored status stands at the default one. What each
+    /// switch does to its feature is [`EmergencySwitchStatus::effect_at`] the block's time,
+    /// the time check tx decides a pause against.
+    ///
+    /// # Parameters
+    /// - `statuses`: the stored statuses, as fetched; `None` when no switch has one.
+    /// - `metadata`: the metadata of the answer, verified with its proof.
+    ///
+    /// # Returns
+    /// The snapshot. Fails when the metadata names no protocol version, which no verified
+    /// answer does.
+    pub fn new(
+        statuses: Option<EmergencySwitchStatuses>,
+        metadata: &ResponseMetadata,
+    ) -> Result<Self, Error> {
+        let platform_version = match PlatformVersion::get(metadata.protocol_version) {
+            Ok(platform_version) => platform_version,
+            Err(_) if metadata.protocol_version > PlatformVersion::latest().protocol_version => {
+                PlatformVersion::latest()
+            }
+            Err(error) => {
+                return Err(Error::InvalidProvedResponse(format!(
+                    "emergency switch statuses answered at protocol version {}: {error}",
+                    metadata.protocol_version
+                )))
+            }
+        };
+        let statuses = statuses.unwrap_or_default();
+        let switches = EmergencySwitch::existing(platform_version)?
+            .iter()
+            .map(|switch| {
+                let status = statuses.status(*switch);
+                EmergencySwitchSnapshotEntry {
+                    switch: *switch,
+                    effect: status.effect_at(metadata.time_ms),
+                    status,
+                }
+            })
+            .collect();
+        Ok(EmergencySwitchSnapshot {
+            protocol_version: metadata.protocol_version,
+            block_height: metadata.height,
+            block_time_ms: metadata.time_ms,
+            switches,
+        })
+    }
+
+    /// The protocol version of the block that answered. The switches listed are this
+    /// version's, or the newest version's this SDK knows when it is newer.
+    pub fn protocol_version(&self) -> u32 {
+        self.protocol_version
+    }
+
+    /// The height of the block that answered.
+    pub fn block_height(&self) -> u64 {
+        self.block_height
+    }
+
+    /// The time of the block that answered, milliseconds since the Unix epoch: the time each
+    /// switch's effect is decided at.
+    pub fn block_time_ms(&self) -> TimestampMillis {
+        self.block_time_ms
+    }
+
+    /// Every switch that exists at the block's protocol version, in id order; none below
+    /// protocol version 16.
+    pub fn switches(&self) -> &[EmergencySwitchSnapshotEntry] {
+        &self.switches
+    }
+}
+
+impl EmergencySwitchSnapshotEntry {
+    /// The switch.
+    pub fn switch(&self) -> EmergencySwitch {
+        self.switch
+    }
+
+    /// Where it stands: its stored status, or the default one when nobody has voted on it.
+    pub fn status(&self) -> &EmergencySwitchStatus {
+        &self.status
+    }
+
+    /// What it does to the feature it gates at the time of the block that answered: allowed,
+    /// paused until a time, or off.
+    pub fn effect(&self) -> EmergencySwitchEffect {
+        self.effect
+    }
 }
 
 /// The query of the evonodes' flips of one emergency switch, in pro tx hash order.
@@ -118,6 +242,20 @@ impl Fetch for EmergencySwitchFlips {
 }
 
 impl Sdk {
+    /// Where every emergency switch stands, as of the block that answers: fetches the
+    /// [`EmergencySwitchStatuses`] with a proof and builds the [`EmergencySwitchSnapshot`] of
+    /// the answer from its verified metadata ([`EmergencySwitchSnapshot::new`]). The switches
+    /// listed are the answering block's, not those of the protocol version this SDK spoke
+    /// when the read started.
+    ///
+    /// Fails on a network that does not serve emergency switches yet (protocol version 16).
+    pub async fn emergency_switch_snapshot(&self) -> Result<EmergencySwitchSnapshot, Error> {
+        let (statuses, metadata) =
+            EmergencySwitchStatuses::fetch_with_metadata(self, EmergencySwitchStatusesQuery, None)
+                .await?;
+        EmergencySwitchSnapshot::new(statuses, &metadata)
+    }
+
     /// The vote an evonode casts to flip `switch` (`flipped` true) or to withdraw its flip
     /// (`flipped` false), to be put with
     /// [`PutVote`](crate::platform::transition::vote::PutVote) and the evonode's voting key.
@@ -155,7 +293,6 @@ impl Sdk {
 mod tests {
     use super::*;
     use crate::SdkBuilder;
-    use dpp::version::PlatformVersion;
 
     fn flips_request(
         query: impl Query<GetEmergencySwitchFlipsRequest>,
@@ -240,5 +377,246 @@ mod tests {
             fetched.status(EmergencySwitch::KeyTypeBls12381),
             EmergencySwitchStatus::default()
         );
+    }
+
+    /// The review case: an SDK that starts below protocol version 16 and has not learned the
+    /// network's version yet lists every switch of the block that answered, at its height and
+    /// time.
+    #[tokio::test]
+    async fn should_list_the_answering_blocks_switches_before_the_sdk_learned_its_version() {
+        let below = PlatformVersion::get(EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION - 1)
+            .expect("the version before the initial one exists");
+        let mut sdk = SdkBuilder::new_mock()
+            .with_initial_version(below)
+            .build()
+            .expect("expected a mock sdk");
+        assert!(EmergencySwitch::existing(sdk.version())
+            .expect("a known version")
+            .is_empty());
+        let paused = EmergencySwitchStatus::default()
+            .advance(1, 4, 1_800_000_000_000, PlatformVersion::latest())
+            .expect("advances");
+        sdk.mock()
+            .set_response_protocol_version(PlatformVersion::latest().protocol_version)
+            .set_response_height(1234)
+            .set_response_time_ms(1_800_000_000_000);
+        sdk.mock()
+            .expect_fetch(
+                EmergencySwitchStatusesQuery,
+                Some(EmergencySwitchStatuses(
+                    [(EmergencySwitch::StopTransfersToCore, paused.clone())].into(),
+                )),
+            )
+            .await
+            .expect("expected to set the expectation");
+
+        let snapshot = sdk
+            .emergency_switch_snapshot()
+            .await
+            .expect("expected a snapshot");
+
+        assert_eq!(
+            snapshot.protocol_version(),
+            PlatformVersion::latest().protocol_version
+        );
+        assert_eq!(snapshot.block_height(), 1234);
+        assert_eq!(snapshot.block_time_ms(), 1_800_000_000_000);
+        let listed: Vec<_> = snapshot
+            .switches()
+            .iter()
+            .map(|entry| entry.switch())
+            .collect();
+        assert_eq!(
+            listed,
+            EmergencySwitch::existing(PlatformVersion::latest()).expect("a known version")
+        );
+        assert_eq!(snapshot.switches()[0].status(), &paused);
+        assert_eq!(
+            snapshot.switches()[0].effect(),
+            paused.effect_at(1_800_000_000_000)
+        );
+    }
+}
+
+/// [`EmergencySwitchSnapshot::new`], which needs no SDK.
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    /// The time of the block a status is advanced in, and of the block that answers, below.
+    const BLOCK_TIME_MS: u64 = 1_800_000_000_000;
+
+    fn metadata(protocol_version: u32, time_ms: u64) -> ResponseMetadata {
+        ResponseMetadata {
+            height: 1234,
+            time_ms,
+            protocol_version,
+            ..Default::default()
+        }
+    }
+
+    fn latest_metadata(time_ms: u64) -> ResponseMetadata {
+        metadata(PlatformVersion::latest().protocol_version, time_ms)
+    }
+
+    /// The status of a switch a quarter of the evonodes flipped in a block of time
+    /// [`BLOCK_TIME_MS`]: its first pause runs.
+    fn paused_status() -> EmergencySwitchStatus {
+        EmergencySwitchStatus::default()
+            .advance(1, 4, BLOCK_TIME_MS, PlatformVersion::latest())
+            .expect("advances")
+    }
+
+    /// The status of a switch two thirds paused for ten days and three quarters turned off a
+    /// block later, while that pause had not ended; and the time of that block.
+    fn off_status() -> (EmergencySwitchStatus, u64) {
+        let off_at = BLOCK_TIME_MS + 1;
+        let status = EmergencySwitchStatus::default()
+            .advance(2, 3, BLOCK_TIME_MS, PlatformVersion::latest())
+            .and_then(|paused| paused.advance(3, 4, off_at, PlatformVersion::latest()))
+            .expect("advances");
+        (status, off_at)
+    }
+
+    fn snapshot_of(
+        switch: EmergencySwitch,
+        status: &EmergencySwitchStatus,
+        time_ms: u64,
+    ) -> EmergencySwitchSnapshot {
+        EmergencySwitchSnapshot::new(
+            Some(EmergencySwitchStatuses([(switch, status.clone())].into())),
+            &latest_metadata(time_ms),
+        )
+        .expect("a known version")
+    }
+
+    fn entry(
+        snapshot: &EmergencySwitchSnapshot,
+        switch: EmergencySwitch,
+    ) -> &EmergencySwitchSnapshotEntry {
+        snapshot
+            .switches()
+            .iter()
+            .find(|entry| entry.switch() == switch)
+            .expect("the switch is listed")
+    }
+
+    fn listed(snapshot: &EmergencySwitchSnapshot) -> Vec<EmergencySwitch> {
+        snapshot
+            .switches()
+            .iter()
+            .map(EmergencySwitchSnapshotEntry::switch)
+            .collect()
+    }
+
+    #[test]
+    fn should_list_every_existing_switch_at_its_default_when_nothing_is_stored() {
+        let snapshot = EmergencySwitchSnapshot::new(None, &latest_metadata(BLOCK_TIME_MS))
+            .expect("a known version");
+        assert_eq!(
+            snapshot.protocol_version(),
+            PlatformVersion::latest().protocol_version
+        );
+        assert_eq!(snapshot.block_height(), 1234);
+        assert_eq!(snapshot.block_time_ms(), BLOCK_TIME_MS);
+        assert_eq!(
+            listed(&snapshot),
+            EmergencySwitch::existing(PlatformVersion::latest()).expect("a known version")
+        );
+        for entry in snapshot.switches() {
+            assert_eq!(entry.status(), &EmergencySwitchStatus::default());
+            assert_eq!(entry.effect(), EmergencySwitchEffect::Allowed);
+        }
+    }
+
+    #[test]
+    fn should_keep_a_stored_status_and_default_the_others() {
+        let status = paused_status();
+        let snapshot = snapshot_of(EmergencySwitch::ShieldedPools, &status, BLOCK_TIME_MS);
+        assert_eq!(
+            listed(&snapshot),
+            EmergencySwitch::existing(PlatformVersion::latest()).expect("a known version")
+        );
+        for entry in snapshot.switches() {
+            if entry.switch() == EmergencySwitch::ShieldedPools {
+                assert_eq!(entry.status(), &status);
+            } else {
+                assert_eq!(entry.status(), &EmergencySwitchStatus::default());
+            }
+        }
+    }
+
+    #[test]
+    fn should_decide_a_pause_at_the_answering_blocks_time() {
+        let status = paused_status();
+        let until_ms = status
+            .paused_until_ms()
+            .expect("a quarter of the evonodes pauses the switch");
+        let effect_at = |time_ms: u64| {
+            entry(
+                &snapshot_of(EmergencySwitch::StopTransfersToCore, &status, time_ms),
+                EmergencySwitch::StopTransfersToCore,
+            )
+            .effect()
+        };
+        assert_eq!(
+            effect_at(BLOCK_TIME_MS),
+            EmergencySwitchEffect::Paused { until_ms }
+        );
+        assert_eq!(
+            effect_at(until_ms - 1),
+            EmergencySwitchEffect::Paused { until_ms }
+        );
+        // The feature resumes in the first block at or past the pause's end.
+        assert_eq!(effect_at(until_ms), EmergencySwitchEffect::Allowed);
+    }
+
+    #[test]
+    fn should_say_off_while_the_pause_before_it_has_not_ended() {
+        let (status, off_at) = off_status();
+        assert!(status.is_paused_at(off_at));
+        let snapshot = snapshot_of(EmergencySwitch::StopTransfersToCore, &status, off_at);
+        assert_eq!(
+            entry(&snapshot, EmergencySwitch::StopTransfersToCore).effect(),
+            EmergencySwitchEffect::Off { since_ms: off_at }
+        );
+    }
+
+    /// The list follows the answering block's version, whatever version anyone else speaks:
+    /// none below protocol version 16, every switch at the latest version.
+    #[test]
+    fn should_list_the_switches_of_the_answering_blocks_protocol_version() {
+        let below = EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION - 1;
+        let before = EmergencySwitchSnapshot::new(None, &metadata(below, BLOCK_TIME_MS))
+            .expect("a known version");
+        assert_eq!(before.protocol_version(), below);
+        assert!(before.switches().is_empty());
+
+        let latest = EmergencySwitchSnapshot::new(None, &latest_metadata(BLOCK_TIME_MS))
+            .expect("a known version");
+        assert_eq!(
+            listed(&latest),
+            EmergencySwitch::existing(PlatformVersion::latest()).expect("a known version")
+        );
+    }
+
+    #[test]
+    fn should_read_a_protocol_version_newer_than_this_sdk_knows_at_the_latest() {
+        let newer = PlatformVersion::latest().protocol_version + 1;
+        let snapshot = EmergencySwitchSnapshot::new(None, &metadata(newer, BLOCK_TIME_MS))
+            .expect("read at the latest version");
+        assert_eq!(snapshot.protocol_version(), newer);
+        assert_eq!(
+            listed(&snapshot),
+            EmergencySwitch::existing(PlatformVersion::latest()).expect("a known version")
+        );
+    }
+
+    #[test]
+    fn should_refuse_metadata_that_names_no_protocol_version() {
+        assert!(matches!(
+            EmergencySwitchSnapshot::new(None, &metadata(0, BLOCK_TIME_MS)),
+            Err(Error::InvalidProvedResponse(_))
+        ));
     }
 }
