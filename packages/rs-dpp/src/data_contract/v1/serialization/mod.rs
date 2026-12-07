@@ -494,10 +494,12 @@ fn document_types_of_a_contract_declaring_nothing(
 
 /// The document types of a contract in format version 3 that declares a document type or
 /// `$defs`, built from its typed definitions
-/// ([`DocumentType::create_document_types_from_definitions`]).
+/// ([`DocumentType::create_document_types_from_definitions`]). Also how a client's config edit
+/// rebuilds a contract held as definitions
+/// ([`DataContract::set_config_and_rebuild_document_types`]).
 #[cfg(feature = "json-conversion")]
 #[allow(clippy::too_many_arguments)]
-fn document_types_built_from_definitions(
+pub(in crate::data_contract) fn document_types_built_from_definitions(
     data_contract_id: Identifier,
     config: &DataContractConfig,
     document_definitions: &BTreeMap<DocumentName, DocumentTypeDefinition>,
@@ -529,7 +531,7 @@ fn document_types_built_from_definitions(
 /// either is refused.
 #[cfg(not(feature = "json-conversion"))]
 #[allow(clippy::too_many_arguments)]
-fn document_types_built_from_definitions(
+pub(in crate::data_contract) fn document_types_built_from_definitions(
     _data_contract_id: Identifier,
     _config: &DataContractConfig,
     _document_definitions: &BTreeMap<DocumentName, DocumentTypeDefinition>,
