@@ -61,7 +61,8 @@ use dpp::state_transition::batch_transition::batched_transition::token_transitio
 #[cfg(feature = "shielded")]
 use {
     super::identity::network::{
-        dashpay_contract, restore_journaled_private_payments, JournaledPrivatePayment,
+        dashpay_contract, restore_journaled_private_payments, seed_verified_key_ids,
+        JournaledPrivatePayment,
     },
     super::shielded::operations::{
         discharge_read_back_private_payments, private_document_create_from_pool_with_metadata,
@@ -89,6 +90,7 @@ use {
     dpp::data_contract::accessors::v0::DataContractV0Getters,
     dpp::data_contract::TokenContractPosition,
     dpp::data_contracts::SystemDataContract,
+    dpp::identity::accessors::IdentityGettersV0,
     dpp::platform_value::BinaryData,
     dpp::serialization::PlatformDeserializableTrusted,
     dpp::shielded::builder::OrchardProver,
@@ -3866,6 +3868,22 @@ impl PlatformWallet {
         // locally, or the store fails; an occupied slot is not detected) is logged and swallowed
         // rather than surfaced as an error, since the identity exists on chain. A routine sync
         // does not restore a missed one; see `IdentityManager::record_new_identity`.
+        //
+        // The flow records no origin for the keys, so none takes a breadcrumb by its type. A key
+        // of a type the wallet derives but does not stamp by type (`ML_DSA_65` among them) takes
+        // its slot's breadcrumb when the wallet derives it from `seed` at
+        // `(identity_index, key_id)`: the spend above checked that `seed` derives the wallet's
+        // bound viewing key. The check runs before the wallet manager is locked.
+        let seed_verified = match <&[u8; 64]>::try_from(seed) {
+            Ok(seed) => seed_verified_key_ids(
+                seed,
+                self.sdk.network,
+                identity_index,
+                identity.public_keys().values(),
+                "shielded_identity_create_from_pool",
+            ),
+            Err(_) => BTreeSet::new(),
+        };
         {
             let mut wm = self.wallet_manager.write().await;
             match wm.get_wallet_info_mut(&self.wallet_id) {
@@ -3873,7 +3891,7 @@ impl PlatformWallet {
                     identity,
                     identity_index,
                     self.wallet_id,
-                    NewIdentityKeyOrigin::Unrecorded,
+                    NewIdentityKeyOrigin::Unrecorded { seed_verified },
                     "shielded_identity_create_from_pool",
                     &self.persister,
                 ),

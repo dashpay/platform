@@ -51,6 +51,7 @@ use platform_wallet_ffi::identity_discovery::DiscoveredIdentityIdsFFI;
 use platform_wallet_ffi::identity_key_preview::IdentityKeyPreviewsFFI;
 use platform_wallet_ffi::identity_registration::IdentityFundingInputFFI;
 use platform_wallet_ffi::identity_registration_with_signer::IdentityPubkeyFFI;
+use platform_wallet_ffi::new_identity_keys::{NewIdentityKeyFFI, NewIdentityKeysFFI};
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -314,6 +315,156 @@ unsafe fn encode_preview_rows(previews: &IdentityKeyPreviewsFFI) -> Vec<u8> {
         out.extend_from_slice(&row.private_key_bytes);
     }
     out
+}
+
+/// The keys the identity at `identityIndex` of the wallet registers, with their private keys:
+/// thin marshaler over `platform_wallet_new_identity_keys`. Rust decides the keys at the
+/// protocol version the network proves now (the SDK's `ML_DSA_65` keys where the network admits
+/// them, the classical secp256k1 set before), resolving the wallet's seed through
+/// `resolverHandle`. Kotlin stores and registers each row as it comes, and stamps nothing.
+///
+/// Returns a flat `byte[]` BLOB (all integers big-endian), decoded by Kotlin:
+///
+/// ```text
+/// u32  row_count
+/// repeat row_count times, in key id order:
+///   u32  key_id
+///   u8   key_type          (DPP KeyType discriminant: 0 ECDSA_SECP256K1, 5 ML_DSA_65)
+///   u8   purpose           (DPP Purpose discriminant)
+///   u8   security_level    (DPP SecurityLevel discriminant)
+///   u16  public_key_len
+///   u8[public_key_len]   public key data (33 bytes secp256k1, 1,952 bytes ML_DSA_65)
+///   u16  path_len
+///   u8[path_len]         derivation path (UTF-8)
+///   u16  private_key_len
+///   u8[private_key_len]  private key (32 bytes for both key sets)
+/// ```
+///
+/// The blob carries the private keys: the caller zeroes the array once it has stored them.
+/// The Rust rows are freed (and their private keys wiped) through
+/// `platform_wallet_new_identity_keys_free`, and the blob's Rust copy is wiped, before this
+/// returns. Throws `DashSDKException` with the platform-wallet code offset by 1000 on a
+/// failure, and code 1 for a negative `identityIndex`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_newIdentityKeys(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    resolver_handle: jlong,
+    identity_index: jint,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        if identity_index < 0 {
+            throw_sdk_exception(env, 1, "identityIndex must be non-negative");
+            return ptr::null_mut();
+        }
+        let mut keys = NewIdentityKeysFFI {
+            items: ptr::null_mut(),
+            count: 0,
+        };
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_new_identity_keys(
+                wallet_handle as Handle,
+                identity_index as u32,
+                resolver_handle as *mut MnemonicResolverHandle,
+                &mut keys,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        let blob = unsafe { encode_new_identity_keys(&keys) };
+        unsafe { platform_wallet_ffi::platform_wallet_new_identity_keys_free(&mut keys) };
+        let blob = match blob {
+            Ok(blob) => blob,
+            Err(message) => {
+                throw_sdk_exception(env, 99, &message);
+                return ptr::null_mut();
+            }
+        };
+        env.byte_array_from_slice(&blob)
+            .map(|a| a.into_raw())
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
+/// The `len` bytes at `data`, or none for a null pointer.
+///
+/// # Safety
+/// A non-null `data` must be valid for `len` bytes for `'a`.
+unsafe fn bytes<'a>(data: *const u8, len: usize) -> &'a [u8] {
+    if data.is_null() || len == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(data, len)
+    }
+}
+
+/// Appends `bytes` with its `u16` length, refusing a field that does not fit rather than
+/// cutting it.
+fn push_u16_prefixed(out: &mut Vec<u8>, bytes: &[u8], field: &str) -> Result<(), String> {
+    let len = u16::try_from(bytes.len())
+        .map_err(|_| format!("{field} is {} bytes, more than a u16 length", bytes.len()))?;
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(bytes);
+    Ok(())
+}
+
+/// Serializes `keys` into the BLOB layout documented on
+/// [`Java_org_dashfoundation_dashsdk_ffi_IdentityNative_newIdentityKeys`], copying every
+/// field out so the rows can be freed right after. The blob holds the private keys and is
+/// wiped on drop.
+///
+/// # Safety
+/// `keys` must be empty or hold `count` valid rows of `platform_wallet_new_identity_keys`.
+unsafe fn encode_new_identity_keys(
+    keys: &NewIdentityKeysFFI,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+    let mut out = zeroize::Zeroizing::new(Vec::new());
+    let rows: &[NewIdentityKeyFFI] = if keys.items.is_null() || keys.count == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(keys.items, keys.count)
+    };
+    let count = u32::try_from(rows.len()).map_err(|_| "too many keys".to_string())?;
+    // Reserve the whole blob up front, so the private keys are never left behind in a
+    // buffer a reallocation freed.
+    let capacity = rows.iter().fold(4usize, |total, row| {
+        total
+            .saturating_add(13)
+            .saturating_add(row.public_key_len)
+            .saturating_add(row.private_key_len)
+            .saturating_add(if row.derivation_path.is_null() {
+                0
+            } else {
+                CStr::from_ptr(row.derivation_path).to_bytes().len()
+            })
+    });
+    out.reserve_exact(capacity);
+    out.extend_from_slice(&count.to_be_bytes());
+    for row in rows {
+        out.extend_from_slice(&row.key_id.to_be_bytes());
+        out.push(row.key_type);
+        out.push(row.purpose);
+        out.push(row.security_level);
+        push_u16_prefixed(
+            &mut out,
+            bytes(row.public_key, row.public_key_len),
+            "a public key",
+        )?;
+        let path: &[u8] = if row.derivation_path.is_null() {
+            &[]
+        } else {
+            CStr::from_ptr(row.derivation_path).to_bytes()
+        };
+        push_u16_prefixed(&mut out, path, "a derivation path")?;
+        push_u16_prefixed(
+            &mut out,
+            bytes(row.private_key, row.private_key_len),
+            "a private key",
+        )?;
+    }
+    Ok(out)
 }
 
 /// Resolver-keyed derive of the identity key of `keyType` at
@@ -1386,10 +1537,156 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_update
 
 #[cfg(test)]
 mod tests {
+    use super::{encode_new_identity_keys, NewIdentityKeyFFI, NewIdentityKeysFFI};
     use platform_wallet_ffi::derive_connect_key::{
         CONNECT_KEY_PURPOSE_DECRYPTION, CONNECT_KEY_PURPOSE_ENCRYPTION,
         CONNECT_KEY_SUB_FEATURE_APP_ENCRYPTION, CONNECT_KEY_SUB_FEATURE_SESSION_AUTHENTICATION,
     };
+    use std::ffi::CString;
+
+    /// One decoded row of the new-identity-keys blob.
+    #[derive(Debug, PartialEq)]
+    struct DecodedKey {
+        key_id: u32,
+        key_type: u8,
+        purpose: u8,
+        security_level: u8,
+        public_key: Vec<u8>,
+        path: String,
+        private_key: Vec<u8>,
+    }
+
+    /// The decoder Kotlin mirrors: strict, refusing trailing bytes.
+    fn decode(blob: &[u8]) -> Vec<DecodedKey> {
+        fn take<'a>(blob: &mut &'a [u8], n: usize) -> &'a [u8] {
+            let (head, tail) = blob.split_at(n);
+            *blob = tail;
+            head
+        }
+        fn u16_prefixed(blob: &mut &[u8]) -> Vec<u8> {
+            let len = u16::from_be_bytes(take(blob, 2).try_into().unwrap()) as usize;
+            take(blob, len).to_vec()
+        }
+        let mut blob = blob;
+        let count = u32::from_be_bytes(take(&mut blob, 4).try_into().unwrap());
+        let rows = (0..count)
+            .map(|_| {
+                let key_id = u32::from_be_bytes(take(&mut blob, 4).try_into().unwrap());
+                let roles = take(&mut blob, 3);
+                DecodedKey {
+                    key_id,
+                    key_type: roles[0],
+                    purpose: roles[1],
+                    security_level: roles[2],
+                    public_key: u16_prefixed(&mut blob),
+                    path: String::from_utf8(u16_prefixed(&mut blob)).unwrap(),
+                    private_key: u16_prefixed(&mut blob),
+                }
+            })
+            .collect();
+        assert!(blob.is_empty(), "no trailing bytes");
+        rows
+    }
+
+    /// A row borrowing `public_key`, `path` and `private_key`.
+    fn row(
+        key_id: u32,
+        key_type: u8,
+        public_key: &mut [u8],
+        path: &CString,
+        private_key: &mut [u8],
+    ) -> NewIdentityKeyFFI {
+        NewIdentityKeyFFI {
+            key_id,
+            key_type,
+            purpose: 0,
+            security_level: 2,
+            public_key: public_key.as_mut_ptr(),
+            public_key_len: public_key.len(),
+            public_key_hash: [0; 20],
+            derivation_path: path.as_ptr() as *mut _,
+            private_key: private_key.as_mut_ptr(),
+            private_key_len: private_key.len(),
+        }
+    }
+
+    /// Variable-length keys round-trip through the blob: a 1,952 byte `ML_DSA_65` key and a
+    /// 33 byte secp256k1 key, each with its path and 32 byte private key, in row order.
+    #[test]
+    fn should_encode_new_identity_keys_with_variable_length_keys() {
+        let mut ml_dsa = vec![0xA5; 1952];
+        let mut ml_dsa_private = vec![0x11; 32];
+        let ml_dsa_path = CString::new("m/9'/1'/5'/0'/5'/2'/0'").unwrap();
+        let mut secp256k1 = vec![0x02; 33];
+        let mut secp256k1_private = vec![0x22; 32];
+        let secp256k1_path = CString::new("m/9'/1'/5'/0'/0'/2'/1'").unwrap();
+        let mut rows = [
+            row(0, 5, &mut ml_dsa, &ml_dsa_path, &mut ml_dsa_private),
+            row(
+                1,
+                0,
+                &mut secp256k1,
+                &secp256k1_path,
+                &mut secp256k1_private,
+            ),
+        ];
+        let keys = NewIdentityKeysFFI {
+            items: rows.as_mut_ptr(),
+            count: rows.len(),
+        };
+
+        let blob = unsafe { encode_new_identity_keys(&keys) }.expect("a blob");
+
+        assert_eq!(
+            decode(&blob),
+            vec![
+                DecodedKey {
+                    key_id: 0,
+                    key_type: 5,
+                    purpose: 0,
+                    security_level: 2,
+                    public_key: ml_dsa.clone(),
+                    path: "m/9'/1'/5'/0'/5'/2'/0'".to_string(),
+                    private_key: ml_dsa_private.clone(),
+                },
+                DecodedKey {
+                    key_id: 1,
+                    key_type: 0,
+                    purpose: 0,
+                    security_level: 2,
+                    public_key: secp256k1.clone(),
+                    path: "m/9'/1'/5'/0'/0'/2'/1'".to_string(),
+                    private_key: secp256k1_private.clone(),
+                },
+            ]
+        );
+    }
+
+    /// No rows encode as a zero count.
+    #[test]
+    fn should_encode_no_keys_as_a_zero_count() {
+        let keys = NewIdentityKeysFFI {
+            items: std::ptr::null_mut(),
+            count: 0,
+        };
+        let blob = unsafe { encode_new_identity_keys(&keys) }.expect("a blob");
+        assert_eq!(blob.as_slice(), &0u32.to_be_bytes());
+    }
+
+    /// A field longer than a `u16` length is refused, never cut.
+    #[test]
+    fn should_refuse_a_field_longer_than_a_u16_length() {
+        let mut public_key = vec![0; usize::from(u16::MAX) + 1];
+        let mut private_key = vec![0; 32];
+        let path = CString::new("m/0'").unwrap();
+        let mut rows = [row(0, 5, &mut public_key, &path, &mut private_key)];
+        let keys = NewIdentityKeysFFI {
+            items: rows.as_mut_ptr(),
+            count: rows.len(),
+        };
+        let refused = unsafe { encode_new_identity_keys(&keys) }.expect_err("too long");
+        assert!(refused.contains("public key"), "{refused}");
+    }
 
     const PLATFORM_WALLET_MANAGER_KT: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),

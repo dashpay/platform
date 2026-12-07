@@ -159,7 +159,10 @@ impl IdentityWallet {
         // `IdentityManager::record_new_identity`. This mirrors
         // the sibling `transfer_credits_to_addresses` / top-up flows,
         // which likewise treat post-acceptance local bookkeeping as
-        // best-effort.
+        // best-effort. This flow has no seed to check the keys against, so
+        // none takes a derivation breadcrumb here: a key signs from the copy
+        // the host stored until a load or a discovery scan derives and checks
+        // it.
         {
             let mut wm = self.wallet_manager.write().await;
             match wm.get_wallet_info_mut(&self.wallet_id) {
@@ -167,7 +170,7 @@ impl IdentityWallet {
                     identity.clone(),
                     identity_index,
                     self.wallet_id,
-                    NewIdentityKeyOrigin::Unrecorded,
+                    NewIdentityKeyOrigin::unrecorded(),
                     "register_from_addresses",
                     &self.persister,
                 ),

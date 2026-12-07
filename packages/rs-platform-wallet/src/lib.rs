@@ -101,6 +101,10 @@ pub use wallet::identity::network::{
     WALLET_SIGNING_KEY_TYPES,
 };
 pub use wallet::identity::network::{
+    classical_new_identity_keys, new_identity_keys, new_identity_keys_now, IdentityKeySeedResolver,
+    NewIdentityKey, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
+};
+pub use wallet::identity::network::{
     private_document_create_fee, private_document_create_fee_for,
     private_document_recipient_key_choices, NewPrivateDocumentEntry, PrivateDocumentEntryCreated,
     PrivateDocumentRecipientKey, SealedPrivateDocumentEntry,

@@ -37,44 +37,12 @@
 //!
 //! # Policy lives in Rust
 //!
-//! Per-key metadata (key_type / purpose / security_level) is
-//! computed on the Rust side using the DPP discriminants directly,
-//! removing the policy-encoded-in-Swift block that the lower-
-//! level FFI required the Swift caller to maintain. For the
-//! identity-registration flow:
-//!
-//! | key_id | key_type        | purpose        | security_level |
-//! |--------|-----------------|----------------|----------------|
-//! | 0      | ECDSA_SECP256K1 | AUTHENTICATION | MASTER         |
-//! | 1      | ECDSA_SECP256K1 | AUTHENTICATION | CRITICAL       |
-//! | 2      | ECDSA_SECP256K1 | AUTHENTICATION | HIGH           |
-//! | 3      | ECDSA_SECP256K1 | TRANSFER       | CRITICAL       |
-//! | > 3    | ECDSA_SECP256K1 | AUTHENTICATION | HIGH           |
-//!
-//! Mirrors rs-dpp's canonical
-//! `main_keys_with_random_authentication_keys_*` layout (MASTER →
-//! CRITICAL → HIGH). The CRITICAL key at id 1 is what signs token
-//! state transitions — rs-dpp's
-//! `combined_security_level_requirement` collapses any batch
-//! containing a token transition to `[CRITICAL]` only, so without
-//! a CRITICAL key the identity cannot mint / burn / freeze tokens.
-//!
-//! Key id 3 is a `TRANSFER`/`CRITICAL` key. Dash Platform requires a
-//! `purpose=TRANSFER`, `security_level=CRITICAL`, ECDSA_SECP256K1 key
-//! to sign `IdentityCreditTransfer` (ID-04) and
-//! `IdentityCreditWithdrawal` (ID-10) state transitions; without it
-//! those broadcasts are rejected on-chain with
-//! `Protocol error: missing key: no transfer public key`. So the
-//! canonical default set provisions one. Slots 0/1/2 keep their
-//! pre-existing `(purpose, security_level)` bytes byte-for-byte, so a
-//! caller that still requests `key_count == 3` is completely
-//! unchanged. `TRANSFER` keys take no contract bounds (only
-//! ENCRYPTION/DECRYPTION require them), and this function never sets
-//! bounds anyway.
-//!
-//! If DPP renumbers any of those enum discriminants, this file is
-//! the single place that needs updating — the Swift caller just
-//! writes whatever bytes it's told.
+//! The keys, their roles (key_type / purpose / security_level) and their
+//! paths are the wallet's classical new-identity key set,
+//! [`platform_wallet::classical_new_identity_keys`], which owns the role
+//! table; this export persists what it derives and writes the DPP
+//! discriminant bytes it is told. The new-identity keys a protocol
+//! version admits are [`crate::platform_wallet_derive_and_persist_new_identity_keys`]'s.
 //!
 //! # Output shape
 //!
@@ -92,8 +60,8 @@ use std::os::raw::c_char;
 use std::ptr;
 
 use crate::types::{FFINetwork, Network};
-use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey, KeyDerivationType};
-use zeroize::{Zeroize, Zeroizing};
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use zeroize::Zeroizing;
 
 use crate::derive_and_persist_callbacks::{
     IdentityKeyPersisterHandle, PersistKeyArgs, PERSIST_KEY_SUCCESS,
@@ -102,26 +70,10 @@ use crate::error::*;
 use crate::identity_key_preview::IdentityKeyPreviewFFI;
 use crate::identity_registration_with_signer::IdentityRegistrationKeyDerivationsFFI;
 use crate::{check_ptr, unwrap_result_or_return};
-use platform_wallet::parse_mnemonic_any_language;
-use platform_wallet::wallet::identity::network::identity_auth_derivation_path_for_type;
+use platform_wallet::{classical_new_identity_keys, parse_mnemonic_any_language};
 use rs_sdk_ffi::{
     mnemonic_resolver_result, MnemonicResolverHandle, MNEMONIC_RESOLVER_BUFFER_CAPACITY,
 };
-
-/// DPP `KeyType::ECDSA_SECP256K1` discriminant byte.
-const KEY_TYPE_ECDSA_SECP256K1: u8 = 0;
-/// DPP `Purpose::AUTHENTICATION` discriminant byte.
-const PURPOSE_AUTHENTICATION: u8 = 0;
-/// DPP `Purpose::TRANSFER` discriminant byte. Required (with
-/// `SECURITY_LEVEL_CRITICAL`) to sign `IdentityCreditTransfer` /
-/// `IdentityCreditWithdrawal` state transitions.
-const PURPOSE_TRANSFER: u8 = 3;
-/// DPP `SecurityLevel::MASTER` discriminant byte.
-const SECURITY_LEVEL_MASTER: u8 = 0;
-/// DPP `SecurityLevel::CRITICAL` discriminant byte.
-const SECURITY_LEVEL_CRITICAL: u8 = 1;
-/// DPP `SecurityLevel::HIGH` discriminant byte.
-const SECURITY_LEVEL_HIGH: u8 = 2;
 
 /// Derive `key_count` identity-registration keypairs at DIP-9
 /// paths and persist each one's private key to the Swift-owned
@@ -247,7 +199,7 @@ pub unsafe extern "C" fn dash_sdk_derive_and_persist_identity_keys(
     let mnemonic_str = unwrap_result_or_return!(std::str::from_utf8(&mnemonic_buf[..mnemonic_len]));
     let mnemonic = unwrap_result_or_return!(parse_mnemonic_any_language(mnemonic_str));
 
-    // ---- Derive seed + master xpriv ------------------------------------------
+    // ---- Derive the classical key set --------------------------------------------
     // Empty passphrase to mirror the rest of the SDK (no caller
     // surface for a BIP-39 passphrase yet).
     let seed: Zeroizing<[u8; 64]> = mnemonic.to_seed("");
@@ -256,13 +208,24 @@ pub unsafe extern "C" fn dash_sdk_derive_and_persist_identity_keys(
     drop(mnemonic);
 
     let kw_network: Network = network.into();
-    let master = unwrap_result_or_return!(ExtendedPrivKey::new_master(kw_network, seed.as_ref()));
+    // The wallet's classical set: its roles, paths and keys. The private
+    // keys are wiped when `keys` drops at the end of this function.
+    let keys = match classical_new_identity_keys(&seed, kw_network, identity_index, key_count) {
+        Ok(keys) => keys,
+        Err(e) => {
+            return PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorWalletOperation,
+                format!("derive_and_persist: derivation failed at identity {identity_index}: {e}"),
+            );
+        }
+    };
+    drop(seed);
 
-    // ---- Walk derivation paths, persist, build pubkey-only rows --------------
+    // ---- Persist, build pubkey-only rows ----------------------------------------
     let persister = &*persister_handle;
     let persister_vtable = &*persister.vtable;
 
-    let mut rows: Vec<IdentityKeyPreviewFFI> = Vec::with_capacity(key_count as usize);
+    let mut rows: Vec<IdentityKeyPreviewFFI> = Vec::with_capacity(keys.len());
 
     // Hand-roll cleanup: each successfully-pushed row owns a
     // CString allocation (path) + a heap-allocated pubkey buffer
@@ -279,53 +242,14 @@ pub unsafe extern "C" fn dash_sdk_derive_and_persist_identity_keys(
         }
     };
 
-    for key_index in 0..key_count {
-        let path = match identity_auth_derivation_path_for_type(
-            kw_network,
-            KeyDerivationType::ECDSA,
-            identity_index,
-            key_index,
-        ) {
-            Ok(p) => p,
-            Err(detail) => {
-                cleanup(rows);
-                return PlatformWalletFFIResult::err(
-                    PlatformWalletFFIResultCode::ErrorWalletOperation,
-                    format!(
-                        "derive_and_persist: path build failed at \
-                         (identity={identity_index}, key={key_index}): {detail}"
-                    ),
-                );
-            }
-        };
+    for key in &keys {
+        let key_index = key.key.id();
+        let pub_bytes: &[u8] = key.key.data().as_slice();
+        let pub_hash: [u8; 20] = dashcore::hashes::hash160::Hash::hash(pub_bytes).to_byte_array();
 
-        let derived = match master.derive_priv(&path) {
-            Ok(d) => d,
-            Err(e) => {
-                cleanup(rows);
-                return PlatformWalletFFIResult::err(
-                    PlatformWalletFFIResultCode::ErrorWalletOperation,
-                    format!(
-                        "derive_and_persist: derive_priv failed at \
-                         (identity={identity_index}, key={key_index}): {e}"
-                    ),
-                );
-            }
-        };
-
-        // Materialize pubkey + hash160 once.
-        let extended_pub = ExtendedPubKey::from_priv(&derived);
-        let pub_bytes: [u8; 33] = extended_pub.public_key.to_compressed();
-        let pub_hash: [u8; 20] = dashcore::hashes::hash160::Hash::hash(&pub_bytes).to_byte_array();
-
-        // Hold the secret scalar in a buffer that drops with
-        // `zeroize::Zeroize::zeroize` at scope end.
-        let mut priv_scalar: [u8; 32] = *derived.private_key.to_bytes();
-
-        let path_cstring = match CString::new(path.to_string()) {
+        let path_cstring = match CString::new(key.derivation_path.to_string()) {
             Ok(s) => s,
             Err(e) => {
-                priv_scalar.zeroize();
                 cleanup(rows);
                 return PlatformWalletFFIResult::err(
                     PlatformWalletFFIResultCode::ErrorUtf8Conversion,
@@ -334,31 +258,6 @@ pub unsafe extern "C" fn dash_sdk_derive_and_persist_identity_keys(
             }
         };
 
-        // Per-key DPP metadata. Canonical default identity layout,
-        // extending rs-dpp's `main_keys_with_random_authentication_keys_*`
-        // (MASTER → CRITICAL → HIGH) with a dedicated TRANSFER key:
-        //   0 → AUTHENTICATION / MASTER   (signs IdentityUpdate / IdentityCreate)
-        //   1 → AUTHENTICATION / CRITICAL (signs token state transitions —
-        //       `combined_security_level_requirement` collapses any batch
-        //       containing a token transition to `[CRITICAL]`; without a
-        //       CRITICAL key the identity cannot mint / burn / freeze tokens)
-        //   2 → AUTHENTICATION / HIGH     (general document operations)
-        //   3 → TRANSFER / CRITICAL       (signs IdentityCreditTransfer /
-        //       IdentityCreditWithdrawal; without it those broadcasts fail
-        //       on-chain with "no transfer public key")
-        //   > 3 → AUTHENTICATION / HIGH   (any further keys)
-        //
-        // Slots 0/1/2 keep their pre-existing (purpose, security_level)
-        // bytes byte-for-byte, so a caller still passing key_count == 3
-        // is unchanged. TRANSFER keys take no contract bounds, and this
-        // function never sets bounds for any key.
-        let (purpose, security_level) = match key_index {
-            0 => (PURPOSE_AUTHENTICATION, SECURITY_LEVEL_MASTER),
-            1 => (PURPOSE_AUTHENTICATION, SECURITY_LEVEL_CRITICAL),
-            2 => (PURPOSE_AUTHENTICATION, SECURITY_LEVEL_HIGH),
-            3 => (PURPOSE_TRANSFER, SECURITY_LEVEL_CRITICAL),
-            _ => (PURPOSE_AUTHENTICATION, SECURITY_LEVEL_HIGH),
-        };
         let args = PersistKeyArgs {
             wallet_id_bytes,
             identity_index,
@@ -368,19 +267,16 @@ pub unsafe extern "C" fn dash_sdk_derive_and_persist_identity_keys(
             public_key_bytes: pub_bytes.as_ptr(),
             public_key_len: pub_bytes.len(),
             public_key_hash_bytes: pub_hash.as_ptr(),
-            private_key_bytes: priv_scalar.as_ptr(),
-            key_type: KEY_TYPE_ECDSA_SECP256K1,
-            purpose,
-            security_level,
+            private_key_bytes: key.private_key.as_ptr(),
+            key_type: key.key.key_type() as u8,
+            purpose: key.key.purpose() as u8,
+            security_level: key.key.security_level() as u8,
         };
+        // The persister callback is contractually NOT allowed to retain
+        // the pointers past its return; the private key is wiped when
+        // `keys` drops.
         let persist_rc =
             (persister_vtable.persist_key)(persister.ctx as *const c_void, &args as *const _);
-
-        // Scrub the secret scalar before doing anything else
-        // (success or failure). The persister callback is
-        // contractually NOT allowed to retain the pointer past
-        // its return, so zeroizing here is safe.
-        priv_scalar.zeroize();
 
         if persist_rc != PERSIST_KEY_SUCCESS {
             // Path CString hasn't been transferred to the row yet;
@@ -414,6 +310,7 @@ pub unsafe extern "C" fn dash_sdk_derive_and_persist_identity_keys(
             private_key_bytes: [0u8; 32],
         });
     }
+    drop(keys);
 
     // Hand the rows off as a heap allocation. Same memory layout
     // as `dash_sdk_derive_identity_keys_from_mnemonic` produces —
@@ -437,9 +334,24 @@ mod tests {
     use crate::derive_and_persist_callbacks::{
         dash_sdk_identity_key_persister_create, dash_sdk_identity_key_persister_destroy,
     };
+    use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey, KeyDerivationType};
+    use platform_wallet::wallet::identity::network::identity_auth_derivation_path_for_type;
     use rs_sdk_ffi::{dash_sdk_mnemonic_resolver_create, dash_sdk_mnemonic_resolver_destroy};
     use std::ffi::CStr;
     use std::sync::Mutex;
+
+    /// DPP `KeyType::ECDSA_SECP256K1` discriminant byte.
+    const KEY_TYPE_ECDSA_SECP256K1: u8 = 0;
+    /// DPP `Purpose::AUTHENTICATION` discriminant byte.
+    const PURPOSE_AUTHENTICATION: u8 = 0;
+    /// DPP `Purpose::TRANSFER` discriminant byte.
+    const PURPOSE_TRANSFER: u8 = 3;
+    /// DPP `SecurityLevel::MASTER` discriminant byte.
+    const SECURITY_LEVEL_MASTER: u8 = 0;
+    /// DPP `SecurityLevel::CRITICAL` discriminant byte.
+    const SECURITY_LEVEL_CRITICAL: u8 = 1;
+    /// DPP `SecurityLevel::HIGH` discriminant byte.
+    const SECURITY_LEVEL_HIGH: u8 = 2;
 
     /// English BIP-39 test vector (all-zero entropy). Same fixture
     /// the upstream `bip39` crate uses; reused here so the
@@ -765,6 +677,92 @@ mod tests {
         };
         assert_eq!(rc.code, PlatformWalletFFIResultCode::ErrorNullPointer);
         unsafe {
+            dash_sdk_mnemonic_resolver_destroy(resolver);
+            dash_sdk_identity_key_persister_destroy(persister);
+            let _ = Box::from_raw(capture);
+        }
+    }
+
+    /// The export derives through the wallet's classical set exactly what it derived on its
+    /// own: for each key id, the secp256k1 key a master key built from the mnemonic's seed
+    /// derives at DIP-9's ECDSA identity path, its HASH160, its 32 byte scalar, and the role of
+    /// the classical table (a key past the fourth is a HIGH authentication key).
+    #[test]
+    fn should_derive_the_classical_set_byte_for_byte_as_before() {
+        let (resolver, persister, capture) = make_capturing_handles();
+        let wallet_id = [42u8; 32];
+        let mut out = IdentityRegistrationKeyDerivationsFFI {
+            items: std::ptr::null_mut(),
+            count: 0,
+        };
+        let rc = unsafe {
+            dash_sdk_derive_and_persist_identity_keys(
+                FFINetwork::Testnet,
+                wallet_id.as_ptr(),
+                7,
+                5,
+                resolver,
+                persister,
+                &mut out,
+            )
+        };
+        assert_eq!(rc.code, PlatformWalletFFIResultCode::Success);
+        let captured = unsafe { (*capture).rows.lock().unwrap().clone() };
+        assert_eq!(captured.len(), 5);
+
+        let seed = parse_mnemonic_any_language(ENGLISH_PHRASE)
+            .expect("the test phrase")
+            .to_seed("");
+        let master =
+            ExtendedPrivKey::new_master(Network::Testnet, seed.as_ref()).expect("a master key");
+        let roles = [
+            (PURPOSE_AUTHENTICATION, SECURITY_LEVEL_MASTER),
+            (PURPOSE_AUTHENTICATION, SECURITY_LEVEL_CRITICAL),
+            (PURPOSE_AUTHENTICATION, SECURITY_LEVEL_HIGH),
+            (PURPOSE_TRANSFER, SECURITY_LEVEL_CRITICAL),
+            (PURPOSE_AUTHENTICATION, SECURITY_LEVEL_HIGH),
+        ];
+        let rows = unsafe { std::slice::from_raw_parts(out.items, out.count) };
+        for (key_index, ((row, (purpose, security_level)), returned)) in
+            (0u32..).zip(captured.iter().zip(roles).zip(rows))
+        {
+            let path = identity_auth_derivation_path_for_type(
+                Network::Testnet,
+                KeyDerivationType::ECDSA,
+                7,
+                key_index,
+            )
+            .expect("a path");
+            let derived = master.derive_priv(&path).expect("a derived key");
+            let public_key = ExtendedPubKey::from_priv(&derived)
+                .public_key
+                .to_compressed();
+            assert_eq!(row.key_id, key_index);
+            assert_eq!(row.key_index, key_index);
+            assert_eq!(row.key_type, KEY_TYPE_ECDSA_SECP256K1);
+            assert_eq!(row.purpose, purpose);
+            assert_eq!(row.security_level, security_level);
+            assert_eq!(row.path, path.to_string());
+            assert_eq!(row.public_key, public_key);
+            assert_eq!(
+                row.public_key_hash,
+                dashcore::hashes::hash160::Hash::hash(&public_key).to_byte_array()
+            );
+            assert_eq!(row.private_key, derived.private_key.to_bytes().to_vec());
+
+            let returned_key =
+                unsafe { std::slice::from_raw_parts(returned.public_key, returned.public_key_len) };
+            assert_eq!(returned_key, public_key);
+            let returned_path = unsafe { CStr::from_ptr(returned.derivation_path) }
+                .to_str()
+                .expect("a UTF-8 path");
+            assert_eq!(returned_path, path.to_string());
+            assert!(returned.private_key_wif.is_null());
+            assert_eq!(returned.private_key_bytes, [0u8; 32]);
+        }
+
+        unsafe {
+            crate::dash_sdk_derive_identity_keys_from_mnemonic_free(&mut out);
             dash_sdk_mnemonic_resolver_destroy(resolver);
             dash_sdk_identity_key_persister_destroy(persister);
             let _ = Box::from_raw(capture);

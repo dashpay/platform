@@ -25,14 +25,24 @@ use key_wallet::account::account_collection::PlatformPaymentAccountKey;
 use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
+use dash_sdk::platform::types::epoch::EpochQuery;
+use dash_sdk::platform::LimitQuery;
+use dash_sdk::query_types::ExtendedEpochInfos;
+use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0;
+use dpp::block::extended_epoch_info::ExtendedEpochInfo;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::version::LATEST_VERSION;
+
 use crate::error::{PlatformWalletError, SIGNER_KEY_UNAVAILABLE_PREFIX};
 use crate::test_support::{
     fund_test_platform_wallet, test_platform_wallet_manager, test_pubkey, WalletSigner,
+    TEST_PLATFORM_WALLET_MNEMONIC,
 };
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::asset_lock::AssetLockFunding;
+use crate::wallet::identity::network::{classical_new_identity_keys, new_identity_keys};
 use crate::wallet::PlatformWallet;
-use crate::PaymentDelivery;
+use crate::{seed_for_mnemonic, PaymentDelivery, CLASSICAL_NEW_IDENTITY_KEY_COUNT};
 
 /// A signer that has no key for anything it is asked to sign: the SDK's
 /// "key unavailable" refusal, which on its own is `NotSent`.
@@ -217,6 +227,7 @@ async fn should_hold_the_lock_when_a_resumed_registration_fails_at_platform() {
             &KeylessSigner,
             &signer,
             None,
+            None,
         )
         .await
         .expect_err("the mock SDK answers nothing");
@@ -258,6 +269,7 @@ async fn should_check_the_keys_before_broadcasting_a_resumed_built_lock() {
             &KeylessSigner,
             &signer,
             None,
+            None,
         )
         .await
         .expect_err("the mock SDK proves no protocol version");
@@ -273,6 +285,152 @@ async fn should_check_the_keys_before_broadcasting_a_resumed_built_lock() {
         .status
         .clone();
     assert_eq!(status, AssetLockStatus::Built, "the lock was not broadcast");
+}
+
+/// An identity signer that holds no key, as [`KeylessSigner`], and records the type of every
+/// key it was asked to sign with.
+#[derive(Debug, Default)]
+struct RecordingKeylessSigner(std::sync::Mutex<Vec<KeyType>>);
+
+impl RecordingKeylessSigner {
+    fn asked(&self) -> Vec<KeyType> {
+        self.0.lock().expect("the signer's record").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl dpp::identity::signer::Signer<IdentityPublicKey> for RecordingKeylessSigner {
+    async fn sign(
+        &self,
+        key: &IdentityPublicKey,
+        _data: &[u8],
+    ) -> Result<BinaryData, ProtocolError> {
+        self.0
+            .lock()
+            .expect("the signer's record")
+            .push(key.key_type());
+        Err(key_unavailable())
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _key: &IdentityPublicKey,
+        _data: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        Err(key_unavailable())
+    }
+
+    fn can_sign_with(&self, _key: &IdentityPublicKey) -> bool {
+        true
+    }
+}
+
+/// Answer the proved current-epoch queries the key check sends, and take the latest protocol
+/// version as the network's, on the SDK `wallet` runs on (a clone of a mock SDK shares its
+/// expectations).
+async fn network_at_the_latest_protocol_version(wallet: &PlatformWallet) {
+    let mut sdk = wallet.sdk().clone();
+    let epoch = ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
+        index: 0,
+        first_block_time: 0,
+        first_block_height: 0,
+        first_core_block_height: 0,
+        fee_multiplier_permille: 0,
+        protocol_version: LATEST_VERSION,
+    });
+    sdk.mock()
+        .expect_fetch::<ExtendedEpochInfo, _>(
+            LimitQuery {
+                query: EpochQuery::genesis(),
+                limit: Some(1),
+                start_info: None,
+            },
+            Some(epoch.clone()),
+        )
+        .await
+        .expect("epoch probe expectation");
+    sdk.mock()
+        .expect_fetch_many::<_, ExtendedEpochInfo, _, ExtendedEpochInfos>(
+            LimitQuery {
+                query: EpochQuery::ascending_from(0),
+                limit: Some(2),
+                start_info: None,
+            },
+            Some(ExtendedEpochInfos::from_iter([(0, Some(epoch))])),
+        )
+        .await
+        .expect("epoch confirmation expectation");
+    sdk.mock_verified_protocol_version(LATEST_VERSION)
+        .expect("a mock SDK");
+}
+
+/// At the latest protocol version, the `ML_DSA_65` keys the wallet makes a new identity
+/// pass the key check and reach the identity signer, which signs the identity create with
+/// them. The classical set is refused before that, as is anything Platform would refuse at
+/// that version. Both leave the resumed lock held.
+#[tokio::test]
+async fn should_take_the_post_quantum_keys_of_a_new_identity_to_the_identity_signer() {
+    let (_manager, wallet, signer) = wallet().await;
+    network_at_the_latest_protocol_version(&wallet).await;
+    let out_point = track_chain_locked_lock(
+        &wallet,
+        &signer,
+        AssetLockFundingType::IdentityRegistration,
+        0,
+    )
+    .await;
+    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).expect("the test wallet's seed");
+    let network = wallet.network();
+
+    let keys =
+        new_identity_keys(&seed, network, 0, LATEST_VERSION).expect("the new identity's keys");
+    let identity_signer = RecordingKeylessSigner::default();
+    let error = wallet
+        .identity()
+        .register_identity_with_funding(
+            resume(out_point),
+            0,
+            keys.iter()
+                .map(|key| (key.key.id(), key.key.clone()))
+                .collect(),
+            &identity_signer,
+            &signer,
+            None,
+            None,
+        )
+        .await
+        .expect_err("the identity signer holds no key");
+    assert_holds(&error, out_point);
+    let asked = identity_signer.asked();
+    assert!(!asked.is_empty(), "the create reached the identity signer");
+    assert!(asked.iter().all(|key_type| *key_type == KeyType::ML_DSA_65));
+
+    let classical =
+        classical_new_identity_keys(&seed, network, 0, CLASSICAL_NEW_IDENTITY_KEY_COUNT)
+            .expect("the classical keys");
+    let identity_signer = RecordingKeylessSigner::default();
+    let error = wallet
+        .identity()
+        .register_identity_with_funding(
+            resume(out_point),
+            0,
+            classical
+                .iter()
+                .map(|key| (key.key.id(), key.key.clone()))
+                .collect(),
+            &identity_signer,
+            &signer,
+            None,
+            None,
+        )
+        .await
+        .expect_err("the network refuses a classical master key");
+    assert_holds(&error, out_point);
+    assert!(
+        error.to_string().contains("protocol version"),
+        "refused by the key check: {error}"
+    );
+    assert!(identity_signer.asked().is_empty(), "nothing was signed");
 }
 
 #[tokio::test]

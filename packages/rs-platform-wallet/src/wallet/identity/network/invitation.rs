@@ -537,7 +537,11 @@ impl IdentityWallet {
         // registration, so a local failure must NOT propagate (mirrors
         // `register_identity_with_funding` Step 4). An identity this step
         // misses is not restored by a routine re-sync; see
-        // `IdentityManager::record_new_identity`.
+        // `IdentityManager::record_new_identity`. This flow has no seed to
+        // check the keys against, so a key of a type not stamped by type alone
+        // (`ML_DSA_65` among them) takes no derivation breadcrumb here: it
+        // signs from the copy the host stored until a load or a discovery scan
+        // derives and checks it.
         {
             // Only into the wallet this handle was taken for: one removed, or
             // re-created under its id, while the claim ran must not receive it.
@@ -547,7 +551,7 @@ impl IdentityWallet {
                     identity.clone(),
                     identity_index,
                     self.wallet_id,
-                    NewIdentityKeyOrigin::DerivedAtKeyId,
+                    NewIdentityKeyOrigin::derived_at_key_id(),
                     "claim_invitation",
                     &self.persister,
                 ),

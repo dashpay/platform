@@ -59,10 +59,19 @@ mod dpns;
 mod dpns_marketplace;
 mod identity_handle;
 mod key_admission;
+#[cfg(feature = "shielded")]
+pub(crate) use key_admission::refuse_keys_the_network_refuses_now;
 mod key_limits;
 mod key_selection;
 mod loading;
 mod multiple_choice_proposal;
+mod new_identity_keys;
+#[cfg(feature = "shielded")]
+pub(crate) use new_identity_keys::seed_verified_key_ids;
+pub use new_identity_keys::{
+    classical_new_identity_keys, new_identity_keys, new_identity_keys_now, IdentityKeySeedResolver,
+    NewIdentityKey, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
+};
 mod register_from_addresses;
 mod registration;
 mod state_transition_summary;

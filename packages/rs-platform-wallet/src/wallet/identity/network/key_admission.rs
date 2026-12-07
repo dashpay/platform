@@ -25,14 +25,15 @@ pub(crate) fn refuse_keys_the_network_refuses<'a>(
     network_version: u32,
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
 ) -> Result<(), PlatformWalletError> {
-    check_keys(network_version, keys).map_err(PlatformWalletError::before_dispatch)
+    check_identity_create_keys(network_version, keys).map_err(identity_create_keys_refusal)
 }
 
-fn check_keys<'a>(
-    network_version: u32,
-    keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
-) -> Result<(), PlatformWalletError> {
-    check_identity_create_keys(network_version, keys).map_err(|error| match error {
+/// The wallet's error for the SDK's refusal of an identity create's keys, marked as made before
+/// anything was dispatched: a network version this build has no tables for is
+/// [`PlatformWalletError::NetworkProtocolVersionUnsupported`], any other refusal
+/// [`PlatformWalletError::InvalidIdentityData`] with the SDK's reason.
+pub(crate) fn identity_create_keys_refusal(error: IdentityCreateKeysError) -> PlatformWalletError {
+    match error {
         IdentityCreateKeysError::UnknownProtocolVersion {
             network,
             latest_supported,
@@ -41,7 +42,8 @@ fn check_keys<'a>(
             latest_supported,
         },
         other => PlatformWalletError::InvalidIdentityData(other.to_string()),
-    })
+    }
+    .before_dispatch()
 }
 
 /// [`refuse_keys_the_network_refuses`] at the protocol version the network proves now: the SDK

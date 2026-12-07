@@ -80,6 +80,9 @@ use crate::wallet::asset_lock::orchestration::{
 use crate::wallet::asset_lock::tracked::AssetLockStatus;
 use crate::wallet::asset_lock::AssetLockFunding;
 use crate::wallet::identity::network::key_admission::refuse_keys_the_network_refuses_now;
+use crate::wallet::identity::network::new_identity_keys::{
+    seed_verified_key_ids_from, IdentityKeySeedResolver,
+};
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 use crate::BlockTime;
 
@@ -109,7 +112,14 @@ impl IdentityWallet {
     /// 4. On success, add the confirmed identity to the local
     ///    `IdentityManager` and record each key's derivation breadcrumb.
     ///    Best-effort: Platform has already accepted, so a local
-    ///    bookkeeping failure is logged, not propagated.
+    ///    bookkeeping failure is logged, not propagated. A secp256k1-family
+    ///    key takes its breadcrumb by type. A key of another type the wallet
+    ///    derives (`ML_DSA_65` among them) takes one only when `key_seed` is
+    ///    given and the key the wallet derives from that seed at
+    ///    `(identity_index, key_id)` is the registered key; `key_seed` is
+    ///    asked for once, after Platform accepted, and only when such a key is
+    ///    registered. Without it such a key signs from the copy the host
+    ///    stored until a load or a discovery scan derives and checks it.
     /// 5. Remove the tracked asset lock (if any) — the credit output
     ///    has been consumed, so the entry is no longer needed.
     ///
@@ -131,6 +141,7 @@ impl IdentityWallet {
     /// fails, the asset-lock stays tracked (cleanup only runs on Platform
     /// success), carrying the ChainLock proof, so subsequent registration
     /// attempts can resume via `FromExistingAssetLock`.
+    #[allow(clippy::too_many_arguments)]
     pub async fn register_identity_with_funding<S, AS>(
         &self,
         funding: AssetLockFunding,
@@ -138,6 +149,7 @@ impl IdentityWallet {
         keys_map: BTreeMap<u32, IdentityPublicKey>,
         identity_signer: &S,
         asset_lock_signer: &AS,
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
         settings: Option<PutSettings>,
     ) -> Result<Identity, PlatformWalletError>
     where
@@ -309,7 +321,7 @@ impl IdentityWallet {
 
         // Steps 4 and 5: Platform has accepted the registration; what is
         // still owed locally never fails it.
-        self.finish_accepted_registration(&identity, identity_index, tracked_out_point)
+        self.finish_accepted_registration(&identity, identity_index, tracked_out_point, key_seed)
             .await;
 
         Ok(identity)
@@ -325,7 +337,19 @@ impl IdentityWallet {
         identity: &Identity,
         identity_index: u32,
         tracked_out_point: Option<OutPoint>,
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
     ) {
+        // The keys whose type takes no breadcrumb by itself are checked against
+        // the seed before the wallet manager is locked: reading the seed may
+        // call into the host, and deriving a post-quantum key is not free.
+        let seed_verified = seed_verified_key_ids_from(
+            key_seed,
+            self.sdk.network,
+            identity_index,
+            identity.public_keys().values(),
+            "register_identity_with_funding",
+        );
+
         // Step 4 (best-effort): bookkeeping — add to local
         // IdentityManager + record key derivation breadcrumbs.
         //
@@ -345,7 +369,7 @@ impl IdentityWallet {
                     identity.clone(),
                     identity_index,
                     self.wallet_id,
-                    NewIdentityKeyOrigin::DerivedAtKeyId,
+                    NewIdentityKeyOrigin::DerivedAtKeyId { seed_verified },
                     "register_identity_with_funding",
                     &self.persister,
                 ),
@@ -580,14 +604,20 @@ impl IdentityWallet {
 mod tests {
     use super::super::signing_key::tests::wallet_with_signing_keys_on;
     use super::*;
+    use crate::changeset::IdentityKeyDerivationIndices;
     use crate::changeset::{
         ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
     };
     use crate::error::is_instant_lock_timeout;
     use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
+    use crate::wallet::identity::network::new_identity_keys;
     use crate::wallet::platform_wallet::WalletId;
     use dashcore::{Transaction, Txid};
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+    use dpp::identity::KeyType;
+    use dpp::version::PlatformVersion;
     use std::sync::{Arc, Mutex};
+    use zeroize::Zeroizing;
 
     /// Refuses every changeset that carries an identity and records the rest.
     #[derive(Default)]
@@ -662,7 +692,7 @@ mod tests {
         store.0.lock().unwrap().clear();
 
         wallet
-            .finish_accepted_registration(&identity, 1, Some(out_point))
+            .finish_accepted_registration(&identity, 1, Some(out_point), None)
             .await;
 
         let wm = wallet.wallet_manager.read().await;
@@ -679,6 +709,157 @@ mod tests {
             .find_map(|locks| locks.asset_locks.get(&out_point))
             .expect("the consumed lock reaches the store");
         assert_eq!(consumed.status, AssetLockStatus::Consumed);
+    }
+
+    /// Records every changeset stored.
+    #[derive(Default)]
+    struct RecordingStore(Mutex<Vec<PlatformWalletChangeSet>>);
+
+    impl PlatformWalletPersistence for RecordingStore {
+        fn store(
+            &self,
+            _: WalletId,
+            changeset: PlatformWalletChangeSet,
+        ) -> Result<(), PersistenceError> {
+            self.0.lock().unwrap().push(changeset);
+            Ok(())
+        }
+        fn flush(&self, _: WalletId) -> Result<(), PersistenceError> {
+            Ok(())
+        }
+        fn load(&self) -> Result<ClientStartState, PersistenceError> {
+            Ok(ClientStartState::default())
+        }
+    }
+
+    /// The seed of the wallet `wallet_with_signing_keys_on` creates.
+    const WALLET_SEED: [u8; 64] = [7; 64];
+
+    /// The breadcrumb of the last row stored for `key_id` of `identity_id`.
+    fn stored_breadcrumb(
+        store: &RecordingStore,
+        identity_id: Identifier,
+        key_id: u32,
+    ) -> Option<IdentityKeyDerivationIndices> {
+        store
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|changeset| {
+                changeset
+                    .identity_keys
+                    .as_ref()?
+                    .upserts
+                    .get(&(identity_id, key_id))
+            })
+            .expect("the key is stored")
+            .derivation_indices
+    }
+
+    /// Platform accepted a new identity registering the `ML_DSA_65` keys the wallet makes
+    /// at the latest protocol version. With the wallet's seed to check them against, each key
+    /// the wallet derives at its slot takes its breadcrumb; without it, none does, and the keys
+    /// are stored all the same.
+    #[tokio::test]
+    async fn should_give_the_post_quantum_keys_of_an_accepted_identity_checked_breadcrumbs() {
+        const IDENTITY_INDEX: u32 = 1;
+        for with_seed in [true, false] {
+            let store = Arc::new(RecordingStore::default());
+            let wallet = wallet_with_signing_keys_on(
+                dash_sdk::SdkBuilder::new_mock().build().unwrap(),
+                store.clone(),
+            )
+            .await;
+            let wallet = wallet.identity();
+            let keys = new_identity_keys(
+                &WALLET_SEED,
+                wallet.sdk.network,
+                IDENTITY_INDEX,
+                PlatformVersion::latest().protocol_version,
+            )
+            .expect("the new identity's keys");
+            assert!(keys
+                .iter()
+                .all(|key| key.key.key_type() == KeyType::ML_DSA_65));
+            let identity = Identity::V0(IdentityV0 {
+                id: Identifier::from([0xB2; 32]),
+                public_keys: keys
+                    .iter()
+                    .map(|key| (key.key.id(), key.key.clone()))
+                    .collect(),
+                balance: 0,
+                revision: 0,
+            });
+            let resolve = || -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
+                Ok(Zeroizing::new(WALLET_SEED))
+            };
+            store.0.lock().unwrap().clear();
+
+            wallet
+                .finish_accepted_registration(
+                    &identity,
+                    IDENTITY_INDEX,
+                    None,
+                    with_seed.then_some(&resolve as IdentityKeySeedResolver<'_>),
+                )
+                .await;
+
+            for key in &keys {
+                let key_id = key.key.id();
+                let expected = with_seed.then_some(IdentityKeyDerivationIndices {
+                    identity_index: IDENTITY_INDEX,
+                    key_index: key_id,
+                });
+                assert_eq!(
+                    stored_breadcrumb(&store, identity.id(), key_id),
+                    expected,
+                    "key {key_id}, with seed: {with_seed}"
+                );
+            }
+        }
+    }
+
+    /// A seed that is not the one the keys came from verifies none of them: no breadcrumb is
+    /// stored for a key the wallet cannot derive.
+    #[tokio::test]
+    async fn should_give_no_breadcrumb_to_a_post_quantum_key_another_seed_derived() {
+        const IDENTITY_INDEX: u32 = 1;
+        let store = Arc::new(RecordingStore::default());
+        let wallet = wallet_with_signing_keys_on(
+            dash_sdk::SdkBuilder::new_mock().build().unwrap(),
+            store.clone(),
+        )
+        .await;
+        let wallet = wallet.identity();
+        let keys = new_identity_keys(
+            &[0x33; 64],
+            wallet.sdk.network,
+            IDENTITY_INDEX,
+            PlatformVersion::latest().protocol_version,
+        )
+        .expect("the new identity's keys");
+        let identity = Identity::V0(IdentityV0 {
+            id: Identifier::from([0xB3; 32]),
+            public_keys: keys
+                .iter()
+                .map(|key| (key.key.id(), key.key.clone()))
+                .collect(),
+            balance: 0,
+            revision: 0,
+        });
+        let resolve = || -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
+            Ok(Zeroizing::new(WALLET_SEED))
+        };
+
+        wallet
+            .finish_accepted_registration(&identity, IDENTITY_INDEX, None, Some(&resolve))
+            .await;
+
+        for key in &keys {
+            assert_eq!(stored_breadcrumb(&store, identity.id(), key.key.id()), None);
+        }
     }
 
     /// Pins the IS-timeout discriminator: only `FinalityTimeout`
