@@ -316,9 +316,9 @@ pub(super) const CREDIT_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRI
 /// identity's payout address.
 /// An explicit key is never substituted; it is checked by the rules automatic selection
 /// applies, and refused with Platform's typed error. Automatic withdrawals exhaust TRANSFER
-/// keys before OWNER. Among keys of one purpose the automatic choice follows
-/// [`usable_signing_key`]: by type in the order of [`PLATFORM_SIGNING_KEY_TYPES`], then the
-/// lowest key id; an identity holding only HASH160 keys still signs with one.
+/// keys before OWNER. Among keys of one purpose the automatic choice takes the order of
+/// [`usable_signing_key`] over [`PLATFORM_SIGNING_KEY_TYPES`], so an identity holding only
+/// HASH160 keys still signs with one.
 pub(crate) fn credit_signing_key<'a>(
     identity: &'a Identity,
     explicit: Option<&'a IdentityPublicKey>,

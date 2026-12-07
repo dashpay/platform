@@ -189,17 +189,25 @@ impl SigningScope<'_> {
 /// signature security levels for its purpose, in addition to `security_levels`.
 ///
 /// A key whose contract bounds do not cover `scope` is skipped, and so is a key bound to a
-/// contract group: membership is state the wallet does not hold. A key without limits is
-/// preferred over any key with limits, whatever their security levels: a key with a budget or
-/// an expiry is an application key, taken only when no unlimited key qualifies. Within each
-/// group the keys are taken by type in the order of `key_types` (smallest signature first in
-/// [`WALLET_SIGNING_KEY_TYPES`]), then by the weakest qualifying security level, then by the
-/// lowest key id: DIP-11 has clients ask for stronger authentication
-/// the stronger the key, so a HIGH write signs with a HIGH key rather than a CRITICAL one, and a
-/// stronger key signs only when the signer cannot reach a weaker one. A disabled key is skipped,
+/// contract group: membership is state the wallet does not hold. A disabled key is skipped,
 /// and so is a key whose expiry has passed the wall clock (the block time trails it by seconds at
 /// most), or any key with an expiry when the system clock reads before the Unix epoch. What is
 /// left of a budget is not known offline; a spent key is refused by Platform.
+///
+/// The wallet's signing-key order:
+/// 1. every key without limits before any key with limits, whatever their security levels: a
+///    key with a budget or an expiry is an application key, taken only when no unlimited key
+///    qualifies;
+/// 2. by type in the order of `key_types`: smallest signature first in
+///    [`WALLET_SIGNING_KEY_TYPES`]; a credit transfer or withdrawal passes
+///    [`PLATFORM_SIGNING_KEY_TYPES`];
+/// 3. the weakest qualifying security level: DIP-11 has clients ask for stronger authentication
+///    the stronger the key, so a HIGH write signs with a HIGH key rather than a CRITICAL one,
+///    and a stronger key signs only when the signer cannot reach a weaker one;
+/// 4. the lowest key id.
+///
+/// A token key (`token_key_authorized_outright`, `token_key_bound_to_a_covering_group`,
+/// `token_transfer_key`) is taken in this order without step 3: the token key order.
 ///
 /// `Ok(None)` means no key is eligible at all; `Err` means at least one eligible key exists
 /// but the signer cannot reach any of them.
@@ -243,8 +251,8 @@ fn usable_signing_key_at<'a>(
         .values()
         .filter(|key| qualifies(key))
         .collect();
-    // Unlimited keys first, then by type in the order of `key_types`, then the weakest level
-    // (the highest `SecurityLevel` discriminant: MASTER is 0, MEDIUM 3), then the lowest key id.
+    // The order `usable_signing_key` documents; the weakest level has the highest
+    // `SecurityLevel` discriminant (MASTER is 0, MEDIUM 3).
     candidates.sort_by_key(|key| {
         (
             key.has_limits(),
@@ -272,7 +280,7 @@ fn usable_signing_key_at<'a>(
 ///    gives the answer of both steps.
 ///
 /// A key bound to another contract, to a document type, or to a group not holding the token is
-/// never taken. Inside each step, keys are taken in the order of [`usable_authentication_key`],
+/// never taken. Inside each step, keys are taken in the token key order ([`usable_signing_key`]),
 /// and the signer is asked about each key once.
 pub(crate) fn token_key_authorized_outright<'a>(
     identity: &'a Identity,
@@ -333,8 +341,8 @@ pub(crate) fn token_key_after_group_fallback<'a>(
 }
 
 /// The first TRANSFER key of `identity` at one of `security_levels` and of one of `key_types`
-/// that `signer` can sign with, in [`usable_authentication_key`]'s order: consensus takes one
-/// for a lone token transfer or claim, whatever its contract bounds.
+/// that `signer` can sign with, in the token key order ([`usable_signing_key`]): consensus takes
+/// one for a lone token transfer or claim, whatever its contract bounds.
 pub(crate) fn token_transfer_key<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
@@ -388,11 +396,9 @@ pub(crate) fn has_group_bound_authentication_key(
     })
 }
 
-/// The first key of `identity` that `eligible` admits and `signer` can sign with, in the
-/// wallet's order: every key without limits before any key with limits, inside each tier by
-/// type in the order of `key_types`, then by key id. A key of a type outside `key_types`, a
-/// disabled key and one whose expiry has passed the wall clock, or cannot be checked against
-/// it, are never taken.
+/// The first key of `identity` that `eligible` admits and `signer` can sign with, in the token
+/// key order ([`usable_signing_key`]). A key of a type outside `key_types`, a disabled key and
+/// one whose expiry has passed the wall clock, or cannot be checked against it, are never taken.
 fn first_signable_key<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
