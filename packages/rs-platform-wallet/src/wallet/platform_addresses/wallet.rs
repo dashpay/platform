@@ -710,10 +710,13 @@ impl PlatformAddressWallet {
         if let Some(provider) = guard.as_mut() {
             provider.reset_sync_state();
         }
-        // The `P2pqkh` address book is left as it is. A sync pass does not
-        // cover those addresses, so what the book holds for them came from
-        // the wallet's own transfers and fundings, and a rescan would not
-        // bring it back.
+        // The `P2pqkh` addresses stay, their proven states go, like every
+        // other cached balance: a host resets when what Platform was proven
+        // to hold no longer counts (a chain started again), and a state kept
+        // from before would stand against every later proof at a lower
+        // height. A sync pass does not cover these addresses, so they read
+        // as not proven until the wallet's next transition proves them.
+        self.p2pqkh_book_mut().clear_funds();
     }
 
     /// Internal accessor for the diagnostic snapshot path on
