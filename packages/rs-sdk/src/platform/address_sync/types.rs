@@ -154,19 +154,6 @@ pub struct AddressSyncResult<Tag, Address> {
     /// Set of `(tag, address)` tuples that were proven to not exist.
     pub absent: BTreeSet<(Tag, Address)>,
 
-    /// Addresses a tree scan of this pass was asked for and could not
-    /// resolve: it neither found them nor proved them absent, because a
-    /// branch query failed or the scan reached its iteration limit. Empty
-    /// for an incremental-only pass, which scans nothing.
-    ///
-    /// The scan gave such an address no balance to start from. If a later
-    /// balance change of this pass put it in [`found`](Self::found), that
-    /// entry is the sum of those changes over the provider's own base
-    /// balance, or over zero when the provider had none: only a caller
-    /// that held a proven balance for the address beforehand may take it
-    /// as the address's balance.
-    pub unresolved: BTreeSet<(Tag, Address)>,
-
     /// Metrics about the sync process.
     pub metrics: AddressSyncMetrics,
 
@@ -222,7 +209,6 @@ where
         Self {
             found: BTreeMap::new(),
             absent: BTreeSet::new(),
-            unresolved: BTreeSet::new(),
             metrics: AddressSyncMetrics::default(),
             checkpoint_height: 0,
             new_sync_height: 0,

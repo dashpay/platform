@@ -2,6 +2,13 @@
 
 ### Changed
 
+- **platform-wallet (breaking):** the wallet derives ML-KEM-768 and ML-KEM-1024
+  (64-byte), ECDSA P-384 (48-byte) and ML-DSA-65 + ECDSA P-384 (80-byte)
+  identity keys from its seed, so `IdentityWallet::derive_identity_key_bytes`
+  returns `Zeroizing<Vec<u8>>` instead of `Zeroizing<[u8; 32]>` for every key
+  type. Use the returned length (`KeyType::private_key_size`) instead of
+  assuming 32 bytes. `IdentityKeyDerivation` gains a `P384` variant, so a
+  `match` on it needs that arm.
 - **platform-wallet (breaking):** Core → Shielded funding
   (`PlatformWallet::shielded_fund_from_asset_lock`) proves its Orchard bundle
   while the asset lock's InstantSend lock is awaited, on Tokio's blocking pool,

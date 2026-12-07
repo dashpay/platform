@@ -221,7 +221,8 @@ impl AddressWitnessWasm {
     /// the witness's form, which `storePublicKey` is part of. This constructor checks nothing:
     /// the key type, the sizes and the signature are DPP's to verify.
     ///
-    /// @param keyType - The type of the key: ML_DSA_65 or SLH_DSA_SHA2_128S
+    /// @param keyType - The type of the key: ML_DSA_65, SLH_DSA_SHA2_128S or
+    /// ML_DSA_65_ECDSA_P384
     /// @param publicKey - The encoded public key the address is the hash of
     /// @param signature - The signature
     /// @param storePublicKey - Asks that the key be stored for the address, so that later

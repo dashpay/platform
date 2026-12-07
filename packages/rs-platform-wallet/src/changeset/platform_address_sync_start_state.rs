@@ -22,7 +22,7 @@ pub struct PlatformAddressSyncStartState {
     pub per_account: PerWalletPlatformAddressState,
     /// The wallet's `P2pqkh` addresses and their proven states. Empty from a
     /// store that keeps none: the wallet then derives them again when it is
-    /// handed its seed, and a scan of the address tree finds what they hold.
+    /// handed its seed.
     pub p2pqkh: P2pqkhAddressBook,
     /// Highest block height covered by the last successful sync.
     pub sync_height: u64,

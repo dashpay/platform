@@ -77,22 +77,35 @@ pub struct P2shMultisigEntry {
     pub redeem_script: Vec<u8>,
 }
 
-/// A P2PQKH entry: the key type, the 32 byte private key, and the form the signer gives the
-/// witnesses of the address
+/// A P2PQKH entry: the key type, the private key (32 bytes, or the 80 of an
+/// ML_DSA_65_ECDSA_P384 key), and the form the signer gives the witnesses of the address
 #[derive(Debug, Clone)]
 pub struct P2pqkhKeyEntry {
     pub key_type: KeyType,
-    pub private_key: [u8; 32],
+    pub private_key: Vec<u8>,
     pub witness_form: P2pqkhWitnessForm,
 }
 
-/// A P2PQSH key set: its threshold, the key type and the 32 byte private key of each key,
-/// and which of the keys sign the witnesses the signer makes for it
+/// A P2PQSH key set: its threshold, the key type and the private key of each key (32 bytes,
+/// or the 80 of an ML_DSA_65_ECDSA_P384 key), and which of the keys sign the witnesses the
+/// signer makes for it
 #[derive(Debug, Clone)]
 pub struct P2pqshEntry {
     pub threshold: u8,
-    pub keys: Vec<(KeyType, [u8; 32])>,
+    pub keys: Vec<(KeyType, Vec<u8>)>,
     pub signers: Vec<usize>,
+}
+
+/// The private key a post-quantum address key of `key_type` gets from `seed`: the seed, and
+/// for an ML_DSA_65_ECDSA_P384 key the seed followed by its P-384 scalar, which is the seed
+/// again as a 384 bit number, so that every seed but zero has one.
+pub fn post_quantum_private_key(key_type: KeyType, seed: [u8; 32]) -> Vec<u8> {
+    let mut private_key = seed.to_vec();
+    if key_type == KeyType::ML_DSA_65_ECDSA_P384 {
+        private_key.extend_from_slice(&[0; 16]);
+        private_key.extend_from_slice(&seed);
+    }
+    private_key
 }
 
 /// A test signer that can sign for P2PKH, P2SH multisig, P2PQKH and P2PQSH addresses
@@ -174,16 +187,18 @@ impl TestAddressSigner {
         self.add_p2pqkh_of_key_type(KeyType::ML_DSA_65, seed)
     }
 
-    /// Adds a P2PQKH address of a key of `key_type`, as [`Self::add_p2pqkh`] does.
+    /// Adds a P2PQKH address of a key of `key_type`, as [`Self::add_p2pqkh`] does. The
+    /// private key is the one [`post_quantum_private_key`] gives `seed`.
     pub fn add_p2pqkh_of_key_type(&mut self, key_type: KeyType, seed: [u8; 32]) -> PlatformAddress {
-        let public_key = AddressPublicKey::from_private_key(key_type, &seed)
+        let private_key = post_quantum_private_key(key_type, seed);
+        let public_key = AddressPublicKey::from_private_key(key_type, &private_key)
             .expect("expected a key type an address may use");
         let hash = public_key.hash();
         self.p2pqkh_keys.insert(
             hash,
             P2pqkhKeyEntry {
                 key_type,
-                private_key: seed,
+                private_key,
                 witness_form: P2pqkhWitnessForm::CarriesPublicKey,
             },
         );
@@ -215,13 +230,18 @@ impl TestAddressSigner {
     }
 
     /// Adds the P2PQSH address of the set of `threshold` and `keys`, each a key type and a
-    /// seed. Its witnesses are signed by the first `threshold` keys, until
-    /// [`Self::set_p2pqsh_signers`] says otherwise.
+    /// seed, whose private key is the one [`post_quantum_private_key`] gives it. Its witnesses
+    /// are signed by the first `threshold` keys, until [`Self::set_p2pqsh_signers`] says
+    /// otherwise.
     pub fn add_p2pqsh(&mut self, threshold: u8, keys: &[(KeyType, [u8; 32])]) -> PlatformAddress {
+        let keys: Vec<(KeyType, Vec<u8>)> = keys
+            .iter()
+            .map(|(key_type, seed)| (*key_type, post_quantum_private_key(*key_type, *seed)))
+            .collect();
         let set_keys = keys
             .iter()
-            .map(|(key_type, seed)| {
-                let public_key = AddressKeySet::public_key_from_private_key(*key_type, seed)
+            .map(|(key_type, private_key)| {
+                let public_key = AddressKeySet::public_key_from_private_key(*key_type, private_key)
                     .expect("expected a key type a set may hold");
                 AddressKeySetKey {
                     key_type: *key_type,
@@ -236,7 +256,7 @@ impl TestAddressSigner {
             key_set.hash(),
             P2pqshEntry {
                 threshold,
-                keys: keys.to_vec(),
+                keys,
                 signers: (0..usize::from(threshold)).collect(),
             },
         );

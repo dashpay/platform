@@ -363,7 +363,8 @@ impl<'de, C> bincode::BorrowDecode<'de, C> for AddressWitness {
 /// Its `Debug` form does not print a private key: `PrivateKey(<redacted>)`.
 #[derive(Clone, Copy)]
 pub enum P2pqshSigningKey<'a> {
-    /// The 32 byte private key of a key that signs
+    /// The private key of a key that signs: 32 bytes, or the 80 of an `ML_DSA_65_ECDSA_P384`
+    /// key
     PrivateKey(&'a [u8]),
     /// The encoded public key of a key that does not sign
     PublicKey(&'a [u8]),
@@ -558,7 +559,8 @@ impl AddressWitness {
     ///
     /// Also `None` for such a witness whose key type is not one an address may use, or whose
     /// key does not have the size of one: that witness does not verify, so the transition
-    /// carrying it is never applied and has nothing stored.
+    /// carrying it is never applied and has nothing stored. A key of the right size that is
+    /// malformed is given, and is not stored either: its witness does not verify.
     pub fn public_key_to_store(&self) -> Option<AddressPublicKey> {
         match self {
             AddressWitness::P2pqkh {
@@ -566,7 +568,7 @@ impl AddressWitness {
                 public_key,
                 store_public_key: true,
                 ..
-            } => AddressPublicKey::new(*key_type, public_key.clone()).ok(),
+            } => AddressPublicKey::of_size(*key_type, public_key.clone()).ok(),
             AddressWitness::P2pqkh {
                 store_public_key: false,
                 ..
@@ -578,8 +580,9 @@ impl AddressWitness {
         }
     }
 
-    /// A `P2pqkh` witness that carries the public key of the 32 byte `private_key` of
-    /// `key_type`, signed over `signable_bytes`.
+    /// A `P2pqkh` witness that carries the public key of the `private_key` of `key_type`,
+    /// signed over `signable_bytes`. The private key is 32 bytes, or for an
+    /// `ML_DSA_65_ECDSA_P384` key 80.
     ///
     /// # Errors
     /// As `AddressPublicKey::from_private_key` and `AddressPublicKey::sign_witness`.
@@ -625,8 +628,8 @@ impl AddressWitness {
     }
 
     /// A `P2pqkh` witness that leaves the public key out, signed over `signable_bytes` with
-    /// the 32 byte `private_key` of `key_type`. It verifies only once the public key is stored
-    /// for the address.
+    /// the `private_key` of `key_type`, of the size [`Self::p2pqkh_from_private_key`] takes. It
+    /// verifies only once the public key is stored for the address.
     ///
     /// # Errors
     /// As `AddressPublicKey::sign_witness`.
@@ -672,8 +675,9 @@ impl AddressWitness {
 
     /// A `P2pqsh` witness for the set of `threshold` and `keys`, signed over `signable_bytes`
     /// by the keys given with a private key, which must number `threshold`. Each key is its
-    /// key type with either its 32 byte private key, when it signs, or its encoded public
-    /// key, when it does not. Each signature names the set: it is made under the context
+    /// key type with either its private key, when it signs (32 bytes, or the 80 of an
+    /// `ML_DSA_65_ECDSA_P384` key), or its encoded public key, when it does not. Each
+    /// signature names the set: it is made under the context
     /// string built from the hash of the set's address (`AddressKeySet::sign`), which is
     /// computed here from `threshold` and the keys.
     ///
@@ -1230,6 +1234,116 @@ mod tests {
             bincode::decode_from_slice(&encoded, config::standard()).unwrap();
         assert_eq!(read, encoded.len());
         assert_eq!(decoded, witness);
+    }
+
+    /// The witnesses of an ML_DSA_65_ECDSA_P384 key on the wire: key type 11, a key of 2,001
+    /// bytes and a signature of 3,405, each behind a three byte length. 5,415 bytes with the
+    /// key and 3,410 without.
+    #[test]
+    fn should_encode_the_p2pqkh_witnesses_of_a_composite_key() {
+        let carrying = AddressWitness::P2pqkh {
+            key_type: KeyType::ML_DSA_65_ECDSA_P384,
+            public_key: BinaryData::new(vec![0xAA; 2001]),
+            signature: BinaryData::new(vec![0xBB; 3405]),
+            store_public_key: true,
+        };
+        let encoded = bincode::encode_to_vec(&carrying, config::standard()).unwrap();
+        let mut expected = vec![2u8, 11, 251, 0xD1, 0x07];
+        expected.extend_from_slice(&[0xAA; 2001]);
+        expected.extend_from_slice(&[251, 0x4D, 0x0D]);
+        expected.extend_from_slice(&[0xBB; 3405]);
+        expected.push(1);
+        assert_eq!(encoded, expected);
+        assert_eq!(encoded.len(), 5415);
+
+        let stored = AddressWitness::P2pqkhStoredKey {
+            key_type: KeyType::ML_DSA_65_ECDSA_P384,
+            signature: BinaryData::new(vec![0xBB; 3405]),
+        };
+        let encoded_stored = bincode::encode_to_vec(&stored, config::standard()).unwrap();
+        let mut expected = vec![3u8, 11, 251, 0x4D, 0x0D];
+        expected.extend_from_slice(&[0xBB; 3405]);
+        assert_eq!(encoded_stored, expected);
+        assert_eq!(encoded_stored.len(), 3410);
+
+        for (witness, encoded) in [(carrying, encoded), (stored, encoded_stored)] {
+            let (decoded, read): (AddressWitness, usize) =
+                bincode::decode_from_slice_untrusted(&encoded, config::standard()).unwrap();
+            assert_eq!(read, encoded.len());
+            assert_eq!(decoded, witness);
+            assert_eq!(
+                witness.post_quantum_signing_key_types(),
+                [KeyType::ML_DSA_65_ECDSA_P384]
+            );
+            assert_eq!(
+                witness.p2pqkh_key_type(),
+                Some(KeyType::ML_DSA_65_ECDSA_P384)
+            );
+        }
+    }
+
+    /// The builders of a witness take the 80 byte private key of a composite key, and make the
+    /// witnesses its address verifies in each form.
+    #[test]
+    fn should_build_the_p2pqkh_witnesses_of_a_composite_key_from_its_80_byte_private_key() {
+        let private_key = [7u8; 80];
+        let key_type = KeyType::ML_DSA_65_ECDSA_P384;
+        let public_key = AddressPublicKey::from_private_key(key_type, &private_key)
+            .expect("expected a public key");
+        for store_public_key in [false, true] {
+            let witness = AddressWitness::p2pqkh_from_private_key(
+                key_type,
+                &private_key,
+                b"signable",
+                store_public_key,
+            )
+            .expect("expected a witness");
+            let AddressWitness::P2pqkh {
+                key_type: named,
+                public_key: carried,
+                signature,
+                store_public_key: asks,
+            } = &witness
+            else {
+                panic!("expected a witness that carries the public key");
+            };
+            assert_eq!(*named, key_type);
+            assert_eq!(carried, public_key.data());
+            assert_eq!(*asks, store_public_key);
+            public_key
+                .verify_witness_signature(
+                    witness.p2pqkh_form().expect("expected a form"),
+                    b"signable",
+                    signature.as_slice(),
+                )
+                .expect("expected the witness to verify");
+            assert_eq!(
+                witness.public_key_to_store(),
+                store_public_key.then(|| public_key.clone())
+            );
+        }
+        let witness =
+            AddressWitness::p2pqkh_stored_key_from_private_key(key_type, &private_key, b"signable")
+                .expect("expected a witness");
+        let AddressWitness::P2pqkhStoredKey { signature, .. } = &witness else {
+            panic!("expected a witness that leaves the public key out");
+        };
+        public_key
+            .verify_witness_signature(
+                P2pqkhWitnessForm::UsesStoredPublicKey,
+                b"signable",
+                signature.as_slice(),
+            )
+            .expect("expected the witness to verify");
+
+        // A private key of the size of the other key types is refused.
+        assert!(matches!(
+            AddressWitness::p2pqkh_from_private_key(key_type, &[7; 32], b"signable", false),
+            Err(ProtocolError::PrivateKeyWrongSizeError {
+                expected: 80,
+                got: 32
+            })
+        ));
     }
 
     #[test]

@@ -13,6 +13,7 @@ use dpp::identity::IdentityPublicKey;
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::ProtocolError;
+use std::future::ready;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dpp::identity::signer::Signer;
@@ -22,7 +23,7 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
 use crate::error::{as_identity_revision_invalid, PlatformWalletError};
 
-use super::signing_key::signing_key_unavailable;
+use super::signing_key::{reports_key_unavailable, signing_key_unavailable, SigningAttempts};
 use super::*;
 use crate::wallet::identity::crypto::takes_a_derivation_breadcrumb;
 use dash_sdk::platform::transition::update_identity::{
@@ -175,13 +176,18 @@ impl IdentityWallet {
         let transition_revision = update_revision(identity_id, identity.revision())?;
         identity.set_revision(transition_revision);
 
-        let master_key_id = update_signing_key(&identity, signer)?
-            .map(|key| key.id())
-            .ok_or_else(|| {
-                PlatformWalletError::InvalidIdentityData(
-                    "No signable master key found on identity".to_string(),
-                )
-            })?;
+        // A missing master key is refused here, before a nonce is read.
+        let signer = &SigningAttempts::new(signer);
+        let select_master_key = || -> Result<IdentityPublicKey, PlatformWalletError> {
+            update_signing_key(&identity, signer)?
+                .cloned()
+                .ok_or_else(|| {
+                    PlatformWalletError::InvalidIdentityData(
+                        "No signable master key found on identity".to_string(),
+                    )
+                })
+        };
+        let first_master_key = select_master_key()?;
 
         let identity_nonce = self
             .sdk
@@ -198,24 +204,49 @@ impl IdentityWallet {
         let added_keys_for_local_apply = add_public_keys.clone();
         let disabled_ids_for_local_apply = disable_public_keys.clone();
 
-        let state_transition = IdentityUpdateTransition::try_from_identity_with_signer(
+        // A master key the signer reports unavailable when asked to sign is
+        // passed over and the next eligible one signs the same update, under
+        // the same nonce: nothing is sent until the transition is signed. A
+        // key the update adds signs too, and its failure ends the update.
+        let (identity, add_public_keys, disable_public_keys, select_master_key) = (
             &identity,
-            &master_key_id,
-            add_public_keys,
-            disable_public_keys,
-            identity_nonce,
-            user_fee_increase,
-            &SignerRef(signer),
-            self.sdk.version(),
-            None,
-        )
-        .await
-        .map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to create identity update transition: {}",
-                e
-            ))
-        })?;
+            &add_public_keys,
+            &disable_public_keys,
+            &select_master_key,
+        );
+        let state_transition = signer
+            .sign_with_a_usable_key_after(
+                first_master_key,
+                || ready(select_master_key()),
+                |master_key| async move {
+                    IdentityUpdateTransition::try_from_identity_with_signer(
+                        identity,
+                        &master_key.id(),
+                        add_public_keys.clone(),
+                        disable_public_keys.clone(),
+                        identity_nonce,
+                        user_fee_increase,
+                        &SignerRef(signer),
+                        self.sdk.version(),
+                        None,
+                    )
+                    .await
+                    .map_err(|e| {
+                        // The signer's key-unavailable report stays typed, so the
+                        // FFI boundary restores code 31; any other failure to build
+                        // the transition is stringified.
+                        if reports_key_unavailable(&e) {
+                            PlatformWalletError::Sdk(e.into())
+                        } else {
+                            PlatformWalletError::InvalidIdentityData(format!(
+                                "Failed to create identity update transition: {}",
+                                e
+                            ))
+                        }
+                    })
+                },
+            )
+            .await?;
 
         if let Err(e) = state_transition
             .broadcast_and_wait::<StateTransitionProofResult>(&self.sdk, settings)
@@ -791,9 +822,10 @@ mod update_identity_tests {
         }
     }
 
-    /// The wallet derives no ECDSA_P384 or ML_DSA_65_ECDSA_P384 key, so one an update added came
-    /// from outside the wallet and is stored without a derivation breadcrumb, while an
-    /// ECDSA_SECP256K1 key keeps its slot.
+    /// The wallet derives an ECDSA_P384 key in the P-384 tree and an ML_DSA_65_ECDSA_P384 key in
+    /// the hardened tree, not on the ECDSA identity path, the only one an added key takes its
+    /// slot's breadcrumb on by its type alone. So one an update added is stored without a
+    /// derivation breadcrumb, while an ECDSA_SECP256K1 key keeps its slot.
     #[test]
     fn should_give_an_ecdsa_p384_key_no_derivation_breadcrumb() {
         assert!(!takes_a_derivation_breadcrumb(KeyType::ECDSA_P384));
@@ -865,12 +897,13 @@ mod update_identity_tests {
         }
     }
 
-    /// The wallet derives no ML-KEM key, so one an update added came from
-    /// outside the wallet: it is stored without a derivation breadcrumb,
-    /// whether the cache is behind the update or already holds it, and
-    /// again when a later update disables it. A host that found a wallet
-    /// slot with the key would derive that slot's ECDSA key and keep it
-    /// under the ML-KEM key's name.
+    /// The wallet derives an ML-KEM key in the hardened tree, and nothing here
+    /// checks an added key's bytes against the key it derives at the slot, so
+    /// one an update added is stored without a derivation breadcrumb, whether
+    /// the cache is behind the update or already holds it, and again when a
+    /// later update disables it. A host that re-derives a breadcrumb on the
+    /// ECDSA identity path would otherwise keep that slot's ECDSA key under
+    /// the ML-KEM key's name.
     #[tokio::test]
     async fn should_store_an_ml_kem_key_without_a_derivation_breadcrumb() {
         let identity_id = Identifier::default();

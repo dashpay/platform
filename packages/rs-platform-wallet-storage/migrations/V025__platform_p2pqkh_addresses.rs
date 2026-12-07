@@ -7,14 +7,14 @@
 //!
 //! Every level of that path is hardened, so no extended public key derives
 //! such an address: it takes key material a stored wallet does not hold.
-//! The row is therefore what lets the wallet show the address and sync its
-//! balance. The address is kept even when it holds nothing: without the row
+//! The row is therefore what lets the wallet show the address and record
+//! its balance. The address is kept even when it holds nothing: without the row
 //! it could not be derived again until the wallet is unlocked.
 //!
 //! `balance`, `nonce` and `as_of_height` are what Platform is proven to hold
 //! for the address, as in `platform_addresses`. All three are NULL until a
 //! proof has spoken for the address, which is how a load tells an address
-//! that was never synced from one proven to hold nothing.
+//! no proof has spoken for from one proven to hold nothing.
 //!
 //! `used` says the address is known to have held credits at some time. It is
 //! only ever set: an address that was paid and then emptied reads, in the
