@@ -6,10 +6,10 @@ use async_trait::async_trait;
 use dpp::balances::credits::{BlockAwareCreditOperation, CreditOperation};
 
 use super::{
-    apply_block_changes, ask_for_another_scan_after_an_unresolved_one, catch_up_start,
-    needs_full_scan, note_addresses_seen_used, record_scan_outcome, seed_base_balances,
-    AddressFunds, AddressIndex, AddressProvider, AddressSyncConfig, AddressSyncResult, BalanceOp,
-    PlatformAddress,
+    apply_block_changes, ask_for_another_scan_after_an_unresolved_one,
+    carries_a_balance_past_the_scan, catch_up_start, needs_full_scan, note_addresses_seen_used,
+    record_scan_outcome, seed_base_balances, AddressFunds, AddressIndex, AddressProvider,
+    AddressSyncConfig, AddressSyncResult, BalanceOp, PlatformAddress,
 };
 
 type Key = (u32, PlatformAddress);
@@ -199,6 +199,22 @@ fn should_reach_back_to_the_balance_an_unresolved_address_carries() {
 
     assert_eq!(catch_up_start(&result, 100, 80), (70, 0));
     assert_eq!(catch_up_start(&result, 100, 60), (70, 60));
+}
+
+/// A pass whose scan left an address unresolved that carries a balance cannot do without its
+/// catch-up: its balances would be current as of different heights.
+#[test]
+fn should_need_the_catch_up_when_an_unresolved_address_carries_a_balance() {
+    let mut result = Result::new();
+    result.scanned = true;
+    result.found.insert(key(1), funds(5, 100));
+    assert!(!carries_a_balance_past_the_scan(&result));
+    // Unresolved without a balance: nothing is handed out for it.
+    result.unresolved.insert(key(3));
+    assert!(!carries_a_balance_past_the_scan(&result));
+    result.found.insert(key(2), funds(40, 70));
+    result.unresolved.insert(key(2));
+    assert!(carries_a_balance_past_the_scan(&result));
 }
 
 /// An address the scan left unresolved, for which the provider handed in no balance, gets no

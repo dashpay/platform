@@ -436,6 +436,7 @@ pub async fn sync_address_balances<P: AddressProvider>(
         &key_to_tag,
         catch_up_from,
         last_known_recent_block,
+        carries_a_balance_past_the_scan(&result),
         provider,
         &mut result,
         config.request_settings,
@@ -608,6 +609,23 @@ fn catch_up_start<Tag: Ord, Address: Ord>(
     (start_height, last_known_recent_block)
 }
 
+/// Whether the pass holds, for an address its scan left unresolved, a balance
+/// the provider handed in.
+///
+/// Such a pass needs its catch-up. Without it the balances it hands out are
+/// current as of different heights, the scan's checkpoint for most and an
+/// older one for that address, and a caller that keeps one sync height for
+/// all of them has none that is right for both: the next pass would skip
+/// changes for the one or count them twice for the others.
+fn carries_a_balance_past_the_scan<Tag: Ord, Address: Ord>(
+    result: &AddressSyncResult<Tag, Address>,
+) -> bool {
+    result
+        .unresolved
+        .iter()
+        .any(|key| result.found.contains_key(key))
+}
+
 /// Whether the scan left `key` unresolved and the pass holds no balance for
 /// it: the provider handed none in. Nothing is known of what such an address
 /// held, and a balance change says how a balance moved, not what it was, so
@@ -670,11 +688,17 @@ fn note_addresses_seen_used<Tag: Copy + Ord, Address: Copy + Ord>(
 ///
 /// Updates `result.found` with new balance values and sets `result.new_sync_height`
 /// and `result.last_known_recent_block`.
+///
+/// A failure of the first query is not an error unless `must_run`: the pass
+/// then ends with its balances as they stood and its sync height at
+/// `start_height`.
+#[allow(clippy::too_many_arguments)]
 async fn incremental_catch_up<P: AddressProvider>(
     sdk: &Sdk,
     key_to_tag: &HashMap<Vec<u8>, (P::Tag, P::Address)>,
     start_height: u64,
     last_known_recent_block: u64,
+    must_run: bool,
     provider: &mut P,
     result: &mut AddressSyncResult<P::Tag, P::Address>,
     settings: RequestSettings,
@@ -719,6 +743,9 @@ async fn incremental_catch_up<P: AddressProvider>(
         .await
         {
             Ok(result) => result,
+            // The pass cannot do without its catch-up: see
+            // `carries_a_balance_past_the_scan`.
+            Err(e) if must_run => return Err(e),
             Err(e) => {
                 // First query failed — server may not support incremental
                 // RPCs or may not have data for this height. Treat as
