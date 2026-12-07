@@ -1888,12 +1888,12 @@ mod tests {
             special_transaction_payload: None,
         };
         let out_point = OutPoint::new(transaction.txid(), 0);
-        let proof = (status != AssetLockStatus::Built).then(|| {
-            AssetLockProof::Chain(ChainAssetLockProof {
+        let proof = (status != AssetLockStatus::Built).then_some(AssetLockProof::Chain(
+            ChainAssetLockProof {
                 core_chain_locked_height: 42,
                 out_point,
-            })
-        });
+            },
+        ));
         wallet
             .wallet_manager()
             .write()
