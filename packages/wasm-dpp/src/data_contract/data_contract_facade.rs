@@ -92,19 +92,22 @@ impl DataContractFacadeWasm {
         };
 
         // rs-dpp's facade hands `skip_validation` to the factory's `full_validation`
-        // parameter, and without validation the factory parses with serde at the
-        // process-current version: a pre-existing quirk this binding does not change
+        // parameter, so the factory reads the flag the other way round (#6628): without
+        // `skipValidation` it builds the contract with serde at the process-current version,
+        // which is the latest (wasm-dpp never sets one), and with it at the facade's. The
+        // contract is recorded at the version that built it; this changes with #6628.
+        let built_at = if skip_validation {
+            self.platform_version
+        } else {
+            PlatformVersion::latest()
+        };
+
         self.facade
             .create_from_object(
                 js_raw_data_contract.with_serde_to_platform_value()?,
                 skip_validation,
             )
-            .map(|data_contract| {
-                // rs-dpp's factory builds the object at the latest version unless
-                // `skipValidation` is set (#6628). The latest version writes any contract
-                // whole, so the contract is recorded at it
-                DataContractWasm::from_data_contract(data_contract, PlatformVersion::latest())
-            })
+            .map(|data_contract| DataContractWasm::from_data_contract(data_contract, built_at))
             .map_err(from_protocol_error)
     }
 

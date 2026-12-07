@@ -84,6 +84,30 @@ describe('DataContractFacade', () => {
         sizedIntegerTypes: true,
       });
     });
+
+    it('should write a contract created from a plain object with "skipValidation" at the protocol version of the facade', async () => {
+      // With "skipValidation" the object is built at the facade's version, which at
+      // protocol version 1 reads format version 0 only: `toObject` writes format version 1
+      const rawFormatVersion0 = {
+        $formatVersion: '0',
+        id: rawDataContract.id,
+        version: 1,
+        ownerId: rawDataContract.ownerId,
+        documentSchemas: rawDataContract.documentSchemas,
+      };
+
+      const result = await dpp.dataContract.createFromObject(
+        rawFormatVersion0,
+        { skipValidation: true },
+      );
+
+      // The bytes open with the format version: 0 at protocol version 1, 1 at the latest
+      expect(result.toBuffer()[0]).to.equal(0);
+
+      const restored = await dpp.dataContract.createFromBuffer(result.toBuffer());
+
+      expect(restored.toObject()).to.deep.equal(result.toObject());
+    });
   });
 
   describe('createFromBuffer', () => {
