@@ -1439,7 +1439,7 @@ mod signing_tests {
     }
 
     /// The fetched contract has no token at the minted position: the wallet finds that out
-    /// after the key check passed, still before anything is built, signed or sent.
+    /// before the key check latches the witness, so nothing is built, signed or sent.
     #[tokio::test]
     async fn should_report_a_managed_mint_at_an_unknown_position_as_not_sent() {
         use crate::error::PaymentDelivery;
