@@ -177,26 +177,13 @@ impl PersistenceCapabilities {
     /// accepted as the wallet's own recipient of a funding.
     pub const PLATFORM_P2PQKH_ADDRESSES: Self = Self(1 << 17);
 
-    /// A stored `PlatformAddressChangeSet` whose `reset` is set is durably
-    /// applied, before the rest of that changeset: the wallet's stored
-    /// `P2pkh` balances and its sync watermark are dropped, and the proven
-    /// state of each of its stored `P2pqkh` addresses, while those
-    /// addresses and their used markers stay.
-    ///
-    /// The wallet asks only a backend that declares this bit to store a
-    /// reset. On any other, resetting the platform address state clears
-    /// what the wallet holds in memory and nothing else, and the host
-    /// clears its own rows (as before this bit existed). On the FFI surface
-    /// no callback carries a reset, so the bit is never honoured there.
-    pub const PLATFORM_ADDRESS_RESET: Self = Self(1 << 18);
-
     /// Index of the highest bit declared above. It lives here, beside the
     /// constants, so adding a bit and bumping this is one edit in one place
     /// — and `every_declared_bit_has_a_stable_name` walks up to it, so a new
     /// bit that never reaches `KNOWN` fails a test instead of gating
     /// behaviour invisibly. The same test asserts nothing above it is named,
     /// which is what catches a bit added without bumping this.
-    const HIGHEST_DECLARED_BIT: u32 = 18;
+    const HIGHEST_DECLARED_BIT: u32 = 17;
 
     /// Capabilities required before exporting and funding an invitation voucher.
     pub const INVITATION_CREATION: Self = Self(
@@ -324,10 +311,6 @@ impl PersistenceCapabilities {
                 PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES,
                 "platform_p2pqkh_addresses",
             ),
-            (
-                PersistenceCapabilities::PLATFORM_ADDRESS_RESET,
-                "platform_address_reset",
-            ),
         ];
 
         KNOWN
@@ -345,7 +328,7 @@ impl PersistenceCapabilities {
 /// failure the test exists to catch. Written as a module-level `const _` so
 /// it is evaluated in every build, test or not.
 const _: () = assert!(
-    PersistenceCapabilities::PLATFORM_ADDRESS_RESET.bits()
+    PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES.bits()
         == 1u64 << PersistenceCapabilities::HIGHEST_DECLARED_BIT,
     "HIGHEST_DECLARED_BIT must name the highest declared capability bit"
 );
@@ -389,10 +372,6 @@ mod tests {
         assert_eq!(
             PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES.bits(),
             0x20000
-        );
-        assert_eq!(
-            PersistenceCapabilities::PLATFORM_ADDRESS_RESET.bits(),
-            0x40000
         );
         assert_eq!(PersistenceCapabilities::WALLET_DRAIN.bits(), 0x2285);
         assert_eq!(

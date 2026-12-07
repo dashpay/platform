@@ -396,15 +396,6 @@ fn should_declare_that_it_stores_p2pqkh_addresses() {
         .contains(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES));
 }
 
-/// It applies a platform address reset, so the wallet asks it to store one.
-#[test]
-fn should_declare_that_it_applies_a_platform_address_reset() {
-    let (persister, _tmp, _path) = fresh_persister();
-    assert!(persister
-        .persistence_capabilities()
-        .contains(PersistenceCapabilities::PLATFORM_ADDRESS_RESET));
-}
-
 /// Deleting the wallet deletes its addresses.
 #[test]
 fn should_delete_the_addresses_with_their_wallet() {
@@ -472,71 +463,114 @@ fn store_addresses(
         .expect("store");
 }
 
-/// The `P2pkh` balances stored for `wallet_id`, as address index and balance.
-fn stored_p2pkh_balances(persister: &SqlitePersister, wallet_id: &WalletId) -> Vec<(u32, u64)> {
-    list_per_wallet(&persister.lock_conn_for_test(), wallet_id)
+/// A wallet's platform address state as a sync and a proof leave it: two
+/// `P2pkh` balances, a sync watermark, a `P2pqkh` address no proof has
+/// spoken for and one that is funded and used.
+fn synced_state(wallet_id: WalletId) -> PlatformAddressChangeSet {
+    PlatformAddressChangeSet {
+        addresses: vec![
+            p2pkh_entry(wallet_id, 0, 0x01, funds(500, 1, 900)),
+            p2pkh_entry(wallet_id, 1, 0x02, funds(40, 0, 900)),
+        ],
+        p2pqkh_addresses: vec![
+            entry(wallet_id, branch(), 0, 0x10, None),
+            used(entry(
+                wallet_id,
+                branch(),
+                1,
+                0x11,
+                Some(funds(700, 2, 900)),
+            )),
+        ],
+        sync_height: Some(900),
+        sync_timestamp: Some(1_700_000_000),
+        last_known_recent_block: Some(890),
+    }
+}
+
+/// Everything on disk of `wallet_id`'s platform address state: the `P2pkh`
+/// balances by address index, the sync watermark, and each `P2pqkh`
+/// address's balance and used marker by address index.
+type StoredState = (
+    Vec<(u32, u64)>,
+    Option<(i64, i64, i64)>,
+    Vec<(u32, Option<u64>, bool)>,
+);
+
+fn stored_state(persister: &SqlitePersister, wallet_id: &WalletId) -> StoredState {
+    let conn = persister.lock_conn_for_test();
+    let balances = list_per_wallet(&conn, wallet_id)
         .expect("rows")
         .into_iter()
         .map(|row| (row.address_index, row.funds.balance))
-        .collect()
-}
-
-/// The sync watermark stored for `wallet_id`: height, timestamp and recent block.
-fn stored_watermark(persister: &SqlitePersister, wallet_id: &WalletId) -> Option<(i64, i64, i64)> {
-    persister
-        .lock_conn_for_test()
+        .collect();
+    let watermark = conn
         .query_row(
             "SELECT sync_height, sync_timestamp, last_known_recent_block \
              FROM platform_address_sync WHERE wallet_id = ?1",
             [wallet_id.as_slice()],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
-        .ok()
+        .ok();
+    let mut statement = conn
+        .prepare(
+            "SELECT address_index, balance, used FROM platform_p2pqkh_addresses \
+             WHERE wallet_id = ?1 ORDER BY address_index",
+        )
+        .expect("prepare");
+    let p2pqkh = statement
+        .query_map([wallet_id.as_slice()], |row| {
+            let balance: Option<i64> = row.get(1)?;
+            Ok((
+                row.get::<_, u32>(0)?,
+                balance.map(|balance| balance as u64),
+                row.get::<_, bool>(2)?,
+            ))
+        })
+        .expect("query")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("rows");
+    (balances, watermark, p2pqkh)
 }
 
-/// A reset reaches the store: a wallet opened again after it does not come back with the
-/// balances and the watermark the reset dropped. The `P2pkh` balance rows and the watermark
-/// go, each `P2pqkh` address loses its proven state and keeps its row and its used marker,
-/// and another wallet's rows are left alone.
+/// The state [`synced_state`] leaves on disk.
+fn synced_on_disk() -> StoredState {
+    (
+        vec![(0, 500), (1, 40)],
+        Some((900, 1_700_000_000, 890)),
+        vec![(0, None, false), (1, Some(700), true)],
+    )
+}
+
+/// The state a reset leaves on disk after [`synced_state`]: no `P2pkh`
+/// balance, no watermark, and the `P2pqkh` rows with their used markers
+/// and no proven state.
+fn reset_on_disk() -> StoredState {
+    (vec![], None, vec![(0, None, false), (1, None, true)])
+}
+
+/// The store-side reset drops a wallet's `P2pkh` balance rows and its sync
+/// watermark, and the proven state of each of its `P2pqkh` addresses, and
+/// keeps those addresses with their used markers. Another wallet's rows are
+/// left alone. A wallet opened again after it does not come back with what
+/// the reset dropped.
 #[test]
-fn should_drop_a_wallets_stored_balances_and_watermark_on_a_reset() {
+fn should_drop_a_wallets_stored_platform_address_state_on_a_reset() {
     let (persister, _tmp, path) = fresh_persister();
     let (w, other) = (wid(0xC1), wid(0xC2));
     for wallet in [w, other] {
         ensure_wallet_meta(&persister, &wallet);
-        store_addresses(
-            &persister,
-            wallet,
-            PlatformAddressChangeSet {
-                addresses: vec![
-                    p2pkh_entry(wallet, 0, 0x01, funds(500, 1, 900)),
-                    p2pkh_entry(wallet, 1, 0x02, funds(40, 0, 900)),
-                ],
-                p2pqkh_addresses: vec![
-                    entry(wallet, branch(), 0, 0x10, None),
-                    used(entry(wallet, branch(), 1, 0x11, Some(funds(700, 2, 900)))),
-                ],
-                sync_height: Some(900),
-                sync_timestamp: Some(1_700_000_000),
-                last_known_recent_block: Some(890),
-                ..Default::default()
-            },
-        );
+        store_addresses(&persister, wallet, synced_state(wallet));
     }
 
-    store_addresses(
-        &persister,
-        w,
-        PlatformAddressChangeSet {
-            reset: true,
-            ..Default::default()
-        },
-    );
+    persister
+        .reset_platform_address_state(w)
+        .expect("the reset commits");
     drop(persister);
 
     let reopened = SqlitePersister::open(SqlitePersisterConfig::new(&path)).expect("reopen");
-    assert!(stored_p2pkh_balances(&reopened, &w).is_empty());
-    assert_eq!(stored_watermark(&reopened, &w), None);
+    assert_eq!(stored_state(&reopened, &w), reset_on_disk());
+    assert_eq!(stored_state(&reopened, &other), synced_on_disk());
     let state = reopened
         .load()
         .expect("load")
@@ -551,100 +585,158 @@ fn should_drop_a_wallets_stored_balances_and_watermark_on_a_reset() {
         ),
         (0, 0, 0)
     );
-    assert_eq!(
-        state.p2pqkh.records().collect::<Vec<_>>(),
-        vec![
-            P2pqkhAddressRecord {
-                slot: branch().slot(0),
-                hash: [0x10; 32],
-                funds: None,
-                used: false,
-            },
-            P2pqkhAddressRecord {
-                slot: branch().slot(1),
-                hash: [0x11; 32],
-                funds: None,
-                used: true,
-            },
-        ]
-    );
-
-    assert_eq!(
-        stored_p2pkh_balances(&reopened, &other),
-        vec![(0, 500), (1, 40)]
-    );
-    assert_eq!(
-        stored_watermark(&reopened, &other),
-        Some((900, 1_700_000_000, 890))
-    );
+    assert!(state.p2pqkh.records().all(|record| record.funds.is_none()));
     assert_eq!(loaded_book(&reopened, &other).balance().proven, 700);
 }
 
-/// What a changeset carries beside its reset is from after it, and is stored: the reset is
-/// applied first. So is what the wallet stores after a reset, at heights below the ones the
-/// reset dropped, as on a chain that was started again. The same rows come out whether each
-/// store is written at once or the three are merged in the write buffer and written as one.
+/// What is buffered for the wallet when the reset is asked for is from
+/// before it. The reset commits it first, so it is under the reset and
+/// cannot be written after it by a later flush; and what the wallet stores
+/// after the reset, at heights below the ones it dropped (a chain started
+/// again), stays.
 #[test]
-fn should_store_what_follows_a_reset_at_lower_heights() {
-    for mode in [FlushMode::Immediate, FlushMode::Manual] {
-        let (persister, _tmp, path) = fresh_persister_with_mode(mode);
-        let w = wid(0xC3);
-        ensure_wallet_meta(&persister, &w);
-        store_addresses(
-            &persister,
-            w,
-            PlatformAddressChangeSet {
-                addresses: vec![p2pkh_entry(w, 0, 0x01, funds(500, 1, 900))],
-                p2pqkh_addresses: vec![used(entry(w, branch(), 0, 0x10, Some(funds(700, 2, 900))))],
-                sync_height: Some(900),
-                sync_timestamp: Some(1_700_000_000),
-                last_known_recent_block: Some(890),
-                ..Default::default()
-            },
-        );
+fn should_put_buffered_writes_under_the_reset_and_keep_later_ones() {
+    let (persister, _tmp, path) = fresh_persister_with_mode(FlushMode::Manual);
+    let w = wid(0xC3);
+    ensure_wallet_meta(&persister, &w);
+    store_addresses(&persister, w, synced_state(w));
+    assert!(
+        persister.buffer_has_changeset_for_test(&w),
+        "not flushed yet"
+    );
 
-        store_addresses(
-            &persister,
-            w,
-            PlatformAddressChangeSet {
-                reset: true,
-                addresses: vec![p2pkh_entry(w, 1, 0x02, funds(9, 0, 20))],
-                sync_height: Some(20),
-                ..Default::default()
-            },
-        );
-        store_addresses(
-            &persister,
-            w,
-            PlatformAddressChangeSet {
-                p2pqkh_addresses: vec![entry(w, branch(), 0, 0x10, Some(funds(3, 0, 25)))],
-                sync_timestamp: Some(1_600_000_000),
-                ..Default::default()
-            },
-        );
-        persister.flush(w).expect("flush");
-        drop(persister);
+    persister
+        .reset_platform_address_state(w)
+        .expect("the reset commits");
+    assert!(!persister.buffer_has_changeset_for_test(&w));
+    assert_eq!(stored_state(&persister, &w), reset_on_disk());
 
-        let reopened = SqlitePersister::open(SqlitePersisterConfig::new(&path)).expect("reopen");
-        assert_eq!(
-            stored_p2pkh_balances(&reopened, &w),
+    store_addresses(
+        &persister,
+        w,
+        PlatformAddressChangeSet {
+            addresses: vec![p2pkh_entry(w, 1, 0x02, funds(9, 0, 20))],
+            p2pqkh_addresses: vec![entry(w, branch(), 0, 0x10, Some(funds(3, 0, 25)))],
+            sync_height: Some(20),
+            ..Default::default()
+        },
+    );
+    persister.flush(w).expect("flush");
+    drop(persister);
+
+    let reopened = SqlitePersister::open(SqlitePersisterConfig::new(&path)).expect("reopen");
+    assert_eq!(
+        stored_state(&reopened, &w),
+        (
             vec![(1, 9)],
-            "{mode:?}"
-        );
-        assert_eq!(
-            stored_watermark(&reopened, &w),
-            Some((20, 1_600_000_000, 0)),
-            "{mode:?}"
-        );
-        assert_eq!(
-            loaded_book(&reopened, &w).records().collect::<Vec<_>>(),
-            vec![P2pqkhAddressRecord {
-                slot: branch().slot(0),
-                hash: [0x10; 32],
-                funds: Some(funds(3, 0, 25)),
-                used: true,
-            }],
-            "{mode:?}"
-        );
-    }
+            Some((20, 0, 0)),
+            vec![(0, Some(3), false), (1, None, true)]
+        )
+    );
+}
+
+/// First failure point: the buffered writes cannot be committed. The reset
+/// is not attempted. The disk is as it was, and what stays buffered is the
+/// earlier write and nothing of a reset: a later flush writes that write
+/// and no reset follows it.
+#[test]
+fn should_change_nothing_when_the_buffered_writes_cannot_be_committed() {
+    let transient = || {
+        WalletStorageError::Sqlite(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: rusqlite::ErrorCode::DatabaseBusy,
+                extended_code: rusqlite::ffi::SQLITE_BUSY,
+            },
+            Some("database is busy".into()),
+        ))
+    };
+    let fatal = || WalletStorageError::IntegrityCheckFailed {
+        report: "simulated fatal".into(),
+    };
+    let later_write = |w| PlatformAddressChangeSet {
+        addresses: vec![p2pkh_entry(w, 2, 0x03, funds(77, 0, 950))],
+        sync_height: Some(950),
+        ..Default::default()
+    };
+
+    // A failure that can pass keeps the write buffered.
+    let (persister, _tmp, _path) = fresh_persister_with_mode(FlushMode::Manual);
+    let w = wid(0xC4);
+    ensure_wallet_meta(&persister, &w);
+    store_addresses(&persister, w, synced_state(w));
+    persister.flush(w).expect("flush");
+    store_addresses(&persister, w, later_write(w));
+    persister.force_next_flush_to_fail(transient());
+
+    persister
+        .reset_platform_address_state(w)
+        .expect_err("the buffered write could not be committed");
+    assert_eq!(stored_state(&persister, &w), synced_on_disk());
+    assert!(persister.buffer_has_changeset_for_test(&w));
+    // The buffered write lands as it would have without the attempt, and
+    // no reset comes with it.
+    persister.flush(w).expect("flush");
+    assert_eq!(
+        stored_state(&persister, &w),
+        (
+            vec![(0, 500), (1, 40), (2, 77)],
+            Some((950, 1_700_000_000, 890)),
+            vec![(0, None, false), (1, Some(700), true)]
+        )
+    );
+    // Asked again, the reset commits.
+    persister
+        .reset_platform_address_state(w)
+        .expect("the reset commits");
+    assert_eq!(stored_state(&persister, &w), reset_on_disk());
+
+    // A failure for good drops the buffered write, as a flush does.
+    let (persister, _tmp, _path) = fresh_persister_with_mode(FlushMode::Manual);
+    ensure_wallet_meta(&persister, &w);
+    store_addresses(&persister, w, synced_state(w));
+    persister.flush(w).expect("flush");
+    store_addresses(&persister, w, later_write(w));
+    persister.force_next_flush_to_fail(fatal());
+
+    persister
+        .reset_platform_address_state(w)
+        .expect_err("the buffered write could not be committed");
+    assert_eq!(stored_state(&persister, &w), synced_on_disk());
+    assert!(!persister.buffer_has_changeset_for_test(&w));
+}
+
+/// Second failure point: the reset's own transaction fails, here on its
+/// last statement, after the first two ran. The transaction is rolled back:
+/// every row is as it was, and nothing is left buffered that a later flush
+/// could write. Asked again once the cause is gone, the reset commits.
+#[test]
+fn should_change_nothing_when_the_reset_transaction_fails() {
+    let (persister, _tmp, _path) = fresh_persister();
+    let w = wid(0xC5);
+    ensure_wallet_meta(&persister, &w);
+    store_addresses(&persister, w, synced_state(w));
+    persister
+        .lock_conn_for_test()
+        .execute_batch(
+            "CREATE TRIGGER refuse_the_reset BEFORE UPDATE ON platform_p2pqkh_addresses \
+             BEGIN SELECT RAISE(ABORT, 'the reset is refused'); END;",
+        )
+        .expect("trigger");
+
+    persister
+        .reset_platform_address_state(w)
+        .expect_err("the last statement fails");
+    assert_eq!(stored_state(&persister, &w), synced_on_disk());
+    assert!(!persister.buffer_has_changeset_for_test(&w));
+    persister.flush(w).expect("nothing to flush");
+    assert_eq!(stored_state(&persister, &w), synced_on_disk());
+
+    persister
+        .lock_conn_for_test()
+        .execute_batch("DROP TRIGGER refuse_the_reset;")
+        .expect("drop trigger");
+    persister
+        .reset_platform_address_state(w)
+        .expect("the reset commits");
+    assert_eq!(stored_state(&persister, &w), reset_on_disk());
 }

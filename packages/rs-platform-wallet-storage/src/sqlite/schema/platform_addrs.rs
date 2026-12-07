@@ -27,9 +27,6 @@ pub fn apply(
     wallet_id: &WalletId,
     cs: &PlatformAddressChangeSet,
 ) -> Result<(), WalletStorageError> {
-    if cs.reset {
-        reset(tx, wallet_id)?;
-    }
     if !cs.addresses.is_empty() {
         let mut stmt = tx.prepare_cached(
             "INSERT INTO platform_addresses \
@@ -112,14 +109,14 @@ pub fn apply(
     Ok(())
 }
 
-/// Drop what the store holds of `wallet_id`'s platform address state
-/// ([`PlatformAddressChangeSet::reset`]): its `P2pkh` balance rows, its sync
-/// watermark, and the proven state of each of its `P2pqkh` addresses.
+/// Drop what the store holds of `wallet_id`'s platform address state: its
+/// `P2pkh` balance rows, its sync watermark, and the proven state of each of
+/// its `P2pqkh` addresses.
 ///
 /// The `P2pqkh` rows stay, with their used markers: a stored wallet holds
 /// nothing that derives such an address again, and the three columns going
 /// back to NULL is how a load reads an address no proof has spoken for.
-fn reset(tx: &Transaction<'_>, wallet_id: &WalletId) -> Result<(), WalletStorageError> {
+pub fn reset(tx: &Transaction<'_>, wallet_id: &WalletId) -> Result<(), WalletStorageError> {
     tx.execute(
         "DELETE FROM platform_addresses WHERE wallet_id = ?1",
         params![wallet_id.as_slice()],
@@ -129,7 +126,9 @@ fn reset(tx: &Transaction<'_>, wallet_id: &WalletId) -> Result<(), WalletStorage
         params![wallet_id.as_slice()],
     )?;
     tx.execute(
-        "UPDATE platform_p2pqkh_addresses          SET balance = NULL, nonce = NULL, as_of_height = NULL          WHERE wallet_id = ?1",
+        "UPDATE platform_p2pqkh_addresses \
+         SET balance = NULL, nonce = NULL, as_of_height = NULL \
+         WHERE wallet_id = ?1",
         params![wallet_id.as_slice()],
     )?;
     Ok(())

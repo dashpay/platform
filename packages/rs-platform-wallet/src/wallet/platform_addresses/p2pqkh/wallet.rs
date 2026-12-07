@@ -276,9 +276,8 @@ impl PlatformAddressWallet {
             ..Default::default()
         };
         self.persister
-            .store_durably(self.with_owed_reset(changeset).into())
+            .store_durably(changeset.into())
             .map_err(|not_durable| self.persister.classify_not_durable(not_durable))?;
-        self.owed_reset_stored();
 
         let mut book = self.p2pqkh_book_mut();
         for record in &records {

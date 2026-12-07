@@ -801,6 +801,13 @@ impl WalletPersister {
         }
     }
 
+    /// Drop what the store holds of this wallet's platform address state,
+    /// whole or not at all
+    /// ([`PlatformWalletPersistence::reset_platform_address_state`]).
+    pub(crate) fn reset_platform_address_state(&self) -> Result<(), PersistenceError> {
+        self.inner.reset_platform_address_state(self.wallet_id)
+    }
+
     /// Flush this wallet's records, counted in the ledger of its id
     /// ([`FlushLedger::flush`]).
     pub(crate) fn flush(&self) -> Result<(), PersistenceError> {
@@ -1189,14 +1196,6 @@ impl WalletPersister {
     /// Feature-specific persistence contracts exposed by the backend.
     pub(crate) fn persistence_capabilities(&self) -> PersistenceCapabilities {
         self.inner.persistence_capabilities()
-    }
-
-    /// Whether the backend applies a platform address reset it is handed
-    /// ([`PersistenceCapabilities::PLATFORM_ADDRESS_RESET`]). Only such a
-    /// backend is asked to store one.
-    pub(crate) fn applies_platform_address_reset(&self) -> bool {
-        self.persistence_capabilities()
-            .contains(PersistenceCapabilities::PLATFORM_ADDRESS_RESET)
     }
 
     /// Whether the backend stores and restores the wallet's `P2pqkh` platform

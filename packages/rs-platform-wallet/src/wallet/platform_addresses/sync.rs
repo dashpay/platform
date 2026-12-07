@@ -188,9 +188,8 @@ impl PlatformAddressWallet {
         // commits its seed later also lands on disk later, and an older
         // diff can never overwrite a fresher row.
         if !cs.is_empty() {
-            match self.persister.store(self.with_owed_reset(cs).into()) {
-                Ok(()) => self.owed_reset_stored(),
-                Err(e) => tracing::error!("Failed to persist address sync changeset: {}", e),
+            if let Err(e) = self.persister.store(cs.into()) {
+                tracing::error!("Failed to persist address sync changeset: {}", e);
             }
         }
         drop(guard);

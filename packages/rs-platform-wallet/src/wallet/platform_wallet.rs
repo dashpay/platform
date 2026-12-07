@@ -4360,14 +4360,6 @@ impl PlatformWallet {
                 pa.last_known_recent_block,
             )
         });
-        // A reset comes before everything else the changeset carries.
-        if changeset
-            .platform_addresses
-            .as_ref()
-            .is_some_and(|pa| pa.reset)
-        {
-            self.platform.apply_reset().await;
-        }
         // The `P2pqkh` addresses live with the platform address wallet too.
         let p2pqkh_addresses = changeset
             .platform_addresses

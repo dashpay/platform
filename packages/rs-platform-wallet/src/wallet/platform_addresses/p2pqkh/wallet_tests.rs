@@ -38,17 +38,13 @@ const FIRST_ADDRESS: &str = "d95bdf5e780ea9607d2ca93bdeb74b348c2dd029117f45ae91e
 #[derive(Default)]
 struct RecordingPersister {
     p2pqkh: Mutex<Vec<P2pqkhAddressEntry>>,
-    /// How many stored changesets said the platform address state was reset.
-    resets: AtomicUsize,
+    /// How many times the wallet called `store` or `flush`, refused calls
+    /// included.
+    calls: AtomicUsize,
     refusing: AtomicBool,
     refusing_flushes: AtomicBool,
     /// Whether it declares that it stores `P2pqkh` addresses.
     forgets_p2pqkh_addresses: bool,
-    /// Whether it declares that it applies a platform address reset.
-    applies_no_reset: bool,
-    /// Every store round it took, also one without a platform address
-    /// changeset.
-    rounds: AtomicUsize,
 }
 
 impl RecordingPersister {
@@ -73,16 +69,13 @@ impl PlatformWalletPersistence for RecordingPersister {
         _wallet_id: WalletId,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         if self.refusing.load(Ordering::SeqCst) {
             return Err(PersistenceError::backend(std::io::Error::other(
                 "the store refuses",
             )));
         }
-        self.rounds.fetch_add(1, Ordering::SeqCst);
         if let Some(addresses) = changeset.platform_addresses {
-            if addresses.reset {
-                self.resets.fetch_add(1, Ordering::SeqCst);
-            }
             self.p2pqkh
                 .lock()
                 .expect("lock")
@@ -92,6 +85,7 @@ impl PlatformWalletPersistence for RecordingPersister {
     }
 
     fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         if self.refusing_flushes.load(Ordering::SeqCst) {
             return Err(PersistenceError::backend(std::io::Error::other(
                 "the flush fails",
@@ -105,16 +99,64 @@ impl PlatformWalletPersistence for RecordingPersister {
     }
 
     fn persistence_capabilities(&self) -> PersistenceCapabilities {
-        let p2pqkh = if self.forgets_p2pqkh_addresses {
+        if self.forgets_p2pqkh_addresses {
             PersistenceCapabilities::NONE
         } else {
             PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES
-        };
-        if self.applies_no_reset {
-            p2pqkh
-        } else {
-            p2pqkh.union(PersistenceCapabilities::PLATFORM_ADDRESS_RESET)
         }
+    }
+}
+
+/// A backend that implements the store-side reset, over a
+/// [`RecordingPersister`]. It keeps the order in which platform address
+/// writes and resets reached it, and can refuse a reset.
+#[derive(Default)]
+struct ResettingPersister {
+    inner: RecordingPersister,
+    /// `"write"` for each stored platform address changeset and `"reset"`
+    /// for each reset, in the order they arrived.
+    log: Mutex<Vec<&'static str>>,
+    refusing_resets: AtomicBool,
+}
+
+impl ResettingPersister {
+    fn log(&self) -> Vec<&'static str> {
+        self.log.lock().expect("lock").clone()
+    }
+}
+
+impl PlatformWalletPersistence for ResettingPersister {
+    fn store(
+        &self,
+        wallet_id: WalletId,
+        changeset: PlatformWalletChangeSet,
+    ) -> Result<(), PersistenceError> {
+        if changeset.platform_addresses.is_some() {
+            self.log.lock().expect("lock").push("write");
+        }
+        self.inner.store(wallet_id, changeset)
+    }
+
+    fn flush(&self, wallet_id: WalletId) -> Result<(), PersistenceError> {
+        self.inner.flush(wallet_id)
+    }
+
+    fn load(&self) -> Result<ClientStartState, PersistenceError> {
+        self.inner.load()
+    }
+
+    fn persistence_capabilities(&self) -> PersistenceCapabilities {
+        self.inner.persistence_capabilities()
+    }
+
+    fn reset_platform_address_state(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
+        if self.refusing_resets.load(Ordering::SeqCst) {
+            return Err(PersistenceError::backend(std::io::Error::other(
+                "the store refuses the reset",
+            )));
+        }
+        self.log.lock().expect("lock").push("reset");
+        Ok(())
     }
 }
 
@@ -151,6 +193,14 @@ async fn registered_wallet_with(
     sdk: dash_sdk::Sdk,
     persister: RecordingPersister,
 ) -> (Arc<PlatformWallet>, Arc<RecordingPersister>) {
+    registered_wallet_on_backend(sdk, persister).await
+}
+
+/// As [`registered_wallet`], on `sdk` and any backend.
+async fn registered_wallet_on_backend<P: PlatformWalletPersistence + 'static>(
+    sdk: dash_sdk::Sdk,
+    persister: P,
+) -> (Arc<PlatformWallet>, Arc<P>) {
     let sdk = Arc::new(sdk);
     let persister = Arc::new(persister);
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
@@ -590,7 +640,7 @@ async fn should_forget_proven_states_on_a_reset_and_keep_the_addresses() {
     platform
         .reset_sync_state()
         .await
-        .expect("the store takes it");
+        .expect("the default backend has nothing to refuse");
 
     let after = platform.p2pqkh_addresses();
     assert_eq!(
@@ -618,159 +668,127 @@ async fn should_forget_proven_states_on_a_reset_and_keep_the_addresses() {
     assert_eq!(platform.p2pqkh_balance().proven, 3);
 }
 
-/// A reset is made durable in the store, so a wallet opened again does not come back with
-/// what the reset dropped. When the store refuses it, or takes it and cannot flush it, the
-/// call fails, memory is cleared all the same, and the reset is owed: it goes again with the
-/// wallet's next platform address write, once. So whether the store dropped the first
-/// attempt or still writes it, the store ends with the reset followed by what the wallet
-/// wrote after it.
-#[tokio::test]
-async fn should_send_a_reset_the_store_did_not_take_with_the_next_write() {
-    let (wallet, persister) = registered_wallet().await;
-    let platform = wallet.platform();
-    let address = platform.p2pqkh_addresses()[0].address();
-    let resets = || persister.resets.load(Ordering::SeqCst);
-    let fund = |height| async move {
-        platform
-            .reconcile_address_infos(&holds(address, 10, 0), height, "test")
-            .await;
-        platform.restore_sync_state(500, 1_700_000_000, 490).await;
-        assert_eq!(platform.p2pqkh_balance().proven, 10);
-        assert_eq!(platform.sync_watermark().await, Some(490));
-    };
-    let cleared = || async {
-        assert_eq!(platform.p2pqkh_balance().proven, 0);
-        assert_eq!(platform.total_credits().await, 0);
-        assert_eq!(
-            platform.sync_watermark().await,
-            None,
-            "the next pass scans from the start"
-        );
-    };
-    fund(500).await;
-    assert_eq!(resets(), 0);
-
-    persister.refuse_stores(true);
-    let refused = platform.reset_sync_state().await;
-    assert!(
-        matches!(refused, Err(PlatformWalletError::PersisterStore(_))),
-        "{refused:?}"
-    );
-    cleared().await;
-    assert_eq!(resets(), 0);
-
-    // The first write after it carries the reset, and the one after that does not.
-    persister.refuse_stores(false);
-    fund(20).await;
-    assert_eq!(resets(), 1, "the owed reset went with the write");
-    platform
-        .reconcile_address_infos(&holds(address, 11, 0), 21, "test")
-        .await;
-    assert_eq!(resets(), 1, "and is owed no longer");
-
-    // Stored and not flushed is not durable: a store that only buffers would lose the reset
-    // with the process, or write it later.
-    persister.take();
-    persister.refuse_flushes(true);
-    let not_flushed = platform.reset_sync_state().await;
-    assert!(
-        matches!(not_flushed, Err(PlatformWalletError::PersisterFlush(_))),
-        "{not_flushed:?}"
-    );
-    cleared().await;
-    assert_eq!(resets(), 2);
-
-    // Asked for again, it is stored on its own and nothing is owed after it.
-    persister.refuse_flushes(false);
-    platform
-        .reset_sync_state()
-        .await
-        .expect("the store takes it");
-    assert_eq!(resets(), 3);
-    cleared().await;
-    fund(30).await;
-    assert_eq!(resets(), 3);
-}
-
-/// A store that applies no reset (one a host feeds through callbacks that carry none) is not
-/// asked to store one: the reset clears what the wallet holds, stores nothing, and cannot
-/// fail on the store. The host clears its own rows.
-#[tokio::test]
-async fn should_not_ask_a_store_that_applies_no_reset() {
-    let (wallet, persister) = registered_wallet_on(RecordingPersister {
-        applies_no_reset: true,
-        ..Default::default()
-    })
-    .await;
+/// A wallet with a proven `P2pqkh` balance of 10 and a sync watermark, on `persister`.
+async fn funded_wallet_on<P: PlatformWalletPersistence + 'static>(
+    persister: P,
+) -> (Arc<PlatformWallet>, Arc<P>) {
+    let sdk = dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk");
+    let (wallet, persister) = registered_wallet_on_backend(sdk, persister).await;
     let platform = wallet.platform();
     let address = platform.p2pqkh_addresses()[0].address();
     platform
         .reconcile_address_infos(&holds(address, 10, 0), 500, "test")
         .await;
-    let rounds = persister.rounds.load(Ordering::SeqCst);
-
-    // A store that would refuse anything is not even asked.
-    persister.refuse_stores(true);
-    platform.reset_sync_state().await.expect("nothing to store");
-
-    assert_eq!(persister.rounds.load(Ordering::SeqCst), rounds);
-    assert_eq!(platform.p2pqkh_balance().proven, 0);
-    assert_eq!(platform.total_credits().await, 0);
-
-    // And nothing is owed: a later write carries no reset.
-    persister.refuse_stores(false);
-    platform
-        .reconcile_address_infos(&holds(address, 3, 0), 20, "test")
-        .await;
-    assert_eq!(persister.resets.load(Ordering::SeqCst), 0);
+    platform.restore_sync_state(500, 1_700_000_000, 490).await;
+    assert_eq!(platform.p2pqkh_balance().proven, 10);
+    assert_eq!(platform.sync_watermark().await, Some(490));
+    (wallet, persister)
 }
 
-/// A replayed changeset that carries a reset clears what the wallet holds before the rest of
-/// it is taken, as a store applying it does, and writes nothing back to the store it came
-/// from.
+/// A backend that keeps the trait's default reset (every one but the SQLite store: a host's
+/// callback store among them) is not written to by a reset at all. The wallet clears what it
+/// holds and succeeds, as it did before the store-side reset existed, also when that backend
+/// would refuse every store and every flush.
 #[tokio::test]
-async fn should_clear_before_taking_the_rest_of_a_replayed_changeset_that_carries_a_reset() {
-    let (wallet, persister) = registered_wallet().await;
+async fn should_reset_in_memory_alone_on_a_backend_that_keeps_the_default() {
+    let (wallet, persister) = funded_wallet_on(RecordingPersister::default()).await;
     let platform = wallet.platform();
-    let records = platform.p2pqkh_addresses();
-    let wallet_id = wallet.wallet_id();
-    platform
-        .reconcile_address_infos(&holds(records[0].address(), 10, 0), 500, "test")
-        .await;
-    platform
-        .reconcile_address_infos(&holds(records[1].address(), 7, 0), 500, "test")
-        .await;
-    persister.take();
+    let calls = persister.calls.load(Ordering::SeqCst);
+    persister.refuse_stores(true);
+    persister.refuse_flushes(true);
 
-    wallet
-        .apply(PlatformWalletChangeSet {
-            platform_addresses: Some(PlatformAddressChangeSet {
-                reset: true,
-                // From after the reset, at a lower height than the state it replaces.
-                p2pqkh_addresses: vec![P2pqkhAddressEntry {
-                    wallet_id,
-                    slot: records[1].slot,
-                    hash: records[1].hash,
-                    funds: Some(AddressFunds {
-                        balance: 3,
-                        nonce: 0,
-                        as_of_height: 20,
-                    }),
-                    used: true,
-                }],
-                ..Default::default()
-            }),
-            ..Default::default()
-        })
+    platform
+        .reset_sync_state()
         .await
-        .expect("the changeset applies");
+        .expect("nothing is asked of the store");
 
-    let after = platform.p2pqkh_addresses();
-    assert_eq!(after[0].balance(), None, "dropped by the reset");
-    assert_eq!(after[1].balance(), Some(3), "from after the reset");
-    assert_eq!(platform.p2pqkh_balance().proven, 3);
-    assert_eq!(persister.resets.load(Ordering::SeqCst), 0);
-    assert!(persister.take().is_empty());
+    assert_eq!(
+        persister.calls.load(Ordering::SeqCst),
+        calls,
+        "neither a store nor a flush"
+    );
+    assert_eq!(platform.p2pqkh_balance().proven, 0);
+    assert_eq!(platform.total_credits().await, 0);
+    assert_eq!(platform.sync_watermark().await, None);
+}
+
+/// On a backend that resets its store, the store is reset first and memory is cleared only
+/// when it was. A refusal changes nothing: the wallet holds what it held, the reset can be
+/// asked for again, and then both are reset.
+#[tokio::test]
+async fn should_reset_the_store_first_and_change_nothing_when_it_refuses() {
+    let (wallet, persister) = funded_wallet_on(ResettingPersister::default()).await;
+    let platform = wallet.platform();
+
+    persister.refusing_resets.store(true, Ordering::SeqCst);
+    let refused = platform.reset_sync_state().await;
+    assert!(
+        matches!(refused, Err(PlatformWalletError::PersisterStore(_))),
+        "{refused:?}"
+    );
+    assert_eq!(platform.p2pqkh_balance().proven, 10, "nothing was cleared");
+    assert_eq!(platform.total_credits().await, 10);
+    assert_eq!(platform.sync_watermark().await, Some(490));
+    assert!(!persister.log().contains(&"reset"));
+
+    persister.refusing_resets.store(false, Ordering::SeqCst);
+    platform
+        .reset_sync_state()
+        .await
+        .expect("the store takes it");
+    assert_eq!(persister.log().last(), Some(&"reset"));
+    assert_eq!(platform.p2pqkh_balance().proven, 0);
+    assert_eq!(platform.total_credits().await, 0);
+    assert_eq!(platform.sync_watermark().await, None);
+}
+
+/// A sync pass (and a reconciliation) holds the provider write lock from before it reads the
+/// balances it is compared with until it has stored its rows. The reset takes the same lock
+/// before it touches the store. So a pass that is in flight when the reset is asked for stores
+/// everything it will store before the store is reset, and one that starts later starts from
+/// cleared memory: no balance from before the reset can be written after it.
+#[tokio::test]
+async fn should_reset_only_after_a_pass_in_flight_has_stored_its_rows() {
+    let (wallet, persister) = funded_wallet_on(ResettingPersister::default()).await;
+    let wallet_id = wallet.wallet_id();
+    let writes_before = persister.log().len();
+
+    // A pass in flight: it holds the provider write lock.
+    let pass = wallet.platform().provider.write().await;
+    let resetting = {
+        let wallet = Arc::clone(&wallet);
+        tokio::spawn(async move { wallet.platform().reset_sync_state().await })
+    };
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!resetting.is_finished(), "the reset waits for the pass");
+    assert!(!persister.log().contains(&"reset"));
+
+    // The pass ends as every pass does: it stores its rows, then lets go of the lock.
+    persister
+        .store(
+            wallet_id,
+            PlatformAddressChangeSet {
+                sync_height: Some(600),
+                ..Default::default()
+            }
+            .into(),
+        )
+        .expect("the pass stores");
+    drop(pass);
+
+    resetting
+        .await
+        .expect("the reset task")
+        .expect("the reset commits");
+    assert_eq!(
+        persister.log()[writes_before..],
+        ["write", "reset"],
+        "the pass's write is under the reset, not after it"
+    );
+    assert_eq!(wallet.platform().total_credits().await, 0);
+    assert_eq!(wallet.platform().sync_watermark().await, None);
 }
 
 /// Addresses handed in from outside, by a replayed changeset or a restored snapshot, are held

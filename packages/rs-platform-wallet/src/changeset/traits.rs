@@ -451,6 +451,45 @@ pub trait PlatformWalletPersistence: Send + Sync {
     // a sentinel-scope flush path is still to be designed.
     fn flush(&self, wallet_id: WalletId) -> Result<(), PersistenceError>;
 
+    /// Drop what the store holds of `wallet_id`'s platform address state,
+    /// in one step that either happens whole or not at all: the wallet's
+    /// `P2pkh` balance rows, its sync watermark, and the proven state
+    /// (balance, nonce, height) of each of its `P2pqkh` addresses. The
+    /// `P2pqkh` addresses themselves and their used markers stay: they
+    /// cannot be derived again from what a stored wallet holds.
+    ///
+    /// The wallet calls this when its platform address state is reset
+    /// (`PlatformAddressWallet::reset_sync_state`), before it clears what
+    /// it holds in memory, and clears memory only on `Ok`.
+    ///
+    /// # Contract
+    ///
+    /// - `Ok`: the reset is durable. Every platform address write handed to
+    ///   this backend before the call is either on disk under the reset or
+    ///   gone; none can reach the disk after it.
+    /// - `Err`: nothing of the reset happened and nothing of it is kept for
+    ///   later. The store holds what it held, so the wallet keeps what it
+    ///   holds and the caller may ask again.
+    ///
+    /// It is not a changeset on purpose. A changeset that fails to commit
+    /// may stay in a backend's write buffer and be written later, and a
+    /// reset that may or may not land later cannot be ordered with the
+    /// writes that follow it.
+    ///
+    /// # Default
+    ///
+    /// Does nothing and answers `Ok`: for a backend that keeps no such
+    /// rows, or whose host clears its own rows (the FFI callbacks carry no
+    /// reset; a host that stores through them clears its rows after the
+    /// wallet's reset returns). With the default, a wallet's reset is what
+    /// it was before this method existed: it clears memory.
+    ///
+    /// Like `store`, it can run under the wallet-manager write lock and
+    /// must not call back into the wallet.
+    fn reset_platform_address_state(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
+        Ok(())
+    }
+
     /// Whether this backend offers [`store_and_commit`](Self::store_and_commit).
     ///
     /// **Fail-closed:** the default is `false`. A caller that needs a record
@@ -788,6 +827,43 @@ pub trait PlatformWalletPersistence: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A backend that does not implement the store-side platform address
+    /// reset answers `Ok` and is asked nothing else: no store, no flush.
+    #[test]
+    fn should_do_nothing_for_a_platform_address_reset_by_default() {
+        #[derive(Default)]
+        struct CountingBackend {
+            calls: std::sync::atomic::AtomicUsize,
+        }
+        impl PlatformWalletPersistence for CountingBackend {
+            fn store(
+                &self,
+                _wallet_id: WalletId,
+                _changeset: PlatformWalletChangeSet,
+            ) -> Result<(), PersistenceError> {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+
+            fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+
+            fn load(&self) -> Result<ClientStartState, PersistenceError> {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(ClientStartState::default())
+            }
+        }
+        let backend = CountingBackend::default();
+
+        backend
+            .reset_platform_address_state([7u8; 32])
+            .expect("the default has nothing to refuse");
+
+        assert_eq!(backend.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
 
     /// The severity ranking is the enum's declaration order, and the FFI round
     /// accumulator reduces a round's failures by comparing kinds directly. A
