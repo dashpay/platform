@@ -4347,8 +4347,26 @@ impl PlatformWallet {
     /// every map straight into the wallet maps with no clones.
     pub async fn apply(
         &self,
-        changeset: PlatformWalletChangeSet,
+        mut changeset: PlatformWalletChangeSet,
     ) -> Result<(), crate::wallet::ApplyError> {
+        // A changeset that speaks of platform addresses is replayed under
+        // the provider lock, taken before the wallet-manager lock: the
+        // order every writer of platform address balances takes the two
+        // in. A sync pass holds it while it runs, so the replay waits for
+        // one instead of writing between its callbacks and its commit.
+        let mut provider = match changeset.platform_addresses {
+            Some(_) => Some(self.platform.lock_provider_for_replay().await),
+            None => None,
+        };
+        // The `P2pkh` balances are taken out of the changeset:
+        // `apply_changeset` would write them to the managed accounts
+        // alone, and they are published below with their heights instead,
+        // seed and account together.
+        let replayed_balances = changeset
+            .platform_addresses
+            .as_mut()
+            .map(|pa| std::mem::take(&mut pa.addresses))
+            .unwrap_or_default();
         // The platform-address sync watermark lives on the provider,
         // not on `PlatformWalletInfo`. Pull it out before handing the
         // changeset to `apply_changeset` (which consumes by value), then
@@ -4375,12 +4393,16 @@ impl PlatformWallet {
             info.apply_changeset(wallet, changeset)?;
         }
 
-        // Before the cursor: a wallet resumed from a replayed cursor must already hold the
-        // addresses it is to keep watching.
-        self.platform.apply_p2pqkh_entries(&p2pqkh_addresses);
-        if let Some((height, timestamp, recent_block)) = pa_sync_state {
+        // Both kinds of platform addresses, then the cursor, under one hold of the
+        // wallet-manager lock.
+        if let Some(provider) = provider.as_mut() {
             self.platform
-                .apply_sync_state(height, timestamp, recent_block)
+                .publish_replayed(
+                    provider,
+                    replayed_balances,
+                    &p2pqkh_addresses,
+                    pa_sync_state,
+                )
                 .await;
         }
         Ok(())

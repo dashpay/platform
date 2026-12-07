@@ -438,7 +438,7 @@ impl P2pqkhAddressBook {
     ///
     /// The height decides between two proven states: the later one stands, also when it holds
     /// fewer credits. At the same height the nonce decides, which only rises. This is the rule
-    /// the wallet's other platform addresses follow (`commit_reconciliation`), so a proof
+    /// the wallet's other platform addresses follow (`commit_entries`), so a proof
     /// read from a lagging node and a transition's own proof never undo each other.
     ///
     /// A state that shows the address holding credits, or having spent, marks it used for
