@@ -317,9 +317,8 @@ pub(super) const CREDIT_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRI
 /// An explicit key is never substituted; it is checked by the rules automatic selection
 /// applies, and refused with Platform's typed error. Automatic withdrawals exhaust TRANSFER
 /// keys before OWNER. Among keys of one purpose the automatic choice follows
-/// [`usable_signing_key`]: a key holding its full public key
-/// before an `ECDSA_HASH160` one, then the lowest key id; an identity holding only HASH160
-/// keys still signs with one.
+/// [`usable_signing_key`]: by type in the order of [`PLATFORM_SIGNING_KEY_TYPES`], then the
+/// lowest key id; an identity holding only HASH160 keys still signs with one.
 pub(crate) fn credit_signing_key<'a>(
     identity: &'a Identity,
     explicit: Option<&'a IdentityPublicKey>,
@@ -996,38 +995,59 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn should_prefer_an_ml_dsa_or_bls_transfer_key_over_a_lower_id_hash160_one() {
-        for key_type in [KeyType::ML_DSA_65, KeyType::BLS12_381] {
-            let mut identity = Identity::default_versioned(PlatformVersion::latest()).unwrap();
-            for (id, key_type) in [(3, KeyType::ECDSA_HASH160), (4, key_type)] {
-                identity.add_public_key(
-                    IdentityPublicKeyV0 {
-                        id,
-                        purpose: Purpose::TRANSFER,
-                        security_level: SecurityLevel::CRITICAL,
-                        key_type,
-                        data: vec![id as u8; key_type.default_size()].into(),
-                        ..Default::default()
-                    }
-                    .into(),
-                );
-            }
-            let select = |ids: &[u32]| {
-                credit_signing_key(&identity, None, &available(ids), false)
-                    .unwrap()
-                    .id()
-            };
-            assert_eq!(
-                select(&[3, 4]),
-                4,
-                "a full {key_type:?} public key signs before the lower-id HASH160 key"
-            );
-            assert_eq!(
-                select(&[3]),
-                3,
-                "a signer holding only the HASH160 key still signs with it"
+    fn should_prefer_a_hash160_transfer_key_over_a_lower_id_ml_dsa_one() {
+        let identity =
+            transfer_keys_of_types([(3, KeyType::ML_DSA_65), (4, KeyType::ECDSA_HASH160)]);
+        let select = |ids: &[u32]| {
+            credit_signing_key(&identity, None, &available(ids), false)
+                .unwrap()
+                .id()
+        };
+        assert_eq!(
+            select(&[3, 4]),
+            4,
+            "the HASH160 key's 65-byte signature goes before the lower-id ML_DSA_65 key"
+        );
+        assert_eq!(
+            select(&[3]),
+            3,
+            "a signer holding only the ML_DSA_65 key still signs with it"
+        );
+    }
+
+    /// Credit selection ranks by [`PLATFORM_SIGNING_KEY_TYPES`], where `BLS12_381` comes before
+    /// `ECDSA_HASH160`: a BLS TRANSFER key signs before a HASH160 one, whatever their ids.
+    #[test]
+    fn should_take_a_bls_transfer_key_before_a_hash160_one_for_a_credit_operation() {
+        for ids in [[3, 4], [4, 3]] {
+            let identity = transfer_keys_of_types([
+                (ids[0], KeyType::BLS12_381),
+                (ids[1], KeyType::ECDSA_HASH160),
+            ]);
+            let chosen = credit_signing_key(&identity, None, &available(&[3, 4]), false)
+                .unwrap()
+                .id();
+            assert_eq!(chosen, ids[0], "the BLS12_381 key signs first");
+        }
+    }
+
+    /// An identity holding CRITICAL TRANSFER keys of the given ids and types.
+    fn transfer_keys_of_types(keys: [(u32, KeyType); 2]) -> Identity {
+        let mut identity = Identity::default_versioned(PlatformVersion::latest()).unwrap();
+        for (id, key_type) in keys {
+            identity.add_public_key(
+                IdentityPublicKeyV0 {
+                    id,
+                    purpose: Purpose::TRANSFER,
+                    security_level: SecurityLevel::CRITICAL,
+                    key_type,
+                    data: vec![id as u8; key_type.default_size()].into(),
+                    ..Default::default()
+                }
+                .into(),
             );
         }
+        identity
     }
 
     #[test]

@@ -193,10 +193,9 @@ impl SigningScope<'_> {
 /// contract group: membership is state the wallet does not hold. A key without limits is
 /// preferred over any key with limits, whatever their security levels: a key with a budget or
 /// an expiry is an application key, taken only when no unlimited key qualifies. Within each
-/// group a key holding its full public key goes before an `ECDSA_HASH160` one, which holds only
-/// the hash of its public key; then the keys are taken by type in the order of `key_types`
-/// (smallest signature first in [`WALLET_SIGNING_KEY_TYPES`]), then the weakest qualifying
-/// security level, then the lowest key id: DIP-11 has clients ask for stronger authentication
+/// group the keys are taken by type in the order of `key_types` (smallest signature first in
+/// [`WALLET_SIGNING_KEY_TYPES`]), then by the weakest qualifying security level, then by the
+/// lowest key id: DIP-11 has clients ask for stronger authentication
 /// the stronger the key, so a HIGH write signs with a HIGH key rather than a CRITICAL one, and a
 /// stronger key signs only when the signer cannot reach a weaker one. A disabled key is skipped,
 /// and so is a key whose expiry has passed the wall clock (the block time trails it by seconds at
@@ -270,13 +269,11 @@ fn ranked_signing_key<'a>(
         .values()
         .filter(|key| qualifies(key))
         .collect();
-    // Unlimited keys first, then within each group a full public key before HASH160, then by
-    // type in the order of `key_types`, then the weakest level (the highest `SecurityLevel`
-    // discriminant: MASTER is 0, MEDIUM 3), then the lowest key id.
+    // Unlimited keys first, then by type in the order of `key_types`, then the weakest level
+    // (the highest `SecurityLevel` discriminant: MASTER is 0, MEDIUM 3), then the lowest key id.
     candidates.sort_by_key(|key| {
         (
             key.has_limits(),
-            key.key_type() == KeyType::ECDSA_HASH160,
             key_types
                 .iter()
                 .position(|key_type| *key_type == key.key_type()),
