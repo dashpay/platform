@@ -23,14 +23,18 @@
   and hashes of contracts built at later versions change. A contract from
   `DataContractFacade.createFromObject` is written at the version rs-dpp
   builds it at: the latest, or the facade's with `skipValidation`.
-  `DataContract.setConfig` rebuilds the document types for the new config at
-  the contract's protocol version and throws, leaving the contract unchanged,
-  when its schemas cannot be built under that config. A contract that holds
-  more than the version it was built or read at can write (one read by a
-  `DashPlatformProtocol` at an earlier version than it was built at, or one of
-  protocol versions 1 to 8 given a config with `sizedIntegerTypes` through
-  `setConfig`) is written as that version writes it, still without what that
-  version cannot hold.
+  `DataContract.setConfig` keeps the contract's current values for the fields
+  a partial config leaves out (`sizedIntegerTypes` included, where it used to
+  default to true), rebuilds the document types for the new config at the
+  contract's protocol version, and throws, leaving the contract unchanged,
+  when that version cannot hold the config (`sizedIntegerTypes` before
+  protocol version 9, moderation before 14) or its schemas cannot be built
+  under it. An edit is made at the contract's own protocol version, so to use
+  a later version's config features (moderation, `sizedIntegerTypes`), read or
+  build the contract at that version first. A contract read by a
+  `DashPlatformProtocol` at an earlier version than it was built at is written
+  as that earlier version writes it, still without what that version cannot
+  hold.
 - **@dashevo/wasm-dpp2:** `DataContract.setConfig(config, platformVersion)`
   rebuilds the contract's document types for the new config
   (`sizedIntegerTypes` sizes integer properties, and the contract defaults fill

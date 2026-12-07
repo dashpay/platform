@@ -8,10 +8,13 @@ use wasm_bindgen::prelude::*;
 
 use dpp::data_contract::schema::DataContractSchemaMethodsV0;
 use dpp::data_contract::{DataContract, TokenContractPosition};
-use dpp::platform_value::{platform_value, Value};
+use dpp::platform_value::{platform_value, to_value, Value};
 
 use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
 use dpp::data_contract::accessors::v1::DataContractV1Getters;
+use dpp::data_contract::config::v0::DataContractConfigGettersV0;
+use dpp::data_contract::config::v1::DataContractConfigGettersV1;
+use dpp::data_contract::config::v2::{DataContractConfigGettersV2, DataContractConfigV2};
 use dpp::data_contract::config::DataContractConfig;
 use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
 use dpp::data_contract::created_data_contract::CreatedDataContract;
@@ -366,14 +369,56 @@ impl DataContractWasm {
         Ok(serde_wasm_bindgen::to_value(&self.inner.config())?)
     }
 
+    /// Sets the contract's config. A partial config keeps the contract's current values for
+    /// the fields it leaves out, `sizedIntegerTypes` included. The document types are rebuilt
+    /// for the new config at the contract's own protocol version, and a config that version
+    /// cannot hold, or its schemas cannot compile under, is refused with the contract left
+    /// unchanged. An edit is made at the contract's own protocol version, so to use a later
+    /// version's config features (moderation, `sizedIntegerTypes`), read or build the
+    /// contract at that version first.
     #[wasm_bindgen(js_name=setConfig)]
     pub fn set_config(&mut self, config: JsValue) -> Result<(), JsValue> {
-        let value = config.with_serde_to_platform_value()?;
+        let given = config
+            .with_serde_to_platform_value()?
+            .into_map()
+            .map_err(ProtocolError::ValueError)
+            .with_js_error()?;
 
-        let platform_version = PlatformVersion::latest();
+        // The contract's current config as the latest config (version 2), every field present,
+        // so a field the given config leaves out keeps its current value rather than the
+        // latest default (`sizedIntegerTypes` defaults to true, which a version 0 config never
+        // is)
+        let current = self.inner.config();
+        let current_as_latest = DataContractConfigV2 {
+            can_be_deleted: current.can_be_deleted(),
+            readonly: current.readonly(),
+            keeps_history: current.keeps_history(),
+            documents_keep_history_contract_default: current
+                .documents_keep_history_contract_default(),
+            documents_mutable_contract_default: current.documents_mutable_contract_default(),
+            documents_can_be_deleted_contract_default: current
+                .documents_can_be_deleted_contract_default(),
+            requires_identity_encryption_bounded_key: current
+                .requires_identity_encryption_bounded_key(),
+            requires_identity_decryption_bounded_key: current
+                .requires_identity_decryption_bounded_key(),
+            sized_integer_types: current.sized_integer_types(),
+            moderation: current.moderation().cloned(),
+        };
+        let mut merged = to_value(&current_as_latest)
+            .and_then(Value::into_map)
+            .map_err(ProtocolError::ValueError)
+            .with_js_error()?;
+        for (key, value) in given {
+            match merged.iter_mut().find(|(merged_key, _)| *merged_key == key) {
+                Some(entry) => entry.1 = value,
+                None => merged.push((key, value)),
+            }
+        }
 
         let data_contract_config =
-            DataContractConfig::from_value(value, platform_version).with_js_error()?;
+            DataContractConfig::from_value(Value::Map(merged), PlatformVersion::latest())
+                .with_js_error()?;
 
         // The document types are rebuilt for the new config at the contract's recorded
         // version, so the contract's bytes reopen as the same contract; a config its schemas

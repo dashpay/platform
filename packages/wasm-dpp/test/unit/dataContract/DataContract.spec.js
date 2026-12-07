@@ -19,6 +19,7 @@ describe('DataContract', () => {
   let DataContract;
   let DataContractFactory;
   let DashPlatformProtocol;
+  let ExtendedDocument;
   let Identifier;
   let getLatestProtocolVersion;
 
@@ -28,7 +29,7 @@ describe('DataContract', () => {
 
   before(async () => {
     ({
-      DataContract, DataContractFactory, DashPlatformProtocol, Identifier,
+      DataContract, DataContractFactory, DashPlatformProtocol, ExtendedDocument, Identifier,
       getLatestProtocolVersion,
     } = await loadWasmDpp());
   });
@@ -364,9 +365,9 @@ describe('DataContract', () => {
       const objectBefore = contract.toObject();
       const bytesBefore = contract.toBuffer();
 
-      // A partial config sizes integer types, under which 1.5 bounds no integer property
+      // Sized integer types, under which 1.5 bounds no integer property
       try {
-        contract.setConfig({ keepsHistory: true });
+        contract.setConfig({ keepsHistory: true, sizedIntegerTypes: true });
         expect.fail('should refuse the config');
       } catch (e) {
         expect(e.message).to.include('not an integer');
@@ -384,7 +385,7 @@ describe('DataContract', () => {
         unsizedConfig,
       );
 
-      contract.setConfig({ keepsHistory: true });
+      contract.setConfig({ keepsHistory: true, sizedIntegerTypes: true });
 
       expect(contract.getConfig().sizedIntegerTypes).to.be.true();
 
@@ -396,6 +397,101 @@ describe('DataContract', () => {
 
       expect(restored.toObject()).to.deep.equal(contract.toObject());
       expect(restored.toBuffer()).to.deep.equal(contract.toBuffer());
+    });
+
+    it('should keep the current values of the fields a partial config leaves out', () => {
+      const contract = factory.create(
+        ownerId,
+        identityNonce,
+        schemasWithAmountBounded({ minimum: 0, maximum: 255 }),
+        unsizedConfig,
+      );
+
+      contract.setConfig({ keepsHistory: true });
+
+      expect(contract.getConfig().keepsHistory).to.be.true();
+      expect(contract.getConfig().sizedIntegerTypes).to.be.false();
+    });
+
+    it('should keep the documents of a protocol version 1 contract readable after a partial config edit', () => {
+      const documentSchemasWithObject = {
+        payment: {
+          type: 'object',
+          properties: {
+            data: {
+              type: 'object',
+              properties: {
+                amount: {
+                  type: 'integer',
+                  minimum: 0,
+                  maximum: 255,
+                  position: 0,
+                },
+              },
+              required: ['amount'],
+              additionalProperties: false,
+              position: 0,
+            },
+          },
+          additionalProperties: false,
+        },
+      };
+      const rawContract = (config) => ({
+        $formatVersion: '0',
+        id: contractId,
+        version: 1,
+        ownerId,
+        documentSchemas: documentSchemasWithObject,
+        ...config,
+      });
+
+      const contract = new DataContract(rawContract({}));
+
+      contract.setConfig({ keepsHistory: true });
+
+      expect(contract.getConfig().keepsHistory).to.be.true();
+      expect(contract.getConfig().sizedIntegerTypes).to.be.false();
+
+      // wasm-dpp reads no extended document bytes back. A reader rebuilds the document type
+      // from the version 0 config the bytes carry, so the document is written as under a
+      // contract built at protocol version 1 with that config
+      const builtWithTheConfig = new DataContract(rawContract({
+        config: { $formatVersion: '0', keepsHistory: true },
+      }));
+      const documentId = crypto.randomBytes(32);
+      const now = new Date().getTime();
+      const rawDocument = {
+        $protocolVersion: 1,
+        $id: documentId,
+        $type: 'payment',
+        $dataContractId: contractId,
+        $ownerId: ownerId,
+        $revision: 1,
+        $createdAt: now,
+        $updatedAt: now,
+        data: { amount: 42 },
+      };
+
+      const written = new ExtendedDocument(rawDocument, contract).toBuffer();
+
+      expect(written).to.deep.equal(
+        new ExtendedDocument(rawDocument, builtWithTheConfig).toBuffer(),
+      );
+    });
+
+    it('should throw and leave a protocol version 1 contract unchanged if given sizedIntegerTypes', () => {
+      const objectBefore = dataContract.toObject();
+      const bytesBefore = dataContract.toBuffer();
+
+      try {
+        dataContract.setConfig({ sizedIntegerTypes: true });
+        expect.fail('should refuse the config');
+      } catch (e) {
+        expect(String(e.message || e)).to.include('sizedIntegerTypes');
+      }
+
+      expect(dataContract.toObject()).to.deep.equal(objectBefore);
+      expect(dataContract.toBuffer()).to.deep.equal(bytesBefore);
     });
   });
 
