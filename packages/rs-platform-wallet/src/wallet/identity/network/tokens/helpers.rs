@@ -539,4 +539,58 @@ mod signing_tests {
             "{error:?}"
         );
     }
+
+    /// When the keys Platform authorizes outright are all passed over and judging the
+    /// group-bound key needs the token contract's groups, a failed read of them is what ends
+    /// the operation: not sent, and not reported as a missing key.
+    #[tokio::test]
+    async fn should_end_a_token_operation_on_a_failed_groups_read_after_passing_keys_over() {
+        // The mock answers the contract and the nonce, and no read of the groups.
+        let wallet = token_wallet().await;
+        {
+            let identity_wallet = wallet.identity();
+            let mut wm = identity_wallet.wallet_manager.write().await;
+            wm.get_wallet_info_mut(&identity_wallet.wallet_id)
+                .unwrap()
+                .identity_manager
+                .managed_identity_mut(&Identifier::default())
+                .unwrap()
+                .identity
+                .add_public_key(
+                    IdentityPublicKeyV0 {
+                        id: 3,
+                        purpose: Purpose::AUTHENTICATION,
+                        security_level: SecurityLevel::CRITICAL,
+                        key_type: KeyType::ECDSA_SECP256K1,
+                        data: vec![3; KeyType::ECDSA_SECP256K1.default_size()].into(),
+                        contract_bounds: Some(ContractBounds::ContractGroup {
+                            id: Identifier::from([0x77; 32]),
+                        }),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+        }
+        let signer = MismatchedStoredKeys::new(&[1, 2]);
+        let error = wallet
+            .identity()
+            .token_burn_with_external_signer(
+                Identifier::default(),
+                Identifier::from(TOKEN_CONTRACT),
+                0,
+                5,
+                None,
+                None,
+                &signer,
+            )
+            .await
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(signer.asked(), vec![1, 2]);
+        assert!(
+            matches!(error, PlatformWalletError::RefusedBeforeDispatch { .. }),
+            "{error:?}"
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    }
 }

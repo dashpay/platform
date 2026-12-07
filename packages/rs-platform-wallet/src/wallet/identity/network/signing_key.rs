@@ -1,6 +1,6 @@
 //! Signer-aware identity key selection shared by wallet operations.
 
-use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
+use crate::error::{PlatformWalletError, SIGNER_KEY_UNAVAILABLE_PREFIX};
 use async_trait::async_trait;
 use dpp::address_funds::AddressWitness;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -28,6 +28,25 @@ pub(super) fn signing_key_unavailable(key: &IdentityPublicKey) -> dash_sdk::Erro
 pub(super) fn reports_key_unavailable(error: &ProtocolError) -> bool {
     matches!(error, ProtocolError::Generic(message)
         if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX))
+}
+
+/// An error that may be the signer-unavailable one: a key selection's answer when the signer
+/// can sign with none of the eligible keys ([`signing_key_unavailable`]), or a signer's own
+/// report.
+pub(crate) trait MaybeKeyUnavailable {
+    fn is_key_unavailable(&self) -> bool;
+}
+
+impl MaybeKeyUnavailable for dash_sdk::Error {
+    fn is_key_unavailable(&self) -> bool {
+        matches!(self, dash_sdk::Error::Protocol(error) if reports_key_unavailable(error))
+    }
+}
+
+impl MaybeKeyUnavailable for PlatformWalletError {
+    fn is_key_unavailable(&self) -> bool {
+        matches!(self, PlatformWalletError::Sdk(error) if error.is_key_unavailable())
+    }
 }
 
 /// The host signer as one operation sees it: a key the signer reported unavailable when asked
@@ -73,9 +92,11 @@ impl<'a, S: ?Sized> SigningAttempts<'a, S> {
     ///
     /// When `submit` fails and the key is [passed over](Self::passes_over), nothing was sent,
     /// and `submit` runs again with the next key `select` chooses. When `select` then has no
-    /// key left, the failed attempt is the result: the signer's own report about the key,
-    /// as before. Any other outcome of `submit` is the result at once, and `select` failing
-    /// before anything was signed ends the operation as it always did.
+    /// key left (it answers that the signer can sign with none), the failed attempt is the
+    /// result: the signer's own report about the key, as before. When `select` fails any other
+    /// way, such as a read it needs to judge the next key, that failure is the result. Any
+    /// other outcome of `submit` is the result at once, and `select` failing before anything
+    /// was signed ends the operation as it always did.
     ///
     /// A `submit` that reserves its own identity nonce before it signs, as the SDK's write
     /// calls do, leaves that nonce unused for each key passed over: the SDK's nonce cache
@@ -88,6 +109,7 @@ impl<'a, S: ?Sized> SigningAttempts<'a, S> {
         submit: Submit,
     ) -> Result<T, E>
     where
+        E: MaybeKeyUnavailable,
         Select: Fn() -> Selected,
         Selected: Future<Output = Result<IdentityPublicKey, E>>,
         Submit: Fn(IdentityPublicKey) -> Submitted,
@@ -108,6 +130,7 @@ impl<'a, S: ?Sized> SigningAttempts<'a, S> {
         submit: Submit,
     ) -> Result<T, E>
     where
+        E: MaybeKeyUnavailable,
         Select: Fn() -> Selected,
         Selected: Future<Output = Result<IdentityPublicKey, E>>,
         Submit: Fn(IdentityPublicKey) -> Submitted,
@@ -121,7 +144,8 @@ impl<'a, S: ?Sized> SigningAttempts<'a, S> {
             }
             match select().await {
                 Ok(next) => key = next,
-                Err(_) => return attempt,
+                Err(no_key_left) if no_key_left.is_key_unavailable() => return attempt,
+                Err(selection_failed) => return Err(selection_failed),
             }
         }
     }
@@ -380,6 +404,95 @@ pub(super) mod tests {
         fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
             true
         }
+    }
+
+    /// A host signer like [`MismatchedStoredKeys`] refusing key 1, during whose refusal the
+    /// wallet's copy of the default identity changes: key 2 is disabled, as an identity
+    /// update landing meanwhile leaves it.
+    #[derive(Debug)]
+    pub(crate) struct DisablesKey2WhileRefusingKey1 {
+        pub(crate) wallet: std::sync::Arc<crate::PlatformWallet>,
+        pub(crate) asked: Mutex<Vec<KeyID>>,
+    }
+
+    #[async_trait]
+    impl Signer<IdentityPublicKey> for DisablesKey2WhileRefusingKey1 {
+        async fn sign(
+            &self,
+            key: &IdentityPublicKey,
+            _: &[u8],
+        ) -> Result<BinaryData, ProtocolError> {
+            self.asked.lock().unwrap().push(key.id());
+            if key.id() != 1 {
+                return Ok(BinaryData::new(vec![7; 65]));
+            }
+            let identity_wallet = self.wallet.identity();
+            let mut wm = identity_wallet.wallet_manager.write().await;
+            wm.get_wallet_info_mut(&identity_wallet.wallet_id)
+                .unwrap()
+                .identity_manager
+                .managed_identity_mut(&Identifier::default())
+                .unwrap()
+                .identity
+                .public_keys_mut()
+                .get_mut(&2)
+                .unwrap()
+                .set_disabled_at(1);
+            Err(ProtocolError::Generic(format!(
+                "{SIGNER_KEY_UNAVAILABLE_PREFIX}the stored private key is not key 1's"
+            )))
+        }
+        async fn sign_create_witness(
+            &self,
+            _: &IdentityPublicKey,
+            _: &[u8],
+        ) -> Result<AddressWitness, ProtocolError> {
+            panic!("an identity operation creates no witness")
+        }
+        fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
+            true
+        }
+    }
+
+    /// [`wallet_with_signing_keys_on`] whose identity also holds key 3, a third unbound
+    /// CRITICAL AUTHENTICATION key, with a signer that disables key 2 as it refuses key 1.
+    pub(crate) async fn wallet_and_signer_disabling_key_2(
+        sdk: dash_sdk::Sdk,
+    ) -> (
+        std::sync::Arc<crate::PlatformWallet>,
+        DisablesKey2WhileRefusingKey1,
+    ) {
+        let wallet = wallet_with_signing_keys_on(
+            sdk,
+            std::sync::Arc::new(crate::wallet::persister::NoPlatformPersistence),
+        )
+        .await;
+        {
+            let identity_wallet = wallet.identity();
+            let mut wm = identity_wallet.wallet_manager.write().await;
+            wm.get_wallet_info_mut(&identity_wallet.wallet_id)
+                .unwrap()
+                .identity_manager
+                .managed_identity_mut(&Identifier::default())
+                .unwrap()
+                .identity
+                .add_public_key(
+                    IdentityPublicKeyV0 {
+                        id: 3,
+                        purpose: Purpose::AUTHENTICATION,
+                        security_level: SecurityLevel::CRITICAL,
+                        key_type: KeyType::ECDSA_SECP256K1,
+                        data: vec![3; KeyType::ECDSA_SECP256K1.default_size()].into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+        }
+        let signer = DisablesKey2WhileRefusingKey1 {
+            wallet: std::sync::Arc::clone(&wallet),
+            asked: Mutex::default(),
+        };
+        (wallet, signer)
     }
 
     /// Asserts that an operation run with `signer` on a mock SDK that answers no broadcast

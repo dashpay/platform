@@ -774,6 +774,51 @@ mod tests {
         assert_sent_once_with_the_next_key(&signer, &[1], 2, &("update", error));
     }
 
+    /// Each attempt of a profile write chooses its key from the identity as the wallet holds
+    /// it then. Key 2 is disabled while the host refuses key 1, so the write goes on with
+    /// key 3, not with the key a copy taken before signing would still offer.
+    #[tokio::test]
+    async fn should_not_choose_a_profile_key_disabled_while_the_host_was_signing() {
+        use super::super::signing_key::tests::wallet_and_signer_disabling_key_2;
+        use dash_sdk::query_types::IdentityContractNonceFetcher;
+
+        let owner = Identifier::default();
+        let contract = super::super::dashpay_contract().unwrap();
+        let mut sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_network(key_wallet::Network::Testnet)
+            .with_version(PlatformVersion::latest())
+            .build()
+            .unwrap();
+        sdk.mock()
+            .expect_fetch(
+                (owner, contract.id()),
+                Some(IdentityContractNonceFetcher(3)),
+            )
+            .await
+            .expect("expects the nonce read");
+        let (wallet, signer) = wallet_and_signer_disabling_key_2(sdk).await;
+
+        let error = wallet
+            .identity()
+            .dashpay()
+            .create_profile_with_external_signer(
+                &owner,
+                ProfileUpdate {
+                    display_name: Some("Alice".to_string()),
+                    ..Default::default()
+                },
+                &signer,
+            )
+            .await
+            .unwrap_err();
+
+        assert_eq!(*signer.asked.lock().unwrap(), vec![1, 3], "{error:?}");
+        assert!(
+            format!("{error:?}").contains("BroadcastStateTransitionRequest"),
+            "{error:?}"
+        );
+    }
+
     const DASHPAY: [u8; 32] = [0xDA; 32];
 
     fn pick(identity: &Identity) -> Option<&IdentityPublicKey> {

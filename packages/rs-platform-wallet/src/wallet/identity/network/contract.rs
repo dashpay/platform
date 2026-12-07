@@ -1825,6 +1825,47 @@ mod tests {
         );
     }
 
+    /// Each attempt of a contract write chooses its key from the identity as the wallet
+    /// holds it then. Key 2 is disabled while the host refuses key 1, so the create goes on
+    /// with key 3, not with the key a copy taken before signing would still offer.
+    #[tokio::test]
+    async fn should_not_choose_a_contract_key_disabled_while_the_host_was_signing() {
+        use super::super::signing_key::tests::wallet_and_signer_disabling_key_2;
+        use dash_sdk::query_types::IdentityNonceFetcher;
+
+        let owner = Identifier::default();
+        let mut sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .unwrap();
+        sdk.mock()
+            .expect_fetch(owner, Some(IdentityNonceFetcher(3)))
+            .await
+            .expect("expects the nonce read");
+        let (wallet, signer) = wallet_and_signer_disabling_key_2(sdk).await;
+
+        let error = wallet
+            .identity()
+            .create_data_contract_with_signer(
+                &owner,
+                r#"{"note": {"type": "object", "properties": {"message": {"type": "string", "maxLength": 63, "position": 0}}, "additionalProperties": false}}"#,
+                None,
+                None,
+                None,
+                None,
+                None,
+                &signer,
+            )
+            .await
+            .unwrap_err();
+
+        assert_eq!(*signer.asked.lock().unwrap(), vec![1, 3], "{error:?}");
+        assert!(
+            format!("{error:?}").contains("BroadcastStateTransitionRequest"),
+            "{error:?}"
+        );
+    }
+
     #[tokio::test]
     async fn should_refuse_a_stale_reviewed_version_before_building_the_draft() {
         let contract = registered_contract();
