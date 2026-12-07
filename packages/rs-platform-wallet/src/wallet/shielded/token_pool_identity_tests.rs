@@ -30,7 +30,12 @@ use simple_signer::signer::SimpleSigner;
 
 use super::*;
 use crate::broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses};
+use crate::wallet::identity::network::{
+    wallet_with_signing_keys_on, MismatchedStoredKeys, FIXTURE_WALLET_SEED,
+};
 use crate::wallet::shielded::token_pool::{create_tables, purge_all, purge_wallet};
+use crate::wallet::shielded::viewing_key_bind_tests::{coordinator_at, CapturingPersistence};
+use crate::wallet::shielded::CachedOrchardProver;
 use crate::wallet::shielded::OrchardKeySet;
 use crate::PaymentDelivery;
 
@@ -482,10 +487,11 @@ async fn should_refuse_a_purchase_one_credit_short_of_its_agreed_price_before_pr
         &store,
         &depositor(),
         &keys,
-        &authentication_key(),
+        authentication_key(),
+        || async { panic!("nothing is signed, so no other key is chosen") },
         TOKEN_COUNT,
         AGREED_PRICE,
-        &SimpleSigner::default(),
+        &SigningAttempts::new(&SimpleSigner::default()),
         &UnreachableProver,
     )
     .await
@@ -820,4 +826,87 @@ fn should_take_only_the_pool_of_the_bought_token_as_a_purchase_proof() {
         );
         assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
     }
+}
+
+/// A buyer whose preferred key passes the signer's availability check but fails when asked to
+/// sign buys with its next eligible key: the first key produced no signature, so nothing was
+/// written down or sent with it. The purchase signed with the second is written down once, on
+/// the nonce after the one Platform holds, and sent: the mock answers no result wait, so its
+/// outcome is unknown.
+#[tokio::test]
+async fn should_buy_into_the_pool_with_the_next_key_when_the_first_cannot_sign() {
+    let buyer = Identifier::default();
+    let mut sdk = SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
+        .with_version(PlatformVersion::latest())
+        .build()
+        .expect("mock sdk");
+    sdk.mock().set_response_height(PROOF_HEIGHT);
+    sdk.mock()
+        .expect_fetch(Identifier::from(CONTRACT), Some(token_contract(true)))
+        .await
+        .expect("contract expectation");
+    sdk.mock()
+        .expect_fetch::<IdentityBalance, Identifier>(buyer, Some(u64::MAX))
+        .await
+        .expect("balance expectation");
+    sdk.mock()
+        .expect_fetch(
+            (buyer, Identifier::from(CONTRACT)),
+            Some(IdentityContractNonceFetcher(3)),
+        )
+        .await
+        .expect("nonce expectation");
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(CapturingPersistence::default())).await;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let coordinator = coordinator_at(dir.path());
+    wallet
+        .bind_shielded(&FIXTURE_WALLET_SEED, &[0], &coordinator)
+        .await
+        .expect("bound");
+    let signer = MismatchedStoredKeys::new(&[1]);
+
+    let error = wallet
+        .shielded_token_purchase_to_pool_from_identity(
+            &coordinator,
+            0,
+            &buyer,
+            &Identifier::from(CONTRACT),
+            0,
+            7,
+            30_000_000,
+            &signer,
+            &CachedOrchardProver,
+        )
+        .await
+        .expect_err("the mock answers no result wait");
+
+    assert_eq!(signer.asked(), vec![1, 2], "{error:?}");
+    assert!(
+        matches!(
+            error,
+            PlatformWalletError::ShieldedSpendUnconfirmed {
+                operation: TOKEN_PURCHASE_TO_POOL_OPERATION,
+                ..
+            }
+        ),
+        "got {error:?}"
+    );
+    let recorded: Vec<u64> = coordinator
+        .store()
+        .read()
+        .await
+        .with_token_pool_conn(|conn| {
+            let depositor = TokenPoolDepositor {
+                wallet_id: wallet.wallet_id(),
+                identity_id: buyer,
+                ..depositor()
+            };
+            pending_deposits(conn, &depositor)
+        })
+        .expect("read deposits")
+        .consumed_heights
+        .into_keys()
+        .collect();
+    assert_eq!(recorded, vec![4]);
 }

@@ -1797,6 +1797,9 @@ pub(super) mod tests {
         wallet_with_identity_in(sdk, Arc::new(NoPlatformPersistence), identity).await
     }
 
+    /// The seed the wallets of these fixtures are created from.
+    pub(crate) const FIXTURE_WALLET_SEED: [u8; 64] = [7; 64];
+
     /// A wallet on `sdk` and `persistence` that owns `identity`.
     async fn wallet_with_identity_in<P>(
         sdk: dash_sdk::Sdk,
@@ -1817,7 +1820,7 @@ pub(super) mod tests {
         let wallet = manager
             .create_wallet_from_seed_bytes(
                 key_wallet::Network::Testnet,
-                &[7; 64],
+                &FIXTURE_WALLET_SEED,
                 WalletAccountCreationOptions::Default,
                 Some(0),
             )

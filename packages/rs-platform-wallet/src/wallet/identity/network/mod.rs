@@ -142,7 +142,12 @@ pub(crate) mod sdk_writer;
 mod seed_binding;
 mod signing_key;
 pub use seed_binding::SeedBindingVerification;
-pub(crate) use signing_key::credit_signing_key;
+pub(crate) use signing_key::{credit_signing_key, SigningAttempts};
+// The signing-key fixtures, for the tests of operations outside this module.
+#[cfg(test)]
+pub(crate) use signing_key::tests::{
+    wallet_with_signing_keys_on, MismatchedStoredKeys, FIXTURE_WALLET_SEED,
+};
 
 // Token state-transition operations (same `IdentityWallet` impl blocks).
 // Bookkeeping (watch / sync / balance) lives on
