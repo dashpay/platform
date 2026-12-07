@@ -506,7 +506,7 @@ pub fn derive_identity_key_from_seed(
     identity_index: u32,
     key_index: u32,
 ) -> Result<DerivedIdentityKey, PlatformWalletError> {
-    let private_key = match identity_key_derivation(key_type) {
+    match identity_key_derivation(key_type) {
         Some(IdentityKeyDerivation::Secp256k1Bip32) => {
             let master = ExtendedPrivKey::new_master(network, seed).map_err(|e| {
                 PlatformWalletError::InvalidIdentityData(format!(
@@ -519,10 +519,23 @@ pub fn derive_identity_key_from_seed(
                 identity_index,
                 key_index,
             )?;
-            Zeroizing::new(derived.private_key.to_vec())
+            let private_key = Zeroizing::new(derived.private_key.to_vec());
+            let public_key_data = key_type
+                .public_key_data_from_private_key_slice(&private_key, network)
+                .map_err(|e| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "Failed to compute the {key_type} public key of the derived key: {e}"
+                    ))
+                })?;
+            Ok(DerivedIdentityKey {
+                private_key,
+                public_key_data,
+            })
         }
+        // The trees that derive from the seed alone: the SDK's derivation, the one the
+        // JavaScript SDK registers and recovers identities with.
         Some(IdentityKeyDerivation::Hardened(_) | IdentityKeyDerivation::P384) => {
-            hardened_derivation::derive_seed_tree_identity_private_key(
+            let derived = identity_keys::derive_identity_key(
                 seed,
                 network,
                 key_type,
@@ -534,25 +547,16 @@ pub fn derive_identity_key_from_seed(
                     "Failed to derive the {key_type} key at (identity={identity_index}, \
                      key={key_index}): {e}"
                 ))
-            })?
+            })?;
+            Ok(DerivedIdentityKey {
+                private_key: derived.private_key,
+                public_key_data: derived.public_key_data,
+            })
         }
-        None => {
-            return Err(PlatformWalletError::InvalidIdentityData(format!(
-                "{key_type} keys are not derived from the wallet"
-            )));
-        }
-    };
-    let public_key_data = key_type
-        .public_key_data_from_private_key_slice(&private_key, network)
-        .map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to compute the {key_type} public key of the derived key: {e}"
-            ))
-        })?;
-    Ok(DerivedIdentityKey {
-        private_key,
-        public_key_data,
-    })
+        None => Err(PlatformWalletError::InvalidIdentityData(format!(
+            "{key_type} keys are not derived from the wallet"
+        ))),
+    }
 }
 
 /// Identity + DashPay wallet facade.

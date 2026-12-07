@@ -183,6 +183,7 @@ impl DocumentType {
             data_contract_id,
             data_contract_system_version,
             contract_config_version,
+            data_contact_config,
             not_read_defs.as_ref(),
             Some(ContractDefinitions {
                 document_definitions,

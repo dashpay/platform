@@ -17,7 +17,7 @@
 //! Kotlin counterpart: `org.dashfoundation.dashsdk.ffi.ContractUpdateNative`.
 
 use crate::decision_proposals::{
-    c_ptr, read_cstring, read_fixed_bytes, read_optional_cstring, take_wallet_json,
+    c_ptr, read_cstring, read_fixed_bytes, read_optional_cstring, take_unpaid_wallet_json,
 };
 use crate::support::{guard, take_pwffi_error};
 use jni::objects::{JByteArray, JClass, JString};
@@ -101,7 +101,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractUpdateNative_
             return ptr::null_mut();
         }
         let Some(json) = (unsafe {
-            take_wallet_json(
+            take_unpaid_wallet_json(
                 env,
                 out_preview_json,
                 "platform_wallet_preview_data_contract_update",
@@ -138,7 +138,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractUpdateNative_
             return ptr::null_mut();
         }
         let Some(json) = (unsafe {
-            take_wallet_json(
+            take_unpaid_wallet_json(
                 env,
                 out_sections_json,
                 "platform_wallet_split_contract_update_source",

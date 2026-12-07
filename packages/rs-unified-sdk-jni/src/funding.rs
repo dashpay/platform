@@ -45,7 +45,8 @@
 use crate::decision_proposals::read_fixed_bytes;
 use crate::pubkey_rows::decode_registration_pubkeys_blob;
 use crate::support::{
-    guard, read_jcstring, take_pwffi_error, throw_sdk_exception, JCStringError, JStringError, JVM,
+    guard, paid_byte_array, read_jcstring, take_pwffi_error, throw_sdk_exception, JCStringError,
+    JStringError, JVM,
 };
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jobjectArray, JNI_FALSE, JNI_TRUE};
@@ -377,6 +378,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
                 wid.as_ptr(),
                 funding_account_index as u32,
                 amount_duffs as u64,
+                // No fee ceiling: Kotlin hosts do not pass one.
+                u64::MAX,
                 recipient.as_ptr(),
                 surplus_ptr,
                 surplus_len,
@@ -1201,9 +1204,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
         packed.push(delivery);
         packed.push(retryable);
         packed.extend_from_slice(&diagnostic);
-        env.byte_array_from_slice(&packed)
-            .map(|a| a.into_raw())
-            .unwrap_or(ptr::null_mut())
+        // The create already ran: a result the JVM cannot hold is a
+        // handback failure.
+        paid_byte_array(env, &packed)
     })
 }
 
