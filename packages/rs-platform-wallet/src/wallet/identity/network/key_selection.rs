@@ -36,8 +36,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// `validate_state_transition_identity_signed`). Pass these as `key_types` to
 /// [`check_signing_key`] for a key the caller chose, so it is refused exactly where Platform
 /// refuses it. The wallet's own choice of a credit transfer or withdrawal key uses them too.
-/// Other automatic selection uses the narrower [`WALLET_SIGNING_KEY_TYPES`]. Every type after
-/// `ML_DSA_65` signs from protocol version 16; no identity holds a key of one before it.
+/// Other automatic selection uses the narrower [`WALLET_SIGNING_KEY_TYPES`]. `ML_DSA_65` and
+/// every type after it sign from protocol version 16; no identity holds a key of one before it.
 pub const PLATFORM_SIGNING_KEY_TYPES: [KeyType; 8] = [
     KeyType::ECDSA_SECP256K1,
     KeyType::BLS12_381,
