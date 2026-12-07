@@ -43,11 +43,24 @@ const ENCRYPTED_SHIELDED_ADDRESS: &str = "encryptedShieldedAddress";
 /// request document is built as and whose rules the key that signs it must meet. A caller
 /// choosing the key reads them here, then sends through [`Sdk::submit_contact_request`], so the
 /// key is judged by the contract the document is built against and never by another snapshot
-/// of it.
-#[derive(Debug, Clone)]
+/// of it. It also holds the shielded address the request carries, if any.
+#[derive(Clone)]
 pub struct PreparedContactRequest {
     contact_request_document_type: DocumentType,
-    with_shielded_address: bool,
+    shielded_address: Option<[u8; SHIELDED_ADDRESS_LEN]>,
+}
+
+/// Leaves the shielded address out: the request carries it encrypted, so logs must not show it.
+impl std::fmt::Debug for PreparedContactRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedContactRequest")
+            .field(
+                "contact_request_document_type",
+                &self.contact_request_document_type,
+            )
+            .field("with_shielded_address", &self.with_shielded_address())
+            .finish()
+    }
 }
 
 /// Refuse an auto-accept proof outside 38-102 bytes. It depends on the input alone, so callers
@@ -63,22 +76,21 @@ fn check_auto_accept_proof(proof: Option<&[u8]>) -> Result<(), Error> {
 }
 
 impl PreparedContactRequest {
-    /// Refuse a request whose address presence differs from the preparation: the contract
-    /// was resolved for a request with or without an address, and one sent the other way
-    /// could be judged against a contract lacking the property.
-    fn check_address_mode(&self, with_shielded_address: bool) -> Result<(), Error> {
-        if with_shielded_address == self.with_shielded_address {
-            return Ok(());
+    /// The shielded address the request carries: the prepared one. `input_address` may leave
+    /// it unset or repeat it; any other address is refused, since the contract was resolved
+    /// for the prepared one.
+    fn shielded_address(
+        &self,
+        input_address: Option<[u8; SHIELDED_ADDRESS_LEN]>,
+    ) -> Result<Option<[u8; SHIELDED_ADDRESS_LEN]>, Error> {
+        match input_address {
+            Some(address) if Some(address) != self.shielded_address => Err(Error::InvalidRequest(
+                "the contact request's shielded address differs from the one it was \
+                 prepared with; leave it unset, or prepare the request again with it"
+                    .to_string(),
+            )),
+            _ => Ok(self.shielded_address),
         }
-        let (sent, prepared_for) = if self.with_shielded_address {
-            ("without", "with")
-        } else {
-            ("with", "without")
-        };
-        Err(Error::InvalidRequest(format!(
-            "a contact request {sent} a shielded address was prepared for one {prepared_for} \
-             an address; prepare it again with the request's address"
-        )))
     }
 
     /// The security level the key signing the `contactRequest` document must meet.
@@ -101,10 +113,9 @@ impl PreparedContactRequest {
             .data_contract_id()
     }
 
-    /// Whether the request was prepared to carry a shielded address: the request sent with it
-    /// must carry one exactly when this is `true`.
+    /// Whether the request carries a shielded address.
     pub fn with_shielded_address(&self) -> bool {
-        self.with_shielded_address
+        self.shielded_address.is_some()
     }
 }
 
@@ -422,9 +433,7 @@ impl Sdk {
         Hut: std::future::Future<Output = Result<Vec<u8>, Error>>,
     {
         check_auto_accept_proof(input.auto_accept_proof.as_deref())?;
-        let prepared = self
-            .prepare_contact_request(input.shielded_address.is_some())
-            .await?;
+        let prepared = self.prepare_contact_request(input.shielded_address).await?;
         self.build_contact_request(&prepared, input, ecdh_provider, get_extended_public_key)
             .await
     }
@@ -435,14 +444,15 @@ impl Sdk {
     /// [`PreparedContactRequest`] tells what that contract requires of the signing key; send
     /// it with [`Sdk::submit_contact_request`].
     ///
-    /// `with_shielded_address` says whether the request will carry a shielded address; the
-    /// contract is then resolved at a protocol version that has the property for it. A
-    /// request whose address does not match this is refused when sent.
-    /// Preparation fails if the resolved document type cannot carry the requested address.
+    /// `shielded_address` is the sender's shielded payment address the request carries (see
+    /// [`ContactRequestInput::shielded_address`]); the contract is then resolved at a protocol
+    /// version that has the property for it, and the request is sent with it.
+    /// Preparation fails if the resolved document type cannot carry the address.
     pub async fn prepare_contact_request(
         &self,
-        with_shielded_address: bool,
+        shielded_address: Option<[u8; SHIELDED_ADDRESS_LEN]>,
     ) -> Result<PreparedContactRequest, Error> {
+        let with_shielded_address = shielded_address.is_some();
         let dashpay_contract = self
             .dashpay_contract_for_contact_request(with_shielded_address)
             .await?;
@@ -456,7 +466,7 @@ impl Sdk {
         }
         Ok(PreparedContactRequest {
             contact_request_document_type,
-            with_shielded_address,
+            shielded_address,
         })
     }
 
@@ -477,12 +487,12 @@ impl Sdk {
         H: FnOnce(u32) -> Hut,
         Hut: std::future::Future<Output = Result<Vec<u8>, Error>>,
     {
-        prepared.check_address_mode(input.shielded_address.is_some())?;
+        let shielded_address = prepared.shielded_address(input.shielded_address)?;
 
         check_auto_accept_proof(input.auto_accept_proof.as_deref())?;
         // Another SDK may have prepared the request: this one must run a version with the
         // address too.
-        if prepared.with_shielded_address {
+        if shielded_address.is_some() {
             self.require_shielded_address_protocol_version().await?;
         }
 
@@ -616,8 +626,7 @@ impl Sdk {
         let entropy = Bytes32::new(rng.random());
 
         // Encrypt the shielded address if provided, under an IV of its own
-        let encrypted_shielded_address = input
-            .shielded_address
+        let encrypted_shielded_address = shielded_address
             .map(|address| {
                 encrypted_shielded_address(
                     contact_request_document_type,
@@ -752,7 +761,7 @@ impl Sdk {
     {
         check_auto_accept_proof(input.contact_request.auto_accept_proof.as_deref())?;
         let prepared = self
-            .prepare_contact_request(input.contact_request.shielded_address.is_some())
+            .prepare_contact_request(input.contact_request.shielded_address)
             .await?;
         self.submit_contact_request(prepared, input, ecdh_provider, get_extended_public_key)
             .await
@@ -760,7 +769,8 @@ impl Sdk {
 
     /// Send a contact request like [`Sdk::send_contact_request`], building and submitting
     /// the document as the `contactRequest` type of `prepared`, the snapshot the caller
-    /// chose `input`'s signing key by.
+    /// chose `input`'s signing key by. The request carries `prepared`'s shielded address;
+    /// `input` may leave it unset.
     ///
     /// Refuses before signing or broadcasting if this SDK's context provider cannot resolve
     /// the prepared contract at the SDK's version to verify the confirmation proof.
@@ -779,11 +789,11 @@ impl Sdk {
         H: FnOnce(u32) -> Hut,
         Hut: std::future::Future<Output = Result<Vec<u8>, Error>>,
     {
-        prepared.check_address_mode(input.contact_request.shielded_address.is_some())?;
+        prepared.shielded_address(input.contact_request.shielded_address)?;
         check_auto_accept_proof(input.contact_request.auto_accept_proof.as_deref())?;
         // An unpinned SDK learns the network's version first, so the provider is asked for
         // DashPay at the version the request's address needs.
-        if prepared.with_shielded_address {
+        if prepared.with_shielded_address() {
             self.require_shielded_address_protocol_version().await?;
         }
         let contract_id = prepared.dashpay_contract_id();
@@ -845,7 +855,7 @@ impl Sdk {
     {
         check_auto_accept_proof(input.contact_request.auto_accept_proof.as_deref())?;
         let prepared = self
-            .prepare_contact_request(input.contact_request.shielded_address.is_some())
+            .prepare_contact_request(input.contact_request.shielded_address)
             .await?;
         self.sign_prepared_contact_request(prepared, input, ecdh_provider, get_extended_public_key)
             .await
@@ -853,7 +863,8 @@ impl Sdk {
 
     /// Sign a contact request like [`Sdk::sign_contact_request`], building the document as
     /// the `contactRequest` type of `prepared`, the snapshot the caller chose `input`'s
-    /// signing key by.
+    /// signing key by. The request carries `prepared`'s shielded address; `input` may leave
+    /// it unset.
     ///
     /// Before broadcasting and waiting for confirmation themselves, callers must ensure the
     /// confirming SDK's context provider resolves `prepared.dashpay_contract_id()` at that
@@ -1316,7 +1327,7 @@ mod tests {
             .expect("the mock SDK builds");
 
         let prepared = sdk
-            .prepare_contact_request(false)
+            .prepare_contact_request(None)
             .await
             .expect("the contact request is prepared");
 
@@ -1346,7 +1357,7 @@ mod tests {
             .expect("the DashPay fetch is expected");
 
         let prepared = sdk
-            .prepare_contact_request(false)
+            .prepare_contact_request(None)
             .await
             .expect("the contact request is prepared");
 
@@ -1390,7 +1401,7 @@ mod tests {
             .expect("the DashPay fetch is expected");
 
         let prepared = sdk
-            .prepare_contact_request(false)
+            .prepare_contact_request(None)
             .await
             .expect("the contact request is prepared");
 
@@ -1412,7 +1423,7 @@ mod tests {
             })
             .build()
             .expect("the preparing SDK builds");
-        let prepared = preparing_sdk.prepare_contact_request(false).await.unwrap();
+        let prepared = preparing_sdk.prepare_contact_request(None).await.unwrap();
         let contract_id = prepared.dashpay_contract_id();
         // No fetch or broadcast expectations: submission must fail locally.
         let submitting_sdk = crate::SdkBuilder::new_mock()
@@ -1517,7 +1528,7 @@ mod tests {
                     .await
                     .map(|_| ()),
                 "submit" => {
-                    let prepared = preparing_sdk.prepare_contact_request(false).await.unwrap();
+                    let prepared = preparing_sdk.prepare_contact_request(None).await.unwrap();
                     sdk.submit_contact_request(prepared, signing_input, ecdh, xpub)
                         .await
                         .map(|_| ())
@@ -1552,7 +1563,7 @@ mod tests {
             })
             .build()
             .expect("the preparing SDK builds");
-        let prepared = preparing_sdk.prepare_contact_request(false).await.unwrap();
+        let prepared = preparing_sdk.prepare_contact_request(None).await.unwrap();
         let submitting_sdk = crate::SdkBuilder::new_mock()
             .with_version(version)
             .with_context_provider(DashPayProvider::default())
@@ -1598,7 +1609,7 @@ mod tests {
         let latest = PlatformVersion::latest();
         let (preparing, _preparing_directory) = sdk_resolving(latest, &dashpay(latest)).await;
         let prepared = preparing
-            .prepare_contact_request(true)
+            .prepare_contact_request(Some([3u8; SHIELDED_ADDRESS_LEN]))
             .await
             .expect("the contact request is prepared");
         let directory = tempfile::tempdir().expect("a mock dump directory");
@@ -1683,7 +1694,7 @@ mod tests {
             .expect("the DashPay fetch is expected");
 
         let prepared = sdk
-            .prepare_contact_request(false)
+            .prepare_contact_request(None)
             .await
             .expect("the contact request is prepared");
 
@@ -1957,53 +1968,96 @@ mod tests {
         let (sdk, _directory) = sdk_resolving(PlatformVersion::latest(), &without_property).await;
 
         let refusal = sdk
-            .prepare_contact_request(true)
+            .prepare_contact_request(Some([3u8; SHIELDED_ADDRESS_LEN]))
             .await
             .expect_err("preparing an unsupported shielded address is refused")
             .to_string();
         assert!(refusal.contains(ENCRYPTED_SHIELDED_ADDRESS), "{refusal}");
     }
 
-    /// A request sent with a shielded address the prepare call did not announce, or without
-    /// one it did, is refused as an invalid request before the host is asked for any key.
+    /// `build_contact_request` on `sdk` for `prepared` and `input`, with the host answering, and
+    /// whether the host was asked for the shared secret or the extended public key.
     #[cfg(feature = "mocks")]
-    #[tokio::test]
-    async fn should_refuse_a_request_whose_address_does_not_match_its_preparation() {
+    async fn built_contact_request(
+        sdk: &Sdk,
+        prepared: &PreparedContactRequest,
+        input: ContactRequestInput,
+    ) -> (Result<ContactRequestResult, Error>, bool) {
         use std::sync::atomic::{AtomicBool, Ordering};
 
+        let asked = AtomicBool::new(false);
+        let built = sdk
+            .build_contact_request(
+                prepared,
+                input,
+                EcdhProvider::<NoPrivateKey, _, _, _>::ClientSide {
+                    get_shared_secret: |_: &PublicKey| {
+                        asked.store(true, Ordering::SeqCst);
+                        std::future::ready(Ok(SHARED_KEY))
+                    },
+                },
+                |_| {
+                    asked.store(true, Ordering::SeqCst);
+                    std::future::ready(Ok(vec![4u8; COMPACT_XPUB_LEN]))
+                },
+            )
+            .await;
+        (built, asked.load(Ordering::SeqCst))
+    }
+
+    /// The address given at preparation is the one the request carries, so a request that
+    /// leaves the address unset still sends it.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_put_the_prepared_shielded_address_on_a_request_that_leaves_it_unset() {
         let latest = PlatformVersion::latest();
-        for (prepared_with, address) in [(false, Some([3u8; SHIELDED_ADDRESS_LEN])), (true, None)] {
+        let (sdk, _directory) = sdk_resolving(latest, &dashpay(latest)).await;
+        let address = [3u8; SHIELDED_ADDRESS_LEN];
+        let prepared = sdk
+            .prepare_contact_request(Some(address))
+            .await
+            .expect("the contact request is prepared");
+        assert!(prepared.with_shielded_address());
+
+        let (built, _) = built_contact_request(&sdk, &prepared, contact_request_input(None)).await;
+
+        let encrypted = built
+            .expect("the request is built")
+            .properties
+            .get(ENCRYPTED_SHIELDED_ADDRESS)
+            .expect("the request carries the prepared address")
+            .to_binary_bytes()
+            .expect("bytes");
+        assert_eq!(
+            decrypt_shielded_address(&SHARED_KEY, &encrypted).expect("the field decrypts"),
+            address
+        );
+    }
+
+    /// A request carrying an address other than the prepared one (or one where none was
+    /// prepared) is refused as an invalid request before the host is asked for any key.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_refuse_a_request_whose_address_differs_from_its_preparation() {
+        let latest = PlatformVersion::latest();
+        let other = Some([9u8; SHIELDED_ADDRESS_LEN]);
+        for prepared_with in [None, Some([3u8; SHIELDED_ADDRESS_LEN])] {
             let (sdk, _directory) = sdk_resolving(latest, &dashpay(latest)).await;
             let prepared = sdk
                 .prepare_contact_request(prepared_with)
                 .await
                 .expect("the contact request is prepared");
-            assert_eq!(prepared.with_shielded_address(), prepared_with);
 
-            let asked = AtomicBool::new(false);
-            let built = sdk
-                .build_contact_request(
-                    &prepared,
-                    contact_request_input(address),
-                    EcdhProvider::<NoPrivateKey, _, _, _>::ClientSide {
-                        get_shared_secret: |_: &PublicKey| {
-                            asked.store(true, Ordering::SeqCst);
-                            std::future::ready(Ok(SHARED_KEY))
-                        },
-                    },
-                    |_| {
-                        asked.store(true, Ordering::SeqCst);
-                        std::future::ready(Ok(vec![4u8; COMPACT_XPUB_LEN]))
-                    },
-                )
-                .await;
+            let (built, asked) =
+                built_contact_request(&sdk, &prepared, contact_request_input(other)).await;
 
             assert!(
                 matches!(built, Err(Error::InvalidRequest(_))),
-                "prepared with an address: {prepared_with}, got {:?}",
+                "prepared with an address: {}, got {:?}",
+                prepared_with.is_some(),
                 built.as_ref().err()
             );
-            assert!(!asked.load(Ordering::SeqCst), "the host was not asked");
+            assert!(!asked, "the host was not asked");
         }
     }
 
@@ -2018,7 +2072,7 @@ mod tests {
         let latest = PlatformVersion::latest();
         let (preparing, _directory) = sdk_resolving(latest, &dashpay(latest)).await;
         let prepared = preparing
-            .prepare_contact_request(true)
+            .prepare_contact_request(Some([3u8; SHIELDED_ADDRESS_LEN]))
             .await
             .expect("the contact request is prepared");
         let v14 = PlatformVersion::get(14).expect("protocol version 14");

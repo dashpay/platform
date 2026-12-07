@@ -92,7 +92,8 @@ where
 /// knowing which.
 pub(crate) struct SendContactRequestParams<'a> {
     /// The DashPay contract snapshot `signing_public_key` was chosen by;
-    /// the document is built and submitted as its `contactRequest` type.
+    /// the document is built and submitted as its `contactRequest` type,
+    /// carrying the shielded address the request was prepared with.
     pub prepared: PreparedContactRequest,
     /// Sender (owner) identity — already loaded from local state.
     pub sender_identity: Identity,
@@ -108,9 +109,6 @@ pub(crate) struct SendContactRequestParams<'a> {
     pub account_label: Option<String>,
     /// Optional unencrypted auto-accept proof.
     pub auto_accept_proof: Option<Vec<u8>>,
-    /// The sender's shielded payment address for this contact, 43 raw bytes, which the
-    /// SDK encrypts under the shared secret. `None` sends the request without one.
-    pub shielded_address: Option<[u8; 43]>,
     /// ECDH shared secret, already derived by the caller against the
     /// recipient's encryption key (client-side ECDH). The SDK encrypts
     /// the shared xpub with this directly; no private key crosses into
@@ -201,7 +199,6 @@ impl SdkWriter {
             account_reference,
             account_label,
             auto_accept_proof,
-            shielded_address,
             shared_secret,
             expected_recipient_pubkey,
             xpub_bytes,
@@ -217,7 +214,7 @@ impl SdkWriter {
             account_reference,
             account_label,
             auto_accept_proof,
-            shielded_address,
+            shielded_address: None,
         };
 
         let send_input = SendContactRequestInput {

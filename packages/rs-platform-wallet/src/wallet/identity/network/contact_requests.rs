@@ -1236,7 +1236,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         //    key and the document it signs.
         let prepared = self
             .sdk
-            .prepare_contact_request(shielded_address.is_some())
+            .prepare_contact_request(shielded_address.as_ref().map(|derived| derived.address))
             .await
             // Only reads: nothing is signed or sent before the key is chosen.
             .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?;
@@ -1291,7 +1291,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 account_reference,
                 account_label,
                 auto_accept_proof,
-                shielded_address: shielded_address.as_ref().map(|derived| derived.address),
                 shared_secret,
                 expected_recipient_pubkey: recipient_enc_pubkey,
                 xpub_bytes,
