@@ -313,20 +313,21 @@ impl WasmSdk {
     /// index from `startIndex` on, it looks up the identity holding the MASTER key derived
     /// there (key id 0), a proved query by the key's unique hash, and stops after `gapLimit`
     /// indices in a row hold none. The index is looked up by the `ML_DSA_65` key
-    /// `newIdentityKeys` registers and by a MASTER key of each other post-quantum signature
-    /// type the seed derives and Platform indexes by its hash (`SLH_DSA_SHA2_128S`,
-    /// `ML_DSA_65_ECDSA_P384`, `ML_DSA_44`), so an identity another wallet registered from the
-    /// same seed with one of those is found too. Resolves to the identities found, in index
-    /// order, each with its index; `identitySignerFromSeed` gives a signer for its keys.
-    /// Identities registered at the same index with MASTER keys of different types are all
-    /// returned, under that index.
+    /// `newIdentityKeys` registers, by the secp256k1 key of a wallet's BIP32 identity path
+    /// (every identity a wallet registered before protocol version 16 carries it), and by a
+    /// MASTER key of each other post-quantum signature type the seed derives and Platform
+    /// indexes by its hash (`SLH_DSA_SHA2_128S`, `ML_DSA_65_ECDSA_P384`, `ML_DSA_44`). Resolves
+    /// to the identities found, in index order, each with its index. Identities registered at
+    /// the same index with MASTER keys of different types are all returned, under that index.
     ///
-    /// Not found: an identity registered before protocol version 16 with the secp256k1 keys of
-    /// a wallet's BIP32 path, which this SDK does not derive.
+    /// Finding an identity is not having its keys: `identitySignerFromSeed` signs with the keys
+    /// of the seed's own trees, and holds none for an identity registered with the BIP32
+    /// secp256k1 keys. Such an identity is returned so that its index is known to be used.
     ///
     /// Each index costs a key pair and a proved query for each of those key types, the
-    /// queries sent together. The nodes answering learn the hash of each MASTER key asked for,
-    /// the empty indices included, so they can link the identities found in one search.
+    /// queries sent together, for every index from `startIndex` to the end of the first run of
+    /// `gapLimit` empty indices. The nodes answering learn the hash of each MASTER key asked
+    /// for, the empty indices included, so they can link the identities found in one search.
     #[wasm_bindgen(
         js_name = "findIdentitiesFromSeed",
         unchecked_return_type = "Array<FoundIdentity>"

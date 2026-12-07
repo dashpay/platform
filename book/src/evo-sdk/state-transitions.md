@@ -66,19 +66,27 @@ What the check covers, and what it does not:
 
 An identity registered with `newIdentityKeys` is found from the seed alone: the SDK looks up the
 identity holding the MASTER key of each identity index in turn, by the key's unique hash, and
-stops after `gapLimit` (default 5) indices in a row hold none. An index is looked up by the
-`ML_DSA_65` key `newIdentityKeys` registers and by a MASTER key of each other post-quantum
-signature type the seed derives and Platform indexes by its hash (`SLH_DSA_SHA2_128S`,
-`ML_DSA_65_ECDSA_P384`, `ML_DSA_44`), so an identity another wallet registered from the same
-seed with one of those is found too; identities registered at the same index with MASTER keys of
-different types are all returned, under that index. The Rust wallet finds identities by the
-same rule. Each index costs a key pair and a proved query for each of those key types, the
-queries sent together; a search looks up as many indices as the identities it finds plus
-`gapLimit`.
+stops after `gapLimit` (default 5) indices in a row hold none. An index is looked up by:
 
-An identity registered before protocol version 16 with the secp256k1 keys of a wallet's BIP32
-path is not found: the Evo SDK does not derive those keys. The Rust wallet, which does, looks
-an index up by that key too.
+- the `ML_DSA_65` key `newIdentityKeys` registers;
+- the secp256k1 key of a wallet's BIP32 identity path, which every identity a wallet registered
+  before protocol version 16 carries;
+- a MASTER key of each other post-quantum signature type the seed derives and Platform indexes
+  by its hash (`SLH_DSA_SHA2_128S`, `ML_DSA_65_ECDSA_P384`, `ML_DSA_44`).
+
+The Rust wallet finds identities by the same rule, so both agree on which identity indices a
+seed has used. An identity found is one that carries the key as its MASTER key. Identities
+registered at the same index with MASTER keys of different types are all returned, under that
+index.
+
+Finding an identity is not having its keys. `identitySignerFromSeed` signs with the keys of the
+seed's own trees; for an identity registered with the BIP32 secp256k1 keys it holds none, and the
+wallet that derives those keys signs for it. Such an identity is still returned, so that its
+index is known to be used: do not register a new identity at it.
+
+Each index costs a key pair and a proved query for each of those key types, the queries sent
+together. The search looks up every index from `startIndex` to the end of the first run of
+`gapLimit` empty indices, the empty indices between identities included.
 
 The proofs authenticate the answers, not the questions: the nodes answering learn the hash of
 each MASTER key asked for, the empty indices included, so they can link the identities found in

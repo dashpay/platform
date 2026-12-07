@@ -12181,17 +12181,17 @@ mod tests {
     /// stored marker stays set, so a restart without shielded support holds
     /// it too. Discharged by a restoration from that read-back, with no
     /// notice given by hand, the removal goes through, and the identity loaded
-    /// again through `load_identity_by_index_from_master` (the load an
+    /// again through `load_identity_by_index_from_seed` (the load an
     /// external-signable wallet takes, sharing `load_identity_by_index`'s
     /// body) sends a private request that reaches its payment.
     #[cfg(feature = "shielded")]
     #[tokio::test]
     async fn should_hold_a_pair_and_its_sender_until_the_private_payment_resolves() {
+        use crate::wallet::identity::network::master_key_lookup::test_support::expect_index_lookups;
         use crate::wallet::shielded::{
             ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection,
         };
-        use dash_sdk::platform::types::identity::PublicKeyHash;
-        use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
+        use dash_sdk::platform::identity_keys::{derive_identity_key, MASTER_KEY_ID};
 
         let alice = identity(ALICE_PHRASE, ALICE);
         let bob = identity(BOB_PHRASE, BOB);
@@ -12355,14 +12355,38 @@ mod tests {
             "the read-back discharge clears the wallet-level hold"
         );
         remove().await.expect("removed once resolved");
-        let probe = alice.public_keys()[&SIGNING_KEY_ID]
-            .public_key_hash()
-            .expect("a key hash");
+        // On chain the identity carries the MASTER key the seed derives at index 0, which
+        // an index is looked up by; the fixture's own keys are the ones it signs with.
+        let mut on_chain = alice.clone();
+        on_chain.add_public_key(IdentityPublicKey::V0(IdentityPublicKeyV0 {
+            id: 9,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::MASTER,
+            contract_bounds: None,
+            key_type: KeyType::ML_DSA_65,
+            read_only: false,
+            data: BinaryData::new(
+                derive_identity_key(
+                    &seed(ALICE_PHRASE),
+                    Network::Testnet,
+                    KeyType::ML_DSA_65,
+                    0,
+                    MASTER_KEY_ID,
+                )
+                .expect("derives")
+                .public_key_data,
+            ),
+            disabled_at: None,
+        }));
         let mut sdk = (*fixture.wallet.identity().sdk).clone();
-        sdk.mock()
-            .expect_fetch(PublicKeyHash(probe), Some(alice.clone()))
-            .await
-            .expect("the identity at index 0");
+        expect_index_lookups(
+            &mut sdk,
+            &seed(ALICE_PHRASE),
+            Network::Testnet,
+            0,
+            &[(KeyType::ML_DSA_65, on_chain)],
+        )
+        .await;
         fixture
             .wallet
             .identity()

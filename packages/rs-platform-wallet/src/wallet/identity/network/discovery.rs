@@ -17,7 +17,8 @@ use crate::BlockTime;
 
 use super::identity_handle::derive_identity_private_key_from_seed;
 use super::master_key_lookup::{
-    identity_for_index, seed_master_key_hashes, warn_of_identities_left_out, ResidentMasterKeys,
+    identity_for_index, seed_master_key_hashes, warn_of_identities_left_out, IdentityForIndex,
+    ResidentMasterKeys,
 };
 use super::*;
 
@@ -134,13 +135,14 @@ fn breadcrumb_decisions(
 ///
 /// The scan only looks at key index 0 within each identity index, the
 /// MASTER authentication key of an identity a wallet registers, and looks
-/// the index up by that key in each type it may be of
-/// (`master_key_lookup::seed_master_key_hashes`): a post-quantum type the
-/// seed derives and Platform indexes by the key's hash, the kind of MASTER
-/// key an identity registered from protocol version 16 carries, and the
-/// secp256k1 key of DIP-9's BIP32 path, which every identity a wallet
-/// registered before that carries. An index is empty only when none of
-/// them finds an identity. Not covered: an identity registered by another
+/// the index up by that key in each type the SDK finds an identity by
+/// (`dash_sdk::platform::identity_keys::master_key_types`): a post-quantum
+/// type the seed derives and Platform indexes by the key's hash, the kind
+/// of MASTER key an identity registered from protocol version 16 carries,
+/// and the secp256k1 key of DIP-9's BIP32 path, which every identity a
+/// wallet registered before that carries. An index is empty only when
+/// every one of those lookups answered and none found an identity that
+/// carries the key as its MASTER key. Not covered: an identity registered by another
 /// client with its MASTER key at a non-zero key index, one whose MASTER
 /// key is an `ML_DSA_65_HASH256` key (not a unique key, so Platform does
 /// not index the identity by it), and, for a wallet made from an extended
@@ -181,7 +183,15 @@ impl IdentityWallet {
     /// A wallet holds one identity at an index. When identities were
     /// registered at one index with MASTER keys of different types, the
     /// wallet keeps the one it already holds there, or takes the first
-    /// found (`master_key_lookup::identity_for_index`), and logs the others.
+    /// found (`master_key_lookup::identity_for_index`), and logs that there
+    /// are others. A free index takes its identity only once every lookup
+    /// asked before the one that found it was answered; until then the index
+    /// is recorded as unanswered and a later scan looks it up again.
+    ///
+    /// The scan works for the wallet this handle was taken for. Once that
+    /// wallet is removed, or re-created under its id, the scan stops as
+    /// `WalletNotFound` and writes nothing to the replacement: no identity,
+    /// no key, no scan verdict, no username.
     ///
     /// For every discovered identity this method also:
     /// - queries DPNS for associated usernames,
@@ -373,16 +383,9 @@ impl IdentityWallet {
 
         let (network, cached_start_index, wallet_id) = {
             let wm = self.wallet_manager.read().await;
-            let wallet = wm.get_wallet(&self.wallet_id).ok_or_else(|| {
-                crate::error::PlatformWalletError::WalletNotFound(
-                    "Wallet not found in wallet manager".to_string(),
-                )
-            })?;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
-                crate::error::PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
+            let (wallet, info) = self
+                .current_wallet_and_info(&wm)
+                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
             // Resume one past the highest already-registered slot.
             let resume_from = info
                 .identity_manager
@@ -399,7 +402,12 @@ impl IdentityWallet {
         let mut tally = ScanTally::default();
 
         // The scan runs inside its own block so its early returns cannot skip
-        // the verdict below. Every `?` in here is a LOCAL fault — a wallet that
+        // the verdict below. Every read and write of the wallet in it goes
+        // through this handle's generation check (`current_wallet_and_info`,
+        // `current_wallet_info_mut`): the lookups run without the manager's
+        // lock, and a wallet re-created under the same id meanwhile must not
+        // receive what a scan of the removed one found. Every `?` in here is a
+        // LOCAL fault — a wallet that
         // left the manager, a persistence write that failed — not a probe that
         // went unanswered, and each of them abandons the scan part-way through
         // the index space. Returning straight out would leave no verdict at
@@ -420,11 +428,10 @@ impl IdentityWallet {
                     KeyHashSource::ResidentWallet => {
                         let resident = {
                             let wm = self.wallet_manager.read().await;
-                            let wallet = wm.get_wallet(&self.wallet_id).ok_or_else(|| {
-                                PlatformWalletError::WalletNotFound(
-                                    "Wallet not found in wallet manager".to_string(),
-                                )
-                            })?;
+                            let (wallet, _) =
+                                self.current_wallet_and_info(&wm).ok_or_else(|| {
+                                    PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id))
+                                })?;
                             ResidentMasterKeys::of(wallet, network, identity_index)?
                         };
                         resident.into_hashes(network, identity_index)?
@@ -436,7 +443,7 @@ impl IdentityWallet {
 
                 // Query Platform for an identity registered with each key
                 // hash. No locks are held during these network calls.
-                let lookup = look_up_identity_index(&self.sdk, &hashes).await;
+                let mut lookup = look_up_identity_index(&self.sdk, &hashes).await;
                 for (key_type, e) in &lookup.unanswered {
                     tracing::warn!(
                         "Failed to query identity at index {} by its {} master key: {}",
@@ -454,25 +461,37 @@ impl IdentityWallet {
                         Some((_, e)) => tally.record_failure(identity_index, e),
                     }
                 } else {
-                    // The index holds an identity, so it is answered whatever
-                    // the other lookups said. Which identity the wallet holds
+                    // The index holds an identity. Which one the wallet holds
                     // there is decided against the one it holds already.
                     let holder = {
                         let wm = self.wallet_manager.read().await;
-                        wm.get_wallet_info(&self.wallet_id).and_then(|info| {
-                            info.identity_manager
-                                .identity_id_at_index(&wallet_id, identity_index)
-                        })
+                        self.current_wallet_info(&wm)?
+                            .identity_manager
+                            .identity_id_at_index(&wallet_id, identity_index)
                     };
-                    let for_index = identity_for_index(lookup.found, holder);
-                    warn_of_identities_left_out(
-                        &wallet_id,
-                        identity_index,
-                        holder,
-                        &for_index.left_out,
-                    );
+                    // Kept for the tally: an index left unsettled is recorded
+                    // with the failure that left it so.
+                    let unsettling_failure = if holder.is_none() && !lookup.first_found_is_settled()
+                    {
+                        lookup.unanswered.pop().map(|(_, e)| e)
+                    } else {
+                        None
+                    };
+                    let (for_index, left_out) = identity_for_index(lookup, holder);
+                    warn_of_identities_left_out(&wallet_id, identity_index, &left_out);
 
-                    if let Some(found) = for_index.taken {
+                    let found = match for_index {
+                        IdentityForIndex::Taken(found) => Some(*found),
+                        // The wallet's own identity was not found; no other
+                        // one replaces it, and the index is still a used one.
+                        IdentityForIndex::HolderNotFound => None,
+                        // A lookup asked before the one that found an identity
+                        // went unanswered, so which identity the index takes is
+                        // not known yet. Nothing is taken, and the index is on
+                        // record as unanswered for a later scan.
+                        IdentityForIndex::Unsettled => None,
+                    };
+                    if let Some(found) = found {
                         let identity = found.identity;
                         let block_time = BlockTime::from(found.metadata);
                         let identity_id = identity.id();
@@ -503,14 +522,7 @@ impl IdentityWallet {
                         // Acquire write lock to add/enrich the identity, then emit
                         // every per-key breadcrumb in one batched changeset.
                         let mut wm_guard = self.wallet_manager.write().await;
-                        let info_guard =
-                            wm_guard
-                                .get_wallet_info_mut(&self.wallet_id)
-                                .ok_or_else(|| {
-                                    crate::error::PlatformWalletError::WalletNotFound(
-                                        "Wallet info not found in wallet manager".to_string(),
-                                    )
-                                })?;
+                        let info_guard = self.current_wallet_info_mut(&mut wm_guard)?;
                         let is_new = info_guard.identity_manager.identity(&identity_id).is_none();
                         // Checked again under the write lock: a registration or
                         // another scan may have put an identity at this index
@@ -524,8 +536,7 @@ impl IdentityWallet {
                             warn_of_identities_left_out(
                                 &wallet_id,
                                 identity_index,
-                                holder_now,
-                                &[(found.key_type, identity_id)],
+                                &[found.key_type],
                             );
                         } else {
                             if is_new {
@@ -575,7 +586,10 @@ impl IdentityWallet {
                             discovered.push(identity);
                         }
                     }
-                    tally.record_sighting();
+                    match unsettling_failure {
+                        None => tally.record_sighting(),
+                        Some(e) => tally.record_unsettled(identity_index, e),
+                    }
                 }
 
                 identity_index += 1;
@@ -660,14 +674,7 @@ impl IdentityWallet {
             match self.fetch_owned_dpns_names(identity_id, None).await {
                 Ok((names, fetch)) => {
                     let mut wm_guard = self.wallet_manager.write().await;
-                    let info_guard =
-                        wm_guard
-                            .get_wallet_info_mut(&self.wallet_id)
-                            .ok_or_else(|| {
-                                crate::error::PlatformWalletError::WalletNotFound(
-                                    "Wallet info not found in wallet manager".to_string(),
-                                )
-                            })?;
+                    let info_guard = self.current_wallet_info_mut(&mut wm_guard)?;
                     if let Some(managed) = info_guard
                         .identity_manager
                         .managed_identity_mut(&identity_id)
@@ -713,11 +720,13 @@ impl IdentityWallet {
         // own verdict instead would drop the gaps the fold carried forward.
         let recorded = {
             let mut wm = self.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&wallet_id) {
-                Some(info) => info
+            // Only for the wallet the scan ran for: a verdict about a removed
+            // wallet says nothing about one re-created under its id.
+            match self.current_wallet_info_mut(&mut wm) {
+                Ok(info) => info
                     .identity_manager
                     .record_identity_scan(wallet_id, verdict),
-                None => {
+                Err(_) => {
                     tracing::warn!(
                         wallet_id = %hex::encode(wallet_id),
                         "identity scan finished for a wallet that is no longer managed; \
@@ -818,6 +827,19 @@ impl ScanTally {
         self.failed_probes += 1;
         self.failed_indices.push(index);
         self.consecutive_misses += 1;
+    }
+
+    /// Platform answered with an identity at this index, and a lookup asked
+    /// before the one that found it went unanswered, so the index's identity
+    /// is not settled and nothing was taken. The index is a used one, so it
+    /// ends the run of misses as a sighting does, and it is unanswered, so a
+    /// later scan looks it up again.
+    fn record_unsettled(&mut self, index: u32, error: dash_sdk::Error) {
+        self.identities_seen += 1;
+        self.consecutive_misses = 0;
+        self.last_probe_error = Some(error);
+        self.failed_probes += 1;
+        self.failed_indices.push(index);
     }
 
     /// A local fault abandoned the scan at `index` — the walk stopped there,
@@ -1881,5 +1903,146 @@ mod tests {
                 .expect("a verdict")
                 .complete
         );
+    }
+
+    /// A failed lookup does not decide which identity a free index takes. With the lookup
+    /// by the `ML_DSA_65` MASTER key unanswered, the secp256k1 identity found at the index is
+    /// not taken: the index is recorded as unanswered, the scan is incomplete, and the scan
+    /// goes on past it, since the index is a used one. A later scan that gets every answer
+    /// takes the `ML_DSA_65` identity. Had the first scan taken the secp256k1 one, the
+    /// wallet would have kept it.
+    #[tokio::test]
+    async fn should_not_take_an_identity_while_an_earlier_lookup_went_unanswered() {
+        const SEED: [u8; 64] = [7; 64];
+        let network = Network::Testnet;
+        let post_quantum = post_quantum_identity(&SEED, network, 0, 0x65);
+        let bip32 = bip32_identity(&SEED, network, 0, 0x01);
+        let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+        expect_one_index_lookup(
+            &mut sdk,
+            &SEED,
+            network,
+            0,
+            KeyType::ECDSA_SECP256K1,
+            Some(bip32.clone()),
+        )
+        .await;
+        expect_index_lookups(&mut sdk, &SEED, network, 1, &[]).await;
+        let (wallet, _) = restored_wallet(sdk, &SEED, network).await;
+        let wallet_id = wallet.wallet_id();
+        let opts = IdentityDiscoveryOptions {
+            start_index: Some(0),
+            gap_limit: 1,
+        };
+
+        let discovered = wallet
+            .identity()
+            .discover_from_seed(opts, &SEED)
+            .await
+            .expect("the scan saw an identity, so its result stands");
+        assert!(discovered.is_empty(), "{discovered:?}");
+        {
+            let wm = wallet.identity().wallet_manager.read().await;
+            let manager = &wm.get_wallet_info(&wallet_id).unwrap().identity_manager;
+            assert_eq!(manager.identity_id_at_index(&wallet_id, 0), None);
+            let verdict = manager.identity_scan_state(&wallet_id).expect("a verdict");
+            assert!(!verdict.complete);
+            assert_eq!(verdict.failed_indices, vec![0]);
+            assert_eq!(
+                verdict.probed_through, 2,
+                "the scan went on past the used index"
+            );
+        }
+
+        // The lookup answers now (the ones asked after it still do not, which settles
+        // nothing less).
+        let mut sdk = (*wallet.identity().sdk).clone();
+        expect_one_index_lookup(
+            &mut sdk,
+            &SEED,
+            network,
+            0,
+            KeyType::ML_DSA_65,
+            Some(post_quantum.clone()),
+        )
+        .await;
+        let discovered = wallet
+            .identity()
+            .discover_from_seed(opts, &SEED)
+            .await
+            .expect("the lookup that decides the index was answered");
+        assert_eq!(
+            discovered
+                .iter()
+                .map(|identity| identity.id())
+                .collect::<Vec<_>>(),
+            vec![post_quantum.id()]
+        );
+    }
+
+    /// A scan through a handle whose wallet was removed and re-created under the same id
+    /// writes nothing to the replacement: no identity, and no scan verdict.
+    #[tokio::test]
+    async fn should_not_write_a_scan_into_a_wallet_recreated_under_the_same_id() {
+        use crate::events::{EventHandler, PlatformEventHandler};
+        use crate::wallet::identity::network::signing_key::tests::CapturingStore;
+        use crate::PlatformWalletManager;
+        use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+        use std::sync::Arc;
+
+        struct Events;
+        impl EventHandler for Events {}
+        impl PlatformEventHandler for Events {}
+
+        const SEED: [u8; 64] = [7; 64];
+        let network = Network::Testnet;
+        let on_chain = post_quantum_identity(&SEED, network, 0, 0x65);
+        let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+        expect_index_lookups(
+            &mut sdk,
+            &SEED,
+            network,
+            0,
+            &[(KeyType::ML_DSA_65, on_chain.clone())],
+        )
+        .await;
+        expect_index_lookups(&mut sdk, &SEED, network, 1, &[]).await;
+        let manager = PlatformWalletManager::new(
+            Arc::new(sdk),
+            Arc::new(CapturingStore::default()),
+            Arc::new(Events),
+        );
+        let create = || {
+            manager.create_wallet_from_seed_bytes(
+                network,
+                &SEED,
+                WalletAccountCreationOptions::Default,
+                Some(0),
+            )
+        };
+        let stale = create().await.unwrap().identity().clone();
+        let wallet_id = stale.wallet_id;
+        manager.remove_wallet(&wallet_id).await.unwrap();
+        let replacement = create().await.unwrap();
+        assert_eq!(replacement.wallet_id(), wallet_id);
+
+        let result = stale
+            .discover_from_seed(
+                IdentityDiscoveryOptions {
+                    start_index: Some(0),
+                    gap_limit: 1,
+                },
+                &SEED,
+            )
+            .await;
+        assert!(
+            matches!(result, Err(PlatformWalletError::WalletNotFound(_))),
+            "a stale handle's scan is refused: {result:?}"
+        );
+
+        let wm = replacement.identity().wallet_manager.read().await;
+        let identities = &wm.get_wallet_info(&wallet_id).unwrap().identity_manager;
+        assert!(identities.identity(&on_chain.id()).is_none());
+        assert!(identities.identity_scan_state(&wallet_id).is_none());
     }
 }

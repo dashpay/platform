@@ -1,14 +1,14 @@
 //! Finding the identity registered at one of a wallet's identity indices: the hashes its
 //! MASTER key may have, and which of the identities found there the wallet holds.
 //!
-//! Which post-quantum MASTER keys an index is looked up by, and when an index counts as empty,
-//! is the SDK's rule (`dash_sdk::platform::identity_keys`), which the JavaScript SDK's identity
-//! search follows too. This module adds what only a wallet has: the secp256k1 MASTER key of
-//! DIP-9's BIP32 path, which a wallet registered an identity with before protocol version 16,
-//! and the one identity an index holds in the wallet.
+//! Which MASTER keys an index is looked up by, and when an index counts as empty, is the
+//! SDK's rule (`dash_sdk::platform::identity_keys`), which the JavaScript SDK's identity
+//! search follows too. This module adds what only a wallet has: the lookup of a wallet that
+//! holds an extended private key and no seed, and the one identity an index holds in the
+//! wallet.
 
 use dash_sdk::platform::identity_keys::{
-    master_key_hashes, IdentityFoundByMasterKey, MasterKeyHash, NEW_IDENTITY_KEY_TYPE,
+    master_key_hashes, IdentityFoundByMasterKey, IdentityIndexLookup, MasterKeyHash,
 };
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::KeyType;
@@ -17,50 +17,25 @@ use key_wallet::wallet::Wallet;
 use key_wallet::Network;
 use zeroize::Zeroizing;
 
-use super::identity_handle::{
-    derive_identity_auth_key_hash, derive_identity_auth_key_hash_from_master, master_key_from_seed,
-    MASTER_KEY_INDEX,
-};
+use super::identity_handle::{derive_identity_auth_key_hash, MASTER_KEY_INDEX};
 use crate::error::PlatformWalletError;
 
-/// The hash of a secp256k1 MASTER key of DIP-9's BIP32 path, as a hash to look an index up by.
-fn bip32_master_key_hash(hash: [u8; 20]) -> MasterKeyHash {
-    MasterKeyHash {
-        key_type: KeyType::ECDSA_SECP256K1,
-        hash,
-    }
-}
-
 /// The hashes the identity at `identity_index` of the wallet whose BIP39 seed is `seed` is
-/// looked up by: the MASTER key of each post-quantum type the seed derives there (the SDK's
-/// `master_key_hashes`), and the secp256k1 MASTER key of DIP-9's BIP32 path, which every
-/// identity a wallet registered before protocol version 16 carries.
-///
-/// The order decides which identity a free index takes when several are found at it
-/// ([`identity_for_index`]): the type a new identity registers first, then the secp256k1 key,
-/// then the other post-quantum types in the SDK's order.
+/// looked up by, in the SDK's order (`master_key_hashes`): the MASTER key of the type a new
+/// identity registers, the secp256k1 MASTER key of DIP-9's BIP32 path, which every identity a
+/// wallet registered before protocol version 16 carries, then the MASTER key of each other
+/// post-quantum type the seed derives. The order decides which identity a free index takes
+/// when several are found at it ([`identity_for_index`]).
 pub(super) fn seed_master_key_hashes(
     seed: &[u8; 64],
     network: Network,
     identity_index: u32,
 ) -> Result<Vec<MasterKeyHash>, PlatformWalletError> {
-    let mut hashes = master_key_hashes(seed, network, identity_index).map_err(|e| {
+    master_key_hashes(seed, network, identity_index).map_err(|e| {
         PlatformWalletError::InvalidIdentityData(format!(
             "Failed to derive the master keys at identity index {identity_index}: {e}"
         ))
-    })?;
-    let bip32 = bip32_master_key_hash(derive_identity_auth_key_hash_from_master(
-        &master_key_from_seed(network, seed)?,
-        network,
-        identity_index,
-        MASTER_KEY_INDEX,
-    )?);
-    let after_the_new_identity_type = hashes
-        .iter()
-        .take_while(|hash| hash.key_type == NEW_IDENTITY_KEY_TYPE)
-        .count();
-    hashes.insert(after_the_new_identity_type, bip32);
-    Ok(hashes)
+    })
 }
 
 /// What a wallet that holds its keys in memory gives to look one of its identity indices up
@@ -70,9 +45,9 @@ pub(super) enum ResidentMasterKeys {
     /// ([`Self::into_hashes`]): a post-quantum key pair takes too long to make under it.
     Seed(Zeroizing<[u8; 64]>),
     /// A wallet made from an extended private key has no seed, and the post-quantum keys
-    /// derive from the seed only: the hash of its secp256k1 MASTER key alone. Such a wallet
-    /// finds the identities it registered before protocol version 16 and none registered
-    /// with a post-quantum MASTER key.
+    /// derive from the seed only: the hash of its secp256k1 MASTER key alone, the same hash
+    /// the SDK gives a wallet with the seed. Such a wallet finds the identities it registered
+    /// before protocol version 16 and none registered with a post-quantum MASTER key.
     Bip32Hash(MasterKeyHash),
 }
 
@@ -87,9 +62,15 @@ impl ResidentMasterKeys {
     ) -> Result<Self, PlatformWalletError> {
         match wallet.wallet_seed_bytes() {
             Some(seed) => Ok(Self::Seed(seed)),
-            None => Ok(Self::Bip32Hash(bip32_master_key_hash(
-                derive_identity_auth_key_hash(wallet, network, identity_index, MASTER_KEY_INDEX)?,
-            ))),
+            None => Ok(Self::Bip32Hash(MasterKeyHash {
+                key_type: KeyType::ECDSA_SECP256K1,
+                hash: derive_identity_auth_key_hash(
+                    wallet,
+                    network,
+                    identity_index,
+                    MASTER_KEY_INDEX,
+                )?,
+            })),
         }
     }
 
@@ -107,62 +88,85 @@ impl ResidentMasterKeys {
     }
 }
 
-/// Which of the identities found at an identity index the wallet holds there.
-pub(super) struct IdentityForIndex {
+/// What the wallet does with the identities a lookup found at an identity index.
+pub(super) enum IdentityForIndex {
     /// The identity the wallet holds at the index, or takes there.
-    pub(super) taken: Option<IdentityFoundByMasterKey>,
-    /// The identities found at the index that the wallet does not hold there, each with the
-    /// type of the MASTER key that found it.
-    pub(super) left_out: Vec<(KeyType, Identifier)>,
+    Taken(Box<IdentityFoundByMasterKey>),
+    /// The index is free, and a lookup asked before the one that found the first identity
+    /// went unanswered: it may find another identity, which would be the one the index
+    /// takes. Nothing is taken; the index is looked up again.
+    Unsettled,
+    /// The wallet holds an identity at the index that the lookups did not find. No other
+    /// identity replaces it.
+    HolderNotFound,
 }
 
-/// Chooses, among the identities `found` at an identity index (in the order of the hashes
-/// that found them), the one the wallet holds there. A wallet holds one identity at an index:
-/// its keys are stored and derived by `(identity_index, key_id)`.
+/// Chooses, among the identities a lookup found at an identity index (in the order of the
+/// hashes that found them), the one the wallet holds there, and names the key types of the
+/// MASTER keys that found the others. A wallet holds one identity at an index: its keys are
+/// stored and derived by `(identity_index, key_id)`.
 ///
 /// - The index is held (`holder`): the identity that holds it, when it is among those found.
 ///   No other identity replaces it.
-/// - The index is free: the first identity found.
+/// - The index is free: the first identity found, once it is known to be the first the index
+///   holds (`IdentityIndexLookup::first_found_is_settled`). A lookup that failed must not
+///   decide which identity a wallet keeps: the wallet would hold on to that identity when a
+///   later scan finds both.
 ///
 /// Every other identity found is left out. That happens only when identities were registered
 /// at one index with MASTER keys of different types, which a wallet that looks an index up
 /// before it registers there does not do.
+///
+/// `lookup` must have found an identity.
 pub(super) fn identity_for_index(
-    found: Vec<IdentityFoundByMasterKey>,
+    lookup: IdentityIndexLookup,
     holder: Option<Identifier>,
-) -> IdentityForIndex {
+) -> (IdentityForIndex, Vec<KeyType>) {
+    if holder.is_none() && !lookup.first_found_is_settled() {
+        return (IdentityForIndex::Unsettled, Vec::new());
+    }
     let mut taken = None;
     let mut left_out = Vec::new();
-    for identity in found {
-        let id = identity.identity.id();
-        if taken.is_none() && holder.is_none_or(|holder| holder == id) {
+    for identity in lookup.found {
+        if taken.is_none() && holder.is_none_or(|holder| holder == identity.identity.id()) {
             taken = Some(identity);
         } else {
-            left_out.push((identity.key_type, id));
+            left_out.push(identity.key_type);
         }
     }
-    IdentityForIndex { taken, left_out }
+    let choice = match taken {
+        Some(taken) => IdentityForIndex::Taken(Box::new(taken)),
+        None => IdentityForIndex::HolderNotFound,
+    };
+    (choice, left_out)
 }
 
-/// Logs the identities found at an identity index that the wallet does not hold there.
+/// Logs that identities found at an identity index are not added to the wallet, by the type
+/// of the MASTER key that found each. The identities are not named: an event that names two
+/// of them and the wallet would record, for whoever reads the log, that they belong together,
+/// which the chain does not show.
 pub(super) fn warn_of_identities_left_out(
     wallet_id: &[u8; 32],
     identity_index: u32,
-    holder: Option<Identifier>,
-    left_out: &[(KeyType, Identifier)],
+    left_out: &[KeyType],
 ) {
-    for (key_type, identity_id) in left_out {
-        tracing::warn!(
-            wallet_id = %hex::encode(wallet_id),
-            identity_index,
-            identity = %identity_id,
-            master_key_type = %key_type,
-            held = ?holder,
-            "another identity was registered at this identity index with a master key the \
-             wallet's seed derives; the wallet holds one identity at an index and does not \
-             add this one"
-        );
+    if left_out.is_empty() {
+        return;
     }
+    let master_key_types = left_out
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    tracing::warn!(
+        wallet_id = %hex::encode(wallet_id),
+        identity_index,
+        count = left_out.len(),
+        master_key_types = %master_key_types,
+        "other identities were registered at this identity index with master keys the \
+         wallet's seed derives; the wallet holds one identity at an index and does not add \
+         them"
+    );
 }
 
 #[cfg(test)]
@@ -309,6 +313,7 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
+    use super::super::identity_handle::derive_identity_auth_key_hash_from_master;
     use super::*;
     use dash_sdk::platform::identity_keys::master_key_types;
     use dash_sdk::platform::proto::ResponseMetadata;
@@ -346,39 +351,43 @@ mod tests {
         }
     }
 
-    /// An index is looked up by the MASTER key of the type a new identity registers first,
-    /// then by the secp256k1 key an identity registered before protocol version 16 carries,
-    /// then by the other post-quantum types the SDK lists; the secp256k1 hash is the one
-    /// registration derives.
+    /// A lookup that found `found`, with every hash answered.
+    fn answered(found: Vec<IdentityFoundByMasterKey>) -> IdentityIndexLookup {
+        IdentityIndexLookup {
+            found,
+            unanswered: Vec::new(),
+            unanswered_before_first_found: 0,
+        }
+    }
+
+    fn taken_id(choice: &IdentityForIndex) -> Option<Identifier> {
+        match choice {
+            IdentityForIndex::Taken(taken) => Some(taken.identity.id()),
+            IdentityForIndex::Unsettled | IdentityForIndex::HolderNotFound => None,
+        }
+    }
+
+    /// An index is looked up by the SDK's hashes, in its order, and the secp256k1 hash among
+    /// them is the one the wallet's registration derives: the wallet keeps finding the
+    /// identities it registered before protocol version 16.
     #[test]
-    fn should_look_an_index_up_by_the_post_quantum_master_keys_and_the_bip32_one() {
+    fn should_look_an_index_up_by_the_sdks_hashes_with_the_wallets_secp256k1_one() {
         for network in [Network::Mainnet, Network::Testnet] {
             let seed = test_seed();
             let hashes = seed_master_key_hashes(&seed, network, 3).expect("derives");
-
-            let mut expected_types = master_key_types().expect("the SDK's rule");
-            assert_eq!(expected_types[0], NEW_IDENTITY_KEY_TYPE);
-            expected_types.insert(1, KeyType::ECDSA_SECP256K1);
             assert_eq!(
                 hashes.iter().map(|hash| hash.key_type).collect::<Vec<_>>(),
-                expected_types
+                master_key_types().expect("the SDK's rule")
             );
+            assert_eq!(hashes[1].key_type, KeyType::ECDSA_SECP256K1);
 
-            let mut expected_hashes = master_key_hashes(&seed, network, 3).expect("derives");
             let master = ExtendedPrivKey::new_master(network, &*seed).expect("a master key");
-            expected_hashes.insert(
-                1,
-                bip32_master_key_hash(
-                    derive_identity_auth_key_hash_from_master(
-                        &master,
-                        network,
-                        3,
-                        MASTER_KEY_INDEX,
-                    )
+            assert_eq!(
+                hashes[1].hash,
+                derive_identity_auth_key_hash_from_master(&master, network, 3, MASTER_KEY_INDEX)
                     .expect("derives"),
-                ),
+                "{network}"
             );
-            assert_eq!(hashes, expected_hashes);
         }
     }
 
@@ -444,53 +453,75 @@ mod tests {
     /// A free index takes the first identity found; the others are left out.
     #[test]
     fn should_take_the_first_identity_found_at_a_free_index() {
-        let choice = identity_for_index(
-            vec![
+        let (choice, left_out) = identity_for_index(
+            answered(vec![
                 found(KeyType::ML_DSA_65, 1),
                 found(KeyType::ECDSA_SECP256K1, 2),
-            ],
+            ]),
             None,
         );
-        assert_eq!(
-            choice.taken.map(|taken| taken.identity.id()),
-            Some(Identifier::from([1; 32]))
-        );
-        assert_eq!(
-            choice.left_out,
-            vec![(KeyType::ECDSA_SECP256K1, Identifier::from([2; 32]))]
-        );
+        assert_eq!(taken_id(&choice), Some(Identifier::from([1; 32])));
+        assert_eq!(left_out, vec![KeyType::ECDSA_SECP256K1]);
     }
 
-    /// An index the wallet holds keeps its identity, whatever the order it was found in, and
-    /// takes no other identity when its own was not found.
+    /// A free index takes no identity while a lookup asked before the one that found it went
+    /// unanswered: that lookup may find the identity the index would take. A lookup asked
+    /// after it does not matter.
+    #[test]
+    fn should_not_take_an_identity_at_a_free_index_after_an_unanswered_lookup() {
+        let unanswered = || {
+            (
+                KeyType::ML_DSA_65,
+                dash_sdk::Error::Generic("no answer".to_string()),
+            )
+        };
+        let (choice, left_out) = identity_for_index(
+            IdentityIndexLookup {
+                found: vec![found(KeyType::ECDSA_SECP256K1, 2)],
+                unanswered: vec![unanswered()],
+                unanswered_before_first_found: 1,
+            },
+            None,
+        );
+        assert!(matches!(choice, IdentityForIndex::Unsettled));
+        assert!(left_out.is_empty());
+
+        let (choice, _) = identity_for_index(
+            IdentityIndexLookup {
+                found: vec![found(KeyType::ML_DSA_65, 1)],
+                unanswered: vec![unanswered()],
+                unanswered_before_first_found: 0,
+            },
+            None,
+        );
+        assert_eq!(taken_id(&choice), Some(Identifier::from([1; 32])));
+    }
+
+    /// An index the wallet holds keeps its identity, whatever the order it was found in and
+    /// whatever went unanswered, and takes no other identity when its own was not found.
     #[test]
     fn should_keep_the_identity_that_holds_the_index() {
         let holder = Identifier::from([2; 32]);
-        let choice = identity_for_index(
-            vec![
-                found(KeyType::ML_DSA_65, 1),
-                found(KeyType::ECDSA_SECP256K1, 2),
-            ],
+        let (choice, left_out) = identity_for_index(
+            IdentityIndexLookup {
+                found: vec![
+                    found(KeyType::ECDSA_SECP256K1, 2),
+                    found(KeyType::ML_DSA_44, 1),
+                ],
+                unanswered: vec![(
+                    KeyType::ML_DSA_65,
+                    dash_sdk::Error::Generic("no answer".to_string()),
+                )],
+                unanswered_before_first_found: 1,
+            },
             Some(holder),
         );
-        assert_eq!(choice.taken.map(|taken| taken.identity.id()), Some(holder));
-        assert_eq!(
-            choice.left_out,
-            vec![(KeyType::ML_DSA_65, Identifier::from([1; 32]))]
-        );
+        assert_eq!(taken_id(&choice), Some(holder));
+        assert_eq!(left_out, vec![KeyType::ML_DSA_44]);
 
-        let choice = identity_for_index(vec![found(KeyType::ML_DSA_65, 1)], Some(holder));
-        assert!(choice.taken.is_none());
-        assert_eq!(
-            choice.left_out,
-            vec![(KeyType::ML_DSA_65, Identifier::from([1; 32]))]
-        );
-    }
-
-    #[test]
-    fn should_take_nothing_when_nothing_was_found() {
-        let choice = identity_for_index(Vec::new(), None);
-        assert!(choice.taken.is_none());
-        assert!(choice.left_out.is_empty());
+        let (choice, left_out) =
+            identity_for_index(answered(vec![found(KeyType::ML_DSA_65, 1)]), Some(holder));
+        assert!(matches!(choice, IdentityForIndex::HolderNotFound));
+        assert_eq!(left_out, vec![KeyType::ML_DSA_65]);
     }
 }
