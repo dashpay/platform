@@ -31,6 +31,14 @@ pub use dashcore_rpc;
 pub use dash_platform_protocol::DashPlatformProtocol;
 pub use errors::*;
 
+/// Whether this build of dpp has its `validation` feature. A client's build, on dpp's default
+/// features, does not, and some behaviour differs between the two: which transitions
+/// [`state_transition::StateTransition::deserialize_from_bytes_untrusted_in_version`] holds
+/// to their active version range, for one. Cargo builds dpp once for every crate in a build,
+/// with the features any of them asks for, so a crate cannot tell from its own manifest which
+/// build it got; it can ask this.
+pub const BUILT_WITH_VALIDATION: bool = cfg!(feature = "validation");
+
 pub mod data_contract;
 pub mod document;
 pub mod identifier;
