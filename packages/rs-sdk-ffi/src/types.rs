@@ -210,7 +210,8 @@ pub struct DashSDKIdentityBalanceMap {
 /// Information about a Platform address including its nonce and balance
 #[repr(C)]
 pub struct DashSDKAddressInfo {
-    /// Address bytes (variable length, typically 20-32 bytes)
+    /// The address in storage form (`PlatformAddress::to_bytes`): the type byte then the
+    /// hash, 21 bytes for P2PKH or P2SH and 33 for P2PQKH or P2PQSH
     pub address: *mut u8,
     /// Length of address bytes
     pub address_len: usize,
@@ -223,7 +224,8 @@ pub struct DashSDKAddressInfo {
 /// Single entry in an address info map
 #[repr(C)]
 pub struct DashSDKAddressInfoEntry {
-    /// Address bytes (variable length, typically 20-32 bytes)
+    /// The address in storage form (`PlatformAddress::to_bytes`): the type byte then the
+    /// hash, 21 bytes for P2PKH or P2SH and 33 for P2PQKH or P2PQSH
     pub address: *mut u8,
     /// Length of address bytes
     pub address_len: usize,

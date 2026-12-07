@@ -282,7 +282,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_complete
 /// Whether [`Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWithIdentityPrivateKey`]
 /// signs for an identity key of the DPP `key_type`: Rust's answer
 /// (`dash_sdk_identity_private_key_signs_key_type`), true for the two ECDSA secp256k1 key types
-/// and the post-quantum signature types and false for `ECDSA_P384` and `ML_DSA_65_ECDSA_P384`,
+/// and the post-quantum signature types (`ML_DSA_44`, 12, among them) and false for
+/// `ECDSA_P384` and `ML_DSA_65_ECDSA_P384`,
 /// so the Kotlin signer keeps no list of key types. A value outside a byte is no key type and
 /// is `false`.
 #[no_mangle]

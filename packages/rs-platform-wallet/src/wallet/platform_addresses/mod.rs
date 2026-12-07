@@ -1,6 +1,6 @@
 //! DIP-17 platform payment address wallet and provider.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
@@ -11,6 +11,7 @@ use crate::PlatformWalletError;
 
 mod balance_history;
 mod fund_from_asset_lock;
+pub mod p2pqkh;
 pub(crate) mod provider;
 mod sync;
 mod transfer;
@@ -47,7 +48,11 @@ pub use balance_history::{
     AddressBalanceChange, AddressBalanceChangeEntry, AddressBalanceHistory,
     CompactedAddressBalanceChange, CompactedAddressBalanceChangeEntry,
 };
-pub(crate) use fund_from_asset_lock::funds_address_type;
+pub use p2pqkh::{
+    P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhAddressEntry, P2pqkhAddressHash,
+    P2pqkhAddressRecord, P2pqkhAddressSlot, P2pqkhBalance, P2pqkhSeedSigner, WithP2pqkhSigner,
+    DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_GAP_LIMIT,
+};
 pub use provider::{
     PerAccountPlatformAddressState, PerWalletPlatformAddressState, PlatformAddressTag,
 };
@@ -58,6 +63,12 @@ pub use wallet::PlatformAddressWallet;
 pub use withdrawal::WithdrawalPlan;
 
 /// Specifies how input addresses are selected for a transaction.
+///
+/// The automatic variants choose among the account's `P2pkh` addresses. To
+/// spend from the wallet's `P2pqkh` addresses, name them as explicit inputs
+/// and sign with a
+/// [`P2pqkhSeedSigner`] ([`PlatformAddressWallet::p2pqkh_signer`]), by itself
+/// or in front of the signer of the other inputs ([`WithP2pqkhSigner`]).
 pub enum InputSelection {
     /// Explicit inputs with balances (nonces fetched automatically).
     Explicit(BTreeMap<PlatformAddress, Credits>),
@@ -98,4 +109,18 @@ pub enum InputSelection {
     /// [`PlatformWalletError::WithdrawalAmountOutOfRange`] when the amount is
     /// below the protocol minimum or above what the account can withdraw.
     AutoForAmount(Credits),
+}
+
+/// `addresses` in batches of at most `limit`, the number of addresses a node answers for in
+/// one query. Every address is in exactly one batch; no address makes no batch.
+pub(crate) fn address_lookup_batches(
+    addresses: BTreeSet<PlatformAddress>,
+    limit: usize,
+) -> Vec<BTreeSet<PlatformAddress>> {
+    addresses
+        .into_iter()
+        .collect::<Vec<_>>()
+        .chunks(limit.max(1))
+        .map(|batch| batch.iter().copied().collect())
+        .collect()
 }

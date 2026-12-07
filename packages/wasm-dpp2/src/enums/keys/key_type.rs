@@ -8,7 +8,7 @@ const TS_TYPES: &str = r#"
 /**
  * Flexible input type for KeyType - accepts the enum, string name, or numeric value.
  */
-export type KeyTypeLike = KeyType | "ecdsa_secp256k1" | "bls12_381" | "ecdsa_hash160" | "bip13_script_hash" | "eddsa_25519_hash160" | "ml_dsa_65" | "ml_kem_768" | "ml_kem_1024" | "slh_dsa_sha2_128s" | "ml_dsa_65_hash256" | "ecdsa_p384" | "ml_dsa_65_ecdsa_p384" | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
+export type KeyTypeLike = KeyType | "ecdsa_secp256k1" | "bls12_381" | "ecdsa_hash160" | "bip13_script_hash" | "eddsa_25519_hash160" | "ml_dsa_65" | "ml_kem_768" | "ml_kem_1024" | "slh_dsa_sha2_128s" | "ml_dsa_65_hash256" | "ecdsa_p384" | "ml_dsa_65_ecdsa_p384" | "ml_dsa_44" | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
 "#;
 
 #[wasm_bindgen]
@@ -50,6 +50,7 @@ pub enum KeyTypeWasm {
     ML_DSA_65_HASH256 = 9,
     ECDSA_P384 = 10,
     ML_DSA_65_ECDSA_P384 = 11,
+    ML_DSA_44 = 12,
 }
 
 impl TryFrom<&JsValue> for KeyTypeWasm {
@@ -74,6 +75,7 @@ impl TryFrom<&JsValue> for KeyTypeWasm {
                     "ml_dsa_65_hash256" => Ok(KeyTypeWasm::ML_DSA_65_HASH256),
                     "ecdsa_p384" => Ok(KeyTypeWasm::ECDSA_P384),
                     "ml_dsa_65_ecdsa_p384" => Ok(KeyTypeWasm::ML_DSA_65_ECDSA_P384),
+                    "ml_dsa_44" => Ok(KeyTypeWasm::ML_DSA_44),
                     _ => Err(WasmDppError::invalid_argument(format!(
                         "unsupported key type {}",
                         enum_val
@@ -128,6 +130,7 @@ impl From<KeyTypeWasm> for String {
             KeyTypeWasm::ML_DSA_65_HASH256 => String::from("ML_DSA_65_HASH256"),
             KeyTypeWasm::ECDSA_P384 => String::from("ECDSA_P384"),
             KeyTypeWasm::ML_DSA_65_ECDSA_P384 => String::from("ML_DSA_65_ECDSA_P384"),
+            KeyTypeWasm::ML_DSA_44 => String::from("ML_DSA_44"),
         }
     }
 }
@@ -147,6 +150,7 @@ impl From<KeyTypeWasm> for KeyType {
             KeyTypeWasm::ML_DSA_65_HASH256 => KeyType::ML_DSA_65_HASH256,
             KeyTypeWasm::ECDSA_P384 => KeyType::ECDSA_P384,
             KeyTypeWasm::ML_DSA_65_ECDSA_P384 => KeyType::ML_DSA_65_ECDSA_P384,
+            KeyTypeWasm::ML_DSA_44 => KeyType::ML_DSA_44,
         }
     }
 }
@@ -166,6 +170,7 @@ impl From<KeyType> for KeyTypeWasm {
             KeyType::ML_DSA_65_HASH256 => KeyTypeWasm::ML_DSA_65_HASH256,
             KeyType::ECDSA_P384 => KeyTypeWasm::ECDSA_P384,
             KeyType::ML_DSA_65_ECDSA_P384 => KeyTypeWasm::ML_DSA_65_ECDSA_P384,
+            KeyType::ML_DSA_44 => KeyTypeWasm::ML_DSA_44,
         }
     }
 }
@@ -185,6 +190,7 @@ impl From<KeyTypeWasm> for u8 {
             KeyTypeWasm::ML_DSA_65_HASH256 => 9,
             KeyTypeWasm::ECDSA_P384 => 10,
             KeyTypeWasm::ML_DSA_65_ECDSA_P384 => 11,
+            KeyTypeWasm::ML_DSA_44 => 12,
         }
     }
 }

@@ -20,17 +20,20 @@ extension SDK {
 
     // MARK: - Reads
 
-    /// Where every emergency switch that exists at the SDK's protocol
-    /// version stands, in id order; empty below protocol version 16
-    /// (`dash_sdk_emergency_switches_get`). A switch nobody has voted on is
-    /// listed with the default status.
-    public nonisolated func emergencySwitches() async throws -> [EmergencySwitchStatus] {
+    /// Where every emergency switch stands, as of the block that answered
+    /// (`dash_sdk_emergency_switches_get`): that block's height, time and
+    /// protocol version, and every switch that exists at that version, in id
+    /// order (or, when that version is newer than this SDK knows, the
+    /// switches of the newest version it knows). A switch nobody has voted
+    /// on is listed with the default status. Throws on a network below
+    /// protocol version 16, which refuses the query.
+    public nonisolated func emergencySwitches() async throws -> EmergencySwitchSnapshot {
         try await performBlockingQuery { handle in
             let result = dash_sdk_emergency_switches_get(handle)
             guard let json = try DecisionProposalFFI.consumeString(result) else {
                 throw SDKError.internalError("dash_sdk_emergency_switches_get returned no data")
             }
-            return try DecisionProposalJSON.decode([EmergencySwitchStatus].self, from: json)
+            return try DecisionProposalJSON.decode(EmergencySwitchSnapshot.self, from: json)
         }
     }
 

@@ -44,6 +44,12 @@ public enum KeyType: UInt8, CaseIterable, Codable, Sendable {
     /// ML-DSA-65 seed, then the 48-byte P-384 scalar), and a signature is
     /// 3,405 bytes. The wallet cannot derive or sign with this type yet.
     case mlDsa65EcdsaP384 = 11
+    /// Post-quantum ML-DSA-44 (FIPS 204), the smaller parameter set beside
+    /// `mlDsa65`, allowed wherever `mlDsa65` is. The full 1,312-byte public
+    /// key is stored; the private key is the 32-byte seed the key pair
+    /// expands from, and a signature is 2,420 bytes. `KeychainSigner` signs
+    /// with a stored seed through Rust.
+    case mlDsa44 = 12
 
     public var name: String {
         switch self {
@@ -59,6 +65,7 @@ public enum KeyType: UInt8, CaseIterable, Codable, Sendable {
         case .mlDsa65Hash256: return "ML-DSA-65 Hash256"
         case .ecdsaP384: return "ECDSA P-384"
         case .mlDsa65EcdsaP384: return "ML-DSA-65 ECDSA P-384"
+        case .mlDsa44: return "ML-DSA-44"
         }
     }
 

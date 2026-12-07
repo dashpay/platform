@@ -91,6 +91,11 @@ pub const ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
 /// registers one is not active before it, as software that predates the key type cannot decode
 /// one, so no identity holds such a key earlier.
 pub const ML_DSA_65_ECDSA_P384_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// ML_DSA_44 identity keys (key type 12, the ML-DSA-44 signature scheme of FIPS 204, the
+/// smaller parameter set beside ML-DSA-65) exist from protocol version 16: a transition that
+/// registers one is not active before it, as software that predates the key type cannot decode
+/// one, so no identity holds such a key earlier.
+pub const ML_DSA_44_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
 /// Contract create and update transitions carry a contract's document types as typed
 /// definitions (format version 3 of a contract) from protocol version 16, and their JSON
 /// schemas (format versions 0 and 1) only before it: a transition carrying a format outside its

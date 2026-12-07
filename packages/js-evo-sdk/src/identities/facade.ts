@@ -181,6 +181,39 @@ export class IdentitiesFacade {
     return w.getIdentityTokenBalancesWithProofInfo(identityId, tokenIds);
   }
 
+  /**
+   * Checks the keys of a new identity as Platform checks them at the protocol version the
+   * network runs now (one proved query), and rejects with the reason when Platform would refuse
+   * them: a key type or format the network does not admit yet, a classical key a new identity
+   * may no longer register (from protocol version 16), or a key set the key structure check
+   * refuses (with the consensus error's code). Call it before funding the identity; `create`
+   * and `addresses.createIdentity` run it before they broadcast.
+   *
+   * It reads the keys alone: it does not tell whether a key is registered already, so use an
+   * identity index the wallet has not registered before. It rejects when the network's version
+   * cannot be proved, and with a `Config` error when this SDK is older than the network.
+   */
+  async checkCreateKeys(publicKeys: wasm.IdentityPublicKey[]): Promise<void> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.checkIdentityCreateKeys(publicKeys);
+  }
+
+  /**
+   * Finds the identities a wallet's BIP39 seed (or its mnemonic) registered with
+   * `wallet.newIdentityKeys`: it looks up the identity holding the `ML_DSA_65` MASTER key of
+   * each identity index in turn, by the key's unique hash, and stops after `gapLimit` (default
+   * 5) indices in a row hold none. Resolves to the identities found, each with its index; pass
+   * the index to `wallet.identitySignerFromSeed` for a signer.
+   *
+   * Each index costs a key derivation and a proved query. The node answering learns the hash
+   * of each MASTER key asked for, the empty indices included, so it can link the identities
+   * found in one search: an app that needs them kept apart asks a node it trusts with that.
+   */
+  async findFromSeed(options: wasm.FindIdentitiesFromSeedOptions): Promise<wasm.FoundIdentity[]> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.findIdentitiesFromSeed(options);
+  }
+
   async create(options: wasm.IdentityCreateOptions): Promise<void> {
     const w = await this.sdk.getWasmSdkConnected();
     return w.identityCreate(options);
