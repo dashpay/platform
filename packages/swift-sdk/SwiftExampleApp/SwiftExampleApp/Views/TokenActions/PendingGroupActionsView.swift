@@ -191,6 +191,7 @@ private struct ProposalRow: View {
         case .resume: return "play.circle"
         case .setPrice: return "tag"
         case .directPurchase: return "cart"
+        case .configUpdate: return "gearshape"
         case .other: return "questionmark.circle"
         }
     }
@@ -218,6 +219,8 @@ private struct ProposalRow: View {
             return "Disable direct purchase"
         case .directPurchase(let amount, let totalCost):
             return "Purchase \(amount) for \(totalCost) credits"
+        case .configUpdate(let proposal):
+            return proposal.description
         case .other:
             return proposal.type.displayLabel
         }
@@ -272,8 +275,14 @@ enum TokenGroupRuleResolver {
         // group proposals worth listing here. Max-supply discovery is
         // included as a temporary host-side compatibility fix until the
         // shared S3a authorization/proposal decision replaces this list.
+        // The other configuration rules the token stores are listed so a
+        // configuration change proposed from another client is found too.
         return [
             token.maxSupplyChangeRules,
+            token.conventionsChangeRules,
+            token.tradeModeChangeRules,
+            token.distributionChangeRules?.newTokensDestinationIdentityRules,
+            token.distributionChangeRules?.mintingAllowChoosingDestinationRules,
             token.manualMintingRules,
             token.manualBurningRules,
             token.freezeRules,

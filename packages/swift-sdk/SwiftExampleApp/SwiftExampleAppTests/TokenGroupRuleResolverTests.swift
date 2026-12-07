@@ -41,4 +41,24 @@ final class TokenGroupRuleResolverTests: XCTestCase {
 
         XCTAssertEqual(TokenGroupRuleResolver.relevantGroupPositions(for: token), [4])
     }
+
+    func testConfigurationRulesContributeTheirGroupPositions() {
+        let token = makeToken()
+        token.conventionsChangeRules = ChangeControlRules(
+            authorizedToMakeChange: AuthorizedActionTakers.group(2)
+        )
+        token.tradeModeChangeRules = ChangeControlRules(
+            authorizedToMakeChange: AuthorizedActionTakers.group(3)
+        )
+        token.distributionChangeRules = TokenDistributionChangeRules(
+            newTokensDestinationIdentityRules: ChangeControlRules(
+                authorizedToMakeChange: AuthorizedActionTakers.group(5)
+            ),
+            mintingAllowChoosingDestinationRules: ChangeControlRules(
+                authorizedToMakeChange: AuthorizedActionTakers.group(6)
+            )
+        )
+
+        XCTAssertEqual(TokenGroupRuleResolver.relevantGroupPositions(for: token), [2, 3, 5, 6])
+    }
 }
