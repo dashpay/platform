@@ -33,7 +33,7 @@ use key_wallet::bip32::{
     ExtendedPrivKey, KeyDerivationType,
 };
 use key_wallet::dip9::{
-    HardenedKeyPath, FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_ENCRYPTION,
+    FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_ENCRYPTION,
     FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_SESSION_AUTHENTICATION,
     IDENTITY_AUTHENTICATION_PATH_MAINNET, IDENTITY_AUTHENTICATION_PATH_TESTNET,
 };
@@ -481,18 +481,6 @@ pub fn derive_identity_auth_key_hash_from_master(
     Ok(key_hash_array)
 }
 
-/// The hardened tree path of an identity key of `key_type` at `(identity_index, key_index)`:
-/// dpp's `hardened_identity_key_path`, the path the JavaScript wallet derives at too.
-fn hardened_identity_key_path(
-    network: Network,
-    key_type: KeyType,
-    identity_index: u32,
-    key_index: u32,
-) -> Result<HardenedKeyPath, PlatformWalletError> {
-    hardened_derivation::hardened_identity_key_path(network, key_type, identity_index, key_index)
-        .map_err(|e| PlatformWalletError::InvalidIdentityData(e.to_string()))
-}
-
 /// An identity key derived from a wallet's seed at a slot.
 pub struct DerivedIdentityKey {
     /// The private key, in the form dpp takes it (`KeyType::private_key_size`): a secp256k1
@@ -798,20 +786,27 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 let secret_key = wallet.derive_private_key(&path).map_err(derive_error)?;
                 Ok(Zeroizing::new(secret_key.to_bytes().to_vec()))
             }
-            Some(IdentityKeyDerivation::Hardened(_)) => {
-                let path = hardened_identity_key_path(network, key_type, identity_index, key_id)?;
-                wallet
-                    .derive_hardened_private_key(&path)
-                    .map_err(derive_error)
-            }
-            Some(IdentityKeyDerivation::P384) => {
-                let path =
-                    hardened_derivation::p384_identity_key_path(network, identity_index, key_id)
-                        .map_err(|e| PlatformWalletError::InvalidIdentityData(e.to_string()))?;
-                let key = wallet
-                    .derive_p384_extended_private_key(&path)
-                    .map_err(derive_error)?;
-                Ok(Zeroizing::new(key.secret_key().to_bytes().to_vec()))
+            // The trees that derive from the BIP39 seed alone, through the same dpp rule as
+            // `derive_identity_key_from_seed`, so both give the same bytes in the same form.
+            Some(IdentityKeyDerivation::Hardened(_) | IdentityKeyDerivation::P384) => {
+                let seed = wallet.wallet_seed_bytes().ok_or_else(|| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "Failed to derive private key for identity key {key_id}: a {key_type} \
+                         key derives from the BIP39 seed, which this wallet does not have"
+                    ))
+                })?;
+                hardened_derivation::derive_seed_tree_identity_private_key(
+                    &seed,
+                    network,
+                    key_type,
+                    identity_index,
+                    key_id,
+                )
+                .map_err(|e| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "Failed to derive private key for identity key {key_id}: {e}"
+                    ))
+                })
             }
             None => Err(PlatformWalletError::InvalidIdentityData(format!(
                 "{key_type} keys are not derived from the wallet"

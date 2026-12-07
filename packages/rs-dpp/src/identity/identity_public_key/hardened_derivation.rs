@@ -2,9 +2,12 @@
 //! trees, at which path, and the private key it derives for them: the Dash hardened tree for the
 //! post-quantum key types and the composite, and the Dash P-384 tree for `ECDSA_P384` (both
 //! specified in dashpay/dips#206). The one rule the Rust wallet (`rs-platform-wallet`) and the
-//! JavaScript wallets (through wasm-dpp and wasm-sdk) follow, so one mnemonic gives the same
-//! identity keys in every client. The secp256k1 identity keys are derived with BIP32, which this
-//! module does not cover.
+//! JavaScript wallets follow, so one mnemonic gives the same identity keys in every client. The
+//! legacy JavaScript wallet reaches it through wasm-dpp's `deriveHardenedIdentityPrivateKey`,
+//! which binds [`derive_hardened_identity_private_key`] and so derives the hardened tree's keys
+//! only; a binding that derives every key type here binds
+//! [`derive_seed_tree_identity_private_key`]. The secp256k1 identity keys are derived with
+//! BIP32, which this module does not cover.
 
 use key_wallet::bip32::ChildIndex;
 use key_wallet::dip9::{HardenedKeyPath, HardenedKeyType, P384KeyPath};
