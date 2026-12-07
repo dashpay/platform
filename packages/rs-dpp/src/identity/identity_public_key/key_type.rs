@@ -2338,14 +2338,25 @@ mod tests {
         }
     }
 
-    /// A key a client signs for from its private key signs an identity-signed transition; an
-    /// ML-KEM key, which signs nothing, does not.
+    /// Every key type a client signs for from its private key, plus BLS, P-384 and the
+    /// ML-DSA-65 + P-384 composite, signs an identity-signed transition; script hash, EdDSA and
+    /// ML-KEM keys do not.
     #[test]
-    fn should_verify_identity_signatures_by_every_private_key_signing_type_and_no_ml_kem_type() {
-        for key_type in KeyType::PRIVATE_KEY_SIGNING_TYPES {
+    fn should_verify_identity_signatures_by_the_nine_signing_types_and_no_other() {
+        let verified = KeyType::PRIVATE_KEY_SIGNING_TYPES.into_iter().chain([
+            KeyType::BLS12_381,
+            KeyType::ECDSA_P384,
+            KeyType::ML_DSA_65_ECDSA_P384,
+        ]);
+        for key_type in verified {
             assert!(key_type.signs_identity_signed_transitions(), "{key_type}");
         }
-        for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+        for key_type in [
+            KeyType::BIP13_SCRIPT_HASH,
+            KeyType::EDDSA_25519_HASH160,
+            KeyType::ML_KEM_768,
+            KeyType::ML_KEM_1024,
+        ] {
             assert!(!key_type.signs_identity_signed_transitions(), "{key_type}");
         }
     }
