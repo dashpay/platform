@@ -5438,6 +5438,18 @@ mod tests {
                         "{context}: {elsewhere:?}"
                     );
                 }
+                // The process exits. A dropped manager's balance emitter holds
+                // the store until it sees its cancellation, and the next
+                // relaunch opens the store's file, so wait for it to let go.
+                let store = Arc::downgrade(coordinator.store());
+                drop((coordinator, restarted, restarted_manager));
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    while store.strong_count() > 0 {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("the dropped manager releases the store");
             }
         }
     }
