@@ -242,7 +242,7 @@ impl PlatformAddressWallet {
             .entries
             .iter()
             .map(|e| e.account_index)
-            .collect::<std::collections::BTreeSet<_>>()
+            .collect::<BTreeSet<_>>()
             .into_iter()
             .filter_map(|account_index| {
                 provider
@@ -282,16 +282,16 @@ impl PlatformAddressWallet {
     /// Takes the platform address part of a replayed changeset: its
     /// `P2pkh` balances, its `P2pqkh` entries and its sync cursor, under
     /// the provider lock the caller took with
-    /// [`Self::lock_provider_for_replay`].
+    /// [`Self::lock_provider_for_replay`] and the wallet-manager write
+    /// lock it applies the rest of the changeset under (`wm`).
     ///
-    /// Both kinds of addresses are written under one hold of the
-    /// wallet-manager write lock, as a transition's proof writes them: a
-    /// changeset of a transfer from one kind to the other has both sides
-    /// in it, and a reader that takes the wallet-manager lock
-    /// (`total_credits`) sees neither side or both. A caller that drops
-    /// this call while it waits for that lock has written nothing. The
-    /// cursor moves after both: a wallet resumed from a replayed cursor
-    /// must already hold the addresses it is to keep watching.
+    /// So the whole changeset is applied under one hold of the
+    /// wallet-manager lock, with no point to wait at: a replay that is
+    /// dropped has applied all of it or none, and a reader that takes the
+    /// wallet-manager lock (`total_credits`) sees both sides of a
+    /// transfer between the wallet's two kinds of addresses, or neither.
+    /// The cursor moves last: a wallet resumed from a replayed cursor must
+    /// already hold the addresses it is to keep watching.
     ///
     /// The balances are published by the height rule
     /// ([`Self::publish_balances`]): an entry older than what the wallet
@@ -303,15 +303,15 @@ impl PlatformAddressWallet {
     ///
     /// Nothing is taken, and [`NotRegistered`] is returned, when the wallet
     /// is no longer the one registered under its id.
-    pub(crate) async fn publish_replayed(
+    pub(crate) fn publish_replayed(
         &self,
         provider: &mut Option<PlatformPaymentAddressProvider>,
+        wm: &mut WalletManager<PlatformWalletInfo>,
         entries: Vec<crate::PlatformAddressBalanceEntry>,
         p2pqkh_entries: &[P2pqkhAddressEntry],
         cursor: Option<(Option<u64>, Option<u64>, Option<u64>)>,
     ) -> Result<(), NotRegistered> {
-        let mut wm = self.wallet_manager.write().await;
-        if !self.is_registered(&wm) {
+        if !self.is_registered(wm) {
             return Err(NotRegistered);
         }
         self.apply_p2pqkh_entries(p2pqkh_entries);
@@ -321,7 +321,7 @@ impl PlatformAddressWallet {
             })
         });
         if let Some(provider) = provider.as_mut() {
-            self.publish_balances(provider, &mut wm, tracked)?;
+            self.publish_balances(provider, wm, tracked)?;
         }
         if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
             for entry in untracked {
@@ -333,7 +333,6 @@ impl PlatformAddressWallet {
                 }
             }
         }
-        drop(wm);
         if let (Some(provider), Some((height, timestamp, last_known_recent_block))) =
             (provider.as_mut(), cursor)
         {
@@ -496,47 +495,98 @@ impl PlatformAddressWallet {
                 return Err(removed());
             }
             let mut entries = Vec::new();
+            // Every stored row of a tracked account: its managed account
+            // is written from the seed once the rows are published.
+            let mut stored_rows = Vec::new();
             for (account_index, account_state) in persisted.per_account {
-                if live.tracks_account(&self.wallet_id, account_index) {
-                    for (address, funds) in account_state.found() {
-                        let Some(&address_index) = account_state.addresses().get_by_right(address)
-                        else {
-                            // A zero row is the remnant of a removal and is
-                            // stored without an index on purpose. Any other
-                            // row without one cannot be placed.
-                            if funds.balance != 0 || funds.nonce != 0 {
-                                tracing::warn!(
-                                    wallet_id = %hex::encode(self.wallet_id),
-                                    account_index,
-                                    address = %address,
-                                    "a stored platform address balance has no derivation \
-                                     index in the stored state; it was not loaded"
-                                );
-                            }
-                            continue;
-                        };
-                        entries.push(crate::PlatformAddressBalanceEntry {
-                            wallet_id: self.wallet_id,
+                if !live.tracks_account(&self.wallet_id, account_index) {
+                    // Without a managed account to hold the balances the
+                    // account is not taken: the seed would hold them and
+                    // nothing could spend them, and a later load would find
+                    // them unchanged and leave it so.
+                    if Self::hydrate_account(
+                        &mut wm,
+                        &self.wallet_id,
+                        account_index,
+                        &account_state,
+                    ) {
+                        live.adopt_account(self.wallet_id, account_index, account_state);
+                    } else {
+                        tracing::warn!(
+                            wallet_id = %hex::encode(self.wallet_id),
                             account_index,
-                            address_index,
-                            address: *address,
-                            funds: *funds,
-                        });
+                            "the stored platform address state of an account the wallet has \
+                             no managed account for was not loaded; load it again once the \
+                             account exists"
+                        );
                     }
                     continue;
                 }
-                Self::hydrate_account(&mut wm, &self.wallet_id, account_index, &account_state);
-                live.adopt_account(self.wallet_id, account_index, account_state);
+                // An address the stored state knows stays watched, also
+                // when it has no balance row and the live pool no longer
+                // derives it.
+                live.adopt_addresses(&self.wallet_id, account_index, account_state.addresses());
+                for (address, funds) in account_state.found() {
+                    stored_rows.push((account_index, *address));
+                    // The stored index, or the one the wallet pairs the
+                    // address with: a zero row can be stored without one.
+                    let address_index = account_state
+                        .addresses()
+                        .get_by_right(address)
+                        .copied()
+                        .or_else(|| live.address_index(&self.wallet_id, account_index, address));
+                    let Some(address_index) = address_index else {
+                        // A zero row nothing pairs with an index has
+                        // nothing to clear. Any other row cannot be placed.
+                        if funds.balance != 0 || funds.nonce != 0 {
+                            tracing::warn!(
+                                wallet_id = %hex::encode(self.wallet_id),
+                                account_index,
+                                address = %address,
+                                "a stored platform address balance has no derivation \
+                                 index, in the stored state or in the wallet; it was not loaded"
+                            );
+                        }
+                        continue;
+                    };
+                    entries.push(crate::PlatformAddressBalanceEntry {
+                        wallet_id: self.wallet_id,
+                        account_index,
+                        address_index,
+                        address: *address,
+                        funds: *funds,
+                    });
+                }
             }
             self.publish_balances(live, &mut wm, entries)
                 .map_err(|NotRegistered| removed())?;
+            // The step wrote the managed accounts for the rows the seed
+            // took. For every other stored row the seed already held the
+            // winning state, and the managed account is brought to it: a
+            // sync pass's callbacks write the account without the height
+            // rule, so it can have fallen behind the seed, and a load is
+            // what a host does to put the wallet right.
+            if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
+                for (account_index, address) in stored_rows {
+                    if let Some(account) = ChildIndex::new(account_index).ok().and_then(|index| {
+                        info.core_wallet
+                            .platform_payment_managed_account_at_index_mut(index)
+                    }) {
+                        let balance = live.seed_balance(&self.wallet_id, account_index, &address);
+                        account.set_address_credit_balance(address, balance, None);
+                    }
+                }
+            }
+            // Under the same hold of the wallet-manager lock as the `P2pkh`
+            // balances: a reader of the total sees both kinds as they were
+            // or as they are now.
+            self.restore_stored_p2pqkh(&stored_p2pqkh);
             drop(wm);
             live.raise_stored_sync_state(
                 Some(persisted.sync_height),
                 Some(persisted.sync_timestamp),
                 Some(persisted.last_known_recent_block),
             );
-            self.restore_stored_p2pqkh(&stored_p2pqkh);
             return Ok(());
         }
 
@@ -556,6 +606,8 @@ impl PlatformAddressWallet {
                 )));
             }
             for (account_index, account_state) in &persisted.per_account {
+                // A stored account without a managed account is caught
+                // below: `from_persisted` fails for it.
                 Self::hydrate_account(&mut wm, &self.wallet_id, *account_index, account_state);
             }
         }
@@ -577,24 +629,26 @@ impl PlatformAddressWallet {
     }
 
     /// Writes every stored balance of one account onto its managed
-    /// account. `None` for the key source: the gap-limit pool is restored
-    /// from the stored addresses, not extended here.
+    /// account, and says whether there is one. `None` for the key source:
+    /// the gap-limit pool is restored from the stored addresses, not
+    /// extended here.
     fn hydrate_account(
         wm: &mut WalletManager<PlatformWalletInfo>,
         wallet_id: &WalletId,
         account_index: u32,
         account_state: &super::provider::PerAccountPlatformAddressState,
-    ) {
+    ) -> bool {
         let Some(account) = wm.get_wallet_info_mut(wallet_id).and_then(|info| {
             let index = ChildIndex::new(account_index).ok()?;
             info.core_wallet
                 .platform_payment_managed_account_at_index_mut(index)
         }) else {
-            return;
+            return false;
         };
         for (p2pkh, funds) in account_state.found() {
             account.set_address_credit_balance(*p2pkh, funds.balance, None);
         }
+        true
     }
 
     /// The second half of [`Self::initialize_from_persisted`], for the
