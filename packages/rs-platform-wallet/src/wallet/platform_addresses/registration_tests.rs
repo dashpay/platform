@@ -108,6 +108,10 @@ async fn should_write_nothing_for_a_wallet_registered_again_while_its_pass_ran()
         .initialize_from_persisted(stored)
         .await
         .is_err());
+    // And so is the host's reload, which reads the store under the lock it loads under.
+    let stored = stored_state(&current, &[(0, address, funds_at(5, 2, 70))], 71).await;
+    store.hand_stored_state(old.wallet_id(), stored);
+    assert!(old.load_and_apply_persisted().await.is_err());
 
     assert_eq!(account_balance(&current, &address).await, 40);
     assert_eq!(seed_of(&current, &address).await, Some(after_spend));

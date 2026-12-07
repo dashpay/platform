@@ -338,11 +338,67 @@ impl PlatformAddressWallet {
     /// [apply.rs](crate::wallet::apply): `None` for the key-source
     /// argument because the gap-limit pool is already restored from
     /// `account_state.addresses` inside `from_persisted`.
+    ///
+    /// The caller hands in a state it read earlier, and this waits for a
+    /// sync pass that is running before it replaces the provider, so the
+    /// state can be older than the wallet by the time it is taken. That is
+    /// right at startup and at registration, where nothing else writes
+    /// yet. A wallet that is running is reloaded through
+    /// [`PlatformWallet::load_and_apply_persisted`](crate::wallet::PlatformWallet::load_and_apply_persisted),
+    /// which takes the provider lock before it reads the store and does
+    /// not wait for it.
     // TODO(CMT-004): no direct regression test for balance hydration via
     // initialize_from_persisted; future refactor could silently regress
     // restart visibility.
     pub async fn initialize_from_persisted(
         &self,
+        persisted: crate::PlatformAddressSyncStartState,
+    ) -> Result<(), PlatformWalletError> {
+        self.load_stored_state(None, persisted).await
+    }
+
+    /// Takes the provider write lock for a reload, without waiting:
+    /// [`PlatformWalletError::PlatformAddressStateBusy`] when it is held.
+    ///
+    /// The caller takes this BEFORE it reads the stored state, and takes
+    /// the state under it ([`Self::take_persisted`]). Read first, the
+    /// state could be older than what a sync pass stored before the lock
+    /// was free, and the reload would put that older state over the
+    /// pass's. And a sync pass holds the provider lock while it stores,
+    /// and a store's read can wait for a store's write, so a reload that
+    /// read first would wait for the pass after all, in the store.
+    pub(crate) fn try_lock_for_reload(
+        &self,
+    ) -> Result<
+        tokio::sync::RwLockWriteGuard<'_, Option<PlatformPaymentAddressProvider>>,
+        PlatformWalletError,
+    > {
+        self.provider
+            .try_write()
+            .map_err(|_| PlatformWalletError::PlatformAddressStateBusy)
+    }
+
+    /// Takes `persisted`, read under the provider write lock `guard`, into
+    /// the wallet under that same hold. See
+    /// [`Self::initialize_from_persisted`] for what is written.
+    pub(crate) async fn take_persisted(
+        &self,
+        guard: tokio::sync::RwLockWriteGuard<'_, Option<PlatformPaymentAddressProvider>>,
+        persisted: crate::PlatformAddressSyncStartState,
+    ) -> Result<(), PlatformWalletError> {
+        self.load_stored_state(Some(guard), persisted).await
+    }
+
+    /// Writes the stored balances to the managed accounts and replaces
+    /// the provider with one built from `persisted`.
+    ///
+    /// `held` is the provider write lock when the caller took it before
+    /// it read `persisted` ([`Self::take_persisted`]): everything is then
+    /// written under it. Without it the lock is taken last, to replace
+    /// the provider, as [`Self::initialize_from_persisted`] always did.
+    async fn load_stored_state(
+        &self,
+        held: Option<tokio::sync::RwLockWriteGuard<'_, Option<PlatformPaymentAddressProvider>>>,
         persisted: crate::PlatformAddressSyncStartState,
     ) -> Result<(), PlatformWalletError> {
         // Hydrate `account.address_credit_balance` BEFORE constructing
@@ -390,7 +446,10 @@ impl PlatformAddressWallet {
         )
         .await?;
         provider.bind_to(self.registration.clone());
-        let mut guard = self.provider.write().await;
+        let mut guard = match held {
+            Some(guard) => guard,
+            None => self.provider.write().await,
+        };
         // The stored `P2pqkh` addresses join the ones the wallet holds: the
         // ones it derived while it had its seed, or everything it holds when
         // this runs on a wallet that is already running. Under the provider

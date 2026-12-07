@@ -1405,6 +1405,21 @@ pub enum PlatformWalletError {
     )]
     ShieldedBalanceBusy,
 
+    /// A stored state could not be loaded into the running wallet now: its
+    /// platform address state was in use, by a balance sync pass for
+    /// instance, which holds it for as long as it talks to the network.
+    /// The load did not wait for it. Nothing was read into the wallet and
+    /// nothing changed: the caller loads again later.
+    ///
+    /// Returned by
+    /// [`PlatformWallet::load_and_apply_persisted`](crate::wallet::PlatformWallet::load_and_apply_persisted).
+    #[error(
+        "The stored platform address state could not be loaded now: the wallet's platform \
+         address state was in use, by a balance sync for instance; nothing was loaded. Load \
+         it again later"
+    )]
+    PlatformAddressStateBusy,
+
     /// A shielded tip was reviewed or sent for a username the caller expects
     /// to belong to `expected` (a saved contact's identity), and the name
     /// resolves to `resolved` instead: the name moved to another identity.
@@ -1965,7 +1980,8 @@ impl PlatformWalletError {
             Self::ContractNotFound { .. }
             | Self::DocumentNotFound { .. }
             | Self::BalanceHistoryInconsistentHeights { .. }
-            | Self::ShieldedBalanceBusy => NotSent,
+            | Self::ShieldedBalanceBusy
+            | Self::PlatformAddressStateBusy => NotSent,
             // Shielded refusals before anything is reserved, proved or sent:
             // a tip whose name moved to another identity, a spend that needs
             // more notes than one transition takes, an SDK built at another
@@ -2239,6 +2255,7 @@ impl PlatformWalletError {
                 // first, a token configuration that could not be read.
                 Self::BalanceHistoryInconsistentHeights { .. }
                 | Self::ShieldedBalanceBusy
+                | Self::PlatformAddressStateBusy
                 | Self::ShieldedOperationInProgress
                 | Self::TokenConfigurationUnavailable { .. } => true,
                 // Proven never to execute, so a new attempt cannot pay twice;
@@ -3432,7 +3449,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 134;
+    const VARIANT_COUNT: usize = 135;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3575,6 +3592,7 @@ mod payment_delivery_tests {
             E::WithdrawalAmountOutOfRange { .. } => 131,
             E::ShieldedIdentityCreateInputsConsumed { .. } => 132,
             E::AssetLockFeeAboveCeiling { .. } => 133,
+            E::PlatformAddressStateBusy => 134,
         }
     }
 
@@ -4081,6 +4099,7 @@ mod payment_delivery_tests {
             ),
             (E::ShieldedTipPending, NotSent),
             (E::ShieldedBalanceBusy, NotSent),
+            (E::PlatformAddressStateBusy, NotSent),
             (
                 E::ShieldedTipRecipientMismatch {
                     expected: id(),
@@ -4209,6 +4228,7 @@ mod payment_delivery_tests {
                 | PlatformWalletError::AssetLockNotChainLocked { .. }
                 | PlatformWalletError::BalanceHistoryInconsistentHeights { .. }
                 | PlatformWalletError::ShieldedBalanceBusy
+                | PlatformWalletError::PlatformAddressStateBusy
                 | PlatformWalletError::ShieldedOperationInProgress
                 | PlatformWalletError::TokenConfigurationUnavailable { .. }
                 | PlatformWalletError::ShieldedSpendNotExecuted { .. }
