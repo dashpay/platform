@@ -57,6 +57,8 @@ use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::prelude::Identifier;
 #[cfg(feature = "shielded")]
+use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
+#[cfg(feature = "shielded")]
 use {
     super::identity::network::{
         dashpay_contract, restore_journaled_private_payments, JournaledPrivatePayment,
@@ -2996,6 +2998,7 @@ impl PlatformWallet {
                 identity_id,
                 data_contract_id,
                 token_contract_position,
+                TokenTransitionActionType::Shield,
                 signer,
             )
             .await?;
@@ -3075,6 +3078,7 @@ impl PlatformWallet {
                 identity_id,
                 data_contract_id,
                 token_contract_position,
+                TokenTransitionActionType::DirectPurchaseToPool,
                 signer,
             )
             .await?;
@@ -3100,7 +3104,7 @@ impl PlatformWallet {
     /// What a deposit `identity_id` signs into a token's shielded pool needs
     /// of this wallet: the viewing keys of `shielded_account`, which address
     /// the note, and the key the identity signs its token transitions with
-    /// through `signer`.
+    /// through `signer` for `action`.
     ///
     /// The key is chosen for the token being deposited, the one at
     /// `token_contract_position` of `data_contract_id`: which keys may sign
@@ -3112,6 +3116,7 @@ impl PlatformWallet {
         identity_id: &Identifier,
         data_contract_id: &Identifier,
         token_contract_position: TokenContractPosition,
+        action: TokenTransitionActionType,
         signer: &S,
     ) -> Result<(AccountViewingKeys, IdentityPublicKey), PlatformWalletError>
     where
@@ -3139,6 +3144,7 @@ impl PlatformWallet {
                 *data_contract_id,
                 token_contract_position,
                 signer,
+                action,
             )
             .await
             .map_err(PlatformWalletError::before_dispatch)?;

@@ -1,7 +1,10 @@
 //! DashPay contact request lifecycle: send, sync, accept, reject.
 
+use super::document::document_signing_key;
+use super::key_selection::{SigningScope, WALLET_SIGNING_KEY_TYPES};
 use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::document::DocumentV0Getters;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -10,7 +13,6 @@ use dpp::identity::signer::Signer;
 use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
 use dpp::identity::KeyType;
-use dpp::identity::SecurityLevel;
 use dpp::platform_value::Value;
 use dpp::prelude::Identifier;
 
@@ -1229,26 +1231,29 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             )
             .await?;
 
-        // 5. Build the signing key reference for document signing.
-        // Contact-request send writes a document state transition, which
-        // DPP requires to be signed by a HIGH-or-stricter authentication key
-        // whose contract bounds allow a DashPay `contactRequest`. MASTER is
-        // rejected on document writes.
-        let identity_public_key = usable_authentication_key(
+        // 5. Choose the document signing key by the DashPay contract the
+        //    SDK builds the request against: one snapshot decides both the
+        //    key and the document it signs.
+        let prepared = self
+            .sdk
+            .prepare_contact_request(shielded_address.as_ref().map(|derived| derived.address))
+            .await
+            // Only reads: nothing is signed or sent before the key is chosen.
+            .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?;
+        let identity_public_key = contact_request_signing_key(
             &sender_identity,
             signer,
-            dashpay_contract()?.id(),
-            "contactRequest",
-            &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
-            &SIGNING_KEY_TYPES,
+            prepared.contact_request_document_type(),
         )?
         .cloned()
-        .ok_or_else(|| {
-            PlatformWalletError::InvalidIdentityData(
-                "Sender identity has no HIGH or CRITICAL authentication key \
-                     (required for document state transitions)"
-                    .to_string(),
-            )
+        .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
+            identity_id: *sender_identity_id,
+            purposes: vec![Purpose::AUTHENTICATION],
+            security_levels: prepared
+                .signing_security_level_requirement()
+                .document_signing_levels(),
+            key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
+            transition: "a contactRequest document transition".to_string(),
         })?;
 
         // 6. Client-side ECDH via the signer: the shared secret is derived in
@@ -1278,6 +1283,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let signed = self
             .sdk_writer
             .sign_contact_request(SendContactRequestParams {
+                prepared,
                 sender_identity: sender_identity.clone(),
                 recipient_identity,
                 sender_key_index,
@@ -1285,7 +1291,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 account_reference,
                 account_label,
                 auto_accept_proof,
-                shielded_address: shielded_address.as_ref().map(|derived| derived.address),
                 shared_secret,
                 expected_recipient_pubkey: recipient_enc_pubkey,
                 xpub_bytes,
@@ -2663,6 +2668,27 @@ fn select_recipient_key_index(recipient_identity: &Identity) -> Result<u32, Plat
                 .to_string(),
         )
     })
+}
+
+/// The key that signs an outgoing document of the `contactRequest` type `contact_request`: an
+/// AUTHENTICATION key of one of [`WALLET_SIGNING_KEY_TYPES`] meeting the level that type
+/// requires whose bounds cover creating a `contactRequest`. MASTER is rejected on document
+/// writes. Both come from the
+/// [`PreparedContactRequest`](dash_sdk::platform::dashpay::PreparedContactRequest) the key
+/// will sign, so the key is judged by the contract the document is built against.
+fn contact_request_signing_key<'a>(
+    identity: &'a Identity,
+    signer: &impl Signer<IdentityPublicKey>,
+    contact_request: DocumentTypeRef<'_>,
+) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
+    document_signing_key(
+        identity,
+        signer,
+        contact_request.security_level_requirement(),
+        SigningScope::DocumentCreate {
+            document_type: contact_request,
+        },
+    )
 }
 
 /// Select our OWN ECDH root key: the first **enabled** `ECDSA_SECP256K1`
@@ -8783,5 +8809,57 @@ mod pending_enqueue_tests {
         super::super::pending_crypto_tests::remove_owner(&iw, &owner).await;
         iw.dashpay().enqueue_pending_auto_accepts(&owner).await;
         assert_eq!(backend.writes.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(test)]
+mod contact_request_key_tests {
+    use super::super::key_selection::tests::{bound_key, identity, key};
+    use super::super::signing_key::tests::KeyFilter;
+    use super::*;
+    use dpp::data_contract::accessors::v0::DataContractV0Getters;
+    use dpp::data_contracts::SystemDataContract;
+    use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
+    use dpp::identity::SecurityLevel;
+    use dpp::system_data_contracts::load_system_data_contract;
+
+    #[test]
+    fn should_sign_a_contact_request_with_a_key_bound_to_contact_requests_or_unbound() {
+        let dashpay = SystemDataContract::Dashpay.id();
+        let bound_to = |id, document_type_name: &str| {
+            bound_key(
+                id,
+                SecurityLevel::CRITICAL,
+                Some(ContractBounds::SingleContractDocumentType {
+                    id: dashpay,
+                    document_type_name: document_type_name.to_string(),
+                }),
+            )
+        };
+        let contract = load_system_data_contract(
+            SystemDataContract::Dashpay,
+            dpp::version::PlatformVersion::latest(),
+        )
+        .expect("bundled DashPay contract");
+        let contact_request = contract
+            .document_type_for_name("contactRequest")
+            .expect("the contactRequest type");
+        let pick = |identity: &Identity| {
+            contact_request_signing_key(identity, &KeyFilter(|_| true), contact_request)
+                .unwrap()
+                .map(|key| key.id())
+        };
+        assert_eq!(
+            pick(&identity(vec![
+                bound_to(1, "contactInfo"),
+                key(2, SecurityLevel::HIGH)
+            ])),
+            Some(2),
+            "a key bound to contactInfo cannot sign a contact request"
+        );
+        assert_eq!(
+            pick(&identity(vec![bound_to(1, "contactRequest")])),
+            Some(1)
+        );
     }
 }

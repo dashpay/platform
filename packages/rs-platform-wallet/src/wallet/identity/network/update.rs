@@ -9,7 +9,7 @@ use dpp::identity::identity_public_key::accessors::v0::{
     IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
 };
 use dpp::identity::Identity;
-use dpp::identity::IdentityPublicKey;
+use dpp::identity::{IdentityPublicKey, Purpose};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::ProtocolError;
@@ -23,12 +23,12 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
 use crate::error::{as_identity_revision_invalid, PlatformWalletError};
 
-use super::signing_key::{reports_key_unavailable, signing_key_unavailable, SigningAttempts};
+use super::key_selection::WALLET_SIGNING_KEY_TYPES;
+use super::signing_key::{
+    master_signing_key, reports_key_unavailable, SigningAttempts, MASTER_SIGNING_LEVELS,
+};
 use super::*;
 use crate::wallet::identity::crypto::takes_a_derivation_breadcrumb;
-use dash_sdk::platform::transition::update_identity::{
-    update_signing_key as sdk_update_signing_key, UpdateSigningKey,
-};
 
 // Borrowed-signer adapter — see `dpns.rs` for the same pattern.
 pub(super) struct SignerRef<'a, S: ?Sized>(pub(super) &'a S);
@@ -65,23 +65,6 @@ where
 // ---------------------------------------------------------------------------
 // Identity update (add/disable keys)
 // ---------------------------------------------------------------------------
-
-/// The MASTER key an identity update of `identity` is signed with: the SDK's rule
-/// (`dash_sdk::platform::transition::update_identity::update_signing_key`), so the wallet signs
-/// an update with the key any other client using that rule picks. When the identity has
-/// eligible keys the signer can sign with none of, that is the signer-unavailable error for the
-/// first of them, as for every other operation; the SDK already asked the signer about each, so
-/// it is not asked again.
-fn update_signing_key<'a>(
-    identity: &'a Identity,
-    signer: &impl Signer<IdentityPublicKey>,
-) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
-    match sdk_update_signing_key(identity, signer) {
-        UpdateSigningKey::Signable(key) => Ok(Some(key)),
-        UpdateSigningKey::NotSignable(key) => Err(signing_key_unavailable(key)),
-        UpdateSigningKey::NoEligibleKey => Ok(None),
-    }
-}
 
 impl IdentityWallet {
     /// Update an identity using an externally-supplied signer.
@@ -179,12 +162,14 @@ impl IdentityWallet {
         // A missing master key is refused here, before a nonce is read.
         let signer = &SigningAttempts::new(signer);
         let select_master_key = || -> Result<IdentityPublicKey, PlatformWalletError> {
-            update_signing_key(&identity, signer)?
+            master_signing_key(&identity, signer)?
                 .cloned()
-                .ok_or_else(|| {
-                    PlatformWalletError::InvalidIdentityData(
-                        "No signable master key found on identity".to_string(),
-                    )
+                .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
+                    identity_id: *identity_id,
+                    purposes: vec![Purpose::AUTHENTICATION],
+                    security_levels: MASTER_SIGNING_LEVELS.to_vec(),
+                    key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
+                    transition: "an identity update".to_string(),
                 })
         };
         let first_master_key = select_master_key()?;
@@ -581,7 +566,7 @@ mod update_identity_tests {
     use crate::PlatformWallet;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-    use dpp::identity::{KeyType, Purpose, SecurityLevel};
+    use dpp::identity::{KeyType, SecurityLevel};
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
 
@@ -983,7 +968,7 @@ mod update_identity_tests {
         let any_key = KeyFilter(|_: &IdentityPublicKey| true);
 
         let identity = identity_of(vec![disabled_ecdsa, master(5, KeyType::ML_DSA_65)]);
-        let chosen = update_signing_key(&identity, &any_key)
+        let chosen = master_signing_key(&identity, &any_key)
             .unwrap()
             .map(|key| key.id());
         assert_eq!(chosen, Some(5));
@@ -992,7 +977,7 @@ mod update_identity_tests {
             master(0, KeyType::ECDSA_SECP256K1),
             master(5, KeyType::SLH_DSA_SHA2_128S),
         ]);
-        let chosen = update_signing_key(&identity, &any_key)
+        let chosen = master_signing_key(&identity, &any_key)
             .unwrap()
             .map(|key| key.id());
         assert_eq!(chosen, Some(0));
@@ -1004,7 +989,7 @@ mod update_identity_tests {
             asked.fetch_add(1, Ordering::Relaxed);
             false
         });
-        let error = update_signing_key(&identity, &no_key).unwrap_err();
+        let error = master_signing_key(&identity, &no_key).unwrap_err();
         assert_eq!(asked.load(Ordering::Relaxed), 2);
         assert!(
             error

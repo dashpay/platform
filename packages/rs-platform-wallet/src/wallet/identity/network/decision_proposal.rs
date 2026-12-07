@@ -41,12 +41,9 @@ impl IdentityWallet {
     /// rs-sdk builds the proposal (`Sdk::build_decision_proposal`); its
     /// create states the decision proposal fund (0.5 Dash), which the
     /// owner pays on top of the fees. The transition is signed with the
-    /// owner's key that `select_document_create_signing_key` picks for the
-    /// `proposal` type: the first AUTHENTICATION key (ECDSA_SECP256K1,
-    /// else ECDSA_HASH160) at a security level the type accepts, whose
-    /// contract bounds allow it and any type its create consumes, that
-    /// `signer` can sign with. The
-    /// owner's balance the proof carries is kept. Platform refuses a rule
+    /// owner's key [`usable_signing_key`] picks for a `proposal` create
+    /// that `signer` can sign with, and the owner's balance the proof
+    /// carries is kept. Platform refuses a rule
     /// outside the contract's limits and an end date less than a week or
     /// more than four weeks after the block that creates the proposal.
     /// The proposal's id is the id of the returned document.

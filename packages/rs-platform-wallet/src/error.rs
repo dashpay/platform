@@ -8,6 +8,7 @@ use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIde
 use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
 use dpp::identifier::Identifier;
+use dpp::identity::{KeyType, Purpose, SecurityLevel};
 use dpp::prelude::{AddressNonce, CoreBlockHeight};
 use key_wallet::account::{AccountType, StandardAccountType};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -114,6 +115,23 @@ pub enum PlatformWalletError {
 
     #[error("Invalid identity data: {0}")]
     InvalidIdentityData(String),
+
+    /// No key of the identity can sign `transition`: none has one of `purposes`, one of
+    /// `security_levels` and one of `key_types` while also being enabled, unexpired and inside
+    /// its contract bounds.
+    /// It stays so until an identity update adds such a key. A key that qualifies but that the
+    /// signer cannot use is the signer-unavailable error instead.
+    #[error(
+        "identity {identity_id} has no usable key with purpose in {purposes:?} \
+         of type {key_types:?} at security level {security_levels:?} to sign {transition}"
+    )]
+    NoUsableSigningKey {
+        identity_id: Identifier,
+        purposes: Vec<Purpose>,
+        security_levels: Vec<SecurityLevel>,
+        key_types: Vec<KeyType>,
+        transition: String,
+    },
 
     /// A DashPay invitation link's voucher key is for the other network (a
     /// testnet link opened in a mainnet wallet, or the reverse). Definitive:
@@ -1823,8 +1841,11 @@ impl PlatformWalletError {
         })
     }
 
-    /// The consensus error Platform rejected the operation with, when this
-    /// error still carries the `dash_sdk::Error` that holds one.
+    /// The typed consensus error carried by this error or by the source of its
+    /// delivery wrapper ([`Self::PaymentAlreadyDispatched`],
+    /// [`Self::RefusedBeforeDispatch`]). It can come from the wallet's own
+    /// preflight or from a Platform response: [`Self::payment_delivery`] tells
+    /// whether the operation may have been sent.
     ///
     /// `None` for the variants that stringified their cause, and for the
     /// typed promotions (`AddressNonceMismatch`, `DocumentNotForSale`, …),
@@ -1836,6 +1857,8 @@ impl PlatformWalletError {
             Self::Sdk(source) | Self::TokenOperationFailed { source, .. } => {
                 source.consensus_error()
             }
+            Self::PaymentAlreadyDispatched { source, .. }
+            | Self::RefusedBeforeDispatch { source } => source.consensus_error(),
             Self::InvitationKeysAlreadyRegistered {
                 rejection: Some(source),
                 ..
@@ -1907,6 +1930,7 @@ impl PlatformWalletError {
             | Self::IdentityBalanceUnavailable(_)
             | Self::IdentityLookupFailed { .. }
             | Self::NoPrimaryIdentity
+            | Self::NoUsableSigningKey { .. }
             | Self::InvitationNetworkMismatch { .. }
             | Self::ContactRequestNotFound(_)
             | Self::IdentityIndexNotSet(_)
@@ -2304,6 +2328,7 @@ impl PlatformWalletError {
                 | Self::IdentityAlreadyExists(_)
                 | Self::IdentityNotFound(_)
                 | Self::NoPrimaryIdentity
+                | Self::NoUsableSigningKey { .. }
                 | Self::InvitationNetworkMismatch { .. }
                 | Self::InvitationKeysAlreadyRegistered { .. }
                 | Self::ContactRequestNotFound(_)
@@ -2827,6 +2852,31 @@ mod token_operation_failed_tests {
                 StateError::TokenOncePerIdentityDistributionAlreadyClaimedError(_)
             )
         ));
+    }
+
+    #[test]
+    fn should_keep_the_consensus_error_through_a_delivery_wrapper() {
+        let rejected = || {
+            PlatformWalletError::token_operation_failed(
+                "claim",
+                broadcast_rejection(already_claimed()),
+            )
+        };
+        let after = PlatformWalletError::PaymentAlreadyDispatched {
+            held_lock: None,
+            source: Box::new(rejected()),
+        };
+        let before = PlatformWalletError::RefusedBeforeDispatch {
+            source: Box::new(rejected()),
+        };
+
+        for error in [after, before] {
+            assert_eq!(
+                error.consensus_error().map(|e| e.code()),
+                Some(40722),
+                "{error:?}"
+            );
+        }
     }
 
     /// The CheckTx shape, and the dapi-client's exhausted-retry envelope
@@ -3456,7 +3506,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 135;
+    const VARIANT_COUNT: usize = 136;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3598,8 +3648,9 @@ mod payment_delivery_tests {
             E::MasternodeVotingKeyNotInWallet { .. } => 130,
             E::WithdrawalAmountOutOfRange { .. } => 131,
             E::ShieldedIdentityCreateInputsConsumed { .. } => 132,
-            E::AssetLockFeeAboveCeiling { .. } => 133,
-            E::PlatformAddressStateBusy => 134,
+            E::NoUsableSigningKey { .. } => 133,
+            E::AssetLockFeeAboveCeiling { .. } => 134,
+            E::PlatformAddressStateBusy => 135,
         }
     }
 
@@ -3643,6 +3694,16 @@ mod payment_delivery_tests {
             ),
             (E::NoPrimaryIdentity, NotSent),
             (E::InvalidIdentityData(s()), MaybeSent),
+            (
+                E::NoUsableSigningKey {
+                    identity_id: id(),
+                    purposes: vec![Purpose::AUTHENTICATION],
+                    security_levels: vec![SecurityLevel::CRITICAL],
+                    key_types: vec![KeyType::ECDSA_SECP256K1],
+                    transition: s(),
+                },
+                NotSent,
+            ),
             (
                 E::InvitationNetworkMismatch {
                     invitation: Network::Testnet,

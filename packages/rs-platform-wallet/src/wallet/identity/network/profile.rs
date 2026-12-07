@@ -49,7 +49,7 @@ fn profile_signing_key<'a>(
         dashpay_contract_id,
         "profile",
         &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
-        &SIGNING_KEY_TYPES,
+        &WALLET_SIGNING_KEY_TYPES,
     )
 }
 
@@ -157,8 +157,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     ///
     /// Mirrors [`Self::create_profile`] but signing is routed through
     /// the supplied `&S: Signer<IdentityPublicKey>`. The signing key
-    /// is resolved from the identity's active HIGH or CRITICAL ECDSA
-    /// authentication keys (full public key or HASH160) — the signer
+    /// is resolved from the identity's active HIGH or CRITICAL
+    /// authentication keys of `WALLET_SIGNING_KEY_TYPES` — the signer
     /// is responsible for producing a signature for whatever key is
     /// picked. Keys `signer.can_sign_with` rejects are skipped.
     ///
