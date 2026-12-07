@@ -245,8 +245,14 @@ impl PlatformAddressWallet {
     /// This waits for a sync pass that is running, before it writes
     /// anything: it takes the provider lock, which a pass holds, first.
     /// It must not be called from inside a persistence callback, which
-    /// runs under that lock. [`Self::reload_persisted`] is the same without
-    /// the wait.
+    /// runs under that lock.
+    ///
+    /// The caller hands in a state it read earlier, and this waits, so the
+    /// state can be older than the wallet by the time it is taken. That is
+    /// right at startup and at registration, where nothing else writes
+    /// yet. A wallet that is running is reloaded through
+    /// [`PlatformWallet::load_and_apply_persisted`](crate::wallet::PlatformWallet::load_and_apply_persisted),
+    /// which reads the store under the lock it takes the state under.
     // TODO(CMT-004): no direct regression test for balance hydration via
     // initialize_from_persisted; future refactor could silently regress
     // restart visibility.
@@ -265,32 +271,16 @@ impl PlatformAddressWallet {
         self.take_persisted(guard, persisted).await
     }
 
-    /// [`Self::initialize_from_persisted`] for a wallet that is running,
-    /// without the wait: when the wallet's platform address state is in
-    /// use, by a sync pass for instance, nothing is loaded and
-    /// [`PlatformWalletError::PlatformAddressStateBusy`] is returned at
-    /// once. The caller loads again later.
-    ///
-    /// A pass holds that state for as long as it talks to the network. A
-    /// host reaches this through a call that blocks its thread
-    /// ([`PlatformWallet::load_and_apply_persisted`](crate::wallet::PlatformWallet::load_and_apply_persisted)
-    /// behind the FFI), so waiting would hold that thread for the length
-    /// of a pass.
-    pub async fn reload_persisted(
-        &self,
-        persisted: crate::PlatformAddressSyncStartState,
-    ) -> Result<(), PlatformWalletError> {
-        let guard = self.try_lock_for_reload()?;
-        self.take_persisted(guard, persisted).await
-    }
-
     /// Takes the provider write lock for a reload, without waiting:
     /// [`PlatformWalletError::PlatformAddressStateBusy`] when it is held.
     ///
-    /// A caller that reads the stored state itself takes this BEFORE it
-    /// reads: a sync pass holds the provider lock while it stores, and a
-    /// store's read can wait for a store's write, so a reload that read
-    /// first would wait for the pass after all, in the store.
+    /// The caller takes this BEFORE it reads the stored state, and takes
+    /// the state under it ([`Self::take_persisted`]). Read first, the
+    /// state could be older than what a sync pass stored before the lock
+    /// was free, and the reload would put that older state over the
+    /// pass's. And a sync pass holds the provider lock while it stores,
+    /// and a store's read can wait for a store's write, so a reload that
+    /// read first would wait for the pass after all, in the store.
     pub(crate) fn try_lock_for_reload(
         &self,
     ) -> Result<
