@@ -7,6 +7,7 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::identity_public_key::Purpose;
 use dpp::identity::signer::Signer;
 use dpp::identity::SecurityLevel;
 use dpp::identity::{Identity, IdentityPublicKey};
@@ -40,6 +41,9 @@ use crate::{
     validated_shielded_address, ProfilePaymentAddressKind, ProfilePaymentAddressSupport,
 };
 
+/// The security levels a profile write accepts.
+const PROFILE_SIGNING_LEVELS: [SecurityLevel; 2] = [SecurityLevel::HIGH, SecurityLevel::CRITICAL];
+
 fn profile_signing_key<'a>(
     identity: &'a Identity,
     dashpay_contract_id: Identifier,
@@ -51,7 +55,7 @@ fn profile_signing_key<'a>(
         signer,
         dashpay_contract_id,
         "profile",
-        &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
+        &PROFILE_SIGNING_LEVELS,
         &WALLET_SIGNING_KEY_TYPES,
         stopped,
     )
@@ -65,12 +69,12 @@ fn required_profile_signing_key(
 ) -> WalletResult<IdentityPublicKey> {
     profile_signing_key(identity, dashpay_contract_id, signer, stopped)?
         .cloned()
-        .ok_or_else(|| {
-            PlatformWalletError::InvalidIdentityData(
-                "No HIGH or CRITICAL authentication key found on identity \
-                 (required for document state transitions)"
-                    .to_string(),
-            )
+        .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
+            identity_id: identity.id(),
+            purposes: vec![Purpose::AUTHENTICATION],
+            security_levels: PROFILE_SIGNING_LEVELS.to_vec(),
+            key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
+            transition: "a profile document transition".to_string(),
         })
 }
 

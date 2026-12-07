@@ -19,6 +19,42 @@ fn identity_with_key(key: IdentityPublicKeyV0) -> Identity {
     identity
 }
 
+#[test]
+fn should_refuse_a_profile_write_with_no_usable_key_as_not_sent() {
+    use crate::PaymentDelivery;
+
+    let identity = identity_with_key(profile_key(KeyType::ECDSA_SECP256K1, SecurityLevel::MEDIUM));
+    let error = required_profile_signing_key(
+        &identity,
+        Identifier::from([0xDA; 32]),
+        &KeyFilter(|_| true),
+        &StoppedKeyTypes::none(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::NotSent,
+        "{error}"
+    );
+    assert!(
+        matches!(
+            &error,
+            PlatformWalletError::NoUsableSigningKey {
+                identity_id,
+                purposes,
+                security_levels,
+                key_types,
+                transition,
+            } if *identity_id == identity.id()
+                && purposes == &[Purpose::AUTHENTICATION]
+                && security_levels == &[SecurityLevel::HIGH, SecurityLevel::CRITICAL]
+                && key_types == &WALLET_SIGNING_KEY_TYPES
+                && transition == "a profile document transition"
+        ),
+        "{error:?}"
+    );
+}
+
 #[tokio::test]
 async fn should_send_a_profile_write_once_signed_with_the_next_key() {
     use super::super::signing_key::tests::{

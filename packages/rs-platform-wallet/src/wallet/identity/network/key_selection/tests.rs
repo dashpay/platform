@@ -81,6 +81,25 @@ pub(crate) fn bound_key(
     })
 }
 
+/// An unbound key of `purpose`, `key_type` and `security_level`, with data of the type's
+/// size.
+pub(crate) fn typed_key(
+    id: KeyID,
+    purpose: Purpose,
+    key_type: KeyType,
+    security_level: SecurityLevel,
+) -> IdentityPublicKey {
+    IdentityPublicKeyV0 {
+        id,
+        purpose,
+        security_level,
+        key_type,
+        data: vec![1; key_type.default_size()].into(),
+        ..Default::default()
+    }
+    .into()
+}
+
 pub(crate) fn identity(keys: Vec<IdentityPublicKey>) -> Identity {
     IdentityV0 {
         id: identifier(1),
