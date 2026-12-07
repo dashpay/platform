@@ -4521,6 +4521,18 @@ impl PlatformWallet {
     /// Inherits [`load_persisted`](Self::load_persisted)'s inline read with no
     /// offload. A host that wants one must wrap this call itself.
     ///
+    /// # Platform address state
+    ///
+    /// The platform address part is not merged: the stored state replaces
+    /// what the wallet holds. Each stored `P2pkh` balance is written as it
+    /// is stored and the sync cursor becomes the stored one, without
+    /// comparing heights. The store is read under the lock the state is
+    /// loaded under, so no balance sync can store a newer state between
+    /// the read and the load. A store that is itself older than the
+    /// wallet (a write that failed, or one not yet flushed) is loaded as
+    /// it is, and can move a balance or the cursor back until the next
+    /// sync.
+    ///
     /// # Errors
     ///
     /// [`PlatformWalletError::PlatformAddressStateBusy`] (boxed) when the

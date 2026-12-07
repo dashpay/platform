@@ -16,7 +16,10 @@
   read that flag to decide whether to load again, not the message. The
   refusal has no result code of its own yet; one would tell this cause from
   other failures, and is not needed to retry. Other errors of that C call that
-  are the wallet's own now carry their own code instead of `ErrorUnknown`.
+  are the wallet's own are now converted as the wallet's errors are everywhere
+  else, so the ones that have a result code carry it; the ones without one
+  (a stored account the wallet does not have, for instance) are still
+  `ErrorUnknown`.
 - **platform-wallet (breaking):** the wallet derives ML-KEM-768 and ML-KEM-1024
   (64-byte), ECDSA P-384 (48-byte) and ML-DSA-65 + ECDSA P-384 (80-byte)
   identity keys from its seed, so `IdentityWallet::derive_identity_key_bytes`
