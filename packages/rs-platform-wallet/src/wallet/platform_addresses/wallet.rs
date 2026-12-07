@@ -242,17 +242,14 @@ impl PlatformAddressWallet {
     /// argument because the gap-limit pool is already restored from
     /// `account_state.addresses` inside `from_persisted`.
     ///
-    /// This waits for a sync pass that is running, before it writes
-    /// anything: it takes the provider lock, which a pass holds, first.
-    /// It must not be called from inside a persistence callback, which
-    /// runs under that lock.
-    ///
-    /// The caller hands in a state it read earlier, and this waits, so the
+    /// The caller hands in a state it read earlier, and this waits for a
+    /// sync pass that is running before it replaces the provider, so the
     /// state can be older than the wallet by the time it is taken. That is
     /// right at startup and at registration, where nothing else writes
     /// yet. A wallet that is running is reloaded through
     /// [`PlatformWallet::load_and_apply_persisted`](crate::wallet::PlatformWallet::load_and_apply_persisted),
-    /// which reads the store under the lock it takes the state under.
+    /// which takes the provider lock before it reads the store and does
+    /// not wait for it.
     // TODO(CMT-004): no direct regression test for balance hydration via
     // initialize_from_persisted; future refactor could silently regress
     // restart visibility.
@@ -260,15 +257,7 @@ impl PlatformAddressWallet {
         &self,
         persisted: crate::PlatformAddressSyncStartState,
     ) -> Result<(), PlatformWalletError> {
-        // The provider lock first, then the wallet-manager lock: the order
-        // every writer of platform address balances takes the two in. A
-        // sync pass holds the provider lock while it runs, so this waits
-        // for one, and the balances it writes to the managed accounts
-        // below cannot land between a pass's callbacks and the pass's
-        // commit. What is written, and that the stored state replaces the
-        // provider whole, is unchanged.
-        let guard = self.provider.write().await;
-        self.take_persisted(guard, persisted).await
+        self.load_stored_state(None, persisted).await
     }
 
     /// Takes the provider write lock for a reload, without waiting:
@@ -292,11 +281,27 @@ impl PlatformAddressWallet {
             .map_err(|_| PlatformWalletError::PlatformAddressStateBusy)
     }
 
-    /// Takes `persisted` into the wallet under the provider write lock
-    /// `guard`. See [`Self::initialize_from_persisted`].
+    /// Takes `persisted`, read under the provider write lock `guard`, into
+    /// the wallet under that same hold. See
+    /// [`Self::initialize_from_persisted`] for what is written.
     pub(crate) async fn take_persisted(
         &self,
-        mut guard: tokio::sync::RwLockWriteGuard<'_, Option<PlatformPaymentAddressProvider>>,
+        guard: tokio::sync::RwLockWriteGuard<'_, Option<PlatformPaymentAddressProvider>>,
+        persisted: crate::PlatformAddressSyncStartState,
+    ) -> Result<(), PlatformWalletError> {
+        self.load_stored_state(Some(guard), persisted).await
+    }
+
+    /// Writes the stored balances to the managed accounts and replaces
+    /// the provider with one built from `persisted`.
+    ///
+    /// `held` is the provider write lock when the caller took it before
+    /// it read `persisted` ([`Self::take_persisted`]): everything is then
+    /// written under it. Without it the lock is taken last, to replace
+    /// the provider, as [`Self::initialize_from_persisted`] always did.
+    async fn load_stored_state(
+        &self,
+        held: Option<tokio::sync::RwLockWriteGuard<'_, Option<PlatformPaymentAddressProvider>>>,
         persisted: crate::PlatformAddressSyncStartState,
     ) -> Result<(), PlatformWalletError> {
         // Hydrate `account.address_credit_balance` BEFORE constructing
@@ -338,6 +343,10 @@ impl PlatformAddressWallet {
             persisted.last_known_recent_block,
         )
         .await?;
+        let mut guard = match held {
+            Some(guard) => guard,
+            None => self.provider.write().await,
+        };
         // The stored `P2pqkh` addresses join the ones the wallet holds: the
         // ones it derived while it had its seed, or everything it holds when
         // this runs on a wallet that is already running. Under the provider
@@ -745,39 +754,13 @@ impl PlatformAddressWallet {
         if height.is_none() && timestamp.is_none() && last_known_recent_block.is_none() {
             return;
         }
+        let h = height.unwrap_or(0);
+        let t = timestamp.unwrap_or(0);
+        let r = last_known_recent_block.unwrap_or(0);
         let mut guard = self.provider.write().await;
-        Self::set_sync_state(&mut guard, height, timestamp, last_known_recent_block);
-    }
-
-    /// [`Self::apply_sync_state`] under a provider lock the caller holds.
-    pub(crate) fn set_sync_state(
-        provider: &mut Option<PlatformPaymentAddressProvider>,
-        height: Option<u64>,
-        timestamp: Option<u64>,
-        last_known_recent_block: Option<u64>,
-    ) {
-        if height.is_none() && timestamp.is_none() && last_known_recent_block.is_none() {
-            return;
+        if let Some(provider) = guard.as_mut() {
+            provider.set_stored_sync_state(h, t, r);
         }
-        if let Some(provider) = provider.as_mut() {
-            provider.set_stored_sync_state(
-                height.unwrap_or(0),
-                timestamp.unwrap_or(0),
-                last_known_recent_block.unwrap_or(0),
-            );
-        }
-    }
-
-    /// Takes the provider write lock for a replay
-    /// ([`PlatformWallet::apply`](crate::wallet::PlatformWallet::apply)),
-    /// which has to hold it before it takes the wallet-manager lock: the
-    /// order every writer of platform address balances takes the two in.
-    /// A sync pass holds this lock while it runs, so a replay waits for
-    /// one.
-    pub(crate) async fn lock_provider_for_replay(
-        &self,
-    ) -> tokio::sync::RwLockWriteGuard<'_, Option<PlatformPaymentAddressProvider>> {
-        self.provider.write().await
     }
 
     /// Restore sync state from externally persisted values (e.g., SwiftData).

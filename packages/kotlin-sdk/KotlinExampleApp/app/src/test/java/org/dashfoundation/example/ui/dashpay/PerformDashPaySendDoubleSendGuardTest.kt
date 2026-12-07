@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.dashfoundation.example.util.PaymentMayHaveGoneThroughTest
 
 /**
  * Regression test for the DashPay payment dispose-mid-send double-send guard
@@ -46,6 +47,7 @@ class PerformDashPaySendDoubleSendGuardTest {
                 sender = sender,
                 onSuccessTxid = {},
                 onError = {},
+                onMayHaveGoneThrough = {},
                 onSent = { onSentCount++ },
                 settle = {},
                 onClose = {},
@@ -76,6 +78,7 @@ class PerformDashPaySendDoubleSendGuardTest {
             sender = { ByteArray(32) { 0x22 } },
             onSuccessTxid = {},
             onError = {},
+            onMayHaveGoneThrough = {},
             onSent = { onSentCount++ },
             settle = {},
             onClose = { closed = true },
@@ -85,5 +88,28 @@ class PerformDashPaySendDoubleSendGuardTest {
         assertEquals(1, onSentCount)
         assertTrue("sheet auto-closes after a successful send", closed)
         assertEquals("sending state is cleared exactly once", 1, doneCount)
+    }
+
+    /**
+     * A send whose failure carries Rust's prepared fallback (Generic,
+     * MAYBE_SENT) is reported as may have gone through, never as an
+     * ordinary error the sheet lets the user resend from.
+     */
+    @Test
+    fun preparedFallback_isHeldNotOfferedAgain() = runTest {
+        var held: Throwable? = null
+        var error: String? = null
+        performDashPaySend(
+            sender = { throw PaymentMayHaveGoneThroughTest.preparedFallback() },
+            onSuccessTxid = {},
+            onError = { error = it },
+            onMayHaveGoneThrough = { held = it },
+            onSent = {},
+            settle = {},
+            onClose = {},
+            onSendingDone = {},
+        )
+        assertTrue(held != null)
+        assertEquals(null, error)
     }
 }

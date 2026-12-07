@@ -172,7 +172,10 @@ pub struct SystemLimits {
     /// `dpp`'s `MAX_REFERENCE_EXPRESSION_DECODE_DEPTH` (16), the nesting a decoder of a
     /// consensus error carrying the declaration accepts; a test there holds every version to
     /// it. Read by document type parser generation 3 (protocol version 14) and never reached
-    /// before.
+    /// before. Also read by the contract-wide permission checks (`validate_permissions` 0,
+    /// selected only with the permission tables), which refuse a shared role (`config.roles`)
+    /// nested deeper, under full validation only, as the references are; a role is read and
+    /// decoded up to `dpp`'s `MAX_ROLE_EXPRESSION_DECODE_DEPTH` (16) in every validation mode.
     pub max_reference_expression_depth: u16,
     /// Maximum number of slots the `documentTypeRequirements` of a `refersTo` naming its
     /// target through the referring document (`"$self.<property>"`) may declare (it holds
@@ -226,6 +229,31 @@ pub struct SystemLimits {
     /// only, like `max_property_constraints`. Read by document type parser generation 3
     /// (protocol version 14) and never reached before.
     pub max_property_constraint_aggregates: u16,
+    /// Maximum number of named rules one document type's `permissions` may declare. Every
+    /// rule granting an action may be evaluated on each document action of the type, so
+    /// this and `max_property_constraint_nodes` bound the evaluation one action causes.
+    /// Refused under full validation only, by `validate_permissions` 0 (parser generation
+    /// 5), which no protocol version selects yet, so nothing reads it there.
+    pub max_permission_rules_per_document_type: u16,
+    /// Maximum number of shared roles a contract may declare in `config.roles`. Refused
+    /// under full validation only, by `validate_permissions` 0, which no protocol version
+    /// selects yet, so nothing reads it there.
+    pub max_contract_roles: u16,
+    /// The longest chain of roles a role may be closed through, the role closed directly by
+    /// the contract owner counting as 1: a role whose closedness needs a longer chain, or a
+    /// cycle, is open. Read by `validate_permissions` 0, which no protocol version selects
+    /// yet, so nothing reads it there.
+    pub max_role_delegation_depth: u16,
+    /// The most steps the contract-wide checks of a contract's roles may take: one per leaf of
+    /// a role on every pass over it (reading it, checking it against its source, judging it
+    /// with each type naming it, collecting its scope keys, reading its scope-owner form), and
+    /// one per role and scope key classified (open, closed, or closed relative to a scope) and
+    /// per leaf and subject judged, a remembered answer included. A contract over it is
+    /// refused. The classifier memoises every answer, so no contract the other limits admit
+    /// comes near it; it bounds the work of every validator against a check that would not.
+    /// Read by `validate_permissions` 0, which no protocol version selects yet, so nothing
+    /// reads it there.
+    pub max_role_classification_steps: u32,
     /// Max size of a serialized state transition in bytes: 20,480 through protocol version 15
     /// and 65,535 from `SYSTEM_LIMITS_V6` (protocol version 16). Read by
     /// `decode_raw_state_transitions` 0 and 1, which refuse a larger one before decoding it,
@@ -776,10 +804,17 @@ mod tests {
         use crate::version::mocks::v2_test::TEST_PLATFORM_V2;
         use crate::version::mocks::v3_test::TEST_PLATFORM_V3;
         use crate::version::mocks::v4_test::TEST_PLATFORM_V4;
+        use crate::version::mocks::v5_test::TEST_PLATFORM_V5;
         use crate::version::protocol_version::PLATFORM_TEST_VERSIONS;
 
-        let versions = PLATFORM_TEST_VERSIONS
-            .get_or_init(|| vec![TEST_PLATFORM_V2, TEST_PLATFORM_V3, TEST_PLATFORM_V4]);
+        let versions = PLATFORM_TEST_VERSIONS.get_or_init(|| {
+            vec![
+                TEST_PLATFORM_V2,
+                TEST_PLATFORM_V3,
+                TEST_PLATFORM_V4,
+                TEST_PLATFORM_V5,
+            ]
+        });
         assert!(
             !versions.is_empty(),
             "the mock version registry is empty; this test would assert nothing"

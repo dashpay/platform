@@ -493,6 +493,7 @@ unsafe fn platform_wallet_top_up_identity_with_funding_signer_inner(
                     AssetLockFunding::FromWalletBalance {
                         amount_duffs,
                         account_index,
+                        max_fee_duffs: None,
                     },
                     &asset_lock_signer,
                     None,

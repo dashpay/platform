@@ -2519,6 +2519,46 @@ mod tests {
         }
     }
 
+    /// Two consumers can hold a proof of the same lock at once. When one has recorded its
+    /// spend, the other's late, unauthenticated `already consumed` report must not turn the
+    /// tombstone back into a consumption-unknown row.
+    #[tokio::test]
+    async fn should_keep_a_consumed_lock_consumed_when_a_late_consumed_report_arrives() {
+        let ctx = consumption_report_context().await;
+        ctx.manager
+            .consume_asset_lock(&ctx.out_point)
+            .await
+            .expect("the first consumer records its spend");
+
+        let error = ctx
+            .manager
+            .reconcile_asset_lock_submit_result::<()>(
+                Err(already_consumed_error(ctx.out_point)),
+                &ctx.out_point,
+                &ctx.proof,
+                None,
+            )
+            .await
+            .expect_err("the late consumer is told the lock is consumed");
+        assert!(
+            matches!(
+                error,
+                PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == ctx.out_point
+            ),
+            "{error:?}"
+        );
+
+        let wm = ctx.wallet_manager.read().await;
+        let lock = wm
+            .get_wallet_info(&ctx.wallet_id)
+            .expect("wallet")
+            .tracked_asset_locks
+            .get(&ctx.out_point)
+            .expect("the tombstone stays tracked");
+        assert_eq!(lock.status, AssetLockStatus::Consumed);
+        assert!(lock.proof.is_none());
+    }
+
     #[tokio::test]
     async fn consumed_report_returns_typed_error_and_persists_nonterminal_state() {
         let ctx = consumption_report_context().await;

@@ -426,6 +426,11 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// the withdrawal was planned: nothing was signed or sent, and another
     /// amount fits. The amount preflight reports the range.
     case errorWithdrawalAmountOutOfRange = 92
+    /// A fixed-amount asset lock built with a fee ceiling would pay a higher
+    /// Core miner fee than the one the user approved. Abandoned before it was
+    /// tracked or broadcast, with its inputs released: nothing was sent. The
+    /// message is JSON (`feeDuffs`, `maxFeeDuffs`); the typed case decodes it.
+    case errorAssetLockFeeAboveCeiling = 94
     /// The named thing does not exist. Besides the handle/lookup failures this
     /// has always covered, BOTH deferred-send paths report the
     /// wallet-was-REMOVED case here.
@@ -611,6 +616,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorShieldedIdentityCreateInputsConsumed
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_WITHDRAWAL_AMOUNT_OUT_OF_RANGE:
             self = .errorWithdrawalAmountOutOfRange
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_FEE_ABOVE_CEILING:
+            self = .errorAssetLockFeeAboveCeiling
         case PLATFORM_WALLET_FFI_RESULT_CODE_NOT_FOUND:
             self = .notFound
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNKNOWN:
@@ -761,28 +768,36 @@ public struct PlatformPaymentClass: Equatable, Sendable {
         self.isRetryable = isRetryable
     }
 
-    /// The class a Swift-side guard passes when it throws without a result
-    /// after the payment may have left, so no second one is offered: only
-    /// after Rust returned success but handed back no output (a NULL
-    /// pointer or handle) or an output Swift cannot read, when the
-    /// operation's effect already happened.
-    /// It grants nothing (no retry, no resume). A refusal Swift raises
-    /// before Rust is asked carries no class at all (`payment: nil`): the
-    /// class and retry decision are Rust's.
+    /// A payment that may have been sent and offers no retry. Use it to
+    /// describe such a class; a guard in this SDK never assigns it itself:
+    /// see `handbackFailure`.
     public static let maybeSent = PlatformPaymentClass(delivery: .maybeSent, isRetryable: false)
+
+    /// The class of a paid call's output that Swift finds missing or
+    /// unreadable after Rust reported the call as succeeded (a NULL pointer
+    /// or handle, an output it cannot decode): the class Rust gives its own
+    /// failed handbacks, read from `platform_wallet_ffi_handback_failure`.
+    /// Swift never picks it. A refusal Swift raises before Rust is asked
+    /// carries no class at all (`payment: nil`).
+    public static var handbackFailure: PlatformPaymentClass? {
+        PlatformWalletResult(
+            platform_wallet_ffi_handback_failure(nil)
+        ).paymentClass
+    }
 }
 
 extension PlatformWalletError {
     /// `read()` over the output of a paid call Rust reported as succeeded.
     /// The operation's effect already happened, so a `.deserialization`
-    /// refusal of that output carries `.maybeSent` instead of no class: read
+    /// refusal of that output carries Rust's handback class
+    /// (`PlatformPaymentClass.handbackFailure`) instead of no class: read
     /// without one, it would pass for a refusal before any payment and invite
     /// a second one. The output decoders throw only `.deserialization`.
     static func readingPaidOutput<T>(_ read: () throws -> T) throws -> T {
         do {
             return try read()
         } catch PlatformWalletError.deserialization(let message, payment: .none) {
-            throw PlatformWalletError.deserialization(message, payment: .maybeSent)
+            throw PlatformWalletError.deserialization(message, payment: .handbackFailure)
         }
     }
 }
@@ -908,6 +923,12 @@ public enum PlatformWalletError: LocalizedError {
     /// tracked lock over the cap: it is not re-sent (an earlier attempt may
     /// have reached the network), it stays tracked, and nothing is released.
     case assetLockTooManyInputs(String, payment: PlatformPaymentClass? = nil)
+    /// A fixed-amount asset lock given a fee ceiling (`maxFeeDuffs`) would pay
+    /// `feeDuffs`, more than the ceiling the user approved. Nothing was sent:
+    /// the build was abandoned before it was tracked or broadcast and its
+    /// inputs were released. Show `feeDuffs` and, once the user accepts it,
+    /// fund again with it as the ceiling.
+    case assetLockFeeAboveCeiling(feeDuffs: UInt64, maxFeeDuffs: UInt64, payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
@@ -1386,6 +1407,7 @@ public enum PlatformWalletError: LocalizedError {
              .assetLockFundingMismatch(_, let payment),
              .assetLockInsufficientFunds(_, let payment),
              .assetLockTooManyInputs(_, let payment),
+             .assetLockFeeAboveCeiling(_, _, let payment),
              .assetLockRecipientMismatch(_, let payment),
              .assetLockNotChainLocked(_, let payment),
              .invitationKeysAlreadyRegistered(_, _, let payment),
@@ -1547,6 +1569,9 @@ public enum PlatformWalletError: LocalizedError {
         case .priceChanged(_, let expected, let actual, _):
             return "The price changed from \(expected) to \(actual) credits before the purchase "
                 + "could be confirmed."
+        case .assetLockFeeAboveCeiling(let feeDuffs, let maxFeeDuffs, _):
+            return "The asset lock would pay a fee of \(feeDuffs) duffs, above the approved "
+                + "\(maxFeeDuffs) duffs."
         case .insufficientIdentityCredits(let identityId, let required, let available, _):
             return "Identity \(identityId) has \(available) credits but \(required) are required."
         case .invitationKeysAlreadyRegistered(let identityId, _, _):
@@ -1638,6 +1663,15 @@ public enum PlatformWalletError: LocalizedError {
         case .errorAssetLockFundingMismatch: self = .assetLockFundingMismatch(detail, payment: payment)
         case .errorAssetLockInsufficientFunds: self = .assetLockInsufficientFunds(detail, payment: payment)
         case .errorAssetLockTooManyInputs: self = .assetLockTooManyInputs(detail, payment: payment)
+        case .errorAssetLockFeeAboveCeiling:
+            // JSON detail, decoded like the marketplace codes: a malformed
+            // payload degrades to `.unknown(detail)` rather than trapping.
+            if let d = AssetLockFeeDetail.decode(detail) {
+                self = .assetLockFeeAboveCeiling(
+                    feeDuffs: d.feeDuffs, maxFeeDuffs: d.maxFeeDuffs, payment: payment)
+            } else {
+                self = .unknown(detail, payment: payment)
+            }
         case .errorAssetLockRecipientMismatch:
             self = .assetLockRecipientMismatch(detail, payment: payment)
         case .errorAssetLockNotChainLocked:
@@ -1861,6 +1895,18 @@ private enum TradeErrorDetail {
     private static func decode<T: Decodable>(_ type: T.Type, from message: String?) -> T? {
         guard let data = message?.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(type, from: data)
+    }
+}
+
+/// Decoder for the JSON detail FFI result code 94 puts in the result
+/// `message`: `{"feeDuffs":<u64>,"maxFeeDuffs":<u64>}`.
+private struct AssetLockFeeDetail: Decodable {
+    let feeDuffs: UInt64
+    let maxFeeDuffs: UInt64
+
+    static func decode(_ message: String?) -> AssetLockFeeDetail? {
+        guard let data = message?.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(AssetLockFeeDetail.self, from: data)
     }
 }
 
