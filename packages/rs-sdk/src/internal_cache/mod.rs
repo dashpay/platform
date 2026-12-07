@@ -28,12 +28,25 @@ const DEFAULT_NONCE_CACHE_SIZE: NonZeroUsize =
 /// will always trigger a re-fetch for entries with this timestamp.
 const STALE_TIMESTAMP: u64 = 0;
 
+/// How long the cache waits after its last reservation inside the accepted
+/// window before it presumes that the reservations Platform has not seen were
+/// abandoned, and reuses them (see "Accepted window" on [`NonceCache`]).
+///
+/// Long enough for a transition to be signed, broadcast, included in a block
+/// and seen by the node the cache asks, with margin for a signer that waits
+/// for the user.
+const RESERVATION_SETTLE_TIME_S: u64 = 60;
+
 /// Cached nonce state for a single identity or identity-contract pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct NonceCacheEntry {
+    /// The highest nonce handed out, or the Platform nonce if none was.
     pub(crate) current_nonce: IdentityNonce,
     pub(crate) last_fetch_timestamp: u64,
     pub(crate) last_fetched_platform_nonce: IdentityNonce,
+    /// When the cache last handed out a nonce Platform could accept, in
+    /// seconds; 0 if it never did.
+    pub(crate) last_reservation_timestamp: u64,
 }
 
 /// Compound key for identity-contract nonce lookups.
@@ -60,13 +73,22 @@ pub(crate) struct IdentityContractPair {
 /// concurrent identities); the rejection is transient and resolves
 /// on retry once the pending transaction confirms.
 ///
-/// # Drift threshold
+/// # Accepted window
 ///
-/// Up to 24 nonces can be bumped from cache before a Platform re-fetch
-/// is forced (drift limit [`MAX_MISSING_IDENTITY_REVISIONS`] = 24).
-/// The 20-minute stale timer provides an additional backstop.  If
-/// transactions fail silently, the cache may advance past the on-chain
-/// nonce until the next re-fetch realigns it.
+/// Platform accepts a nonce up to [`MAX_MISSING_IDENTITY_REVISIONS`] (24)
+/// above the one it has stored (see [`highest_accepted_nonce`]). Each nonce
+/// handed out is one above the last, and the cache is not told whether it was
+/// sent: a transition that fails before it is broadcast leaves its nonce
+/// unused for good. Nonces are served from the cache until the next one would
+/// leave the window; then the cache asks Platform. If Platform has not caught
+/// up, the cache starts again just above Platform's nonce, reusing the nonces
+/// Platform has not seen, but only once it has handed out no nonce inside the
+/// window for [`RESERVATION_SETTLE_TIME_S`]. Until then a recent nonce may
+/// belong to a transition still on its way, so the cache keeps counting up,
+/// and Platform refuses those nonces unless it catches up first. A transition
+/// that holds a reused nonce and lands after that time is refused, or the one
+/// that reused its nonce is: whichever Platform sees second. The 20-minute
+/// stale timer provides an additional backstop.
 ///
 /// # First-time interactions
 ///
@@ -120,6 +142,22 @@ fn bump_nonce(nonce: u64) -> Result<u64, Error> {
         return Err(Error::NonceOverflow(nonce));
     }
     Ok(nonce + 1)
+}
+
+/// The highest nonce Platform accepts next, given the nonce it has stored.
+///
+/// A stored nonce accepts one up to [`MAX_MISSING_IDENTITY_REVISIONS`] above
+/// it (`validate_identity_nonce_update`). With nothing stored, which the cache
+/// reads as 0, the first nonce must be below that (`validate_new_identity_nonce`).
+/// An identity-contract pair stores nothing until its first transition. An
+/// identity stores 0 when it is created and so would take one more; the cache
+/// cannot tell the two apart and stops one short.
+fn highest_accepted_nonce(platform_nonce: IdentityNonce) -> IdentityNonce {
+    if platform_nonce == 0 {
+        MAX_MISSING_IDENTITY_REVISIONS - 1
+    } else {
+        platform_nonce.saturating_add(MAX_MISSING_IDENTITY_REVISIONS)
+    }
 }
 
 impl NonceCache {
@@ -212,9 +250,8 @@ impl NonceCache {
     /// cached nonce (already bumped) must be preserved so that the
     /// Phase 3 `max(cached, platform)` merge in [`get_or_fetch_nonce`]
     /// can advance past the nonce that was already used, preventing
-    /// "tx already exists in cache" errors on retry. Once local bumps exhaust
-    /// the accepted window, the next fetch resets to the highest observed
-    /// Platform nonce instead. Recovery can reuse a nonce still in flight.
+    /// "tx already exists in cache" errors on retry. Nonces are reused only as
+    /// "Accepted window" on [`NonceCache`] describes.
     ///
     /// # LRU promotion
     ///
@@ -253,11 +290,13 @@ impl NonceCache {
     /// Uses a three-phase approach:
     ///   1. Check cache under lock — return immediately if fresh.
     ///   2. Fetch from Platform **without** holding the lock.
-    ///   3. Re-acquire lock and merge, resetting bumps outside the accepted window.
+    ///   3. Re-acquire lock and merge using `max(cached, platform)`, except
+    ///      that a full window starts again from Platform's nonce once no
+    ///      nonce was handed out inside it for [`RESERVATION_SETTLE_TIME_S`].
     ///
     /// This accepts a narrow TOCTOU race where two concurrent callers for the
-    /// same key may both fetch from Platform. Within the accepted window,
-    /// the `max()` merge preserves their bumps and prevents nonce regression.
+    /// same key may both fetch from Platform. The merge runs under the lock
+    /// on the entry as the earlier caller left it, so their nonces differ.
     ///
     /// # Errors
     ///
@@ -289,16 +328,17 @@ impl NonceCache {
                             .identity_nonce_stale_time_s
                             .unwrap_or(default_stale_time_s),
                     );
-                let drifted = entry
-                    .current_nonce
-                    .saturating_sub(entry.last_fetched_platform_nonce)
-                    >= MAX_MISSING_IDENTITY_REVISIONS;
+                // Platform would refuse the next nonce: ask whether it caught up.
+                let drifted = entry.current_nonce
+                    >= highest_accepted_nonce(entry.last_fetched_platform_nonce);
 
                 if !stale_by_time && !drifted {
                     // Fresh hit — serve from cache, mutate in place.
                     if bump_first {
                         let insert_nonce = bump_nonce(entry.current_nonce)?;
                         entry.current_nonce = insert_nonce;
+                        // Inside the window, as `drifted` is false.
+                        entry.last_reservation_timestamp = current_time_s;
                         // Do NOT update last_fetch_timestamp on cache-only bumps
                         return Ok(insert_nonce);
                     } else {
@@ -329,35 +369,62 @@ impl NonceCache {
         let current_time_s = get_current_time_seconds()?;
         let mut cache_guard = cache.lock().await;
 
-        // A lagging response must not lower the highest confirmed Platform nonce.
-        let (base_nonce, effective_platform_nonce) = match cache_guard.peek(&key) {
+        let (base_nonce, effective_platform_nonce, last_reservation_timestamp) = match cache_guard
+            .peek(&key)
+        {
             Some(entry) if entry.current_nonce > platform_nonce => {
+                // A lagging response must not lower the highest Platform
+                // nonce seen.
                 let confirmed_nonce = entry.last_fetched_platform_nonce.max(platform_nonce);
-                // Platform accepts a forward gap of 24, but the NEXT bump at
-                // drift 24 would exceed it. Discard those unconfirmed bumps.
-                if entry.current_nonce.saturating_sub(confirmed_nonce)
-                    >= MAX_MISSING_IDENTITY_REVISIONS
-                {
-                    tracing::debug!(key = ?key, "nonce cache: reset exhausted unconfirmed nonce window");
-                    (confirmed_nonce, confirmed_nonce)
+                // Platform refuses every nonce above the cached one.
+                let window_full = entry.current_nonce >= highest_accepted_nonce(confirmed_nonce);
+                // A nonce handed out recently may still be on its way.
+                let settled = current_time_s.saturating_sub(entry.last_reservation_timestamp)
+                    >= RESERVATION_SETTLE_TIME_S;
+                if window_full && settled {
+                    tracing::debug!(key = ?key, "nonce cache: reusing nonces platform has not seen");
+                    (
+                        confirmed_nonce,
+                        confirmed_nonce,
+                        entry.last_reservation_timestamp,
+                    )
                 } else {
                     tracing::trace!(key = ?key, "nonce cache: preserved higher cached nonce over platform");
-                    (entry.current_nonce, confirmed_nonce)
+                    (
+                        entry.current_nonce,
+                        confirmed_nonce,
+                        entry.last_reservation_timestamp,
+                    )
                 }
             }
-            _ => (platform_nonce, platform_nonce),
+            Some(entry) => (
+                platform_nonce,
+                platform_nonce,
+                entry.last_reservation_timestamp,
+            ),
+            // Nothing handed out yet.
+            None => (platform_nonce, platform_nonce, 0),
         };
         let insert_nonce = if bump_first {
             bump_nonce(base_nonce)?
         } else {
             base_nonce
         };
+        // A nonce past the window does not hold off reuse: Platform refuses
+        // it unless it catches up first, and then the window moves with it.
+        let last_reservation_timestamp =
+            if bump_first && insert_nonce <= highest_accepted_nonce(effective_platform_nonce) {
+                current_time_s
+            } else {
+                last_reservation_timestamp
+            };
         cache_guard.put(
             key,
             NonceCacheEntry {
                 current_nonce: insert_nonce,
                 last_fetch_timestamp: current_time_s,
                 last_fetched_platform_nonce: effective_platform_nonce,
+                last_reservation_timestamp,
             },
         );
         Ok(insert_nonce)
@@ -438,9 +505,36 @@ mod nonce_cache_tests {
                 current_nonce,
                 last_fetch_timestamp: timestamp,
                 last_fetched_platform_nonce: last_platform_nonce,
+                // Long settled unless a test says otherwise.
+                last_reservation_timestamp: 0,
             },
         );
         Mutex::new(map)
+    }
+
+    /// Whether Platform accepts `nonce` next, given the nonce it has stored.
+    fn accepted_by_platform(stored: Option<u64>, nonce: u64) -> bool {
+        let identity_id = Identifier::default();
+        match stored {
+            Some(stored) => validate_identity_nonce_update(stored, nonce, identity_id).is_valid(),
+            // Drive refuses nonce 0 outright.
+            None => nonce != 0 && validate_new_identity_nonce(nonce, identity_id).is_valid(),
+        }
+    }
+
+    /// Dates every nonce `cache` handed out back by the settle time, as if it
+    /// had handed out none since.
+    async fn let_reservations_settle(cache: &NonceCache) {
+        for (_, entry) in cache.identity_nonces.lock().await.iter_mut() {
+            entry.last_reservation_timestamp = entry
+                .last_reservation_timestamp
+                .saturating_sub(RESERVATION_SETTLE_TIME_S);
+        }
+        for (_, entry) in cache.contract_nonces.lock().await.iter_mut() {
+            entry.last_reservation_timestamp = entry
+                .last_reservation_timestamp
+                .saturating_sub(RESERVATION_SETTLE_TIME_S);
+        }
     }
 
     fn never_stale() -> PutSettings {
@@ -547,11 +641,13 @@ mod nonce_cache_tests {
         assert_eq!(entry.last_fetched_platform_nonce, expected_stored_platform);
     }
 
+    // --- Accepted window: a full window starts again from Platform's nonce
+    //     once no nonce was handed out inside it for the settle time ---
     #[test_case(23, true, 34 ; "last accepted bump is preserved")]
-    #[test_case(24, true, 11 ; "exhausted window heals before bump")]
-    #[test_case(25, true, 11 ; "past window heals before bump")]
-    #[test_case(24, false, 10 ; "exhausted window heals on read")]
-    #[test_case(25, false, 10 ; "past window heals on read")]
+    #[test_case(24, true, 11 ; "full window starts again before bump")]
+    #[test_case(25, true, 11 ; "past window starts again before bump")]
+    #[test_case(24, false, 10 ; "full window starts again on read")]
+    #[test_case(25, false, 10 ; "past window starts again on read")]
     #[tokio::test]
     async fn should_recover_exhausted_window_on_fetch(drift: u64, bump: bool, expected: u64) {
         let platform_nonce = 10;
@@ -563,10 +659,7 @@ mod nonce_cache_tests {
         } else {
             fetch(&cache, true, &PutSettings::default(), platform_nonce).await
         };
-        assert!(
-            validate_identity_nonce_update(platform_nonce, next_nonce, Identifier::default())
-                .is_valid()
-        );
+        assert!(accepted_by_platform(Some(platform_nonce), next_nonce));
         assert_eq!(
             cache
                 .lock()
@@ -578,48 +671,122 @@ mod nonce_cache_tests {
         );
     }
 
-    #[test_case(false ; "identity")]
-    #[test_case(true ; "identity contract")]
+    /// Answers the review on #5707: a nonce handed out within the settle time
+    /// may belong to a transition Platform has not seen yet, so a full window
+    /// does not reuse it.
     #[tokio::test]
-    async fn should_heal_phantom_bumps_on_next_sdk_fetch(contract: bool) {
+    async fn should_not_reuse_a_recent_nonce_when_the_window_is_full() {
+        let platform_nonce = 10;
+        let full = platform_nonce + MAX_MISSING_IDENTITY_REVISIONS;
+        let cache = seeded_cache(1, full, 0, platform_nonce);
+        let handed_out_at = now_s();
+        cache
+            .lock()
+            .await
+            .peek_mut(&1)
+            .unwrap()
+            .last_reservation_timestamp = handed_out_at;
+
+        // Counts up as before; Platform refuses this one.
+        let past_window = fetch(&cache, true, &PutSettings::default(), platform_nonce).await;
+        assert_eq!(past_window, full + 1);
+        assert!(!accepted_by_platform(Some(platform_nonce), past_window));
+        // A nonce Platform refuses does not hold off reuse.
+        assert_eq!(
+            cache
+                .lock()
+                .await
+                .peek(&1)
+                .unwrap()
+                .last_reservation_timestamp,
+            handed_out_at
+        );
+
+        // Once settled, the first nonce Platform has not seen comes back.
+        cache
+            .lock()
+            .await
+            .peek_mut(&1)
+            .unwrap()
+            .last_reservation_timestamp = handed_out_at - RESERVATION_SETTLE_TIME_S;
+        let reused = fetch(&cache, true, &PutSettings::default(), platform_nonce).await;
+        assert_eq!(reused, platform_nonce + 1);
+        assert!(accepted_by_platform(Some(platform_nonce), reused));
+    }
+
+    /// #6590: an operation whose eligible keys all refuse to sign tries each
+    /// of them, and each try reserves a nonce that is never sent. Repeating it
+    /// passes the window Platform accepts. Once no nonce has been handed out
+    /// for the settle time, a send gets a nonce Platform accepts again.
+    #[test_case(false, Some(10) ; "identity")]
+    #[test_case(true, Some(10) ; "identity contract")]
+    #[test_case(true, None ; "identity contract never used")]
+    #[tokio::test]
+    async fn should_send_again_after_failed_operations_pass_the_window(
+        contract: bool,
+        stored: Option<u64>,
+    ) {
+        const KEYS_TRIED_PER_OPERATION: usize = 3;
         let mut sdk = crate::Sdk::new_mock();
         let identity_id = Identifier::default();
         let contract_id = Identifier::from([1; 32]);
-        let platform_nonce = 10;
         sdk.mock()
-            .expect_fetch::<IdentityNonceFetcher, _>(
-                identity_id,
-                Some(IdentityNonceFetcher(platform_nonce)),
-            )
+            .expect_fetch::<IdentityNonceFetcher, _>(identity_id, stored.map(IdentityNonceFetcher))
             .await
             .unwrap();
         sdk.mock()
             .expect_fetch::<IdentityContractNonceFetcher, _>(
                 (identity_id, contract_id),
-                Some(IdentityContractNonceFetcher(platform_nonce)),
+                stored.map(IdentityContractNonceFetcher),
             )
             .await
             .unwrap();
+        let cache = NonceCache::default();
+        let settings = PutSettings::default();
+        let reserve = || async {
+            if contract {
+                cache
+                    .get_identity_contract_nonce(&sdk, identity_id, contract_id, true, &settings)
+                    .await
+                    .unwrap()
+            } else {
+                cache
+                    .get_identity_nonce(&sdk, identity_id, true, &settings)
+                    .await
+                    .unwrap()
+            }
+        };
 
-        // Allocate without broadcasting until the next bump would be refused.
-        for offset in 1..=MAX_MISSING_IDENTITY_REVISIONS + 1 {
-            let nonce = if contract {
-                sdk.get_identity_contract_nonce(identity_id, contract_id, true, None)
-                    .await
-                    .unwrap()
-            } else {
-                sdk.get_identity_nonce(identity_id, true, None)
-                    .await
-                    .unwrap()
-            };
-            let expected = if offset <= MAX_MISSING_IDENTITY_REVISIONS {
-                platform_nonce + offset
-            } else {
-                platform_nonce + 1
-            };
-            assert_eq!(nonce, expected);
-            assert!(validate_identity_nonce_update(platform_nonce, nonce, identity_id).is_valid());
+        // Fail operations until one leaves a nonce Platform refuses.
+        let mut handed_out = Vec::new();
+        while handed_out
+            .last()
+            .is_none_or(|&nonce| accepted_by_platform(stored, nonce))
+        {
+            for _ in 0..KEYS_TRIED_PER_OPERATION {
+                handed_out.push(reserve().await);
+            }
         }
+        let mut distinct = handed_out.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(
+            distinct.len(),
+            handed_out.len(),
+            "a nonce was handed out twice"
+        );
+        let highest = distinct.last().copied().unwrap();
+
+        // Right after, the newest nonces could still be on their way.
+        let next = reserve().await;
+        assert!(next > highest);
+        assert!(!accepted_by_platform(stored, next));
+
+        // Settled: the next send reuses the first nonce Platform has not seen.
+        let_reservations_settle(&cache).await;
+        let nonce = reserve().await;
+        assert_eq!(nonce, stored.unwrap_or(0) + 1);
+        assert!(accepted_by_platform(stored, nonce));
     }
 
     #[tokio::test]
@@ -656,32 +823,23 @@ mod nonce_cache_tests {
         );
     }
 
+    /// With nothing stored, Platform's window ends at 23, one lower.
+    #[test_case(MAX_MISSING_IDENTITY_REVISIONS - 1 ; "window full")]
+    #[test_case(MAX_MISSING_IDENTITY_REVISIONS ; "past window")]
     #[tokio::test]
-    async fn should_recover_to_valid_first_nonce() {
-        let cache = seeded_cache(1, MAX_MISSING_IDENTITY_REVISIONS, 0, 0);
+    async fn should_recover_to_valid_first_nonce(cached: u64) {
+        let cache = seeded_cache(1, cached, 0, 0);
         let nonce = fetch(&cache, true, &PutSettings::default(), 0).await;
         assert_eq!(nonce, 1);
-        assert!(validate_new_identity_nonce(nonce, Identifier::default()).is_valid());
+        assert!(accepted_by_platform(None, nonce));
     }
 
-    #[test]
-    fn should_match_platform_nonce_window_boundary() {
-        let identity_id = Identifier::default();
-        assert!(validate_identity_nonce_update(
-            10,
-            10 + MAX_MISSING_IDENTITY_REVISIONS,
-            identity_id
-        )
-        .is_valid());
-        assert!(!validate_identity_nonce_update(
-            10,
-            11 + MAX_MISSING_IDENTITY_REVISIONS,
-            identity_id
-        )
-        .is_valid());
-        assert!(
-            !validate_new_identity_nonce(MAX_MISSING_IDENTITY_REVISIONS, identity_id).is_valid()
-        );
+    #[test_case(None ; "nothing stored")]
+    #[test_case(Some(10) ; "stored nonce")]
+    fn should_match_platform_nonce_window_boundary(stored: Option<u64>) {
+        let highest = highest_accepted_nonce(stored.unwrap_or(0));
+        assert!(accepted_by_platform(stored, highest));
+        assert!(!accepted_by_platform(stored, highest + 1));
     }
 
     // --- Multiple sequential bumps from cache ---
@@ -1071,8 +1229,9 @@ mod nonce_cache_tests {
     async fn concurrent_stale_fetches_produce_unique_nonces() {
         use std::sync::Arc;
 
-        // Stay within the accepted window: 50 unconfirmed bumps require recovery.
-        let num_tasks: u64 = 20;
+        // More than the 24 Platform accepts above its nonce, all fetched
+        // before any merges: none of them may be handed out twice.
+        let num_tasks: u64 = 50;
         // Stale timestamp forces all tasks into Phase 2 (platform fetch).
         let cache = Arc::new(seeded_cache(1, 0, 0, 0));
         let barrier = Arc::new(tokio::sync::Barrier::new(num_tasks as usize));
@@ -1112,8 +1271,8 @@ mod nonce_cache_tests {
             before,
             "duplicate nonces detected under concurrent stale fetches"
         );
-        // All should be > 100 (bumped from platform nonce).
-        assert!(nonces.iter().all(|&n| n > 100));
+        // Counted up from the platform nonce, past the window, nothing reused.
+        assert_eq!(nonces, (101..=100 + num_tasks).collect::<Vec<_>>());
     }
 
     // --- Reading after bump returns the bumped nonce without incrementing ---
