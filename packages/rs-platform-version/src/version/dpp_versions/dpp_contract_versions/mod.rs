@@ -116,7 +116,9 @@ pub struct DocumentTypeClassMethodVersions {
     pub create_document_types_from_document_schemas: FeatureVersion,
     /// Builds a document type from its typed definition
     /// (`DocumentType::try_from_definition`). `None` where a document type is registered from
-    /// its schema alone.
+    /// its schema alone. 0 (protocol version 16) builds through `try_from_schema` 4 and refuses
+    /// a definition declaring `permissions`; 1 builds through `try_from_schema` 5, which reads
+    /// them. A table selecting one selects the schema generation it builds through.
     pub try_from_definition: OptionalFeatureVersion,
     /// Builds the document types of a contract from their typed definitions
     /// (`DocumentType::create_document_types_from_definitions`), as
@@ -220,7 +222,10 @@ pub struct DocumentTypeSchemaVersions {
     /// where `document_type_schema` is 3 (the rules of document meta-schema v3 as the
     /// `jsonschema` crate read them, then what compiling the schema refused), and through the
     /// crate for the earlier meta-schemas; every other rule keyed on this choice reads 2 as
-    /// it reads 0. No protocol version selects it yet.
+    /// it reads 0. No protocol version selects it yet. 3: the rules of 1, with `permissions`
+    /// among the keys of a document schema and `$actorId` naming the writer wherever a
+    /// reference may name `$ownerId`; every other rule keyed on this choice reads 3 as it
+    /// reads 1. No protocol version selects it yet.
     pub check_document_type_schema: FeatureVersion,
     pub should_add_creator_id: FeatureVersion,
     pub enrich_with_base_schema: FeatureVersion,
@@ -232,7 +237,9 @@ pub struct DocumentTypeSchemaVersions {
     /// on an identifier property, a permanent or moderated document reference whose target
     /// the referring document names (`contractId` and `documentType` written
     /// `"$self.<property>"`, with `documentTypeRequirements`), and refuses such a
-    /// declaration wherever else a reference sits.
+    /// declaration wherever else a reference sits. 2 (no protocol version yet, only the mock
+    /// version exercising document permissions) is 1 plus `"$actorId"`, the identity that
+    /// signs the transition, read wherever 1 reads the writer as `"$ownerId"`.
     pub apply_property_reference: OptionalFeatureVersion,
     /// Parses the `requiredSince` property keyword (the contract version from
     /// which a property is required). `None` on versions that predate the
@@ -314,6 +321,28 @@ pub struct DocumentTypeSchemaVersions {
     /// the shorthands: the schema is returned as sent, and every earlier
     /// meta-schema refuses both.
     pub expand_property_type_shorthands: OptionalFeatureVersion,
+    /// Parses the `when` of a document type's `permissions` rules
+    /// (`DocumentPermissions`): a `propertyConstraints` condition that may also compare
+    /// `$actorId`, the identity signing the transition, whose every read of a value the
+    /// document may leave out is guarded, and whose reads fit the actions the rule grants.
+    /// `None` on versions whose parser does not read `permissions`. Read by parser
+    /// generation 5.
+    pub parse_permission_condition: OptionalFeatureVersion,
+    /// The registration checks of document permissions: of each document type's
+    /// `permissions` against its own schema (run by parser generation 5 under full
+    /// validation), and of the rules and the contract's shared roles (`config.roles`)
+    /// against the contract's other document types, once all are parsed
+    /// (`create_document_types_from_document_schemas`). `None` on versions that parse no
+    /// permissions: the contract-wide check refuses nothing there, so the shipped
+    /// generation of `create_document_types_from_document_schemas` that calls it is inert.
+    /// The per-type check refuses a `None` instead: only parser generation 5 reaches it, and a
+    /// table selecting that parser selects this slot too.
+    pub validate_permissions: OptionalFeatureVersion,
+    /// Compiles a shared role of a contract (`config.roles`) into the target a permission
+    /// rule naming it reads (`compile_role`). `None` on versions that read no shared roles.
+    /// Read by parser generation 5, `validate_permissions` 0 and Drive ABCI's
+    /// `data_contract_reference_validation` 1.
+    pub compile_role: OptionalFeatureVersion,
     pub validate_max_depth: FeatureVersion,
     pub max_depth: u16,
     pub recursive_schema_validator_versions: RecursiveSchemaValidatorVersions,
