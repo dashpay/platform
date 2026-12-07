@@ -311,13 +311,17 @@ for `ML_DSA_65`. The key type has its own emergency switch, `KeyTypeMlDsa44`; th
 `ML_DSA_65` does not reach it. A platform address does not take a key of the type: the ML-DSA
 parameter set of addresses is ML-DSA-65.
 
-Two selectors take the key types in the order of `KeyType::PRIVATE_KEY_SIGNING_TYPES`, the
-smallest signature first: the wallet's choice of the key that signs a document batch, and the
-choice of the key that signs an identity update when the caller names none (the Rust SDK's and
-the wallet's). There, an identity with an eligible `ML_DSA_44` key and an eligible `ML_DSA_65`
-key signs with the `ML_DSA_44` one. Other selectors do not follow that order: a credit transfer
-sent without naming a key, for one, takes the first matching key by key id, whatever its type.
-A caller that needs a certain key names it.
+Some selectors take the key types in the order of `KeyType::PRIVATE_KEY_SIGNING_TYPES`, the
+smallest signature first. Examples are the wallet's choice of the key that signs a document
+batch or a contract transition, and the choice of the key that signs an identity update when
+the caller names none (the Rust SDK's and the wallet's). The order decides between keys that
+are otherwise equal: the wallet takes every key without limits before any key with a budget or
+an expiry, and applies the order inside each of those two groups. So an identity with an
+eligible `ML_DSA_44` key and an eligible `ML_DSA_65` key, both without limits, signs with the
+`ML_DSA_44` one, and an `ML_DSA_65` key without limits is taken before an `ML_DSA_44` key with
+an expiry. Other selectors do not follow that order: a credit transfer sent without naming a
+key, for one, takes the first matching key by key id, whatever its type. A caller that needs a
+certain key names it.
 
 ### No new classical keys from protocol version 16
 
