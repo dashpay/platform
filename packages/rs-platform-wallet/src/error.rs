@@ -1529,7 +1529,10 @@ pub enum PlatformWalletError {
     /// callbacks; the host must keep its callback context alive and must
     /// not commit any wipe it was about to pair with this call.
     /// Also returned by SPV start, stop and storage clear while an SPV
-    /// teardown is still running: stop SPV again.
+    /// teardown is still running: stop SPV again. And by a platform address
+    /// sync-state reset that found a wallet being registered under an id it
+    /// was to reset, with no handle published to reset it through yet:
+    /// reset again once the registration has finished.
     /// FFI mirror: `PlatformWalletFFIResultCode::ErrorShutdownIncomplete`.
     #[error("Background sync did not quiesce: {0}")]
     ShutdownIncomplete(String),
