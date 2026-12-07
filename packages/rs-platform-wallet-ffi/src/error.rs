@@ -1899,14 +1899,24 @@ impl PlatformWalletFFIResult {
             // A pin below the required version is the host's own setting, which
             // only it can lift: its own code, whatever the network's query
             // showed.
+            // A token read refuses the same way inside `TokenOperationFailed`
+            // (the token history listings below protocol version 14).
             PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive {
                 pinned: true,
                 ..
-            }) => PlatformWalletFFIResultCode::ErrorSdkPinnedBelowProtocolVersion,
+            })
+            | PlatformWalletError::TokenOperationFailed {
+                source: dash_sdk::Error::ProtocolVersionNotActive { pinned: true, .. },
+                ..
+            } => PlatformWalletFFIResultCode::ErrorSdkPinnedBelowProtocolVersion,
             PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive {
                 cause: None,
                 ..
-            }) => PlatformWalletFFIResultCode::ErrorProtocolVersionNotActive,
+            })
+            | PlatformWalletError::TokenOperationFailed {
+                source: dash_sdk::Error::ProtocolVersionNotActive { cause: None, .. },
+                ..
+            } => PlatformWalletFFIResultCode::ErrorProtocolVersionNotActive,
             _ => PlatformWalletFFIResultCode::ErrorUnknown,
         };
         PlatformWalletFFIResult::err(code, error.to_string()).with_consensus_of(&error)
@@ -3907,6 +3917,52 @@ mod private_contact_request_error_tests {
     #[cfg(feature = "shielded")]
     use crate::shielded_send::map_spend_result;
     use dpp::prelude::Identifier;
+
+    /// A token read the network does not serve yet (the token history
+    /// listings before protocol version 14) arrives inside
+    /// `TokenOperationFailed` and keeps the codes the bare SDK error has.
+    #[test]
+    fn should_keep_the_protocol_version_codes_for_a_refused_token_read() {
+        let refused = |pinned: bool, cause: Option<Box<dash_sdk::Error>>| {
+            PlatformWalletFFIResult::from(PlatformWalletError::token_operation_failed(
+                "history read",
+                dash_sdk::Error::ProtocolVersionNotActive {
+                    method: "get_documents",
+                    required: 14,
+                    feature: Some("token history listings, newest first"),
+                    network: 13,
+                    pinned,
+                    cause,
+                },
+            ))
+        };
+        let no_node = || {
+            Some(Box::new(dash_sdk::Error::Generic(
+                "no node answered".to_string(),
+            )))
+        };
+
+        let lasting = refused(false, None);
+        assert_eq!(
+            lasting.code,
+            PlatformWalletFFIResultCode::ErrorProtocolVersionNotActive
+        );
+        assert_eq!(lasting.code as u32, 70);
+
+        // The version could not be confirmed: the network failing, not an
+        // earlier version.
+        let transient = refused(false, no_node());
+        assert_eq!(transient.code, PlatformWalletFFIResultCode::ErrorUnknown);
+
+        for cause in [None, no_node()] {
+            let pinned = refused(true, cause);
+            assert_eq!(
+                pinned.code,
+                PlatformWalletFFIResultCode::ErrorSdkPinnedBelowProtocolVersion
+            );
+            assert_eq!(pinned.code as u32, 75);
+        }
+    }
 
     /// A store the network does not serve yet (DashPay's private contact
     /// requests before protocol version 15) is told apart from a failure, so
