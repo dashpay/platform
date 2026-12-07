@@ -1,5 +1,8 @@
 //! Common types used across the FFI boundary
 
+use crate::address::queries::public_keys::{
+    dash_sdk_address_public_key_map_free, DashSDKAddressPublicKeyMap,
+};
 use std::os::raw::{c_char, c_void};
 
 /// Opaque handle to an SDK instance
@@ -173,6 +176,8 @@ pub enum DashSDKResultDataType {
     IdentityTransferToAddressesResult = 14,
     /// Identity create from addresses result
     IdentityCreateFromAddressesResult = 15,
+    /// The public keys Platform addresses have stored (`DashSDKAddressPublicKeyMap`)
+    AddressPublicKeyMap = 17,
 }
 
 /// Binary data container for results
@@ -564,6 +569,15 @@ impl DashSDKResult {
         DashSDKResult {
             data_type: DashSDKResultDataType::CompactedBalanceChanges,
             data: Box::into_raw(Box::new(changes)) as *mut c_void,
+            error: std::ptr::null_mut(),
+        }
+    }
+
+    /// Create a success result with the public keys addresses have stored
+    pub fn success_address_public_key_map(map: DashSDKAddressPublicKeyMap) -> Self {
+        DashSDKResult {
+            data_type: DashSDKResultDataType::AddressPublicKeyMap,
+            data: Box::into_raw(Box::new(map)) as *mut c_void,
             error: std::ptr::null_mut(),
         }
     }
@@ -1476,6 +1490,10 @@ pub unsafe extern "C" fn dash_sdk_result_free(result: *mut DashSDKResult) {
                 // Note: identity_handle inside is intentionally NOT freed here.
                 // The caller must free it separately via dash_sdk_identity_destroy,
                 // consistent with dash_sdk_identity_create_from_addresses_result_free.
+            }
+
+            DashSDKResultDataType::AddressPublicKeyMap => {
+                dash_sdk_address_public_key_map_free(res.data as *mut DashSDKAddressPublicKeyMap);
             }
         }
 
