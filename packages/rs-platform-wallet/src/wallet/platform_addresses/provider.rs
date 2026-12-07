@@ -553,6 +553,63 @@ impl PlatformPaymentAddressProvider {
             .is_some_and(|state| state.contains_key(&account_index))
     }
 
+    /// The derivation index this provider pairs `address` with in
+    /// `account_index` of `wallet_id`, if it holds the address.
+    pub(crate) fn address_index(
+        &self,
+        wallet_id: &WalletId,
+        account_index: u32,
+        address: &PlatformP2PKHAddress,
+    ) -> Option<AddressIndex> {
+        self.per_wallet
+            .get(wallet_id)?
+            .get(&account_index)?
+            .addresses
+            .get_by_right(address)
+            .copied()
+    }
+
+    /// The balance the seed holds for `address`, nothing counting as zero.
+    pub(crate) fn seed_balance(
+        &self,
+        wallet_id: &WalletId,
+        account_index: u32,
+        address: &PlatformP2PKHAddress,
+    ) -> u64 {
+        self.per_wallet
+            .get(wallet_id)
+            .and_then(|state| state.get(&account_index))
+            .and_then(|account_state| account_state.found.get(address))
+            .map_or(0, |funds| funds.balance)
+    }
+
+    /// Takes the `index <-> address` pairs of a stored state into a
+    /// tracked account, so that an address the stored state knows and the
+    /// live pool no longer derives stays watched. A pair is taken only
+    /// where neither its index nor its address is paired here already:
+    /// what the provider holds is not evicted.
+    pub(crate) fn adopt_addresses(
+        &mut self,
+        wallet_id: &WalletId,
+        account_index: u32,
+        stored: &BiBTreeMap<AddressIndex, PlatformP2PKHAddress>,
+    ) {
+        let Some(account_state) = self
+            .per_wallet
+            .get_mut(wallet_id)
+            .and_then(|state| state.get_mut(&account_index))
+        else {
+            return;
+        };
+        for (&index, &address) in stored {
+            if !account_state.addresses.contains_left(&index)
+                && !account_state.addresses.contains_right(&address)
+            {
+                account_state.addresses.insert(index, address);
+            }
+        }
+    }
+
     /// Takes over the stored state of an account this provider does not
     /// track yet. There is nothing of it here to compare with.
     pub(crate) fn adopt_account(
