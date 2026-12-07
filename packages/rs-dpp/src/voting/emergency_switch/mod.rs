@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 pub use flip::{EmergencySwitchFlip, EvonodeEmergencySwitchFlip};
-pub use status::EmergencySwitchStatus;
+pub use status::{EmergencySwitchEffect, EmergencySwitchStatus};
 
 /// A feature the evonodes can pause and turn off.
 ///
