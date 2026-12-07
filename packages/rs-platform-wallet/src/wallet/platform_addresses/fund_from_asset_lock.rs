@@ -16,7 +16,7 @@
 //!    verified answer obtained for the call shows), all before any Core funds
 //!    are locked.
 //! 2. **Resolve funding** — delegate to the shared
-//!    [`AssetLockManager::resolve_funding_with_is_timeout_fallback`].
+//!    [`AssetLockManager::resolve_funding_with_authority`].
 //!    `FromWalletBalance` builds an asset-lock tx out of the
 //!    `AssetLockAddressTopUp` BIP44 family and waits for IS/CL;
 //!    `FromExistingAssetLock` resumes from a tracked outpoint.
@@ -33,7 +33,8 @@
 //!    and dropped from the in-memory tracked-lock map.
 
 use crate::wallet::asset_lock::orchestration::{
-    out_point_from_proof, AssetLockFunding, FundingResolution, ResolvedFunding,
+    out_point_from_proof, AssetLockFunding, ExistingLockAuthority, FundingResolution,
+    ResolvedFunding,
 };
 use crate::wallet::asset_lock::AssetLockBuiltObserver;
 use crate::wallet::PlatformAddressWallet;
@@ -41,6 +42,7 @@ use crate::{PlatformAddressChangeSet, PlatformWalletError};
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::top_up_address::TopUpAddress;
 use dash_sdk::query_types::AddressInfos;
+use dashcore::OutPoint;
 use dpp::address_funds::fee_strategy::AddressFundsFeeStrategyStep;
 use dpp::address_funds::{AddressFundsFeeStrategy, PlatformAddress};
 use dpp::balances::credits::CREDITS_PER_DUFF;
@@ -211,6 +213,7 @@ impl PlatformAddressWallet {
             settings,
             RecipientOwnership::AllOwned,
             on_asset_lock_built,
+            ExistingLockAuthority::RoleMatch,
         )
         .await
     }
@@ -285,26 +288,104 @@ impl PlatformAddressWallet {
             settings,
             RecipientOwnership::ExternalExplicitOutputs,
             on_asset_lock_built,
+            ExistingLockAuthority::RoleMatch,
         )
         .await
     }
 
-    /// Shared body behind [`PlatformAddressWallet::fund_from_asset_lock`]
-    /// and [`PlatformAddressWallet::fund_from_asset_lock_external`].
+    /// Fund this wallet's platform addresses from the remaining credit
+    /// value of a tracked `AssetLockShieldedAddressTopUp` lock.
     ///
-    /// `ownership` is the single point of divergence between the two
+    /// Platform can refuse a shield transfer after charging a penalty,
+    /// leaving the lock with a remaining credit value. Drive records that
+    /// value against the outpoint alone, with no funding type, so an
+    /// `AddressFundingFromAssetLockTransition` signed by the same
+    /// credit-output key spends it.
+    ///
+    /// | tracked funding type | `fund_from_asset_lock` resume | `fund_from_shielded_remainder_asset_lock` |
+    /// |---|---|---|
+    /// | `AssetLockShieldedAddressTopUp` | refused (`AssetLockFundingMismatch`) | **accepted** |
+    /// | `AssetLockAddressTopUp` | accepted | accepted |
+    /// | any other (including `IdentityInvitation`) | refused | refused |
+    ///
+    /// A consumed lock (`Consumed` or `DrainCompleted`) is refused with
+    /// `AssetLockAlreadyConsumed`. A lock that belongs to a wallet drain (it
+    /// carries an operation id) is refused with `AssetLockFundingMismatch`:
+    /// only the drain's own flow settles it. So is a lock this wallet did
+    /// not build itself (its row records no shielded recipient: one
+    /// reconstructed from the chain, or built before recipients were
+    /// recorded or on a backend that cannot record them): the operation id
+    /// lives only in the wallet that built the lock, so such a row cannot
+    /// show it is no drain's. Any other shielded lock
+    /// qualifies, including one never submitted to Platform (a `Built` lock
+    /// is broadcast by the resume); spending it here moves its value to
+    /// transparent addresses and gives up the shielding. The wallet cannot see Drive's remaining
+    /// value, so a lock whose remaining value is below the address-funding
+    /// fee is refused by Platform rather than locally. No local amount is
+    /// checked against the L1 output value; Platform spends the lock's
+    /// stored remaining value, and the `None` remainder bucket receives it
+    /// after fees and any explicit outputs. On success the tracked lock is
+    /// consumed exactly as on the generic path.
+    ///
+    /// The recipient rules are those of
+    /// [`PlatformAddressWallet::fund_from_asset_lock`], the check of what
+    /// Platform may credit included. Every refusal is classed as that
+    /// method's resume of a tracked lock is: a lock this wallet does not
+    /// track, or tracks for another role, is refused at the resume's entry
+    /// with its own class (this call dispatched nothing for it), and no
+    /// other refusal is `NotSent`, as an earlier attempt may have sent the
+    /// lock.
+    ///
+    /// See [`PlatformAddressWallet::fund_from_asset_lock`] for the
+    /// argument-by-argument reference, the latency budget and the
+    /// cancellation contract — all of which apply verbatim.
+    pub async fn fund_from_shielded_remainder_asset_lock<S, AS>(
+        &self,
+        out_point: OutPoint,
+        platform_account_index: u32,
+        addresses: BTreeMap<PlatformAddress, Option<Credits>>,
+        address_signer: &S,
+        asset_lock_signer: &AS,
+        settings: Option<PutSettings>,
+    ) -> Result<PlatformAddressChangeSet, PlatformWalletError>
+    where
+        S: Signer<PlatformAddress> + Send + Sync,
+        AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
+    {
+        self.fund_from_asset_lock_inner(
+            AssetLockFunding::FromExistingAssetLock {
+                out_point,
+                consume_invitation_voucher: false,
+            },
+            platform_account_index,
+            addresses,
+            address_signer,
+            asset_lock_signer,
+            settings,
+            RecipientOwnership::AllOwned,
+            None,
+            ExistingLockAuthority::ShieldedRemainderToAddresses,
+        )
+        .await
+    }
+
+    /// Shared body behind [`PlatformAddressWallet::fund_from_asset_lock`],
+    /// [`PlatformAddressWallet::fund_from_asset_lock_external`] and
+    /// [`PlatformAddressWallet::fund_from_shielded_remainder_asset_lock`].
+    ///
+    /// `ownership` is the only recipient-side divergence between the
     /// public entry points; everything from Step 2 onward is identical,
     /// because nothing downstream of the pre-flight is
     /// ownership-sensitive (the proof carries every output regardless of
     /// who owns it, and reconciliation resolves whichever subset happens
-    /// to be ours).
+    /// to be ours). `authority` only widens which tracked lock roles the
+    /// `FromExistingAssetLock` resume accepts; see
+    /// [`PlatformAddressWallet::fund_from_shielded_remainder_asset_lock`].
     ///
-    /// There is deliberately no separate `resume_*` variant at this
-    /// layer: resuming is expressed as
-    /// `AssetLockFunding::FromExistingAssetLock`, a value of the
-    /// `funding` parameter, so both public entry points already cover
-    /// fresh-build and resume. (The FFI layer does expose distinct
-    /// resume symbols, because a C ABI cannot take a Rust enum.)
+    /// Resuming is expressed as `AssetLockFunding::FromExistingAssetLock`,
+    /// a value of the `funding` parameter, so the two generic entry points
+    /// cover fresh-build and resume alike. (The FFI layer does expose
+    /// distinct resume symbols, because a C ABI cannot take a Rust enum.)
     #[allow(clippy::too_many_arguments)]
     async fn fund_from_asset_lock_inner<S, AS>(
         &self,
@@ -316,6 +397,7 @@ impl PlatformAddressWallet {
         settings: Option<PutSettings>,
         ownership: RecipientOwnership,
         on_asset_lock_built: Option<&AssetLockBuiltObserver<'_>>,
+        authority: ExistingLockAuthority,
     ) -> Result<PlatformAddressChangeSet, PlatformWalletError>
     where
         S: Signer<PlatformAddress> + Send + Sync,
@@ -323,7 +405,16 @@ impl PlatformAddressWallet {
     {
         // Step 1: pre-flight. Failing fast here avoids broadcasting
         // an unfundable asset-lock tx.
-        validate_recipient_addresses(self, platform_account_index, &addresses, ownership).await?;
+        //
+        // A resumed lock may have been sent or used by an earlier attempt,
+        // so a refusal of its recipients is never `NotSent`; a fresh lock's
+        // keeps its own class, as before.
+        validate_recipient_addresses(self, platform_account_index, &addresses, ownership)
+            .await
+            .map_err(|error| match &funding {
+                AssetLockFunding::FromExistingAssetLock { .. } => error.after_dispatch(),
+                _ => error,
+            })?;
 
         // Step 1a: every recipient is an output of the transition, so each
         // must be an address Platform may credit at the network's version:
@@ -371,13 +462,15 @@ impl PlatformAddressWallet {
             tracked_out_point,
         } = match self
             .asset_locks
-            .resolve_funding_with_is_timeout_fallback(
+            .resolve_funding_with_authority(
                 funding,
                 AssetLockFundingType::AssetLockAddressTopUp,
                 /* destination_index */ 0,
                 None,
+                authority,
                 asset_lock_signer,
                 on_asset_lock_built,
+                |_| {},
             )
             .await?
         {
@@ -929,18 +1022,23 @@ fn validate_address_infos_complete(
 mod tests {
     use super::*;
     use crate::broadcast_outcome::test_sdks::cold_sdk_refusing_connections;
+    use crate::changeset::SHIELDED_RECIPIENT_SIZE;
     use crate::test_support::{
         cold_mock_sdk_on_network_at, fund_test_platform_wallet, pinned_mock_sdk_on_network_at,
         platform_address_wallet_in, test_platform_wallet_manager,
-        test_platform_wallet_manager_with, P2pqkhStoringTestPersister,
+        test_platform_wallet_manager_with, NoopTestPersister, P2pqkhStoringTestPersister,
     };
+    use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
     use crate::wallet::platform_addresses::DEFAULT_P2PQKH_KEY_TYPE;
-    use crate::PaymentDelivery;
+    use crate::wallet::PlatformWallet;
+    use crate::{PaymentDelivery, PlatformWalletManager};
     use dash_sdk::query_types::AddressInfo;
     use dash_sdk::SdkBuilder;
-    use dashcore::{Network, OutPoint};
+    use dashcore::{Network, Transaction};
     use dpp::consensus::basic::BasicError;
     use dpp::consensus::ConsensusError;
+    use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+    use dpp::prelude::AssetLockProof;
     use dpp::version::LATEST_PLATFORM_VERSION;
     use key_wallet::account::account_collection::PlatformPaymentAccountKey;
     use std::sync::{Arc, Mutex};
@@ -2046,6 +2144,484 @@ mod tests {
                 Some(ConsensusError::BasicError(
                     BasicError::DeprecatedPlatformAddressTypeError(refused)
                 )) if refused.address() == address
+            ),
+            "{error:?}"
+        );
+    }
+
+    /// A wallet tracking one asset lock, with its platform-address wallet on an SDK of the
+    /// caller's choice and one owned P2PKH recipient taking the whole value.
+    struct TrackedLockFixture {
+        _manager: Arc<PlatformWalletManager<NoopTestPersister>>,
+        wallet: Arc<PlatformWallet>,
+        platform: PlatformAddressWallet,
+        addresses: BTreeMap<PlatformAddress, Option<Credits>>,
+        out_point: OutPoint,
+    }
+
+    /// Tracks a lock of `funding_type` at `status` (holding a ChainLock proof unless it is
+    /// still `Built`) in a fresh wallet whose platform-address wallet runs on `sdk`.
+    async fn tracked_lock_fixture_on(
+        sdk: dash_sdk::Sdk,
+        funding_type: AssetLockFundingType,
+        status: AssetLockStatus,
+    ) -> TrackedLockFixture {
+        let (manager, wallet_id) = test_platform_wallet_manager().await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet handle");
+        let address = wallet
+            .platform()
+            .next_unused_receive_address(PlatformPaymentAccountKey {
+                account: ChildIndex::ZERO,
+                key_class: ChildIndex::ZERO,
+            })
+            .await
+            .expect("owned platform payment address");
+        let transaction = Transaction {
+            version: 3,
+            lock_time: 0,
+            input: vec![],
+            output: vec![],
+            special_transaction_payload: None,
+        };
+        let out_point = OutPoint::new(transaction.txid(), 0);
+        let proof = (status != AssetLockStatus::Built).then_some(AssetLockProof::Chain(
+            ChainAssetLockProof {
+                core_chain_locked_height: 42,
+                out_point,
+            },
+        ));
+        wallet
+            .wallet_manager()
+            .write()
+            .await
+            .get_wallet_info_mut(&wallet_id)
+            .expect("wallet registered")
+            .tracked_asset_locks
+            .insert(
+                out_point,
+                TrackedAssetLock {
+                    operation_id: None,
+                    out_point,
+                    transaction,
+                    account_index: 0,
+                    funding_type,
+                    identity_index: 0,
+                    amount: 1_000_000,
+                    status,
+                    proof,
+                    // Recorded for a shielded funding this wallet built itself.
+                    shielded_recipient: (funding_type
+                        == AssetLockFundingType::AssetLockShieldedAddressTopUp)
+                        .then_some([9; SHIELDED_RECIPIENT_SIZE]),
+                },
+            );
+        let platform = platform_address_wallet_in(
+            Arc::new(sdk),
+            Arc::clone(wallet.wallet_manager()),
+            wallet_id,
+        );
+        TrackedLockFixture {
+            _manager: manager,
+            wallet,
+            platform,
+            addresses: BTreeMap::from([(address, None)]),
+            out_point,
+        }
+    }
+
+    /// [`tracked_lock_fixture_on`] an SDK and a network that both still credit a P2PKH
+    /// address, so the recipient check passes and the lock's role decides.
+    async fn tracked_lock_fixture(
+        funding_type: AssetLockFundingType,
+        status: AssetLockStatus,
+    ) -> TrackedLockFixture {
+        tracked_lock_fixture_on(cold_mock_sdk_on_network_at(15), funding_type, status).await
+    }
+
+    impl TrackedLockFixture {
+        // Both calls are boxed: the funding future is large, and a test holding several
+        // would overflow a default test thread's stack.
+        async fn generic_resume(&self) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+            Box::pin(self.platform.fund_from_asset_lock(
+                AssetLockFunding::FromExistingAssetLock {
+                    out_point: self.out_point,
+                    consume_invitation_voucher: false,
+                },
+                0,
+                self.addresses.clone(),
+                vec![],
+                &NullAddressSigner,
+                &NullAssetLockSigner,
+                None,
+                None,
+            ))
+            .await
+        }
+
+        async fn shielded_remainder(
+            &self,
+        ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+            Box::pin(self.platform.fund_from_shielded_remainder_asset_lock(
+                self.out_point,
+                0,
+                self.addresses.clone(),
+                &NullAddressSigner,
+                &NullAssetLockSigner,
+                None,
+            ))
+            .await
+        }
+
+        async fn tracked_status(&self) -> Option<AssetLockStatus> {
+            let wm = self.wallet.wallet_manager().read().await;
+            wm.get_wallet_info(&self.wallet.wallet_id())
+                .and_then(|info| info.tracked_asset_locks.get(&self.out_point))
+                .map(|lock| lock.status.clone())
+        }
+    }
+
+    /// Whether the call passed authorization and reached the resume: the
+    /// fixture's lock transaction has no payload, so the resume's credit
+    /// output derivation (`rederive_credit_output_path`) refuses it as an
+    /// `AssetLockTransaction`. A resumed lock's failure is never `NotSent`.
+    fn reached_resume(result: Result<PlatformAddressChangeSet, PlatformWalletError>) -> bool {
+        let Err(error) = result else {
+            return false;
+        };
+        assert_ne!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{error:?}"
+        );
+        matches!(
+            error.dispatched_source(),
+            PlatformWalletError::AssetLockTransaction(_)
+        )
+    }
+
+    #[tokio::test]
+    async fn should_refuse_a_shielded_lock_on_the_generic_address_funding_resume() {
+        let fixture = tracked_lock_fixture(
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            AssetLockStatus::ChainLocked,
+        )
+        .await;
+        match fixture.generic_resume().await {
+            Err(PlatformWalletError::AssetLockFundingMismatch {
+                expected_funding_type: AssetLockFundingType::AssetLockAddressTopUp,
+                actual_funding_type: AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                ..
+            }) => {}
+            other => panic!("expected AssetLockFundingMismatch, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn should_admit_a_shielded_lock_into_the_resume_from_the_shielded_remainder_entry_point()
+    {
+        let fixture = tracked_lock_fixture(
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            AssetLockStatus::ChainLocked,
+        )
+        .await;
+        let result = fixture.shielded_remainder().await;
+        assert!(
+            reached_resume(result),
+            "the shielded-remainder entry point must pass authorization and reach resume"
+        );
+        assert_eq!(
+            fixture.tracked_status().await,
+            Some(AssetLockStatus::ChainLocked),
+            "a failed resume leaves the lock tracked as it was"
+        );
+    }
+
+    #[tokio::test]
+    async fn should_treat_every_other_role_as_the_generic_resume_does_from_the_shielded_remainder_entry_point(
+    ) {
+        for funding_type in [
+            AssetLockFundingType::IdentityRegistration,
+            AssetLockFundingType::IdentityTopUp,
+            AssetLockFundingType::IdentityTopUpNotBound,
+            AssetLockFundingType::IdentityInvitation,
+        ] {
+            let fixture = tracked_lock_fixture(funding_type, AssetLockStatus::ChainLocked).await;
+            for result in [
+                fixture.generic_resume().await,
+                fixture.shielded_remainder().await,
+            ] {
+                assert!(
+                    matches!(
+                        result,
+                        Err(PlatformWalletError::AssetLockFundingMismatch {
+                            actual_funding_type,
+                            ..
+                        }) if actual_funding_type == funding_type
+                    ),
+                    "{funding_type:?} lock must be refused for address funding, got {result:?}"
+                );
+            }
+        }
+
+        let fixture = tracked_lock_fixture(
+            AssetLockFundingType::AssetLockAddressTopUp,
+            AssetLockStatus::ChainLocked,
+        )
+        .await;
+        assert!(reached_resume(fixture.generic_resume().await));
+        assert!(reached_resume(fixture.shielded_remainder().await));
+    }
+
+    /// A wallet drain's lock is a shielded lock with an operation id. The address-funding
+    /// path cannot settle it, so the shielded-remainder entry point refuses it at the
+    /// resume's entry, as a lock of another role, and leaves it as it was.
+    #[tokio::test]
+    async fn should_refuse_a_wallet_drain_lock_from_the_shielded_remainder_entry_point() {
+        for status in [AssetLockStatus::Built, AssetLockStatus::ChainLocked] {
+            let fixture = tracked_lock_fixture(
+                AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                status.clone(),
+            )
+            .await;
+            fixture
+                .wallet
+                .wallet_manager()
+                .write()
+                .await
+                .get_wallet_info_mut(&fixture.wallet.wallet_id())
+                .expect("wallet registered")
+                .tracked_asset_locks
+                .get_mut(&fixture.out_point)
+                .expect("the tracked lock")
+                .operation_id = Some([7; 16]);
+
+            let error = fixture
+                .shielded_remainder()
+                .await
+                .expect_err("a pending wallet drain's lock is not admitted");
+
+            assert!(
+                matches!(
+                    error,
+                    PlatformWalletError::AssetLockFundingMismatch {
+                        expected_funding_type: AssetLockFundingType::AssetLockAddressTopUp,
+                        actual_funding_type: AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                        ..
+                    }
+                ),
+                "{error:?}"
+            );
+            assert_eq!(fixture.tracked_status().await, Some(status));
+        }
+    }
+
+    /// A wallet restored from the same seed reconstructs another wallet's pending drain lock
+    /// from the chain with no operation id, and no recorded recipient either. Spending it
+    /// into addresses would let the wallet that built it record a shield that never
+    /// happened, so a shielded lock with no recorded recipient is refused like a lock of
+    /// another role.
+    #[tokio::test]
+    async fn should_refuse_a_shielded_lock_this_wallet_did_not_build_from_the_shielded_remainder_entry_point(
+    ) {
+        for status in [
+            AssetLockStatus::Broadcast,
+            AssetLockStatus::InstantSendLocked,
+            AssetLockStatus::ChainLocked,
+        ] {
+            let fixture = tracked_lock_fixture(
+                AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                status.clone(),
+            )
+            .await;
+            fixture
+                .wallet
+                .wallet_manager()
+                .write()
+                .await
+                .get_wallet_info_mut(&fixture.wallet.wallet_id())
+                .expect("wallet registered")
+                .tracked_asset_locks
+                .get_mut(&fixture.out_point)
+                .expect("the tracked lock")
+                .shielded_recipient = None;
+
+            let error = fixture
+                .shielded_remainder()
+                .await
+                .expect_err("a lock with no recorded recipient is not admitted");
+
+            assert!(
+                matches!(
+                    error,
+                    PlatformWalletError::AssetLockFundingMismatch {
+                        expected_funding_type: AssetLockFundingType::AssetLockAddressTopUp,
+                        actual_funding_type: AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                        ..
+                    }
+                ),
+                "{error:?}"
+            );
+            assert_eq!(fixture.tracked_status().await, Some(status));
+        }
+    }
+
+    /// The Core funds of a resumed lock are already locked, so a recipient the wallet
+    /// refuses (here the remainder is no address of the account) must not read as a payment
+    /// that never left: the refusal keeps its diagnostic and is not `NotSent`, on the
+    /// shielded-remainder entry point and on the generic resume alike.
+    #[tokio::test]
+    async fn should_not_claim_nothing_was_sent_when_a_resumed_lock_is_refused_for_its_recipient() {
+        let mut fixture = tracked_lock_fixture(
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            AssetLockStatus::ChainLocked,
+        )
+        .await;
+        fixture.addresses = BTreeMap::from([(p2pkh(0xEE), None)]);
+        let shielded_remainder = fixture.shielded_remainder().await;
+
+        let mut generic = tracked_lock_fixture(
+            AssetLockFundingType::AssetLockAddressTopUp,
+            AssetLockStatus::ChainLocked,
+        )
+        .await;
+        generic.addresses = BTreeMap::from([(p2pkh(0xEE), None)]);
+        let generic_resume = generic.generic_resume().await;
+
+        for result in [shielded_remainder, generic_resume] {
+            let error = result.expect_err("a remainder the account does not own is refused");
+            assert_ne!(
+                error.payment_delivery(),
+                PaymentDelivery::NotSent,
+                "{error:?}"
+            );
+            assert!(
+                matches!(
+                    error.dispatched_source(),
+                    PlatformWalletError::AddressNotFound(_)
+                ),
+                "{error:?}"
+            );
+        }
+        assert_eq!(
+            fixture.tracked_status().await,
+            Some(AssetLockStatus::ChainLocked)
+        );
+    }
+
+    #[tokio::test]
+    async fn should_refuse_a_consumed_lock_from_the_shielded_remainder_entry_point() {
+        for status in [AssetLockStatus::Consumed, AssetLockStatus::DrainCompleted] {
+            let fixture = tracked_lock_fixture(
+                AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                status.clone(),
+            )
+            .await;
+            match fixture.shielded_remainder().await {
+                Err(error @ PlatformWalletError::AssetLockAlreadyConsumed(out_point)) => {
+                    assert_eq!(out_point, fixture.out_point);
+                    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+                }
+                other => panic!("expected AssetLockAlreadyConsumed for {status:?}, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn should_refuse_an_untracked_lock_from_the_shielded_remainder_entry_point() {
+        let fixture = tracked_lock_fixture(
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            AssetLockStatus::ChainLocked,
+        )
+        .await;
+        fixture
+            .wallet
+            .wallet_manager()
+            .write()
+            .await
+            .get_wallet_info_mut(&fixture.wallet.wallet_id())
+            .expect("wallet registered")
+            .tracked_asset_locks
+            .remove(&fixture.out_point);
+        assert!(matches!(
+            fixture.shielded_remainder().await,
+            Err(PlatformWalletError::AssetLockNotTracked(out_point))
+                if out_point == fixture.out_point
+        ));
+    }
+
+    /// The remainder of a shielded lock goes to platform addresses, so the recipients are
+    /// held to what Platform may credit before the lock is resumed. An SDK at the latest
+    /// protocol version refuses a P2PKH recipient with Platform's consensus error; an earlier
+    /// attempt may have sent the resumed lock, so the refusal is not `NotSent`, and the lock
+    /// stays tracked as it was.
+    #[tokio::test]
+    async fn should_refuse_a_p2pkh_recipient_before_resuming_a_shielded_lock_without_claiming_nothing_was_sent(
+    ) {
+        let sdk = SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("mock sdk");
+        let fixture = tracked_lock_fixture_on(
+            sdk,
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            AssetLockStatus::ChainLocked,
+        )
+        .await;
+
+        let error = fixture
+            .shielded_remainder()
+            .await
+            .expect_err("a P2PKH recipient is refused at the latest protocol version");
+
+        assert_refused_as_deprecated_on_a_resume(&error, &fixture).await;
+        assert_eq!(
+            fixture.tracked_status().await,
+            Some(AssetLockStatus::ChainLocked)
+        );
+    }
+
+    /// A shielded lock still `Built` is one the resume would broadcast. On a network a
+    /// verified answer shows at protocol version 16 its P2PKH recipient is refused before that
+    /// broadcast, whatever the SDK's own version, and the lock stays `Built`.
+    #[tokio::test]
+    async fn should_not_broadcast_a_built_shielded_lock_for_a_recipient_the_network_refuses() {
+        let fixture = tracked_lock_fixture_on(
+            cold_mock_sdk_on_network_at(16),
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            AssetLockStatus::Built,
+        )
+        .await;
+
+        let error = fixture
+            .shielded_remainder()
+            .await
+            .expect_err("the network refuses a P2PKH recipient at protocol version 16");
+
+        assert_refused_as_deprecated_on_a_resume(&error, &fixture).await;
+        assert_eq!(fixture.tracked_status().await, Some(AssetLockStatus::Built));
+    }
+
+    /// `error` is the consensus refusal of the fixture's recipient, classed as a resume's
+    /// refusal is: never `NotSent`.
+    async fn assert_refused_as_deprecated_on_a_resume(
+        error: &PlatformWalletError,
+        fixture: &TrackedLockFixture,
+    ) {
+        assert_ne!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{error:?}"
+        );
+        let PlatformWalletError::Sdk(source) = error.dispatched_source() else {
+            panic!("expected the SDK's consensus refusal, got {error:?}");
+        };
+        assert!(
+            matches!(
+                source.consensus_error(),
+                Some(ConsensusError::BasicError(
+                    BasicError::DeprecatedPlatformAddressTypeError(refused)
+                )) if fixture.addresses.contains_key(refused.address())
             ),
             "{error:?}"
         );
