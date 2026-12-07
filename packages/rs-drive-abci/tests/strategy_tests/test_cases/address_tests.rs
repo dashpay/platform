@@ -3690,11 +3690,14 @@ mod tests {
             }
         }
 
-        // Verify exact counts (deterministic with fixed seed)
-        assert_eq!(funding_ops, 76, "expected 76 funding operations");
-        assert_eq!(transfer_ops, 47, "expected 47 transfer operations");
-        assert_eq!(total_outputs, 6016, "expected 6016 output addresses");
-        assert_eq!(total_failed, 0, "expected no failed operations");
+        // Verify exact counts (deterministic with fixed seed). From protocol version 16 the
+        // identities the strategy inserts register post-quantum keys, which draws differently
+        // from the seeded random number generator, so the operations drawn after them differ.
+        assert_eq!(
+            (funding_ops, transfer_ops, total_outputs, total_failed),
+            (76, 50, 6400, 0),
+            "(funding operations, transfer operations, output addresses, failed operations)"
+        );
 
         // Verify final address state
         assert_eq!(
@@ -3704,8 +3707,8 @@ mod tests {
         );
         assert_eq!(
             outcome.addresses_with_balance.committed_count(),
-            6092,
-            "expected 6092 committed addresses"
+            6476,
+            "expected 6476 committed addresses: 76 funded and 6400 transfer outputs"
         );
 
         // All committed addresses should have positive balance

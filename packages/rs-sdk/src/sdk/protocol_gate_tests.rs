@@ -12,6 +12,7 @@ use super::protocol_gate::{
 };
 use super::Sdk;
 use crate::error::{Error, StaleNodeError};
+use crate::platform::address_public_keys::AddressPublicKey;
 use crate::platform::contract_fee_pots::ContractFeePots;
 use crate::platform::contract_groups::{
     ContractGroupInfo, ContractGroupMembersPage, ContractGroupMembershipsForContract,
@@ -45,6 +46,7 @@ use crate::platform::{
 };
 use crate::SdkBuilder;
 use dapi_grpc::mock::Mockable;
+use dapi_grpc::platform::v0::get_addresses_public_keys_request::GetAddressesPublicKeysRequestV0;
 use dapi_grpc::platform::v0::get_contested_resources_response::{
     get_contested_resources_response_v0, GetContestedResourcesResponseV0,
 };
@@ -55,6 +57,7 @@ use dapi_grpc::platform::v0::get_data_contracts_latest_versions_response::{
     GetDataContractsLatestVersionsResponseV0,
 };
 use dapi_grpc::platform::v0::get_documents_request::WhereClause;
+use dapi_grpc::platform::v0::GetAddressesPublicKeysRequest;
 use dapi_grpc::platform::v0::{
     get_contested_resources_response, GetContestedResourcesRequest, GetContestedResourcesResponse,
 };
@@ -130,6 +133,7 @@ use rs_dapi_client::CanRetry;
 use rs_dapi_client::{
     Address, DapiClientError, ExecutionError, ExecutionResponse, RequestSettings,
 };
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -1705,12 +1709,19 @@ async fn should_send_a_v1_non_unique_key_lookup_once_protocol_14_is_verified() {
     assert_eq!(sent(&sdk, &v1).await, 1);
 }
 
+/// The request `R` at version 0 with every field at its default: on the wire, field 1 (the
+/// `v0` arm of the version) with an empty message. A request without a version would be
+/// refused before the gate is asked.
+fn version_0<R: dapi_grpc::Message + Default>() -> R {
+    R::decode(&[0x0a, 0x00][..]).expect("version 0 of the request")
+}
+
 /// Fetches each method protocol 14 added, from a node that answers UNIMPLEMENTED as a 4.x
 /// node does; returns, per method, the result and how many times the request reached it.
 async fn fetch_new_methods(sdk: &Sdk) -> Vec<(&'static str, Result<(), Error>, usize)> {
     macro_rules! fetch {
         ($object:ty, $request:ty) => {{
-            let request = <$request>::default();
+            let request = version_0::<$request>();
             answer(sdk, &request, Err(Status::unimplemented("unknown method"))).await;
             let result = <$object>::fetch_with_settings(sdk, request.clone(), once())
                 .await
@@ -1719,7 +1730,7 @@ async fn fetch_new_methods(sdk: &Sdk) -> Vec<(&'static str, Result<(), Error>, u
         }};
     }
     let latest_versions = {
-        let request = GetDataContractsLatestVersionsRequest::default();
+        let request = version_0::<GetDataContractsLatestVersionsRequest>();
         answer(sdk, &request, Err(Status::unimplemented("unknown method"))).await;
         let result =
             DataContractLatestVersion::fetch_many_with_metadata(sdk, request.clone(), Some(once()))
@@ -1768,7 +1779,7 @@ async fn fetch_new_methods(sdk: &Sdk) -> Vec<(&'static str, Result<(), Error>, u
 async fn fetch_new_methods_unproved(sdk: &Sdk) -> Vec<(&'static str, Result<(), Error>, usize)> {
     macro_rules! fetch_unproved {
         ($object:ty, $request:ty) => {{
-            let request = <$request>::default();
+            let request = version_0::<$request>();
             answer(sdk, &request, Err(Status::unimplemented("unknown method"))).await;
             let result = <$object>::fetch_unproved_with_settings(sdk, request.clone(), once())
                 .await
@@ -2752,7 +2763,7 @@ fn should_keep_the_hold_of_the_newest_epoch_when_probes_finish_out_of_order() {
 async fn fetch_methods_protocol_15_added(
     sdk: &Sdk,
 ) -> Vec<(&'static str, [Result<(), Error>; 2], usize)> {
-    let poll_state = GetYesNoVotePollStateRequest::default();
+    let poll_state = version_0::<GetYesNoVotePollStateRequest>();
     answer(
         sdk,
         &poll_state,
@@ -2767,7 +2778,7 @@ async fn fetch_methods_protocol_15_added(
             .await
             .map(drop),
     ];
-    let masternode_vote = GetMasternodeYesNoVoteRequest::default();
+    let masternode_vote = version_0::<GetMasternodeYesNoVoteRequest>();
     answer(
         sdk,
         &masternode_vote,
@@ -2782,15 +2793,21 @@ async fn fetch_methods_protocol_15_added(
             .await
             .map(drop),
     ];
-    let private_entries = GetPrivateDocumentEntriesRequest::default();
-    answer(
-        sdk,
-        &private_entries,
-        Err(Status::unimplemented("unknown method")),
-    )
-    .await;
+    // A read of the entries says in the request whether it asks a proof, and the SDK refuses
+    // a fetch that disagrees with it: one request for each form.
+    let private_entries = version_0::<GetPrivateDocumentEntriesRequest>();
+    let mut proved_private_entries = private_entries.clone();
+    let Some(dapi_grpc::platform::v0::get_private_document_entries_request::Version::V0(v0)) =
+        &mut proved_private_entries.version
+    else {
+        panic!("version 0 of the request");
+    };
+    v0.prove = true;
+    for request in [&private_entries, &proved_private_entries] {
+        answer(sdk, request, Err(Status::unimplemented("unknown method"))).await;
+    }
     let private_entries_results = [
-        PrivateDocumentEntries::fetch_with_settings(sdk, private_entries.clone(), once())
+        PrivateDocumentEntries::fetch_with_settings(sdk, proved_private_entries.clone(), once())
             .await
             .map(drop),
         PrivateDocumentEntries::fetch_unproved_with_settings(sdk, private_entries.clone(), once())
@@ -2811,7 +2828,7 @@ async fn fetch_methods_protocol_15_added(
         (
             private_entries.method_name(),
             private_entries_results,
-            sent(sdk, &private_entries).await,
+            sent(sdk, &private_entries).await + sent(sdk, &proved_private_entries).await,
         ),
     ]
 }
@@ -4049,4 +4066,69 @@ async fn should_start_a_live_subscription_after_the_block_a_proved_read_shows() 
         let at_the_next_block = subscribe_request(&filters, Some(11)).unwrap();
         assert_eq!(sent(&sdk, &at_the_next_block).await, 1, "proofs {proofs}");
     }
+}
+
+/// Fetches the public key `address` has stored, in one attempt.
+async fn fetch_stored_public_keys(sdk: &Sdk, address: PlatformAddress) -> Result<(), Error> {
+    AddressPublicKey::fetch_many_with_metadata(sdk, BTreeSet::from([address]), Some(once()))
+        .await
+        .map(drop)
+}
+
+/// A 5.1 node does not know `getAddressesPublicKeys`, and answers it UNIMPLEMENTED, which
+/// bans it. An SDK at protocol version 16, seeded or pinned, on a network a verified answer
+/// shows below it sends no such request; once the network is verified at 16 it does.
+#[tokio::test]
+async fn should_ask_for_stored_address_public_keys_only_once_16_is_verified() {
+    let address = PlatformAddress::P2pqkh([3; 32]);
+    let request: GetAddressesPublicKeysRequest = GetAddressesPublicKeysRequestV0 {
+        addresses: vec![address.to_bytes()],
+        prove: true,
+    }
+    .into();
+
+    for pinned in [false, true] {
+        let sdk = mock_sdk(PROTOCOL_VERSION_16, pinned, V14);
+        answer_probe(&sdk, "pv14").await;
+        match fetch_stored_public_keys(&sdk, address).await {
+            Err(Error::ProtocolVersionNotActive {
+                method: "get_addresses_public_keys",
+                required: PROTOCOL_VERSION_16,
+                network: V14,
+                pinned: false,
+                cause: None,
+                ..
+            }) => {}
+            other => panic!("pinned {pinned}: expected a local refusal, got {other:?}"),
+        }
+        assert_eq!(probes(&sdk).await, 1, "pinned {pinned}");
+        assert_eq!(sent(&sdk, &request).await, 0, "pinned {pinned}");
+        assert!(!sdk.address_list().is_banned(&node()), "pinned {pinned}");
+    }
+
+    let sdk = mock_sdk(PROTOCOL_VERSION_16, false, PROTOCOL_VERSION_16);
+    answer(&sdk, &request, Err(Status::unimplemented("unknown method"))).await;
+    let result = fetch_stored_public_keys(&sdk, address).await;
+    assert!(
+        matches!(&result, Err(Error::DapiClientError(_))),
+        "the node's own answer surfaces, got {result:?}"
+    );
+    assert_eq!(probes(&sdk).await, 0);
+    assert_eq!(sent(&sdk, &request).await, 1);
+
+    // A request built by hand without a proof reaches the node as the proved one.
+    let unproved: GetAddressesPublicKeysRequest = GetAddressesPublicKeysRequestV0 {
+        addresses: vec![address.to_bytes()],
+        prove: false,
+    }
+    .into();
+    let result = AddressPublicKey::fetch_many_with_metadata(&sdk, unproved.clone(), Some(once()))
+        .await
+        .map(drop);
+    assert!(
+        matches!(&result, Err(Error::DapiClientError(_))),
+        "the node's own answer surfaces, got {result:?}"
+    );
+    assert_eq!(sent(&sdk, &unproved).await, 0);
+    assert_eq!(sent(&sdk, &request).await, 2);
 }

@@ -23,4 +23,18 @@ pub const FEE_SIGNATURE_VERSION1: FeeSignatureVersion = FeeSignatureVersion {
     // adds about 3.5% to it (4.4 against 125 microseconds on the machine that measured both),
     // rounded up. Unread before protocol version 16, where no ML_DSA_65_HASH256 key exists.
     verify_signature_ml_dsa_65_hash256: 105_000,
+    // Reading the compressed point and verifying takes about 25 times the processor time of an
+    // ECDSA_SECP256K1 check (390 against 16 microseconds on the machine that measured both),
+    // and four times that of an ML_DSA_65 check (97 microseconds, same machine): the curve is
+    // half as large again as secp256k1, and no implementation of it is tuned as that curve's
+    // is. The fee is that time at the rate the entries above are priced at, rounded up. Unread
+    // before protocol version 16, where no ECDSA_P384 key exists.
+    verify_signature_ecdsa_p384: 400_000,
+    // Both halves of the composite: an ML_DSA_65 check and an ECDSA_P384 check over the same
+    // message representative, which costs one SHA-512 more. A check took 437 microseconds, an
+    // ML_DSA_65 check alone 90 and an ECDSA_P384 check alone 381 (same machine, same message).
+    // The fee is the sum of the two entries above, which is that time at the rate they are
+    // priced at, rounded up. Unread before protocol version 16, where no ML_DSA_65_ECDSA_P384
+    // key exists.
+    verify_signature_ml_dsa_65_ecdsa_p384: 500_000,
 };

@@ -679,6 +679,149 @@ impl IdentityPublicKey {
         }
     }
 
+    /// Whether `platform_version` refuses a new key of a classical type, one a quantum computer
+    /// breaks, outside the exceptions of key structure validation 2 (from protocol version 16).
+    /// The `random_addable_*` helpers read it to give a key the version lets a transition add.
+    pub fn new_classical_keys_are_refused(platform_version: &PlatformVersion) -> bool {
+        platform_version
+            .dpp
+            .state_transition_method_versions
+            .public_key_in_creation_methods
+            .validate_identity_public_keys_structure
+            >= 2
+    }
+
+    /// A random authentication key at `security_level` that a transition may add at
+    /// `platform_version`, and its private key: an ECDSA_SECP256K1 key where that version lets one
+    /// be added, an ML_DSA_65 key (the private key being its 32 byte seed) where it does not.
+    pub fn random_addable_authentication_key_with_rng(
+        id: KeyID,
+        rng: &mut StdRng,
+        security_level: SecurityLevel,
+        platform_version: &PlatformVersion,
+    ) -> Result<(Self, [u8; 32]), ProtocolError> {
+        let key_type = if Self::new_classical_keys_are_refused(platform_version) {
+            KeyType::ML_DSA_65
+        } else {
+            KeyType::ECDSA_SECP256K1
+        };
+        Self::random_key_with_known_attributes(
+            id,
+            rng,
+            Purpose::AUTHENTICATION,
+            security_level,
+            key_type,
+            None,
+            platform_version,
+        )
+    }
+
+    /// [`Self::random_addable_authentication_key_with_rng`] for a MASTER key.
+    pub fn random_addable_master_authentication_key_with_rng(
+        id: KeyID,
+        rng: &mut StdRng,
+        platform_version: &PlatformVersion,
+    ) -> Result<(Self, [u8; 32]), ProtocolError> {
+        Self::random_addable_authentication_key_with_rng(
+            id,
+            rng,
+            SecurityLevel::MASTER,
+            platform_version,
+        )
+    }
+
+    /// [`Self::random_addable_authentication_key_with_rng`] for a CRITICAL key.
+    pub fn random_addable_critical_level_authentication_key_with_rng(
+        id: KeyID,
+        rng: &mut StdRng,
+        platform_version: &PlatformVersion,
+    ) -> Result<(Self, [u8; 32]), ProtocolError> {
+        Self::random_addable_authentication_key_with_rng(
+            id,
+            rng,
+            SecurityLevel::CRITICAL,
+            platform_version,
+        )
+    }
+
+    /// [`Self::random_addable_authentication_key_with_rng`] for a HIGH key.
+    pub fn random_addable_high_level_authentication_key_with_rng(
+        id: KeyID,
+        rng: &mut StdRng,
+        platform_version: &PlatformVersion,
+    ) -> Result<(Self, [u8; 32]), ProtocolError> {
+        Self::random_addable_authentication_key_with_rng(
+            id,
+            rng,
+            SecurityLevel::HIGH,
+            platform_version,
+        )
+    }
+
+    /// A random MASTER authentication key a transition may add at `platform_version`; see
+    /// [`Self::random_addable_authentication_key_with_rng`].
+    pub fn random_addable_master_authentication_key(
+        id: KeyID,
+        seed: Option<u64>,
+        platform_version: &PlatformVersion,
+    ) -> Result<(Self, [u8; 32]), ProtocolError> {
+        let mut rng = match seed {
+            None => StdRng::from_entropy(),
+            Some(seed_value) => StdRng::seed_from_u64(seed_value),
+        };
+        Self::random_addable_authentication_key_with_rng(
+            id,
+            &mut rng,
+            SecurityLevel::MASTER,
+            platform_version,
+        )
+    }
+
+    /// A random CRITICAL authentication key a transition may add at `platform_version`; see
+    /// [`Self::random_addable_authentication_key_with_rng`].
+    pub fn random_addable_critical_level_authentication_key(
+        id: KeyID,
+        seed: Option<u64>,
+        platform_version: &PlatformVersion,
+    ) -> Result<(Self, [u8; 32]), ProtocolError> {
+        let mut rng = match seed {
+            None => StdRng::from_entropy(),
+            Some(seed_value) => StdRng::seed_from_u64(seed_value),
+        };
+        Self::random_addable_authentication_key_with_rng(
+            id,
+            &mut rng,
+            SecurityLevel::CRITICAL,
+            platform_version,
+        )
+    }
+
+    /// A random hash key for `purpose` at `security_level` that a transition may add at
+    /// `platform_version`: an ECDSA_HASH160 key where that version lets one be added, an
+    /// ML_DSA_65_HASH256 key where it does not. Neither carries a proof of possession.
+    pub fn random_addable_hash_key_with_rng(
+        id: KeyID,
+        rng: &mut StdRng,
+        purpose: Purpose,
+        security_level: SecurityLevel,
+        platform_version: &PlatformVersion,
+    ) -> Result<(Self, [u8; 32]), ProtocolError> {
+        let key_type = if Self::new_classical_keys_are_refused(platform_version) {
+            KeyType::ML_DSA_65_HASH256
+        } else {
+            KeyType::ECDSA_HASH160
+        };
+        Self::random_key_with_known_attributes(
+            id,
+            rng,
+            purpose,
+            security_level,
+            key_type,
+            None,
+            platform_version,
+        )
+    }
+
     pub fn random_authentication_keys_with_rng(
         key_count: KeyCount,
         rng: &mut StdRng,

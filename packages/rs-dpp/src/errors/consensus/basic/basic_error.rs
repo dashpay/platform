@@ -74,6 +74,7 @@ use crate::consensus::basic::document::{
     MissingDocumentTransitionActionError, MissingDocumentTransitionTypeError,
     MissingDocumentTypeError, MissingPositionsInDocumentTypePropertiesError, NonceOutOfBoundsError,
 };
+use crate::consensus::basic::identity::ClassicalIdentityPublicKeyNotAllowedError;
 use crate::consensus::basic::identity::ContractGroupBoundKeyNotAllowedInShieldedIdentityCreationError;
 use crate::consensus::basic::identity::IdentityKeyLimitsUpdateEmptyError;
 use crate::consensus::basic::identity::IdentityPublicKeyLimitsNotAllowedInShieldedIdentityCreationError;
@@ -932,6 +933,11 @@ pub enum BasicError {
     // P2PKH or P2SH (protocol version 16).
     #[error(transparent)]
     DeprecatedPlatformAddressTypeError(DeprecatedPlatformAddressTypeError),
+
+    // A key of a classical key type registered where its type is not allowed (protocol
+    // version 16).
+    #[error(transparent)]
+    ClassicalIdentityPublicKeyNotAllowedError(ClassicalIdentityPublicKeyNotAllowedError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -945,7 +951,7 @@ mod tests {
     use super::*;
     use crate::address_funds::PlatformAddress;
     use crate::consensus::basic::document::PropertyConstraintViolation;
-    use crate::identity::{KeyType, Purpose};
+    use crate::identity::{KeyType, Purpose, SecurityLevel};
     use platform_value::Identifier;
 
     /// `BasicError` is bincode-encoded positionally, so a variant inserted anywhere but the tail
@@ -1240,13 +1246,25 @@ mod tests {
             ),
             217
         );
-        // A transition crediting a P2PKH or a P2SH address (protocol version 16): the tail of
-        // the enum.
+        // A transition crediting a P2PKH or a P2SH address (protocol version 16).
         assert_eq!(
             discriminant_of(BasicError::DeprecatedPlatformAddressTypeError(
                 DeprecatedPlatformAddressTypeError::new(PlatformAddress::P2pkh([1; 20]))
             )),
             218
+        );
+        // A key of a classical key type registered where its type is not allowed (protocol
+        // version 16): the tail of the enum.
+        assert_eq!(
+            discriminant_of(BasicError::ClassicalIdentityPublicKeyNotAllowedError(
+                ClassicalIdentityPublicKeyNotAllowedError::new(
+                    1,
+                    KeyType::ECDSA_P384,
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::HIGH
+                )
+            )),
+            219
         );
     }
 

@@ -60,6 +60,27 @@ enum class KeyType(val ffiValue: Int) {
      * private key (the seed of the ML-DSA-65 key pair), through Rust.
      */
     ML_DSA_65_HASH256(9),
+
+    /**
+     * ECDSA on NIST P-384 with SHA-384, from protocol version 16, an
+     * AUTHENTICATION key only. Its data is the 49-byte compressed public key,
+     * its private key the 48-byte scalar, and each of its signatures is
+     * 96 bytes (`r || s`). The wallet cannot derive or sign with this type
+     * yet.
+     */
+    ECDSA_P384(10),
+
+    /**
+     * Post-quantum composite of [ML_DSA_65] and [ECDSA_P384] (RFC 10073), from
+     * protocol version 16; a signature is valid only when both halves verify.
+     * Allowed wherever [ML_DSA_65] is: every signing purpose and security
+     * level, MASTER included, never ENCRYPTION or DECRYPTION. Its data is the
+     * 2,001-byte public key (the 1,952-byte ML-DSA-65 key, then the 49-byte
+     * compressed P-384 point), its private key 80 bytes (the 32-byte ML-DSA-65
+     * seed, then the 48-byte P-384 scalar), and each of its signatures is
+     * 3,405 bytes. The wallet cannot derive or sign with this type yet.
+     */
+    ML_DSA_65_ECDSA_P384(11),
 }
 
 /**

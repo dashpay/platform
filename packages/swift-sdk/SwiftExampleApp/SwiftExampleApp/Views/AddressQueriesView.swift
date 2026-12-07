@@ -32,6 +32,19 @@ struct AddressQueriesView: View {
       }
       .accessibilityIdentifier("addressQueries.getAddressesInfos")
 
+      NavigationLink(destination: GetAddressesPublicKeysView()) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Get Addresses Public Keys")
+            .font(.headline)
+          Text("Fetch the public keys Platform addresses have stored")
+            .font(.caption)
+            .foregroundColor(.secondary)
+            .lineLimit(2)
+        }
+        .padding(.vertical, 4)
+      }
+      .accessibilityIdentifier("addressQueries.getAddressesPublicKeys")
+
       NavigationLink(destination: GetTrunkStateView()) {
         VStack(alignment: .leading, spacing: 4) {
           Text("Get Trunk State")

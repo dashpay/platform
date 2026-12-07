@@ -224,6 +224,57 @@ async fn should_hold_the_lock_when_a_resumed_registration_fails_at_platform() {
     assert_holds(&error, out_point);
 }
 
+/// A resumed lock still recorded as `Built` is checked before resolving it could broadcast it:
+/// the mock SDK proves no protocol version, so the registration is refused with the lock still
+/// `Built` and named as held for a later resume.
+#[tokio::test]
+async fn should_check_the_keys_before_broadcasting_a_resumed_built_lock() {
+    let (_manager, wallet, signer) = wallet().await;
+    let out_point = track_chain_locked_lock(
+        &wallet,
+        &signer,
+        AssetLockFundingType::IdentityRegistration,
+        0,
+    )
+    .await;
+    {
+        let mut wm = wallet.wallet_manager().write().await;
+        let lock = wm
+            .get_wallet_info_mut(&wallet.wallet_id())
+            .expect("wallet registered")
+            .tracked_asset_locks
+            .get_mut(&out_point)
+            .expect("the lock is tracked");
+        lock.status = AssetLockStatus::Built;
+        lock.proof = None;
+    }
+
+    let error = wallet
+        .identity()
+        .register_identity_with_funding(
+            resume(out_point),
+            0,
+            BTreeMap::from([(0, master_key())]),
+            &KeylessSigner,
+            &signer,
+            None,
+        )
+        .await
+        .expect_err("the mock SDK proves no protocol version");
+
+    assert_holds(&error, out_point);
+    let wm = wallet.wallet_manager().read().await;
+    let status = wm
+        .get_wallet_info(&wallet.wallet_id())
+        .expect("wallet registered")
+        .tracked_asset_locks
+        .get(&out_point)
+        .expect("the lock is still tracked")
+        .status
+        .clone();
+    assert_eq!(status, AssetLockStatus::Built, "the lock was not broadcast");
+}
+
 #[tokio::test]
 async fn should_name_no_lock_when_a_resumed_top_up_may_have_reached_platform() {
     const INDEX: u32 = 3;

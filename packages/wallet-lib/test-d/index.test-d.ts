@@ -1,3 +1,5 @@
+import { expectType } from 'tsd';
+
 // Test export of basic types
 import {
     Account,
@@ -32,3 +34,10 @@ new Wallet({
     plugins: [],
     transport: {},
 });
+
+// Test the seed export, which a typed caller restores the wallet from on its original network
+const mainnetWallet = new Wallet({ mnemonic: 'mnemonic', network: 'mainnet' });
+const exportedSeed = mainnetWallet.exportWallet('seed');
+expectType<string>(exportedSeed);
+expectType<string>(mainnetWallet.exportWallet());
+new Wallet({ seed: exportedSeed, network: 'mainnet' });

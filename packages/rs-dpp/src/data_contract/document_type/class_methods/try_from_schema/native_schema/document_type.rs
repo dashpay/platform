@@ -24,9 +24,14 @@ pub(in super::super) const SYSTEM_PROPERTIES: [&str; 12] = [
 pub(super) const DOCUMENT_SCHEMA_URI: &str =
     "https://github.com/dashpay/platform/blob/master/packages/rs-dpp/schema/meta_schemas/document/v1/document-meta.json";
 
-/// The keys of a document schema: those of the document meta-schema it replaces, and
-/// `private` and `canBeErased`, which no meta-schema has.
-pub(in crate::data_contract) const ROOT_KEYS: [&str; 45] = [
+/// The keys of a document schema under protocol version 15's rules: those of the document
+/// meta-schema it replaces ([`META_SCHEMA_V3_ROOT_KEYS`]), and [`PROTOCOL_15_ROOT_KEYS`], which
+/// no meta-schema has.
+pub(in crate::data_contract) const ROOT_KEYS: [&str; 45] =
+    concatenated(META_SCHEMA_V3_ROOT_KEYS, PROTOCOL_15_ROOT_KEYS);
+
+/// The keys meta-schema v3 admits in a document schema.
+const META_SCHEMA_V3_ROOT_KEYS: [&str; 43] = [
     "type",
     "$schema",
     "$defs",
@@ -38,7 +43,6 @@ pub(in crate::data_contract) const ROOT_KEYS: [&str; 45] = [
     "keepsPricingHistory",
     "documentsMutable",
     "canBeDeleted",
-    "canBeErased",
     "transferable",
     "tradeMode",
     "creationRestrictionMode",
@@ -52,7 +56,6 @@ pub(in crate::data_contract) const ROOT_KEYS: [&str; 45] = [
     "rangeAverageable",
     "moderatorAbilities",
     "ttl",
-    "private",
     "indexOnly",
     "entryPayload",
     "actionFees",
@@ -74,6 +77,9 @@ pub(in crate::data_contract) const ROOT_KEYS: [&str; 45] = [
     "dependentRequired",
 ];
 
+/// The keys of a document schema that protocol version 15 adds to meta-schema v3's.
+const PROTOCOL_15_ROOT_KEYS: [&str; 2] = ["private", "canBeErased"];
+
 /// The document actions `actionFees` and `tokenCost` price.
 const DOCUMENT_ACTIONS: [&str; 6] = [
     "create",
@@ -91,7 +97,11 @@ impl Checker<'_> {
             map,
             &["$schema", "type", "properties", "additionalProperties"],
         )?;
-        self.closed(map, &ROOT_KEYS)?;
+        if self.admits_protocol_15_grammar() {
+            self.closed(map, &ROOT_KEYS)?;
+        } else {
+            self.closed(map, &META_SCHEMA_V3_ROOT_KEYS)?;
+        }
         for (key, value) in map {
             self.at(key, |c| c.root_keyword(key, value))?;
         }
@@ -208,7 +218,12 @@ impl Checker<'_> {
         let map = self.object(value)?;
         for (name, schema) in map {
             if SYSTEM_PROPERTIES.contains(&name.as_str()) {
-                self.at(name, |c| c.compiled_patterns(schema))?;
+                // Any schema, as the meta-schema admits one: the compile that follows the
+                // meta-schema's rules checks what it holds (`compile.rs`); protocol version 15's
+                // rules hold its patterns here
+                if self.admits_protocol_15_grammar() {
+                    self.at(name, |c| c.compiled_patterns(schema))?;
+                }
                 continue;
             }
             if !is_word(name) {

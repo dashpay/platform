@@ -48,6 +48,7 @@ The command collects diagnostic information and creates an archive, with the nod
 
   - System information
   - The node configuration
+  - The name of every node on this host and the helper image it runs
   - Service logs, metrics and status
 
   Masked: secrets in the current node configuration (private keys, passwords,

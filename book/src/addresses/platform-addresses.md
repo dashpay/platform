@@ -82,19 +82,32 @@ tagged_hash(tag, message) = SHA-256(SHA-256(tag) || SHA-256(tag) || message)
 ```
 
 - It is a tagged hash as BIP-340 defines one, the construction the Dash and Bitcoin libraries already carry (`dashcore::hashes::sha256t`), so a wallet or a hardware signer computes an address with a function it has. The tag keeps the hash apart from every other hash of the same key: the data of an `ML_DSA_65_HASH256` identity key is the plain SHA-256 of an ML-DSA-65 public key, and an address is never equal to one. The two hashes of the tag fill one SHA-256 block, which is a constant, so the tag costs nothing to hash.
-- `key_type` is the number of the key type as one byte: 5 for `ML_DSA_65` (FIPS 204) or 8 for `SLH_DSA_SHA2_128S` (FIPS 205). No other key type is taken: a key encapsulation key signs nothing, a classical key is what the address type replaces, and a hash of a key is not a key.
-- `public_key` is the encoded public key, 1,952 bytes for ML-DSA-65 and 32 for SLH-DSA-SHA2-128s.
+- `key_type` is the number of the key type as one byte: 5 for `ML_DSA_65` (FIPS 204), 8 for `SLH_DSA_SHA2_128S` (FIPS 205) or 11 for `ML_DSA_65_ECDSA_P384`, the composite of an ML-DSA-65 key and an ECDSA P-384 key (see [The composite key](#the-composite-key)). No other key type is taken: a key encapsulation key signs nothing, a classical key by itself is what the address type replaces, and a hash of a key is not a key.
+- `public_key` is the encoded public key, 1,952 bytes for ML-DSA-65, 32 for SLH-DSA-SHA2-128s and 2,001 for the composite.
 
-Because the key type is inside the hash, the one address type covers both schemes and any scheme added later, and the same bytes under two key types are two addresses. A 32-byte hash gives 128 bits against a quantum preimage search and against collisions.
+Because the key type is inside the hash, the one address type covers these schemes and any scheme added later, and the same bytes under two key types are two addresses. A 32-byte hash gives 128 bits against a quantum preimage search and against collisions.
 
 `AddressPublicKey` in `packages/rs-dpp/src/address_funds/address_public_key.rs` is the one place that says which key types an address may use, computes the hash, and signs and verifies witnesses.
 
-Two addresses to check an implementation against:
+Three addresses to check an implementation against:
 
 | Key | Address hash |
 |-----|--------------|
 | `SLH_DSA_SHA2_128S`, a public key of 32 bytes `0x09` | `9177e23c0f743bcd37c0890ff506d49e90387931801752ba4d694fdfcfa9c704` |
 | `ML_DSA_65`, the key of the seed of 32 bytes `0x07` | `242a6c460cd1e07c347582b1882defe9dbaed9ab0497e546dd9fd19799f16eb6` |
+| `ML_DSA_65_ECDSA_P384`, the key of the private key of 80 bytes `0x07` | `b7298b2f8aa2cbd5dfe9df2d2be4499cc6a1b319c9961b9060da714393744f7e` |
+
+### The composite key
+
+An address may be the hash of an ML-DSA-65 key by itself, or of an `ML_DSA_65_ECDSA_P384` key: an ML-DSA-65 key and an ECDSA P-384 key used together, the composite `id-MLDSA65-ECDSA-P384-SHA512` of RFC 10073, which identities also use (key type 11). A signature of it verifies only if both halves do, so the address holds while either scheme holds: it does not depend on the lattice scheme alone, and it does not depend on the curve alone.
+
+- The public key is 2,001 bytes: the 1,952 byte ML-DSA-65 key, then the 49 byte compressed P-384 point. It is hashed whole, under key type 11, so the composite key and the ML-DSA-65 key of the same seed are two addresses.
+- The signature is 3,405 bytes: the 3,309 byte ML-DSA-65 signature, then the 96 byte P-384 `r || s`. `r` and `s` are 48 byte big-endian integers, and `s` is in the lower half of its range: a signer whose library gives an `s` above half the order `n` of the P-384 group encodes `n - s`. A signature with the upper `s` is refused, so that one signature has one encoding.
+- The private key is 80 bytes, the 32 byte ML-DSA-65 seed and then the 48 byte P-384 scalar, where the other key types have 32. `AddressPublicKey::from_private_key` and `AddressPublicKey::sign_witness` take either size and refuse the wrong one for a key type; for the composite the error names the 80 bytes expected.
+
+A composite key has one thing the other two key types do not: bytes of the right size that are not a key. Its last 49 bytes must be a compressed point of the P-384 curve (a first byte of `0x02` or `0x03`, then an x coordinate the curve has a point for). No signature verifies with a key that is not, so credits sent to its address could never be spent. `AddressPublicKey::new` and `AddressKeySet::key_hash`, which a client calls with a key it was handed, refuse such a key before it has an address or a place in a set. A node does not check the key a witness carries twice: it hashes it to the address and refuses a malformed key where it verifies the signature, and a key is stored only once a witness verified with it.
+
+It is a key type like the others, not an address type and not a set of two keys: one address form, one witness, one stored key, and one emergency switch. A P-384 key by itself is a classical key and is not taken, in a `P2pqkh` address or in a `P2pqsh` set.
 
 ### Witnesses
 
@@ -116,16 +129,18 @@ pub enum AddressWitness {
 }
 ```
 
-| Form | Carries | Valid | Size with ML-DSA-65 | Size with SLH-DSA-SHA2-128s |
-|------|---------|-------|---------------------|-----------------------------|
-| `P2pqkh` | key type, public key, signature, flag | always | 5,270 bytes | 7,895 bytes |
-| `P2pqkhStoredKey` | key type, signature | once the key is stored for the address | 3,314 bytes | 7,861 bytes |
+| Form | Carries | Valid | Size with ML-DSA-65 | Size with SLH-DSA-SHA2-128s | Size with ML-DSA-65 + ECDSA P-384 |
+|------|---------|-------|---------------------|-----------------------------|-----------------------------------|
+| `P2pqkh` | key type, public key, signature, flag | always | 5,270 bytes | 7,895 bytes | 5,415 bytes |
+| `P2pqkhStoredKey` | key type, signature | once the key is stored for the address | 3,314 bytes | 7,861 bytes | 3,410 bytes |
+
+A transition is held to `max_state_transition_size`, 65,535 bytes from protocol version 16, which is what bounds how many such inputs one transfer spends from, below `max_address_inputs` (16): 12 inputs that each carry an ML-DSA-65 key. Twelve witnesses that each carry a composite key are 64,980 bytes by themselves, so twelve such inputs fit only while the rest of the transfer is small (65,499 bytes for a transfer of small amounts to one output), and a wallet plans for 11.
 
 `P2pqkh` is verified by hashing the key type and the key to the address, then verifying the signature. `P2pqkhStoredKey` is verified with the key stored for the address; it names the key type so that the size of the signature, the verification fee and the emergency switch of the scheme are known before anything is read, and a witness that names another type than the stored key's is refused. For SLH-DSA-SHA2-128s the short form saves 34 bytes of 7,895, so it is rarely worth storing that key.
 
 ### What a witness signs
 
-A witness signs the transition's signable bytes as they are, with nothing hashed beforehand, under a context string (the `ctx` of FIPS 204 and FIPS 205) that names the form of the witness:
+A witness signs the transition's signable bytes as they are, with nothing hashed beforehand, under a context string (the `ctx` of FIPS 204, FIPS 205 and RFC 10073) that names the form of the witness:
 
 | Form | Context string |
 |------|----------------|
@@ -133,7 +148,9 @@ A witness signs the transition's signable bytes as they are, with nothing hashed
 | `P2pqkh`, `store_public_key` true | `DASH_PLATFORM_ADDRESS_STORE_KEY` |
 | `P2pqkhStoredKey` | `DASH_PLATFORM_ADDRESS_STORED_KEY` |
 
-The context string does two things. An identity key of the same key pair signs under the empty context string (`ML_DSA_65`, `SLH_DSA_SHA2_128S`) or under `ML_DSA_65_HASH256`, so a signature made for an identity does not verify as a witness, and a witness does not verify as an identity's signature. And it binds the form: the witnesses of a transition are not part of its signable bytes, so whoever relays a transition can rewrite them. Without the binding a relayer could set `store_public_key` on a witness that did not ask and make the spender pay for storage. With it, a witness whose flag was changed, or that was rewritten from one form into another, does not verify.
+The context string does two things. An identity key of the same key pair signs under the empty context string (`ML_DSA_65`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_ECDSA_P384`) or under `ML_DSA_65_HASH256`, so a signature made for an identity does not verify as a witness, and a witness does not verify as an identity's signature. And it binds the form: the witnesses of a transition are not part of its signable bytes, so whoever relays a transition can rewrite them. Without the binding a relayer could set `store_public_key` on a witness that did not ask and make the spender pay for storage. With it, a witness whose flag was changed, or that was rewritten from one form into another, does not verify.
+
+For the composite key the context string is the `ctx` of the composite, which sits inside the message both halves sign (`M' = Prefix || Label || len(ctx) || ctx || SHA-512(signable bytes)`): the ML-DSA-65 half and the P-384 half are both bound to the form, so neither half of a witness can be taken from a witness of another form, from a signature made for a key set, or from an identity's signature.
 
 ### The stored key
 
@@ -148,12 +165,14 @@ AddressBalances /
 The key is not kept inside the balance element because that element is rewritten on every balance change and travels in every balance proof.
 
 - **Opt-in.** An address that never sets the flag never pays for storage and has no key in state.
-- **Paid once, as part of the fee.** Storing a key is charged as the storage it takes, about 2,000 bytes for ML-DSA-65 (58,320,000 credits). A spend that cannot pay it is refused without a fee, as any spend that cannot pay its fee is. The storage is added to the fee of the transition and taken as its `fee_strategy` says, like every other part of the fee. Only the owner of an address can ask for its key to be stored, since the request is bound by the signature, but a witness is not part of what the other inputs sign. So in a transition whose inputs belong to more than one owner, the one the fee strategy charges pays for a key another owner asked to store: whoever agrees to pay the fee of such a transition budgets one stored key for each `P2pqkh` input that has none.
+- **Paid once, as part of the fee.** Storing a key is charged as the storage it takes, about 2,000 bytes for ML-DSA-65 (58,320,000 credits) and 49 bytes more for the composite key. A spend that cannot pay it is refused without a fee, as any spend that cannot pay its fee is. The storage is added to the fee of the transition and taken as its `fee_strategy` says, like every other part of the fee. Only the owner of an address can ask for its key to be stored, since the request is bound by the signature, but a witness is not part of what the other inputs sign. So in a transition whose inputs belong to more than one owner, the one the fee strategy charges pays for a key another owner asked to store: whoever agrees to pay the fee of such a transition budgets one stored key for each `P2pqkh` input that has none.
 - **Written once.** A request for an address that already has a stored key writes nothing and charges no storage. It is not an error, so a wallet that does not know whether its key is stored can ask again. It does have to hold the storage of the key each time it asks: a transition is admitted on an estimate that reads no state and counts the write, and one that cannot cover it is refused without a fee. A wallet that knows its key is stored leaves the request out, or sends the short witness.
 - **Bound to its address.** Drive writes a key only under the address it hashes to, and refuses any other as an internal error. A short witness is verified with the stored key without hashing it again, which is what makes it cheaper, so that write is the one place the binding is checked.
 - **Never removed.** A stored key outlives the credits of its address: an address spent to nothing keeps its key and its nonce, and spends without the key again once it is funded.
 
 `Drive::prove_address_public_keys` proves the stored key of each of a set of addresses, or that it has none, and `Drive::verify_address_public_keys` verifies the proof and holds each key to the address it is stored under. A balance proof is a proof of the other tree and is unchanged.
+
+Clients read stored keys with the `getAddressesPublicKeys` query, which nodes serve from protocol version 16 and refuse as not active before it. A request names up to `max_returned_elements` addresses (100), each as its storage bytes and nothing more, and every address named is answered: with its key type and key, or with none. An address of another type than `P2pqkh` never stores a key, so it is always answered with none. A proof needs at least one address. The Rust SDK reads it proved with `AddressPublicKey::fetch_many` on a set of addresses, which verifies the answer through `FromProof` for `AddressPublicKeys` and sends no such request before the network has proven protocol version 16. A wallet reads it to choose between the full witness, a request to store the key, and the short witness.
 
 ### How a short witness is checked
 
@@ -165,15 +184,16 @@ A witness that carries its key is checked from the transition alone. One that le
 |------|-----|
 | One ML-DSA-65 signature verification | `verify_signature_ml_dsa_65`, 100,000 credits |
 | One SLH-DSA-SHA2-128s signature verification | `verify_signature_slh_dsa_sha2_128s`, 75,000 credits |
-| Hashing a carried key to the address | SHA-256 by its blocks: 31 blocks, 155,100 credits, for ML-DSA-65; 1 block, 5,100 credits, for SLH-DSA-SHA2-128s |
+| One ML-DSA-65 + ECDSA P-384 signature verification, both halves | `verify_signature_ml_dsa_65_ecdsa_p384`, 500,000 credits |
+| Hashing a carried key to the address | SHA-256 by its blocks: 31 blocks, 155,100 credits, for ML-DSA-65; 1 block, 5,100 credits, for SLH-DSA-SHA2-128s; 32 blocks, 160,100 credits, for the composite |
 | Reading a stored key | `fetch_address_public_key_processing_cost`, 10,000 credits |
 | Asking for a key to be stored | the storage it takes, once, and the hash of the key to its address that Drive does before it writes, by its blocks again (155,100 credits for ML-DSA-65), on every request, also when the key is stored already |
 
-A witness that carries an ML-DSA-65 key therefore costs 255,100 credits to check and one that uses the stored key 110,000. These schemes hash the message themselves, so no hash of the signable bytes is charged, as one is for an ECDSA witness.
+A witness that carries an ML-DSA-65 key therefore costs 255,100 credits to check and one that uses the stored key 110,000; for the composite key they cost 660,100 and 510,000. These schemes hash the message themselves, so no hash of the signable bytes is charged, as one is for an ECDSA witness.
 
 ### Emergency switches
 
-A spend from a `P2pqkh` address is gated by the switch of the key type its witness names (`KeyTypeMlDsa65`, `KeyTypeSlhDsaSha2128s`), the same switch that gates identity keys of that type. `PlatformAddressSpends` gates spends from P2PKH and P2SH addresses alone, so the ECDSA addresses can be stopped while their credits move to post-quantum ones. See [Emergency Switches](../architecture/emergency-switches.md).
+A spend from a `P2pqkh` address is gated by the switch of the key type its witness names (`KeyTypeMlDsa65`, `KeyTypeSlhDsaSha2128s`, `KeyTypeMlDsa65EcdsaP384`), the same switch that gates identity keys of that type. The composite key type has its own switch and no other: `KeyTypeMlDsa65` does not stop an address of a composite key. `PlatformAddressSpends` gates spends from P2PKH and P2SH addresses alone, so the ECDSA addresses can be stopped while their credits move to post-quantum ones. See [Emergency Switches](../architecture/emergency-switches.md).
 
 ### Key sets: P2PQSH
 
@@ -185,17 +205,18 @@ P2pqsh   = tagged_hash("DASH_PLATFORM_P2PQSH", threshold || key_count
                        || (key_type || key_hash) for each key)
 ```
 
-Both are tagged hashes as BIP-340 defines them, like the hash of a `P2pqkh` address, each under a tag of its own. Two vectors, pinned in the tests:
+Both are tagged hashes as BIP-340 defines them, like the hash of a `P2pqkh` address, each under a tag of its own. Three vectors, pinned in the tests:
 
 | What is hashed | Hash |
 |---|---|
 | The key hash of an `SLH_DSA_SHA2_128S` public key of 32 bytes `0x09` | `03a8b9c07280e92334f6400293c9456050df5c0286250a70dc8a6c0437cd057f` |
+| The key hash of the `ML_DSA_65_ECDSA_P384` key of the private key of 80 bytes `0x07` | `a7aa9ef35c40a64de2e954af60d89337de11c6a9561aadf65534235e185e770a` |
 | The set of threshold 1 with an `ML_DSA_65` key of key hash 32 bytes `0x01` and an `SLH_DSA_SHA2_128S` key of key hash 32 bytes `0x02` | `659c3bde28fefe32627e3732f52083836de8e382f51a7e3def3eeee63d13ce04` |
 
 The address commits to the hash of each key and not to the key, so a spend reveals only the keys that sign it. `AddressKeySet` in `packages/rs-dpp/src/address_funds/address_key_set.rs` is the one place that holds a set to its rules:
 
 - from 1 to `max_p2pqsh_keys` keys (16, in `SystemLimits`), and a threshold from 1 to the number of keys;
-- key types `ML_DSA_65` and `SLH_DSA_SHA2_128S` only, so every key that signs is post-quantum;
+- key types `ML_DSA_65`, `SLH_DSA_SHA2_128S` and `ML_DSA_65_ECDSA_P384` only, so every key that signs is post-quantum;
 - no key twice: the same key type and key hash listed twice would sign twice, so one signer would meet a threshold of two. The keys are not reordered to find one, since their order is part of the address;
 - a largest witness that fits in a state transition (`max_state_transition_size`), so that any `threshold` of its keys can spend the credits sent to the set.
 
@@ -204,11 +225,12 @@ The address commits to the hash of each key and not to the key, so a spend revea
 | 2 of 3 ML-DSA-65 keys | yes | a multisig |
 | 1 of 2: an ML-DSA-65 key and an SLH-DSA key | yes | a key with a backup of another scheme |
 | 2 of 2: an ML-DSA-65 key and an SLH-DSA key | yes | both schemes are required |
-| any set with an `ECDSA_SECP256K1` key | no | a set holds post-quantum keys only |
+| 2 of 3: an ML-DSA-65 key, a composite key and an SLH-DSA key | yes | a multisig across schemes |
+| any set with an `ECDSA_SECP256K1` key, or with an `ECDSA_P384` key by itself | no | a set holds post-quantum keys only |
 | 2 of 2: the same key twice | no | a key counts once |
 | a set whose largest witness is larger than `max_state_transition_size` | no | some `threshold` of its keys could never spend its credits |
 
-The largest witness of a set is the one in which the `threshold` keys with the largest public key and signature sign and the others are given by their hashes. A threshold promises that any `threshold` keys of the set can spend, so the check is on the costliest of them: a set whose cheapest signers fit and whose costliest do not would strand its credits once one of the cheaper keys is lost. Its size is computed exactly from the sizes of the schemes and the encoding of the witness: a key that signs takes 5,269 bytes for ML-DSA-65 and 7,894 for SLH-DSA-SHA2-128s (its variant and its key type, a byte each, then its public key and its signature, each behind its length), a key that does not sign takes 34 (its variant, its key type and its hash), and the witness adds 2 bytes (its kind and its threshold) and the length of its key list. A witness that verifies has exactly `threshold` keys that sign, and a public key and a signature of each scheme have one size, so no witness of the set that verifies is larger, and the check never refuses a set every witness of which would fit.
+The largest witness of a set is the one in which the `threshold` keys with the largest public key and signature sign and the others are given by their hashes. A threshold promises that any `threshold` keys of the set can spend, so the check is on the costliest of them: a set whose cheapest signers fit and whose costliest do not would strand its credits once one of the cheaper keys is lost. Its size is computed exactly from the sizes of the schemes and the encoding of the witness: a key that signs takes 5,269 bytes for ML-DSA-65, 7,894 for SLH-DSA-SHA2-128s and 5,414 for the composite (its variant and its key type, a byte each, then its public key and its signature, each behind its length), a key that does not sign takes 34 (its variant, its key type and its hash), and the witness adds 2 bytes (its kind and its threshold) and the length of its key list. A witness that verifies has exactly `threshold` keys that sign, and a public key and a signature of each scheme have one size, so no witness of the set that verifies is larger, and the check never refuses a set every witness of which would fit.
 
 The sets the check takes follow `max_state_transition_size`. At 65,535 bytes, its value from protocol version 16:
 
@@ -218,9 +240,11 @@ The sets the check takes follow `max_state_transition_size`. At 65,535 bytes, it
 | 13 of 13 ML-DSA-65 keys | 68,500 bytes | no |
 | 8 of 8 SLH-DSA-SHA2-128s keys | 63,155 bytes | yes |
 | 9 of 9 SLH-DSA-SHA2-128s keys | 71,049 bytes | no |
+| 12 of 12 ML-DSA-65 + ECDSA P-384 keys | 64,971 bytes | yes |
+| 13 of 13 ML-DSA-65 + ECDSA P-384 keys | 70,385 bytes | no |
 | 12 of 13: twelve ML-DSA-65 keys and an SLH-DSA-SHA2-128s key | 65,890 bytes | no |
 
-A threshold of up to 12 ML-DSA-65 keys, or up to 8 SLH-DSA-SHA2-128s keys, fits with as many keys as a set holds: 12 of 16 ML-DSA-65 keys is 63,367 bytes and 8 of 16 SLH-DSA-SHA2-128s keys 63,427. The last set fits when its twelve ML-DSA-65 keys sign (63,265 bytes), but not when one of them is lost and the SLH-DSA-SHA2-128s key signs with the other eleven, so it is refused.
+A threshold of up to 12 ML-DSA-65 keys, up to 12 composite keys, or up to 8 SLH-DSA-SHA2-128s keys, fits with as many keys as a set holds: 12 of 16 ML-DSA-65 keys is 63,367 bytes, 12 of 16 composite keys 65,107 and 8 of 16 SLH-DSA-SHA2-128s keys 63,427. The last set fits when its twelve ML-DSA-65 keys sign (63,265 bytes), but not when one of them is lost and the SLH-DSA-SHA2-128s key signs with the other eleven, so it is refused.
 
 The check is on the witness alone. A set that passes it can still be too large to spend once the rest of a transfer is added, its inputs, its outputs and the witnesses of its other inputs, so a wallet that builds a set leaves room for those.
 
@@ -245,7 +269,7 @@ It verifies when the set is within the rules, the threshold and the keys hash to
 A key of a set signs the signable bytes under a context string that names the set, as the context string of its scheme:
 
 ```
-context = "DASH_PLATFORM_ADDRESS_SET" || P2pqsh     57 bytes, within the 255 of FIPS 204 and FIPS 205
+context = "DASH_PLATFORM_ADDRESS_SET" || P2pqsh     57 bytes, within the 255 of FIPS 204, FIPS 205 and RFC 10073
 ```
 
 where `P2pqsh` is the 32-byte hash of the address. A signature made for a set is therefore not a witness of the `P2pqkh` address of the same key, nor a signature for another set holding the key, and a witness of that address is not a signature for a set. Without the first, a co-signer who builds a transition that also spends from a signer's own address could reuse the signature it was handed. Without the second, a key held by two sets that are both inputs of one transition would sign for both with one signature. `AddressKeySet::sign` and `AddressKeySet::verify_signature` take the hash of the address, and `AddressWitness::p2pqsh_from_keys` computes it from the threshold and the keys it is given.
