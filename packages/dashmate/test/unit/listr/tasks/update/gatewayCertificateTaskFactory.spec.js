@@ -206,6 +206,99 @@ describe('gatewayCertificateTaskFactory', () => {
       });
     });
 
+    const failedRenewal = (code, overrides = {}) => RenewalRecord.fromObject({
+      provider: 'zerossl',
+      outcome: 'failed',
+      code,
+      attemptedAt: new Date().toISOString(),
+      consecutiveFailures: 1,
+      ...overrides,
+    });
+
+    // The helper refused at a save after the renewal started, so a certificate
+    // may already exist. The request stays withheld, but the operator still has
+    // time before expiry to find out why renewal stopped - so the cause is
+    // named, and the check pointed to is the local one that can see whether a
+    // certificate arrived.
+    it('should name a refusal made mid-renewal while a ZeroSSL certificate still works', async function it() {
+      config.set('platform.gateway.ssl.enabled', true);
+
+      const { context } = await run.call(this, {
+        checkGatewayCertificate: () => expiringSoon(),
+        interactive: false,
+        renewalRecord: failedRenewal('HELPER_OUTDATED_MID_RENEWAL', {
+          issuanceUncertainAt: new Date().toISOString(),
+        }),
+      });
+
+      const warnings = context.certificateWarnings.join('\n');
+
+      expect(warnings).to.contain('a newer dashmate saved the configuration while the dashmate'
+        + ' helper was renewing');
+      expect(warnings).to.contain('may already have been issued');
+      expect(warnings).to.contain('dashmate doctor --config');
+      expect(warnings).to.not.contain('doctor report');
+      expect(warnings).to.not.contain('ssl obtain');
+    });
+
+    // The certificate still works and renewal retries by itself, so there is
+    // nothing to obtain yet - and nothing to switch to on the strength of a
+    // failure that clears on its own. What the operator is told to fix has to
+    // be printed above the sentence that tells them to fix it.
+    it('should name a transient cause and offer nothing while a ZeroSSL certificate still works', async function it() {
+      config.set('platform.gateway.ssl.enabled', true);
+
+      const { context, errors } = await run.call(this, {
+        checkGatewayCertificate: () => expiringSoon(),
+        renewalRecord: failedRenewal('PROVIDER_UNREACHABLE'),
+      });
+
+      expect(errors).to.be.empty();
+      expect(enquirer.prompt).to.not.have.been.called();
+
+      const [warning] = context.certificateWarnings;
+
+      expect(warning).to.contain('Renewal is failing: dashmate could not reach the certificate'
+        + ' provider.');
+      expect(warning).to.contain('retries by itself');
+      expect(warning).to.not.contain('ssl obtain');
+
+      // Printed as one block under the ZeroSSL sentence, every line indented
+      // like the rest of it.
+      warning.split('\n').slice(1).filter(Boolean).forEach((line) => {
+        expect(line).to.match(/^ {4}/);
+      });
+    });
+
+    // An outdated helper cannot renew from Let's Encrypt either, so a working
+    // ZeroSSL certificate is no reason to switch until the node runs the newer
+    // dashmate.
+    it('should not offer the switch on a working ZeroSSL certificate an outdated helper cannot renew', async function it() {
+      config.set('platform.gateway.ssl.enabled', true);
+
+      const { context } = await run.call(this, {
+        checkGatewayCertificate: () => expiringSoon(),
+        renewalRecord: failedRenewal('HELPER_OUTDATED'),
+      });
+
+      expect(enquirer.prompt).to.not.have.been.called();
+      expect(context.certificateWarnings.join('\n')).to.contain('so none was requested');
+    });
+
+    // A status this build does not recognise says nothing about whether the
+    // certificate works, so the derivation is not told that it does.
+    it('should not treat a certificate it cannot judge as working', async function it() {
+      config.set('platform.gateway.ssl.enabled', true);
+
+      await run.call(this, {
+        checkGatewayCertificate: () => verdict({ status: 'UNRECOGNISED' }),
+        renewalRecord: failedRenewal('PROVIDER_UNREACHABLE'),
+        answers: [false],
+      });
+
+      expect(enquirer.prompt).to.have.been.called();
+    });
+
     it('should keep the warning that made it WARN', async function it() {
       const { context } = await run.call(this, {
         checkGatewayCertificate: () => expiringSoon(),

@@ -268,6 +268,30 @@ function renderFixLocallyThenWait(cfg) {
 }
 
 /**
+ * What to say in place of a certificate request the guidance does not allow
+ * yet, or null when it allows one.
+ *
+ * Shared by every update surface that would otherwise print a request, so the
+ * expired-certificate report and the working-certificate warning cannot give
+ * two different reasons for the same withheld command.
+ *
+ * @param {string} cfg
+ * @param {Object} guidance - derived by deriveRenewalGuidance
+ * @return {string|null}
+ */
+export function renderHeldRequest(cfg, guidance) {
+  if (guidance.safeAction === SAFE_ACTION.DO_NOT_OBTAIN) {
+    return renderWithheldObtain(cfg, guidance);
+  }
+
+  if (guidance.safeAction === SAFE_ACTION.WAIT_AFTER_LOCAL_FIX) {
+    return renderFixLocallyThenWait(cfg);
+  }
+
+  return null;
+}
+
+/**
  * Build the guidance printed after a run whose certificate was not resolved.
  *
  * Written to stderr directly and never handed to oclif's error printer: that
@@ -366,10 +390,10 @@ ${obtainAttemptFailed
       ));
     }
 
-    if (guidance.safeAction === SAFE_ACTION.DO_NOT_OBTAIN) {
-      blocks.push(renderWithheldObtain(cfg, guidance));
-    } else if (guidance.safeAction === SAFE_ACTION.WAIT_AFTER_LOCAL_FIX) {
-      blocks.push(renderFixLocallyThenWait(cfg));
+    const heldRequest = renderHeldRequest(cfg, guidance);
+
+    if (heldRequest !== null) {
+      blocks.push(heldRequest);
     } else if (!guidance.prerequisites.includes('EXTERNAL_IP')) {
       blocks.push(renderFix(
         cfg,

@@ -2,10 +2,10 @@ import { SSL_PROVIDERS } from '../../../constants.js';
 import ServiceIsNotRunningError from '../../../docker/errors/ServiceIsNotRunningError.js';
 import CertificateUnresolvedError from '../../../ssl/errors/CertificateUnresolvedError.js';
 import ConfigurationLockLostError from '../../../ssl/errors/ConfigurationLockLostError.js';
-import deriveRenewalGuidance, { ISSUANCE_STATUS, SAFE_ACTION } from '../../../ssl/renewalGuidance.js';
-import { RENEWAL_FAILURE_CODES } from '../../../ssl/renewal-failure.js';
+import deriveRenewalGuidance, { SAFE_ACTION } from '../../../ssl/renewalGuidance.js';
 import renderObtainCommand from '../../../ssl/renderObtainCommand.js';
 import renderGatewayRestartCommand from '../../../ssl/renderGatewayRestartCommand.js';
+import { renderHeldRequest } from '../../../ssl/renderCertificateGuidance.js';
 import { RENEWAL_RECORD_STATES } from '../../../ssl/renewalRecord/RenewalRecordRepository.js';
 import {
   CERTIFICATE_REASONS,
@@ -179,9 +179,11 @@ export default function gatewayCertificateTaskFactory(
     return deriveRenewalGuidance({
       record: applicable,
       isRecordUnreadable: isManaged && state === RENEWAL_RECORD_STATES.UNREADABLE,
-      // This surface only speaks when the certificate did not pass, so waiting
-      // for the next automatic attempt is never affordable here.
-      isCertificateUsable: false,
+      // Whether waiting for the next automatic attempt is affordable. The
+      // ZeroSSL warning speaks while the certificate still works, and only a
+      // verdict this build recognises as passing says it does.
+      isCertificateUsable: verdict?.status === CERTIFICATE_STATUS.CHECKS_PASSED
+        || verdict?.status === CERTIFICATE_STATUS.WARN,
     });
   }
   /**
@@ -346,21 +348,22 @@ export default function gatewayCertificateTaskFactory(
         // all, so a node that already has an issuance outstanding, or one that
         // could not save what it obtained, was offered another anyway.
         const guidance = renewalGuidanceFor(config, verdict);
-        const mayAsk = guidance.safeAction !== SAFE_ACTION.DO_NOT_OBTAIN;
+        // Neither a withheld request nor one renewal makes by itself once the
+        // cause clears is offered here, or switched to: the certificate still
+        // works, so neither is urgent.
+        const mayAsk = guidance.safeAction !== SAFE_ACTION.DO_NOT_OBTAIN
+          && guidance.safeAction !== SAFE_ACTION.WAIT_AFTER_LOCAL_FIX;
 
-        // This cause is recorded only for a refusal made before an issuance was
-        // created, so unless an earlier attempt left one outstanding, nothing
-        // may have been issued.
-        const isHelperRefusalOnly = guidance.code === RENEWAL_FAILURE_CODES.HELPER_OUTDATED
-          && guidance.issuanceStatus === ISSUANCE_STATUS.NONE;
-        const withheld = isHelperRefusalOnly
-          ? `\n\n    Do not obtain one yet - on its last attempt the dashmate helper ran an older
-    dashmate than the one that had saved the configuration, and it refused to
-    save over it before it asked for a certificate, so none was requested.
-    Use the newer dashmate for every dashmate command on this node, and check
-    here: dashmate doctor ${cfg}`
-          : `\n\n    Do not obtain one yet - a certificate may already have been issued.
-    Send a report instead: dashmate doctor report ${cfg}`;
+        // The recorded cause first, so the ending below has something to refer
+        // to, and the ending itself from the same place the expired-certificate
+        // report takes it. Indented to sit under the warning's first line.
+        const held = [
+          guidance.cause ? `  Renewal is failing: ${guidance.cause}.\n` : null,
+          renderHeldRequest(cfg, guidance),
+        ].filter(Boolean).join('\n').trimEnd().split('\n')
+          .map((line) => (line ? `  ${line}` : line))
+          .join('\n');
+        const withheld = `\n\n${held}`;
 
         const warn = () => {
           ctx.certificateWarnings = [
