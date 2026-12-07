@@ -962,6 +962,47 @@ mod tests {
         assert!(AddressPublicKey::new(KeyType::SLH_DSA_SHA2_128S, vec![0xff; 32]).is_ok());
     }
 
+    /// One key pair can be an identity key and the key of an address. The signature an
+    /// identity key makes, under the empty context string or under the one of the hashed key
+    /// type, is not a witness, and a witness is not the signature of an identity key.
+    #[test]
+    fn should_not_verify_an_identity_signature_as_a_witness_or_a_witness_as_one() {
+        let public_key = AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &SEED)
+            .expect("expected a public key");
+        let identity_signature = ml_dsa_65::sign(b"message", &SEED).expect("expected to sign");
+        let hashed_key_signature =
+            ml_dsa_65::sign_with_public_key(b"message", &SEED).expect("expected to sign");
+        for form in FORMS {
+            assert!(public_key
+                .verify_witness_signature(form, b"message", &identity_signature)
+                .is_err());
+            assert!(public_key
+                .verify_witness_signature(
+                    form,
+                    b"message",
+                    &hashed_key_signature[ml_dsa_65::PUBLIC_KEY_SIZE..]
+                )
+                .is_err());
+            let witness_signature =
+                AddressPublicKey::sign_witness(KeyType::ML_DSA_65, &SEED, form, b"message")
+                    .expect("expected to sign");
+            assert!(ml_dsa_65::verify_data_signature(
+                b"message",
+                &witness_signature,
+                public_key.data().as_slice()
+            )
+            .is_err());
+            let mut with_public_key = public_key.data().to_vec();
+            with_public_key.extend_from_slice(&witness_signature);
+            assert!(ml_dsa_65::verify_data_signature_with_public_key(
+                b"message",
+                &with_public_key,
+                &ml_dsa_65::public_key_hash_from_seed(&SEED)
+            )
+            .is_err());
+        }
+    }
+
     #[test]
     fn should_sign_and_verify_with_an_slh_dsa_key() {
         let public_key = AddressPublicKey::from_private_key(KeyType::SLH_DSA_SHA2_128S, &SEED)

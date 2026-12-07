@@ -705,8 +705,8 @@ mod tests {
             ),
             "{error}"
         );
-        // Two of two, an ML-DSA-65 key that signs and the malformed key as the other member:
-        // the set could never meet its threshold, and has no witness.
+        // One of two: the ML-DSA-65 key signs. The builder still checks the public key
+        // supplied for the non-signing member before committing to its hash.
         let ml_dsa_private_key = private_key(KeyType::ML_DSA_65, 1);
         for (member, built) in [(&well_formed, true), (&malformed, false)] {
             let witness = AddressWitness::p2pqsh_from_keys(
