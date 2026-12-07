@@ -3471,6 +3471,42 @@ fn should_hold_permissions_and_actor_reads_to_the_schema_check_admitting_them() 
             false,
         ),
         (
+            "a rule granting an action twice",
+            with_permissions(json!({
+                "edits": { "roles": "$owner", "actions": ["replace", "replace"] }
+            })),
+            false,
+        ),
+        (
+            "a rule naming a subject twice",
+            with_permissions(json!({
+                "edits": { "roles": ["$owner", "$owner"], "actions": ["replace"] }
+            })),
+            false,
+        ),
+        (
+            "a rule listing a field twice",
+            with_permissions(json!({
+                "edits": {
+                    "roles": "$owner",
+                    "actions": ["replace"],
+                    "fields": ["label", "label"]
+                }
+            })),
+            false,
+        ),
+        (
+            "a rule listing distinct subjects, actions and fields",
+            with_permissions(json!({
+                "edits": {
+                    "roles": ["$owner", "$contractOwner"],
+                    "actions": ["replace", "delete"],
+                    "fields": ["label"]
+                }
+            })),
+            true,
+        ),
+        (
             "the actor ordering a where",
             reading_the_writer("ordered", "$actorId"),
             false,
