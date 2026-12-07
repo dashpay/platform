@@ -545,25 +545,27 @@ impl PlatformAddressWallet {
     }
 
     /// Like [`Self::reconcile_address_infos`], but also reports whether the
-    /// reconciled balance changeset was **durably persisted**.
+    /// caller may go on as if the proof were recorded in the store.
     ///
-    /// `persisted == false` means (and only means) that the in-memory
-    /// managed-account balances WERE updated to the proof-attested values
-    /// but the durable `persister.store(...)` write failed — so a restart
-    /// would reseed from the stale rows. Every early-return path (no
-    /// provider, nothing resolved, nothing changed) leaves memory
-    /// untouched, so there is no memory-vs-disk divergence and
-    /// `persisted` is `true` there. Callers that pair reconciliation with
-    /// a one-shot side effect — notably `fund_from_asset_lock` marking an
-    /// asset lock `Consumed` — must gate that side effect on
-    /// `persisted == true`, or they risk pairing an irreversible
-    /// commitment with durable balances that under-report the spend.
+    /// `persisted == false` has two causes:
     ///
-    /// `persisted == false` does not promise that memory changed. It is
-    /// also the answer when the wallet is no longer the one registered
-    /// under its id: nothing was applied and nothing was stored then. What
-    /// it says, in both cases, is that the proof is not recorded in the
-    /// store, so a caller must not go on to a step it cannot undo.
+    /// - The in-memory managed-account balances WERE updated to the
+    ///   proof-attested values but the durable `persister.store(...)`
+    ///   write failed, so a restart would reseed from the stale rows.
+    /// - The wallet is no longer the one registered under its id: nothing
+    ///   was applied and nothing was stored.
+    ///
+    /// So `false` does not promise that memory changed. What it says, in
+    /// both cases, is that the proof is not recorded in the store. Callers
+    /// that pair reconciliation with a one-shot side effect — notably
+    /// `fund_from_asset_lock` marking an asset lock `Consumed` — must gate
+    /// that side effect on `persisted == true`, or they risk pairing an
+    /// irreversible commitment with durable balances that under-report
+    /// the spend.
+    ///
+    /// Every other early-return path (no provider, nothing resolved,
+    /// nothing changed) leaves memory untouched, so there is no
+    /// memory-vs-disk divergence and `persisted` is `true` there.
     pub(super) async fn reconcile_address_infos_with_persistence(
         &self,
         address_infos: &AddressInfos,
