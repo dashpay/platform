@@ -1,0 +1,243 @@
+use crate::consensus::state::data_contract::data_contract_config_update_error::DataContractConfigUpdateError;
+use crate::data_contract::config::v3::DataContractConfigGettersV3;
+use crate::data_contract::config::DataContractConfig;
+use crate::validation::SimpleConsensusValidationResult;
+use platform_value::Identifier;
+use platform_version::version::PlatformVersion;
+use std::collections::BTreeMap;
+
+impl DataContractConfig {
+    /// Generation 3: generation 2, whose moderation rules keep a contract from leaving
+    /// moderation while it keeps a list or elects its moderators, plus the shared roles. The
+    /// roles are fixed when the contract is created: an update can neither add, remove nor
+    /// change one, since the permission rules naming them were judged against them. An update
+    /// also never sends a config of a lower version than the stored one, which could not carry
+    /// what the stored one holds; a V2 config sent against a stored V3 would otherwise drop its
+    /// roles. Who holds a role stays dynamic, through the documents it finds.
+    #[inline(always)]
+    pub(super) fn validate_update_v3(
+        &self,
+        new_config: &DataContractConfig,
+        contract_id: Identifier,
+        platform_version: &PlatformVersion,
+    ) -> SimpleConsensusValidationResult {
+        if new_config.version() < self.version() {
+            return SimpleConsensusValidationResult::new_with_error(
+                DataContractConfigUpdateError::new(
+                    contract_id,
+                    format!(
+                        "contract can not lower its config from version {} to version {}",
+                        self.version(),
+                        new_config.version()
+                    ),
+                )
+                .into(),
+            );
+        }
+
+        let v2_result = self.validate_update_v2(new_config, contract_id, platform_version);
+        if !v2_result.is_valid() {
+            return v2_result;
+        }
+
+        // A config below V3 declares no roles, as a V3 with none does. A role is held as declared,
+        // in the typed reference grammar: one field per keyword, so the order its keywords are
+        // written in is no part of it, while the entries of its findBy and where keep the order
+        // they are written in, as every map of names in the grammar does. A role resent with them
+        // in another order is a changed role
+        let no_roles = BTreeMap::new();
+        if self.roles().unwrap_or(&no_roles) != new_config.roles().unwrap_or(&no_roles) {
+            return SimpleConsensusValidationResult::new_with_error(
+                DataContractConfigUpdateError::new(
+                    contract_id,
+                    "contract can not add, remove or change a shared role after it is created",
+                )
+                .into(),
+            );
+        }
+        SimpleConsensusValidationResult::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::consensus::codes::ErrorWithCode;
+    use crate::data_contract::config::role::ContractRole;
+    use crate::data_contract::config::v2::DataContractConfigV2;
+    use crate::data_contract::config::v3::DataContractConfigV3;
+    use platform_value::{platform_value, Value};
+    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+
+    fn member_by_identity() -> Value {
+        platform_value!({
+            "$formatVersion": "0",
+            "documentType": "member",
+            "findBy": { "identityId": "$actorId" },
+        })
+    }
+
+    fn with_declared(roles: Vec<(&str, Value)>) -> DataContractConfig {
+        DataContractConfig::V3(DataContractConfigV3 {
+            roles: roles
+                .into_iter()
+                .map(|(name, declaration)| {
+                    let role = platform_value::from_value::<ContractRole>(declaration)
+                        .expect("the role reads");
+                    (name.to_string(), role)
+                })
+                .collect(),
+            ..DataContractConfigV3::default()
+        })
+    }
+
+    fn with_roles(names: &[&str]) -> DataContractConfig {
+        with_declared(
+            names
+                .iter()
+                .map(|name| (*name, member_by_identity()))
+                .collect(),
+        )
+    }
+
+    /// The one error a refused update gives: 40002, with `clause` in its message.
+    fn assert_refused(result: SimpleConsensusValidationResult, clause: &str) {
+        assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
+        let error = &result.errors[0];
+        assert_eq!(error.code(), 40002, "{error:?}");
+        assert!(error.to_string().contains(clause), "{error}");
+    }
+
+    const ROLE_CHANGE: &str = "can not add, remove or change a shared role";
+
+    #[test]
+    fn should_accept_an_update_keeping_the_roles() {
+        let contract_id = Identifier::new([1u8; 32]);
+        let config = with_roles(&["member"]);
+        let result = config.validate_update_v3(&config, contract_id, &TEST_PLATFORM_V5);
+        assert!(result.is_valid(), "{:?}", result.errors);
+    }
+
+    /// The same roles, each declaration written with its keywords in another order and its
+    /// integers in another type, are the same roles: the typed grammar holds one field per
+    /// keyword and one integer per value.
+    #[test]
+    fn should_accept_the_same_roles_written_with_their_keywords_in_another_order() {
+        let contract_id = Identifier::new([1u8; 32]);
+        let written = |rank: Value| {
+            platform_value!({
+                "$formatVersion": "0",
+                "documentType": "member",
+                "findBy": { "identityId": "$actorId" },
+                "where": { "rank": { "greaterThan": { "const": rank } } },
+            })
+        };
+        let stored = with_declared(vec![("member", written(Value::U64(2)))]);
+        let reordered = with_declared(vec![(
+            "member",
+            platform_value!({
+                "where": { "rank": { "greaterThan": { "const": Value::I8(2) } } },
+                "findBy": { "identityId": "$actorId" },
+                "documentType": "member",
+                "$formatVersion": "0",
+            }),
+        )]);
+        assert_eq!(stored, reordered);
+        let result = stored.validate_update_v3(&reordered, contract_id, &TEST_PLATFORM_V5);
+        assert!(result.is_valid(), "{:?}", result.errors);
+        let changed = with_declared(vec![("member", written(Value::U64(3)))]);
+        assert_refused(
+            stored.validate_update_v3(&changed, contract_id, &TEST_PLATFORM_V5),
+            ROLE_CHANGE,
+        );
+    }
+
+    /// A role is frozen as written: its findBy or where entries resent in another order are a
+    /// changed role, as the order of every map of names is part of a definition.
+    #[test]
+    fn should_refuse_a_role_resent_with_its_entries_in_another_order() {
+        let contract_id = Identifier::new([1u8; 32]);
+        let team_member = |find_by: Value, where_entries: Value| {
+            with_declared(vec![(
+                "teamMember",
+                platform_value!({
+                    "$formatVersion": "0",
+                    "documentType": "membership",
+                    "findBy": find_by,
+                    "where": where_entries,
+                }),
+            )])
+        };
+        let stored = team_member(
+            platform_value!({ "teamId": "teamId", "memberId": "$actorId" }),
+            platform_value!({ "active": { "const": true }, "level": { "const": 2 } }),
+        );
+        for changed in [
+            team_member(
+                platform_value!({ "memberId": "$actorId", "teamId": "teamId" }),
+                platform_value!({ "active": { "const": true }, "level": { "const": 2 } }),
+            ),
+            team_member(
+                platform_value!({ "teamId": "teamId", "memberId": "$actorId" }),
+                platform_value!({ "level": { "const": 2 }, "active": { "const": true } }),
+            ),
+        ] {
+            assert_refused(
+                stored.validate_update_v3(&changed, contract_id, &TEST_PLATFORM_V5),
+                ROLE_CHANGE,
+            );
+        }
+    }
+
+    #[test]
+    fn should_refuse_adding_removing_or_changing_a_role() {
+        let contract_id = Identifier::new([1u8; 32]);
+        let changed = with_declared(vec![(
+            "member",
+            platform_value!({
+                "$formatVersion": "0",
+                "documentType": "member",
+                "findBy": { "memberId": "$actorId" },
+            }),
+        )]);
+        for (old, new) in [
+            (with_roles(&["member"]), with_roles(&["member", "editor"])),
+            (with_roles(&["member", "editor"]), with_roles(&["member"])),
+            (with_roles(&[]), with_roles(&["member"])),
+            (with_roles(&["member"]), changed),
+        ] {
+            assert_refused(
+                old.validate_update_v3(&new, contract_id, &TEST_PLATFORM_V5),
+                ROLE_CHANGE,
+            );
+        }
+    }
+
+    /// A V2 config sent against a stored V3 one is refused, roles or not: it could not carry
+    /// them, and taking it would drop them silently.
+    #[test]
+    fn should_refuse_lowering_a_v3_config_to_v2() {
+        let contract_id = Identifier::new([1u8; 32]);
+        let lowered = DataContractConfig::V2(DataContractConfigV2::default());
+        for stored in [with_roles(&["member"]), with_roles(&[])] {
+            assert_refused(
+                stored.validate_update_v3(&lowered, contract_id, &TEST_PLATFORM_V5),
+                "can not lower its config from version 3 to version 2",
+            );
+        }
+    }
+
+    /// A stored V2 config may be sent as a V3 one declaring no roles: nothing it holds is
+    /// lost, and no role is added.
+    #[test]
+    fn should_accept_raising_a_v2_config_to_v3_without_roles() {
+        let contract_id = Identifier::new([1u8; 32]);
+        let stored = DataContractConfig::V2(DataContractConfigV2::default());
+        let result = stored.validate_update_v3(&with_roles(&[]), contract_id, &TEST_PLATFORM_V5);
+        assert!(result.is_valid(), "{:?}", result.errors);
+        assert_refused(
+            stored.validate_update_v3(&with_roles(&["member"]), contract_id, &TEST_PLATFORM_V5),
+            ROLE_CHANGE,
+        );
+    }
+}
