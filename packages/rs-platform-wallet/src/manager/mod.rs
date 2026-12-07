@@ -1394,11 +1394,20 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// # Errors
     ///
     /// [`PlatformWalletError::ShutdownIncomplete`](crate::error::PlatformWalletError::ShutdownIncomplete),
-    /// which is worth a retry, when the reset is incomplete: a sync pass
-    /// did not drain, or a wallet was being registered under the id of a
-    /// wallet this call was to reset and could not be reached yet. The
-    /// other wallets have been reset. A host must not treat the state as
-    /// cleared.
+    /// which is worth a retry, when the reset is incomplete. It has two
+    /// causes, and they leave different things done:
+    ///
+    /// - A sync pass did not drain within the quiesce budget. Returned
+    ///   before any wallet is touched: nothing was reset.
+    /// - A wallet was being registered under the id of a wallet this call
+    ///   was to reset, and its handle was not published yet. Returned
+    ///   after the loop: every wallet that could be reached has been
+    ///   reset, in memory and in its store; that one has not.
+    ///
+    /// The error does not say which. Either way a host must not treat the
+    /// state as cleared and must not go on to clear its own platform
+    /// address rows: it calls this again, once sync is idle or the
+    /// registration has finished. Resetting a wallet twice is harmless.
     pub async fn reset_platform_address_sync_state(
         &self,
     ) -> Result<(), crate::error::PlatformWalletError> {

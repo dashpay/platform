@@ -1531,8 +1531,11 @@ pub enum PlatformWalletError {
     /// Also returned by SPV start, stop and storage clear while an SPV
     /// teardown is still running: stop SPV again. And by a platform address
     /// sync-state reset that found a wallet being registered under an id it
-    /// was to reset, with no handle published to reset it through yet:
-    /// reset again once the registration has finished.
+    /// was to reset, with no handle published to reset it through yet. In
+    /// that case, unlike the others, part of the work was done: the wallets
+    /// the reset could reach are reset and that one is not. The host still
+    /// must not commit its paired wipe, and resets again once the
+    /// registration has finished.
     /// FFI mirror: `PlatformWalletFFIResultCode::ErrorShutdownIncomplete`.
     #[error("Background sync did not quiesce: {0}")]
     ShutdownIncomplete(String),
