@@ -235,7 +235,9 @@ impl KeyType {
 
     /// Is the hash a key of this type is found by computed from the key's data? It is for every
     /// key type but the three whose data is that 20 byte hash already, which `public_key_hash`
-    /// returns as it is.
+    /// returns as it is. Where it is computed it is `RIPEMD160(SHA256(data))` of the whole
+    /// data, which is what Drive charges for: a key type found by another hash, or by a hash
+    /// of part of its data, needs more than a `true` here.
     pub const fn public_key_hash_is_computed(&self) -> bool {
         match self {
             KeyType::ECDSA_HASH160 | KeyType::BIP13_SCRIPT_HASH | KeyType::EDDSA_25519_HASH160 => {
@@ -1033,9 +1035,11 @@ mod tests {
 
     // -- public_key_hash_is_computed() --
 
-    /// The hash a key is found by is its data for the three hash key types and a hash of its
-    /// data for every other: `public_key_hash` is where that is decided, and
-    /// `public_key_hash_is_computed` has to say the same for every key type.
+    /// The hash a key is found by is its data for the three hash key types and
+    /// `RIPEMD160(SHA256(data))` of its whole data for every other: `public_key_hash` is where
+    /// that is decided, and `public_key_hash_is_computed` has to say the same for every key
+    /// type. Drive charges a computed hash as that hash over that many bytes, so a key type
+    /// found by another hash fails here.
     #[cfg(feature = "random-public-keys")]
     #[test]
     fn should_say_the_key_hash_is_computed_for_every_key_type_whose_hash_is_not_its_data() {
@@ -1061,11 +1065,11 @@ mod tests {
                 disabled_at: None,
             };
             let key_hash = key.public_key_hash().expect("expected the key's hash");
-            assert_eq!(
-                key_type.public_key_hash_is_computed(),
-                key_hash.as_slice() != data.as_slice(),
-                "{key_type}"
-            );
+            if key_type.public_key_hash_is_computed() {
+                assert_eq!(key_hash, ripemd160_sha256(&data), "{key_type}");
+            } else {
+                assert_eq!(key_hash.as_slice(), data.as_slice(), "{key_type}");
+            }
         }
         assert_eq!(
             KeyType::all_key_types()
