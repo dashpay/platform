@@ -1504,7 +1504,7 @@ pub(in crate::data_contract::document_type::class_methods) fn defined_doctype_re
     };
     // Versions 1 and 2 read a target the referring document names on an identifier property
     // alone
-    if version >= 1 {
+    if matches!(version, 1 | 2) {
         refuse_dynamic_target(Some(declaration), &format!("in {keyword}"))?;
     }
 

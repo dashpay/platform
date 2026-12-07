@@ -2592,14 +2592,15 @@ pub(super) fn parse_doctype_reference(
     };
     // Version 1 (protocol version 15) and version 2 read a dynamic target on an identifier
     // property alone; version 0 cannot read one at all
-    if platform_version
-        .dpp
-        .contract_versions
-        .document_type_versions
-        .schema
-        .apply_property_reference
-        .is_some_and(|version| version >= 1)
-    {
+    if matches!(
+        platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .apply_property_reference,
+        Some(1) | Some(2)
+    ) {
         dynamic_reference::refuse_dynamic_target(Some(declaration), &format!("in {keyword}"))?;
     }
 
