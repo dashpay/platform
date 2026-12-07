@@ -6,6 +6,9 @@ export default [
   {
     ignores: [
       '**/*.d.ts',
+      // Type tests are TypeScript that tsd checks (`yarn test:types`), as in js-dash-sdk and
+      // wasm-dpp
+      'test-d/**',
       'dist/**',
       'node_modules/**',
       'fixtures/**',
