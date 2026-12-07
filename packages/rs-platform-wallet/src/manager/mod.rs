@@ -1367,9 +1367,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// # Errors
     ///
     /// [`PersisterStore`](crate::error::PlatformWalletError::PersisterStore)
-    /// when a wallet's store refused the reset. That wallet and the ones
-    /// after it are unchanged, in the store and in memory; the ones before
-    /// it are reset in both; and the call can be made again.
+    /// when a wallet's store refused the reset, with the store's own error
+    /// kind. That wallet and the ones after it are not reset, in the store
+    /// or in memory; the ones before it are reset in both; and the call
+    /// can be made again. Writes that were pending in the refusing store
+    /// may have been committed or dropped on the way, by its rules for a
+    /// flush.
     ///
     /// Quiesces the platform-address sync manager first so no in-flight
     /// pass can call `update_sync_state` and re-write the watermark (or

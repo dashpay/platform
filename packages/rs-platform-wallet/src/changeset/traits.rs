@@ -467,9 +467,15 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// - `Ok`: the reset is durable. Every platform address write handed to
     ///   this backend before the call is either on disk under the reset or
     ///   gone; none can reach the disk after it.
-    /// - `Err`: nothing of the reset happened and nothing of it is kept for
-    ///   later. The store holds what it held, so the wallet keeps what it
-    ///   holds and the caller may ask again.
+    /// - `Err`: no part of the reset was applied and none of it is kept for
+    ///   later, so the wallet keeps what it holds in memory and the caller
+    ///   may ask again. That is all it says. Writes that were pending in the
+    ///   backend when the call was made follow the backend's own rules for
+    ///   a flush: an implementation may have committed them before it
+    ///   attempted the reset, or dropped them when committing them failed
+    ///   for good (the SQLite store does both), so the store need not be
+    ///   byte for byte what it was. The error's kind is the backend's: a
+    ///   transient one means the same call can succeed later.
     ///
     /// It is not a changeset on purpose. A changeset that fails to commit
     /// may stay in a backend's write buffer and be written later, and a

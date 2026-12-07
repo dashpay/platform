@@ -739,7 +739,7 @@ impl PlatformAddressWallet {
     /// in one step that happens whole or not at all, and memory is cleared
     /// only when it did. So a reset that returns `Ok` is in the store and
     /// in memory, and a wallet opened again does not come back with what
-    /// the reset dropped; one that returns an error changed neither.
+    /// the reset dropped; one that returns an error reset neither.
     ///
     /// A backend that keeps the trait's default does nothing in that step.
     /// The FFI callbacks carry no reset, so for a host that stores through
@@ -750,8 +750,12 @@ impl PlatformAddressWallet {
     /// # Errors
     ///
     /// [`PlatformWalletError::PersisterStore`] when the store refused the
-    /// reset. Nothing changed, in the store or in memory, and the call can
-    /// be made again.
+    /// reset, with the backend's own error kind: no part of the reset was
+    /// applied or kept for later, and nothing was cleared in memory, so
+    /// the call can be made again, and a transient failure says it is
+    /// worth making again. Writes that were pending in the store may have
+    /// been committed or dropped on the way, by the store's rules for a
+    /// flush.
     ///
     /// Does NOT route through [`apply_sync_state`] — that helper's
     /// all-None early-return guard is meant for persisted-state replay
@@ -778,10 +782,14 @@ impl PlatformAddressWallet {
         let mut guard = self.provider.write().await;
         let mut wm = self.wallet_manager.write().await;
         // The store first, whole or not at all. A refusal is definite:
-        // the store holds what it held, so memory keeps what it holds.
+        // no part of the reset was applied or kept for later, so memory
+        // keeps what it holds. The backend's error kind is kept as it is
+        // for that reason: a plain `store` that fails transiently may have
+        // kept its changeset, which is why such a failure is otherwise not
+        // offered for a retry, and this operation keeps nothing.
         self.persister
             .reset_platform_address_state()
-            .map_err(|error| self.persister.classify_store_failure(error))?;
+            .map_err(PlatformWalletError::from_unstaged_store_failure)?;
         if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
             for account in info.core_wallet.all_platform_payment_managed_accounts_mut() {
                 account.clear_balances();

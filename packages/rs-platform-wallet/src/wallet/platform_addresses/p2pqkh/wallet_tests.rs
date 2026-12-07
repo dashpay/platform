@@ -17,8 +17,9 @@ use zeroize::Zeroizing;
 use super::book::{P2pqkhAddressBook, P2pqkhAddressEntry, P2PQKH_GAP_LIMIT};
 use super::derivation::{P2pqkhAddressBranch, DEFAULT_P2PQKH_KEY_TYPE};
 use crate::changeset::{
-    ClientStartState, PersistenceCapabilities, PersistenceError, PlatformAddressChangeSet,
-    PlatformAddressSyncStartState, PlatformWalletChangeSet, PlatformWalletPersistence,
+    ClientStartState, PersistenceCapabilities, PersistenceError, PersistenceErrorKind,
+    PlatformAddressChangeSet, PlatformAddressSyncStartState, PlatformWalletChangeSet,
+    PlatformWalletPersistence,
 };
 use crate::error::PlatformWalletError;
 use crate::events::{EventHandler, PlatformEventHandler};
@@ -151,9 +152,12 @@ impl PlatformWalletPersistence for ResettingPersister {
 
     fn reset_platform_address_state(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
         if self.refusing_resets.load(Ordering::SeqCst) {
-            return Err(PersistenceError::backend(std::io::Error::other(
-                "the store refuses the reset",
-            )));
+            // As SQLite reports contention or a full disk: a failure that
+            // can pass.
+            return Err(PersistenceError::backend_with_kind(
+                PersistenceErrorKind::Transient,
+                std::io::Error::other("the store refuses the reset"),
+            ));
         }
         self.log.lock().expect("lock").push("reset");
         Ok(())
@@ -721,11 +725,22 @@ async fn should_reset_the_store_first_and_change_nothing_when_it_refuses() {
     let platform = wallet.platform();
 
     persister.refusing_resets.store(true, Ordering::SeqCst);
-    let refused = platform.reset_sync_state().await;
+    let refused = platform
+        .reset_sync_state()
+        .await
+        .expect_err("the store refuses");
+    // The store's own kind is kept: a failed reset leaves nothing behind in the store, so a
+    // failure that can pass is worth asking again, unlike a failed `store`, whose changeset
+    // may still be written.
     assert!(
-        matches!(refused, Err(PlatformWalletError::PersisterStore(_))),
+        matches!(
+            &refused,
+            PlatformWalletError::PersisterStore(error)
+                if error.kind() == Some(PersistenceErrorKind::Transient)
+        ),
         "{refused:?}"
     );
+    assert!(refused.is_retryable());
     assert_eq!(platform.p2pqkh_balance().proven, 10, "nothing was cleared");
     assert_eq!(platform.total_credits().await, 10);
     assert_eq!(platform.sync_watermark().await, Some(490));
