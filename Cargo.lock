@@ -2497,6 +2497,7 @@ dependencies = [
  "grovedb-commitment-tree",
  "grovedb-path",
  "grovedb-storage",
+ "h2",
  "hex",
  "hyper-util",
  "indexmap 2.14.2",

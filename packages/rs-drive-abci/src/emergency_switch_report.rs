@@ -233,8 +233,11 @@ mod tests {
     use dapi_grpc::platform::v0::get_emergency_switches_response::get_emergency_switches_response_v0::EmergencySwitchStatuses;
     use dapi_grpc::platform::v0::get_emergency_switches_response::GetEmergencySwitchesResponseV0;
     use dapi_grpc::platform::v0::{Proof, ResponseMetadata};
+    use dapi_grpc::tonic::codegen::http;
+    use h2::server;
     use serde_json::json;
     use std::net::TcpListener;
+    use tokio::net;
 
     const BLOCK_TIME_MS: u64 = 1_800_000_000_000;
 
@@ -480,6 +483,44 @@ mod tests {
             .expect_err("expected the deadline to end the read");
         assert!(error.contains("were not read within 300 ms"), "{error}");
         drop(listener);
+    }
+
+    #[tokio::test]
+    async fn should_give_up_on_a_server_that_sends_headers_and_never_the_message() {
+        // The transport's own request timeout ends when response headers arrive. This server
+        // sends them and then holds the stream open without a message or trailers, which only
+        // a deadline over the whole read ends.
+        let listener = net::TcpListener::bind("127.0.0.1:0").await.expect("binds");
+        let address = listener.local_addr().expect("has an address").to_string();
+        tokio::spawn(async move {
+            let (io, _) = listener.accept().await.expect("accepts");
+            let mut connection = server::handshake(io).await.expect("h2 handshake");
+            // Keep every response stream, so the stream stays open instead of being reset.
+            let mut open_streams = Vec::new();
+            while let Some(accepted) = connection.accept().await {
+                let (_request, mut respond) = accepted.expect("accepts a request");
+                let headers = http::Response::builder()
+                    .status(200)
+                    .header("content-type", "application/grpc")
+                    .body(())
+                    .expect("response headers");
+                open_streams.push(
+                    respond
+                        .send_response(headers, false)
+                        .expect("sends the headers"),
+                );
+            }
+        });
+
+        // The outer timeout makes a regression fail instead of hanging the test run.
+        let error = timeout(
+            Duration::from_secs(5),
+            EmergencySwitchReport::fetch_within(&address, Duration::from_millis(300)),
+        )
+        .await
+        .expect("the read's own deadline ends it first")
+        .expect_err("expected the deadline to end the read");
+        assert!(error.contains("were not read within 300 ms"), "{error}");
     }
 
     #[test]
