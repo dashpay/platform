@@ -311,7 +311,12 @@ impl PlatformAddressWallet {
     /// A consumed lock (`Consumed` or `DrainCompleted`) is refused with
     /// `AssetLockAlreadyConsumed`. A lock that belongs to a wallet drain (it
     /// carries an operation id) is refused with `AssetLockFundingMismatch`:
-    /// only the drain's own flow settles it. Any other shielded lock
+    /// only the drain's own flow settles it. So is a lock this wallet did
+    /// not build itself (its row records no shielded recipient: one
+    /// reconstructed from the chain, or built before recipients were
+    /// recorded or on a backend that cannot record them): the operation id
+    /// lives only in the wallet that built the lock, so such a row cannot
+    /// show it is no drain's. Any other shielded lock
     /// qualifies, including one never submitted to Platform (a `Built` lock
     /// is broadcast by the resume); spending it here moves its value to
     /// transparent addresses and gives up the shielding. The wallet cannot see Drive's remaining
@@ -400,7 +405,16 @@ impl PlatformAddressWallet {
     {
         // Step 1: pre-flight. Failing fast here avoids broadcasting
         // an unfundable asset-lock tx.
-        validate_recipient_addresses(self, platform_account_index, &addresses, ownership).await?;
+        //
+        // A resumed lock may have been sent or used by an earlier attempt,
+        // so a refusal of its recipients is never `NotSent`; a fresh lock's
+        // keeps its own class, as before.
+        validate_recipient_addresses(self, platform_account_index, &addresses, ownership)
+            .await
+            .map_err(|error| match &funding {
+                AssetLockFunding::FromExistingAssetLock { .. } => error.after_dispatch(),
+                _ => error,
+            })?;
 
         // Step 1a: every recipient is an output of the transition, so each
         // must be an address Platform may credit at the network's version:
@@ -991,6 +1005,7 @@ fn validate_address_infos_complete(
 mod tests {
     use super::*;
     use crate::broadcast_outcome::test_sdks::cold_sdk_refusing_connections;
+    use crate::changeset::SHIELDED_RECIPIENT_SIZE;
     use crate::test_support::{
         cold_mock_sdk_on_network_at, fund_test_platform_wallet, platform_address_wallet_in,
         test_platform_wallet_manager, NoopTestPersister,
@@ -1913,7 +1928,10 @@ mod tests {
                     amount: 1_000_000,
                     status,
                     proof,
-                    shielded_recipient: None,
+                    // Recorded for a shielded funding this wallet built itself.
+                    shielded_recipient: (funding_type
+                        == AssetLockFundingType::AssetLockShieldedAddressTopUp)
+                        .then_some([9; SHIELDED_RECIPIENT_SIZE]),
                 },
             );
         let platform = platform_address_wallet_in(
@@ -1983,8 +2001,8 @@ mod tests {
 
     /// Whether the call passed authorization and reached the resume: the
     /// fixture's lock transaction has no payload, so the resume's credit
-    /// output derivation (`rederive_credit_output_path`) refuses it with this
-    /// message. A resumed lock's failure is never `NotSent`.
+    /// output derivation (`rederive_credit_output_path`) refuses it as an
+    /// `AssetLockTransaction`. A resumed lock's failure is never `NotSent`.
     fn reached_resume(result: Result<PlatformAddressChangeSet, PlatformWalletError>) -> bool {
         let Err(error) = result else {
             return false;
@@ -1996,8 +2014,7 @@ mod tests {
         );
         matches!(
             error.dispatched_source(),
-            PlatformWalletError::AssetLockTransaction(message)
-                if message == "Transaction has no special transaction payload"
+            PlatformWalletError::AssetLockTransaction(_)
         )
     }
 
@@ -2115,6 +2132,99 @@ mod tests {
             );
             assert_eq!(fixture.tracked_status().await, Some(status));
         }
+    }
+
+    /// A wallet restored from the same seed reconstructs another wallet's pending drain lock
+    /// from the chain with no operation id, and no recorded recipient either. Spending it
+    /// into addresses would let the wallet that built it record a shield that never
+    /// happened, so a shielded lock with no recorded recipient is refused like a lock of
+    /// another role.
+    #[tokio::test]
+    async fn should_refuse_a_shielded_lock_this_wallet_did_not_build_from_the_shielded_remainder_entry_point(
+    ) {
+        for status in [
+            AssetLockStatus::Broadcast,
+            AssetLockStatus::InstantSendLocked,
+            AssetLockStatus::ChainLocked,
+        ] {
+            let fixture = tracked_lock_fixture(
+                AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                status.clone(),
+            )
+            .await;
+            fixture
+                .wallet
+                .wallet_manager()
+                .write()
+                .await
+                .get_wallet_info_mut(&fixture.wallet.wallet_id())
+                .expect("wallet registered")
+                .tracked_asset_locks
+                .get_mut(&fixture.out_point)
+                .expect("the tracked lock")
+                .shielded_recipient = None;
+
+            let error = fixture
+                .shielded_remainder()
+                .await
+                .expect_err("a lock with no recorded recipient is not admitted");
+
+            assert!(
+                matches!(
+                    error,
+                    PlatformWalletError::AssetLockFundingMismatch {
+                        expected_funding_type: AssetLockFundingType::AssetLockAddressTopUp,
+                        actual_funding_type: AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                        ..
+                    }
+                ),
+                "{error:?}"
+            );
+            assert_eq!(fixture.tracked_status().await, Some(status));
+        }
+    }
+
+    /// The Core funds of a resumed lock are already locked, so a recipient the wallet
+    /// refuses (here the remainder is no address of the account) must not read as a payment
+    /// that never left: the refusal keeps its diagnostic and is not `NotSent`, on the
+    /// shielded-remainder entry point and on the generic resume alike.
+    #[tokio::test]
+    async fn should_not_claim_nothing_was_sent_when_a_resumed_lock_is_refused_for_its_recipient() {
+        let mut fixture = tracked_lock_fixture(
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            AssetLockStatus::ChainLocked,
+        )
+        .await;
+        fixture.addresses = BTreeMap::from([(p2pkh(0xEE), None)]);
+        let shielded_remainder = fixture.shielded_remainder().await;
+
+        let mut generic = tracked_lock_fixture(
+            AssetLockFundingType::AssetLockAddressTopUp,
+            AssetLockStatus::ChainLocked,
+        )
+        .await;
+        generic.addresses = BTreeMap::from([(p2pkh(0xEE), None)]);
+        let generic_resume = generic.generic_resume().await;
+
+        for result in [shielded_remainder, generic_resume] {
+            let error = result.expect_err("a remainder the account does not own is refused");
+            assert_ne!(
+                error.payment_delivery(),
+                PaymentDelivery::NotSent,
+                "{error:?}"
+            );
+            assert!(
+                matches!(
+                    error.dispatched_source(),
+                    PlatformWalletError::AddressNotFound(_)
+                ),
+                "{error:?}"
+            );
+        }
+        assert_eq!(
+            fixture.tracked_status().await,
+            Some(AssetLockStatus::ChainLocked)
+        );
     }
 
     #[tokio::test]

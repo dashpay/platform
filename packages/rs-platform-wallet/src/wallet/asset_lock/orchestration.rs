@@ -277,8 +277,9 @@ pub(crate) enum ExistingLockAuthority {
     /// Additionally admits an `AssetLockShieldedAddressTopUp` lock consumed
     /// as an `AssetLockAddressTopUp`: recovering the remaining credit value
     /// Platform left on a shielded-funding lock into Platform addresses. A
-    /// lock that belongs to a wallet drain (it carries an operation id) is
-    /// not admitted.
+    /// lock that belongs to a wallet drain (it carries an operation id), or
+    /// that this wallet did not build (it carries no recorded shielded
+    /// recipient), is not admitted.
     ShieldedRemainderToAddresses,
 }
 
@@ -1348,7 +1349,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 out_point,
                 consume_invitation_voucher,
             } => {
-                let (actual_funding_type, actual_identity_index, status, _) = self
+                let (actual_funding_type, actual_identity_index, status, recorded_recipient) = self
                     .tracked_resume_metadata(&out_point)
                     .await
                     .ok_or(PlatformWalletError::AssetLockNotTracked(out_point))?;
@@ -1368,14 +1369,22 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 );
                 // A shielded-funding lock passes as an address top-up only
                 // under the shielded-remainder authority, and never while it
-                // belongs to a wallet drain: only the drain's own flow can
+                // may belong to a wallet drain: only the drain's own flow can
                 // settle such a lock, so it falls through to the role check
-                // and is refused as a funding mismatch.
+                // and is refused as a funding mismatch. A drain's lock carries
+                // an operation id, but only in the wallet that built it: a row
+                // reconstructed from the chain (another wallet of the same
+                // seed) has none. So the lock must also carry the recipient
+                // this wallet recorded when it built it, which a
+                // reconstructed row never has. Neither field changes after
+                // the row is built, so the second read cannot disagree with
+                // the snapshot.
                 let shielded_remainder = authorized_shielded_remainder_to_addresses(
                     actual_funding_type,
                     funding_type,
                     authority,
-                ) && self.tracked_operation_id(&out_point).await.is_none();
+                ) && recorded_recipient.is_some()
+                    && self.tracked_operation_id(&out_point).await.is_none();
                 if !invitation_reclaim && !shielded_remainder {
                     validate_existing_asset_lock_role(
                         out_point,
