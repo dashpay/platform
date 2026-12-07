@@ -155,10 +155,9 @@ pub trait AddressProvider: Send {
     /// result: balances newer than the sync height would have later changes
     /// counted twice, and older ones would miss the changes in between.
     ///
-    /// A balance is also what a pass stands on for an address its tree scan
+    /// A pass that scans does not use the balance of an address its scan
     /// cannot resolve ([`AddressSyncResult::unresolved`](super::AddressSyncResult::unresolved)):
-    /// with one, the address keeps it, brought up to date; without one, the
-    /// pass reports no balance for the address.
+    /// the provider keeps it, and the pass reports none for that address.
     ///
     /// Returning an iterator rather than a slice means the provider
     /// does not have to maintain a flat cache in the slice's shape —
@@ -210,9 +209,9 @@ pub trait AddressProvider: Send {
     /// whether the height has been compacted away, eliminating unnecessary
     /// compacted queries on the hot path.
     ///
-    /// A pass that scans uses it only when it is not above the height its
-    /// catch-up has to start at (the scan's checkpoint, or lower); above
-    /// that, the recent query starts at that height instead.
+    /// A pass that scans uses it only when it is not above the scan's
+    /// checkpoint, where its catch-up starts; above that, the recent query
+    /// starts at the checkpoint instead.
     ///
     /// Default returns `0` (no prior recent block; use inclusive `RangeFrom`).
     fn last_known_recent_block_height(&self) -> u64 {

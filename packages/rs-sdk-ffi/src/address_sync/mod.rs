@@ -291,8 +291,10 @@ impl AddressProvider for BatchAddressProvider {
 /// Hand in balances and `last_sync_height` from the same earlier result.
 ///
 /// An address that is in neither the found nor the absent list of the result
-/// is one the scan could not resolve and no known balance was handed in for.
-/// It was not proven empty: keep what was shown for it before.
+/// is one the scan could not resolve. It was not proven empty, and the known
+/// balance handed in for it is not echoed back: keep what was shown for it
+/// before, and call again (the result's timestamp is 0, which asks for a
+/// scan).
 /// - `last_known_recent_block`: Highest block from previous recent entries (0 if first sync).
 ///   Enables compaction detection via boundary checks on the hot path.
 ///

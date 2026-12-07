@@ -134,6 +134,11 @@ pub struct AddressSyncConfig {
     /// changes an incremental pass follows says how a balance changed, not
     /// what it was, so only a scan establishes it.
     ///
+    /// Such a caller decides for itself when to scan, so it also has to
+    /// keep, with its cursor, the fact that a scan left addresses
+    /// unresolved: the timestamp it holds is still recent and would not ask
+    /// for one.
+    ///
     /// Default: `false`
     pub force_full_scan: bool,
 
@@ -220,26 +225,34 @@ pub struct AddressSyncResult<Tag, Address> {
     /// incremental-only pass and for a pass that had nothing pending.
     pub scanned: bool,
 
-    /// The addresses the tree scan of this pass was asked for and could
-    /// neither find nor prove absent: a branch query kept failing, or the
-    /// scan reached its iteration limit. Empty for a pass that did not scan.
+    /// The pending addresses of the provider that a pass which scanned has no
+    /// proven state for: the tree scan was asked for them and could neither
+    /// find them nor prove them absent (a branch query kept failing, or the
+    /// scan reached its iteration limit), or the provider came by them only
+    /// after the scan. Empty for a pass that did not scan.
     ///
-    /// Such an address is not in [`absent`](Self::absent). It is in
-    /// [`found`](Self::found) only when the provider handed in a balance for
-    /// it ([`AddressProvider::current_balances`](super::provider::AddressProvider::current_balances)):
-    /// that balance, brought up to date by the changes since. Without one
-    /// the pass has nothing to stand a balance on and reports none; the
-    /// caller keeps what it had for the address.
+    /// Such an address is in neither [`found`](Self::found) nor
+    /// [`absent`](Self::absent): the pass reports no balance for it, not
+    /// even the one the provider handed in, and applies no balance change to
+    /// it. The caller keeps what it had for the address, as a balance it can
+    /// no longer vouch for, and has to scan again before it follows balance
+    /// changes for it: a change says how a balance moved, not what it was.
     ///
     /// When this is not empty, [`new_sync_timestamp`](Self::new_sync_timestamp)
-    /// is 0, so that a caller handing the timestamps of its results back gets
-    /// another scan on its next pass.
+    /// is 0, so that a caller handing the timestamp of its results back gets
+    /// another scan on its next pass. That covers a caller whose scan was due
+    /// by time or was its first. A caller that asked for the scan itself
+    /// ([`AddressSyncConfig::force_full_scan`]) while it holds a recent
+    /// timestamp has to remember, with its cursor, that another is needed.
     pub unresolved: BTreeSet<(Tag, Address)>,
 
-    /// The addresses seen holding credits, or having spent (a nonce above
-    /// zero), at any point of this pass: in the provider's own balance, at
-    /// the scan, or after any balance change. An address funded and emptied
-    /// again within the pass is here although it ends the pass at zero.
+    /// The addresses this pass saw used: holding credits or having spent (a
+    /// nonce above zero) in the provider's own balance or at the scan, or
+    /// the subject of any balance change the pass was handed, whatever
+    /// balance it leaves. An address funded and emptied again within the
+    /// pass is here although it ends the pass at zero, and so is one a
+    /// compacted range reports as set to zero, or one the scan left
+    /// unresolved that a change names.
     pub seen_used: BTreeSet<(Tag, Address)>,
 }
 

@@ -1,15 +1,18 @@
-//! What a pass stands each balance on, and how far its catch-up has to reach back.
+//! What a pass stands each balance on, and what it hands back for the next pass.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use async_trait::async_trait;
 use dpp::balances::credits::{BlockAwareCreditOperation, CreditOperation};
+use drive::grovedb::{Element, GroveTrunkQueryResult, MerkProofNode};
 
+use super::trunk_branch_sync::KeyLeafTracker;
 use super::{
-    apply_block_changes, ask_for_another_scan_after_an_unresolved_one,
-    carries_a_balance_past_the_scan, catch_up_start, needs_full_scan, note_addresses_seen_used,
-    record_scan_outcome, seed_base_balances, AddressFunds, AddressIndex, AddressProvider,
-    AddressSyncConfig, AddressSyncResult, BalanceOp, PlatformAddress,
+    apply_block_changes, finish_pass, needs_full_scan, note_addresses_seen_used,
+    note_addresses_the_scan_was_not_asked_for, place_pending_addresses,
+    recent_cursor_reaching_back_to, record_scan_outcome, seed_base_balances, AddressFunds,
+    AddressIndex, AddressProvider, AddressSyncConfig, AddressSyncContext, AddressSyncResult,
+    BalanceOp, PlatformAddress,
 };
 
 type Key = (u32, PlatformAddress);
@@ -33,14 +36,15 @@ fn funds(balance: u64, as_of_height: u64) -> AddressFunds {
     }
 }
 
-/// A provider with the given pending addresses, balances and cursors, that keeps nothing of
-/// what a pass tells it.
+/// A provider with the given pending addresses, balances and cursors. A found address makes
+/// it derive the ones `derives_on_find` lists for it; nothing else of a pass is kept.
 #[derive(Default)]
 struct Provider {
     pending: Vec<u32>,
     balances: Vec<(u32, AddressFunds)>,
     sync_height: u64,
     recent_block: u64,
+    derives_on_find: BTreeMap<u32, Vec<u32>>,
 }
 
 #[async_trait]
@@ -56,7 +60,13 @@ impl AddressProvider for Provider {
         self.pending.iter().map(|index| key(*index))
     }
 
-    async fn on_address_found(&mut self, _: u32, _: &PlatformAddress, _: AddressFunds) {}
+    async fn on_address_found(&mut self, tag: u32, _: &PlatformAddress, _: AddressFunds) {
+        for derived in self.derives_on_find.remove(&tag).unwrap_or_default() {
+            if !self.pending.contains(&derived) {
+                self.pending.push(derived);
+            }
+        }
+    }
 
     async fn on_address_absent(&mut self, _: u32, _: &PlatformAddress) {}
 
@@ -82,6 +92,29 @@ fn lookup(provider: &Provider) -> HashMap<Vec<u8>, Key> {
         .collect()
 }
 
+/// Applies `op` at `height` to the addresses `indexes`, as one block of the catch-up.
+async fn apply(
+    provider: &mut Provider,
+    key_to_tag: &HashMap<Vec<u8>, Key>,
+    result: &mut Result,
+    height: u64,
+    indexes: &[u32],
+    op: BalanceOp<'_>,
+) {
+    let changes: Vec<(PlatformAddress, BalanceOp<'_>)> =
+        indexes.iter().map(|index| (address(*index), op)).collect();
+    let mut pending_unknown = Vec::new();
+    apply_block_changes(
+        key_to_tag,
+        changes.iter().map(|(address, op)| (address, *op)),
+        height,
+        provider,
+        result,
+        &mut pending_unknown,
+    )
+    .await;
+}
+
 #[test]
 fn should_scan_when_asked_to_whatever_the_timestamp_says() {
     let now = 1_000_000;
@@ -104,24 +137,29 @@ fn should_scan_when_asked_to_whatever_the_timestamp_says() {
 
 /// A scan resolves an address by finding it or by proving it absent. An address it was asked
 /// for and resolved neither way is reported, and the pass hands back no timestamp, so the
-/// caller's next pass scans again.
+/// caller's next pass scans again. An address the provider only handed a balance in for was
+/// not asked of the scan.
 #[test]
 fn should_report_the_addresses_a_scan_left_unresolved_and_ask_for_another_scan() {
     let provider = Provider {
         pending: vec![1, 2, 3],
+        balances: vec![(9, funds(40, 80))],
+        sync_height: 81,
         ..Provider::default()
     };
-    let key_to_tag = lookup(&provider);
     let mut result = Result::new();
+    result.checkpoint_height = 100;
+    result.new_sync_height = 120;
     result.new_sync_timestamp = 1_700_000_000;
     result.found.insert(key(1), funds(50, 100));
     result.absent.insert(key(2));
 
-    record_scan_outcome(&mut result, &key_to_tag);
+    record_scan_outcome(&mut result, provider.pending_addresses());
     assert!(result.scanned);
     assert_eq!(result.unresolved, BTreeSet::from([key(3)]));
-    ask_for_another_scan_after_an_unresolved_one(&mut result);
+    finish_pass(&mut result);
     assert_eq!(result.new_sync_timestamp, 0);
+    assert_eq!(result.new_sync_height, 120);
 
     // A scan that resolved everything keeps its timestamp.
     let mut complete = Result::new();
@@ -129,10 +167,72 @@ fn should_report_the_addresses_a_scan_left_unresolved_and_ask_for_another_scan()
     complete.found.insert(key(1), funds(50, 100));
     complete.absent.insert(key(2));
     complete.absent.insert(key(3));
-    record_scan_outcome(&mut complete, &key_to_tag);
+    record_scan_outcome(&mut complete, provider.pending_addresses());
     assert!(complete.unresolved.is_empty());
-    ask_for_another_scan_after_an_unresolved_one(&mut complete);
+    finish_pass(&mut complete);
     assert_eq!(complete.new_sync_timestamp, 1_700_000_000);
+}
+
+/// The balances of a scan include the checkpoint's own block. A pass whose catch-up found
+/// nothing newer resumes after that block, not at it: a caller that keeps no height per
+/// balance would otherwise have the block's changes applied again.
+#[test]
+fn should_resume_after_the_checkpoint_block_of_a_scan() {
+    let mut scanned = Result::new();
+    scanned.scanned = true;
+    scanned.checkpoint_height = 100;
+    scanned.new_sync_height = 100;
+    finish_pass(&mut scanned);
+    assert_eq!(scanned.new_sync_height, 101);
+
+    // A catch-up that went further stands.
+    scanned.new_sync_height = 140;
+    finish_pass(&mut scanned);
+    assert_eq!(scanned.new_sync_height, 140);
+
+    // A pass that did not scan resumes where its catch-up ended.
+    let mut incremental = Result::new();
+    incremental.new_sync_height = 100;
+    finish_pass(&mut incremental);
+    assert_eq!(incremental.new_sync_height, 100);
+}
+
+/// The whole case for a caller that keeps no height per balance. A scan at checkpoint 100
+/// reads 50 credits, which include a payment of 7 in block 100 itself, and its catch-up finds
+/// nothing newer (or cannot run). The caller hands the 50 back with the height the pass gave
+/// it. The next pass takes that balance as current through block 100, so when the node hands
+/// block 100 out again the payment is not added a second time.
+#[tokio::test]
+async fn should_not_count_the_checkpoint_block_twice_for_a_caller_without_heights() {
+    let mut first = Result::new();
+    first.scanned = true;
+    first.checkpoint_height = 100;
+    first.found.insert(key(1), funds(50, 100));
+    // The catch-up applied nothing: the pass would resume at the checkpoint.
+    first.new_sync_height = 100;
+    finish_pass(&mut first);
+
+    let mut provider = Provider {
+        pending: vec![1],
+        balances: vec![(1, funds(50, 0))],
+        sync_height: first.new_sync_height,
+        ..Provider::default()
+    };
+    let key_to_tag = lookup(&provider);
+    let mut second = Result::new();
+    seed_base_balances(&mut second, &key_to_tag, &provider);
+    let payment_in_the_checkpoint_block = CreditOperation::AddToCredits(7);
+    apply(
+        &mut provider,
+        &key_to_tag,
+        &mut second,
+        100,
+        &[1],
+        BalanceOp::Recent(&payment_in_the_checkpoint_block),
+    )
+    .await;
+
+    assert_eq!(second.found.get(&key(1)).map(|held| held.balance), Some(50));
 }
 
 /// A balance handed in without a height is current up to the block before the provider's
@@ -161,27 +261,18 @@ fn should_take_a_balance_without_a_height_as_current_up_to_the_providers_sync_he
     assert_eq!(result.found.get(&key(1)), Some(&funds(500, 0)));
 }
 
-/// An incremental-only pass starts where the provider left off, with its cursor.
+/// The provider's recent cursor is used when it is not above where the catch-up starts. A
+/// scan's checkpoint lags the chain's tip, so the cursor of an earlier pass can lie above
+/// it; the catch-up then starts at the checkpoint itself.
 #[test]
-fn should_start_an_incremental_pass_where_the_provider_left_off() {
-    let mut result = Result::new();
-    result.found.insert(key(1), funds(5, 90));
-    assert_eq!(catch_up_start(&result, 101, 100), (101, 100));
-    assert_eq!(catch_up_start(&result, 101, 0), (101, 0));
-}
-
-/// A scan's checkpoint lags the chain's tip, so the cursor of an earlier pass can lie above
-/// it. The catch-up then starts at the checkpoint itself and not after the cursor, or the
-/// blocks between the two would be skipped.
-#[test]
-fn should_start_at_the_checkpoint_when_the_recent_cursor_lies_above_it() {
-    let mut result = Result::new();
-    result.scanned = true;
-    result.found.insert(key(1), funds(5, 100));
-    assert_eq!(catch_up_start(&result, 100, 105), (100, 0));
-    // A cursor at or below the checkpoint reaches back far enough.
-    assert_eq!(catch_up_start(&result, 100, 100), (100, 100));
-    assert_eq!(catch_up_start(&result, 100, 80), (100, 80));
+fn should_use_the_recent_cursor_only_when_it_reaches_back_to_the_start() {
+    // An incremental pass: the cursor is at or below the provider's sync height.
+    assert_eq!(recent_cursor_reaching_back_to(101, 100), 100);
+    assert_eq!(recent_cursor_reaching_back_to(101, 0), 0);
+    // A scan at checkpoint 100.
+    assert_eq!(recent_cursor_reaching_back_to(100, 105), 0);
+    assert_eq!(recent_cursor_reaching_back_to(100, 100), 100);
+    assert_eq!(recent_cursor_reaching_back_to(100, 80), 80);
 }
 
 /// The case end to end: a scan reads an address at checkpoint 100, the previous pass left
@@ -196,34 +287,36 @@ async fn should_count_a_payment_between_the_checkpoint_and_the_recent_cursor() {
         balances: vec![(1, funds(50, 99))],
         sync_height: 106,
         recent_block: 105,
+        ..Provider::default()
     };
     let key_to_tag = lookup(&provider);
     let mut result = Result::new();
     result.checkpoint_height = 100;
     result.found.insert(key(1), funds(50, 100));
-    record_scan_outcome(&mut result, &key_to_tag);
+    record_scan_outcome(&mut result, provider.pending_addresses());
     seed_base_balances(&mut result, &key_to_tag, &provider);
 
-    let (start_height, recent_cursor) = catch_up_start(&result, 100, provider.recent_block);
-    assert_eq!((start_height, recent_cursor), (100, 0));
+    let start_height = result.checkpoint_height;
+    assert_eq!(
+        recent_cursor_reaching_back_to(start_height, provider.recent_block),
+        0,
+        "the recent query starts at the checkpoint, not after the cursor"
+    );
 
-    // What a node returns for a recent query from `start_height` on, with no cursor: every
-    // recent block from 100, the one at 103 among them. With the cursor at 105 it would
-    // return the blocks after 105 only.
+    // What a node returns for a recent query from the checkpoint on: every recent block
+    // from 100, the one at 103 among them. With the cursor at 105 it would return the
+    // blocks after 105 only.
     let payment = CreditOperation::AddToCredits(7);
     let later_payment = CreditOperation::AddToCredits(1);
-    let recent_blocks = [(103, &payment), (107, &later_payment)];
-    let mut pending_unknown = Vec::new();
-    for (height, op) in recent_blocks {
+    for (height, op) in [(103, &payment), (107, &later_payment)] {
         assert!(height >= start_height, "the node hands this block out");
-        let changes = [(address(1), BalanceOp::Recent(op))];
-        apply_block_changes(
-            &key_to_tag,
-            changes.iter().map(|(address, op)| (address, *op)),
-            height,
+        apply(
             &mut provider,
+            &key_to_tag,
             &mut result,
-            &mut pending_unknown,
+            height,
+            &[1],
+            BalanceOp::Recent(op),
         )
         .await;
     }
@@ -231,116 +324,180 @@ async fn should_count_a_payment_between_the_checkpoint_and_the_recent_cursor() {
     assert_eq!(result.found.get(&key(1)), Some(&funds(58, 107)));
 }
 
-/// An address the scan left unresolved keeps the balance the provider handed in, which is
-/// current as of its own height. The catch-up starts there, so that balance is brought up to
-/// date with the rest.
-#[test]
-fn should_reach_back_to_the_balance_an_unresolved_address_carries() {
-    let mut result = Result::new();
-    result.scanned = true;
-    result.found.insert(key(1), funds(5, 100));
-    result.found.insert(key(2), funds(40, 70));
-    result.unresolved.insert(key(2));
-    // An unresolved address without a balance has nothing to reach back to.
-    result.unresolved.insert(key(3));
-
-    assert_eq!(catch_up_start(&result, 100, 80), (70, 0));
-    assert_eq!(catch_up_start(&result, 100, 60), (70, 60));
-}
-
-/// A pass whose scan left an address unresolved that carries a balance cannot do without its
-/// catch-up: its balances would be current as of different heights.
-#[test]
-fn should_need_the_catch_up_when_an_unresolved_address_carries_a_balance() {
-    let mut result = Result::new();
-    result.scanned = true;
-    result.found.insert(key(1), funds(5, 100));
-    assert!(!carries_a_balance_past_the_scan(&result));
-    // Unresolved without a balance: nothing is handed out for it.
-    result.unresolved.insert(key(3));
-    assert!(!carries_a_balance_past_the_scan(&result));
-    result.found.insert(key(2), funds(40, 70));
-    result.unresolved.insert(key(2));
-    assert!(carries_a_balance_past_the_scan(&result));
-}
-
-/// An address the scan left unresolved, for which the provider handed in no balance, gets no
-/// balance from a later credit alone: the credit says how the balance moved, not what it was.
-/// One that carries a balance has the credit added to it.
+/// An address the scan left unresolved gets no balance from the pass: not from a later
+/// credit alone, which says how the balance moved and not what it was, and not the one the
+/// provider handed in, which nothing proves is still right. The caller keeps what it had.
 #[tokio::test]
-async fn should_make_no_balance_for_an_unresolved_address_out_of_a_later_credit() {
+async fn should_give_an_address_the_scan_left_unresolved_no_balance() {
     let mut provider = Provider {
-        pending: vec![1, 2],
-        balances: vec![(2, funds(100, 90))],
+        pending: vec![1, 2, 3],
+        balances: vec![(2, funds(100, 90)), (3, funds(8, 90))],
         sync_height: 91,
         ..Provider::default()
     };
     let key_to_tag = lookup(&provider);
     let mut result = Result::new();
-    record_scan_outcome(&mut result, &key_to_tag);
+    result.checkpoint_height = 100;
+    result.found.insert(key(3), funds(9, 100));
+    record_scan_outcome(&mut result, provider.pending_addresses());
     seed_base_balances(&mut result, &key_to_tag, &provider);
     assert_eq!(result.unresolved, BTreeSet::from([key(1), key(2)]));
+    assert_eq!(
+        result.found.get(&key(2)),
+        None,
+        "the provider's balance is not echoed"
+    );
 
     let credit = CreditOperation::AddToCredits(5);
-    let changes = [
-        (address(1), BalanceOp::Recent(&credit)),
-        (address(2), BalanceOp::Recent(&credit)),
-    ];
-    let mut pending_unknown = Vec::new();
-    apply_block_changes(
-        &key_to_tag,
-        changes.iter().map(|(address, op)| (address, *op)),
-        105,
+    apply(
         &mut provider,
+        &key_to_tag,
         &mut result,
-        &mut pending_unknown,
+        105,
+        &[1, 2, 3],
+        BalanceOp::Recent(&credit),
     )
     .await;
 
-    assert_eq!(result.found.get(&key(1)), None, "no base, no balance");
-    assert_eq!(result.found.get(&key(2)), Some(&funds(105, 105)));
-    assert!(!result.absent.contains(&key(1)));
+    assert_eq!(result.found.get(&key(1)), None);
+    assert_eq!(result.found.get(&key(2)), None);
+    assert_eq!(result.found.get(&key(3)), Some(&funds(14, 105)));
+    assert!(!result.absent.contains(&key(1)) && !result.absent.contains(&key(2)));
 }
 
-/// An address funded and emptied again within a pass ends it at zero, and was used.
-#[tokio::test]
-async fn should_remember_an_address_that_was_funded_and_emptied_within_a_pass() {
+/// On a pass that scanned, an address the provider comes by only after the scan was not
+/// asked of it. It is reported as unresolved, so the next pass scans for it.
+#[test]
+fn should_report_an_address_the_provider_derived_after_the_scan() {
     let mut provider = Provider {
-        pending: vec![1, 2, 3],
-        balances: vec![(3, funds(9, 50))],
+        pending: vec![1, 2],
+        ..Provider::default()
+    };
+    let key_to_tag = lookup(&provider);
+    let mut result = Result::new();
+    result.found.insert(key(1), funds(5, 100));
+    result.absent.insert(key(2));
+    record_scan_outcome(&mut result, provider.pending_addresses());
+    assert!(result.unresolved.is_empty());
+
+    provider.pending.push(3);
+    note_addresses_the_scan_was_not_asked_for(&mut result, &key_to_tag, &provider);
+    assert_eq!(result.unresolved, BTreeSet::from([key(3)]));
+}
+
+/// Finding an address can make the provider derive further ones. The scan places those too,
+/// also when the trunk answers for every address and no branch is ever asked for: here the
+/// find of 1 exposes 2, whose find exposes 3, which the trunk proves absent.
+#[tokio::test]
+async fn should_place_the_addresses_a_find_exposes_in_the_same_scan() {
+    let funded = |balance: i64| Element::ItemWithSumItem(vec![0, 0, 0, 0], balance, None);
+    let trunk = GroveTrunkQueryResult {
+        elements: BTreeMap::from([
+            (address(1).to_bytes(), funded(50)),
+            (address(2).to_bytes(), funded(7)),
+        ]),
+        leaf_keys: BTreeMap::new(),
+        chunk_depths: vec![],
+        max_tree_depth: 1,
+        tree: MerkProofNode::Hash([0; 32]).into(),
+    };
+    let mut provider = Provider {
+        pending: vec![1],
+        derives_on_find: BTreeMap::from([(1, vec![2]), (2, vec![3])]),
+        ..Provider::default()
+    };
+    let mut key_to_tag = lookup(&provider);
+    let mut result = Result::new();
+    result.checkpoint_height = 100;
+    let mut tracker = KeyLeafTracker::new();
+    let mut context = AddressSyncContext {
+        provider: &mut provider,
+        key_to_tag: &mut key_to_tag,
+        result: &mut result,
+    };
+
+    place_pending_addresses(&trunk, &mut context, &mut tracker)
+        .await
+        .expect("places");
+
+    assert!(tracker.is_empty());
+    assert_eq!(result.found.get(&key(1)), Some(&funds(50, 100)));
+    assert_eq!(result.found.get(&key(2)), Some(&funds(7, 100)));
+    assert_eq!(result.absent, BTreeSet::from([key(3)]));
+    record_scan_outcome(&mut result, provider.pending_addresses());
+    assert!(result.unresolved.is_empty(), "every address was placed");
+    assert_eq!(key_to_tag.len(), 3, "the catch-up knows all three");
+}
+
+/// An address is seen used when the provider knew it as funded, when the scan found it
+/// funded, and when any balance change names it, whatever balance that leaves: funded and
+/// emptied again within the pass, a compacted range that sums to zero, a provider-known
+/// address the scan proves gone, an unresolved address a change names.
+#[tokio::test]
+async fn should_remember_every_address_the_pass_saw_used() {
+    let mut provider = Provider {
+        pending: vec![1, 2, 3, 4, 5, 6],
+        balances: vec![(3, funds(9, 50)), (4, funds(2, 50))],
         sync_height: 51,
         ..Provider::default()
     };
     let key_to_tag = lookup(&provider);
     let mut result = Result::new();
+    result.checkpoint_height = 55;
+    result.found.insert(key(3), funds(9, 55));
+    // The scan proves 4 gone, though the provider knew it as funded.
+    result.absent.insert(key(4));
+    result.absent.insert(key(1));
+    result.absent.insert(key(2));
+    result.absent.insert(key(6));
+    // 5 is left unresolved.
+    record_scan_outcome(&mut result, provider.pending_addresses());
     seed_base_balances(&mut result, &key_to_tag, &provider);
     note_addresses_seen_used(&mut result);
+    assert_eq!(result.seen_used, BTreeSet::from([key(3), key(4)]));
 
     let credit = CreditOperation::AddToCredits(5);
     let emptied = CreditOperation::SetCredits(0);
-    let mut pending_unknown = Vec::new();
-    for (height, op) in [(60, &credit), (61, &emptied)] {
-        let changes = [(address(1), BalanceOp::Recent(op))];
-        apply_block_changes(
-            &key_to_tag,
-            changes.iter().map(|(address, op)| (address, *op)),
-            height,
-            &mut provider,
-            &mut result,
-            &mut pending_unknown,
-        )
-        .await;
-    }
+    apply(
+        &mut provider,
+        &key_to_tag,
+        &mut result,
+        60,
+        &[1, 5],
+        BalanceOp::Recent(&credit),
+    )
+    .await;
+    apply(
+        &mut provider,
+        &key_to_tag,
+        &mut result,
+        61,
+        &[1],
+        BalanceOp::Recent(&emptied),
+    )
+    .await;
+    // A compacted range in which 2 was credited and then spent in full.
+    let summed_to_zero = BlockAwareCreditOperation::SetCredits(0);
+    apply(
+        &mut provider,
+        &key_to_tag,
+        &mut result,
+        59,
+        &[2],
+        BalanceOp::Compacted(&summed_to_zero),
+    )
+    .await;
 
     assert_eq!(result.found.get(&key(1)), Some(&funds(0, 61)));
+    assert_eq!(result.found.get(&key(5)), None, "unresolved: no balance");
     assert_eq!(
         result.seen_used,
-        BTreeSet::from([key(1), key(3)]),
-        "the address that held credits on the way, and the one the provider knew as funded"
+        BTreeSet::from([key(1), key(2), key(3), key(4), key(5)]),
+        "every address but 6, which nothing touched"
     );
 }
 
-// ── Any pass, against the true balances ──────────────────────────────
+// ── Passes in a row, against the true balances ───────────────────────
 
 /// A small deterministic random number generator, so a failing case is found again by its
 /// seed.
@@ -387,18 +544,11 @@ impl Chain {
         balance
     }
 
-    /// The height of the last change to `index` at or below `height`, if any.
-    fn last_change(&self, index: u32, height: u64) -> Option<u64> {
-        (1..=height)
-            .rev()
-            .find(|h| self.blocks[*h as usize].iter().any(|(i, _)| *i == index))
-    }
-
-    /// The highest block at or below `height` that changes any address.
-    fn last_block_with_changes(&self, height: u64) -> Option<u64> {
-        (1..=height)
-            .rev()
-            .find(|h| !self.blocks[*h as usize].is_empty())
+    /// Whether any block at or below `height` changes `index`.
+    fn has_history(&self, index: u32, height: u64) -> bool {
+        self.blocks[1..=height as usize]
+            .iter()
+            .any(|block| block.iter().any(|(changed, _)| *changed == index))
     }
 
     /// The blocks from `first` to `last` as one compacted range, as a node hands it out: an
@@ -409,10 +559,8 @@ impl Chain {
         for height in first..=last {
             for (index, op) in &self.blocks[height as usize] {
                 let merged = match (range.remove(index), op) {
-                    (_, CreditOperation::SetCredits(_)) => {
-                        BlockAwareCreditOperation::SetCredits(self.balance_at(*index, height))
-                    }
-                    (Some(BlockAwareCreditOperation::SetCredits(_)), _) => {
+                    (_, CreditOperation::SetCredits(_))
+                    | (Some(BlockAwareCreditOperation::SetCredits(_)), _) => {
                         BlockAwareCreditOperation::SetCredits(self.balance_at(*index, height))
                     }
                     (
@@ -435,19 +583,32 @@ impl Chain {
     }
 }
 
-/// One pass over a random chain, from a random earlier state of the provider, with a random
-/// scan outcome, answered the way a node answers. Returns a description of the first balance
-/// the pass hands out that is not the true one.
-async fn pass_against_the_true_balances(seed: u64) -> std::result::Result<(), String> {
+/// What a caller keeps between passes: the balances it was handed, the cursors, and whether
+/// its last result asked for another scan. One that keeps no height per balance hands them
+/// back without one, as the batch FFI caller does.
+#[derive(Default)]
+struct Caller {
+    balances: BTreeMap<u32, AddressFunds>,
+    sync_height: u64,
+    recent_block: u64,
+    has_synced: bool,
+    must_scan: bool,
+    keeps_heights: bool,
+}
+
+/// Passes in a row over a random chain, each answered the way a node answers and each
+/// starting from what the previous one handed back. Returns a description of the first
+/// balance a pass hands out that is not the true one.
+async fn passes_against_the_true_balances(seed: u64) -> std::result::Result<(), String> {
     let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let addresses = 2 + random.below(5) as u32;
-    let tip = 12 + random.below(30);
+    let length = 30 + random.below(40);
 
     // The chain: each block changes some addresses, by a credit or by setting the balance.
     let mut chain = Chain {
         blocks: vec![Vec::new()],
     };
-    for _ in 1..=tip {
+    for _ in 1..=length {
         let mut block = Vec::new();
         for index in 0..addresses {
             if random.chance(12) {
@@ -462,183 +623,204 @@ async fn pass_against_the_true_balances(seed: u64) -> std::result::Result<(), St
         chain.blocks.push(block);
     }
 
-    // The earlier pass: it ended with the chain at `previous_tip`, and the provider holds the
-    // balances as they were then. Its sync height is the block after the last one it
-    // applied, or the tip it saw when that is higher.
-    let previous_tip = 1 + random.below(tip - 1);
-    let last_applied = chain.last_block_with_changes(previous_tip);
-    let scans = random.chance(60);
-    let mut provider = Provider {
-        pending: (0..addresses).collect(),
-        sync_height: last_applied.map_or(previous_tip, |h| (h + 1).max(previous_tip)),
-        recent_block: match last_applied {
-            Some(height) if random.chance(70) => height,
-            _ => 0,
-        },
-        ..Provider::default()
+    let mut caller = Caller {
+        keeps_heights: random.chance(50),
+        ..Caller::default()
     };
-    for index in 0..addresses {
-        let last_change = chain.last_change(index, previous_tip);
-        // An address with a history is one the provider knows, unless this pass scans: then
-        // it may be one the provider has only just derived.
-        let known = match last_change {
-            Some(_) => !scans || random.chance(75),
-            None => random.chance(20),
-        };
-        if known {
-            let as_of_height = match random.below(3) {
-                0 => 0,
-                1 => last_change.unwrap_or(previous_tip),
-                _ => previous_tip,
-            };
-            provider.balances.push((
-                index,
-                funds(chain.balance_at(index, previous_tip), as_of_height),
-            ));
-        }
-    }
-    let known: BTreeSet<u32> = provider.balances.iter().map(|(index, _)| *index).collect();
+    let mut tip = 0;
+    let mut compacted_to = 0;
+    for pass in 1..=4 {
+        // The chain has moved on, or not: a pass can follow another within one block. The
+        // node has compacted more of it.
+        tip = (tip + random.below(16)).clamp(1, length);
+        compacted_to = compacted_to.max(random.below(tip));
 
-    // This pass: a scan at a checkpoint that lags the tip resolves some addresses and leaves
-    // others, or no scan at all.
-    let key_to_tag = lookup(&provider);
-    let mut result = Result::new();
-    let base_height = if scans {
-        let checkpoint = 1 + random.below(tip);
-        result.checkpoint_height = checkpoint;
-        for index in 0..addresses {
-            if random.chance(70) {
-                match chain.last_change(index, checkpoint) {
-                    Some(_) => {
+        let mut provider = Provider {
+            pending: (0..addresses).collect(),
+            balances: caller
+                .balances
+                .iter()
+                .map(|(index, held)| {
+                    let as_of_height = if caller.keeps_heights {
+                        held.as_of_height
+                    } else {
+                        0
+                    };
+                    (*index, funds(held.balance, as_of_height))
+                })
+                .collect(),
+            sync_height: caller.sync_height,
+            recent_block: caller.recent_block,
+            ..Provider::default()
+        };
+        let key_to_tag = lookup(&provider);
+        let mut result = Result::new();
+
+        // A scan at a checkpoint that lags the tip resolves some addresses and leaves
+        // others, or the pass only follows the changes.
+        let scans = !caller.has_synced || caller.must_scan || random.chance(35);
+        let start_height = if scans {
+            let checkpoint = tip - random.below(tip.min(8));
+            result.checkpoint_height = checkpoint;
+            for index in 0..addresses {
+                if random.chance(75) {
+                    if chain.has_history(index, checkpoint) {
                         let balance = chain.balance_at(index, checkpoint);
                         result.found.insert(key(index), funds(balance, checkpoint));
-                    }
-                    None => {
+                    } else {
                         result.absent.insert(key(index));
                     }
                 }
             }
-        }
-        record_scan_outcome(&mut result, &key_to_tag);
-        checkpoint
-    } else {
-        provider.sync_height
-    };
-    let unresolved = result.unresolved.clone();
-    seed_base_balances(&mut result, &key_to_tag, &provider);
-    let (start_height, recent_cursor) = catch_up_start(&result, base_height, provider.recent_block);
+            record_scan_outcome(&mut result, provider.pending_addresses());
+            checkpoint
+        } else {
+            provider.sync_height
+        };
+        seed_base_balances(&mut result, &key_to_tag, &provider);
+        note_addresses_seen_used(&mut result);
+        let recent_cursor = recent_cursor_reaching_back_to(start_height, provider.recent_block);
 
-    // The node: the blocks up to `compacted_to` are compacted into ranges, the later ones
-    // are still recent. A recent query after a cursor that is still recent proves that
-    // cursor as a boundary; the compacted ranges are asked for unless that boundary reaches
-    // back to the checkpoint.
-    let compacted_to = random.below(tip);
-    let cursor_is_a_boundary = recent_cursor > 0 && recent_cursor > compacted_to;
-    let asks_for_compacted = !(cursor_is_a_boundary && recent_cursor >= result.checkpoint_height);
-    let mut pending_unknown = Vec::new();
-    if asks_for_compacted {
-        let mut first = 1;
-        while first <= compacted_to {
-            let last = (first + random.below(6)).min(compacted_to);
-            // A node returns the ranges from the one that holds the start height on.
-            if last >= start_height {
-                let range = chain.compacted(first, last);
-                let changes: Vec<(PlatformAddress, &BlockAwareCreditOperation)> = range
-                    .iter()
-                    .map(|(index, op)| (address(*index), op))
-                    .collect();
-                apply_block_changes(
-                    &key_to_tag,
-                    changes
-                        .iter()
-                        .map(|(address, op)| (address, BalanceOp::Compacted(op))),
-                    last,
+        // The node: the blocks up to `compacted_to` are compacted into ranges, the later
+        // ones are still recent. A recent query after a cursor that is still recent proves
+        // that cursor as a boundary; the compacted ranges are asked for unless that boundary
+        // reaches back to the checkpoint.
+        let cursor_is_a_boundary = recent_cursor > 0 && recent_cursor > compacted_to;
+        let asks_for_compacted =
+            !(cursor_is_a_boundary && recent_cursor >= result.checkpoint_height);
+        let mut resume_at = start_height;
+        if asks_for_compacted {
+            let mut first = 1;
+            while first <= compacted_to {
+                let last = (first + random.below(6)).min(compacted_to);
+                // A node returns the ranges from the one that holds the start height on.
+                if last >= start_height {
+                    for (index, op) in &chain.compacted(first, last) {
+                        apply(
+                            &mut provider,
+                            &key_to_tag,
+                            &mut result,
+                            last,
+                            &[*index],
+                            BalanceOp::Compacted(op),
+                        )
+                        .await;
+                    }
+                    resume_at = resume_at.max(last + 1);
+                }
+                first = last + 1;
+            }
+        }
+        let mut highest_recent_block = 0;
+        for height in (compacted_to + 1)..=tip {
+            let asked_for = if recent_cursor > 0 {
+                height > recent_cursor
+            } else {
+                height >= start_height
+            };
+            // The recent tree holds an entry only for a block that changed a balance.
+            if !asked_for || chain.blocks[height as usize].is_empty() {
+                continue;
+            }
+            for (index, op) in &chain.blocks[height as usize] {
+                apply(
                     &mut provider,
+                    &key_to_tag,
                     &mut result,
-                    &mut pending_unknown,
+                    height,
+                    &[*index],
+                    BalanceOp::Recent(op),
                 )
                 .await;
             }
-            first = last + 1;
+            highest_recent_block = height;
+            resume_at = resume_at.max(height + 1);
         }
-    }
-    for height in (compacted_to + 1)..=tip {
-        let asked_for = if recent_cursor > 0 {
-            height > recent_cursor
-        } else {
-            height >= start_height
-        };
-        if !asked_for {
-            continue;
+        // What the catch-up hands back: the block after the last one it applied, or the tip
+        // the recent query was answered at when that is higher.
+        result.new_sync_height = resume_at.max(tip);
+        result.last_known_recent_block = highest_recent_block;
+        result.new_sync_timestamp = 1;
+        if scans {
+            note_addresses_the_scan_was_not_asked_for(&mut result, &key_to_tag, &provider);
         }
-        let changes: Vec<(PlatformAddress, &CreditOperation)> = chain.blocks[height as usize]
-            .iter()
-            .map(|(index, op)| (address(*index), op))
-            .collect();
-        apply_block_changes(
-            &key_to_tag,
-            changes
-                .iter()
-                .map(|(address, op)| (address, BalanceOp::Recent(op))),
-            height,
-            &mut provider,
-            &mut result,
-            &mut pending_unknown,
-        )
-        .await;
-    }
+        finish_pass(&mut result);
 
-    // Every balance handed out is the true balance at the tip, and an address the pass had
-    // nothing to stand a balance on has none.
-    let describe = |what: &str, index: u32| {
-        format!(
-            "seed {seed}: {what} for address {index}; scans {scans}, base height {base_height}, \
-             start {start_height}, cursor {recent_cursor} (provider's {}), sync height {}, \
-             compacted to {compacted_to}, tip {tip}, found {:?}, unresolved {}",
-            provider.recent_block,
-            provider.sync_height,
-            result.found.get(&key(index)),
-            unresolved.contains(&key(index)),
-        )
-    };
-    for index in 0..addresses {
-        let truth = chain.balance_at(index, tip);
-        let has_a_base = known.contains(&index) || (scans && !unresolved.contains(&key(index)));
-        match result.found.get(&key(index)) {
-            Some(found) if found.balance != truth => {
+        // Every balance handed out is the true balance at the tip, and an address the pass
+        // could not stand a balance on has none.
+        let describe = |what: String, index: u32| {
+            format!(
+                "seed {seed}, pass {pass}: {what} for address {index}; scans {scans}, start \
+                 {start_height}, cursor {recent_cursor} (caller's {}), caller's sync height {}, \
+                 keeps heights {}, compacted to {compacted_to}, tip {tip}, found {:?}, \
+                 unresolved {}",
+                caller.recent_block,
+                caller.sync_height,
+                caller.keeps_heights,
+                result.found.get(&key(index)),
+                result.unresolved.contains(&key(index)),
+            )
+        };
+        for index in 0..addresses {
+            let truth = chain.balance_at(index, tip);
+            let unresolved = result.unresolved.contains(&key(index));
+            match result.found.get(&key(index)) {
+                Some(found) if found.balance != truth => {
+                    return Err(describe(
+                        format!("{} where the chain holds {truth}", found.balance),
+                        index,
+                    ));
+                }
+                Some(_) if unresolved => {
+                    return Err(describe(
+                        "a balance for an address the scan left unresolved".to_string(),
+                        index,
+                    ));
+                }
+                None if !unresolved && truth != 0 => {
+                    return Err(describe(
+                        format!("no balance where the chain holds {truth}"),
+                        index,
+                    ));
+                }
+                _ => {}
+            }
+            if result.absent.contains(&key(index)) && truth != 0 {
                 return Err(describe(
-                    &format!("{} where the chain holds {truth}", found.balance),
+                    "proven absent while the chain holds credits".to_string(),
                     index,
                 ));
             }
-            Some(_) if !has_a_base && scans => {
-                return Err(describe("a balance without anything to stand it on", index));
+            if truth != 0 && !unresolved && !result.seen_used.contains(&key(index)) {
+                return Err(describe("funded and not seen used".to_string(), index));
             }
-            None if has_a_base && truth != 0 => {
-                return Err(describe(
-                    &format!("no balance where the chain holds {truth}"),
-                    index,
-                ));
+        }
+
+        // The caller stores what it was handed. For an address the pass has no balance for
+        // it keeps what it had, unless the scan proved the address gone.
+        for index in 0..addresses {
+            if let Some(found) = result.found.get(&key(index)) {
+                caller.balances.insert(index, *found);
+            } else if result.absent.contains(&key(index)) {
+                caller.balances.remove(&index);
             }
-            _ => {}
         }
-        if result.absent.contains(&key(index)) && truth != 0 {
-            return Err(describe(
-                "proven absent while the chain holds credits",
-                index,
-            ));
-        }
+        caller.sync_height = result.new_sync_height;
+        caller.recent_block = result.last_known_recent_block;
+        caller.has_synced = true;
+        caller.must_scan = result.new_sync_timestamp == 0;
     }
     Ok(())
 }
 
-/// Whatever the scan resolved, whatever the provider handed in and wherever its cursors
-/// stand, every balance a pass hands out is the true balance at the tip, counted once, and
-/// no balance is made up for an address the pass knew nothing of.
+/// Whatever each scan resolved and wherever the cursors stand, every balance a pass hands
+/// out is the true balance at the tip, counted once, an address a scan left unresolved gets
+/// none, and what a pass hands back is a sound start for the next: for a caller that keeps a
+/// height with each balance, and for one that keeps none.
 #[tokio::test]
-async fn should_hand_out_only_true_balances_whatever_the_scan_and_the_provider_knew() {
-    for seed in 1..=4_000 {
-        if let Err(wrong) = pass_against_the_true_balances(seed).await {
+async fn should_hand_out_only_true_balances_pass_after_pass() {
+    for seed in 1..=3_000 {
+        if let Err(wrong) = passes_against_the_true_balances(seed).await {
             panic!("{wrong}");
         }
     }
