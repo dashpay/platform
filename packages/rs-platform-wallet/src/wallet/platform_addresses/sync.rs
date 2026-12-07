@@ -1,4 +1,3 @@
-use super::p2pqkh::sync::{split_sync_result, P2pqkhSyncSnapshot, UnifiedAddressProvider};
 use crate::changeset::Merge;
 use crate::wallet::{PlatformAddressTag, PlatformAddressWallet};
 use crate::{PlatformAddressBalanceEntry, PlatformAddressChangeSet, PlatformWalletError};
@@ -128,26 +127,6 @@ impl PlatformAddressWallet {
     /// `result.found` after, emit entries whose funds differ (or are
     /// new). `result.found` carries the full `(tag, p2pkh)` identity
     /// the SDK used, so we don't need a second snapshot.
-    ///
-    /// The same scan covers the wallet's `P2pqkh` addresses: what it
-    /// proves for them is written to the wallet's `P2pqkh` address book
-    /// and persisted in the same change-set
-    /// ([`PlatformAddressChangeSet::p2pqkh_addresses`]). Read them with
-    /// [`p2pqkh_addresses`](Self::p2pqkh_addresses): the returned result
-    /// holds the `P2pkh` addresses only, with the pass's heights and
-    /// metrics. A `P2pqkh` address no proof has spoken for yet (one
-    /// derived since the last pass) makes the pass scan the address tree,
-    /// whatever the watermark says: the stream of balance changes an
-    /// incremental pass follows cannot tell what an address held before.
-    ///
-    /// # Errors
-    ///
-    /// [`PlatformWalletError::AddressSync`] also for a pass that ran and
-    /// cannot be committed: its tree scan left a `P2pqkh` address
-    /// unresolved (a branch query failed, or the scan reached its iteration
-    /// limit), or it ended below the height the previous pass reached (the
-    /// catch-up after a scan failed). The sync watermark and the `P2pqkh`
-    /// addresses stay as they were, and the next call repeats the pass.
     pub async fn sync_balances(
         &self,
         config: Option<AddressSyncConfig>,
@@ -161,7 +140,6 @@ impl PlatformAddressWallet {
         })?;
 
         let last_sync_timestamp = provider.last_sync_timestamp();
-        let previous_sync_height = AddressProvider::last_sync_height(&*provider);
         provider.prepare_for_sync().await?;
 
         // Snapshot pre-sync balances keyed by the SDK's `Tag`. That
@@ -172,55 +150,10 @@ impl PlatformAddressWallet {
                 .map(|(tag, _p2pkh, funds)| (tag, funds))
                 .collect();
 
-        // The book is read here and written after the pass; both under
-        // the provider lock, which the reconciliation seam writes it
-        // under too.
-        let p2pqkh_snapshot = P2pqkhSyncSnapshot::of(&self.p2pqkh_book());
-        let last_sync_timestamp = if p2pqkh_snapshot.has_unproven() {
-            None
-        } else {
-            last_sync_timestamp
-        };
-
-        let mut p2pqkh_seen_used = BTreeSet::new();
-        let result = {
-            let mut unified = UnifiedAddressProvider {
-                p2pkh: &mut *provider,
-                p2pqkh: &p2pqkh_snapshot,
-                p2pqkh_seen_used: &mut p2pqkh_seen_used,
-            };
-            self.sdk
-                .sync_address_balances(&mut unified, config, last_sync_timestamp)
-                .await?
-        };
-        let (result, p2pqkh) = split_sync_result(result);
-
-        // A pass is committed only when it stands on its own
-        // (`P2pqkhSyncOutcome::not_committable`). Of one that does not,
-        // nothing is recorded for the `P2pqkh` addresses and the watermark
-        // stays where it was, so the next pass does this one's work again.
-        // What it proved for the `P2pkh` addresses is already in their
-        // provider, which is the baseline of the next pass's diff, so it is
-        // stored here or it never would be.
-        if let Some(reason) = p2pqkh.not_committable(result.new_sync_height, previous_sync_height) {
-            let cs = PlatformAddressChangeSet {
-                addresses: compute_address_balance_diff(
-                    &before,
-                    &result.found,
-                    &result.absent,
-                    result.checkpoint_height,
-                ),
-                ..Default::default()
-            };
-            if !cs.is_empty() {
-                if let Err(e) = self.persister.store(cs.into()) {
-                    tracing::error!("Failed to persist address sync changeset: {}", e);
-                }
-            }
-            return Err(PlatformWalletError::AddressSync(format!(
-                "platform address sync pass not committed: {reason}; the next pass repeats it"
-            )));
-        }
+        let result = self
+            .sdk
+            .sync_address_balances(&mut *provider, config, last_sync_timestamp)
+            .await?;
 
         // Found-and-changed entries plus zeroing entries for addresses
         // proven absent this pass that previously carried cached funds.
@@ -232,13 +165,6 @@ impl PlatformAddressWallet {
                 &result.absent,
                 // Absence is only ever proven by the trunk/branch scan,
                 // so its checkpoint height pins the zeroing entries.
-                result.checkpoint_height,
-            ),
-            p2pqkh_addresses: self.p2pqkh_book_mut().apply_sync(
-                self.wallet_id,
-                &p2pqkh.found,
-                &p2pqkh.absent,
-                &p2pqkh_seen_used,
                 result.checkpoint_height,
             ),
             ..Default::default()

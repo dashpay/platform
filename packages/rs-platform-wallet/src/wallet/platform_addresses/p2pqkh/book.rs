@@ -4,8 +4,8 @@
 //! [`derivation`](super::derivation)), and a wallet registered with the manager keeps no seed:
 //! it is made external-signable, and its host holds the mnemonic. So the addresses are derived
 //! while a seed is at hand, at registration and whenever the host hands the seed in again, and
-//! kept here: only their hashes, which is all that receiving at them, showing them and syncing
-//! their balances needs. Spending derives the private key from the seed again.
+//! kept here: only their hashes, which is all that receiving at them, showing them and
+//! recording their balances needs. Spending derives the private key from the seed again.
 //!
 //! The book belongs to the wallet's
 //! [`PlatformAddressWallet`](crate::wallet::PlatformAddressWallet), under a lock of its own
@@ -44,12 +44,12 @@ pub struct P2pqkhAddressRecord {
     /// The hash of the address.
     pub hash: P2pqkhAddressHash,
     /// What Platform is proven to hold for the address, as of the height in it. `None` until
-    /// a proof says: the address was derived and no sync has reached it yet, so what it
-    /// holds is not known.
+    /// a proof says: the address was derived and no proof has spoken for it yet, so what
+    /// it holds is not known.
     pub funds: Option<AddressFunds>,
     /// Whether the address is known to have held credits at some time. It stays set when the
-    /// address is emptied and when the proven states are forgotten, so an address that was
-    /// paid once is not offered again and keeps its place in the gap.
+    /// address is emptied, so an address that was paid once is not offered again and keeps
+    /// its place in the gap.
     pub used: bool,
 }
 
@@ -77,7 +77,7 @@ pub struct P2pqkhBalance {
     /// The credits Platform is proven to hold across the addresses a proof has spoken for.
     pub proven: Credits,
     /// How many addresses no proof has spoken for yet. Above zero, [`Self::proven`] is a
-    /// lower bound: those addresses may hold credits a sync has not found yet.
+    /// lower bound: those addresses may hold credits the wallet has not learned of.
     pub unproven_addresses: usize,
 }
 
@@ -152,8 +152,7 @@ struct BranchAddresses {
     funds: BTreeMap<P2pqkhAddressHash, AddressFunds>,
     /// The addresses known to have held credits at some time. Only ever added to: a proven
     /// state cannot tell an address that was emptied from one that was never paid (its
-    /// balance is zero, and its nonce is zero again once it is gone from Platform's state, or
-    /// was never learned from a stream of balance changes).
+    /// balance is zero, and its nonce is zero again once it is gone from Platform's state).
     used: BTreeSet<P2pqkhAddressHash>,
 }
 
@@ -283,9 +282,7 @@ impl P2pqkhAddressBook {
         )
     }
 
-    /// Whether the book holds an address no proof has spoken for. Such an address is found
-    /// only by a scan of the address tree: the stream of balance changes a sync otherwise
-    /// follows says how a balance changed, not what it was.
+    /// Whether the book holds an address no proof has spoken for.
     pub fn has_unproven(&self) -> bool {
         self.records().any(|record| record.funds.is_none())
     }
@@ -434,8 +431,8 @@ impl P2pqkhAddressBook {
     ///
     /// The height decides between two proven states: the later one stands, also when it holds
     /// fewer credits. At the same height the nonce decides, which only rises. This is the rule
-    /// the wallet's other platform addresses follow (`commit_reconciliation`), so a sync that
-    /// read a lagging node and a transition's own proof never undo each other.
+    /// the wallet's other platform addresses follow (`commit_reconciliation`), so a proof
+    /// read from a lagging node and a transition's own proof never undo each other.
     ///
     /// A state that shows the address holding credits, or having spent, marks it used for
     /// good, whether or not the state itself stands.
@@ -539,78 +536,6 @@ impl P2pqkhAddressBook {
         reconciliation
     }
 
-    /// Records what a sync pass proved: the state of each address it found, and, for each
-    /// address the scan of the address tree proved absent as of `checkpoint_height`, that it
-    /// holds nothing. An address in both was absent at the scan and credited since: what was
-    /// found stands. Returns the states recorded, to persist.
-    ///
-    /// `seen_used` are the addresses the pass saw holding credits, or having spent, at some
-    /// point of it, whatever it found for them in the end: each is marked used.
-    ///
-    /// Only for a pass whose tree scan resolved every address it was asked for
-    /// ([`P2pqkhSyncOutcome::is_sound`](super::sync::P2pqkhSyncOutcome)): what a pass found
-    /// for an address its scan left unresolved is a sum of balance changes over no balance
-    /// the pass established, and is not a proven state.
-    pub(crate) fn apply_sync(
-        &mut self,
-        wallet_id: WalletId,
-        found: &BTreeMap<P2pqkhAddressHash, AddressFunds>,
-        absent: &BTreeSet<P2pqkhAddressHash>,
-        seen_used: &BTreeSet<P2pqkhAddressHash>,
-        checkpoint_height: u64,
-    ) -> Vec<P2pqkhAddressEntry> {
-        let gone = AddressFunds {
-            balance: 0,
-            nonce: 0,
-            as_of_height: checkpoint_height,
-        };
-        let proven: Vec<(P2pqkhAddressHash, AddressFunds)> = found
-            .iter()
-            .map(|(hash, funds)| (*hash, *funds))
-            .chain(
-                absent
-                    .iter()
-                    .filter(|hash| !found.contains_key(*hash))
-                    .map(|hash| (*hash, gone)),
-            )
-            .collect();
-        let mut entries = Vec::new();
-        for (hash, funds) in proven {
-            match self.apply_proven(&hash, funds) {
-                ProvenStateOutcome::Applied(slot) => {
-                    entries.push(self.entry(wallet_id, slot, hash, Some(funds)));
-                }
-                ProvenStateOutcome::StaleButMarkedUsed(slot) => {
-                    entries.push(self.entry(wallet_id, slot, hash, None));
-                }
-                ProvenStateOutcome::NotOwned
-                | ProvenStateOutcome::Stale
-                | ProvenStateOutcome::Unchanged => {}
-            }
-        }
-        // What the pass saw on the way, for the addresses whose last state did not say it.
-        for hash in seen_used {
-            let Some(slot) = self.slot_of(hash) else {
-                continue;
-            };
-            if self.mark_used(slot, *hash) {
-                match entries.iter_mut().find(|entry| entry.hash == *hash) {
-                    Some(entry) => entry.used = true,
-                    None => entries.push(self.entry(wallet_id, slot, *hash, None)),
-                }
-            }
-        }
-        entries
-    }
-
-    /// Forgets every proven state and keeps the addresses and their used markers, so the next
-    /// sync scans the address tree for all of them again.
-    pub(crate) fn clear_funds(&mut self) {
-        for addresses in self.branches.values_mut() {
-            addresses.funds.clear();
-        }
-    }
-
     /// Every address of the book as a changeset entry of `wallet_id`, with its proven state
     /// and its used marker.
     pub(crate) fn entries(&self, wallet_id: WalletId) -> Vec<P2pqkhAddressEntry> {
@@ -679,10 +604,6 @@ mod tests {
                 .expect("a new slot"));
         }
         book
-    }
-
-    fn none() -> BTreeSet<P2pqkhAddressHash> {
-        BTreeSet::new()
     }
 
     #[test]
@@ -777,9 +698,8 @@ mod tests {
 
     /// An address that was paid and then emptied looks, in its proven state, like one that
     /// was never paid: its balance is zero, and so is its nonce once it is gone from
-    /// Platform's state or when the state came from a stream of balance changes, which
-    /// carries no nonce. The marker remembers, so the address is not offered again and the
-    /// gap past it stays derived, also after the proven states are forgotten.
+    /// Platform's state. The marker remembers, so the address is not offered again and the
+    /// gap past it stays derived.
     #[test]
     fn should_remember_that_an_emptied_address_was_used() {
         let mut book = book_of(20);
@@ -797,14 +717,6 @@ mod tests {
         assert!(emptied.is_used());
         assert_eq!(book.missing_indexes(branch()), (20..25).collect::<Vec<_>>());
 
-        book.clear_funds();
-        let forgotten = book
-            .records()
-            .find(|record| record.hash == hash(4))
-            .expect("the address");
-        assert_eq!(forgotten.balance(), None);
-        assert!(forgotten.is_used());
-        assert_eq!(book.missing_indexes(branch()), (20..25).collect::<Vec<_>>());
         for index in 0..4 {
             book.apply_proven(&hash(index), funds(1, 0, 12));
         }
@@ -949,103 +861,6 @@ mod tests {
     }
 
     #[test]
-    fn should_record_what_a_sync_pass_proved() {
-        let mut book = book_of(4);
-        let found = BTreeMap::from([(hash(0), funds(50, 0, 100)), (hash(1), funds(9, 1, 104))]);
-        // Address 1 was absent at the scan and credited since: what was found stands.
-        let absent = BTreeSet::from([hash(1), hash(2), hash(7)]);
-
-        let entries = book.apply_sync(WALLET, &found, &absent, &none(), 100);
-        assert_eq!(entries.len(), 3);
-        assert!(entries.iter().all(|entry| entry.wallet_id == WALLET));
-        assert_eq!(
-            entries.iter().map(|entry| entry.used).collect::<Vec<_>>(),
-            vec![true, true, false],
-            "an entry carries the used marker"
-        );
-        assert_eq!(book.funds_of(&hash(0)), Some(funds(50, 0, 100)));
-        assert_eq!(book.funds_of(&hash(1)), Some(funds(9, 1, 104)));
-        assert_eq!(book.funds_of(&hash(2)), Some(funds(0, 0, 100)));
-        // Address 3 was in neither set: no proof spoke for it.
-        assert_eq!(book.funds_of(&hash(3)), None);
-        assert!(book.has_unproven());
-
-        // The same pass again changes nothing.
-        assert!(book
-            .apply_sync(WALLET, &found, &absent, &none(), 100)
-            .is_empty());
-        // An absence proven before a later credit does not zero it.
-        let entries = book.apply_sync(
-            WALLET,
-            &BTreeMap::new(),
-            &BTreeSet::from([hash(1)]),
-            &none(),
-            102,
-        );
-        assert!(entries.is_empty());
-        assert_eq!(book.funds_of(&hash(1)), Some(funds(9, 1, 104)));
-        // An absence proven after it does.
-        let entries = book.apply_sync(
-            WALLET,
-            &BTreeMap::new(),
-            &BTreeSet::from([hash(1)]),
-            &none(),
-            110,
-        );
-        assert_eq!(entries.len(), 1);
-        assert_eq!(book.funds_of(&hash(1)), Some(funds(0, 0, 110)));
-    }
-
-    /// The scan of a pass found an address funded, and a balance change later in the same pass
-    /// emptied it. A stream of balance changes carries no nonce, so the address ends the pass
-    /// at zero with the nonce the scan read, which says nothing of its use. What the pass saw
-    /// on the way marks it used.
-    #[test]
-    fn should_mark_an_address_used_that_a_pass_saw_funded_and_then_emptied() {
-        let mut book = book_of(3);
-        let found = BTreeMap::from([(hash(0), funds(0, 0, 105)), (hash(1), funds(7, 0, 100))]);
-        // Address 0 was seen holding credits; address 2 too, though the pass has no last
-        // state for it (it is stale against what the book holds).
-        book.apply_proven(&hash(2), funds(0, 0, 200));
-        let seen_used = BTreeSet::from([hash(0), hash(1), hash(2), hash(9)]);
-
-        let entries = book.apply_sync(WALLET, &found, &none(), &seen_used, 100);
-
-        let by_hash = |h: u8| {
-            entries
-                .iter()
-                .find(|entry| entry.hash == hash(h))
-                .expect("an entry")
-        };
-        assert_eq!(entries.len(), 3);
-        assert_eq!(by_hash(0).funds, Some(funds(0, 0, 105)));
-        assert!(by_hash(0).used);
-        assert!(by_hash(1).used);
-        // The marker alone, for the address whose state the pass did not change.
-        assert_eq!(by_hash(2).funds, None);
-        assert!(by_hash(2).used);
-        assert!(book.records().all(|record| record.is_used()));
-        assert_eq!(book.first_unused(branch()), None);
-        // Seen again, nothing is recorded again.
-        assert!(book
-            .apply_sync(WALLET, &found, &none(), &seen_used, 100)
-            .is_empty());
-    }
-
-    #[test]
-    fn should_forget_proven_states_and_keep_the_addresses() {
-        let mut book = book_of(2);
-        book.apply_proven(&hash(0), funds(5, 0, 1));
-        book.apply_proven(&hash(1), funds(0, 0, 1));
-        assert!(!book.has_unproven());
-        book.clear_funds();
-        assert_eq!(book.len(), 2);
-        assert!(book.has_unproven());
-        assert_eq!(book.balance().proven, 0);
-        assert_eq!(book.balance().unproven_addresses, 2);
-    }
-
-    #[test]
     fn should_restore_a_stored_book_into_a_derived_one() {
         let mut stored = book_of(3);
         stored.apply_proven(&hash(1), funds(25, 0, 9));
@@ -1061,8 +876,8 @@ mod tests {
         assert!(book.entries(WALLET)[1].used);
     }
 
-    /// A stored snapshot can be older than what a running wallet holds: the wallet synced or
-    /// spent after the snapshot was written. Reading it in must not roll a balance back.
+    /// A stored snapshot can be older than what a running wallet holds: the wallet was paid
+    /// or spent after the snapshot was written. Reading it in must not roll a balance back.
     #[test]
     fn should_not_roll_a_proven_state_back_when_an_older_snapshot_is_restored() {
         let mut book = book_of(2);

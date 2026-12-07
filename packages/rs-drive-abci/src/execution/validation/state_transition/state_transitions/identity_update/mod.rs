@@ -4975,12 +4975,26 @@ mod tests {
         use crate::platform_types::platform::PlatformRef;
         use crate::rpc::core::MockCoreRPCLike;
         use crate::test::helpers::setup::TempPlatform;
+        use dapi_grpc::platform::v0::get_identity_by_public_key_hash_request::GetIdentityByPublicKeyHashRequestV0;
+        use dapi_grpc::platform::v0::get_identity_by_public_key_hash_response::{
+            get_identity_by_public_key_hash_response_v0, GetIdentityByPublicKeyHashResponseV0,
+        };
+        use dapi_grpc::platform::v0::get_identity_request::GetIdentityRequestV0;
+        use dapi_grpc::platform::v0::get_identity_response::{
+            get_identity_response_v0, GetIdentityResponseV0,
+        };
+        use dapi_grpc::platform::v0::{
+            get_identity_by_public_key_hash_request, get_identity_by_public_key_hash_response,
+            get_identity_request, get_identity_response, GetIdentityByPublicKeyHashRequest,
+            GetIdentityByPublicKeyHashResponse, GetIdentityRequest, GetIdentityResponse,
+        };
         use dpp::consensus::basic::BasicError;
         use dpp::consensus::signature::SignatureError;
         use dpp::consensus::state::state_error::StateError;
         use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
         use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
         use dpp::identity::{Identity, IdentityPublicKey, IdentityV0, KeyID};
+        use dpp::serialization::PlatformDeserializableUntrusted;
         use dpp::util::ml_kem;
         use simple_signer::signer::SimpleSigner;
         use std::collections::BTreeMap;
@@ -5089,12 +5103,23 @@ mod tests {
             keys: Vec<IdentityPublicKeyInCreationV0>,
             signed_as: Option<(KeyID, Vec<u8>)>,
         ) -> StateTransition {
+            update_disabling(owner, revision, keys, vec![], signed_as).await
+        }
+
+        /// `update`, also disabling the keys `disabled` names.
+        async fn update_disabling(
+            owner: &Owner,
+            revision: u64,
+            keys: Vec<IdentityPublicKeyInCreationV0>,
+            disabled: Vec<KeyID>,
+            signed_as: Option<(KeyID, Vec<u8>)>,
+        ) -> StateTransition {
             let update_transition: IdentityUpdateTransition = IdentityUpdateTransitionV0 {
                 identity_id: owner.identity.id(),
                 revision,
                 nonce: revision,
                 add_public_keys: keys.into_iter().map(Into::into).collect(),
-                disable_public_keys: vec![],
+                disable_public_keys: disabled,
                 user_fee_increase: 0,
                 signature_public_key_id: signed_as
                     .as_ref()
@@ -5293,6 +5318,59 @@ mod tests {
                         "{key_type}/{purpose:?}"
                     );
                 }
+            }
+        }
+
+        /// An added ML-KEM key is found by a hash the node computes from its 1,184 or 1,568
+        /// bytes, and the update that adds it pays for that hash: 101,000 and 131,000 credits
+        /// of processing more than with the method that writes the key's reference set back to
+        /// its generation 0, which built the hash operation and left it out of what it
+        /// returned. Storage costs the same.
+        #[tokio::test]
+        async fn should_charge_an_update_for_hashing_the_ml_kem_key_it_adds() {
+            let platform_version = PlatformVersion::latest();
+            let mut generation_0 = platform_version.clone();
+            generation_0
+                .drive
+                .methods
+                .identity
+                .keys
+                .insert_key_hash_identity_reference
+                .insert_reference_to_non_unique_key = 0;
+
+            for (key_type, hash_price) in [
+                (KeyType::ML_KEM_768, 101_000),
+                (KeyType::ML_KEM_1024, 131_000),
+            ] {
+                let mut fees = vec![];
+                for version in [&generation_0, platform_version] {
+                    let platform = new_platform(version);
+                    let owner = owner(&platform, 768, vec![], version);
+                    let transition = update(
+                        &owner,
+                        1,
+                        vec![key_to_add(
+                            ADDED_KEY_ID,
+                            key_type,
+                            Purpose::ENCRYPTION,
+                            encapsulation_key(key_type),
+                        )],
+                        None,
+                    )
+                    .await;
+                    let StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } =
+                        process_block(&platform, &transition, version)
+                    else {
+                        panic!("{key_type}: expected the update to be executed");
+                    };
+                    fees.push(fee_result);
+                }
+                assert_eq!(
+                    fees[1].processing_fee,
+                    fees[0].processing_fee + hash_price,
+                    "{key_type}"
+                );
+                assert_eq!(fees[1].storage_fee, fees[0].storage_fee, "{key_type}");
             }
         }
 
@@ -5879,6 +5957,138 @@ mod tests {
                 stored_identity(&platform, &owner, platform_version),
                 identity_before
             );
+        }
+
+        /// Drive stores the keys of an identity one by one, an update adds at most six, and a
+        /// disabled key stays in the identity, so successive updates grow an identity past any
+        /// one transition. The unproved identity queries send the identity whole, and a client
+        /// reads back what they send: here 18 ML_KEM_1024 keys, 28,224 bytes of key data, six
+        /// of them disabled, where the decoder of a whole identity used to stop at 15,000 bytes.
+        #[tokio::test]
+        async fn should_read_back_a_whole_identity_after_successive_updates_add_large_keys() {
+            const KEYS_PER_UPDATE: KeyID = 6;
+            const UPDATES: u64 = 3;
+
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, 1024, vec![], platform_version);
+            let key_type = KeyType::ML_KEM_1024;
+            let parameter_set = key_type
+                .ml_kem_parameter_set()
+                .expect("expected an ML-KEM key type");
+
+            for revision in 1..=UPDATES {
+                let first_key_id = (revision as KeyID - 1) * KEYS_PER_UPDATE + 1;
+                let keys = (first_key_id..first_key_id + KEYS_PER_UPDATE)
+                    .map(|key_id| {
+                        key_to_add(
+                            key_id,
+                            key_type,
+                            Purpose::ENCRYPTION,
+                            ml_kem::encapsulation_key_from_seed(
+                                parameter_set,
+                                &[key_id as u8; ml_kem::SEED_SIZE],
+                            ),
+                        )
+                    })
+                    .collect();
+                // The second update disables the keys the first one added.
+                let disabled = if revision == 2 {
+                    (1..=KEYS_PER_UPDATE).collect()
+                } else {
+                    vec![]
+                };
+                let transition = update_disabling(&owner, revision, keys, disabled, None).await;
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert!(errors.is_empty(), "update {revision}: {errors:?}");
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::SuccessfulExecution { .. },
+                    "update {revision}"
+                );
+            }
+
+            let stored = stored_identity(&platform, &owner, platform_version);
+            assert_eq!(stored.revision(), UPDATES);
+            assert_eq!(
+                stored.public_keys().len(),
+                1 + (UPDATES as usize) * (KEYS_PER_UPDATE as usize)
+            );
+            assert_eq!(
+                stored
+                    .public_keys()
+                    .values()
+                    .filter(|key| key.disabled_at().is_some())
+                    .count(),
+                KEYS_PER_UPDATE as usize
+            );
+
+            let platform_state = platform.state.load();
+            let by_id = platform
+                .query_identity(
+                    GetIdentityRequest {
+                        version: Some(get_identity_request::Version::V0(GetIdentityRequestV0 {
+                            id: owner.identity.id().to_vec(),
+                            prove: false,
+                        })),
+                    },
+                    &platform_state,
+                    platform_version,
+                )
+                .expect("expected to query the identity");
+            assert!(by_id.errors.is_empty(), "{:?}", by_id.errors);
+            let Some(GetIdentityResponse {
+                version:
+                    Some(get_identity_response::Version::V0(GetIdentityResponseV0 {
+                        result: Some(get_identity_response_v0::Result::Identity(by_id)),
+                        ..
+                    })),
+            }) = by_id.data
+            else {
+                panic!("expected the identity by its id");
+            };
+
+            let master_key_hash = owner
+                .master_key
+                .public_key_hash()
+                .expect("expected the master key's hash");
+            let by_key_hash = platform
+                .query_identity_by_public_key_hash(
+                    GetIdentityByPublicKeyHashRequest {
+                        version: Some(get_identity_by_public_key_hash_request::Version::V0(
+                            GetIdentityByPublicKeyHashRequestV0 {
+                                public_key_hash: master_key_hash.to_vec(),
+                                prove: false,
+                            },
+                        )),
+                    },
+                    &platform_state,
+                    platform_version,
+                )
+                .expect("expected to query the identity by its key hash");
+            assert!(by_key_hash.errors.is_empty(), "{:?}", by_key_hash.errors);
+            let Some(GetIdentityByPublicKeyHashResponse {
+                version:
+                    Some(get_identity_by_public_key_hash_response::Version::V0(
+                        GetIdentityByPublicKeyHashResponseV0 {
+                            result:
+                                Some(get_identity_by_public_key_hash_response_v0::Result::Identity(
+                                    by_key_hash,
+                                )),
+                            ..
+                        },
+                    )),
+            }) = by_key_hash.data
+            else {
+                panic!("expected the identity by its key hash");
+            };
+
+            for (query, bytes) in [("by id", by_id), ("by key hash", by_key_hash)] {
+                assert!(bytes.len() > 28_224, "{query}: {} bytes", bytes.len());
+                let identity = Identity::deserialize_from_bytes_untrusted(&bytes)
+                    .unwrap_or_else(|error| panic!("{query}, {} bytes: {error}", bytes.len()));
+                assert_eq!(identity, stored, "{query}");
+            }
         }
     }
 

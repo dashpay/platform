@@ -674,14 +674,14 @@ number for it) and the index, every one a hardened level of the path
 32-byte hash.
 
 No extended public key derives such an address, so a stored wallet cannot
-derive one by itself: the row is what lets it show the address and sync its
-balance, and it is kept when the address holds nothing.
+derive one by itself: the row is what lets it show the address and record
+its balance, and it is kept when the address holds nothing.
 
 `balance`, `nonce` and `as_of_height` are what Platform is proven to hold
 for the address, with the same height pin as `platform_addresses`. All
 three are NULL until a proof has spoken for the address; a CHECK keeps them
-NULL together. That tells an address no sync has reached, which only a scan
-of the address tree finds, from one proven to hold nothing. A write without
+NULL together. That tells an address no proof has spoken for from one
+proven to hold nothing. A write without
 a proven state leaves a stored one as it is.
 
 `used` (0 or 1) says the address is known to have held credits at some time.

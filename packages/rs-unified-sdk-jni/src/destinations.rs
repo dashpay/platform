@@ -128,6 +128,17 @@ pub(crate) fn parse_destination_funding_rows(
     Ok(rows)
 }
 
+/// Parse an address BLOB: the destination rows without credits. Layout
+/// (big-endian): `u32 rowCount` then per row `u8 addressLen,
+/// u8[addressLen] address`, the address in storage form. Bytes after the
+/// last row are ignored.
+pub(crate) fn parse_address_rows(bytes: &[u8], field: &str) -> Result<Vec<Vec<u8>>, String> {
+    let mut cursor = Cursor { bytes, field };
+    // The fewest bytes an address row takes is its length byte.
+    let count = cursor.row_count(1)?;
+    (0..count).map(|row| cursor.address(row)).collect()
+}
+
 /// Read a Java `byte[]` and parse it with `parse`; throws and returns `None`
 /// on a null array or a malformed BLOB.
 pub(crate) fn decode_rows<T>(

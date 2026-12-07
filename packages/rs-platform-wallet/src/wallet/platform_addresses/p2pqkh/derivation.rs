@@ -184,6 +184,8 @@ pub fn seed_derives_platform_payment_account(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::{Mnemonic, Wallet};
 
@@ -230,7 +232,7 @@ mod tests {
         for key_type in [
             KeyType::ECDSA_SECP256K1,
             KeyType::ML_DSA_65_HASH256,
-            KeyType::ML_DSA_65_ECDSA_P384,
+            KeyType::ECDSA_P384,
         ] {
             let slot = P2pqkhAddressBranch::new(0, key_type).slot(0);
             assert!(
@@ -240,6 +242,24 @@ mod tests {
                 ),
                 "{key_type}"
             );
+        }
+    }
+
+    /// Every key type an address may use has its own branch of addresses, the composite
+    /// ML-DSA-65 with ECDSA P-384 key included.
+    #[test]
+    fn should_derive_an_address_of_every_key_type_an_address_may_use() {
+        let mut hashes = BTreeSet::new();
+        for key_type in [
+            KeyType::ML_DSA_65,
+            KeyType::SLH_DSA_SHA2_128S,
+            KeyType::ML_DSA_65_ECDSA_P384,
+        ] {
+            let slot = P2pqkhAddressBranch::new(0, key_type).slot(0);
+            let key = derive_p2pqkh_address_key_from_seed(&seed(), Network::Testnet, slot)
+                .unwrap_or_else(|e| panic!("{key_type}: {e}"));
+            assert_eq!(key.public_key.key_type(), key_type);
+            assert!(hashes.insert(key.address_hash()), "{key_type}");
         }
     }
 

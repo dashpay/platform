@@ -34,6 +34,20 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The identity is not stored inside of drive, because of this, the serialization is mainly for
 /// transport, the serialization of the identity will include the version, so no passthrough or
 /// untagged is needed here
+///
+/// The limit is a decode budget: it bounds what decoding a whole identity may allocate. Encoding
+/// is not limited, so a node sends an identity of any size and the budget decides whether the
+/// client that asked for it reads it. Drive stores an identity's keys one by one, each read
+/// under the budget of one key (4,096 bytes on `IdentityPublicKey`), and a node assembles a
+/// whole identity from at most `IDENTITY_MAX_KEYS` (15,000) of them, so the budget of the whole
+/// identity is the two multiplied: 61,440,000 bytes. The decoder counts each key at the size of
+/// its fields in memory when that is more than its encoded bytes, which is also well inside
+/// the budget of one key.
+///
+/// It was 15,000 bytes, which an identity passed with about a hundred keys of any type, or
+/// with eight ML_DSA_65 keys (1,952 bytes each), ten ML_KEM_1024 keys (1,568) or thirteen
+/// ML_KEM_768 keys (1,184): the node answered and the client could not read the answer. No
+/// node decodes a whole identity, so the budget is no part of consensus.
 #[derive(Debug, Clone, PartialEq, From)]
 #[cfg_attr(
    feature = "serde-conversion",
@@ -51,7 +65,7 @@ use std::collections::{BTreeMap, BTreeSet};
         PlatformDeserializeUntrusted,
         PlatformSerialize
     ),
-    platform_serialize(limit = 15000, unversioned)
+    platform_serialize(limit = 61_440_000, unversioned)
 )]
 #[cfg_attr(feature = "value-conversion", derive(ValueConvertible))]
 pub enum Identity {
@@ -496,5 +510,143 @@ mod tests {
         let result =
             Identity::new_with_input_addresses_and_keys(&inputs, keys, LATEST_PLATFORM_VERSION);
         assert!(result.is_err());
+    }
+
+    #[cfg(feature = "identity-serialization")]
+    mod decode_budget {
+        use super::*;
+        use crate::identity::contract_bounds::ContractBounds;
+        use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+        use crate::identity::identity_public_key::v1::IdentityPublicKeyV1;
+        use crate::identity::{KeyID, IDENTITY_MAX_KEYS};
+        use crate::serialization::{
+            PlatformDeserializableTrusted, PlatformDeserializableUntrusted, PlatformSerializable,
+        };
+
+        /// The largest key of a key type: a version 1 key with the most data the type takes,
+        /// every limit set, bound to a document type of the longest name. It is the key
+        /// `should_decode_the_largest_key_of_every_key_type` reads back on its own.
+        fn largest_key(id: KeyID, key_type: KeyType) -> IdentityPublicKey {
+            let data_size = match key_type {
+                KeyType::ECDSA_SECP256K1 => 65,
+                _ => key_type.default_size(),
+            };
+            IdentityPublicKeyV1 {
+                id,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                contract_bounds: Some(ContractBounds::SingleContractDocumentType {
+                    id: Identifier::from([0xff; 32]),
+                    document_type_name: "n".repeat(64),
+                }),
+                key_type,
+                read_only: true,
+                data: BinaryData::new(vec![0xff; data_size]),
+                disabled_at: Some(u64::MAX),
+                total_budget: Some(u64::MAX),
+                expires_at: Some(u64::MAX),
+            }
+            .into()
+        }
+
+        fn identity_with_keys(keys: impl IntoIterator<Item = IdentityPublicKey>) -> Identity {
+            IdentityV0 {
+                id: Identifier::from([0xff; 32]),
+                public_keys: keys.into_iter().map(|key| (key.id(), key)).collect(),
+                balance: u64::MAX,
+                revision: u64::MAX,
+            }
+            .into()
+        }
+
+        /// What a node sends for an unproved identity is read back with the untrusted decoder;
+        /// the trusted one holds to the same budget.
+        fn assert_round_trips(identity: &Identity, case: &str) {
+            let bytes = identity
+                .serialize_to_bytes()
+                .expect("expected to serialize");
+            for decoded in [
+                Identity::deserialize_from_bytes_trusted(&bytes),
+                Identity::deserialize_from_bytes_untrusted(&bytes),
+            ] {
+                let decoded = decoded
+                    .unwrap_or_else(|error| panic!("{case}, {} bytes: {error}", bytes.len()));
+                assert_eq!(&decoded, identity, "{case}");
+            }
+        }
+
+        /// Ten ML_KEM_1024 keys are 15,680 bytes of key data and eight ML_DSA_65 keys 15,616:
+        /// each passed the old budget of 15,000 bytes, so the identity was encoded by the node
+        /// and then refused by the client that asked for it.
+        #[test]
+        fn should_decode_an_identity_whose_keys_take_more_than_15_000_bytes() {
+            for (key_type, count) in [
+                (KeyType::ML_KEM_1024, 10),
+                (KeyType::ML_DSA_65, 8),
+                (KeyType::ML_DSA_65_ECDSA_P384, 8),
+            ] {
+                let identity = identity_with_keys((0..count).map(|id| largest_key(id, key_type)));
+                assert_round_trips(&identity, &format!("{count} {key_type} keys"));
+            }
+        }
+
+        /// An identity holding 500 of the largest keys of each key type decodes, whatever the
+        /// type: the budget counts a key of little data at the size of its fields in memory,
+        /// which is more than its encoded bytes, so about a hundred keys of any type passed the
+        /// old budget of 15,000 bytes.
+        #[test]
+        fn should_decode_an_identity_of_many_keys_of_every_key_type() {
+            for key_type in KeyType::all_key_types() {
+                let identity = identity_with_keys((0..500).map(|id| largest_key(id, key_type)));
+                assert_round_trips(&identity, &format!("500 {key_type} keys"));
+            }
+        }
+
+        /// A node assembles a whole identity from at most `IDENTITY_MAX_KEYS` keys, each of
+        /// which it read from storage under the budget of one key. The budget of the whole
+        /// identity holds that many of the largest key there is.
+        #[test]
+        fn should_decode_an_identity_holding_the_most_keys_a_node_assembles() {
+            let largest_key_type = KeyType::all_key_types()
+                .into_iter()
+                .max_by_key(|key_type| key_type.default_size())
+                .expect("expected a key type");
+            let identity = identity_with_keys(
+                (0..KeyID::from(IDENTITY_MAX_KEYS)).map(|id| largest_key(id, largest_key_type)),
+            );
+            assert_round_trips(
+                &identity,
+                &format!("{IDENTITY_MAX_KEYS} {largest_key_type} keys"),
+            );
+        }
+
+        /// The budget still bounds the decoder: bytes that claim more keys than the budget
+        /// holds are refused when the count is read, before any key is.
+        #[test]
+        fn should_refuse_an_identity_that_claims_more_keys_than_the_budget_holds() {
+            let mut bytes = identity_with_keys([])
+                .serialize_to_bytes()
+                .expect("expected to serialize");
+            // The key count follows the version and the 32 bytes of the identifier. An empty
+            // identity encodes it as one byte; 0xfd announces a count in eight bytes.
+            let key_count_at = 33;
+            assert_eq!(bytes[key_count_at], 0, "the count of an empty identity");
+            bytes.splice(
+                key_count_at..=key_count_at,
+                [vec![0xfd], u64::MAX.to_be_bytes().to_vec()].concat(),
+            );
+            for decoded in [
+                Identity::deserialize_from_bytes_trusted(&bytes),
+                Identity::deserialize_from_bytes_untrusted(&bytes),
+            ] {
+                assert!(
+                    matches!(
+                        decoded,
+                        Err(ProtocolError::MaxEncodedBytesReachedError { .. })
+                    ),
+                    "{decoded:?}"
+                );
+            }
+        }
     }
 }
