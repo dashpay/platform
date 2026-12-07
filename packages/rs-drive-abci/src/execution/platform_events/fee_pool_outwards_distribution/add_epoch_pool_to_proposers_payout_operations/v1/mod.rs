@@ -261,7 +261,7 @@ mod tests {
             count: u16,
             processing_fees: Credits,
         ) -> (TempPlatform<MockCoreRPCLike>, Vec<[u8; 32]>, DataContract) {
-            let platform_version = PlatformVersion::latest();
+            let platform_version = PlatformVersion::get(15).unwrap();
             let platform = TestPlatformBuilder::new()
                 .build_with_mock_rpc()
                 .set_initial_state_structure();
@@ -344,15 +344,79 @@ mod tests {
                     &id,
                     None,
                     Some(transaction),
-                    &PlatformVersion::latest().drive.grove_version,
+                    &PlatformVersion::get(15).unwrap().drive.grove_version,
                 )
                 .unwrap()
                 .expect("remove absent owner's balance");
         }
 
         #[test]
+        fn should_pay_the_full_epoch_reward_to_the_owner_from_protocol_version_16() {
+            let (platform, proposers, contract) = missing_proposer_fixture(1, 101);
+            let [owner] = proposers.as_slice() else {
+                panic!("expected one proposer");
+            };
+            let recipient = [7; 32];
+            for (platform_version, owner_reward, recipient_reward) in [
+                (PlatformVersion::get(15).unwrap(), 51, 50),
+                (PlatformVersion::latest(), 101, 0),
+            ] {
+                let transaction = platform.drive.grove.start_transaction();
+                create_test_identity(
+                    &platform.drive,
+                    recipient,
+                    Some(0),
+                    Some(&transaction),
+                    platform_version,
+                )
+                .unwrap();
+                insert_reward_share(
+                    &platform,
+                    &contract,
+                    *owner,
+                    recipient,
+                    5000,
+                    &transaction,
+                    platform_version,
+                );
+                let mut batch = vec![];
+                platform
+                    .add_distribute_fees_from_oldest_unpaid_epoch_pool_to_proposers_operations(
+                        2,
+                        None,
+                        None,
+                        0,
+                        &transaction,
+                        &mut batch,
+                        platform_version,
+                    )
+                    .unwrap();
+                platform
+                    .drive
+                    .apply_drive_operations(
+                        batch,
+                        true,
+                        &BlockInfo::default_with_epoch(Epoch::new(2).unwrap()),
+                        Some(&transaction),
+                        platform_version,
+                    )
+                    .unwrap();
+                for (identity, expected) in [(*owner, owner_reward), (recipient, recipient_reward)]
+                {
+                    assert_eq!(
+                        platform
+                            .drive
+                            .fetch_identity_balance(identity, Some(&transaction), platform_version)
+                            .unwrap(),
+                        Some(expected)
+                    );
+                }
+            }
+        }
+
+        #[test]
         fn should_finish_epoch_payout_with_missing_proposers_and_conserve_their_full_allocations() {
-            let platform_version = PlatformVersion::latest();
+            let platform_version = PlatformVersion::get(15).unwrap();
             for (count, missing, fees) in [
                 (1, vec![], 101),
                 (1, vec![0], 101),
@@ -491,7 +555,7 @@ mod tests {
 
         #[test]
         fn should_pay_valid_shares_and_repay_debt_even_when_the_proposers_have_no_balance() {
-            let platform_version = PlatformVersion::latest();
+            let platform_version = PlatformVersion::get(15).unwrap();
             for (percentage, expected_share_total, expected_return) in
                 [(5000, 32u64, 36), (15000, 66, 2), (0, 0, 68)]
             {
@@ -611,7 +675,7 @@ mod tests {
 
         #[test]
         fn should_propagate_corrupt_proposer_balance_reads_without_applying_distribution() {
-            let platform_version = PlatformVersion::latest();
+            let platform_version = PlatformVersion::get(15).unwrap();
             for balance in [Element::new_sum_item(-1), Element::new_item(vec![1])] {
                 let (platform, proposers, _) = missing_proposer_fixture(1, 101);
                 let transaction = platform.drive.grove.start_transaction();
@@ -671,7 +735,7 @@ mod tests {
 
         #[test]
         fn should_pay_a_zero_proposer_balance_created_in_the_distribution_transaction() {
-            let platform_version = PlatformVersion::latest();
+            let platform_version = PlatformVersion::get(15).unwrap();
             let (platform, proposers, _) = missing_proposer_fixture(1, 101);
             let removal = platform.drive.grove.start_transaction();
             remove_proposer_balance(&platform, proposers[0], &removal);

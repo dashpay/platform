@@ -356,7 +356,9 @@ fn changed_platform_ports(before: PlatformPorts, after: PlatformPorts) -> Platfo
     }
 }
 
-/// The old persisted state, without transient address or payout lists.
+/// The auxiliary codec keeps payout hashes alone and omits transient address
+/// and payout lists. A typed address change with the same hash is therefore
+/// clean for the auxiliary list, while the original diff reaches identities.
 fn legacy_stored_form(state: DMNState) -> DMNState {
     MasternodeStateV0::from(state).into()
 }

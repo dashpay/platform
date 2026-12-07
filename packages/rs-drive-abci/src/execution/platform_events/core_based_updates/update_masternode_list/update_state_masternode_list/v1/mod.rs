@@ -308,6 +308,7 @@ impl PlatformPorts {
 mod tests {
     use super::{in_stored_form, PlatformPorts};
     use crate::config::{PlatformConfig, PlatformTestConfig};
+    use crate::platform_types::masternode::payout_address::legacy_payout_address;
     use crate::platform_types::masternode::v0::MasternodeV0;
     use crate::platform_types::platform::Platform;
     use crate::platform_types::platform_state::PlatformState;
@@ -347,7 +348,7 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some([0u8; 20]),
                 voting_address: [0u8; 20],
-                payout_address: Some([0u8; 20]),
+                payout_address: Some(legacy_payout_address([0u8; 20])),
                 payouts: None,
                 pub_key_operator: vec![0u8; 48],
                 operator_payout_address: None,
@@ -772,7 +773,7 @@ mod tests {
         added.state.owner_address = Some([0x22; 20]);
         added.state.payout_address = None;
         added.state.payouts = Some(vec![DMNPayout {
-            address: [0x23; 20],
+            address: Some(legacy_payout_address([0x23; 20])),
             script: ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0x23; 20])),
             reward: 10000,
         }]);
@@ -1154,6 +1155,7 @@ mod tests {
 mod port_resolution_tests {
     use super::in_stored_form;
     use crate::config::PlatformConfig;
+    use crate::platform_types::masternode::payout_address::legacy_payout_address;
     use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
     use crate::platform_types::validator::v0::{NewValidatorIfMasternodeInState, ValidatorV0};
     use dpp::dashcore::hashes::Hash;
@@ -1181,7 +1183,7 @@ mod port_resolution_tests {
             revocation_reason: 0,
             owner_address: Some([0u8; 20]),
             voting_address: [0u8; 20],
-            payout_address: Some([0u8; 20]),
+            payout_address: Some(legacy_payout_address([0u8; 20])),
             payouts: None,
             pub_key_operator: vec![0u8; 48],
             operator_payout_address: None,

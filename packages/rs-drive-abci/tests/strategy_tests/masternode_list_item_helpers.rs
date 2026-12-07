@@ -1,9 +1,18 @@
 use crate::BlsPrivateKey;
 
+use dpp::dashcore::address::{NetworkUnchecked, Payload};
+use dpp::dashcore::{Address, Network, PubkeyHash};
 use dpp::dashcore_rpc::json::MasternodeListItem;
 use rand::prelude::IteratorRandom;
 use rand::rngs::StdRng;
 use rand::Rng;
+
+pub(super) fn legacy_payout_address(hash: [u8; 20]) -> Address<NetworkUnchecked> {
+    Address::new(
+        Network::Mainnet,
+        Payload::PubkeyHash(PubkeyHash::from_byte_array(hash)),
+    )
+}
 
 pub trait UpdateMasternodeListItem {
     fn random_keys_update(&mut self, num_fields_to_change: Option<usize>, rng: &mut StdRng);
@@ -33,7 +42,7 @@ impl UpdateMasternodeListItem for MasternodeListItem {
             match field_idx {
                 0 => self.state.owner_address = Some(rng.gen::<[u8; 20]>()),
                 1 => self.state.voting_address = rng.gen::<[u8; 20]>(),
-                2 => self.state.payout_address = Some(rng.gen::<[u8; 20]>()),
+                2 => self.state.payout_address = Some(legacy_payout_address(rng.gen::<[u8; 20]>())),
                 3 => {
                     let private_key_operator = BlsPrivateKey::random(&mut *rng);
                     let pub_key_operator = private_key_operator.public_key().to_bytes().to_vec();
@@ -41,7 +50,7 @@ impl UpdateMasternodeListItem for MasternodeListItem {
                 }
                 4 => {
                     if let Some(ref mut address) = self.state.operator_payout_address {
-                        *address = rng.gen::<[u8; 20]>();
+                        *address = legacy_payout_address(rng.gen::<[u8; 20]>());
                     }
                 }
                 5 => {
@@ -103,7 +112,7 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: rng.gen::<[u8; 20]>(),
-                payout_address: Some(rng.gen::<[u8; 20]>()),
+                payout_address: Some(legacy_payout_address(rng.gen::<[u8; 20]>())),
                 payouts: None,
                 pub_key_operator,
                 operator_payout_address: None,

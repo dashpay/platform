@@ -1,5 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::legacy_payout_hash;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::rpc::core::CoreRPCLike;
@@ -105,7 +106,7 @@ where
                 "create operator identity"
             );
 
-            if let Some(owner_identity) = owner_identity {
+            if let Some((owner_identity, _)) = owner_identity {
                 drive_operations.push(IdentityOperation(AddNewIdentity {
                     identity: owner_identity,
                     is_masternode_identity: true,
@@ -128,7 +129,11 @@ where
             // masternode identities.
             for update in updated_mns.iter() {
                 let (pro_tx_hash, state_diff) = update;
-                if let Some(new_withdrawal_address) = state_diff.payout_address {
+                if let Some(new_withdrawal_address) = state_diff
+                    .payout_address
+                    .as_ref()
+                    .and_then(legacy_payout_hash)
+                {
                     let owner_identifier: [u8; 32] = pro_tx_hash.to_byte_array();
                     self.update_owner_withdrawal_address(
                         owner_identifier,
@@ -163,7 +168,10 @@ where
                     self.update_operator_identity(
                         pro_tx_hash,
                         state_diff.pub_key_operator.as_ref(),
-                        state_diff.operator_payout_address,
+                        state_diff
+                            .operator_payout_address
+                            .as_ref()
+                            .map(|address| address.as_ref().and_then(legacy_payout_hash)),
                         state_diff.platform_node_id,
                         platform_state,
                         transaction,
@@ -208,13 +216,15 @@ where
         drive_operations: &mut Vec<DriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
+        // Before typed addresses, only the address hash was checked against this script.
         let authorized_address = match payouts {
-            [payout]
-                if payout.script
-                    == ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(payout.address)) =>
-            {
-                Some(payout.address)
-            }
+            [payout] => payout
+                .address
+                .as_ref()
+                .and_then(legacy_payout_hash)
+                .filter(|address| {
+                    payout.script == ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(*address))
+                }),
             _ => None,
         };
         let keys = self
@@ -297,6 +307,7 @@ mod payout_tests;
 #[cfg(test)]
 mod tests {
     use crate::config::PlatformConfig;
+    use crate::platform_types::masternode::payout_address::legacy_payout_address;
     use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
     use crate::test::helpers::setup::TestPlatformBuilder;
     use dpp::block::block_info::BlockInfo;
@@ -368,7 +379,7 @@ mod tests {
     #[test]
     fn should_add_the_voter_and_operator_identities_but_no_owner_identity_for_a_shared_masternode()
     {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).unwrap();
         let platform = TestPlatformBuilder::new()
             .build_with_mock_rpc()
             .set_genesis_state();
@@ -422,7 +433,7 @@ mod tests {
     /// of an owner identity.
     #[test]
     fn should_update_and_remove_a_shared_masternode_without_an_owner_identity() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).unwrap();
         let platform = TestPlatformBuilder::new()
             .build_with_mock_rpc()
             .set_genesis_state();

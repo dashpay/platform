@@ -170,6 +170,7 @@ impl<C> Platform<C> {
 #[cfg(test)]
 mod tests {
     use crate::config::{PlatformConfig, PlatformTestConfig};
+    use crate::platform_types::masternode::payout_address::legacy_payout_address;
     use crate::platform_types::platform::Platform;
     use crate::platform_types::platform_state::platform_state_for_saving::PlatformStateForSaving;
     use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
@@ -237,7 +238,7 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some([byte; 20]),
                 voting_address: [0u8; 20],
-                payout_address: Some([0u8; 20]),
+                payout_address: Some(legacy_payout_address([0u8; 20])),
                 payouts: None,
                 pub_key_operator: vec![0u8; 48],
                 operator_payout_address: None,

@@ -4,6 +4,9 @@
 use super::test::{empty_state_diff, masternode_with_operator_payout, operator_identity_keys};
 use crate::config::PlatformConfig;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::{
+    legacy_payout_address, legacy_payout_hash,
+};
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use crate::rpc::core::MockCoreRPCLike;
@@ -126,7 +129,8 @@ fn masternode_list_after_diffs_with_core_payouts(
             state.operator_payout_address = core_payouts
                 .iter()
                 .find(|(masternode, height, _)| masternode == pro_tx_hash && *height == core_height)
-                .and_then(|(_, _, payout)| *payout);
+                .and_then(|(_, _, payout)| *payout)
+                .map(legacy_payout_address);
             Ok(state)
         });
 
@@ -196,6 +200,8 @@ fn stored_operator_payout(
     state.full_masternode_list()[&masternode.pro_tx_hash]
         .state
         .operator_payout_address
+        .as_ref()
+        .and_then(legacy_payout_hash)
 }
 
 /// An operator payout Core reports in a diff reaches the stored list and the operator identity:
@@ -214,14 +220,14 @@ fn should_add_the_new_operator_payout_key_to_the_operator_identity() {
             (
                 changed.pro_tx_hash,
                 DMNStateDiff {
-                    operator_payout_address: Some(Some([0x81; 20])),
+                    operator_payout_address: Some(Some(legacy_payout_address([0x81; 20]))),
                     ..empty_state_diff()
                 },
             ),
             (
                 first_set.pro_tx_hash,
                 DMNStateDiff {
-                    operator_payout_address: Some(Some([0x82; 20])),
+                    operator_payout_address: Some(Some(legacy_payout_address([0x82; 20]))),
                     ..empty_state_diff()
                 },
             ),
@@ -267,7 +273,7 @@ fn should_not_give_a_new_operator_identity_the_previous_operators_payout_key() {
                 reset_and_set.pro_tx_hash,
                 DMNStateDiff {
                     pub_key_operator: Some(vec![0x74; 48]),
-                    operator_payout_address: Some(Some([0x84; 20])),
+                    operator_payout_address: Some(Some(legacy_payout_address([0x84; 20]))),
                     ..empty_state_diff()
                 },
             ),
@@ -288,7 +294,13 @@ fn should_not_give_a_new_operator_identity_the_previous_operators_payout_key() {
         assert_eq!(
             transfer_keys(&platform, masternode, &masternode.state.pub_key_operator),
             [(
-                masternode.state.operator_payout_address.unwrap().to_vec(),
+                masternode
+                    .state
+                    .operator_payout_address
+                    .as_ref()
+                    .and_then(legacy_payout_hash)
+                    .unwrap()
+                    .to_vec(),
                 false
             )],
             "the previous operator's identity of {}",
@@ -307,7 +319,7 @@ fn operator_key_change(
         masternode.pro_tx_hash,
         DMNStateDiff {
             pub_key_operator: Some(pub_key_operator.to_vec()),
-            operator_payout_address: payout.map(Some),
+            operator_payout_address: payout.map(|address| Some(legacy_payout_address(address))),
             ..empty_state_diff()
         },
     )
@@ -339,7 +351,7 @@ fn should_leave_the_payout_keys_of_an_identity_a_masternode_switches_back_to_unt
             vec![(
                 with_payout.pro_tx_hash,
                 DMNStateDiff {
-                    operator_payout_address: Some(Some([0xa6; 20])),
+                    operator_payout_address: Some(Some(legacy_payout_address([0xa6; 20]))),
                     ..empty_state_diff()
                 },
             )],
@@ -392,13 +404,13 @@ fn masternode_with_signable_operator_payout(id: u8) -> (MasternodeListItem, [u8;
     )
     .expect("expected a payout key");
     let mut masternode = masternode_with_operator_payout(id);
-    masternode.state.operator_payout_address = Some(
+    masternode.state.operator_payout_address = Some(legacy_payout_address(
         payout_key
             .data()
             .as_slice()
             .try_into()
             .expect("expected a 20-byte payout"),
-    );
+    ));
     (masternode, private_key)
 }
 
@@ -451,6 +463,8 @@ async fn assert_first_operator_withdraws_with_its_payout_key(
     let payout = masternode
         .state
         .operator_payout_address
+        .as_ref()
+        .and_then(legacy_payout_hash)
         .expect("expected the first operator's payout");
     let identity = platform
         .drive
@@ -542,7 +556,13 @@ async fn should_keep_a_returning_operators_payout_key_when_the_owner_switches_ba
     assert_eq!(
         transfer_keys(&platform, &masternode, &operator_a),
         [(
-            masternode.state.operator_payout_address.unwrap().to_vec(),
+            masternode
+                .state
+                .operator_payout_address
+                .as_ref()
+                .and_then(legacy_payout_hash)
+                .unwrap()
+                .to_vec(),
             false
         )]
     );
@@ -584,7 +604,13 @@ async fn should_keep_a_returning_operators_payout_key_when_the_owner_switches_ba
     assert_eq!(
         transfer_keys(&platform, &masternode, &operator_a),
         [(
-            masternode.state.operator_payout_address.unwrap().to_vec(),
+            masternode
+                .state
+                .operator_payout_address
+                .as_ref()
+                .and_then(legacy_payout_hash)
+                .unwrap()
+                .to_vec(),
             false
         )]
     );
@@ -604,7 +630,7 @@ fn should_not_halt_when_a_diff_re_sends_the_stored_operator_payout() {
         (
             masternode.pro_tx_hash,
             DMNStateDiff {
-                operator_payout_address: Some(Some([payout; 20])),
+                operator_payout_address: Some(Some(legacy_payout_address([payout; 20]))),
                 ..empty_state_diff()
             },
         )
@@ -720,6 +746,8 @@ fn should_add_an_operator_payout_or_node_id_key_that_repeats_another_keys_hash()
         masternode
             .state
             .operator_payout_address
+            .as_ref()
+            .and_then(legacy_payout_hash)
             .expect("expected an operator payout")
     };
     let operator_key_hash = ripemd160_sha256(&payout_is_operator_key_hash.state.pub_key_operator);
@@ -739,14 +767,18 @@ fn should_add_an_operator_payout_or_node_id_key_that_repeats_another_keys_hash()
                 entry(
                     &payout_is_node_id,
                     DMNStateDiff {
-                        operator_payout_address: Some(Some(node_id(&payout_is_node_id))),
+                        operator_payout_address: Some(Some(legacy_payout_address(node_id(
+                            &payout_is_node_id,
+                        )))),
                         ..empty_state_diff()
                     },
                 ),
                 entry(
                     &payout_is_operator_key_hash,
                     DMNStateDiff {
-                        operator_payout_address: Some(Some(operator_key_hash)),
+                        operator_payout_address: Some(Some(legacy_payout_address(
+                            operator_key_hash,
+                        ))),
                         ..empty_state_diff()
                     },
                 ),
@@ -770,7 +802,7 @@ fn should_add_an_operator_payout_or_node_id_key_that_repeats_another_keys_hash()
                     &payout_is_node_id,
                     DMNStateDiff {
                         platform_node_id: Some([0x7a; 20]),
-                        operator_payout_address: Some(Some([0x8a; 20])),
+                        operator_payout_address: Some(Some(legacy_payout_address([0x8a; 20]))),
                         ..empty_state_diff()
                     },
                 ),
@@ -785,7 +817,7 @@ fn should_add_an_operator_payout_or_node_id_key_that_repeats_another_keys_hash()
             vec![entry(
                 &payout_was_node_id,
                 DMNStateDiff {
-                    operator_payout_address: Some(Some(earlier_node_id)),
+                    operator_payout_address: Some(Some(legacy_payout_address(earlier_node_id))),
                     ..empty_state_diff()
                 },
             )],
@@ -872,7 +904,7 @@ fn should_create_a_new_operator_identity_whose_payout_equals_the_platform_node_i
             masternode.pro_tx_hash,
             DMNStateDiff {
                 pub_key_operator: Some(vec![0x7d; 48]),
-                operator_payout_address: Some(Some(node_id)),
+                operator_payout_address: Some(Some(legacy_payout_address(node_id))),
                 ..empty_state_diff()
             },
         )]],
@@ -928,7 +960,8 @@ fn should_take_the_payout_core_reports_for_an_operator_key_change_printed_withou
             masternode.pro_tx_hash,
             DMNStateDiff {
                 pub_key_operator: Some(vec![key; 48]),
-                operator_payout_address: payout.map(|payout| Some([payout; 20])),
+                operator_payout_address: payout
+                    .map(|payout| Some(legacy_payout_address([payout; 20]))),
                 ..empty_state_diff()
             },
         )

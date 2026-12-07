@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 mod v0;
 mod v1;
+mod v2;
 
 impl<C> Platform<C>
 where
@@ -54,9 +55,17 @@ where
                 transaction,
                 platform_version,
             ),
+            2 => self.update_masternode_identities_v2(
+                masternode_diff,
+                removed_masternodes,
+                block_info,
+                platform_state,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "update_masternode_identities".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -66,6 +75,7 @@ where
 #[cfg(test)]
 mod tests {
     use crate::config::PlatformConfig;
+    use crate::platform_types::masternode::payout_address::legacy_payout_address;
     use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
     use crate::test::helpers::setup::TestPlatformBuilder;
     use dpp::block::block_info::BlockInfo;
@@ -117,7 +127,7 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some(owner_address),
                 voting_address: [0x56; 20],
-                payout_address: Some(payout_address),
+                payout_address: Some(legacy_payout_address(payout_address)),
                 payouts: None,
                 pub_key_operator: vec![0x57; 48],
                 operator_payout_address: None,
@@ -205,7 +215,7 @@ mod tests {
         );
 
         let payout = |address: [u8; 20], reward: u16| DMNPayout {
-            address,
+            address: Some(legacy_payout_address(address)),
             script: ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(address)),
             reward,
         };
@@ -231,7 +241,7 @@ mod tests {
 
         // The same processing does rotate the TRANSFER key on a payout address change.
         apply_update(DMNStateDiff {
-            payout_address: Some([0x5a; 20]),
+            payout_address: Some(legacy_payout_address([0x5a; 20])),
             ..empty_state_diff()
         });
         assert_eq!(

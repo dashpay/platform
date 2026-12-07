@@ -136,7 +136,12 @@ where
         }
 
         if previous_protocol_version < 16 && platform_version.protocol_version >= 16 {
-            self.transition_to_version_16(block_info, transaction, platform_version)?;
+            self.transition_to_version_16(
+                block_platform_state,
+                block_info,
+                transaction,
+                platform_version,
+            )?;
         }
 
         Ok(())
@@ -1020,6 +1025,7 @@ where
     /// withdrawals contract and rewrites stored contracts as typed definitions.
     fn transition_to_version_16(
         &self,
+        block_platform_state: &PlatformState,
         block_info: &BlockInfo,
         transaction: &Transaction,
         platform_version: &PlatformVersion,
@@ -1087,6 +1093,13 @@ where
         self.drive
             .rewrite_contracts_as_definitions(transaction, platform_version)?;
 
+        self.reconcile_owner_payouts_with_core(
+            block_platform_state,
+            block_info,
+            transaction,
+            platform_version,
+        )?;
+
         Ok(())
     }
 }
@@ -1094,6 +1107,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform_types::masternode::payout_address::legacy_payout_address;
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::TestPlatformBuilder;
     use dpp::block::block_info::BlockInfo;
@@ -1329,7 +1343,7 @@ mod tests {
                     revocation_reason: 0,
                     owner_address,
                     voting_address: [0x43; 20],
-                    payout_address: owner_address.map(|_| [0x44; 20]),
+                    payout_address: owner_address.map(|_| legacy_payout_address([0x44; 20])),
                     payouts: None,
                     pub_key_operator: vec![0x45; 48],
                     operator_payout_address: None,
@@ -5074,7 +5088,12 @@ mod tests {
 
         assert_eq!(contract_version(previous), 2);
         platform
-            .transition_to_version_16(&BlockInfo::default(), &transaction, version)
+            .transition_to_version_16(
+                &platform.state.load(),
+                &BlockInfo::default(),
+                &transaction,
+                version,
+            )
             .unwrap();
         assert_eq!(contract_version(version), 3);
         assert_eq!(

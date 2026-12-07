@@ -81,6 +81,14 @@ pub enum PayoutError {
 }
 
 impl PayoutPolicy {
+    /// Makes the full reward payable to a single script.
+    pub fn from_single_script(script: ScriptBuf) -> Result<Self, PayoutError> {
+        Self::new(vec![PayoutPolicyEntry {
+            script,
+            share_bps: TOTAL_SHARE_BPS,
+        }])
+    }
+
     /// Validates the exact scripts, shares and ordering constraints.
     pub fn new(entries: Vec<PayoutPolicyEntry>) -> Result<Self, PayoutError> {
         validate_scripts(entries.iter().map(|entry| entry.script.as_script()))?;

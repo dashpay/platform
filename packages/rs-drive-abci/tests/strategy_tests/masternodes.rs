@@ -1,3 +1,4 @@
+use super::masternode_list_item_helpers::legacy_payout_address;
 use crate::masternode_list_item_helpers::UpdateMasternodeListItem;
 use dpp::bls::SecretKey as BlsPrivateKey;
 use dpp::dashcore::hashes::Hash;
@@ -248,7 +249,10 @@ pub fn generate_test_masternodes(
                 revocation_reason: 0,
                 owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: generate_voting_address(rng, add_voting_keys_to_signer),
-                payout_address: Some(generate_payout_address(rng, add_payout_keys_to_signer)),
+                payout_address: Some(legacy_payout_address(generate_payout_address(
+                    rng,
+                    add_payout_keys_to_signer,
+                ))),
                 payouts: None,
                 pub_key_operator,
                 operator_payout_address: None,
@@ -382,7 +386,10 @@ pub fn generate_test_masternodes(
                 revocation_reason: 0,
                 owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: generate_voting_address(rng, add_voting_keys_to_signer),
-                payout_address: Some(generate_payout_address(rng, add_payout_keys_to_signer)),
+                payout_address: Some(legacy_payout_address(generate_payout_address(
+                    rng,
+                    add_payout_keys_to_signer,
+                ))),
                 payouts: None,
                 pub_key_operator,
                 operator_payout_address: None,

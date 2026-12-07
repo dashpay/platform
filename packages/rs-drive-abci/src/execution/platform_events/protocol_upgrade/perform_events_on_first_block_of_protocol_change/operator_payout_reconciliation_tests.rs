@@ -2,6 +2,11 @@
 //! Dash Core's masternode list, at the last committed chain locked core height.
 
 use crate::config::PlatformConfig;
+use crate::error::execution::ExecutionError;
+use crate::error::Error;
+use crate::platform_types::masternode::payout_address::{
+    legacy_payout_address, legacy_payout_hash,
+};
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use crate::rpc::core::MockCoreRPCLike;
@@ -11,12 +16,14 @@ use dpp::block::block_info::BlockInfo;
 use dpp::block::extended_block_info::v0::ExtendedBlockInfoV0;
 use dpp::block::extended_block_info::ExtendedBlockInfo;
 use dpp::dash_to_credits;
+use dpp::dashcore::address::{NetworkUnchecked, Payload};
 use dpp::dashcore::hashes::Hash;
-use dpp::dashcore::{ProTxHash, Txid};
+use dpp::dashcore::{Address, Network, ProTxHash, ScriptHash, Txid};
 use dpp::dashcore_rpc::dashcore_rpc_json::{
-    DMNState, DMNStateDiff, ExtendedQuorumListResult, MasternodeListDiff, MasternodeListItem,
-    MasternodeType,
+    DMNPayout, DMNState, DMNStateDiff, ExtendedQuorumListResult, MasternodeListDiff,
+    MasternodeListItem, MasternodeType,
 };
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::fee::Credits;
 use dpp::identifier::MasternodeIdentifiers;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -28,13 +35,15 @@ use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
     IdentityCreditWithdrawalTransitionMethodsV0, PreferredKeyPurposeForSigningWithdrawal,
 };
 use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
+use dpp::system_data_contracts::SystemDataContract;
 use dpp::version::{PlatformVersion, ProtocolVersion};
-use dpp::withdrawal::Pooling;
+use dpp::withdrawal::{payout_policy::PayoutPolicy, Pooling};
 use drive::grovedb::Transaction;
+use drive::util::batch::{DriveOperation, IdentityOperationType};
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use simple_signer::signer::SimpleSigner;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
@@ -63,10 +72,11 @@ fn masternode(id: u8, key: u8, operator_payout: Option<u8>) -> MasternodeListIte
             revocation_reason: 0,
             owner_address: Some([id ^ 0x10; 20]),
             voting_address: [id ^ 0x20; 20],
-            payout_address: Some([id ^ 0x30; 20]),
+            payout_address: Some(legacy_payout_address([id ^ 0x30; 20])),
             payouts: None,
             pub_key_operator: vec![key; 48],
-            operator_payout_address: operator_payout.map(|payout| [payout; 20]),
+            operator_payout_address: operator_payout
+                .map(|payout| legacy_payout_address([payout; 20])),
             platform_node_id: None,
             #[allow(deprecated)]
             legacy_platform_p2p_port: None,
@@ -79,6 +89,526 @@ fn masternode(id: u8, key: u8, operator_payout: Option<u8>) -> MasternodeListIte
 
 fn diff_entry(fields: serde_json::Value) -> DMNStateDiff {
     serde_json::from_value(fields).expect("expected a Core state diff")
+}
+
+fn p2sh_address(hash: [u8; 20]) -> Address<NetworkUnchecked> {
+    Address::new(
+        Network::Mainnet,
+        Payload::ScriptHash(ScriptHash::from_byte_array(hash)),
+    )
+}
+
+fn owner_payout(address: Address<NetworkUnchecked>, reward: u16) -> DMNPayout {
+    DMNPayout {
+        script: address.payload().script_pubkey(),
+        address: Some(address),
+        reward,
+    }
+}
+
+fn owner_transfer_keys(
+    platform: &TempPlatform<MockCoreRPCLike>,
+    owner: Identifier,
+    transaction: Option<&Transaction>,
+    platform_version: &PlatformVersion,
+) -> Vec<(u32, Vec<u8>, bool)> {
+    platform
+        .drive
+        .fetch_full_identity(owner.to_buffer(), transaction, platform_version)
+        .expect("fetch owner")
+        .expect("owner identity")
+        .public_keys()
+        .values()
+        .filter(|key| key.purpose() == Purpose::TRANSFER)
+        .map(|key| (key.id(), key.data().to_vec(), key.is_disabled()))
+        .collect()
+}
+
+#[test]
+fn should_enroll_owner_payouts_at_the_committed_height_before_the_activation_blocks_core_diff() {
+    let latest = PlatformVersion::latest();
+    for (previous, next_height) in [(14, UPGRADE_AT), (15, COMMITTED_AT), (15, UPGRADE_AT)] {
+        let mut sole_p2sh = masternode(0x61, 0x61, Some(0x61));
+        sole_p2sh.state.payout_address = Some(p2sh_address([0x65; 20]));
+        sole_p2sh.state.pose_ban_height = Some(LISTED_AT);
+        let mut changing = masternode(0x62, 0x62, None);
+        changing.node_type = MasternodeType::Evo;
+        changing.state.payout_address = None;
+        changing.state.payouts = Some(vec![owner_payout(
+            legacy_payout_address([0x66; 20]),
+            10_000,
+        )]);
+        let mut shared = masternode(0x63, 0x63, None);
+        shared.collateral_address = None;
+        shared.state.owner_address = None;
+        shared.state.payout_address = None;
+        shared.state.payouts = Some(vec![]);
+        let listed = vec![sole_p2sh.clone(), changing.clone(), shared.clone()];
+        let mut at_committed = listed.clone();
+        at_committed[0].state.operator_payout_address = Some(legacy_payout_address([0x67; 20]));
+        let shares = vec![
+            owner_payout(legacy_payout_address([0x66; 20]), 4_000),
+            owner_payout(p2sh_address([0x68; 20]), 6_000),
+        ];
+        let upgrade_diff = MasternodeListDiff {
+            base_height: COMMITTED_AT,
+            block_height: UPGRADE_AT,
+            added_mns: vec![],
+            removed_mns: vec![sole_p2sh.pro_tx_hash],
+            updated_mns: vec![
+                (
+                    changing.pro_tx_hash,
+                    diff_entry(serde_json::json!({"payouts": shares})),
+                ),
+                (
+                    shared.pro_tx_hash,
+                    diff_entry(serde_json::json!({"payouts": []})),
+                ),
+            ],
+        };
+        let h0_diff = MasternodeListDiff {
+            base_height: LISTED_AT,
+            block_height: COMMITTED_AT,
+            added_mns: vec![],
+            removed_mns: vec![],
+            updated_mns: vec![],
+        };
+        let (platform, committed, calls) = platform_with_config_after_history(
+            PlatformConfig::default(),
+            previous,
+            listed,
+            vec![h0_diff],
+            at_committed,
+            upgrade_diff,
+        );
+        let p2sh_id = Identifier::from(sole_p2sh.pro_tx_hash.to_byte_array());
+        let changing_id = Identifier::from(changing.pro_tx_hash.to_byte_array());
+        let old = PlatformVersion::get(previous).unwrap();
+        assert_eq!(
+            owner_transfer_keys(&platform, p2sh_id, None, old),
+            [(0, vec![0x65; 20], false)]
+        );
+        platform
+            .drive
+            .apply_drive_operations(
+                vec![DriveOperation::IdentityOperation(
+                    IdentityOperationType::DisableIdentityKeys {
+                        identity_id: p2sh_id.to_buffer(),
+                        keys_ids: vec![1],
+                    },
+                )],
+                true,
+                &BlockInfo::default(),
+                None,
+                old,
+            )
+            .unwrap();
+        let committed_root = platform
+            .drive
+            .grove
+            .root_hash(None, &latest.drive.grove_version)
+            .unwrap()
+            .unwrap();
+        let mut candidate_roots = vec![];
+        for commit in [false, true] {
+            platform.drive.cache.data_contracts.clear_block_cache();
+            calls.lock().unwrap().clear();
+            let mut block_state = committed.clone();
+            block_state.set_current_protocol_version_in_consensus(latest.protocol_version);
+            block_state.set_next_epoch_protocol_version(latest.protocol_version);
+            let tx = platform.drive.grove.start_transaction();
+            let info = BlockInfo {
+                height: 3,
+                core_height: next_height,
+                ..Default::default()
+            };
+            platform
+                .perform_events_on_first_block_of_protocol_change(
+                    &committed,
+                    &mut block_state,
+                    &info,
+                    &tx,
+                    previous,
+                    latest,
+                )
+                .expect("payout backfill must activate");
+            let policy = |owner| {
+                platform
+                    .drive
+                    .fetch_masternode_payout_policy(&owner, Some(&tx), latest)
+                    .unwrap()
+            };
+            let p2sh_policy = policy(p2sh_id).expect("PoSe-banned owner must be enrolled");
+            assert_eq!(
+                p2sh_policy.entries()[0].script,
+                p2sh_address([0x65; 20]).payload().script_pubkey()
+            );
+            assert_eq!(
+                owner_transfer_keys(&platform, p2sh_id, Some(&tx), latest),
+                [(0, vec![0x65; 20], true)]
+            );
+            let old_policy = policy(changing_id).expect("Evo owner must be enrolled at H0");
+            assert_eq!(old_policy.entries().len(), 1);
+            assert!(policy(Identifier::from(shared.pro_tx_hash.to_byte_array())).is_none());
+            if previous == 14 {
+                // The prior rung ran under the new tables before the policy tree existed.
+                assert_eq!(
+                    transfer_keys(&platform, &tx, 0x61, 0x61),
+                    [(vec![0x61; 20], true), (vec![0x67; 20], false)]
+                );
+            }
+
+            let withdrawal_contract = platform
+                .drive
+                .fetch_contract(
+                    SystemDataContract::Withdrawals.id().to_buffer(),
+                    None,
+                    None,
+                    Some(&tx),
+                    latest,
+                )
+                .value
+                .unwrap()
+                .unwrap();
+            assert_eq!(withdrawal_contract.contract.version(), 3);
+            block_state.mark_saved();
+            platform
+                .update_core_info(
+                    Some(&committed),
+                    &mut block_state,
+                    next_height,
+                    false,
+                    &info,
+                    &tx,
+                    latest,
+                )
+                .unwrap();
+            let mut expected_calls = vec![(None, COMMITTED_AT); if previous == 14 { 2 } else { 1 }];
+            if next_height > COMMITTED_AT {
+                expected_calls.push((Some(COMMITTED_AT), UPGRADE_AT));
+                assert_eq!(policy(changing_id).unwrap().entries().len(), 2);
+                assert_eq!(
+                    owner_transfer_keys(&platform, changing_id, Some(&tx), latest),
+                    [(0, vec![0x66; 20], true)]
+                );
+                assert!(!block_state
+                    .masternode_changes
+                    .upserted
+                    .contains(&changing.pro_tx_hash));
+                assert!(!block_state
+                    .full_masternode_list()
+                    .contains_key(&sole_p2sh.pro_tx_hash));
+                assert_eq!(policy(p2sh_id), Some(p2sh_policy));
+            } else {
+                assert_eq!(policy(changing_id), Some(old_policy));
+                assert_eq!(
+                    owner_transfer_keys(&platform, changing_id, Some(&tx), latest),
+                    [(0, vec![0x66; 20], false)]
+                );
+            }
+            assert_eq!(*calls.lock().unwrap(), expected_calls);
+            assert_eq!(
+                platform
+                    .drive
+                    .grove
+                    .root_hash(None, &latest.drive.grove_version)
+                    .unwrap()
+                    .unwrap(),
+                committed_root
+            );
+            block_state.set_last_committed_block_info(Some(committed_block(3, next_height)));
+            platform
+                .store_platform_state(&block_state, Some(&tx), latest)
+                .unwrap();
+            candidate_roots.push(
+                platform
+                    .drive
+                    .grove
+                    .root_hash(Some(&tx), &latest.drive.grove_version)
+                    .unwrap()
+                    .unwrap(),
+            );
+            if commit {
+                platform
+                    .drive
+                    .grove
+                    .commit_transaction(tx)
+                    .unwrap()
+                    .unwrap();
+            }
+        }
+        assert_eq!(candidate_roots[0], candidate_roots[1]);
+        let config = platform.config.clone();
+        let TempPlatform { platform, tempdir } = platform;
+        drop(platform);
+        let reopened = TempPlatform::open_with_tempdir(tempdir, config);
+        assert_eq!(
+            reopened
+                .state
+                .load()
+                .current_protocol_version_in_consensus(),
+            latest.protocol_version
+        );
+        assert_eq!(
+            reopened
+                .drive
+                .grove
+                .root_hash(None, &latest.drive.grove_version)
+                .unwrap()
+                .unwrap(),
+            candidate_roots[1]
+        );
+        assert!(reopened
+            .drive
+            .fetch_masternode_payout_policy(&p2sh_id, None, latest)
+            .unwrap()
+            .is_some());
+    }
+}
+
+#[test]
+fn should_reject_an_incomplete_core_list_during_owner_payout_backfill() {
+    let previous = 15;
+    let latest = PlatformVersion::latest();
+    let listed = masternode(0x61, 0x61, None);
+    let replacement = masternode(0x62, 0x62, None);
+    let (platform, state, _) = platform_after_history(
+        previous,
+        vec![listed],
+        vec![MasternodeListDiff {
+            base_height: LISTED_AT,
+            block_height: COMMITTED_AT,
+            added_mns: vec![],
+            removed_mns: vec![],
+            updated_mns: vec![],
+        }],
+        vec![replacement],
+    );
+    let transaction = platform.drive.grove.start_transaction();
+    let result = platform.perform_events_on_first_block_of_protocol_change(
+        &state,
+        &mut state.clone(),
+        &BlockInfo::default(),
+        &transaction,
+        previous,
+        latest,
+    );
+    assert!(matches!(
+        result,
+        Err(Error::Execution(ExecutionError::CorruptedCachedState(_)))
+    ));
+}
+
+#[test]
+fn should_create_the_same_genesis_owner_and_policy_for_either_core_payout_representation() {
+    let version = PlatformVersion::latest();
+    let hash = [0x65; 20];
+    let mut legacy = masternode(0x61, 0x61, None);
+    // The canonical owner ID must follow the Core hash's byte order.
+    legacy.pro_tx_hash = ProTxHash::from_byte_array(std::array::from_fn(|i| i as u8));
+    legacy.state.payout_address = Some(legacy_payout_address(hash));
+    let owner = Identifier::from(legacy.pro_tx_hash.to_byte_array());
+    let mut list = legacy.clone();
+    list.state.payout_address = None;
+    list.state.payouts = Some(vec![owner_payout(legacy_payout_address(hash), 10_000)]);
+    let mut outcomes = vec![];
+    for masternode in [legacy, list] {
+        let (platform, _, _) = platform_after_history(
+            version.protocol_version,
+            vec![masternode.clone()],
+            vec![],
+            vec![masternode],
+        );
+        let contract = platform
+            .drive
+            .fetch_contract(
+                SystemDataContract::Withdrawals.id().to_buffer(),
+                None,
+                None,
+                None,
+                version,
+            )
+            .value
+            .unwrap()
+            .unwrap();
+        assert_eq!(contract.contract.version(), 3);
+        let identity = platform
+            .drive
+            .fetch_full_identity(owner.to_buffer(), None, version)
+            .unwrap()
+            .unwrap()
+            .serialize_to_bytes()
+            .unwrap();
+        let policy = platform
+            .drive
+            .fetch_masternode_payout_policy(&owner, None, version)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            owner_transfer_keys(&platform, owner, None, version),
+            [(0, hash.to_vec(), false)]
+        );
+        outcomes.push((identity, policy));
+    }
+    assert_eq!(outcomes[0], outcomes[1]);
+}
+
+#[test]
+fn should_reconcile_single_multi_and_same_hash_script_rotations_and_refuse_invalid_diffs() {
+    let version = PlatformVersion::latest();
+    let masternode = masternode(0x61, 0x61, None);
+    let hash = [0x61 ^ 0x30; 20];
+    let initial_payout = legacy_payout_address(hash);
+    let script_hash_payout = p2sh_address(hash);
+    let owner = Identifier::from(masternode.pro_tx_hash.to_byte_array());
+    let mut shared = masternode.clone();
+    shared.pro_tx_hash = ProTxHash::from_byte_array([0x62; 32]);
+    shared.state.owner_address = None;
+    shared.state.payouts = Some(vec![]);
+    let listed = vec![masternode.clone(), shared.clone()];
+    let (platform, state, _) =
+        platform_after_history(version.protocol_version, listed.clone(), vec![], listed);
+    let tx = platform.drive.grove.start_transaction();
+    let read = || {
+        platform
+            .drive
+            .fetch_masternode_payout_policy(&owner, Some(&tx), version)
+            .unwrap()
+            .unwrap()
+    };
+    let original = read();
+    let apply = |pro_tx_hash, fields| {
+        platform.update_masternode_identities(
+            MasternodeListDiff {
+                base_height: COMMITTED_AT,
+                block_height: UPGRADE_AT,
+                added_mns: vec![],
+                removed_mns: vec![],
+                updated_mns: vec![(pro_tx_hash, diff_entry(fields))],
+            },
+            &BTreeMap::new(),
+            &BlockInfo::default(),
+            Some(&state),
+            &tx,
+            version,
+        )
+    };
+    let serialized = |address: &Address<NetworkUnchecked>| address.assume_checked_ref().to_string();
+    let multi = vec![
+        owner_payout(initial_payout.clone(), 5000),
+        owner_payout(script_hash_payout.clone(), 5000),
+    ];
+    let active_key = || owner_transfer_keys(&platform, owner, Some(&tx), version);
+    apply(
+        masternode.pro_tx_hash,
+        serde_json::json!({"payoutAddress": serialized(&script_hash_payout)}),
+    )
+    .unwrap();
+    assert_eq!(active_key(), [(0, hash.to_vec(), true)]);
+    assert_eq!(
+        read(),
+        PayoutPolicy::from_single_script(script_hash_payout.payload().script_pubkey()).unwrap()
+    );
+    apply(
+        masternode.pro_tx_hash,
+        serde_json::json!({"payoutAddress": serialized(&initial_payout)}),
+    )
+    .unwrap();
+    assert_eq!(active_key(), [(0, hash.to_vec(), false)]);
+    apply(
+        masternode.pro_tx_hash,
+        serde_json::json!({"payouts": multi}),
+    )
+    .unwrap();
+    assert_eq!(active_key(), [(0, hash.to_vec(), true)]);
+    assert_eq!(read().entries().len(), 2);
+    apply(
+        masternode.pro_tx_hash,
+        serde_json::json!({"payoutAddress": serialized(&script_hash_payout)}),
+    )
+    .unwrap();
+    assert_eq!(active_key(), [(0, hash.to_vec(), true)]);
+    apply(
+        masternode.pro_tx_hash,
+        serde_json::json!({"payouts": [owner_payout(initial_payout.clone(), 10_000)]}),
+    )
+    .unwrap();
+    assert_eq!(active_key(), [(0, hash.to_vec(), false)]);
+    assert_eq!(read(), original);
+    for malformed in [
+        serde_json::json!({"payouts": []}),
+        serde_json::json!({"payoutAddress": serialized(&initial_payout), "payouts": multi}),
+        serde_json::json!({"payouts": [owner_payout(initial_payout.clone(), 9999)]}),
+        serde_json::json!({"payouts": [{"script": "51", "reward": 10000}]}),
+    ] {
+        apply(shared.pro_tx_hash, malformed.clone())
+            .expect("skip unexpected payouts for an ownerless node");
+        assert!(matches!(
+            apply(masternode.pro_tx_hash, malformed),
+            Err(Error::Execution(ExecutionError::DashCoreBadResponseError(
+                _
+            )))
+        ));
+        assert_eq!(read(), original);
+        assert_eq!(active_key(), [(0, hash.to_vec(), false)]);
+    }
+}
+
+#[test]
+fn should_leave_the_pv15_stored_list_clean_when_only_the_payout_script_type_changes() {
+    let previous = PlatformVersion::get(15).unwrap();
+    let masternode = masternode(0x61, 0x61, Some(0x61));
+    let hash = [0x61 ^ 0x30; 20];
+    let mut changed = masternode.state.clone();
+    changed.payout_address = Some(p2sh_address(hash));
+    changed.operator_payout_address = Some(p2sh_address([0x61; 20]));
+    let typed_diff = masternode
+        .state
+        .compare_to_newer_dmn_state(&changed)
+        .expect("Core preserves type changes");
+    assert!(typed_diff.payout_address.is_some());
+    assert!(typed_diff.operator_payout_address.is_some());
+    let (platform, state, _) = platform_with_config_after_history(
+        PlatformConfig::default(),
+        previous.protocol_version,
+        vec![masternode.clone()],
+        vec![],
+        vec![masternode.clone()],
+        MasternodeListDiff {
+            base_height: COMMITTED_AT,
+            block_height: UPGRADE_AT,
+            added_mns: vec![],
+            removed_mns: vec![],
+            updated_mns: vec![(masternode.pro_tx_hash, typed_diff)],
+        },
+    );
+    let mut block_state = state.clone();
+    let tx = platform.drive.grove.start_transaction();
+    platform
+        .update_core_info(
+            Some(&state),
+            &mut block_state,
+            UPGRADE_AT,
+            false,
+            &BlockInfo::default(),
+            &tx,
+            previous,
+        )
+        .unwrap();
+    assert!(block_state.masternode_changes.upserted.is_empty());
+    assert_eq!(
+        block_state.full_masternode_list(),
+        state.full_masternode_list()
+    );
+    assert_eq!(
+        owner_transfer_keys(
+            &platform,
+            Identifier::from(masternode.pro_tx_hash.to_byte_array()),
+            Some(&tx),
+            previous
+        ),
+        [(0, hash.to_vec(), false)]
+    );
 }
 
 /// The masternode list calls Platform made to Core, as (base height, height).
@@ -119,6 +649,7 @@ fn core_history() -> (
     at_committed[0].state.operator_payout_address = diff.updated_mns[0]
         .1
         .operator_payout_address
+        .clone()
         .expect("expected the diff to set the payout");
     at_committed[1].state.pub_key_operator = vec![0x72; 48];
     at_committed[1].state.operator_payout_address = None;
@@ -156,7 +687,7 @@ fn run_upgrade_events(
     previous: ProtocolVersion,
     transaction: &Transaction,
 ) -> PlatformState {
-    let platform_version = PlatformVersion::latest();
+    let platform_version = PlatformVersion::get(15).unwrap();
     let mut block_state = committed.clone();
     block_state.set_current_protocol_version_in_consensus(platform_version.protocol_version);
     platform
@@ -354,7 +885,7 @@ fn transfer_keys(
         .fetch_full_identity(
             Identifier::create_operator_identifier(&[id; 32], &[key; 48]).to_buffer(),
             Some(transaction),
-            PlatformVersion::latest(),
+            PlatformVersion::get(15).unwrap(),
         )
         .expect("expected to fetch the operator identity")
         .expect("expected the operator identity")
@@ -373,13 +904,15 @@ fn transfer_keys(
 /// identity keeps.
 #[test]
 fn should_reconcile_operator_payouts_with_core_in_the_first_block_of_protocol_version_15() {
-    let platform_version = PlatformVersion::latest();
+    let platform_version = PlatformVersion::get(15).unwrap();
     for previous in [13, 14] {
         let (platform, committed, calls) = platform_after_core_history(previous);
         assert_eq!(
             committed.full_masternode_list()[&ProTxHash::from_byte_array([0x61; 32])]
                 .state
-                .operator_payout_address,
+                .operator_payout_address
+                .as_ref()
+                .and_then(legacy_payout_hash),
             Some([0x61; 20]),
             "PV{previous} kept the listed payout"
         );
@@ -417,17 +950,25 @@ fn should_reconcile_operator_payouts_with_core_in_the_first_block_of_protocol_ve
             block_state.full_masternode_list()[&ProTxHash::from_byte_array([id; 32])]
                 .state
                 .operator_payout_address
+                .as_ref()
+                .and_then(legacy_payout_hash)
         };
         let (_, _, at_committed) = core_history();
         assert_eq!(
             stored_payout(0x61),
-            at_committed[0].state.operator_payout_address,
+            at_committed[0]
+                .state
+                .operator_payout_address
+                .as_ref()
+                .and_then(legacy_payout_hash),
             "{context}"
         );
         assert_eq!(stored_payout(0x62), None, "{context}");
         let new_payout = at_committed[0]
             .state
             .operator_payout_address
+            .as_ref()
+            .and_then(legacy_payout_hash)
             .expect("expected Core's payout")
             .to_vec();
         assert_eq!(
@@ -502,7 +1043,7 @@ fn should_not_reconcile_operator_payouts_in_the_first_block_of_protocol_version_
 /// fixed, under a fresh key id, and masternodes come and go as always.
 #[test]
 fn should_apply_the_upgrade_blocks_own_diff_after_the_reconciliation() {
-    let platform_version = PlatformVersion::latest();
+    let platform_version = PlatformVersion::get(15).unwrap();
     let (platform, committed, calls) = platform_after_core_history(14);
     let transaction = platform.drive.grove.start_transaction();
     let mut block_state = run_upgrade_events(&platform, &committed, 14, &transaction);
@@ -534,7 +1075,11 @@ fn should_apply_the_upgrade_blocks_own_diff_after_the_reconciliation() {
             .map(|masternode| {
                 (
                     masternode.state.pub_key_operator.clone(),
-                    masternode.state.operator_payout_address,
+                    masternode
+                        .state
+                        .operator_payout_address
+                        .as_ref()
+                        .and_then(legacy_payout_hash),
                 )
             })
     };
@@ -543,7 +1088,10 @@ fn should_apply_the_upgrade_blocks_own_diff_after_the_reconciliation() {
     let new_payout = upgrade_diff.updated_mns[1]
         .1
         .operator_payout_address
+        .as_ref()
         .expect("expected the diff to set the payout")
+        .as_ref()
+        .and_then(legacy_payout_hash)
         .expect("expected a payout");
     assert_eq!(stored(0x62), Some((vec![0x72; 48], Some(new_payout))));
     assert_eq!(stored(0x64), None);
@@ -554,6 +1102,8 @@ fn should_apply_the_upgrade_blocks_own_diff_after_the_reconciliation() {
     let reconciled_payout = at_committed[0]
         .state
         .operator_payout_address
+        .as_ref()
+        .and_then(legacy_payout_hash)
         .expect("expected Core's payout")
         .to_vec();
     assert_eq!(
@@ -592,8 +1142,14 @@ fn should_reconcile_the_same_way_when_a_round_of_the_upgrade_block_is_retried() 
     assert_eq!(
         block_state.full_masternode_list()[&ProTxHash::from_byte_array([0x61; 32])]
             .state
-            .operator_payout_address,
-        at_committed[0].state.operator_payout_address
+            .operator_payout_address
+            .as_ref()
+            .and_then(legacy_payout_hash),
+        at_committed[0]
+            .state
+            .operator_payout_address
+            .as_ref()
+            .and_then(legacy_payout_hash)
     );
     assert_eq!(
         transfer_keys(&platform, &transaction, 0x61, 0x61),
@@ -603,6 +1159,8 @@ fn should_reconcile_the_same_way_when_a_round_of_the_upgrade_block_is_retried() 
                 at_committed[0]
                     .state
                     .operator_payout_address
+                    .as_ref()
+                    .and_then(legacy_payout_hash)
                     .expect("expected Core's payout")
                     .to_vec(),
                 false
@@ -692,12 +1250,13 @@ fn should_reconcile_masternodes_that_share_a_new_payout_in_one_batch() {
         let shared_payout = shared_payout_diff.updated_mns[0]
             .1
             .operator_payout_address
+            .clone()
             .expect("expected the diff to set the payout");
         let at_committed = listed
             .iter()
             .cloned()
             .map(|mut masternode| {
-                masternode.state.operator_payout_address = shared_payout;
+                masternode.state.operator_payout_address = shared_payout.clone();
                 masternode
             })
             .collect();
@@ -715,7 +1274,11 @@ fn should_reconcile_masternodes_that_share_a_new_payout_in_one_batch() {
 
         run_upgrade_events(&platform, &committed, 14, &transaction);
 
-        let shared_payout = shared_payout.expect("expected a shared payout").to_vec();
+        let shared_payout = shared_payout
+            .as_ref()
+            .and_then(legacy_payout_hash)
+            .expect("expected a shared payout")
+            .to_vec();
         for id in [0x67, 0x68] {
             assert_eq!(
                 transfer_keys(&platform, &transaction, id, id),
@@ -761,7 +1324,7 @@ async fn assert_a_returning_operator_keeps_its_payout_key_through_the_upgrade(
     id: u8,
     core_payout: Option<[u8; 20]>,
 ) {
-    let platform_version = PlatformVersion::latest();
+    let platform_version = PlatformVersion::get(15).unwrap();
     let (payout_key, payout_private_key) = IdentityPublicKey::random_key_with_known_attributes(
         0,
         &mut StdRng::seed_from_u64(id as u64),
@@ -774,15 +1337,15 @@ async fn assert_a_returning_operator_keeps_its_payout_key_through_the_upgrade(
     .expect("expected a payout key");
     let payout = payout_key.data().to_vec();
     let mut listed = masternode(id, id, None);
-    listed.state.operator_payout_address = Some(
+    listed.state.operator_payout_address = Some(legacy_payout_address(
         payout
             .as_slice()
             .try_into()
             .expect("expected a 20-byte payout"),
-    );
+    ));
     let operator_b = id ^ 0x10;
     let mut at_committed = listed.clone();
-    at_committed.state.operator_payout_address = core_payout;
+    at_committed.state.operator_payout_address = core_payout.map(legacy_payout_address);
     let (platform, committed, _calls) = platform_with_config_after_history(
         PlatformConfig::default(),
         14,
@@ -827,7 +1390,9 @@ async fn assert_a_returning_operator_keeps_its_payout_key_through_the_upgrade(
     assert_eq!(
         block_state.full_masternode_list()[&pro_tx_hash]
             .state
-            .operator_payout_address,
+            .operator_payout_address
+            .as_ref()
+            .and_then(legacy_payout_hash),
         core_payout,
         "the stored payout follows Core"
     );
@@ -954,7 +1519,7 @@ fn should_reconcile_an_operator_identity_the_masternode_never_left_in_the_upgrad
     let moved_on = masternode(0x6c, 0x6c, Some(0x6c));
     let mut at_committed = vec![moved.clone(), moved_on.clone()];
     at_committed[0].state.pub_key_operator = vec![0x7b; 48];
-    at_committed[0].state.operator_payout_address = Some([0x9b; 20]);
+    at_committed[0].state.operator_payout_address = Some(legacy_payout_address([0x9b; 20]));
     at_committed[1].state.pub_key_operator = vec![0x8c; 48];
     at_committed[1].state.operator_payout_address = None;
     let (platform, committed, _calls) = platform_after_history(

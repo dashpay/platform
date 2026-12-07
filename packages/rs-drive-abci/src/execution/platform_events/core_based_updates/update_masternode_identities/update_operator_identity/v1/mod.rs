@@ -372,6 +372,7 @@ where
 mod tests {
     use crate::error::execution::ExecutionError;
     use crate::error::Error;
+    use crate::platform_types::masternode::payout_address::legacy_payout_address;
     use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
@@ -427,10 +428,10 @@ mod tests {
                     revocation_reason: 0,
                     owner_address: Some([0x46; 20]),
                     voting_address: [0x47; 20],
-                    payout_address: Some([0x48; 20]),
+                    payout_address: Some(legacy_payout_address([0x48; 20])),
                     payouts: None,
                     pub_key_operator: PUB_KEY_OPERATOR.to_vec(),
-                    operator_payout_address: stored_payout,
+                    operator_payout_address: stored_payout.map(legacy_payout_address),
                     platform_node_id: Some(NODE_ID),
                     #[allow(deprecated)]
                     legacy_platform_p2p_port: None,

@@ -1,4 +1,5 @@
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::legacy_payout_hash;
 use crate::platform_types::platform::Platform;
 use crate::rpc::core::CoreRPCLike;
 use dpp::dashcore::{PubkeyHash, ScriptBuf};
@@ -71,13 +72,21 @@ where
 /// The stored masternode list does not keep payout lists, so this is only meaningful for a
 /// masternode as Core reported it, never for one read from the stored list.
 fn effective_payout_address(state: &DMNState) -> Option<[u8; 20]> {
-    match (state.payout_address, state.payouts.as_deref()) {
+    // The historical identity maps both address types to ECDSA_HASH160, and
+    // uses the hash alone to check the optional-looking address of a sole payout.
+    match (
+        state.payout_address.as_ref().and_then(legacy_payout_hash),
+        state.payouts.as_deref(),
+    ) {
         (Some(payout_address), _) => Some(payout_address),
-        (None, Some([payout]))
-            if payout.script
-                == ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(payout.address)) =>
-        {
-            Some(payout.address)
+        (None, Some([payout])) => {
+            payout
+                .address
+                .as_ref()
+                .and_then(legacy_payout_hash)
+                .filter(|address| {
+                    payout.script == ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(*address))
+                })
         }
         _ => None,
     }
@@ -85,6 +94,7 @@ fn effective_payout_address(state: &DMNState) -> Option<[u8; 20]> {
 
 #[cfg(test)]
 mod tests {
+    use crate::platform_types::masternode::payout_address::legacy_payout_address;
     use crate::platform_types::platform::Platform;
     use crate::rpc::core::MockCoreRPCLike;
     use dpp::dashcore::hashes::Hash;
@@ -126,7 +136,7 @@ mod tests {
                 revocation_reason: 0,
                 owner_address,
                 voting_address: [0x23; 20],
-                payout_address,
+                payout_address: payout_address.map(legacy_payout_address),
                 payouts,
                 pub_key_operator: vec![0x26; 48],
                 operator_payout_address: None,
@@ -142,7 +152,7 @@ mod tests {
 
     fn p2pkh_payout(key_hash: [u8; 20], reward: u16) -> DMNPayout {
         DMNPayout {
-            address: key_hash,
+            address: Some(legacy_payout_address(key_hash)),
             script: ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(key_hash)),
             reward,
         }
@@ -163,12 +173,12 @@ mod tests {
                     Some(OWNER_ADDRESS),
                     None,
                     Some(vec![DMNPayout {
-                        address: PAYOUT_ADDRESS,
+                        address: Some(legacy_payout_address(PAYOUT_ADDRESS)),
                         script,
                         reward: 10000,
                     }]),
                 ),
-                PlatformVersion::latest(),
+                PlatformVersion::get(15).unwrap(),
             )
             .expect("owner identity");
             assert_eq!(identity.public_keys().len(), 1);
@@ -184,6 +194,7 @@ mod tests {
         platform_version: &PlatformVersion,
     ) -> Option<Identity> {
         Platform::<MockCoreRPCLike>::create_owner_identity(masternode, platform_version)
+            .map(|owner| owner.map(|(identity, _)| identity))
             .expect("expected to decide the owner identity")
     }
 
@@ -201,7 +212,7 @@ mod tests {
         let shared = masternode(None, None, None);
 
         assert_eq!(
-            create_owner_identity(&shared, PlatformVersion::latest()),
+            create_owner_identity(&shared, PlatformVersion::get(15).unwrap()),
             None
         );
     }
@@ -211,7 +222,7 @@ mod tests {
     /// gives, which is the identity version 1 creates, byte for byte.
     #[test]
     fn should_create_the_same_owner_identity_for_a_single_payout_as_for_a_payout_address() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).unwrap();
         let single_payout = masternode(
             Some(OWNER_ADDRESS),
             None,
@@ -242,7 +253,7 @@ mod tests {
     /// free.
     #[test]
     fn should_create_an_owner_identity_with_only_the_owner_key_for_several_payouts() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).unwrap();
         let several_payouts = masternode(
             Some(OWNER_ADDRESS),
             None,

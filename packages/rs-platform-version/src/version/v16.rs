@@ -557,17 +557,21 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       `P2pqsh` set take an ML-DSA key of the ML-DSA-65 parameter set only.
 ///
 /// 18. **Registered masternode payouts**: the withdrawals contract v3 appends the
-///    payout commitment, fee and outputs to the withdrawal queue format. Document
-///    conversion generation 2 builds registered payouts from those frozen outputs.
-///    The genesis and upgrade paths initialize the payout policy tree. An enabled owner
-///    key can authorize a V2 withdrawal against the enrolled policy, and the payout
-///    policy query proves enrollment or non-enrollment.
+///     payout commitment, fee and outputs to the withdrawal queue format. Document
+///     conversion generation 2 builds registered payouts from those frozen outputs.
+///     Genesis enrollment and the activation backfill take the policy for every
+///     single-owner masternode from Core. The backfill uses the last committed Core
+///     height before the activation block processes its own Core updates.
+///     An enabled owner key can authorize a V2 withdrawal against the enrolled
+///     policy, and the payout policy query proves enrollment or non-enrollment.
+///     A sole P2PKH recipient retains the TRANSFER key. Epoch payouts credit owners
+///     without reading reward share documents.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5)
     drive_abci: DriveAbciVersion {
         query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: enables the masternode payout policy query (note 18)
-        methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2)
+        methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); owner creation 3 and masternode identity updates 2 maintain enrolled payouts, and epoch distribution 2 credits the owner (note 18)
         validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12)
         ..PLATFORM_V15.drive_abci
     },

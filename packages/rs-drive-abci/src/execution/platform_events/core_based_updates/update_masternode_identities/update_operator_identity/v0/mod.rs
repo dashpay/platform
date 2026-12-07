@@ -1,5 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::legacy_payout_hash;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
@@ -114,6 +115,8 @@ where
                             == old_masternode
                                 .state
                                 .operator_payout_address
+                                .as_ref()
+                                .and_then(legacy_payout_hash)
                                 .as_ref()
                                 .map(|bytes| bytes.as_slice())
                         {
@@ -276,7 +279,11 @@ where
                 } else {
                     // finally we just use the old masternode payout address
                     // we need to use the old pub_key_operator
-                    old_masternode.state.operator_payout_address
+                    old_masternode
+                        .state
+                        .operator_payout_address
+                        .as_ref()
+                        .and_then(legacy_payout_hash)
                 };
 
             let new_platform_node_id = if let Some(platform_node_id) = platform_node_id_change {
@@ -385,6 +392,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use crate::platform_types::masternode::payout_address::legacy_payout_address;
     use crate::platform_types::platform_state::PlatformStateV0Methods;
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
     use dpp::block::block_info::BlockInfo;
@@ -529,10 +537,10 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: rng.gen::<[u8; 20]>(),
-                payout_address: Some(rng.gen::<[u8; 20]>()),
+                payout_address: Some(legacy_payout_address(rng.gen::<[u8; 20]>())),
                 payouts: None,
                 pub_key_operator: pub_key_operator.clone(),
-                operator_payout_address: Some(operator_payout_address),
+                operator_payout_address: Some(legacy_payout_address(operator_payout_address)),
                 platform_node_id: Some(node_id_bytes),
                 #[allow(deprecated)]
                 legacy_platform_p2p_port: None,
@@ -610,10 +618,10 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: rng.gen::<[u8; 20]>(),
-                payout_address: Some(rng.gen::<[u8; 20]>()),
+                payout_address: Some(legacy_payout_address(rng.gen::<[u8; 20]>())),
                 payouts: None,
                 pub_key_operator: pub_key_operator.clone(),
-                operator_payout_address: Some(operator_payout_address),
+                operator_payout_address: Some(legacy_payout_address(operator_payout_address)),
                 platform_node_id: Some(node_id),
                 #[allow(deprecated)]
                 legacy_platform_p2p_port: None,
@@ -673,10 +681,10 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: rng.gen::<[u8; 20]>(),
-                payout_address: Some(rng.gen::<[u8; 20]>()),
+                payout_address: Some(legacy_payout_address(rng.gen::<[u8; 20]>())),
                 payouts: None,
                 pub_key_operator: pub_key_operator.clone(),
-                operator_payout_address: Some(new_operator_payout_address),
+                operator_payout_address: Some(legacy_payout_address(new_operator_payout_address)),
                 platform_node_id: Some(node_id),
                 #[allow(deprecated)]
                 legacy_platform_p2p_port: None,
@@ -750,10 +758,10 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: rng.gen::<[u8; 20]>(),
-                payout_address: Some(rng.gen::<[u8; 20]>()),
+                payout_address: Some(legacy_payout_address(rng.gen::<[u8; 20]>())),
                 payouts: None,
                 pub_key_operator: pub_key_operator.clone(),
-                operator_payout_address: Some(operator_payout_address),
+                operator_payout_address: Some(legacy_payout_address(operator_payout_address)),
                 platform_node_id: Some(node_id_bytes),
                 #[allow(deprecated)]
                 legacy_platform_p2p_port: None,
@@ -831,10 +839,10 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: rng.gen::<[u8; 20]>(),
-                payout_address: Some(rng.gen::<[u8; 20]>()),
+                payout_address: Some(legacy_payout_address(rng.gen::<[u8; 20]>())),
                 payouts: None,
                 pub_key_operator: pub_key_operator.clone(),
-                operator_payout_address: Some(operator_payout_address),
+                operator_payout_address: Some(legacy_payout_address(operator_payout_address)),
                 platform_node_id: Some(original_node_id),
                 #[allow(deprecated)]
                 legacy_platform_p2p_port: None,
@@ -895,10 +903,10 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: rng.gen::<[u8; 20]>(),
-                payout_address: Some(rng.gen::<[u8; 20]>()),
+                payout_address: Some(legacy_payout_address(rng.gen::<[u8; 20]>())),
                 payouts: None,
                 pub_key_operator: pub_key_operator.clone(),
-                operator_payout_address: Some(operator_payout_address),
+                operator_payout_address: Some(legacy_payout_address(operator_payout_address)),
                 platform_node_id: Some(new_platform_node_id),
                 #[allow(deprecated)]
                 legacy_platform_p2p_port: None,
@@ -980,10 +988,10 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: rng.gen::<[u8; 20]>(),
-                payout_address: Some(rng.gen::<[u8; 20]>()),
+                payout_address: Some(legacy_payout_address(rng.gen::<[u8; 20]>())),
                 payouts: None,
                 pub_key_operator: original_pub_key_operator.clone(),
-                operator_payout_address: Some(operator_payout_address),
+                operator_payout_address: Some(legacy_payout_address(operator_payout_address)),
                 platform_node_id: Some(node_id_bytes),
                 #[allow(deprecated)]
                 legacy_platform_p2p_port: None,
@@ -1103,10 +1111,10 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: rng.gen::<[u8; 20]>(),
-                payout_address: Some(rng.gen::<[u8; 20]>()),
+                payout_address: Some(legacy_payout_address(rng.gen::<[u8; 20]>())),
                 payouts: None,
                 pub_key_operator: original_pub_key_operator.clone(),
-                operator_payout_address: Some(operator_payout_address),
+                operator_payout_address: Some(legacy_payout_address(operator_payout_address)),
                 platform_node_id: Some(node_id_bytes),
                 #[allow(deprecated)]
                 legacy_platform_p2p_port: None,
@@ -1202,10 +1210,10 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: rng.gen::<[u8; 20]>(),
-                payout_address: Some(rng.gen::<[u8; 20]>()),
+                payout_address: Some(legacy_payout_address(rng.gen::<[u8; 20]>())),
                 payouts: None,
                 pub_key_operator: original_pub_key_operator.clone(),
-                operator_payout_address: Some(operator_payout_address),
+                operator_payout_address: Some(legacy_payout_address(operator_payout_address)),
                 platform_node_id: Some(node_id_bytes),
                 #[allow(deprecated)]
                 legacy_platform_p2p_port: None,
@@ -1266,10 +1274,10 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: rng.gen::<[u8; 20]>(),
-                payout_address: Some(rng.gen::<[u8; 20]>()),
+                payout_address: Some(legacy_payout_address(rng.gen::<[u8; 20]>())),
                 payouts: None,
                 pub_key_operator: new_pub_key_operator.clone(),
-                operator_payout_address: Some(operator_payout_address),
+                operator_payout_address: Some(legacy_payout_address(operator_payout_address)),
                 platform_node_id: Some(node_id_bytes),
                 #[allow(deprecated)]
                 legacy_platform_p2p_port: None,

@@ -6,6 +6,7 @@ use dpp::dashcore_rpc::json::{DMNState, DMNStateDiff, MasternodeListItem};
 use dpp::version::{PlatformVersion, TryFromPlatformVersioned};
 
 mod accessors;
+pub(crate) mod payout_address;
 /// Version 0
 pub mod v0;
 
