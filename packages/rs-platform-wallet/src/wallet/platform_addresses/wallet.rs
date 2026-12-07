@@ -476,16 +476,28 @@ impl PlatformAddressWallet {
             ..Default::default()
         };
 
-        let persisted = match self.persister.store(cs.clone().into()) {
-            Ok(()) => true,
+        // The store also gets the rows an earlier store did not take
+        // (`PlatformPaymentAddressProvider::rows_to_store`), and keeps
+        // owing these if it does not take them.
+        let rows = provider.rows_to_store(&cs.addresses);
+        let to_store = crate::PlatformAddressChangeSet {
+            addresses: rows.clone(),
+            ..Default::default()
+        };
+        let persisted = match self.persister.store(to_store.into()) {
+            Ok(()) => {
+                provider.rows_stored();
+                true
+            }
             Err(e) => {
                 tracing::error!(
                     context,
                     error = %e,
                     "Failed to persist platform-address reconciliation; \
-                     in-memory balances are updated but durable rows stay stale \
-                     until the next platform-address sync"
+                     in-memory balances are updated and the rows go with \
+                     the next platform-address write"
                 );
+                provider.rows_not_stored(&rows);
                 false
             }
         };

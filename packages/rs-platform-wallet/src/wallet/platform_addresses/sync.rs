@@ -158,17 +158,14 @@ impl PlatformAddressWallet {
     /// Nothing of a pass is written while it runs. When it has succeeded,
     /// what it says is compared once with what the wallet held before it
     /// ([`accept_pass_balances`]: a state attested at a later block
-    /// stands), and what is taken goes to the store first, and then to the
-    /// provider's seed and the managed accounts' balances together with
-    /// the sync cursor. A pass that fails changes no balance.
+    /// stands), and what is taken goes to the provider's seed and the
+    /// managed accounts' balances together, with the sync cursor, and then
+    /// to the store. A pass that fails changes no balance.
     ///
-    /// # Errors
-    ///
-    /// Besides the pass's own failure: [`PlatformWalletError::PersisterStore`]
-    /// when the store refused the pass's changeset. Nothing of the pass
-    /// was taken then, the cursor included, so the next pass asks for the
-    /// same blocks again and no stored cursor gets ahead of a stored
-    /// balance.
+    /// A store that does not take the pass does not fail it: the wallet
+    /// has learned what it learned. The rows are kept and sent again with
+    /// the next write, and no cursor is stored without them
+    /// ([`PlatformPaymentAddressProvider::rows_to_store`]).
     pub async fn sync_balances(
         &self,
         config: Option<AddressSyncConfig>,
@@ -199,7 +196,7 @@ impl PlatformAddressWallet {
 
         // The provider lock has been held since `before` was read, so
         // `before` is still what the wallet holds.
-        self.take_pass(provider, &before, &result).await?;
+        self.take_pass(provider, &before, &result).await;
         drop(guard);
 
         Ok(result)
@@ -207,16 +204,27 @@ impl PlatformAddressWallet {
 
     /// Takes a pass that has succeeded: decides once what the wallet takes
     /// of `result` against `before`, the balances `provider` held before
-    /// the pass ([`accept_pass_balances`]), stores it, and only then
-    /// writes it to the provider's seed and the managed accounts and moves
-    /// the sync cursor.
+    /// the pass ([`accept_pass_balances`]), writes it to the provider's
+    /// seed and the managed accounts, moves the sync cursor, and hands the
+    /// store the rows that changed together with the cursor.
     ///
-    /// The store takes the pass before the wallet does. A pass whose
-    /// changeset the store refused leaves the seed, the managed accounts
-    /// and the cursor where they were: were the cursor to move without
-    /// the rows, a later pass would store a cursor past a change whose
-    /// balance never reached the store, and a restart would resume beyond
-    /// the change that corrects it.
+    /// The wallet does not wait for the store. A store can fail and keep
+    /// nothing, or fail and still hold the changeset in a buffer it
+    /// flushes later, and the wallet cannot tell which; were the seed to
+    /// wait, a later pass against a lagging node would be compared with a
+    /// seed older than a row the store may still write, and could put a
+    /// balance from before it after it. So the pass is committed in
+    /// memory, and a row the store did not take is sent again with the
+    /// next write, in the same changeset as any cursor
+    /// ([`PlatformPaymentAddressProvider::rows_to_store`]). Whether an
+    /// earlier changeset was dropped or is written late, the rows that
+    /// reach the store last are the wallet's latest, and no stored cursor
+    /// is ahead of them.
+    ///
+    /// The only point this waits at is the wallet-manager lock, before
+    /// anything is written. From there to the store there is none, so a
+    /// caller that drops the future (a deadline on a sync) leaves either
+    /// nothing done or all of it.
     ///
     /// The caller holds the provider write lock from before `before` was
     /// read until this returns. The reconciliation seam
@@ -230,7 +238,7 @@ impl PlatformAddressWallet {
         provider: &mut PlatformPaymentAddressProvider,
         before: &BTreeMap<PlatformAddressTag, AddressFunds>,
         result: &AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>,
-    ) -> Result<(), PlatformWalletError> {
+    ) {
         let accepted = accept_pass_balances(
             before,
             &result.found,
@@ -239,12 +247,16 @@ impl PlatformAddressWallet {
             // checkpoint height pins the zeroing entries.
             result.checkpoint_height,
         );
+        provider.commit_pass(&accepted).await;
+        provider.update_sync_state(result);
 
         // Found-and-changed entries plus zeroing entries for addresses
         // proven absent this pass that previously carried cached funds.
         // The latter is what zeroes a stale balance after a chain reset.
+        // With them go the rows an earlier store did not take.
+        let rows = provider.rows_to_store(&changed_entries(&accepted));
         let mut cs = PlatformAddressChangeSet {
-            addresses: changed_entries(&accepted),
+            addresses: rows.clone(),
             ..Default::default()
         };
         if result.new_sync_height > 0 {
@@ -256,16 +268,19 @@ impl PlatformAddressWallet {
         if result.last_known_recent_block > 0 {
             cs.last_known_recent_block = Some(result.last_known_recent_block);
         }
-
-        if !cs.is_empty() {
-            self.persister.store(cs.into()).map_err(|error| {
-                tracing::error!("Failed to persist address sync changeset: {}", error);
-                self.persister.classify_store_failure(error)
-            })?;
+        if cs.is_empty() {
+            return;
         }
-        provider.commit_pass(&accepted).await;
-        provider.update_sync_state(result);
-        Ok(())
+        match self.persister.store(cs.into()) {
+            Ok(()) => provider.rows_stored(),
+            Err(error) => {
+                tracing::error!(
+                    %error,
+                    "Failed to persist address sync changeset; its rows go with the next write"
+                );
+                provider.rows_not_stored(&rows);
+            }
+        }
     }
 }
 

@@ -213,6 +213,10 @@ pub(crate) struct PlatformPaymentAddressProvider {
     sync_height: u64,
     sync_timestamp: u64,
     last_known_recent_block: u64,
+    /// Balance rows this provider committed to its seed that the store has
+    /// not taken yet: each address's latest such row. See
+    /// [`Self::rows_to_store`].
+    unstored: BTreeMap<(WalletId, PlatformP2PKHAddress), PlatformAddressBalanceEntry>,
 }
 
 impl PlatformPaymentAddressProvider {
@@ -299,6 +303,7 @@ impl PlatformPaymentAddressProvider {
             sync_height: 0,
             sync_timestamp: 0,
             last_known_recent_block: 0,
+            unstored: BTreeMap::new(),
         })
     }
 
@@ -381,6 +386,7 @@ impl PlatformPaymentAddressProvider {
             sync_height,
             sync_timestamp,
             last_known_recent_block,
+            unstored: BTreeMap::new(),
         })
     }
 
@@ -515,6 +521,7 @@ impl PlatformPaymentAddressProvider {
         self.sync_height = 0;
         self.sync_timestamp = 0;
         self.last_known_recent_block = 0;
+        self.unstored.clear();
         for state in self.per_wallet.values_mut() {
             for account_state in state.values_mut() {
                 account_state.found.clear();
@@ -860,6 +867,13 @@ impl PlatformPaymentAddressProvider {
     /// the previous provider did not track, and their addresses are only
     /// found by a scan from the start.
     pub(crate) fn carry_over_balances_from(&mut self, previous: &Self) {
+        // A row the store has not taken is still owed to it.
+        self.unstored = previous
+            .unstored
+            .iter()
+            .filter(|((wallet_id, _), _)| self.per_wallet.contains_key(wallet_id))
+            .map(|(key, entry)| (*key, *entry))
+            .collect();
         for (wallet_id, state) in &mut self.per_wallet {
             let Some(previous_state) = previous.per_wallet.get(wallet_id) else {
                 continue;
@@ -891,6 +905,50 @@ impl PlatformPaymentAddressProvider {
         }
     }
 
+    /// The rows to hand the store when `entries` were just committed to
+    /// the seed: those, and every row an earlier store did not take, one
+    /// row per address, the latest.
+    ///
+    /// A store can fail and keep nothing, or fail and still hold the
+    /// changeset in a write buffer that a later flush writes. The wallet
+    /// cannot tell which, so it does not wait for the store: what a pass or
+    /// a transition's proof says is committed in memory, and a row the
+    /// store did not take is kept here and sent again with the next write.
+    /// Two things follow:
+    ///
+    /// * the seed is never behind a row the store may still write, so a
+    ///   later pass is compared with what the wallet really knows;
+    /// * a sync cursor reaches the store only in a changeset that also
+    ///   carries every row not stored so far, so no stored cursor is ahead
+    ///   of a balance that never reached the store.
+    ///
+    /// Call [`Self::rows_stored`] or [`Self::rows_not_stored`] with the
+    /// store's answer.
+    pub(crate) fn rows_to_store(
+        &self,
+        entries: &[PlatformAddressBalanceEntry],
+    ) -> Vec<PlatformAddressBalanceEntry> {
+        let mut rows = self.unstored.clone();
+        for entry in entries {
+            rows.insert((entry.wallet_id, entry.address), *entry);
+        }
+        rows.into_values().collect()
+    }
+
+    /// The store took the rows last handed out by [`Self::rows_to_store`].
+    pub(crate) fn rows_stored(&mut self) {
+        self.unstored.clear();
+    }
+
+    /// The store did not take `rows`, the rows last handed out by
+    /// [`Self::rows_to_store`]: they go with the next write.
+    pub(crate) fn rows_not_stored(&mut self, rows: &[PlatformAddressBalanceEntry]) {
+        self.unstored = rows
+            .iter()
+            .map(|entry| ((entry.wallet_id, entry.address), *entry))
+            .collect();
+    }
+
     /// Writes what the wallet takes of a sync pass that has succeeded:
     /// the entries of `accepted` that changed what this provider held
     /// before the pass, as decided by
@@ -909,9 +967,14 @@ impl PlatformPaymentAddressProvider {
     ///   spend paths read: the balance found, or zero for an address
     ///   proven absent.
     ///
-    /// These are the entries the caller has stored. An entry the wallet
-    /// did not take (it holds a state attested at a later block) is in
-    /// none of the three, so they agree.
+    /// These are the entries the caller hands the store. An entry the
+    /// wallet did not take (it holds a state attested at a later block) is
+    /// in none of the three, so they agree.
+    ///
+    /// Everything is written under one hold of the wallet-manager lock,
+    /// taken first: a caller whose future is dropped while it waits for
+    /// that lock has written nothing, and after it there is no point to
+    /// wait at until the caller has handed the rows to the store.
     ///
     /// An entry that changed nothing is not written to the managed account
     /// either. A pass hands back every balance the provider gave it, also
@@ -1168,6 +1231,7 @@ impl PlatformPaymentAddressProvider {
 mod tests {
     use super::*;
     use crate::wallet::platform_addresses::sync::accept_pass_balances;
+    use crate::PlatformAddressChangeSet;
     use key_wallet::bip32::ExtendedPrivKey;
     use key_wallet::Network;
     use key_wallet_manager::WalletManager;
@@ -1333,6 +1397,7 @@ mod tests {
             sync_height: 0,
             sync_timestamp: 0,
             last_known_recent_block: 0,
+            unstored: BTreeMap::new(),
         }
     }
 
@@ -1955,8 +2020,6 @@ mod tests {
     #[derive(Default)]
     struct CapturingPersister {
         stored: std::sync::Mutex<Vec<crate::changeset::PlatformWalletChangeSet>>,
-        /// Makes every store fail.
-        refusing: std::sync::atomic::AtomicBool,
     }
 
     impl crate::changeset::PlatformWalletPersistence for CapturingPersister {
@@ -1965,11 +2028,6 @@ mod tests {
             _wallet_id: WalletId,
             changeset: crate::changeset::PlatformWalletChangeSet,
         ) -> Result<(), crate::changeset::PersistenceError> {
-            if self.refusing.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err(crate::changeset::PersistenceError::backend(
-                    std::io::Error::other("the store refuses"),
-                ));
-            }
             self.stored.lock().expect("persister mutex").push(changeset);
             Ok(())
         }
@@ -1991,7 +2049,7 @@ mod tests {
     /// touches provider / wallet_manager / persister; the rest mirrors the
     /// short-circuit fixture.
     async fn reconcile_seam_wallet(
-        recorder: Arc<CapturingPersister>,
+        recorder: Arc<dyn crate::changeset::PlatformWalletPersistence>,
     ) -> (
         crate::wallet::platform_addresses::PlatformAddressWallet,
         Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
@@ -2028,64 +2086,435 @@ mod tests {
         (wallet, wallet_manager)
     }
 
-    /// The store takes a pass before the wallet does. A pass whose
-    /// changeset the store refused is not taken at all: the seed and the
-    /// sync cursor stay where they were, so the next pass asks for the
-    /// same blocks again, and no cursor is ever stored past a change whose
-    /// balance did not reach the store. Once the store takes it, the seed
-    /// and the cursor move and the changeset holds both.
-    #[tokio::test]
-    async fn should_take_nothing_of_a_pass_the_store_refused() {
-        let recorder = Arc::new(CapturingPersister::default());
-        let (wallet, wallet_manager) = reconcile_seam_wallet(recorder.clone()).await;
-        let addr = p2pkh(0x11);
-        let tag = (WALLET, ACCOUNT, 0);
-        let held = funds_at(100, 1, 50);
-        let mut provider =
-            provider_tracking_address(Arc::clone(&wallet_manager), WALLET, addr, held);
-        provider.set_stored_sync_state(51, 1_700_000_000, 45);
+    /// How a [`ModelStore`] answers the next store.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    enum StoreMode {
+        /// Takes the changeset, after everything it still holds buffered.
+        #[default]
+        Accept,
+        /// Fails and keeps nothing of the changeset.
+        RefuseAndDrop,
+        /// Fails and keeps the changeset in its write buffer, to be written
+        /// before the next changeset it takes, as SQLite does after a
+        /// write that failed for a reason that can pass.
+        RefuseAndKeep,
+    }
+
+    /// What reached the disk of a [`ModelStore`].
+    #[derive(Default)]
+    struct ModelDisk {
+        rows: BTreeMap<PlatformP2PKHAddress, AddressFunds>,
+        sync_height: u64,
+        buffered: Vec<PlatformAddressChangeSet>,
+    }
+
+    /// A store of platform address rows as the SQLite store keeps them:
+    /// changesets are applied in the order they were handed in, a row is
+    /// replaced by a later row of its address without comparing heights,
+    /// and the sync height only moves up.
+    #[derive(Default)]
+    struct ModelStore {
+        mode: std::sync::Mutex<StoreMode>,
+        disk: std::sync::Mutex<ModelDisk>,
+    }
+
+    impl ModelStore {
+        fn answer_with(&self, mode: StoreMode) {
+            *self.mode.lock().expect("mode") = mode;
+        }
+
+        /// The balance rows on disk that hold anything, and the sync
+        /// height on disk.
+        fn on_disk(&self) -> (BTreeMap<PlatformP2PKHAddress, AddressFunds>, u64) {
+            let disk = self.disk.lock().expect("disk");
+            (
+                disk.rows
+                    .iter()
+                    .filter(|(_, funds)| funds.balance != 0 || funds.nonce != 0)
+                    .map(|(address, funds)| (*address, *funds))
+                    .collect(),
+                disk.sync_height,
+            )
+        }
+    }
+
+    impl crate::changeset::PlatformWalletPersistence for ModelStore {
+        fn store(
+            &self,
+            _wallet_id: WalletId,
+            changeset: crate::changeset::PlatformWalletChangeSet,
+        ) -> Result<(), crate::changeset::PersistenceError> {
+            let Some(changeset) = changeset.platform_addresses else {
+                return Ok(());
+            };
+            let refused = || {
+                Err(crate::changeset::PersistenceError::backend(
+                    std::io::Error::other("the store refuses"),
+                ))
+            };
+            let mut disk = self.disk.lock().expect("disk");
+            match *self.mode.lock().expect("mode") {
+                StoreMode::RefuseAndDrop => refused(),
+                StoreMode::RefuseAndKeep => {
+                    disk.buffered.push(changeset);
+                    refused()
+                }
+                StoreMode::Accept => {
+                    let mut batch = std::mem::take(&mut disk.buffered);
+                    batch.push(changeset);
+                    for changeset in batch {
+                        for entry in changeset.addresses {
+                            disk.rows.insert(entry.address, entry.funds);
+                        }
+                        if let Some(height) = changeset.sync_height {
+                            disk.sync_height = disk.sync_height.max(height);
+                        }
+                    }
+                    Ok(())
+                }
+            }
+        }
+
+        fn flush(&self, _wallet_id: WalletId) -> Result<(), crate::changeset::PersistenceError> {
+            Ok(())
+        }
+
+        fn load(
+            &self,
+        ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError>
+        {
+            Ok(crate::changeset::ClientStartState::default())
+        }
+    }
+
+    /// A finished pass that found `found` and moved the cursor to
+    /// `new_sync_height`.
+    fn pass_result(
+        found: &[(PlatformAddressTag, PlatformP2PKHAddress, AddressFunds)],
+        new_sync_height: u64,
+    ) -> AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress> {
+        let mut result = AddressSyncResult::new();
+        for &(tag, address, funds) in found {
+            result.found.insert((tag, address), funds);
+        }
+        result.new_sync_height = new_sync_height;
+        result
+    }
+
+    /// What `sync_balances` does once the SDK has returned `result`.
+    async fn take_a_pass(
+        wallet: &crate::wallet::platform_addresses::PlatformAddressWallet,
+        provider: &mut PlatformPaymentAddressProvider,
+        result: &AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>,
+    ) {
         let before: BTreeMap<PlatformAddressTag, AddressFunds> = provider
             .current_balances()
             .map(|(tag, _, funds)| (tag, funds))
             .collect();
-        let paid = funds_at(60, 2, 70);
-        let mut result = AddressSyncResult::new();
-        result.found.insert((tag, addr), paid);
-        result.new_sync_height = 71;
-        result.new_sync_timestamp = 1_700_000_600;
-        result.last_known_recent_block = 70;
+        wallet.take_pass(provider, &before, result).await;
+    }
 
-        recorder
-            .refusing
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        let refused = wallet.take_pass(&mut provider, &before, &result).await;
-        assert!(
-            matches!(refused, Err(PlatformWalletError::PersisterStore(_))),
-            "{refused:?}"
+    /// The seed of `provider`, by address.
+    fn seed_of(
+        provider: &PlatformPaymentAddressProvider,
+    ) -> BTreeMap<PlatformP2PKHAddress, AddressFunds> {
+        provider
+            .current_balances()
+            .map(|(_, address, funds)| (address, funds))
+            .collect()
+    }
+
+    /// A pass the store does not take is taken by the wallet all the same:
+    /// the seed and the cursor move. Its rows are owed to the store and go
+    /// with the next write, in the changeset that carries the next cursor,
+    /// so no cursor is stored past a change whose balance did not reach
+    /// the store.
+    #[tokio::test]
+    async fn should_send_the_rows_of_a_pass_the_store_refused_with_the_next_write() {
+        let store = Arc::new(ModelStore::default());
+        let (wallet, wallet_manager) = reconcile_seam_wallet(store.clone()).await;
+        let (paid_addr, other_addr) = (p2pkh(0x11), p2pkh(0x22));
+        let (paid_tag, other_tag) = ((WALLET, ACCOUNT, 0), (WALLET, ACCOUNT, 1));
+        let mut provider = provider_tracking_address(
+            Arc::clone(&wallet_manager),
+            WALLET,
+            paid_addr,
+            funds_at(100, 1, 50),
         );
-        assert_eq!(provider.current_balances().next().expect("seed").2, held);
-        assert_eq!(provider.last_sync_height(), 51);
-        assert_eq!(provider.last_sync_timestamp(), Some(1_700_000_000));
-        assert_eq!(provider.last_known_recent_block(), 45);
+        provider
+            .per_wallet
+            .get_mut(&WALLET)
+            .and_then(|state| state.get_mut(&ACCOUNT))
+            .expect("account state")
+            .insert_persisted_entry(1, other_addr, funds_at(7, 0, 50));
+        provider.set_stored_sync_state(51, 0, 0);
 
-        recorder
-            .refusing
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        wallet
-            .take_pass(&mut provider, &before, &result)
-            .await
-            .expect("the store takes it");
-        assert_eq!(provider.current_balances().next().expect("seed").2, paid);
+        store.answer_with(StoreMode::RefuseAndDrop);
+        let paid = funds_at(60, 2, 70);
+        take_a_pass(
+            &wallet,
+            &mut provider,
+            &pass_result(&[(paid_tag, paid_addr, paid)], 71),
+        )
+        .await;
+        assert_eq!(seed_of(&provider)[&paid_addr], paid, "the wallet took it");
         assert_eq!(provider.last_sync_height(), 71);
-        let stored = recorder.stored.lock().expect("persister mutex");
-        let pass = stored
-            .iter()
-            .filter_map(|cs| cs.platform_addresses.as_ref())
-            .next_back()
-            .expect("the pass's changeset");
-        assert_eq!(pass.addresses.len(), 1);
-        assert_eq!(pass.addresses[0].funds, paid);
-        assert_eq!(pass.sync_height, Some(71));
+        assert_eq!(store.on_disk(), (BTreeMap::new(), 0), "the store did not");
+
+        // The next pass changes another address only.
+        store.answer_with(StoreMode::Accept);
+        let other = funds_at(9, 0, 80);
+        take_a_pass(
+            &wallet,
+            &mut provider,
+            &pass_result(&[(other_tag, other_addr, other)], 81),
+        )
+        .await;
+        assert_eq!(
+            store.on_disk(),
+            (BTreeMap::from([(paid_addr, paid), (other_addr, other)]), 81)
+        );
+        assert!(provider.unstored.is_empty());
+    }
+
+    /// A store can refuse a pass and still hold it in its write buffer.
+    /// The pass saw a credit at 55 and a spend at 60. The next pass is
+    /// answered by a node that has only seen the credit. The wallet took
+    /// the first pass, so the second is older than what it holds and is
+    /// not taken, and what reaches the disk in the end is the balance
+    /// after the spend with the cursor past it, never the balance from
+    /// before the spend under that cursor.
+    #[tokio::test]
+    async fn should_not_store_a_balance_from_before_a_spend_after_a_refused_write() {
+        let store = Arc::new(ModelStore::default());
+        let (wallet, wallet_manager) = reconcile_seam_wallet(store.clone()).await;
+        let addr = p2pkh(0x11);
+        let tag = (WALLET, ACCOUNT, 0);
+        let mut provider = provider_tracking_address(
+            Arc::clone(&wallet_manager),
+            WALLET,
+            addr,
+            funds_at(100, 1, 50),
+        );
+        provider.set_stored_sync_state(51, 0, 0);
+
+        store.answer_with(StoreMode::RefuseAndKeep);
+        let after_spend = funds_at(20, 2, 60);
+        take_a_pass(
+            &wallet,
+            &mut provider,
+            &pass_result(&[(tag, addr, after_spend)], 61),
+        )
+        .await;
+
+        store.answer_with(StoreMode::Accept);
+        let after_credit_only = funds_at(150, 1, 55);
+        take_a_pass(
+            &wallet,
+            &mut provider,
+            // A pass never returns a cursor below the one it started from.
+            &pass_result(&[(tag, addr, after_credit_only)], 61),
+        )
+        .await;
+
+        assert_eq!(seed_of(&provider)[&addr], after_spend);
+        assert_eq!(store.on_disk(), (BTreeMap::from([(addr, after_spend)]), 61));
+    }
+
+    /// The rows of a transition's proof that the store did not take go
+    /// with the next write too, a pass's or another proof's.
+    #[tokio::test]
+    async fn should_send_the_rows_of_a_reconciliation_the_store_refused_with_the_next_write() {
+        use dash_sdk::query_types::AddressInfo;
+
+        let store = Arc::new(ModelStore::default());
+        let (wallet, wallet_manager) = reconcile_seam_wallet(store.clone()).await;
+        let addr = p2pkh(0x11);
+        let provider = provider_tracking_address(
+            Arc::clone(&wallet_manager),
+            WALLET,
+            addr,
+            funds_at(100, 1, 50),
+        );
+        *wallet.provider.write().await = Some(provider);
+        let spent = PlatformAddress::P2pkh([0x11; 20]);
+        let proof = |balance, nonce| {
+            let mut infos = AddressInfos::new();
+            infos.insert(
+                spent,
+                Some(AddressInfo {
+                    address: spent,
+                    nonce,
+                    balance,
+                }),
+            );
+            infos
+        };
+
+        store.answer_with(StoreMode::RefuseAndDrop);
+        wallet
+            .reconcile_address_infos(&proof(5, 2), 60, "spend")
+            .await;
+        assert_eq!(store.on_disk().0, BTreeMap::new());
+
+        // A pass that changes nothing still has a cursor to store.
+        store.answer_with(StoreMode::Accept);
+        let mut guard = wallet.provider.write().await;
+        let provider = guard.as_mut().expect("provider");
+        take_a_pass(&wallet, provider, &pass_result(&[], 61)).await;
+
+        assert_eq!(
+            store.on_disk(),
+            (BTreeMap::from([(addr, funds_at(5, 2, 60))]), 61)
+        );
+    }
+
+    /// Whatever the store does with each write (takes it, refuses and
+    /// drops it, refuses and writes it later), and whether a pass is
+    /// answered by a node at the tip or by one that lags, the disk and the
+    /// wallet agree whenever the store has just taken a write: every
+    /// balance on disk is the one the wallet holds, and the cursor on disk
+    /// is the wallet's. And the wallet never goes back: a balance it holds
+    /// is always the latest the chain had when a pass or a proof last
+    /// showed it.
+    #[tokio::test]
+    async fn should_keep_the_disk_and_the_wallet_in_step_whatever_the_store_does() {
+        use dash_sdk::query_types::AddressInfo;
+
+        const ADDRESSES: u8 = 4;
+        // A small deterministic generator: the test must fail the same way
+        // every time.
+        struct Lcg(u64);
+        impl Lcg {
+            fn next(&mut self, below: u64) -> u64 {
+                self.0 = self
+                    .0
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                (self.0 >> 33) % below
+            }
+        }
+
+        for seed in 0..400u64 {
+            let mut random = Lcg(seed);
+            let store = Arc::new(ModelStore::default());
+            let (wallet, wallet_manager) = reconcile_seam_wallet(store.clone()).await;
+            let address = |index: u8| p2pkh(0x10 + index);
+            let tag = |index: u8| (WALLET, ACCOUNT, u32::from(index));
+            let mut provider = provider_tracking_address(
+                Arc::clone(&wallet_manager),
+                WALLET,
+                address(0),
+                funds(0, 0),
+            );
+            {
+                let account_state = provider
+                    .per_wallet
+                    .get_mut(&WALLET)
+                    .and_then(|state| state.get_mut(&ACCOUNT))
+                    .expect("account state");
+                account_state.found.clear();
+                for index in 1..ADDRESSES {
+                    account_state
+                        .addresses
+                        .insert(u32::from(index), address(index));
+                }
+            }
+            *wallet.provider.write().await = Some(provider);
+
+            // The chain: what each address holds at each height so far.
+            let mut height = 10u64;
+            let mut chain: BTreeMap<u8, Vec<AddressFunds>> = BTreeMap::new();
+            let mut latest_shown: BTreeMap<PlatformP2PKHAddress, AddressFunds> = BTreeMap::new();
+
+            for step in 0..24 {
+                height += 1 + random.next(3);
+                let index = random.next(u64::from(ADDRESSES)) as u8;
+                let nonce = chain
+                    .get(&index)
+                    .and_then(|states| states.last())
+                    .map_or(0, |funds| funds.nonce);
+                let state = AddressFunds {
+                    balance: 1 + random.next(1_000),
+                    nonce: nonce + random.next(2) as u32,
+                    as_of_height: height,
+                };
+                chain.entry(index).or_default().push(state);
+
+                store.answer_with(match random.next(4) {
+                    0 => StoreMode::RefuseAndDrop,
+                    1 => StoreMode::RefuseAndKeep,
+                    _ => StoreMode::Accept,
+                });
+                let context = format!("seed {seed}, step {step}");
+                if random.next(4) == 0 {
+                    // The wallet's own transition: a proof of the address.
+                    let platform_address = PlatformAddress::P2pkh(address(index).to_bytes());
+                    let mut infos = AddressInfos::new();
+                    infos.insert(
+                        platform_address,
+                        Some(AddressInfo {
+                            address: platform_address,
+                            nonce: state.nonce,
+                            balance: state.balance,
+                        }),
+                    );
+                    wallet.reconcile_address_infos(&infos, height, "test").await;
+                    latest_shown.insert(address(index), state);
+                } else {
+                    // A pass, answered at the tip or by a node that lags:
+                    // each address as it was at the height the node is at.
+                    let lag = if random.next(3) == 0 {
+                        1 + random.next(6)
+                    } else {
+                        0
+                    };
+                    let node_height = height.saturating_sub(lag);
+                    let found: Vec<_> = chain
+                        .iter()
+                        .filter_map(|(index, states)| {
+                            states
+                                .iter()
+                                .rev()
+                                .find(|funds| funds.as_of_height <= node_height)
+                                .map(|funds| (tag(*index), address(*index), *funds))
+                        })
+                        .collect();
+                    for (_, address, funds) in &found {
+                        let shown = latest_shown.entry(*address).or_insert(*funds);
+                        if funds.as_of_height > shown.as_of_height {
+                            *shown = *funds;
+                        }
+                    }
+                    let mut guard = wallet.provider.write().await;
+                    let provider = guard.as_mut().expect("provider");
+                    // A pass never returns a cursor below the one it
+                    // started from.
+                    let cursor = provider.last_sync_height().max(node_height + 1);
+                    take_a_pass(&wallet, provider, &pass_result(&found, cursor)).await;
+                }
+
+                let guard = wallet.provider.read().await;
+                let provider = guard.as_ref().expect("provider");
+                assert_eq!(
+                    seed_of(provider),
+                    latest_shown,
+                    "{context}: the wallet holds the latest state it was shown"
+                );
+                if *store.mode.lock().expect("mode") == StoreMode::Accept {
+                    let (rows, sync_height) = store.on_disk();
+                    assert_eq!(
+                        rows,
+                        seed_of(provider),
+                        "{context}: the disk holds what the wallet holds"
+                    );
+                    assert!(
+                        sync_height <= provider.last_sync_height(),
+                        "{context}: no cursor on disk ahead of the wallet's"
+                    );
+                }
+            }
+        }
     }
 
     /// Integration regression for the reconciliation *contract* — not
