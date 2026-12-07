@@ -1,7 +1,10 @@
 //! Platform address wallet for DIP-17 platform payment addresses.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, PoisonError, RwLock as SyncRwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{
+    Arc, Mutex as SyncMutex, MutexGuard, PoisonError, RwLock as SyncRwLock, RwLockReadGuard,
+    RwLockWriteGuard,
+};
 
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
@@ -18,7 +21,7 @@ use key_wallet_manager::WalletManager;
 
 use crate::wallet::persister::WalletPersister;
 
-use super::p2pqkh::P2pqkhAddressBook;
+use super::p2pqkh::{P2pqkhAddressBook, P2pqkhAddressHash};
 use super::provider::PlatformPaymentAddressProvider;
 
 use dash_sdk::query_types::AddressInfos;
@@ -87,6 +90,12 @@ pub struct PlatformAddressWallet {
     /// post-broadcast reconciliation, holds the `provider` write lock
     /// around its write, which orders it with the `P2pkh` writes.
     pub(crate) p2pqkh: Arc<SyncRwLock<P2pqkhAddressBook>>,
+    /// The `P2pqkh` addresses whose proven state is in the book and did not
+    /// reach the store: a write of it failed. Their rows go with the next
+    /// write of proven states, which empties this when it succeeds. Read
+    /// and written through [`Self::p2pqkh_unstored`], never held across an
+    /// `.await`.
+    pub(crate) p2pqkh_unstored: Arc<SyncMutex<BTreeSet<P2pqkhAddressHash>>>,
 }
 
 impl PlatformAddressWallet {
@@ -108,7 +117,22 @@ impl PlatformAddressWallet {
             asset_locks,
             persister,
             p2pqkh: Arc::new(SyncRwLock::new(P2pqkhAddressBook::default())),
+            p2pqkh_unstored: Arc::new(SyncMutex::new(BTreeSet::new())),
         }
+    }
+
+    /// The `P2pqkh` addresses whose proven state awaits storage. See
+    /// [`Self::p2pqkh_book`] for the poison flag.
+    pub(crate) fn p2pqkh_unstored(&self) -> MutexGuard<'_, BTreeSet<P2pqkhAddressHash>> {
+        self.p2pqkh_unstored
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Has the rows of `hashes` written with the next write of proven
+    /// states, whether or not that write changes them.
+    pub(crate) fn await_storage_of(&self, hashes: impl IntoIterator<Item = P2pqkhAddressHash>) {
+        self.p2pqkh_unstored().extend(hashes);
     }
 
     /// The wallet's `P2pqkh` address book, for reading. A panic while the
@@ -510,7 +534,24 @@ impl PlatformAddressWallet {
                  identical to) the committed sync seed"
             );
         }
-        if outcome.entries.is_empty() && p2pqkh.entries.is_empty() {
+        // The rows of earlier proven states that did not reach the store go
+        // with this write: no sync rewrites a `P2pqkh` row, so the wallet
+        // keeps trying until one write takes them.
+        let mut p2pqkh_entries = p2pqkh.entries;
+        let recorded_now: BTreeSet<P2pqkhAddressHash> =
+            p2pqkh_entries.iter().map(|entry| entry.hash).collect();
+        let earlier: BTreeSet<P2pqkhAddressHash> = self
+            .p2pqkh_unstored()
+            .difference(&recorded_now)
+            .copied()
+            .collect();
+        p2pqkh_entries.extend(
+            self.p2pqkh_book()
+                .entries(self.wallet_id)
+                .into_iter()
+                .filter(|entry| earlier.contains(&entry.hash)),
+        );
+        if outcome.entries.is_empty() && p2pqkh_entries.is_empty() {
             return (crate::PlatformAddressChangeSet::default(), true);
         }
 
@@ -525,20 +566,28 @@ impl PlatformAddressWallet {
         // elsewhere).
         let cs = crate::PlatformAddressChangeSet {
             addresses: outcome.entries,
-            p2pqkh_addresses: p2pqkh.entries,
+            p2pqkh_addresses: p2pqkh_entries,
             ..Default::default()
         };
 
         let persisted = match self.persister.store(cs.clone().into()) {
-            Ok(()) => true,
+            Ok(()) => {
+                let mut unstored = self.p2pqkh_unstored();
+                for entry in &cs.p2pqkh_addresses {
+                    unstored.remove(&entry.hash);
+                }
+                true
+            }
             Err(e) => {
                 tracing::error!(
                     context,
                     error = %e,
                     "Failed to persist platform-address reconciliation; \
                      in-memory balances are updated but durable rows stay stale \
-                     until the next platform-address sync"
+                     until the next platform-address sync. The P2PQKH rows are \
+                     written again with the next write of proven states"
                 );
+                self.await_storage_of(cs.p2pqkh_addresses.iter().map(|entry| entry.hash));
                 false
             }
         };
@@ -706,17 +755,23 @@ impl PlatformAddressWallet {
                     account.clear_balances();
                 }
             }
+            // The `P2pqkh` addresses stay, their proven states go, like
+            // every other cached balance: a host resets when what Platform
+            // was proven to hold no longer counts (a chain started again),
+            // and a state kept from before would stand against every later
+            // proof at a lower height. A sync pass does not cover these
+            // addresses, so they read as not proven until the wallet's next
+            // transition proves them, or the host refreshes them.
+            //
+            // Under the wallet-manager write lock, which `total_credits`
+            // reads both kinds of balances under: a reader sees both
+            // cleared or neither.
+            self.p2pqkh_book_mut().clear_funds();
+            self.p2pqkh_unstored().clear();
         }
         if let Some(provider) = guard.as_mut() {
             provider.reset_sync_state();
         }
-        // The `P2pqkh` addresses stay, their proven states go, like every
-        // other cached balance: a host resets when what Platform was proven
-        // to hold no longer counts (a chain started again), and a state kept
-        // from before would stand against every later proof at a lower
-        // height. A sync pass does not cover these addresses, so they read
-        // as not proven until the wallet's next transition proves them.
-        self.p2pqkh_book_mut().clear_funds();
     }
 
     /// Internal accessor for the diagnostic snapshot path on
