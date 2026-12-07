@@ -8386,8 +8386,8 @@ mod redrive_tests {
                 },
                 |_| {
                     broadcast.store(true, Ordering::SeqCst);
-                    let durable =
-                        FileBackedShieldedStore::open_path(&path, 100).expect("a second handle");
+                    let durable = FileBackedShieldedStore::open_file_view(&path, 100)
+                        .expect("a second handle");
                     assert_eq!(
                         durable
                             .private_payment_journal(wallet_id)
@@ -9952,7 +9952,7 @@ mod redrive_tests {
             || {
                 // Nothing is dispatched before the record is on the file.
                 let durable =
-                    FileBackedShieldedStore::open_path(&path, 100).expect("a second handle");
+                    FileBackedShieldedStore::open_file_view(&path, 100).expect("a second handle");
                 let saved = durable.pending_redrives(id).expect("the records");
                 assert_eq!(saved.len(), 1, "saved before the first dispatch");
                 assert_eq!(saved[0].st_bytes, signed);
@@ -10112,7 +10112,6 @@ mod redrive_tests {
             )
             .await;
             let failure = result.expect_err("the spend failed");
-            let store = Arc::clone(&spend.store);
             let settled = SpendPath::Shared
                 .settle(spend, wallet_id, id, failure)
                 .await;
@@ -11531,9 +11530,12 @@ mod redrive_tests {
         };
         assert!(failure.never_delivered);
         // The process exits before the failure settles: nothing runs, not even the
-        // reservation's drop, which would release the notes and their record.
+        // reservation's release of the notes and their record. Handed over, the
+        // guard drops without releasing them, and with it goes the last handle
+        // on the store, whose file the restart opens.
         drop(spend);
-        std::mem::forget(reservation);
+        reservation.hand_over();
+        drop(reservation);
         drop(store);
 
         let (mut restarted_sdk, restarted_handle) = pinned_v13_sdk();

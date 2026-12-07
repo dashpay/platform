@@ -4,7 +4,8 @@ import XCTest
 @testable import SwiftExampleApp
 
 /// Removing an identity from the device ("Remove from Device" on the
-/// Identities tab, and the orphan delete in the key health sheet).
+/// Identities tab). The key health sheet no longer removes identities: a key
+/// that does not match is a diagnosis of that key alone.
 ///
 /// Deleting a `PersistentIdentity` that still has DPNS names or DashPay rows
 /// in one save makes SwiftData fatal: those children have a non-optional
@@ -242,28 +243,6 @@ final class IdentityLocalRemovalTests: XCTestCase {
         XCTAssertEqual(sweeps.map { $0.0 }, [doomedId])
         XCTAssertEqual(sweeps.map { Set($0.1) }, [Set(expectedPublicKeys)])
         try assertNoRows(in: container)
-    }
-
-    func testDeleteOrphanDeletesNothingWhenTheLiveWalletsRefuse() throws {
-        struct Refused: Error {}
-        let container = try DashModelContainer.createInMemory()
-        let context = ModelContext(container)
-        let doomed = makeIdentity(doomedId, label: "doomed", keySeed: 0x30, in: context)
-        try context.save()
-
-        XCTAssertThrowsError(
-            try WalletKeyHealthChecker.deleteOrphan(
-                identity: doomed,
-                modelContext: context,
-                removeFromLiveWallets: { _ in throw Refused() }
-            )
-        ) { error in
-            XCTAssertTrue((error as? IdentityLiveWalletRemovalRefused)?.reason is Refused)
-        }
-
-        let fresh = ModelContext(container)
-        XCTAssertEqual(try fresh.fetchCount(FetchDescriptor<PersistentIdentity>()), 1)
-        XCTAssertEqual(try fresh.fetchCount(FetchDescriptor<PersistentDPNSName>()), 1)
     }
 
     /// The removal sweep deletes every format a key of the identity can be

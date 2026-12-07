@@ -131,15 +131,10 @@ use crate::data_contract::document_type::schema::{
 };
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::validator::StatelessJsonSchemaLazyValidator;
-#[cfg(feature = "validation")]
-use crate::validation::meta_validators::{
-    DOCUMENT_META_SCHEMA_V0, DOCUMENT_META_SCHEMA_V1, DOCUMENT_META_SCHEMA_V2,
-    DOCUMENT_META_SCHEMA_V3,
-};
+#[cfg(all(test, feature = "validation"))]
+use crate::validation::crate_reference;
 #[cfg(feature = "validation")]
 use crate::validation::ConsensusValidationResult;
-#[cfg(feature = "validation")]
-use jsonschema::JSONSchema;
 #[cfg(feature = "validation")]
 use std::collections::HashSet;
 
@@ -401,61 +396,40 @@ fn account_for_depth_and_size(
     Ok(())
 }
 
-/// Pick the document meta-schema for a `document_type_schema` table value.
+/// The schema check of full validation through protocol version 14: the enriched schema,
+/// converted to its validating JSON form, is held to the generation's document meta-schema,
+/// then to what compiling it refuses
+/// ([`native_schema::check_document_type_schema_as_meta_schema`]). The schema as compiled is
+/// left in `json_schema_validator`, the type's, for the documents checked on the type built
+/// here: those versions checked them against the schema as registration had compiled it.
 ///
-/// This is a total function of the table value alone: the version tables pair
-/// each `try_from_schema` generation with its `document_type_schema`, so the
-/// pairing is enforced where it is authored, not re-checked down here. The
-/// grammar a generation admits is gated by its own `ParserGeneration` flags,
-/// not by which meta-schema validated the JSON.
-#[cfg(feature = "validation")]
-pub(super) fn select_document_meta_schema(
-    document_type_schema_version: u16,
-    method_name: &str,
-) -> Result<&'static JSONSchema, ProtocolError> {
-    Ok(match document_type_schema_version {
-        0 => &*DOCUMENT_META_SCHEMA_V0,
-        1 => &*DOCUMENT_META_SCHEMA_V1,
-        2 => &*DOCUMENT_META_SCHEMA_V2,
-        3 => &*DOCUMENT_META_SCHEMA_V3,
-        version => {
-            return Err(ProtocolError::UnknownVersionMismatch {
-                method: method_name.to_string(),
-                known_versions: vec![0, 1, 2, 3],
-                received: version,
-            })
-        }
-    })
-}
-
-/// Compile the enriched schema to its validating JSON form, check it against
-/// the generation's document meta-schema, and prime the document validator.
+/// Those versions decided it through the `jsonschema` crate, which Platform's own code
+/// replaces, deciding the same; a test of this crate can still select the crate
+/// (`crate_reference`) to compare the two.
 #[cfg(feature = "validation")]
 pub(super) fn validate_against_meta_schema_and_compile(
     root_schema: &Value,
+    json_schema_validator: &StatelessJsonSchemaLazyValidator,
     document_type_schema_version: u16,
     meta_schema_method_name: &str,
-    json_schema_validator: &StatelessJsonSchemaLazyValidator,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
-    // Make sure JSON Schema is compilable
-    let root_json_schema = root_schema.try_to_validating_json().map_err(|e| {
-        ProtocolError::ConsensusError(
-            ConsensusError::BasicError(BasicError::ValueError(e.into())).into(),
-        )
-    })?;
-
-    // Select the appropriate document meta-schema based on platform version
-    let meta_schema =
-        select_document_meta_schema(document_type_schema_version, meta_schema_method_name)?;
-
-    // Validate against JSON Schema
-    meta_schema
-        .validate(&root_json_schema)
-        .map_err(|mut errs| ConsensusError::from(errs.next().unwrap()))?;
-
-    json_schema_validator.compile(&root_json_schema, platform_version)?;
-
+    #[cfg(test)]
+    if crate_reference::selected() {
+        return crate_reference::check_document_type_schema(
+            root_schema,
+            document_type_schema_version,
+            meta_schema_method_name,
+            platform_version,
+        );
+    }
+    let compiled = native_schema::check_document_type_schema_as_meta_schema(
+        root_schema,
+        document_type_schema_version,
+        meta_schema_method_name,
+        platform_version,
+    )?;
+    json_schema_validator.keep_legacy_schema(compiled);
     Ok(())
 }
 
@@ -810,12 +784,34 @@ fn validate_document_type_definition(
         ctx.platform_version,
     )?;
 
-    typed_schema_check::check_document_type_definition(
-        ctx.name,
-        definition,
-        ctx.definitions,
-        ctx.platform_version,
-    )
+    // Checked with the rules the native check of the same generation makes of the schema the
+    // definition writes back to
+    match ctx
+        .platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .check_document_type_schema
+    {
+        0 | 1 => typed_schema_check::check_document_type_definition(
+            ctx.name,
+            definition,
+            ctx.definitions,
+            ctx.platform_version,
+        ),
+        3 => typed_schema_check::check_document_type_definition_admitting_permissions(
+            ctx.name,
+            definition,
+            ctx.definitions,
+            ctx.platform_version,
+        ),
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "DocumentType::check_document_type_schema".to_string(),
+            known_versions: vec![0, 1, 3],
+            received: version,
+        }),
+    }
 }
 
 /// The error of a parse of a schema without the root schema it builds: one is built for every
@@ -829,14 +825,14 @@ fn no_root_schema() -> ProtocolError {
 /// The first rule of full validation under `check_document_type_schema` 1 (protocol version
 /// 15), run by the parser on the `schema` of the type `name` and the contract's `schema_defs`
 /// as sent, before it expands their property type shorthands: no object of either names a
-/// key twice ([`native_schema::refuse_a_repeated_doctype_key`]). Versions 0 and 2 refuse
-/// nothing.
+/// key twice ([`native_schema::refuse_a_repeated_doctype_key`]). Version 3 refuses it as 1
+/// does; version 0 refuses nothing.
 ///
 /// The walk reads up to the whole schema and `$defs`, whatever their references say, and
 /// sets `read` to the number of values it read, refused or not, for the parser to bill when
 /// it is refused before it records the schema's size
-/// ([`validate_schema_depth_and_account_for_size`]). Versions 0 and 2 walk nothing and leave
-/// `read` as it is.
+/// ([`validate_schema_depth_and_account_for_size`]). Version 3 walks as 1 does; version 0
+/// walks nothing and leaves `read` as it is.
 #[cfg(feature = "validation")]
 pub(super) fn refuse_a_repeated_doctype_key(
     schema: &Value,
@@ -852,8 +848,9 @@ pub(super) fn refuse_a_repeated_doctype_key(
         .schema
         .check_document_type_schema
     {
-        0 | 2 => Ok(()),
-        1 => {
+        // Generation 3 holds a schema to generation 1's rules, `permissions` admitted
+        0 => Ok(()),
+        1 | 3 => {
             let mut values_read = 0;
             let walked = native_schema::refuse_a_repeated_doctype_key(
                 schema,
@@ -866,7 +863,7 @@ pub(super) fn refuse_a_repeated_doctype_key(
         }
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::check_document_type_schema".to_string(),
-            known_versions: vec![0, 1, 2],
+            known_versions: vec![0, 1, 3],
             received: version,
         }),
     }
@@ -877,8 +874,8 @@ pub(super) fn refuse_a_repeated_doctype_key(
 /// and so does the schema it writes back to. Version 1 refuses nothing and records that the
 /// walk ran, which holds back the size the depth check records until the parse is judged, as
 /// it does for a schema; the size is the one registration records for a definition
-/// (`DefinitionSizeBilling`), so the count of values read is not kept. Versions 0 and 2 walk
-/// nothing.
+/// (`DefinitionSizeBilling`), so the count of values read is not kept. Version 3 does as 1
+/// does; version 0 walks nothing.
 #[cfg(feature = "validation")]
 pub(super) fn definition_repeats_no_doctype_key(
     read: &mut Option<u64>,
@@ -891,14 +888,14 @@ pub(super) fn definition_repeats_no_doctype_key(
         .schema
         .check_document_type_schema
     {
-        0 | 2 => Ok(()),
-        1 => {
+        0 => Ok(()),
+        1 | 3 => {
             *read = Some(0);
             Ok(())
         }
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::check_document_type_schema".to_string(),
-            known_versions: vec![0, 1, 2],
+            known_versions: vec![0, 1, 3],
             received: version,
         }),
     }
@@ -908,8 +905,9 @@ pub(super) fn definition_repeats_no_doctype_key(
 /// contested `index` of the type `name` must be decided by its index values
 /// ([`Index::contest_is_decided_by_index_values`]), or a document outside the contest could
 /// take the values of a document in it and leave the contest's award no unique index entry to
-/// take. Versions 0 and 2 refuse nothing, so a contract registered earlier keeps such a contest;
-/// the document create's state validation guards it from protocol version 15.
+/// take. Version 3 refuses it as 1 does. Version 0 refuses nothing, so a contract registered
+/// earlier keeps such a contest; the document create's state validation guards it from
+/// protocol version 15.
 #[cfg(feature = "validation")]
 fn refuse_a_contest_not_decided_by_index_values(
     index: &Index,
@@ -924,8 +922,9 @@ fn refuse_a_contest_not_decided_by_index_values(
         .schema
         .check_document_type_schema
     {
-        0 | 2 => Ok(()),
-        1 => {
+        // Generation 3 holds a schema to generation 1's rules, `permissions` admitted
+        0 => Ok(()),
+        1 | 3 => {
             if index.contest_is_decided_by_index_values(flattened_document_properties) {
                 Ok(())
             } else {
@@ -942,7 +941,7 @@ fn refuse_a_contest_not_decided_by_index_values(
         }
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::check_document_type_schema".to_string(),
-            known_versions: vec![0, 1, 2],
+            known_versions: vec![0, 1, 3],
             received: version,
         }),
     }
@@ -951,8 +950,8 @@ fn refuse_a_contest_not_decided_by_index_values(
 /// A rule of full validation under `check_document_type_schema` 1 (protocol version 15): the
 /// contested `index` of the type `name` must be keyed by top-level properties of the document
 /// ([`Index::contest_is_keyed_by_top_level_properties`]), or no contested create could open or
-/// join its contest. Versions 0 and 2 refuse nothing, so a contract registered earlier keeps such
-/// an index.
+/// join its contest. Version 3 refuses it as 1 does. Version 0 refuses nothing, so a contract
+/// registered earlier keeps such an index.
 #[cfg(feature = "validation")]
 fn refuse_a_contest_keyed_by_a_nested_or_system_property(
     index: &Index,
@@ -966,8 +965,9 @@ fn refuse_a_contest_keyed_by_a_nested_or_system_property(
         .schema
         .check_document_type_schema
     {
-        0 | 2 => Ok(()),
-        1 => {
+        // Generation 3 holds a schema to generation 1's rules, `permissions` admitted
+        0 => Ok(()),
+        1 | 3 => {
             if index.contest_is_keyed_by_top_level_properties() {
                 Ok(())
             } else {
@@ -983,19 +983,19 @@ fn refuse_a_contest_keyed_by_a_nested_or_system_property(
         }
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::check_document_type_schema".to_string(),
-            known_versions: vec![0, 1, 2],
+            known_versions: vec![0, 1, 3],
             received: version,
         }),
     }
 }
 
 /// The schema check of full validation, versioned on `check_document_type_schema`: 0 checks
-/// the enriched schema against the document meta-schema through the `jsonschema` crate and
-/// compiles it; 1 (protocol version 15) checks it natively ([`native_schema`]), with the
-/// rules of document meta-schema v3, once [`refuse_a_repeated_doctype_key`] has run on it
-/// as sent. 2 decides as 0 does: natively where the generation's meta-schema is v3
-/// ([`native_schema::check_document_type_schema_as_meta_schema_v3`]), and through the
-/// `jsonschema` crate for the earlier meta-schemas.
+/// the enriched schema against the document meta-schema the generation names and against what
+/// compiling it refuses ([`validate_against_meta_schema_and_compile`]); 1 (protocol version
+/// 15) checks it against the rules of protocol version 15 ([`native_schema`]), those of
+/// document meta-schema v3 with its own, once [`refuse_a_repeated_doctype_key`] has run on it
+/// as sent. 3 makes the rules of 1 with `permissions` among the keys a schema may
+/// hold.
 #[cfg(feature = "validation")]
 fn check_document_type_schema(
     ctx: &CoreParseContext<'_>,
@@ -1013,28 +1013,19 @@ fn check_document_type_schema(
     {
         0 => validate_against_meta_schema_and_compile(
             root_schema,
+            json_schema_validator,
             ctx.generation.document_type_schema_version,
             ctx.generation.meta_schema_method_name,
-            json_schema_validator,
             ctx.platform_version,
         ),
         1 => native_schema::check_document_type_schema(root_schema, ctx.platform_version),
-        2 => match ctx.generation.document_type_schema_version {
-            3 => native_schema::check_document_type_schema_as_meta_schema_v3(
-                root_schema,
-                ctx.platform_version,
-            ),
-            _ => validate_against_meta_schema_and_compile(
-                root_schema,
-                ctx.generation.document_type_schema_version,
-                ctx.generation.meta_schema_method_name,
-                json_schema_validator,
-                ctx.platform_version,
-            ),
-        },
+        3 => native_schema::check_document_type_schema_admitting_permissions(
+            root_schema,
+            ctx.platform_version,
+        ),
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::check_document_type_schema".to_string(),
-            known_versions: vec![0, 1, 2],
+            known_versions: vec![0, 1, 3],
             received: version,
         }),
     }
@@ -1043,7 +1034,8 @@ fn check_document_type_schema(
 /// Under full validation, the requirement `check_document_type_schema` 1 (protocol version
 /// 15) adds once a document type is parsed: the type, whose expanded schema is `schema`, with
 /// the contract's expanded `$defs`, must have a typed validation schema, which its documents
-/// are checked against natively. Versions 0 and 2 require nothing. Run last, so that a schema the
+/// are checked against natively. Version 3 requires it as 1 does; version 0 requires
+/// nothing. Run last, so that a schema the
 /// parser refuses is refused with the parser's error. Returns the native validator version 1
 /// built, for the type to keep. A type built from its typed definition, `typed`, has its
 /// validator built from the definition; `typed` is `None` for every type built from its schema.
@@ -1061,8 +1053,9 @@ pub(super) fn require_validation_schema(
         .schema
         .check_document_type_schema
     {
-        0 | 2 => Ok(None),
-        1 => match typed {
+        // Generation 3 requires what generation 1 does
+        0 => Ok(None),
+        1 | 3 => match typed {
             Some(typed) => native_schema::check_definition_validation_schema(
                 typed.definition,
                 typed.definitions,
@@ -1074,7 +1067,7 @@ pub(super) fn require_validation_schema(
         },
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::require_validation_schema".to_string(),
-            known_versions: vec![0, 1, 2],
+            known_versions: vec![0, 1, 3],
             received: version,
         }),
     }

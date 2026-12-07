@@ -867,7 +867,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         // stretched a wallet import to minutes). Discovery belongs to the
         // host's startup sequence (`start_wallet_subsystems`: budgeted,
         // master key resolved on demand) or to an explicit
-        // `identity().discover_from_master(..)`.
+        // `identity().discover_from_seed(..)`.
         Ok(platform_wallet)
     }
 

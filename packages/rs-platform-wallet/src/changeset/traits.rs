@@ -647,6 +647,14 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// records it kept marked for that id
     /// (`ClientStartState::retained_private_contact_scan_states`, see
     /// [`PersistenceCapabilities::PRIVATE_CONTACT_REQUEST_SCAN_STATE`]).
+    ///
+    /// A reload of a running wallet (`PlatformWallet::load_and_apply_persisted`)
+    /// calls this while it holds that wallet's platform address state
+    /// exclusively, so that nothing changes it between the read and the load. An
+    /// implementation must not wait, inside `load`, for wallet work that
+    /// reads or writes that wallet's platform address state (its sync
+    /// watermark, its balances, a sync pass): that work waits for the
+    /// reload, and the reload for `load`.
     fn load(&self) -> Result<ClientStartState, PersistenceError>;
 
     /// Look up a single core transaction record by `txid` for `wallet_id`.

@@ -97,7 +97,9 @@ pub use keyword::{
 /// Registration's native schema checks compare values and read list uniqueness as the
 /// document validator does.
 #[cfg(feature = "validation")]
-pub(crate) use validate::{equal_json, is_unique};
+pub(crate) use validate::{
+    equal_json, format_admits, is_multiple_of, is_unique, num_gt, num_lt, Num,
+};
 pub use validate::{DocumentSchemaValidator, EnumViolationListing};
 
 /// A JSON Schema simple type.

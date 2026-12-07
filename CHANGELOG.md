@@ -2,6 +2,24 @@
 
 ### Changed
 
+- **platform-wallet (breaking):** reloading stored state into a running wallet
+  (`PlatformWallet::load_and_apply_persisted`, C ABI
+  `platform_wallet_load_and_apply_persisted`) no longer waits for a platform
+  address balance sync that is running. It returns at once, having loaded
+  nothing, and the caller loads again later. In Rust the error is the new
+  variant `PlatformWalletError::PlatformAddressStateBusy` (boxed), for which
+  `is_retryable()` is `true`; a `match` on `PlatformWalletError` without a
+  wildcard arm needs an arm for it. Through the C ABI it is
+  `ErrorWalletOperation` (6) with payment class `NotSent` and
+  `PlatformWalletFFIResult.retryable` set, which Swift's
+  `loadAndApplyPersisted()` surfaces as `PlatformWalletError.isRetryable`:
+  read that flag to decide whether to load again, not the message. The
+  refusal has no result code of its own yet; one would tell this cause from
+  other failures, and is not needed to retry. Other errors of that C call that
+  are the wallet's own are now converted as the wallet's errors are everywhere
+  else, so the ones that have a result code carry it; the ones without one
+  (a stored account the wallet does not have, for instance) are still
+  `ErrorUnknown`.
 - **platform-wallet (breaking):** the wallet derives ML-KEM-768 and ML-KEM-1024
   (64-byte), ECDSA P-384 (48-byte) and ML-DSA-65 + ECDSA P-384 (80-byte)
   identity keys from its seed, so `IdentityWallet::derive_identity_key_bytes`
