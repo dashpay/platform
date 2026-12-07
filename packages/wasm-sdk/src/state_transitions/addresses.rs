@@ -25,10 +25,20 @@ use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 use wasm_dpp2::utils::try_from_options_optional;
 use wasm_dpp2::{
-    fee_strategy_from_steps_or_default, outputs_to_btree_map, outputs_to_optional_btree_map,
-    CoreScriptWasm, FeeStrategyStepWasm, IdentitySignerWasm, IdentityWasm,
-    PlatformAddressOutputWasm, PlatformAddressSignerWasm, PlatformAddressWasm, PoolingWasm,
+    address_amounts_from_js_options, fee_strategy_from_js_options,
+    fee_strategy_from_steps_or_default, optional_address_amount_from_js_options,
+    outputs_to_btree_map, outputs_to_optional_btree_map, CoreScriptWasm, FeeStrategyStepWasm,
+    IdentitySignerWasm, IdentityWasm, PlatformAddressOutputWasm, PlatformAddressSignerWasm,
+    PlatformAddressWasm, PoolingWasm,
 };
+
+/// Refuses a missing options object, as `deserialize_required_query` does.
+fn require_options(options: &JsValue) -> Result<(), WasmSdkError> {
+    if options.is_null() || options.is_undefined() {
+        return Err(WasmSdkError::invalid_argument("Options object is required"));
+    }
+    Ok(())
+}
 
 /// Converts address infos from SDK response to a JavaScript Map.
 ///
@@ -57,23 +67,24 @@ fn address_infos_to_js_map(
 
 /// Main input struct for address funds transfer options.
 /// Uses types from wasm-dpp2 for inputs, outputs, and fee strategy.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct AddressFundsTransferOptionsInput {
     inputs: Vec<PlatformAddressOutputWasm>,
     outputs: Vec<PlatformAddressOutputWasm>,
-    #[serde(default)]
     fee_strategy: Option<Vec<FeeStrategyStepWasm>>,
 }
 
+/// Reads the inputs, outputs and fee strategy with wasm-dpp2's readers, which take the
+/// `PlatformAddressInput`/`PlatformAddressOutput`/`FeeStrategyStep` instances the TypeScript
+/// types name as well as their plain object forms (serde sees neither instance's fields).
 fn deserialize_transfer_options(
-    options: JsValue,
+    options: &JsValue,
 ) -> Result<AddressFundsTransferOptionsInput, WasmSdkError> {
-    let parsed: AddressFundsTransferOptionsInput = deserialize_required_query(
-        options,
-        "Options object is required",
-        "address funds transfer options",
-    )?;
+    require_options(options)?;
+    let parsed = AddressFundsTransferOptionsInput {
+        inputs: address_amounts_from_js_options(options, "inputs")?,
+        outputs: address_amounts_from_js_options(options, "outputs")?,
+        fee_strategy: fee_strategy_from_js_options(options, "feeStrategy")?,
+    };
 
     if parsed.inputs.is_empty() {
         return Err(WasmSdkError::invalid_argument(
@@ -99,15 +110,15 @@ const ADDRESS_TRANSFER_OPTIONS_TS: &'static str = r#"
 export interface AddressFundsTransferOptions {
   /**
    * Array of input addresses with amounts to spend.
-   * Use PlatformAddressInput for typed inputs (nonces fetched automatically).
+   * PlatformAddressInput instances or plain `{ address, amount }` objects (nonces fetched automatically).
    */
-  inputs: PlatformAddressInput[];
+  inputs: Array<PlatformAddressInput | PlatformAddressAmountLike>;
 
   /**
    * Array of output addresses with amounts to receive.
-   * Use PlatformAddressOutput for typed outputs.
+   * PlatformAddressOutput instances or plain `{ address, amount }` objects.
    */
-  outputs: PlatformAddressOutput[];
+  outputs: Array<PlatformAddressOutput | PlatformAddressAmountLike>;
 
   /**
    * Signer containing private keys for all input addresses.
@@ -120,7 +131,7 @@ export interface AddressFundsTransferOptions {
    * Array of FeeStrategyStep, each specifying to deduct from an input or reduce an output.
    * @default [FeeStrategyStep.deductFromInput(0)]
    */
-  feeStrategy?: FeeStrategyStep[];
+  feeStrategy?: Array<FeeStrategyStep | FeeStrategyStepObject>;
 
   /**
    * Optional settings for the broadcast operation.
@@ -161,7 +172,7 @@ impl WasmSdk {
             try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
 
         // Deserialize simple fields last (consumes options)
-        let parsed = deserialize_transfer_options(options.into())?;
+        let parsed = deserialize_transfer_options(&options.into())?;
 
         // Convert inputs and outputs to maps
         let inputs_map = outputs_to_btree_map(parsed.inputs)?;
@@ -184,20 +195,17 @@ impl WasmSdk {
 }
 
 /// Main input struct for identity top up from addresses options.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct IdentityTopUpFromAddressesOptionsInput {
     inputs: Vec<PlatformAddressOutputWasm>,
 }
 
 fn deserialize_identity_top_up_options(
-    options: JsValue,
+    options: &JsValue,
 ) -> Result<IdentityTopUpFromAddressesOptionsInput, WasmSdkError> {
-    let parsed: IdentityTopUpFromAddressesOptionsInput = deserialize_required_query(
-        options,
-        "Options object is required",
-        "identity top up from addresses options",
-    )?;
+    require_options(options)?;
+    let parsed = IdentityTopUpFromAddressesOptionsInput {
+        inputs: address_amounts_from_js_options(options, "inputs")?,
+    };
 
     if parsed.inputs.is_empty() {
         return Err(WasmSdkError::invalid_argument(
@@ -244,9 +252,9 @@ export interface IdentityTopUpFromAddressesOptions {
 
   /**
    * Array of input addresses with amounts to use for top up.
-   * Use PlatformAddressInput for typed inputs (nonces fetched automatically).
+   * PlatformAddressInput instances or plain `{ address, amount }` objects (nonces fetched automatically).
    */
-  inputs: PlatformAddressInput[];
+  inputs: Array<PlatformAddressInput | PlatformAddressAmountLike>;
 
   /**
    * Signer containing private keys for all input addresses.
@@ -291,7 +299,7 @@ impl WasmSdk {
             try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
 
         // Deserialize simple fields last (consumes options)
-        let parsed = deserialize_identity_top_up_options(options.into())?;
+        let parsed = deserialize_identity_top_up_options(&options.into())?;
 
         // Convert inputs to map
         let inputs_map = outputs_to_btree_map(parsed.inputs)?;
@@ -311,26 +319,45 @@ impl WasmSdk {
 
 /// Main input struct for address funds withdraw options.
 /// Uses types from wasm-dpp2 for inputs, change output, and fee strategy.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct AddressFundsWithdrawOptionsInput {
     inputs: Vec<PlatformAddressOutputWasm>,
-    #[serde(default)]
     change_output: Option<PlatformAddressOutputWasm>,
-    #[serde(default)]
     fee_strategy: Option<Vec<FeeStrategyStepWasm>>,
     core_fee_per_byte: u32,
     pooling: PoolingWasm,
 }
 
+/// The withdraw options serde reads; the inputs, change output and fee strategy are read with
+/// wasm-dpp2's readers (see [`deserialize_transfer_options`]).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddressFundsWithdrawScalarOptions {
+    core_fee_per_byte: u32,
+    pooling: PoolingWasm,
+}
+
 fn deserialize_withdraw_options(
-    options: JsValue,
+    options: &JsValue,
 ) -> Result<AddressFundsWithdrawOptionsInput, WasmSdkError> {
-    let parsed: AddressFundsWithdrawOptionsInput = deserialize_required_query(
-        options,
+    require_options(options)?;
+    let inputs = address_amounts_from_js_options(options, "inputs")?;
+    let change_output = optional_address_amount_from_js_options(options, "changeOutput")?;
+    let fee_strategy = fee_strategy_from_js_options(options, "feeStrategy")?;
+    let AddressFundsWithdrawScalarOptions {
+        core_fee_per_byte,
+        pooling,
+    } = deserialize_required_query(
+        options.clone(),
         "Options object is required",
         "address funds withdraw options",
     )?;
+    let parsed = AddressFundsWithdrawOptionsInput {
+        inputs,
+        change_output,
+        fee_strategy,
+        core_fee_per_byte,
+        pooling,
+    };
 
     if parsed.inputs.is_empty() {
         return Err(WasmSdkError::invalid_argument(
@@ -350,22 +377,22 @@ const ADDRESS_WITHDRAW_OPTIONS_TS: &'static str = r#"
 export interface AddressFundsWithdrawOptions {
   /**
    * Array of input addresses with amounts to withdraw.
-   * Use PlatformAddressInput for typed inputs (nonces fetched automatically).
+   * PlatformAddressInput instances or plain `{ address, amount }` objects (nonces fetched automatically).
    */
-  inputs: PlatformAddressInput[];
+  inputs: Array<PlatformAddressInput | PlatformAddressAmountLike>;
 
   /**
    * Optional change output address and amount.
    * If provided, specifies where to send any change from the withdrawal.
    */
-  changeOutput?: PlatformAddressOutput;
+  changeOutput?: PlatformAddressOutput | PlatformAddressAmountLike;
 
   /**
    * Fee strategy defining how transaction fees are paid.
    * Array of FeeStrategyStep, each specifying to deduct from an input or reduce an output.
    * @default [FeeStrategyStep.deductFromInput(0)]
    */
-  feeStrategy?: FeeStrategyStep[];
+  feeStrategy?: Array<FeeStrategyStep | FeeStrategyStepObject>;
 
   /**
    * Core (L1) fee per byte for the withdrawal transaction.
@@ -435,7 +462,7 @@ impl WasmSdk {
             try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
 
         // Deserialize simple fields last (consumes options)
-        let parsed = deserialize_withdraw_options(options.into())?;
+        let parsed = deserialize_withdraw_options(&options.into())?;
 
         // Convert inputs to map
         let inputs_map = outputs_to_btree_map(parsed.inputs)?;
@@ -492,7 +519,7 @@ impl WasmSdk {
             try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
 
         // Deserialize simple fields last (consumes options)
-        let parsed = deserialize_identity_transfer_options(options.into())?;
+        let parsed = deserialize_identity_transfer_options(&options.into())?;
 
         // Convert outputs to map (recipient addresses with amounts)
         let outputs_map = outputs_to_btree_map(parsed.outputs)?;
@@ -530,22 +557,36 @@ impl WasmSdk {
 }
 
 /// Main input struct for identity transfer to addresses options.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct IdentityTransferToAddressesOptionsInput {
     outputs: Vec<PlatformAddressOutputWasm>,
+    signing_transfer_key_id: Option<u32>,
+}
+
+/// The identity transfer options serde reads; the outputs are read with wasm-dpp2's readers
+/// (see [`deserialize_transfer_options`]).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IdentityTransferToAddressesScalarOptions {
     #[serde(default)]
     signing_transfer_key_id: Option<u32>,
 }
 
 fn deserialize_identity_transfer_options(
-    options: JsValue,
+    options: &JsValue,
 ) -> Result<IdentityTransferToAddressesOptionsInput, WasmSdkError> {
-    let parsed: IdentityTransferToAddressesOptionsInput = deserialize_required_query(
-        options,
+    require_options(options)?;
+    let outputs = address_amounts_from_js_options(options, "outputs")?;
+    let IdentityTransferToAddressesScalarOptions {
+        signing_transfer_key_id,
+    } = deserialize_required_query(
+        options.clone(),
         "Options object is required",
         "identity transfer to addresses options",
     )?;
+    let parsed = IdentityTransferToAddressesOptionsInput {
+        outputs,
+        signing_transfer_key_id,
+    };
 
     if parsed.outputs.is_empty() {
         return Err(WasmSdkError::invalid_argument(
@@ -592,9 +633,9 @@ export interface IdentityTransferToAddressesOptions {
 
   /**
    * Array of output addresses with amounts to receive.
-   * Use PlatformAddressOutput for typed outputs.
+   * PlatformAddressOutput instances or plain `{ address, amount }` objects.
    */
-  outputs: PlatformAddressOutput[];
+  outputs: Array<PlatformAddressOutput | PlatformAddressAmountLike>;
 
   /**
    * Signer containing the private key(s) for signing with identity transfer key(s).
@@ -627,22 +668,19 @@ extern "C" {
 // ============================================================================
 
 /// Main input struct for address funding from asset lock options.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct AddressFundingFromAssetLockOptionsInput {
     outputs: Vec<PlatformAddressOutputWasm>,
-    #[serde(default)]
     fee_strategy: Option<Vec<FeeStrategyStepWasm>>,
 }
 
 fn deserialize_address_funding_options(
-    options: JsValue,
+    options: &JsValue,
 ) -> Result<AddressFundingFromAssetLockOptionsInput, WasmSdkError> {
-    let parsed: AddressFundingFromAssetLockOptionsInput = deserialize_required_query(
-        options,
-        "Options object is required",
-        "address funding from asset lock options",
-    )?;
+    require_options(options)?;
+    let parsed = AddressFundingFromAssetLockOptionsInput {
+        outputs: address_amounts_from_js_options(options, "outputs")?,
+        fee_strategy: fee_strategy_from_js_options(options, "feeStrategy")?,
+    };
 
     if parsed.outputs.is_empty() {
         return Err(WasmSdkError::invalid_argument(
@@ -674,9 +712,9 @@ export interface AddressFundingFromAssetLockOptions {
 
   /**
    * Array of output addresses with amounts to fund.
-   * Use PlatformAddressOutput for typed outputs.
+   * PlatformAddressOutput instances or plain `{ address, amount }` objects.
    */
-  outputs: PlatformAddressOutput[];
+  outputs: Array<PlatformAddressOutput | PlatformAddressAmountLike>;
 
   /**
    * Signer containing private keys for all output addresses.
@@ -689,7 +727,7 @@ export interface AddressFundingFromAssetLockOptions {
    * Array of FeeStrategyStep, each specifying to deduct from an input or reduce an output.
    * @default [FeeStrategyStep.deductFromInput(0)]
    */
-  feeStrategy?: FeeStrategyStep[];
+  feeStrategy?: Array<FeeStrategyStep | FeeStrategyStepObject>;
 
   /**
    * Optional settings for the broadcast operation.
@@ -738,7 +776,7 @@ impl WasmSdk {
             try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
 
         // Deserialize simple fields last (consumes options)
-        let parsed = deserialize_address_funding_options(options.into())?;
+        let parsed = deserialize_address_funding_options(&options.into())?;
 
         // Convert outputs to map (address -> optional amount).
         // `outputs_to_optional_btree_map` is fallible (rejects duplicate addresses).
@@ -769,22 +807,19 @@ impl WasmSdk {
 // ============================================================================
 
 /// Main input struct for identity create from addresses options.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct IdentityCreateFromAddressesOptionsInput {
     inputs: Vec<PlatformAddressOutputWasm>,
-    #[serde(default)]
     change_output: Option<PlatformAddressOutputWasm>,
 }
 
 fn deserialize_identity_create_options(
-    options: JsValue,
+    options: &JsValue,
 ) -> Result<IdentityCreateFromAddressesOptionsInput, WasmSdkError> {
-    let parsed: IdentityCreateFromAddressesOptionsInput = deserialize_required_query(
-        options,
-        "Options object is required",
-        "identity create from addresses options",
-    )?;
+    require_options(options)?;
+    let parsed = IdentityCreateFromAddressesOptionsInput {
+        inputs: address_amounts_from_js_options(options, "inputs")?,
+        change_output: optional_address_amount_from_js_options(options, "changeOutput")?,
+    };
 
     if parsed.inputs.is_empty() {
         return Err(WasmSdkError::invalid_argument(
@@ -832,15 +867,15 @@ export interface IdentityCreateFromAddressesOptions {
 
   /**
    * Array of input addresses with amounts to use for funding.
-   * Use PlatformAddressInput for typed inputs (nonces fetched automatically).
+   * PlatformAddressInput instances or plain `{ address, amount }` objects (nonces fetched automatically).
    */
-  inputs: PlatformAddressInput[];
+  inputs: Array<PlatformAddressInput | PlatformAddressAmountLike>;
 
   /**
    * Optional change output address and amount.
    * If provided, remaining credits will be sent to this address.
    */
-  changeOutput?: PlatformAddressOutput;
+  changeOutput?: PlatformAddressOutput | PlatformAddressAmountLike;
 
   /**
    * Signer containing private keys for the identity's public keys.
@@ -904,7 +939,7 @@ impl WasmSdk {
             try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
 
         // Deserialize simple fields last (consumes options)
-        let parsed = deserialize_identity_create_options(options.into())?;
+        let parsed = deserialize_identity_create_options(&options.into())?;
 
         // Convert inputs to map (address -> amount)
         let inputs_map = outputs_to_btree_map(parsed.inputs)?;
@@ -1068,5 +1103,232 @@ mod tests {
             (nonce_b + 1, 1_000_000),
             "nonce for addr_b (starting at 0) must be incremented to 1"
         );
+    }
+}
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod option_tests {
+    use super::*;
+    use dash_sdk::dpp::address_funds::AddressFundsFeeStrategyStep;
+    use dash_sdk::dpp::dashcore::Network;
+    use js_sys::{Array, Object, Reflect, Uint8Array};
+    use wasm_bindgen_test::wasm_bindgen_test;
+    use wasm_dpp2::PlatformAddressInputWasm;
+
+    fn object(fields: &[(&str, JsValue)]) -> JsValue {
+        let object = Object::new();
+        for (key, value) in fields {
+            Reflect::set(&object, &JsValue::from_str(key), value).expect("fixture property");
+        }
+        object.into()
+    }
+
+    fn address(byte: u8) -> PlatformAddress {
+        PlatformAddress::P2pkh([byte; 20])
+    }
+
+    fn array(items: Vec<JsValue>) -> JsValue {
+        items.into_iter().collect::<Array>().into()
+    }
+
+    /// Inputs in every form a caller may give: the `PlatformAddressInput` class the TypeScript
+    /// types name, and plain objects whose address is a `PlatformAddress`, a bech32m string or
+    /// the address bytes, with the amount as a bigint, a number or a numeric string.
+    fn inputs() -> JsValue {
+        array(vec![
+            PlatformAddressInputWasm::new(address(1), 3, 1_000).into(),
+            object(&[
+                ("address", PlatformAddressWasm::from(address(2)).into()),
+                ("amount", js_sys::BigInt::from(2_000u64).into()),
+            ]),
+            object(&[
+                (
+                    "address",
+                    address(3).to_bech32m_string(Network::Testnet).into(),
+                ),
+                ("amount", 3_000.into()),
+            ]),
+            object(&[
+                (
+                    "address",
+                    Uint8Array::from(address(4).to_bytes().as_slice()).into(),
+                ),
+                ("amount", "4000".into()),
+            ]),
+        ])
+    }
+
+    fn expected_inputs() -> BTreeMap<PlatformAddress, Credits> {
+        [
+            (address(1), 1_000),
+            (address(2), 2_000),
+            (address(3), 3_000),
+            (address(4), 4_000),
+        ]
+        .into()
+    }
+
+    /// Outputs as the `PlatformAddressOutput` class and as a plain object.
+    fn outputs() -> JsValue {
+        array(vec![
+            PlatformAddressOutputWasm::new(address(5), 9_000).into(),
+            object(&[
+                (
+                    "address",
+                    address(6).to_bech32m_string(Network::Testnet).into(),
+                ),
+                ("amount", js_sys::BigInt::from(1_000u64).into()),
+            ]),
+        ])
+    }
+
+    fn expected_outputs() -> BTreeMap<PlatformAddress, Credits> {
+        [(address(5), 9_000), (address(6), 1_000)].into()
+    }
+
+    /// Fee steps as the `FeeStrategyStep` class and as its plain object form.
+    fn fee_strategy() -> JsValue {
+        array(vec![
+            FeeStrategyStepWasm::deduct_from_input(0).into(),
+            object(&[("$type", "reduceOutput".into()), ("index", 1.into())]),
+        ])
+    }
+
+    fn expected_fee_strategy() -> Vec<AddressFundsFeeStrategyStep> {
+        vec![
+            AddressFundsFeeStrategyStep::DeductFromInput(0),
+            AddressFundsFeeStrategyStep::ReduceOutput(1),
+        ]
+    }
+
+    fn steps(fee_strategy: Option<Vec<FeeStrategyStepWasm>>) -> Vec<AddressFundsFeeStrategyStep> {
+        fee_strategy_from_steps_or_default(fee_strategy)
+    }
+
+    #[wasm_bindgen_test]
+    fn should_read_transfer_inputs_outputs_and_fee_steps_given_as_classes_or_objects() {
+        let parsed = deserialize_transfer_options(&object(&[
+            ("inputs", inputs()),
+            ("outputs", outputs()),
+            ("feeStrategy", fee_strategy()),
+        ]))
+        .expect("the options");
+        assert_eq!(
+            outputs_to_btree_map(parsed.inputs).expect("inputs"),
+            expected_inputs()
+        );
+        assert_eq!(
+            outputs_to_btree_map(parsed.outputs).expect("outputs"),
+            expected_outputs()
+        );
+        assert_eq!(steps(parsed.fee_strategy), expected_fee_strategy());
+    }
+
+    #[wasm_bindgen_test]
+    fn should_read_withdraw_inputs_and_a_change_output_given_as_classes_or_objects() {
+        let parsed = deserialize_withdraw_options(&object(&[
+            ("inputs", inputs()),
+            (
+                "changeOutput",
+                PlatformAddressOutputWasm::new(address(7), 500).into(),
+            ),
+            ("feeStrategy", fee_strategy()),
+            ("coreFeePerByte", 1.into()),
+            ("pooling", (PoolingWasm::Never as u8).into()),
+        ]))
+        .expect("the options");
+        assert_eq!(
+            outputs_to_btree_map(parsed.inputs).expect("inputs"),
+            expected_inputs()
+        );
+        let (change, amount) = parsed
+            .change_output
+            .expect("a change output")
+            .into_inner_optional();
+        assert_eq!((change, amount), (address(7), Some(500)));
+        assert_eq!(steps(parsed.fee_strategy), expected_fee_strategy());
+        assert_eq!(parsed.core_fee_per_byte, 1);
+    }
+
+    #[wasm_bindgen_test]
+    fn should_read_identity_create_and_top_up_inputs_given_as_classes_or_objects() {
+        let parsed = deserialize_identity_create_options(&object(&[
+            ("inputs", inputs()),
+            (
+                "changeOutput",
+                object(&[(
+                    "address",
+                    address(8).to_bech32m_string(Network::Testnet).into(),
+                )]),
+            ),
+        ]))
+        .expect("the options");
+        assert_eq!(
+            outputs_to_btree_map(parsed.inputs).expect("inputs"),
+            expected_inputs()
+        );
+        assert_eq!(
+            parsed
+                .change_output
+                .expect("a change output")
+                .into_inner_optional(),
+            (address(8), None)
+        );
+
+        let parsed = deserialize_identity_top_up_options(&object(&[("inputs", inputs())]))
+            .expect("the options");
+        assert_eq!(
+            outputs_to_btree_map(parsed.inputs).expect("inputs"),
+            expected_inputs()
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn should_read_outputs_of_an_identity_transfer_and_an_asset_lock_funding() {
+        let parsed = deserialize_identity_transfer_options(&object(&[
+            ("outputs", outputs()),
+            ("signingTransferKeyId", 3.into()),
+        ]))
+        .expect("the options");
+        assert_eq!(
+            outputs_to_btree_map(parsed.outputs).expect("outputs"),
+            expected_outputs()
+        );
+        assert_eq!(parsed.signing_transfer_key_id, Some(3));
+
+        let remainder = object(&[(
+            "address",
+            address(9).to_bech32m_string(Network::Testnet).into(),
+        )]);
+        let parsed = deserialize_address_funding_options(&object(&[
+            (
+                "outputs",
+                array(vec![
+                    PlatformAddressOutputWasm::new(address(5), 9_000).into(),
+                    remainder,
+                ]),
+            ),
+            ("feeStrategy", fee_strategy()),
+        ]))
+        .expect("the options");
+        assert_eq!(
+            outputs_to_optional_btree_map(parsed.outputs).expect("outputs"),
+            [(address(5), Some(9_000)), (address(9), None)].into()
+        );
+        assert_eq!(steps(parsed.fee_strategy), expected_fee_strategy());
+    }
+
+    #[wasm_bindgen_test]
+    fn should_refuse_an_entry_that_is_neither_a_class_nor_an_object_with_an_address() {
+        for entry in [
+            JsValue::from_str("not an input"),
+            object(&[("amount", 1.into())]),
+        ] {
+            assert!(deserialize_identity_top_up_options(&object(&[(
+                "inputs",
+                array(vec![entry])
+            )]))
+            .is_err());
+        }
     }
 }

@@ -120,7 +120,8 @@ pub fn fee_strategy_from_steps_or_default(
         .unwrap_or_else(default_fee_strategy)
 }
 
-/// Extract an optional Vec<FeeStrategyStepWasm> from a JS options object property.
+/// Extract an optional Vec<FeeStrategyStepWasm> from a JS options object property: each step a
+/// `FeeStrategyStep` instance or its plain object form (`{ $type, index }`).
 ///
 /// Returns None if the property is undefined or null.
 pub fn fee_strategy_from_js_options(
@@ -133,14 +134,15 @@ pub fn fee_strategy_from_js_options(
             .iter()
             .enumerate()
             .map(|(i, item)| {
-                item.to_wasm::<FeeStrategyStepWasm>("FeeStrategyStep")
-                    .map(|r| (*r).clone())
-                    .map_err(|_| {
-                        WasmDppError::invalid_argument(format!(
-                            "{}[{}] is not a FeeStrategyStep",
-                            field_name, i
-                        ))
-                    })
+                if let Ok(step) = item.to_wasm::<FeeStrategyStepWasm>("FeeStrategyStep") {
+                    return Ok((*step).clone());
+                }
+                serde_wasm_bindgen::from_value::<FeeStrategyStepWasm>(item).map_err(|e| {
+                    WasmDppError::invalid_argument(format!(
+                        "{}[{}] is not a FeeStrategyStep or its object form: {}",
+                        field_name, i, e
+                    ))
+                })
             })
             .collect()
     })

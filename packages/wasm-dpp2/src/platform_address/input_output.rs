@@ -2,7 +2,9 @@ use super::{PlatformAddressLikeJs, PlatformAddressWasm};
 use crate::error::{WasmDppError, WasmDppResult};
 use crate::impl_try_from_js_value;
 use crate::impl_wasm_type_info;
-use crate::utils::{IntoWasm, try_from_options_with, try_to_array, try_to_u64};
+use crate::utils::{
+    IntoWasm, try_from_options_optional_with, try_from_options_with, try_to_array, try_to_u64,
+};
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 use dpp::prelude::AddressNonce;
@@ -46,6 +48,17 @@ export interface PlatformAddressInputJSON {
 export interface PlatformAddressOutputObject {
     address: Uint8Array;
     amount: bigint | null;
+}
+
+/**
+ * An input or output given as a plain object, accepted wherever an SDK call takes
+ * `PlatformAddressInput` or `PlatformAddressOutput` instances: the address as a
+ * `PlatformAddress`, its bytes or its bech32m string, the amount as a bigint, a number or a
+ * numeric string (an input's nonce is read from Platform).
+ */
+export interface PlatformAddressAmountLike {
+    address: PlatformAddressLike;
+    amount?: bigint | number | string;
 }
 
 /**
@@ -320,4 +333,62 @@ pub fn outputs_from_js_options(
                 })
         })
         .collect()
+}
+
+/// The address and amount of one input or output a JS caller gives: a `PlatformAddressInput`
+/// or `PlatformAddressOutput` instance, or a plain object `{ address, amount }` whose address
+/// is a `PlatformAddress`, its bytes or its bech32m string and whose amount, if any, is a
+/// bigint, a number or a numeric string. An input's nonce is not read: the SDK takes the
+/// address's nonce from Platform.
+///
+/// The instances are read through their wasm objects, which serde cannot see into (their
+/// fields are prototype getters), so a caller may pass the classes the TypeScript types name.
+pub fn address_amount_from_js(
+    value: &JsValue,
+    name: &str,
+) -> WasmDppResult<PlatformAddressOutputWasm> {
+    if let Ok(input) = value.to_wasm::<PlatformAddressInputWasm>("PlatformAddressInput") {
+        return Ok(PlatformAddressOutputWasm {
+            address: input.address,
+            amount: Some(input.amount),
+        });
+    }
+    if let Ok(output) = value.to_wasm::<PlatformAddressOutputWasm>("PlatformAddressOutput") {
+        return Ok((*output).clone());
+    }
+    if !value.is_object() {
+        return Err(WasmDppError::invalid_argument(format!(
+            "{name} must be a PlatformAddressInput, a PlatformAddressOutput or an object with an address"
+        )));
+    }
+    let address = try_from_options_with(value, "address", |v| PlatformAddressWasm::try_from(v))
+        .map_err(|e| WasmDppError::invalid_argument(format!("{name}.address: {e}")))?;
+    let amount = try_from_options_optional_with(value, "amount", |v| try_to_u64(v, "amount"))
+        .map_err(|e| WasmDppError::invalid_argument(format!("{name}.amount: {e}")))?;
+    Ok(PlatformAddressOutputWasm { address, amount })
+}
+
+/// The inputs or outputs in the array a JS options object holds under `field_name`, each read
+/// with [`address_amount_from_js`].
+pub fn address_amounts_from_js_options(
+    options: &JsValue,
+    field_name: &str,
+) -> WasmDppResult<Vec<PlatformAddressOutputWasm>> {
+    let array = try_from_options_with(options, field_name, |v| try_to_array(v, field_name))?;
+    array
+        .iter()
+        .enumerate()
+        .map(|(i, item)| address_amount_from_js(&item, &format!("{field_name}[{i}]")))
+        .collect()
+}
+
+/// The optional input or output a JS options object holds under `field_name` (a change
+/// output), read with [`address_amount_from_js`]; `None` when it is undefined or null.
+pub fn optional_address_amount_from_js_options(
+    options: &JsValue,
+    field_name: &str,
+) -> WasmDppResult<Option<PlatformAddressOutputWasm>> {
+    try_from_options_optional_with(options, field_name, |v| {
+        address_amount_from_js(v, field_name)
+    })
 }
