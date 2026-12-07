@@ -2460,16 +2460,18 @@ impl StateTransition {
                 self.sign_with_ml_dsa_65_ecdsa_p384_key_pair(&key_pair, &data)
             }
             KeyType::ML_DSA_44 => {
-                let seed = ml_dsa_44::seed_from_private_key(private_key)?;
+                // The seed is expanded once, for the comparison and for the signature:
+                // expanding it costs about what signing does.
+                let key_pair =
+                    ml_dsa_44::KeyPair::from_seed(ml_dsa_44::seed_from_private_key(private_key)?);
 
-                if ml_dsa_44::public_key_from_seed(seed).as_slice()
-                    != identity_public_key.data().as_slice()
-                {
+                if key_pair.public_key().as_slice() != identity_public_key.data().as_slice() {
                     return Err(ProtocolError::InvalidSignaturePublicKeyError(
                         InvalidSignaturePublicKeyError::new(identity_public_key.data().to_vec()),
                     ));
                 }
-                self.sign_by_private_key(private_key, identity_public_key.key_type(), bls)
+                let data = self.signable_bytes()?;
+                self.sign_with_ml_dsa_44_key_pair(&key_pair, &data)
             }
 
             // the default behavior from
@@ -2574,16 +2576,9 @@ impl StateTransition {
             }
 
             KeyType::ML_DSA_44 => {
-                let signature =
-                    ml_dsa_44::sign(&data, ml_dsa_44::seed_from_private_key(private_key)?)
-                        .map_err(|e| ProtocolError::Generic(e.to_string()))?;
-                if !self.set_signature(signature.into()) {
-                    return Err(ProtocolError::InvalidVerificationWrongNumberOfElements {
-                        needed: self.required_number_of_private_keys(),
-                        using: 1,
-                        msg: "failed to set ML-DSA-44 signature",
-                    });
-                };
+                let key_pair =
+                    ml_dsa_44::KeyPair::from_seed(ml_dsa_44::seed_from_private_key(private_key)?);
+                self.sign_with_ml_dsa_44_key_pair(&key_pair, &data)?;
             }
 
             // the default behavior from
@@ -2598,6 +2593,28 @@ impl StateTransition {
                     InvalidIdentityPublicKeyTypeError::new(key_type),
                 ))
             }
+        };
+        Ok(())
+    }
+
+    #[cfg(feature = "state-transition-signing")]
+    /// Signs `signable_bytes`, the signable bytes of this transition, with an ML_DSA_44 key
+    /// pair the caller expanded, so that a caller who also compares its public key expands the
+    /// seed once and the bytes are encoded once.
+    fn sign_with_ml_dsa_44_key_pair(
+        &mut self,
+        key_pair: &ml_dsa_44::KeyPair,
+        signable_bytes: &[u8],
+    ) -> Result<(), ProtocolError> {
+        let signature = key_pair
+            .sign(signable_bytes)
+            .map_err(|e| ProtocolError::Generic(e.to_string()))?;
+        if !self.set_signature(signature.into()) {
+            return Err(ProtocolError::InvalidVerificationWrongNumberOfElements {
+                needed: self.required_number_of_private_keys(),
+                using: 1,
+                msg: "failed to set ML-DSA-44 signature",
+            });
         };
         Ok(())
     }

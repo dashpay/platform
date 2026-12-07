@@ -10,36 +10,8 @@ public enum KeyValidation {
         keyType: KeyType,
         network: Network = .testnet
     ) -> Bool {
-        // Convert key type to FFI representation
-        let ffiKeyType: UInt8
-        switch keyType {
-        case .ecdsaSecp256k1:
-            ffiKeyType = 0
-        case .bls12_381:
-            ffiKeyType = 1
-        case .ecdsaHash160:
-            ffiKeyType = 2
-        case .bip13ScriptHash:
-            ffiKeyType = 3
-        case .eddsa25519Hash160:
-            ffiKeyType = 4
-        case .mlDsa65:
-            ffiKeyType = 5
-        case .mlKem768:
-            ffiKeyType = 6
-        case .mlKem1024:
-            ffiKeyType = 7
-        case .slhDsaSha2128s:
-            ffiKeyType = 8
-        case .mlDsa65Hash256:
-            ffiKeyType = 9
-        case .ecdsaP384:
-            ffiKeyType = 10
-        case .mlDsa65EcdsaP384:
-            ffiKeyType = 11
-        case .mlDsa44:
-            ffiKeyType = 12
-        }
+        // The key type's FFI value, the dpp `KeyType` number
+        let ffiKeyType = keyType.ffiValue
 
         let result = privateKeyHex.withCString { privateKeyCStr in
             publicKeyHex.withCString { publicKeyCStr in

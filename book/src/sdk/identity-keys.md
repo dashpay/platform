@@ -311,9 +311,13 @@ for `ML_DSA_65`. The key type has its own emergency switch, `KeyTypeMlDsa44`; th
 `ML_DSA_65` does not reach it. A platform address does not take a key of the type: the ML-DSA
 parameter set of addresses is ML-DSA-65.
 
-Where a client picks the key to sign with among several the identity holds, it takes the type
-with the smallest signature first (`KeyType::PRIVATE_KEY_SIGNING_TYPES`), so an identity with an
-eligible `ML_DSA_44` key and an eligible `ML_DSA_65` key signs with the first.
+Two selectors take the key types in the order of `KeyType::PRIVATE_KEY_SIGNING_TYPES`, the
+smallest signature first: the wallet's choice of the key that signs a document batch, and the
+choice of the key that signs an identity update when the caller names none (the Rust SDK's and
+the wallet's). There, an identity with an eligible `ML_DSA_44` key and an eligible `ML_DSA_65`
+key signs with the `ML_DSA_44` one. Other selectors do not follow that order: a credit transfer
+sent without naming a key, for one, takes the first matching key by key id, whatever its type.
+A caller that needs a certain key names it.
 
 ### No new classical keys from protocol version 16
 

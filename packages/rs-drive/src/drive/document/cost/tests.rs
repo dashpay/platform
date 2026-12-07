@@ -506,10 +506,34 @@ fn should_refuse_a_signing_key_type_that_does_not_exist_at_the_version_priced() 
         document_create_cost(&contract, note, &document, &assumptions, version_15),
         Err(Error::Drive(DriveError::InvalidInput(message))) if message.contains("ML_DSA_44")
     ));
-    let mut assumptions = CostAssumptions::new(latest);
-    assumptions.signature_key_type = KeyType::ML_DSA_44;
-    document_create_cost(&contract, note, &document, &assumptions, latest)
-        .expect("an ML_DSA_44 signature is priced from protocol version 16");
+    let signature_part = |key_type: KeyType| {
+        let mut assumptions = CostAssumptions::new(latest);
+        assumptions.signature_key_type = key_type;
+        let cost = document_create_cost(&contract, note, &document, &assumptions, latest)
+            .unwrap_or_else(|error| panic!("a {key_type} signature is priced at 16: {error}"));
+        let parts: Vec<_> = cost
+            .processing
+            .iter()
+            .filter(|part| part.code == "signature")
+            .collect();
+        assert_eq!(parts.len(), 1, "{key_type}");
+        assert!(parts[0].exact, "{key_type}");
+        parts[0].credits
+    };
+    let ml_dsa_44_signature = signature_part(KeyType::ML_DSA_44);
+    let signature_fees = &latest.fee_version.signature;
+    assert_eq!(
+        (
+            ml_dsa_44_signature.new_values,
+            ml_dsa_44_signature.known_values
+        ),
+        (
+            signature_fees.verify_signature_ml_dsa_44,
+            signature_fees.verify_signature_ml_dsa_44
+        )
+    );
+    assert_ne!(ml_dsa_44_signature, signature_part(KeyType::ML_DSA_65));
+    assert!(signature_fees.verify_signature_ml_dsa_44 < signature_fees.verify_signature_ml_dsa_65);
 
     // A key type every version has is priced at 15 as before.
     document_create_cost(

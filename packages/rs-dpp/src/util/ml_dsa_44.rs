@@ -98,21 +98,44 @@ pub fn seed_from_private_key(private_key: &[u8]) -> Result<&[u8; SEED_SIZE], Pro
         })
 }
 
+/// The key pair a seed expands into.
+///
+/// Expanding the seed costs about what signing does, so a caller that needs both the public
+/// key and a signature expands the pair once and asks it for both. Its private half is wiped
+/// when the pair is dropped.
+pub struct KeyPair(MlDsa44SecretKey);
+
+impl KeyPair {
+    /// Expands `seed` into its key pair. Every seed gives one.
+    pub fn from_seed(seed: &[u8; SEED_SIZE]) -> Self {
+        KeyPair(MlDsa44SecretKey::from_seed(seed))
+    }
+
+    /// The encoded public key.
+    pub fn public_key(&self) -> Vec<u8> {
+        self.0.public_key().to_bytes().to_vec()
+    }
+
+    /// Signs `data` as an identity key signs: the deterministic variant, under
+    /// [`IDENTITY_KEY_SIGNING_CONTEXT`].
+    pub fn sign(&self, data: &[u8]) -> Result<Vec<u8>, MlDsa44Error> {
+        self.0
+            .sign(data, IDENTITY_KEY_SIGNING_CONTEXT)
+            .map(|signature| signature.to_vec())
+            .map_err(|error| MlDsa44Error::from_library(error, MlDsa44Error::SigningFailed))
+    }
+}
+
 /// The encoded public key of the key pair `seed` expands into.
 pub fn public_key_from_seed(seed: &[u8; SEED_SIZE]) -> Vec<u8> {
-    MlDsa44SecretKey::from_seed(seed)
-        .public_key()
-        .to_bytes()
-        .to_vec()
+    KeyPair::from_seed(seed).public_key()
 }
 
 /// Signs `data` with the key pair `seed` expands into, as an identity key signs: the
-/// deterministic variant, under [`IDENTITY_KEY_SIGNING_CONTEXT`].
+/// deterministic variant, under [`IDENTITY_KEY_SIGNING_CONTEXT`]. A caller that also needs
+/// the public key makes a [`KeyPair`] and asks it for both.
 pub fn sign(data: &[u8], seed: &[u8; SEED_SIZE]) -> Result<Vec<u8>, MlDsa44Error> {
-    MlDsa44SecretKey::from_seed(seed)
-        .sign(data, IDENTITY_KEY_SIGNING_CONTEXT)
-        .map(|signature| signature.to_vec())
-        .map_err(|error| MlDsa44Error::from_library(error, MlDsa44Error::SigningFailed))
+    KeyPair::from_seed(seed).sign(data)
 }
 
 /// Verifies that `signature` is a signature over `data` made by the owner of `public_key`, as
@@ -185,6 +208,23 @@ mod tests {
     #[test]
     fn should_sign_deterministically() {
         assert_eq!(sign(b"message", &SEED), sign(b"message", &SEED));
+    }
+
+    /// A key pair expanded once gives the public key and the signatures its seed gives.
+    #[test]
+    fn should_give_the_public_key_and_the_signature_of_the_seed_from_one_key_pair() {
+        let key_pair = KeyPair::from_seed(&SEED);
+        assert_eq!(key_pair.public_key(), public_key_from_seed(&SEED));
+        let signature = key_pair.sign(b"message").expect("expected to sign");
+        assert_eq!(Ok(signature.clone()), sign(b"message", &SEED));
+        assert_eq!(
+            verify_data_signature(b"message", &signature, &key_pair.public_key()),
+            Ok(())
+        );
+        assert_eq!(
+            key_pair.sign(b"another message"),
+            sign(b"another message", &SEED)
+        );
     }
 
     #[test]
