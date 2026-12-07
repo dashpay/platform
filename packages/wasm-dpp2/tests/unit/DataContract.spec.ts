@@ -284,6 +284,42 @@ describe('DataContract', () => {
       expect(dataContract.toBytes(platformVersion)).to.deep.equal(bytesBefore);
     });
 
+    it('should keep integer properties unsized when the config leaves sizedIntegerTypes out', () => {
+      const platformVersion = PlatformVersion.latest();
+      // A version 0 config has no `sizedIntegerTypes`, so the contract's own config does not
+      // carry the key. Read with the default it would size `count` as a one-byte integer and
+      // change how the contract's documents are written.
+      const dataContract = wasm.DataContract.fromJSON({
+        ...json,
+        documentSchemas: {
+          note: {
+            type: 'object',
+            properties: {
+              count: {
+                type: 'integer', minimum: 0, maximum: 255, position: 0,
+              },
+            },
+            additionalProperties: false,
+          },
+        },
+      }, true, platformVersion);
+      const configBefore = dataContract.config;
+      expect(configBefore).to.not.have.property('sizedIntegerTypes');
+
+      dataContract.setConfig(
+        { ...configBefore, canBeDeleted: !configBefore.canBeDeleted },
+        platformVersion,
+      );
+
+      expect(dataContract.config.canBeDeleted).to.equal(!configBefore.canBeDeleted);
+      expect(dataContract.config.sizedIntegerTypes).to.equal(false);
+
+      // Sizing is turned on only where the config asks for it
+      dataContract.setConfig({ ...dataContract.config, sizedIntegerTypes: true }, platformVersion);
+
+      expect(dataContract.config.sizedIntegerTypes).to.equal(true);
+    });
+
     it('should refuse to edit a contract read in another structure than the version reads', () => {
       // Read at the latest protocol version, the contract is not edited at protocol version 1.
       const dataContract = wasm.DataContract.fromJSON(json, true);

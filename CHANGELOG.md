@@ -20,7 +20,10 @@
   rebuilds the contract's document types for the new config
   (`sizedIntegerTypes` sizes integer properties, and the contract defaults fill
   in what a document type does not declare), where it assigned the config
-  alone. A contract read at protocol version 1 to 8 and edited at 9 or later
+  alone. A config that leaves `sizedIntegerTypes` out keeps the contract's
+  sizing, where it took the default (`true` from protocol version 9): pass
+  `sizedIntegerTypes: true` to turn sizing on. A contract read at protocol
+  version 1 to 8 and edited at 9 or later
   becomes the contract a reader at that version builds. It throws, leaving the
   contract unchanged, when the schemas cannot be built under the config, when
   the contract is held in a form the version cannot rebuild (typed definitions

@@ -241,6 +241,7 @@ export interface DataContractConfig {
     /**
      * Whether each integer property takes the size its bounds allow rather than 64 bits
      * (config version 1 and later, protocol version 9). Absent from a version 0 config.
+     * Left out of a config given to `setConfig`, the contract keeps its own.
      */
     sizedIntegerTypes?: boolean;
     /**
@@ -737,8 +738,8 @@ impl DataContractWasm {
     }
 
     /// Replaces the config and rebuilds the document types from it, which are compiled from
-    /// the config too. Throws, leaving the contract as it was, where they do not build under
-    /// it.
+    /// the config too. A config that leaves `sizedIntegerTypes` out keeps the contract's own.
+    /// Throws, leaving the contract as it was, where they do not build under it.
     #[wasm_bindgen(js_name = "setConfig")]
     pub fn set_config(
         &mut self,

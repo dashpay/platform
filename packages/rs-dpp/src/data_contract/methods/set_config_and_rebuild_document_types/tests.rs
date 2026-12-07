@@ -18,7 +18,7 @@ use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::data_contract::DataContract;
 use crate::serialization::{
     PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted,
-    PlatformSerializableWithPlatformVersion,
+    PlatformSerializableWithPlatformVersion, ValueConvertible,
 };
 use crate::ProtocolError;
 use platform_serialization::PLATFORM_BINCODE_CONFIG;
@@ -698,6 +698,72 @@ fn should_refuse_a_config_value_requesting_sized_integer_types_the_version_drops
         property_type(&contract, "note", "count"),
         DocumentPropertyType::U8
     );
+}
+
+/// A config value that leaves `sizedIntegerTypes` out, or gives it as null, keeps the
+/// contract's sizing and so the widths its documents are written at, where reading it with the
+/// config's default would size an unsized contract's integer properties. The rest of the
+/// config is set.
+#[test]
+fn should_keep_the_sizing_of_integer_properties_a_config_value_leaves_out() {
+    let platform_version = PlatformVersion::latest();
+    for (sized_integer_types, held_as) in [
+        (false, DocumentPropertyType::I64),
+        (true, DocumentPropertyType::U8),
+    ] {
+        for config in [
+            json!({ "canBeDeleted": true }),
+            json!({ "canBeDeleted": true, "sizedIntegerTypes": null }),
+        ] {
+            let mut contract = contract_of_schemas_under(
+                config_sizing_integers(sized_integer_types),
+                counter_note(),
+            );
+
+            contract
+                .set_config_from_value_and_rebuild_document_types(
+                    Value::from(config),
+                    platform_version,
+                )
+                .expect("expected the config to be set");
+
+            assert!(contract.config().can_be_deleted());
+            assert_eq!(contract.config().sized_integer_types(), sized_integer_types);
+            assert_eq!(property_type(&contract, "note", "count"), held_as);
+            assert_eq!(contract, read_back(&contract, platform_version));
+        }
+    }
+}
+
+/// A config version 0 has no `sizedIntegerTypes`, so its value form, as a binding gives it,
+/// does not carry the key. Set back unchanged at the latest protocol version, it becomes the
+/// config version that version reads and the contract's integer properties stay 64-bit.
+#[test]
+fn should_keep_integer_properties_unsized_setting_a_version_0_config_back() {
+    let platform_version = PlatformVersion::latest();
+    let mut contract = contract_of_schemas_at(
+        DataContractConfig::V0(DataContractConfigV0::default()),
+        counter_note(),
+        None,
+        platform_version,
+    );
+    let own_config = contract
+        .config()
+        .to_object()
+        .expect("expected the config's value form");
+    assert_eq!(own_config.get_optional_value("sizedIntegerTypes"), Ok(None));
+
+    contract
+        .set_config_from_value_and_rebuild_document_types(own_config, platform_version)
+        .expect("expected the config to be set");
+
+    assert!(!matches!(contract.config(), DataContractConfig::V0(_)));
+    assert!(!contract.config().sized_integer_types());
+    assert_eq!(
+        property_type(&contract, "note", "count"),
+        DocumentPropertyType::I64
+    );
+    assert_eq!(contract, read_back(&contract, platform_version));
 }
 
 /// A patch changes the fields it gives and keeps every other: one of `keepsHistory` leaves an

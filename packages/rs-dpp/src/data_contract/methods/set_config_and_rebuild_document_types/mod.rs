@@ -107,18 +107,34 @@ impl DataContract {
     /// [`Self::set_config_and_rebuild_document_types`] with the config in its value form, as a
     /// binding is given it, read at `platform_version` ([`DataContractConfig::from_value`]).
     ///
+    /// A config that leaves `sizedIntegerTypes` out (or gives it as null) keeps the contract's
+    /// own, `false` for a config version 0, which has no such field. The documents of a
+    /// contract are written at the widths its integer properties have, so an edit changes them
+    /// only where it says so: read with the default of the config version `platform_version`
+    /// reads, `true` from protocol version 9, a config version 0 set back as the contract gave
+    /// it would size every integer property.
+    ///
     /// Reading it at a protocol version before 9 reads config version 0, which has no
-    /// `sizedIntegerTypes` and passes over the key: a requested `sizedIntegerTypes: true` would
-    /// be dropped while the rest of the config is set. It is refused instead, as the edit
-    /// refuses a config that sizes integer properties there
+    /// `sizedIntegerTypes` and passes over the key: a `sizedIntegerTypes: true`, requested or
+    /// the contract's own, would be dropped while the rest of the config is set. It is refused
+    /// instead, as the edit refuses a config that sizes integer properties there
     /// ([`DataContractConfig::sized_integer_types_lost_at`]), and the contract is left as it
-    /// was. A config without the key, or with `false`, is read as it always was.
+    /// was.
     pub fn set_config_from_value_and_rebuild_document_types(
         &mut self,
-        config: Value,
+        mut config: Value,
         platform_version: &PlatformVersion,
     ) -> Result<(), ProtocolError> {
         self.is_upgraded_at(platform_version)?;
+        if config
+            .get_optional_value(SIZED_INTEGER_TYPES_KEY)?
+            .is_none()
+        {
+            config.set_value(
+                SIZED_INTEGER_TYPES_KEY,
+                Value::Bool(self.config().sized_integer_types()),
+            )?;
+        }
         let requests_sized_integer_types = matches!(
             config.get_optional_bool(SIZED_INTEGER_TYPES_KEY),
             Ok(Some(true))
@@ -137,23 +153,17 @@ impl DataContract {
     /// contract's own and `patch`, a map in the config's value form of the fields to change:
     /// each field `patch` gives replaces the contract's, and every other keeps its value.
     ///
-    /// The contract's config is taken in its value form, with `sizedIntegerTypes` as it holds
-    /// it (`false` for a config version 0, which has no such field), so that reading the
-    /// result at `platform_version`, which may read a later config version whose fields
-    /// default otherwise, keeps it: a patch that leaves sizing out leaves the contract's
-    /// integer properties as they are. A result that sizes integer properties where
-    /// `platform_version` cannot hold it is refused, whether `patch` asked for it or the
-    /// contract held it. On an error the contract is left as it was.
+    /// The contract's config is taken in its value form. A patch that leaves sizing out leaves
+    /// the contract's integer properties as they are, as a config that leaves it out does
+    /// ([`Self::set_config_from_value_and_rebuild_document_types`]). A result that sizes
+    /// integer properties where `platform_version` cannot hold it is refused, whether `patch`
+    /// asked for it or the contract held it. On an error the contract is left as it was.
     pub fn patch_config_and_rebuild_document_types(
         &mut self,
         patch: Value,
         platform_version: &PlatformVersion,
     ) -> Result<(), ProtocolError> {
         let mut config = platform_value::to_value(self.config())?;
-        config.set_value(
-            SIZED_INTEGER_TYPES_KEY,
-            Value::Bool(self.config().sized_integer_types()),
-        )?;
         for (field, value) in patch.into_map()? {
             config.set_value(field.to_str()?, value)?;
         }
