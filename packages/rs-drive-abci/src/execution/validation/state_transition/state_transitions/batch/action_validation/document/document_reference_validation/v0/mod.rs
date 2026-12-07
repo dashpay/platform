@@ -425,7 +425,8 @@ fn validate_document_type_references_v0(
                             owner_id,
                             document_data,
                             execution_context,
-                        ) else {
+                        )?
+                        else {
                             return preimage_invalid();
                         };
                         (billed_key.digest(), Some(billed_key))

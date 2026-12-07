@@ -9,7 +9,9 @@ use crate::data_contract::document_type::permissions::{
     DocumentAction, DocumentTypePermissionsGetters, PermissionFields, PermissionSubject,
 };
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
-use crate::data_contract::document_type::ContractSchemaDefinitions;
+use crate::data_contract::document_type::{
+    first_unrevealable_lookup_key, ContractSchemaDefinitions,
+};
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::data_contract::DataContract;
 use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted;
@@ -25,6 +27,7 @@ use platform_value::Identifier;
 use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
 use platform_version::version::{PlatformVersion, PLATFORM_VERSIONS};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 mod classifier_tests;
 mod freeze_tests;
@@ -439,6 +442,31 @@ fn should_accept_the_dpns_commitment_beside_permissions() {
     let contract = accepted(&dpns_like());
     let domain = contract.document_type_for_name("domain").expect("domain");
     assert!(domain.permissions().is_some());
+}
+
+/// No generation evaluating a computed key is handed the actor yet, only the writer. A create
+/// of the domain, whose commitment's `validWhen` reads `$actorId`, carries every value its
+/// preimages read: it is not refused for its data, as a create missing one is, but stopped as
+/// the internal error of a key no generation can evaluate.
+#[test]
+fn should_not_blame_a_creates_data_for_a_key_reading_the_actor_it_is_not_handed() {
+    let contract = accepted(&dpns_like());
+    let domain = contract.document_type_for_name("domain").expect("domain");
+    let data: BTreeMap<String, platform_value::Value> = [
+        ("label", platform_value::Value::from("Alice")),
+        ("normalizedLabel", "a11ce".into()),
+        ("parentDomainName", "dash".into()),
+        ("normalizedParentDomainName", "dash".into()),
+        ("preorderSalt", platform_value::Value::Bytes32([7; 32])),
+    ]
+    .into_iter()
+    .map(|(property, value)| (property.to_string(), value))
+    .collect();
+    let result = first_unrevealable_lookup_key(domain, &data, Identifier::new([0xA1; 32]));
+    assert!(
+        matches!(result, Err(ProtocolError::CorruptedCodeExecution(_))),
+        "expected an internal error, not a refusal of the create's values: {result:?}"
+    );
 }
 
 /// The `refersTo` finding the profile whose `identityId` is the referring value: a role leaf's
