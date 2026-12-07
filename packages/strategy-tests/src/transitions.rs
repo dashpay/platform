@@ -413,6 +413,7 @@ pub fn signing_key_types() -> HashSet<KeyType> {
         KeyType::ML_DSA_65_HASH256,
         KeyType::ECDSA_P384,
         KeyType::ML_DSA_65_ECDSA_P384,
+        KeyType::ML_DSA_44,
     ])
 }
 
@@ -1523,6 +1524,31 @@ mod tests {
                 key.id()
             );
         }
+    }
+
+    /// An ML_DSA_44 key is post-quantum, so a transition may add it from protocol version 16
+    /// and the conversion keeps it as it is, with its private key. It is also a key a test
+    /// identity may sign a transition with.
+    #[test]
+    fn should_keep_an_ml_dsa_44_key_as_it_is() {
+        let platform_version = PlatformVersion::latest();
+        let mut rng = StdRng::seed_from_u64(44);
+        let (key, private_key) = IdentityPublicKey::random_key_with_known_attributes(
+            3,
+            &mut rng,
+            Purpose::AUTHENTICATION,
+            SecurityLevel::HIGH,
+            KeyType::ML_DSA_44,
+            None,
+            platform_version,
+        )
+        .expect("expected an ML_DSA_44 key");
+        assert!(key_type_may_be_added(&key, platform_version));
+        assert_eq!(
+            make_keys_addable(vec![(key.clone(), private_key)], &mut rng, platform_version),
+            vec![(key, private_key)]
+        );
+        assert!(signing_key_types().contains(&KeyType::ML_DSA_44));
     }
 
     /// A caller may change the ids of an identity's keys after filing them (the strategy

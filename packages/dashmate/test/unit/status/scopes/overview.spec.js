@@ -74,6 +74,40 @@ describe('getOverviewScopeFactory', () => {
       expect(scope.core.dockerStatus).to.be.equal(mockCoreScope.dockerStatus);
     });
 
+    it('should pass the emergency switches of the platform scope through', async () => {
+      config.get.withArgs('platform.enable').returns(true);
+      config.get.withArgs('core.masternode.enable').returns(false);
+
+      const emergencySwitches = {
+        protocolVersion: 16,
+        blockHeight: 1234,
+        blockTimeMs: 1800000000000,
+        switches: [],
+      };
+
+      mockGetCoreScope.returns({});
+      mockGetPlatformScope.returns({
+        tenderdash: { serviceStatus: ServiceStatusEnum.up },
+        drive: { serviceStatus: ServiceStatusEnum.up },
+        emergencySwitches,
+      });
+
+      const scope = await getOverviewScope(config);
+
+      expect(scope.platform.emergencySwitches).to.deep.equal(emergencySwitches);
+    });
+
+    it('should leave the emergency switches empty when platform is disabled', async () => {
+      config.get.withArgs('platform.enable').returns(false);
+      config.get.withArgs('core.masternode.enable').returns(false);
+
+      mockGetCoreScope.returns({});
+
+      const scope = await getOverviewScope(config);
+
+      expect(scope.platform.emergencySwitches).to.be.null();
+    });
+
     it('should not load if masternode or platform disabled ', async () => {
       config.get.withArgs('platform.enable').returns(false);
       config.get.withArgs('core.masternode.enable').returns(false);

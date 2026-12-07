@@ -18,6 +18,7 @@ use dash_sdk::dpp::voting::vote_polls::VotePoll;
 use dash_sdk::dpp::voting::votes::resource_vote::v0::ResourceVoteV0;
 use dash_sdk::dpp::voting::votes::resource_vote::ResourceVote;
 use dash_sdk::dpp::voting::votes::Vote;
+use dash_sdk::platform::identity_keys::check_identity_create_keys_now;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_identity::PutIdentity;
 use dash_sdk::platform::transition::put_settings::PutSettings;
@@ -97,10 +98,12 @@ impl WasmSdk {
     /// Create a new identity on Dash Platform.
     ///
     /// This method handles the complete identity creation flow:
-    /// 1. Validates the asset lock proof
-    /// 2. Signs each public key with the corresponding private key
-    /// 3. Builds and signs the identity create transition
-    /// 4. Broadcasts and waits for confirmation
+    /// 1. Checks the identity's keys at the protocol version the network runs now
+    ///    (`checkIdentityCreateKeys`), refusing keys Platform would refuse before sending
+    /// 2. Validates the asset lock proof
+    /// 3. Signs each public key with the corresponding private key
+    /// 4. Builds and signs the identity create transition
+    /// 5. Broadcasts and waits for confirmation
     ///
     /// @param options - Creation options including identity, asset lock, and signer
     /// @returns Promise that resolves when the identity is created
@@ -126,6 +129,9 @@ impl WasmSdk {
         // Extract settings from options
         let settings =
             try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
+
+        // Platform charges a refused key set to the asset lock, so refuse it unsent.
+        check_identity_create_keys_now(self.inner_sdk(), identity.public_keys().values()).await?;
 
         // Put identity to platform and wait
         identity

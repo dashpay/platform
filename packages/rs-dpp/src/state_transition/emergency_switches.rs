@@ -635,6 +635,47 @@ mod tests {
         }
     }
 
+    /// An ML_DSA_44 key has a switch of its own: stopping ML_DSA_65 keys, the larger parameter
+    /// set of the same scheme, leaves it signing, and stopping it leaves them signing.
+    #[test]
+    fn should_gate_an_ml_dsa_44_key_with_its_own_switch() {
+        let update_adding = |key_type| {
+            StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(
+                IdentityUpdateTransitionV0 {
+                    add_public_keys: vec![IdentityPublicKeyInCreation::V0(
+                        IdentityPublicKeyInCreationV0 {
+                            key_type,
+                            ..Default::default()
+                        },
+                    )],
+                    ..Default::default()
+                },
+            ))
+        };
+        assert_eq!(EmergencySwitch::KeyTypeMlDsa44.id(), 16);
+        assert_eq!(
+            switches(&batch(), Some(KeyType::ML_DSA_44)),
+            vec![EmergencySwitch::KeyTypeMlDsa44]
+        );
+        assert_eq!(
+            switches(&update_adding(KeyType::ML_DSA_44), Some(KeyType::ML_DSA_65)),
+            vec![
+                EmergencySwitch::KeyTypeMlDsa65,
+                EmergencySwitch::KeyTypeMlDsa44
+            ]
+        );
+        for other in [
+            KeyType::ML_DSA_65,
+            KeyType::ML_DSA_65_HASH256,
+            KeyType::ML_DSA_65_ECDSA_P384,
+        ] {
+            assert!(!switches(&update_adding(other), Some(other))
+                .contains(&EmergencySwitch::KeyTypeMlDsa44));
+        }
+        assert!(!switches(&batch(), Some(KeyType::ML_DSA_44))
+            .contains(&EmergencySwitch::KeyTypeMlDsa65));
+    }
+
     #[test]
     fn should_gate_a_spend_from_a_platform_address_and_not_a_transition_without_inputs() {
         let transfer = StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(
