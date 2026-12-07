@@ -38,3 +38,9 @@ export const mlDsa44PublicKeyHex = [
   '23e327085f4c9dda41839b7b3357ab9d',
 ].join('');
 export const slhDsaSha2128sPublicKeyHex = '25b04896ae55e963567e353f2c0c5568e6d09d1e33d0561c8a9bf20be08b3d69';
+
+// The compressed point of the ECDSA_P384 key whose 48 byte private key is 0x2a bytes (dpp's
+// `ecdsa_p384::public_key_from_private_key`). An ML_DSA_65_ECDSA_P384 key of the 80 byte private
+// key of 0x2a bytes is the ML-DSA-65 public key of the seed above followed by this point.
+export const ecdsaP384PublicKeyHex = '03533ee5bf40ec2d67988b77f317489bb6df952925c709fc0381111a5956f2d7'
+  + '58110e59d3d7c1729e2c0d70eaf773e612';
