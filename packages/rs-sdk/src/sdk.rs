@@ -2195,6 +2195,32 @@ pub(crate) mod test {
         let addresses = sdk.address_list();
         assert_eq!(addresses.get_live_addresses().len(), 2);
         assert!(addresses.ban_info().iter().all(|info| !info.banned));
+
+        // A request only nodes from protocol version 14 serve: without its version it
+        // declares no protocol requirement, so the SDK does not first ask the network
+        // which version it runs. Asking these addresses would fail and ban them.
+        use crate::platform::identity_keys_remaining_budgets::IdentityKeysRemainingBudgets;
+        use crate::platform::{Fetch, ProtocolRequirement};
+        use dapi_grpc::platform::v0::GetIdentityKeysRemainingBudgetsRequest;
+
+        let gated = GetIdentityKeysRemainingBudgetsRequest::default();
+        assert_eq!(gated.needs_protocol_version(), Some(14));
+        assert_eq!(ProtocolRequirement::of_request(&gated), None);
+        let error = IdentityKeysRemainingBudgets::fetch(&sdk, gated)
+            .await
+            .expect_err("a request without a version is refused");
+        assert!(
+            matches!(
+                &error,
+                crate::Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
+                    status
+                ))) if status.code() == Code::InvalidArgument
+                    && status.message() == "missing request version"
+            ),
+            "{error:?}"
+        );
+        assert_eq!(addresses.get_live_addresses().len(), 2);
+        assert!(addresses.ban_info().iter().all(|info| !info.banned));
     }
 
     #[test]
