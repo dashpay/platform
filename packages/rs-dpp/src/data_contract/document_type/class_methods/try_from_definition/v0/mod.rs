@@ -82,17 +82,19 @@
 //!   (`ContractDefinitions`, `validate_property_constraint_aggregates`,
 //!   `validate_property_constraint_referenced_reads`).
 //!
-//! The schema the definition writes back to is still kept: the generation-4 parse of a
-//! definition (`try_from_definition_through_generation_4`) puts it in the document type's
-//! `schema` field once the parse is done, the one place it is held. The contract's `$defs` are
-//! written back where the contract is assembled from the document types
-//! (`DataContractV1` from format version 3). Here the definition and the contract's definitions
-//! are written back only for their refusal of a definition that does not write back.
+//! The document type keeps the definition and no schema: the generation-4 parse of a
+//! definition (`try_from_definition_through_generation_4`) puts the definition in the document
+//! type once the parse is done, and the contract keeps its definitions (`DataContractV1` from
+//! format version 3). A reader of the schema is given the one the definition writes back to,
+//! written when first asked for (`HeldDefinition`); nothing a node runs on such a contract asks
+//! for it. Here the definition and the contract's definitions are held to writing back, for
+//! the refusal of a definition that does not, and no schema is written
+//! (`DocumentTypeDefinition::ensure_writes_as_schema`,
+//! `SchemaDefinitions::ensure_write_as_schema_defs`).
 //!
-//! The validator of documents is built from the definition at registration
-//! (`ValidationSchema::try_from_definition`). The document type keeps the schema, as one built
-//! from a schema does, and a document type loaded without full validation builds its validator
-//! from that schema when a document first needs it.
+//! The validator of documents is built from the definition: at registration
+//! (`ValidationSchema::try_from_definition`), and, for a document type built without full
+//! validation, when a document first needs it (`native_validator_of`).
 //!
 //! Registration checks a definition as a definition (`try_from_schema/typed_schema_check`),
 //! with the rules the schema check makes of the schema it writes back to and an error of its
@@ -102,7 +104,7 @@
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
-use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
 use crate::data_contract::{TokenConfiguration, TokenContractPosition};
 use crate::validation::operations::ProtocolValidationOperation;
 use crate::version::PlatformVersion;
@@ -125,6 +127,7 @@ impl DocumentType {
         token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
         data_contact_config: &DataContractConfig,
         full_validation: bool,
+        contested_patterns: ContestedPatterns,
         validation_operations: &mut impl Extend<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
@@ -133,16 +136,28 @@ impl DocumentType {
         // refusal of the contract, as the depth check of the schema parse is. Registration
         // records the size of the definition it was given all the same, as that depth check
         // records the size it measured before it refuses
-        let written = definition.to_schema(platform_version).and_then(|schema| {
-            let schema_defs = schema_definitions
-                .map(|definitions| definitions.to_schema_defs(platform_version))
-                .transpose()?;
-            Ok((schema, schema_defs))
-        });
-        // The contract's definitions are written back for the refusal of those that do not
-        // write: nothing reads what they write
-        let (schema, _schema_defs) = match written {
-            Ok(written) => written,
+        //
+        // The contract's definitions are held to writing back here under the rules of
+        // registration only, where the order of its refusals is this one. A build without
+        // them is run for every document type of a contract each time a node reads the
+        // contract from its state, and going through every definition of the contract once
+        // per document type would cost it the number of document types times the size of the
+        // definitions: the build of the contract holds them to it once, after its document
+        // types (`create_document_types_from_definitions`), and a caller building one
+        // document type without those rules vouches for the definitions it passes
+        //
+        // Neither is written: nothing reads the schema a definition writes back to, so the
+        // build asks only whether it would write (`ensure_writes_as_schema`)
+        let writes = definition
+            .ensure_writes_as_schema(platform_version)
+            .and_then(|()| match schema_definitions {
+                Some(definitions) if full_validation => {
+                    definitions.ensure_write_as_schema_defs(platform_version)
+                }
+                _ => Ok(()),
+            });
+        match writes {
+            Ok(()) => {}
             Err(error) => {
                 if full_validation {
                     // A definition too deep to encode has no size to record
@@ -154,7 +169,7 @@ impl DocumentType {
                 }
                 return Err(refusal_of_the_contract(error));
             }
-        };
+        }
         // Only registration records the size it read
         let size = if full_validation {
             registered_size(definition, schema_definitions)?
@@ -172,10 +187,10 @@ impl DocumentType {
             name,
             definition_v0,
             schema_definitions.map(|SchemaDefinitions::V0(definitions)| definitions),
-            schema,
             token_configurations,
             data_contact_config,
             full_validation,
+            contested_patterns,
             &mut validation_operations,
             platform_version,
         )

@@ -422,8 +422,10 @@ impl PlatformWallet {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use crate::wallet::core::core_transaction_builder;
     use dashcore::{BlockHash, Network, TxOut};
     use key_wallet::account::account_type::StandardAccountType;
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
     use key_wallet::managed_account::transaction_record::{
         TransactionDirection, TransactionRecord,
@@ -431,7 +433,6 @@ mod tests {
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext, TransactionType};
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
-    use key_wallet::wallet::managed_wallet_info::transaction_builder::TransactionBuilder;
     use key_wallet::wallet::Wallet;
 
     use super::*;
@@ -569,7 +570,7 @@ mod tests {
         let finalized = wallet
             .core()
             .finalize_transaction(
-                TransactionBuilder::new()
+                core_transaction_builder()
                     .set_selection_strategy(SelectionStrategy::LargestFirst)
                     .add_output(&dashcore::Address::dummy(Network::Testnet, 92), DASH),
                 &crate::SEND_FUNDING_SOURCES,
@@ -605,7 +606,7 @@ mod tests {
         let err = wallet
             .core()
             .finalize_transaction(
-                TransactionBuilder::new()
+                core_transaction_builder()
                     .set_selection_strategy(SelectionStrategy::LargestFirst)
                     .add_output(&dashcore::Address::dummy(Network::Testnet, 93), 6 * DASH),
                 &crate::SEND_FUNDING_SOURCES,
@@ -651,7 +652,7 @@ mod tests {
                 .core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("bip44 account");
             let record = TransactionRecord::new(
                 registration.clone(),

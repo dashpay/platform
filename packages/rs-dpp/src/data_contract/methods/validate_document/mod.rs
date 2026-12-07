@@ -8,6 +8,7 @@ mod duplicate_keys_tests;
 mod v0;
 mod v1;
 mod v2;
+mod v3;
 use crate::consensus::ConsensusError;
 use crate::document::Document;
 use crate::validation::SimpleConsensusValidationResult;
@@ -15,8 +16,8 @@ use crate::ProtocolError;
 pub use v0::*;
 
 /// Whether `error` refuses a document for a byte array or identifier the document serializer
-/// cannot read as bytes, a list holding a member that is not a `Value::U8`, which generation 2
-/// of `validate_document` refuses once the schema check passes. The refusal reads only the
+/// cannot read as bytes, a list holding a member that is not a `Value::U8`, which generations
+/// 2 and 3 of `validate_document` refuse once the schema check passes. The refusal reads only the
 /// document and its type, so check_tx gives it, and a batch failing it is refused unpaid: a
 /// proposer drops it and validators reject a block holding it, as they do while serializing
 /// such a document is an internal error.
@@ -40,9 +41,10 @@ impl DataContractDocumentValidationMethodsV0 for DataContract {
             0 => self.validate_document_v0(name, document, platform_version),
             1 => self.validate_document_v1(name, document, platform_version),
             2 => self.validate_document_v2(name, document, platform_version),
+            3 => self.validate_document_v3(name, document, platform_version),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DataContract::validate_document".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             }),
         }
@@ -63,10 +65,19 @@ impl DataContractDocumentValidationMethodsV0 for DataContract {
         {
             0 => self.validate_document_properties_v0(name, properties, system, platform_version),
             1 => self.validate_document_properties_v1(name, properties, system, platform_version),
-            2 => self.validate_document_properties_v2(name, properties, system, platform_version),
+            // Generation 2 holds every document type to `max_field_value_size`, the number it
+            // always read for itself.
+            2 => self.validate_document_properties_v2(
+                name,
+                properties,
+                system,
+                platform_version.system_limits.max_field_value_size,
+                platform_version,
+            ),
+            3 => self.validate_document_properties_v3(name, properties, system, platform_version),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DataContract::validate_document_properties".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             }),
         }

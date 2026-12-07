@@ -40,7 +40,7 @@ use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::ProtocolError;
 use key_wallet::account::AccountType;
-use key_wallet::bip32::{ChildNumber, DerivationPath};
+use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::signer::{Signer as CoreSigner, SignerMethod};
 
@@ -691,10 +691,9 @@ pub(crate) fn provider_owner_key_path(
     network: Network,
     index: u32,
 ) -> Result<DerivationPath, PlatformWalletError> {
-    let base = AccountType::ProviderOwnerKeys
-        .derivation_path(network)
-        .map_err(|e| PlatformWalletError::KeyDerivation(format!("owner key base path: {e}")))?;
-    let child = ChildNumber::from_normal_idx(index)
+    let base = AccountType::ProviderOwnerKeys.derivation_path(network);
+    let child = ChildIndex::new(index)
+        .map(ChildNumber::Normal)
         .map_err(|e| PlatformWalletError::KeyDerivation(format!("owner key index {index}: {e}")))?;
     Ok(base.child(child))
 }

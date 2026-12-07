@@ -2747,6 +2747,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
 #[cfg(test)]
 mod tests {
+    use key_wallet::bip32::ChildIndex;
     /// `result` with its error read through the payment-class wrappers: a
     /// paid request not read back is `PrivateContactRequestPending` under
     /// `PaymentAlreadyDispatched`, a request another one blocks is its
@@ -5747,7 +5748,7 @@ mod tests {
                 .accounts
                 .dashpay_external_accounts
                 .contains_key(&DashpayAccountKey {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     user_identity_id: BOB,
                     friend_identity_id: ALICE,
                 }));
@@ -7241,7 +7242,7 @@ mod tests {
                 .accounts
                 .dashpay_receival_accounts
                 .contains_key(&DashpayAccountKey {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     user_identity_id: ALICE,
                     friend_identity_id: BOB,
                 })
@@ -7406,7 +7407,7 @@ mod tests {
                 .accounts
                 .dashpay_receival_accounts
                 .contains_key(&DashpayAccountKey {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     user_identity_id: ALICE,
                     friend_identity_id: BOB,
                 }),

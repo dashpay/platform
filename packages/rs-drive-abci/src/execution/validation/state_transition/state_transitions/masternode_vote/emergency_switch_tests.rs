@@ -4,7 +4,9 @@
 use crate::config::{PlatformConfig, PlatformTestConfig};
 use crate::execution::check_tx::CheckTxLevel;
 use crate::execution::validation::state_transition::processor::emergency_switches::StateTransitionEmergencySwitchValidationV0;
-use crate::execution::validation::state_transition::state_transitions::test_helpers::create_dummy_serialized_action;
+use crate::execution::validation::state_transition::state_transitions::test_helpers::{
+    create_dummy_serialized_action, setup_address_with_balance, TestAddressSigner,
+};
 use crate::execution::validation::state_transition::state_transitions::tests::{
     setup_identity_with_withdrawal_key_and_system_credits, setup_masternode_voting_identity,
 };
@@ -19,6 +21,7 @@ use crate::test::helpers::fast_forward_to_block::fast_forward_to_block;
 use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
 use crate::test::helpers::state_mutation_guard::check_tx_at_all_levels;
 use assert_matches::assert_matches;
+use dpp::address_funds::{AddressFundsFeeStrategyStep, P2pqkhWitnessForm, PlatformAddress};
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
@@ -33,6 +36,8 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV
 use dpp::identity::{IdentityPublicKey, KeyType, PartialIdentity};
 use dpp::prelude::IdentityNonce;
 use dpp::serialization::PlatformSerializable;
+use dpp::state_transition::address_funds_transfer_transition::methods::AddressFundsTransferTransitionMethodsV0;
+use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
 use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
     IdentityCreditWithdrawalTransitionMethodsV0, PreferredKeyPurposeForSigningWithdrawal,
 };
@@ -763,6 +768,157 @@ async fn should_refuse_the_signer_of_a_gated_key_type_and_spare_the_votes_on_swi
             StateError::StateTransitionRefusedByEmergencySwitchError(error)
         )] if error.switch() == switch && error.paused_until_ms().is_none()
     );
+}
+
+/// A serialized transfer of a hundredth of a Dash from `input` to `output`.
+async fn spend(
+    signer: &TestAddressSigner,
+    input: PlatformAddress,
+    output: PlatformAddress,
+    nonce: u32,
+) -> Vec<u8> {
+    AddressFundsTransferTransitionV0::try_from_inputs_with_signer(
+        [(input, (nonce, dash_to_credits!(0.01)))].into(),
+        [(output, dash_to_credits!(0.01))].into(),
+        vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+        signer,
+        0,
+        PlatformVersion::latest(),
+    )
+    .await
+    .expect("expected to make the transfer")
+    .serialize_to_bytes()
+    .expect("expected to serialize the transfer")
+}
+
+/// A spend from a `P2pqkh` address is gated by the switch of the key type that signs it, in
+/// both forms of its witness, and not by `PlatformAddressSpends`: stopping the ECDSA
+/// addresses stops a `P2pkh` spend and lets a `P2pqkh` one through.
+#[tokio::test]
+async fn should_gate_a_p2pqkh_spend_by_its_key_type_and_not_by_platform_address_spends() {
+    let mut platform = setup_platform();
+    let mut evonodes = add_voters(&mut platform, 4, true, 10);
+
+    let mut signer = TestAddressSigner::new();
+    let p2pkh = signer.add_p2pkh([1; 32]);
+    let p2pqkh = signer.add_p2pqkh([2; 32]);
+    let output = PlatformAddress::P2pqkh([9; 32]);
+    for address in [p2pkh, p2pqkh] {
+        setup_address_with_balance(&mut platform, address, 0, dash_to_credits!(1.0));
+    }
+    // One of four evonodes pauses the ECDSA addresses for an hour. The P2PKH spend is
+    // refused, and the P2PQKH spend, which stores its key on the way, goes through.
+    flip_all(
+        &platform,
+        &mut evonodes[0..1],
+        EmergencySwitch::PlatformAddressSpends,
+    )
+    .await;
+    start_block(&platform, START + 1000);
+    assert_matches!(
+        refusal(process(&platform, spend(&signer, p2pkh, output, 1).await)),
+        StateError::StateTransitionRefusedByEmergencySwitchError(error)
+            if error.switch() == EmergencySwitch::PlatformAddressSpends
+    );
+    signer.set_p2pqkh_witness_form(&p2pqkh, P2pqkhWitnessForm::CarriesPublicKeyToStore);
+    process(&platform, spend(&signer, p2pqkh, output, 1).await)
+        .expect("expected the P2PQKH spend to go through");
+
+    // The pause over, the P2PKH spend goes through. Then the key type is paused: both forms
+    // of the P2PQKH witness are refused, and the P2PKH spend still goes through.
+    start_block(&platform, START + 1000 + HOUR);
+    process(&platform, spend(&signer, p2pkh, output, 1).await)
+        .expect("expected the P2PKH spend to go through");
+    flip_all(
+        &platform,
+        &mut evonodes[1..2],
+        EmergencySwitch::KeyTypeMlDsa65,
+    )
+    .await;
+    start_block(&platform, START + 2 * HOUR);
+    for form in [
+        P2pqkhWitnessForm::CarriesPublicKey,
+        P2pqkhWitnessForm::UsesStoredPublicKey,
+    ] {
+        signer.set_p2pqkh_witness_form(&p2pqkh, form);
+        assert_matches!(
+            refusal(process(&platform, spend(&signer, p2pqkh, output, 2).await)),
+            StateError::StateTransitionRefusedByEmergencySwitchError(error)
+                if error.switch() == EmergencySwitch::KeyTypeMlDsa65,
+            "{form:?}"
+        );
+    }
+    process(&platform, spend(&signer, p2pkh, output, 2).await)
+        .expect("expected the P2PKH spend to go through");
+
+    // The pause over, the witness that leaves the key out is taken.
+    start_block(&platform, START + 3 * HOUR);
+    process(&platform, spend(&signer, p2pqkh, output, 2).await)
+        .expect("expected the P2PQKH spend to go through");
+}
+
+/// A spend from a `P2pqkh` address of an ML_DSA_65_ECDSA_P384 key is gated by the switch of
+/// that key type alone. The switch of ML_DSA_65, the scheme of one of its halves, stops the
+/// address of an ML-DSA-65 key and lets the composite one through, and the reverse.
+#[tokio::test]
+async fn should_gate_a_composite_p2pqkh_spend_by_the_switch_of_its_own_key_type() {
+    let mut platform = setup_platform();
+    let mut evonodes = add_voters(&mut platform, 4, true, 10);
+
+    let mut signer = TestAddressSigner::new();
+    let ml_dsa_65 = signer.add_p2pqkh([1; 32]);
+    let composite = signer.add_p2pqkh_of_key_type(KeyType::ML_DSA_65_ECDSA_P384, [2; 32]);
+    let output = PlatformAddress::P2pqkh([9; 32]);
+    for address in [ml_dsa_65, composite] {
+        setup_address_with_balance(&mut platform, address, 0, dash_to_credits!(1.0));
+    }
+
+    // One of four evonodes pauses ML_DSA_65 for an hour.
+    flip_all(
+        &platform,
+        &mut evonodes[0..1],
+        EmergencySwitch::KeyTypeMlDsa65,
+    )
+    .await;
+    start_block(&platform, START + 1000);
+    assert_matches!(
+        refusal(process(&platform, spend(&signer, ml_dsa_65, output, 1).await)),
+        StateError::StateTransitionRefusedByEmergencySwitchError(error)
+            if error.switch() == EmergencySwitch::KeyTypeMlDsa65
+    );
+    signer.set_p2pqkh_witness_form(&composite, P2pqkhWitnessForm::CarriesPublicKeyToStore);
+    process(&platform, spend(&signer, composite, output, 1).await)
+        .expect("expected the composite spend to go through");
+
+    // The pause over, another evonode pauses the composite key type: both forms of its
+    // witness are refused, and the ML-DSA-65 address spends.
+    start_block(&platform, START + 1000 + HOUR);
+    flip_all(
+        &platform,
+        &mut evonodes[1..2],
+        EmergencySwitch::KeyTypeMlDsa65EcdsaP384,
+    )
+    .await;
+    start_block(&platform, START + 2 * HOUR);
+    for form in [
+        P2pqkhWitnessForm::CarriesPublicKey,
+        P2pqkhWitnessForm::UsesStoredPublicKey,
+    ] {
+        signer.set_p2pqkh_witness_form(&composite, form);
+        assert_matches!(
+            refusal(process(&platform, spend(&signer, composite, output, 2).await)),
+            StateError::StateTransitionRefusedByEmergencySwitchError(error)
+                if error.switch() == EmergencySwitch::KeyTypeMlDsa65EcdsaP384,
+            "{form:?}"
+        );
+    }
+    process(&platform, spend(&signer, ml_dsa_65, output, 1).await)
+        .expect("expected the ML-DSA-65 spend to go through");
+
+    // The pause over, the witness that leaves the composite key out is taken.
+    start_block(&platform, START + 3 * HOUR);
+    process(&platform, spend(&signer, composite, output, 2).await)
+        .expect("expected the composite spend to go through");
 }
 
 #[tokio::test]

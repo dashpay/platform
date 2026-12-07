@@ -142,6 +142,48 @@ impl Drive {
         }
     }
 
+    /// The root hash the proof of a contract create or update computes to, with no contract
+    /// built, and `None` for a transition of any other kind.
+    ///
+    /// [`Self::verify_state_transition_was_executed_with_proof_for_query_version`] builds
+    /// the contract such a proof carries before it returns, so before its caller can check
+    /// the root hash against a signed one. A caller that checks the root itself calls this
+    /// first, checks the root it gives, and verifies the proof after: the contract is then
+    /// built from a proof the network signed. The proof of such a transition is read twice,
+    /// the first time for its root alone.
+    ///
+    /// The versions are those of
+    /// [`Self::verify_state_transition_was_executed_with_proof_for_query_version`], and the
+    /// same generation of the method reads the proof, as the same layout.
+    pub fn verify_state_transition_proof_root_before_contract_build(
+        state_transition: &StateTransition,
+        proof: &[u8],
+        query_platform_version: &PlatformVersion,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<RootHash>, Error> {
+        match platform_version
+            .drive
+            .methods
+            .verify
+            .state_transition
+            .verify_state_transition_was_executed_with_proof
+        {
+            0 | 1 => Drive::verify_state_transition_proof_root_before_contract_build_v0(
+                state_transition,
+                proof,
+                Self::proof_carries_owner_balance(query_platform_version)?,
+                platform_version,
+            ),
+            // The generation read is that of the verification this is the first step of,
+            // so an unknown one is reported under its name, as the verification reports it
+            version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method: "verify_state_transition_was_executed_with_proof".to_string(),
+                known_versions: vec![0, 1],
+                received: version,
+            })),
+        }
+    }
+
     /// Whether a producer at `query_platform_version` registers a contract from a create
     /// carrying typed definitions (contract format version 3, from protocol version 16). The
     /// contract such a producer proves may have been registered by a create carrying

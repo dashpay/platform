@@ -707,7 +707,8 @@ mod tests {
 
     mod asset_lock_proof_structure {
         use super::*;
-        use dpp::address_funds::{AddressFundsFeeStrategyStep, PlatformAddress};
+        use crate::execution::validation::state_transition::state_transitions::test_helpers::create_output_address_for;
+        use dpp::address_funds::AddressFundsFeeStrategyStep;
         use dpp::consensus::basic::BasicError;
         use dpp::consensus::ConsensusError;
         use dpp::dashcore::hashes::Hash;
@@ -728,8 +729,13 @@ mod tests {
 
         // Exercise the basic validation boundary shared by first-time CheckTx and consensus.
         // Signatures and Orchard proof bytes are placeholders: these tests never submit or
-        // execute a transition and do not require Core or a signing quorum.
-        fn funding_transitions(proof: AssetLockProof) -> Vec<(StateTransition, u32)> {
+        // execute a transition and do not require Core or a signing quorum. The address an
+        // asset lock funds is one `platform_version` may credit, so a valid proof yields a
+        // valid transition at every version.
+        fn funding_transitions(
+            proof: AssetLockProof,
+            platform_version: &PlatformVersion,
+        ) -> Vec<(StateTransition, u32)> {
             vec![
                 (
                     StateTransition::IdentityCreate(IdentityCreateTransition::V0(
@@ -758,7 +764,8 @@ mod tests {
                         AddressFundingFromAssetLockTransition::V0(
                             AddressFundingFromAssetLockTransitionV0 {
                                 asset_lock_proof: proof.clone(),
-                                outputs: [(PlatformAddress::P2pkh([1; 20]), None)].into(),
+                                outputs: [(create_output_address_for(1, platform_version), None)]
+                                    .into(),
                                 fee_strategy: vec![AddressFundsFeeStrategyStep::ReduceOutput(0)],
                                 ..Default::default()
                             },
@@ -795,9 +802,14 @@ mod tests {
             proof: AssetLockProof,
             check: impl Fn(&SimpleConsensusValidationResult) -> bool,
         ) {
-            for (transition, initial_version) in funding_transitions(proof) {
-                for protocol_version in initial_version..=LATEST_VERSION {
-                    let platform_version = PlatformVersion::get(protocol_version).unwrap();
+            for protocol_version in 1..=LATEST_VERSION {
+                let platform_version = PlatformVersion::get(protocol_version).unwrap();
+                for (transition, initial_version) in
+                    funding_transitions(proof.clone(), platform_version)
+                {
+                    if protocol_version < initial_version {
+                        continue;
+                    }
                     assert!(transition.has_basic_structure_validation(platform_version));
                     let result = transition
                         .validate_basic_structure(Network::Regtest, platform_version)
@@ -890,12 +902,13 @@ mod tests {
 
         #[test]
         fn should_preserve_inactive_and_unknown_basic_structure_versions() {
-            for (transition, initial_version) in
-                funding_transitions(AssetLockProof::Chain(ChainAssetLockProof {
+            for (transition, initial_version) in funding_transitions(
+                AssetLockProof::Chain(ChainAssetLockProof {
                     core_chain_locked_height: 100,
                     out_point: OutPoint::new(Txid::all_zeros(), 0),
-                }))
-            {
+                }),
+                PlatformVersion::latest(),
+            ) {
                 if initial_version == 1 {
                     continue;
                 }

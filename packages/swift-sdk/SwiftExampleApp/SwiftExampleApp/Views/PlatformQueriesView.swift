@@ -291,7 +291,8 @@ struct QueryCategoryDetailView: View {
                 QueryDefinition(name: "getTokenDirectPurchasePrices", label: "Get Token Direct Purchase Prices", description: "Get direct purchase prices for tokens"),
                 QueryDefinition(name: "getTokenContractInfo", label: "Get Token Contract Info", description: "Get information about a token contract"),
                 QueryDefinition(name: "getTokenPerpetualDistributionLastClaim", label: "Get Token Perpetual Distribution Last Claim", description: "Get last claim information for perpetual distribution"),
-                QueryDefinition(name: "getTokenTotalSupply", label: "Get Token Total Supply", description: "Get total supply of a token")
+                QueryDefinition(name: "getTokenTotalSupply", label: "Get Token Total Supply", description: "Get total supply of a token"),
+                QueryDefinition(name: "getTokenPreProgrammedDistributions", label: "Get Token Pre-Programmed Distributions", description: "Get a token's pre-programmed distributions, paginated")
             ]
 
         case .group:
@@ -320,7 +321,8 @@ struct QueryCategoryDetailView: View {
             // dedicated `AddressQueriesView`, which lists every address query.
             return [
                 QueryDefinition(name: "getAddressInfo", label: "Get Address Info", description: "Fetch balance and nonce for a single Platform address"),
-                QueryDefinition(name: "getAddressesInfos", label: "Get Addresses Infos", description: "Fetch balance and nonce for multiple Platform addresses")
+                QueryDefinition(name: "getAddressesInfos", label: "Get Addresses Infos", description: "Fetch balance and nonce for multiple Platform addresses"),
+                QueryDefinition(name: "getAddressesPublicKeys", label: "Get Addresses Public Keys", description: "Fetch the public keys Platform addresses have stored (protocol version 16)")
             ]
 
         case .diagnostics:

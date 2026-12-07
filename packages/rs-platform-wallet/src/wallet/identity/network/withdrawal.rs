@@ -1,5 +1,7 @@
 //! Withdraw credits from an identity.
 
+use std::future::ready;
+
 use async_trait::async_trait;
 use dashcore::Address as DashAddress;
 use dpp::address_funds::AddressWitness;
@@ -27,7 +29,9 @@ use crate::BlockTime;
 use super::key_selection::{
     check_signing_key_eligibility, SigningScope, PLATFORM_SIGNING_KEY_TYPES,
 };
-use super::signing_key::{credit_signing_key, wallet_credit_signing_key, CREDIT_SIGNING_LEVELS};
+use super::signing_key::{
+    credit_signing_key, wallet_credit_signing_key, SigningAttempts, CREDIT_SIGNING_LEVELS,
+};
 use super::*;
 
 // Borrowed-signer adapter — see `dpns.rs`/`transfer.rs` for the same
@@ -103,34 +107,46 @@ impl IdentityWallet {
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
         };
 
-        let (new_balance, metadata) = identity
-            .withdraw_with_metadata(
-                &self.sdk,
-                Some(to_address.clone()),
-                amount,
-                None, // core_fee_per_byte
-                // Platform refuses an OWNER key for a withdrawal to a chosen address.
-                Some(wallet_credit_signing_key(
-                    &identity,
-                    signer,
-                    "a credit withdrawal",
-                )?),
-                SignerRef(signer),
-                settings,
+        // A key the signer reports unavailable when asked to sign is passed over and the
+        // next eligible key signs: nothing was sent with the first.
+        let signer = &SigningAttempts::new(signer);
+        let identity = &identity;
+        let (new_balance, metadata) = signer
+            .sign_with_a_usable_key(
+                || {
+                    // Platform refuses an OWNER key for a withdrawal to a chosen address.
+                    ready(
+                        wallet_credit_signing_key(identity, signer, "a credit withdrawal").cloned(),
+                    )
+                },
+                |signing_key| async move {
+                    identity
+                        .withdraw_with_metadata(
+                            &self.sdk,
+                            Some(to_address.clone()),
+                            amount,
+                            None, // core_fee_per_byte
+                            Some(&signing_key),
+                            SignerRef(signer),
+                            settings,
+                        )
+                        .await
+                        .map_err(|e| {
+                            // A balance refusal stays typed (FFI code 39) so the host can
+                            // word it; a structured key-unavailable signer failure is
+                            // preserved so the FFI boundary can still restore code 31;
+                            // only other failures get stringified into
+                            // `InvalidIdentityData`.
+                            crate::error::promote_identity_insufficient_balance_or(e, |e| {
+                                PlatformWalletError::InvalidIdentityData(format!(
+                                    "Failed to withdraw credits: {}",
+                                    e
+                                ))
+                            })
+                        })
+                },
             )
-            .await
-            .map_err(|e| {
-                // A balance refusal stays typed (FFI code 39) so the host can
-                // word it; a structured key-unavailable signer failure is
-                // preserved so the FFI boundary can still restore code 31;
-                // only other failures get stringified into `InvalidIdentityData`.
-                crate::error::promote_identity_insufficient_balance_or(e, |e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to withdraw credits: {}",
-                        e
-                    ))
-                })
-            })?;
+            .await?;
 
         {
             let mut wm = self.wallet_manager.write().await;
@@ -194,21 +210,38 @@ impl IdentityWallet {
         check_withdrawal_destination(to_address.as_ref(), signing_withdrawal_key_to_use)?;
 
         // Automatic selection considers OWNER only for the identity's payout address.
-        let signing_key = credit_signing_key(
-            identity,
-            signing_withdrawal_key_to_use,
-            &signer,
-            signing_withdrawal_key_to_use.is_some() || to_address.is_none(),
-        )?;
-        identity
-            .withdraw(
-                &self.sdk,
-                to_address,
-                amount,
-                Some(1), // core_fee_per_byte
-                Some(signing_key),
-                signer,
-                settings,
+        let allow_owner = signing_withdrawal_key_to_use.is_some() || to_address.is_none();
+        // A key the wallet chose itself and the signer reports unavailable when asked to
+        // sign is passed over, and the next eligible key signs: nothing was sent with the
+        // first. A key the caller named is never replaced.
+        let signer = &SigningAttempts::new(&signer);
+        let to_address = &to_address;
+        signer
+            .sign_with_a_usable_key(
+                || {
+                    ready(
+                        credit_signing_key(
+                            identity,
+                            signing_withdrawal_key_to_use,
+                            signer,
+                            allow_owner,
+                        )
+                        .cloned(),
+                    )
+                },
+                |signing_key| async move {
+                    identity
+                        .withdraw(
+                            &self.sdk,
+                            to_address.clone(),
+                            amount,
+                            Some(1), // core_fee_per_byte
+                            Some(&signing_key),
+                            SignerRef(signer),
+                            settings,
+                        )
+                        .await
+                },
             )
             .await
     }

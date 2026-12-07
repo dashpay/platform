@@ -22,10 +22,13 @@ impl DataContract {
     /// `max_serialized_size`. It refuses, compiles and records nothing where contracts are not
     /// stored compiled. Generation 1 (protocol version 16) also refuses a contract over the
     /// size Drive stores a contract at, as Drive measures it
-    /// ([`DataContract::serialize_to_storage_bytes_with_carried_size`]), with a
-    /// `DataContractMaxSerializedSizeExceededError`: Drive measures the contract in schema
-    /// form, where a definition's keywords are bits of a mask on the wire and full strings in a
-    /// schema, so a transition within its own size can carry a contract over that cap.
+    /// ([`DataContract::serialize_to_storage_bytes_with_capped_sizes`]), with a
+    /// `DataContractMaxSerializedSizeExceededError`: the contract without compiled document
+    /// types, which for a contract held as typed definitions is the bytes it is stored as
+    /// (format version 3). It then holds every contract to `max_compiled_contract_size` on
+    /// its size with its compiled document types: the bytes stored for a contract held as
+    /// schemas, and for one held as definitions, which is stored without them, its stored
+    /// bytes plus the bytes its compiled document types encode to.
     ///
     /// # Parameters
     ///
@@ -51,6 +54,34 @@ impl DataContract {
             1 => self.validate_compiled_size_v1(validation_operations, platform_version),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DataContract::validate_compiled_size".to_string(),
+                known_versions: vec![0, 1],
+                received: version,
+            }),
+        }
+    }
+
+    /// The compiled size [`Self::validate_compiled_size`] holds a contract to at
+    /// `platform_version`: `max_compiled_contract_size` where it checks the compiled size, and
+    /// `None` where it checks none. Generation 0 checks it only where a contract is stored
+    /// compiled (`contract_storage_serialization_version` 2 and after), generation 1 wherever
+    /// the cap is set. Each generation looks its cap up once, here and in its own check.
+    ///
+    /// For a check that must refuse no contract `validate_compiled_size` accepts: a mempool
+    /// that stops building a contract once it is past this cap
+    /// ([`Self::try_from_carried_format_for_mempool`]).
+    pub fn compiled_size_cap(
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<u32>, ProtocolError> {
+        match platform_version
+            .dpp
+            .contract_versions
+            .methods
+            .validate_compiled_size
+        {
+            0 => Ok(Self::compiled_size_cap_v0(platform_version)),
+            1 => Ok(Self::compiled_size_cap_v1(platform_version)),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "DataContract::compiled_size_cap".to_string(),
                 known_versions: vec![0, 1],
                 received: version,
             }),

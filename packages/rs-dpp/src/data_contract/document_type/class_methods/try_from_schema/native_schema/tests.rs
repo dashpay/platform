@@ -7,7 +7,7 @@ use super::super::common::select_document_meta_schema;
 use super::super::written_back_decoy;
 use super::document_type::DOCUMENT_SCHEMA_URI;
 use super::properties::IDENTIFIER_MEDIA_TYPE;
-use super::Checker;
+use super::{Checker, SchemaRules};
 use crate::consensus::basic::json_schema_error::JsonSchemaError;
 use crate::consensus::basic::BasicError;
 use crate::consensus::codes::ErrorWithCode;
@@ -24,11 +24,12 @@ use crate::data_contract::document_type::definition::v0::property::referred_defi
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::schema::validation_schema::ValidationSchema;
 use crate::data_contract::document_type::schema::{
-    validate_definition_max_depth, validate_max_depth, written_difference, DefinitionsRoot,
-    MemberPositionOrder,
+    definition_walks, first_definition_max_depth_error, validate_definition_max_depth,
+    validate_max_depth, written_difference, DefinitionsRoot, MemberPositionOrder,
 };
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
-use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::document_type::ContractSchemaDefinitions;
+use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::{DataContract, TokenConfiguration, TokenContractPosition};
@@ -64,7 +65,7 @@ fn meta_schema_refusal(root: &JsonValue) -> Option<String> {
 
 /// The native check of `root`.
 fn native_refusal(root: &JsonValue) -> Option<JsonSchemaError> {
-    match Checker::new(PlatformVersion::latest()).root(root) {
+    match Checker::new(SchemaRules::Protocol15, PlatformVersion::latest()).root(root) {
         Ok(()) => None,
         Err(ProtocolError::ConsensusError(error)) => match *error {
             ConsensusError::BasicError(BasicError::JsonSchemaError(error)) => Some(error),
@@ -82,18 +83,18 @@ fn is_index_property_name_cap(error: &JsonSchemaError) -> bool {
 
 /// A document type and what its contract gives its parse.
 #[derive(Clone)]
-struct Case {
-    origin: String,
-    name: String,
-    schema: JsonValue,
-    defs: Option<JsonValue>,
-    contract_id: Identifier,
-    config: DataContractConfig,
-    tokens: BTreeMap<TokenContractPosition, TokenConfiguration>,
+pub(super) struct Case {
+    pub(super) origin: String,
+    pub(super) name: String,
+    pub(super) schema: JsonValue,
+    pub(super) defs: Option<JsonValue>,
+    pub(super) contract_id: Identifier,
+    pub(super) config: DataContractConfig,
+    pub(super) tokens: BTreeMap<TokenContractPosition, TokenConfiguration>,
 }
 
 impl Case {
-    fn schema_defs(&self) -> Option<Option<BTreeMap<String, Value>>> {
+    pub(super) fn schema_defs(&self) -> Option<Option<BTreeMap<String, Value>>> {
         match &self.defs {
             None => Some(None),
             Some(JsonValue::Object(defs)) => Some(Some(
@@ -107,7 +108,7 @@ impl Case {
 
     /// The schema the parse checks: expanded, with the base schema and the contract's
     /// expanded `$defs` added. `None` where the parse refuses before it checks the schema.
-    fn root(&self, platform_version: &PlatformVersion) -> Option<Value> {
+    pub(super) fn root(&self, platform_version: &PlatformVersion) -> Option<Value> {
         let schema_defs = self.schema_defs()?;
         let schema = Value::from(self.schema.clone());
         let expanded_defs = match &schema_defs {
@@ -323,7 +324,7 @@ fn identifier_property(position: u64) -> JsonValue {
 }
 
 /// Hand-written document types using the keywords the corpus uses little or not at all.
-fn written_cases() -> Vec<Case> {
+pub(super) fn written_cases() -> Vec<Case> {
     let platform_version = PlatformVersion::latest();
     let config = DataContractConfig::default_for_version(platform_version)
         .expect("expected a default config");
@@ -664,7 +665,7 @@ fn written_cases() -> Vec<Case> {
 }
 
 /// Every document type of the contract corpus (`tests/fixtures/contract_corpus`).
-fn corpus_cases() -> Vec<Case> {
+pub(super) fn corpus_cases() -> Vec<Case> {
     let platform_version = PlatformVersion::latest();
     let lines = include_str!("../../../../../../tests/fixtures/contract_corpus/mainnet.jsonl")
         .lines()
@@ -716,7 +717,7 @@ fn corpus_cases() -> Vec<Case> {
 
 /// Keys a generated schema gains: every keyword the meta-schema names somewhere, and some
 /// it names nowhere.
-const GENERATED_KEYS: [&str; 47] = [
+pub(super) const GENERATED_KEYS: [&str; 47] = [
     "type",
     "properties",
     "additionalProperties",
@@ -766,7 +767,7 @@ const GENERATED_KEYS: [&str; 47] = [
     "a-b",
 ];
 
-fn generated_values() -> Vec<JsonValue> {
+pub(super) fn generated_values() -> Vec<JsonValue> {
     vec![
         json!(null),
         json!(true),
@@ -851,7 +852,17 @@ fn at_path<'v>(value: &'v mut JsonValue, path: &[JsonValue]) -> &'v mut JsonValu
 
 /// `case` with one to three changes at random places, one most often: a member removed, added, renamed,
 /// nulled or replaced, an item removed, added, repeated or replaced.
-fn mutated(case: &Case, rng: &mut StdRng, values: &[JsonValue]) -> Case {
+pub(super) fn mutated(case: &Case, rng: &mut StdRng, values: &[JsonValue]) -> Case {
+    mutated_with_keys(case, rng, values, &GENERATED_KEYS)
+}
+
+/// [`mutated`], with a member added or renamed under one of `keys`.
+pub(super) fn mutated_with_keys(
+    case: &Case,
+    rng: &mut StdRng,
+    values: &[JsonValue],
+    keys: &[&str],
+) -> Case {
     let mut mutated = case.clone();
     let mut target = json!({ "schema": mutated.schema, "defs": mutated.defs });
     let changes = match rng.gen_range(0..10) {
@@ -888,14 +899,14 @@ fn mutated(case: &Case, rng: &mut StdRng, values: &[JsonValue]) -> Case {
                     }
                     _ => {
                         if let Some(member) = map.remove(&key) {
-                            let renamed = GENERATED_KEYS[rng.gen_range(0..GENERATED_KEYS.len())];
+                            let renamed = keys[rng.gen_range(0..keys.len())];
                             map.insert(renamed.to_string(), member);
                         }
                     }
                 }
             }
             JsonValue::Object(map) => {
-                let key = GENERATED_KEYS[rng.gen_range(0..GENERATED_KEYS.len())];
+                let key = keys[rng.gen_range(0..keys.len())];
                 map.insert(key.to_string(), value);
             }
             JsonValue::Array(items) if !items.is_empty() => {
@@ -2245,7 +2256,7 @@ const ORDERINGS: [&str; 4] = [
 ];
 
 /// `case` with `change` applied to its schema and its `$defs`, named after `what` was done.
-fn changed(case: &Case, what: &str, change: impl FnOnce(&mut JsonValue)) -> Case {
+pub(super) fn changed(case: &Case, what: &str, change: impl FnOnce(&mut JsonValue)) -> Case {
     let mut changed = case.clone();
     let mut target = json!({ "schema": changed.schema, "defs": changed.defs });
     change(&mut target);
@@ -2266,7 +2277,7 @@ fn compiled(case: &Case) -> Option<DocumentTypeInSerializationFormat> {
     let schema_defs = case.schema_defs()?;
     DocumentTypeInSerializationFormat::try_from_document_type(
         document_type.as_ref(),
-        schema_defs.as_ref(),
+        ContractSchemaDefinitions::of_schema_defs(schema_defs.as_ref()),
         PlatformVersion::latest(),
     )
     .ok()
@@ -2747,6 +2758,7 @@ fn refused_from_its_definition(
             &case.tokens,
             &case.config,
             full_validation,
+            ContestedPatterns::CompiledOnBuild,
             &mut vec![],
             platform_version,
         ) {
@@ -2802,13 +2814,14 @@ fn built_both_ways(case: &Case, full_validation: bool) -> Option<(bool, Option<S
         &case.tokens,
         &case.config,
         full_validation,
+        ContestedPatterns::CompiledOnBuild,
         &mut vec![],
         platform_version,
     );
     let compiled = |document_type: &DocumentType| {
         DocumentTypeInSerializationFormat::try_from_document_type(
             document_type.as_ref(),
-            schema_defs.as_ref(),
+            ContractSchemaDefinitions::of_schema_defs(schema_defs.as_ref()),
             platform_version,
         )
         .unwrap_or_else(|error| {
@@ -2940,14 +2953,14 @@ fn verdict_on_the_written_schema(
 /// The cases a document type built from its definition is compared on: the written document
 /// types, the corpus and schemas generated from both, and changes made to declare what none of
 /// them does or to be refused.
-struct DefinitionCases {
-    cases: Vec<Case>,
+pub(super) struct DefinitionCases {
+    pub(super) cases: Vec<Case>,
     written: Vec<Case>,
     /// The case read as a contract holds it alone, and not registered.
-    read_as_held_alone: String,
+    pub(super) read_as_held_alone: String,
 }
 
-fn definition_cases() -> DefinitionCases {
+pub(super) fn definition_cases() -> DefinitionCases {
     let values = generated_values();
     let written = written_cases();
     let mut rng = StdRng::seed_from_u64(16);
@@ -6327,6 +6340,7 @@ fn should_refuse_a_definition_whose_ref_names_no_definition_of_the_contract() {
                 &BTreeMap::new(),
                 &config,
                 true,
+                ContestedPatterns::CompiledOnBuild,
                 &mut vec![],
                 platform_version,
             )
@@ -7579,7 +7593,7 @@ fn should_compile_non_lifecycle_fixtures_identically_with_parsers_three_and_four
                 let compile = |ty: &DocumentType| {
                     DocumentTypeInSerializationFormat::try_from_document_type(
                         ty.as_ref(),
-                        defs.as_ref(),
+                        ContractSchemaDefinitions::of_schema_defs(defs.as_ref()),
                         latest,
                     )
                     .unwrap()
@@ -8022,6 +8036,33 @@ fn depth_walk_refusal(errors: &[ConsensusError]) -> &'static str {
     }
 }
 
+/// A protocol version whose generation of the walk walks no definition refuses the document
+/// types of a contract with the error it refuses one definition with.
+#[test]
+fn should_refuse_a_contract_as_one_definition_where_no_generation_walks_a_definition() {
+    let definition = DocumentTypeDefinition::try_from_schema(
+        &Value::from(json!({
+            "type": "object",
+            "properties": { "a": { "type": "integer", "position": 0 } },
+            "additionalProperties": false,
+        })),
+        PlatformVersion::latest(),
+    )
+    .expect("expected the schema to read as a definition");
+    let DocumentTypeDefinition::V0(definition) = &definition;
+    let before_definitions = PlatformVersion::get(14).expect("expected protocol version 14");
+    let of_one = validate_definition_max_depth(Some(definition), None, before_definitions)
+        .expect_err("expected no generation to walk a definition");
+    let of_a_contract =
+        first_definition_max_depth_error(std::iter::once(definition), None, before_definitions)
+            .expect_err("expected no generation to walk a definition");
+    assert!(matches!(
+        of_one,
+        ProtocolError::UnknownVersionMismatch { .. }
+    ));
+    assert_eq!(of_a_contract.to_string(), of_one.to_string());
+}
+
 /// The depth, `$ref` cycle and reference walk of a definition, read off its typed fields, gives
 /// what the walk of the schema it writes back to gives, with the base schema and the `$defs` the
 /// contract's definitions write back to: the same depth, size and first error. The shape it reads
@@ -8039,6 +8080,7 @@ fn walk_every_definition_as_the_schema_it_writes_back_to() {
     let mut verdicts: BTreeMap<&str, usize> = BTreeMap::new();
     let mut walked = 0;
     let mut walked_without_document_types = 0;
+    let mut read_once = 0;
     for case in &cases {
         let Some((definition, definitions)) = read_as_definitions(case) else {
             continue;
@@ -8091,6 +8133,33 @@ fn walk_every_definition_as_the_schema_it_writes_back_to() {
                 case.origin, typed.data, typed.errors, written.data, written.errors
             ));
         }
+        // As a document type of a contract, whose definitions are read once for all its
+        // document types: the error the walk gives, from the walk, and no walk where the
+        // definitions read show it accepts
+        let walks = definition_walks();
+        let first = first_definition_max_depth_error(
+            std::iter::once(definition_v0),
+            definitions_v0,
+            platform_version,
+        )
+        .expect("expected the walk to run");
+        let walked_for_it = definition_walks() - walks;
+        if format!("{first:?}") != format!("{:?}", typed.errors.first()) {
+            differences.push(format!(
+                "{}: refused as one of a contract with {first:?}, where the walk gives {:?}",
+                case.origin, typed.errors
+            ));
+        }
+        let answered_without_a_walk = definitions_v0.is_some() && typed.errors.is_empty();
+        if answered_without_a_walk {
+            read_once += 1;
+        }
+        if walked_for_it != usize::from(!answered_without_a_walk) {
+            differences.push(format!(
+                "{}: walked {walked_for_it} times as one of a contract, the walk giving {:?}",
+                case.origin, typed.errors
+            ));
+        }
         // The schema a contract of tokens alone with these definitions is walked in
         if let Some(definitions) = &definitions {
             let enriched = definitions
@@ -8135,6 +8204,10 @@ fn walk_every_definition_as_the_schema_it_writes_back_to() {
     assert!(
         walked_without_document_types > 20,
         "{walked_without_document_types} walked as a contract of tokens alone"
+    );
+    assert!(
+        read_once > 20,
+        "{read_once} accepted from the contract's definitions read once"
     );
     for verdict in [
         "accepted",
@@ -8434,6 +8507,7 @@ fn built_from_definition(
         &case.tokens,
         &case.config,
         full_validation,
+        ContestedPatterns::CompiledOnBuild,
         &mut operations,
         platform_version,
     );
@@ -8441,7 +8515,7 @@ fn built_from_definition(
     let compiled = match built {
         Ok(document_type) => Ok(DocumentTypeInSerializationFormat::try_from_document_type(
             document_type.as_ref(),
-            schema_defs.as_ref(),
+            ContractSchemaDefinitions::of_schema_defs(schema_defs.as_ref()),
             platform_version,
         )
         .unwrap_or_else(|error| panic!("{} does not compile: {error}", case.origin))),

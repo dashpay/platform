@@ -232,6 +232,30 @@ impl ContractBounds {
         }
     }
 
+    /// What authorizing an operation on the token at `token_contract_position` of the contract
+    /// `contract_id` with a key carrying these bounds needs: the rule
+    /// [`Self::check_batched_transition`] applies to a token transition, for a client that
+    /// picks a key before it builds one. Token operations are contract-wide, so a document-type
+    /// bound never covers them; a contract group bound is answered by state.
+    #[cfg(feature = "state-transitions")]
+    pub fn check_token_operation(
+        &self,
+        contract_id: Identifier,
+        token_contract_position: TokenContractPosition,
+    ) -> BatchedTransitionBoundsCheck {
+        match self {
+            SingleContract { id } if *id == contract_id => BatchedTransitionBoundsCheck::Allowed,
+            SingleContract { .. } | SingleContractDocumentType { .. } => {
+                BatchedTransitionBoundsCheck::Denied
+            }
+            ContractGroup { id } => BatchedTransitionBoundsCheck::RequiresContractGroupMembership {
+                contract_group_id: *id,
+                contract_id,
+                member: ContractGroupMember::Token(token_contract_position),
+            },
+        }
+    }
+
     /// What authorizing `transition` with a key carrying these bounds needs. Consensus uses this
     /// to authorize a batch signed by a contract-bound AUTHENTICATION key. Token operations are
     /// contract-wide, so a document-type bound never covers them. A contract group bound is
@@ -248,9 +272,6 @@ impl ContractBounds {
             (SingleContract { id }, BatchedTransitionRef::Document(document)) => {
                 allowed_if(document.data_contract_id() == *id)
             }
-            (SingleContract { id }, BatchedTransitionRef::Token(token)) => {
-                allowed_if(token.data_contract_id() == *id)
-            }
             (
                 SingleContractDocumentType {
                     id,
@@ -261,7 +282,6 @@ impl ContractBounds {
                 document.data_contract_id() == *id
                     && document.document_type_name() == document_type_name.as_str(),
             ),
-            (SingleContractDocumentType { .. }, BatchedTransitionRef::Token(_)) => Denied,
             (ContractGroup { id }, BatchedTransitionRef::Document(document)) => {
                 RequiresContractGroupMembership {
                     contract_group_id: *id,
@@ -271,13 +291,11 @@ impl ContractBounds {
                     ),
                 }
             }
-            (ContractGroup { id }, BatchedTransitionRef::Token(token)) => {
-                RequiresContractGroupMembership {
-                    contract_group_id: *id,
-                    contract_id: token.data_contract_id(),
-                    member: ContractGroupMember::Token(token.base().token_contract_position()),
-                }
-            }
+            // A token operation is judged by the one rule clients also ask before building one.
+            (_, BatchedTransitionRef::Token(token)) => self.check_token_operation(
+                token.data_contract_id(),
+                token.base().token_contract_position(),
+            ),
         }
     }
 

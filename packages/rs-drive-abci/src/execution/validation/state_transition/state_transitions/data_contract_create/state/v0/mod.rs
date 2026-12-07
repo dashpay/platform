@@ -4,6 +4,7 @@ use crate::execution::validation::state_transition::state_transitions::data_cont
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
 use dpp::consensus::ConsensusError;
+use dpp::consensus::basic::BasicError;
 use dpp::block::block_info::BlockInfo;
 use std::collections::BTreeSet;
 
@@ -427,14 +428,28 @@ impl DataContractCreateStateTransitionStateValidationV0 for DataContractCreateTr
             validation_mode,
             platform_version,
         )
-        .and_then(|()| {
-            DataContractCreateTransitionAction::try_from_borrowed_transition(
-                self,
-                block_info,
-                full_validation,
-                &mut validation_operations,
-                platform_version,
-            )
+        .and_then(|()| match validation_mode {
+            // A mempool builds the contract without validation, and stops once its document
+            // types compile past the cap a block holds it to, which a block refuses after
+            // building it whole. Edited in place: check_tx and recheck decide no block, and
+            // where a block holds no contract to a compiled size the build is whole, as before
+            ValidationMode::CheckTx | ValidationMode::RecheckTx => {
+                DataContractCreateTransitionAction::try_from_borrowed_transition_for_mempool(
+                    self,
+                    block_info,
+                    &mut validation_operations,
+                    platform_version,
+                )
+            }
+            ValidationMode::Validator | ValidationMode::NoValidation => {
+                DataContractCreateTransitionAction::try_from_borrowed_transition(
+                    self,
+                    block_info,
+                    full_validation,
+                    &mut validation_operations,
+                    platform_version,
+                )
+            }
         })
         .and_then(|action| {
             // A parse that does not validate (check tx) skips the cap on a private type's
@@ -467,6 +482,22 @@ impl DataContractCreateStateTransitionStateValidationV0 for DataContractCreateTr
         // Return validation result if any consensus errors happened
         // during data contract validation
         match result {
+            // Refused by `check_tx` too, from the transition alone: a block holding it is
+            // refused, not paid for, so that no proposer is paid to include what every mempool
+            // refuses. Edited in place: the refusal exists from protocol version 16 alone,
+            // where a contract's document types are first held to what they expand to
+            Err(ProtocolError::ConsensusError(consensus_error))
+                if matches!(
+                    consensus_error.as_ref(),
+                    ConsensusError::BasicError(
+                        BasicError::DataContractExpandedDefinitionsSizeExceededError(_)
+                    )
+                ) =>
+            {
+                Ok(ConsensusValidationResult::new_with_errors(vec![
+                    *consensus_error,
+                ]))
+            }
             Err(ProtocolError::ConsensusError(consensus_error)) => {
                 let bump_action = StateTransitionAction::BumpIdentityNonceAction(
                     BumpIdentityNonceAction::from_borrowed_data_contract_create_transition(self),
@@ -1036,11 +1067,126 @@ mod tests {
             assert!(!execution_context.operations_slice().is_empty());
         }
 
+        /// From protocol version 16 a created contract is carried as typed definitions and
+        /// stored as them alone. It is held to `max_serialized_size` on the bytes it is stored
+        /// as, and to `max_compiled_contract_size` on those bytes plus the bytes its document
+        /// types compile to, though nothing compiled is stored for it: in check_tx, which
+        /// parses without full validation, as in a block. A lowered cap stands for a contract
+        /// over it. Over both, a block refuses the contract for the first; check_tx stops
+        /// building it once its document types compile past the second, before the contract
+        /// can be measured for the first, and refuses it for the second.
+        #[test]
+        fn should_refuse_in_check_tx_a_contract_stored_as_definitions_over_either_size_cap() {
+            let identity_nonce = IdentityNonce::default();
+            let data_contract = get_data_contract_fixture(
+                None,
+                identity_nonce,
+                PlatformVersion::latest().protocol_version,
+            )
+            .data_contract_owned();
+            let identity_id = data_contract.owner_id();
+            let carried = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                &data_contract,
+                PlatformVersion::latest(),
+            )
+            .expect("failed to convert data contract");
+            assert_matches!(carried, DataContractInSerializationFormat::V3(_));
+            let transition: DataContractCreateTransition = DataContractCreateTransitionV0 {
+                data_contract: carried,
+                identity_nonce,
+                user_fee_increase: 0,
+                signature_public_key_id: 0,
+                signature: Default::default(),
+            }
+            .into();
+
+            let mut compiled_cap_lowered = PlatformVersion::latest().clone();
+            compiled_cap_lowered
+                .system_limits
+                .max_compiled_contract_size = Some(100);
+            let mut serialized_cap_lowered = PlatformVersion::latest().clone();
+            serialized_cap_lowered
+                .dpp
+                .contract_versions
+                .max_serialized_size = 100;
+            let mut both_caps_lowered = serialized_cap_lowered.clone();
+            both_caps_lowered.system_limits.max_compiled_contract_size = Some(100);
+            for validation_mode in [ValidationMode::CheckTx, ValidationMode::Validator] {
+                let transform = |platform_version: &PlatformVersion| {
+                    let mut execution_context =
+                        StateTransitionExecutionContext::default_for_platform_version(
+                            platform_version,
+                        )
+                        .expect("failed to create execution context");
+                    transition
+                        .transform_into_action_v0::<MockCoreRPCLike>(
+                            &BlockInfo::default(),
+                            validation_mode,
+                            &mut execution_context,
+                            platform_version,
+                        )
+                        .expect("failed to transform the transition")
+                };
+
+                // At the caps of the version the contract is admitted
+                let result = transform(PlatformVersion::latest());
+                assert!(result.errors.is_empty(), "{validation_mode:?}: {result:?}");
+                assert_matches!(
+                    result.data,
+                    Some(StateTransitionAction::DataContractCreateAction(_)),
+                    "{validation_mode:?}"
+                );
+
+                let result = transform(&compiled_cap_lowered);
+                assert_matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::DataContractCompiledMaxSizeExceededError(error)
+                    )] if error.max_compiled_size() == 100,
+                    "{validation_mode:?}"
+                );
+                assert_matches!(
+                    result.data,
+                    Some(StateTransitionAction::BumpIdentityNonceAction(action)) if action.identity_id() == identity_id
+                );
+
+                for platform_version in [&serialized_cap_lowered, &both_caps_lowered] {
+                    let result = transform(platform_version);
+                    if validation_mode == ValidationMode::CheckTx
+                        && std::ptr::eq(platform_version, &both_caps_lowered)
+                    {
+                        assert_matches!(
+                            result.errors.as_slice(),
+                            [ConsensusError::BasicError(
+                                BasicError::DataContractCompiledMaxSizeExceededError(error)
+                            )] if error.max_compiled_size() == 100
+                        );
+                    } else {
+                        assert_matches!(
+                            result.errors.as_slice(),
+                            [ConsensusError::BasicError(
+                                BasicError::DataContractMaxSerializedSizeExceededError(error)
+                            )] if error.max_serialized_size() == 100,
+                            "{validation_mode:?}"
+                        );
+                    }
+                    assert_matches!(
+                        result.data,
+                        Some(StateTransitionAction::BumpIdentityNonceAction(action)) if action.identity_id() == identity_id
+                    );
+                }
+            }
+        }
+
         /// A contract compiled over its cap is the transition's error in check_tx, which parses
         /// without full validation, as in a block: a lowered cap stands for a contract over it.
+        /// Pinned to protocol version 15, the last at which a created contract is stored
+        /// compiled: from protocol version 16 it is stored as its typed definitions.
         #[test]
         fn should_refuse_in_check_tx_a_contract_compiled_over_the_cap() {
-            let mut platform_version = PlatformVersion::latest().clone();
+            let mut platform_version = PlatformVersion::get(15)
+                .expect("expected protocol version 15")
+                .clone();
             platform_version.system_limits.max_compiled_contract_size = Some(100);
             let identity_nonce = IdentityNonce::default();
             let data_contract =

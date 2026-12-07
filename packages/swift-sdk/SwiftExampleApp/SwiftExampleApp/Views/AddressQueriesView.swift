@@ -32,6 +32,19 @@ struct AddressQueriesView: View {
       }
       .accessibilityIdentifier("addressQueries.getAddressesInfos")
 
+      NavigationLink(destination: GetAddressesPublicKeysView()) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Get Addresses Public Keys")
+            .font(.headline)
+          Text("Fetch the public keys Platform addresses have stored")
+            .font(.caption)
+            .foregroundColor(.secondary)
+            .lineLimit(2)
+        }
+        .padding(.vertical, 4)
+      }
+      .accessibilityIdentifier("addressQueries.getAddressesPublicKeys")
+
       NavigationLink(destination: GetTrunkStateView()) {
         VStack(alignment: .leading, spacing: 4) {
           Text("Get Trunk State")
@@ -2005,6 +2018,15 @@ struct WithdrawAddressFundsView: View {
               Text("Platform address to receive change (optional)")
                 .font(.caption)
                 .foregroundColor(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+              Text("Change Amount (credits)")
+                .font(.subheadline)
+                .fontWeight(.medium)
+              TextField("Credits kept on the change address", text: $viewModel.changeAmount)
+                .textFieldStyle(RoundedBorderTextFieldStyle())
+                .keyboardType(.numberPad)
             }
           }
         }

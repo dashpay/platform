@@ -10,6 +10,7 @@ import kotlinx.coroutines.runBlocking
 import java.util.concurrent.ConcurrentHashMap
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.NativeSignerBridge
 import org.dashfoundation.dashsdk.ffi.SignerNative
 import org.dashfoundation.dashsdk.persistence.dao.PlatformAddressDao
@@ -20,16 +21,25 @@ import org.dashfoundation.dashsdk.persistence.dao.PlatformAddressDao
  * Rust invokes [signAsync] whenever a state transition needs a signature.
  * The private key for the requested public key is decrypted from
  * [WalletStorage] (Keystore-wrapped, auth-gated alias), the signature is
- * produced by the one-shot Rust helpers
- * (`SignerNative.signWithPrivateKey` — no crypto in Kotlin, per doctrine),
- * the key buffer is zeroed, and the completion fires exactly once.
+ * produced by the one-shot Rust helper
+ * ([SignerNative.signWithIdentityPrivateKey]; no crypto in Kotlin, per
+ * doctrine), the key buffer is zeroed, and the completion fires exactly once.
  *
  * When the Keystore auth window has expired, the [biometricGate] (an
  * Activity-bound BiometricPrompt supplied by the app) is invoked and the
  * decrypt retried — the Rust side tolerates the latency (5-minute bound).
  *
- * Identity keys (`keyType < 5`) are looked up directly from [storage] by
- * public-key hex. Platform-payment addresses (`keyType == 0xFF`,
+ * Identity keys (a DPP `KeyType` value) are looked up directly from [storage] by
+ * public-key hex. Rust signs the stored key in the scheme of the key's type
+ * (ECDSA secp256k1, ML-DSA-65 or SLH-DSA-SHA2-128s), given the key type and
+ * the requested public-key bytes, and first checks the private key is that
+ * key's: a stored key that is not completes as key unavailable. A key of a
+ * type Rust does not sign with a stored private key (BLS, EdDSA, BIP13 script
+ * hash, ML-KEM, ECDSA P-384, ML-DSA-65 ECDSA P-384) is refused in
+ * [canSignWith] and in signing, on Rust's verdict
+ * ([SignerNative.identityPrivateKeySignsKeyType]) and before anything is
+ * decrypted. Counterpart of `KeychainSigner` on iOS, which asks Rust the
+ * same questions. Platform-payment addresses (`keyType == 0xFF`,
  * `Signer<PlatformAddress>`) are handled separately: their private keys are
  * NEVER persisted (the production wallet is external-signable and holds only
  * account XPUBs), so they are derived on demand from `(mnemonic,
@@ -192,12 +202,27 @@ class KeystoreSigner(
             signPlatformAddressOnDemand(pubkeyBytes, data, complete)
             return
         }
-        signWithStoredKey(pubkeyBytes, data, complete)
+        // A key of a type Rust does not sign with a stored private key must
+        // fail here, before its entry is decrypted. Rust decides which types.
+        if (!SignerNative.identityPrivateKeySignsKeyType(keyType)) {
+            complete(
+                null,
+                SignerNative.SIGNER_ERROR_CODE_GENERIC,
+                "this signer cannot sign with an identity key of type $keyType",
+            )
+            return
+        }
+        signWithStoredKey(pubkeyBytes, keyType, data, complete)
     }
 
-    /** Identity-key path: decrypt the stored private key and sign. */
+    /**
+     * Identity-key path: decrypt the stored private key and have Rust sign
+     * with it for the key of [keyType] whose data is [pubkeyBytes], the bytes
+     * Rust asked for (not the storage key an alias maps them to).
+     */
     private suspend fun signWithStoredKey(
         pubkeyBytes: ByteArray,
+        keyType: Int,
         data: ByteArray,
         complete: (ByteArray?, Int, String?) -> Unit,
     ) {
@@ -272,7 +297,33 @@ class KeystoreSigner(
                 )
                 return
             }
-            val signature = SignerNative.signWithPrivateKey(key, network.ffiValue, data)
+            val signature = try {
+                SignerNative.signWithIdentityPrivateKey(
+                    keyType,
+                    pubkeyBytes,
+                    key,
+                    network.ffiValue,
+                    data,
+                )
+            } catch (e: DashSDKException) {
+                // Rust refused to sign: a private key that is not this key's
+                // (or not of its type's size) is Rust's `NotFound`, a key this
+                // signer cannot use, so it completes as key unavailable and key
+                // selection moves on; a failed signature (`CryptoError`) and
+                // anything else stay a generic failure.
+                val code = storedKeySignErrorCodeFor(e)
+                complete(
+                    null,
+                    code,
+                    if (code == SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE) {
+                        "${DashSdkError.PlatformWallet.SigningKeyUnavailable.MESSAGE_MARKER} " +
+                            "${storageKey.take(16)}… that signs for it (${e.message})"
+                    } else {
+                        e.message ?: "signing failed"
+                    },
+                )
+                return
+            }
             if (signature != null) {
                 complete(
                     signature,
@@ -406,6 +457,11 @@ class KeystoreSigner(
                     row.derivationPath.isNotEmpty() && storage.hasMnemonic(row.walletId)
                 }
             }
+        } else if (!SignerNative.identityPrivateKeySignsKeyType(keyType)) {
+            // An entry can sit under a key of a type Rust does not sign with
+            // a stored private key (a scalar re-derived for a disabled key
+            // another client added, an imported seed). Matches [dispatchSign].
+            false
         } else {
             // Ciphertext presence is not signing capability after Android
             // replaces KEYS_ALIAS: the stale blob remains in DataStore but
@@ -500,6 +556,26 @@ class KeystoreSigner(
          */
         internal fun completionErrorCodeFor(t: Throwable): Int =
             if (t is KeyPermanentlyInvalidatedException) {
+                SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE
+            } else {
+                SignerNative.SIGNER_ERROR_CODE_GENERIC
+            }
+
+        /**
+         * Structured completion code for a failed
+         * [SignerNative.signWithIdentityPrivateKey] call [e]: Rust's
+         * `NotFound` ([DashSDKException.CODE_NOT_FOUND]: the stored private
+         * key is not the key's, or not of the size its type takes) means this
+         * signer has no usable private key for the key and maps to
+         * [SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE]; every other code,
+         * `CryptoError` (a failed signature) included, stays
+         * [SignerNative.SIGNER_ERROR_CODE_GENERIC]. Pure, so the
+         * classification is unit-testable without the native signer handle.
+         * Counterpart of `keychainSignerCompletionErrorCode(for:)` mapping
+         * `storedPrivateKeyUnusable` on iOS.
+         */
+        internal fun storedKeySignErrorCodeFor(e: DashSDKException): Int =
+            if (e.code == DashSDKException.CODE_NOT_FOUND) {
                 SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE
             } else {
                 SignerNative.SIGNER_ERROR_CODE_GENERIC

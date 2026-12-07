@@ -72,6 +72,8 @@ const {
             GetEmergencySwitchesResponse: PBJSGetEmergencySwitchesResponse,
             GetEmergencySwitchFlipsRequest: PBJSGetEmergencySwitchFlipsRequest,
             GetEmergencySwitchFlipsResponse: PBJSGetEmergencySwitchFlipsResponse,
+            GetAddressesPublicKeysRequest: PBJSGetAddressesPublicKeysRequest,
+            GetAddressesPublicKeysResponse: PBJSGetAddressesPublicKeysResponse,
             GetPrivateDocumentEntriesRequest: PBJSGetPrivateDocumentEntriesRequest,
             GetPrivateDocumentEntriesResponse: PBJSGetPrivateDocumentEntriesResponse,
             GetRecentStateTransitionStatusRequest: PBJSGetRecentStateTransitionStatusRequest,
@@ -113,6 +115,7 @@ const {
   GetMasternodeYesNoVoteResponse: ProtocGetMasternodeYesNoVoteResponse,
   GetEmergencySwitchesResponse: ProtocGetEmergencySwitchesResponse,
   GetEmergencySwitchFlipsResponse: ProtocGetEmergencySwitchFlipsResponse,
+  GetAddressesPublicKeysResponse: ProtocGetAddressesPublicKeysResponse,
   GetPrivateDocumentEntriesResponse: ProtocGetPrivateDocumentEntriesResponse,
   GetRecentStateTransitionStatusResponse: ProtocGetRecentStateTransitionStatusResponse,
   GetOwnerTransactionsInBlockResponse: ProtocGetOwnerTransactionsInBlockResponse,
@@ -234,6 +237,10 @@ class PlatformPromiseClient {
 
     this.client.getEmergencySwitchFlips = promisify(
       this.client.getEmergencySwitchFlips.bind(this.client),
+    );
+
+    this.client.getAddressesPublicKeys = promisify(
+      this.client.getAddressesPublicKeys.bind(this.client),
     );
 
     this.client.getPrivateDocumentEntries = promisify(
@@ -993,6 +1000,48 @@ class PlatformPromiseClient {
           ),
         ],
         ...options,
+      },
+    );
+  }
+
+  /**
+   * The public keys platform addresses have stored (protocol version 16)
+   *
+   * @param {!GetAddressesPublicKeysRequest} getAddressesPublicKeysRequest
+   * @param {?Object<string, string>} metadata
+   * @param {CallOptions} [options={}]
+   * @return {Promise<!GetAddressesPublicKeysResponse>}
+   */
+  getAddressesPublicKeys(
+    getAddressesPublicKeysRequest,
+    metadata = {},
+    options = {},
+  ) {
+    if (!isObject(metadata)) {
+      throw new Error('metadata must be an object');
+    }
+
+    // A caller's interceptors run outside the conversion between protobuf messages and the
+    // plain objects the service sends, so they see the messages and the conversion still runs.
+    const { interceptors: callerInterceptors = [], ...callOptions } = options;
+
+    return this.client.getAddressesPublicKeys(
+      getAddressesPublicKeysRequest,
+      convertObjectToMetadata(metadata),
+      {
+        ...callOptions,
+        interceptors: [
+          ...callerInterceptors,
+          jsonToProtobufInterceptorFactory(
+            jsonToProtobufFactory(
+              ProtocGetAddressesPublicKeysResponse,
+              PBJSGetAddressesPublicKeysResponse,
+            ),
+            protobufToJsonFactory(
+              PBJSGetAddressesPublicKeysRequest,
+            ),
+          ),
+        ],
       },
     );
   }

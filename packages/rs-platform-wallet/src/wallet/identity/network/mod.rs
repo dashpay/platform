@@ -58,6 +58,7 @@ pub use document_erase::{
 mod dpns;
 mod dpns_marketplace;
 mod identity_handle;
+mod key_admission;
 mod key_limits;
 mod key_selection;
 mod loading;
@@ -74,10 +75,13 @@ mod update;
 /// Reads a consensus signature refusal out of an SDK error, for tests outside this module.
 #[cfg(test)]
 pub(crate) use key_selection::tests::signature_refusal_of;
-pub(crate) use key_selection::usable_authentication_key;
 pub use key_selection::{
     check_signing_key, usable_signing_key, SigningBoundsCheck, SigningScope,
     PLATFORM_SIGNING_KEY_TYPES, WALLET_SIGNING_KEY_TYPES,
+};
+pub(crate) use key_selection::{
+    has_group_bound_authentication_key, token_key_after_group_fallback,
+    token_key_bound_to_a_covering_group, usable_authentication_key,
 };
 mod withdrawal;
 pub(crate) use withdrawal::{
@@ -166,8 +170,9 @@ pub use dpns_marketplace::{
 pub use identity_handle::{
     derive_connect_keypair_from_master, derive_ecdsa_identity_auth_keypair_from_master,
     derive_identity_auth_key_hash_from_master, derive_identity_auth_keypair,
-    identity_auth_derivation_path_for_type, ConnectKey, DerivedIdentityAuthKey, IdentityWallet,
-    IDENTITY_GAP_LIMIT, MASTER_KEY_INDEX,
+    derive_identity_key_from_seed, identity_auth_derivation_path_for_type, ConnectKey,
+    DerivedIdentityAuthKey, DerivedIdentityKey, IdentityWallet, IDENTITY_GAP_LIMIT,
+    MASTER_KEY_INDEX,
 };
 pub use key_limits::IdentityKeyLimitsUpdatePreview;
 pub use state_transition_summary::{

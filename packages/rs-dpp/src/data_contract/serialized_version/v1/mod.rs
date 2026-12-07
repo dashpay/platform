@@ -1,6 +1,7 @@
 use crate::data_contract::config::v1::DataContractConfigV1;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use crate::data_contract::document_type::HeldSchemaDefs;
 
 use crate::block::epoch::EpochIndex;
 use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
@@ -170,7 +171,7 @@ impl FromPlatformVersioned<DataContract> for DataContractInSerializationFormatV1
                     config,
                     version,
                     owner_id,
-                    schema_defs,
+                    schema_defs: schema_defs.map(HeldSchemaDefs::into_schema_defs),
                     document_schemas: document_types
                         .into_iter()
                         .map(|(key, document_type)| (key, document_type.schema_owned()))
@@ -252,7 +253,7 @@ impl From<DataContract> for DataContractInSerializationFormatV1 {
                     config,
                     version,
                     owner_id,
-                    schema_defs,
+                    schema_defs: schema_defs.map(HeldSchemaDefs::into_schema_defs),
                     document_schemas: document_types
                         .into_iter()
                         .map(|(key, document_type)| (key, document_type.schema_owned()))

@@ -56,7 +56,8 @@ const MAX_NAME_CHARS: usize = 64;
 const MAX_INDEX_NAME_CHARS: usize = 32;
 /// The most properties a document type, an object or the contract's definitions declare.
 const MAX_PROPERTIES: usize = 100;
-/// The most indexes a document type declares, and the most properties an index lists.
+/// The most indexes a document type declares. The most properties an index lists is
+/// `MAX_INDEX_PROPERTIES`, beside the typed index, which a reader without this check reads too.
 const MAX_INDEXES: usize = 10;
 /// The most names a ranking's `at`, a `terminal` or a `skipIfAbsent` lists, and the most
 /// entries of a `findBy`, a `where` and a `chooseFirst` ordering.
@@ -88,6 +89,31 @@ pub(super) fn check_document_type_definition(
         root.at("$defs", |place| properties::definitions(place, definitions))?;
     }
     Ok(())
+}
+
+/// The refusal [`check_document_type_definition`] gives the first index of `definition`, the
+/// definition of the document type `name`, that lists more properties than an index may.
+/// `None` where no index does.
+///
+/// That one rule alone, and so not always the first refusal registration gives the document
+/// type: for a reader about to build it without validation, which holds an index to what a
+/// registered one lists before it builds the index structure.
+pub(in crate::data_contract) fn first_index_listing_too_many_properties(
+    name: &str,
+    definition: &DocumentTypeDefinitionV0,
+    platform_version: &PlatformVersion,
+) -> Result<Option<ConsensusError>, ProtocolError> {
+    let Some(indices) = &definition.indices else {
+        return Ok(None);
+    };
+    let checked = Place::root(name, platform_version).at("indices", |place| {
+        indexes::check_no_index_lists_too_many_properties(place, indices)
+    });
+    match checked {
+        Ok(()) => Ok(None),
+        Err(ProtocolError::ConsensusError(error)) => Ok(Some(*error)),
+        Err(error) => Err(error),
+    }
 }
 
 /// Checks the contract's `definitions` alone, against the rules a document type holds them to
