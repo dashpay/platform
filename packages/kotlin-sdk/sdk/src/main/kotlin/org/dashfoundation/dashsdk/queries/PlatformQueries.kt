@@ -185,6 +185,11 @@ class Addresses internal constructor(private val sdk: Sdk) {
      * The public keys [addresses] (storage bytes of any type) have stored, verified against a
      * proof: one entry per distinct address, in Rust's order. Port of Swift's
      * `Addresses.getPublicKeys(addressesBytesList:)` (`Address/AddressPublicKeys.swift`).
+     *
+     * [addresses] must not be empty: the request is always proved, and a node refuses a proved
+     * request without addresses, so an empty list throws that error instead of returning an
+     * empty list as [fetchInfos] does. Also throws for a malformed address, for more addresses
+     * than a node answers in one request, and on a network below protocol version 16.
      */
     suspend fun fetchPublicKeys(addresses: List<ByteArray>): List<AddressPublicKeyEntry> = sdk.queryGate.op {
         val rows = encodeAddressRows(addresses)

@@ -132,11 +132,15 @@ unsafe fn dash_sdk_addresses_fetch_public_keys_inner(
     };
 
     let wrapper = &*(sdk_handle as *const SDKWrapper);
-    let result: Result<AddressPublicKeys, FFIError> = wrapper.runtime.block_on(async {
-        AddressPublicKey::fetch_many(&wrapper.sdk, platform_addresses)
-            .await
-            .map_err(FFIError::from)
-    });
+    // `try_block_on`, not `block_on`: a worker thread the OS will not create comes back as an
+    // error instead of a panic, which aborts the host app on iOS.
+    let result: Result<AddressPublicKeys, FFIError> = wrapper
+        .runtime
+        .try_block_on(AddressPublicKey::fetch_many(
+            &wrapper.sdk,
+            platform_addresses,
+        ))
+        .and_then(|answer| answer.map_err(FFIError::from));
 
     match result {
         Ok(public_keys) => DashSDKResult::success_address_public_key_map(into_map(public_keys)),
@@ -345,12 +349,14 @@ mod tests {
             .collect();
         let handle = handle_answering(addresses, answer.clone());
 
-        // The P2PKH address is asked as its 21 bytes, the others as their 33.
+        // The P2PKH address is asked as its 21 bytes, the others as their 33. The address
+        // with the stored key is asked twice and answered once.
         let result = fetch(
             handle,
             &[
                 without_key.to_bytes(),
                 p2pkh.to_bytes(),
+                stored_at.to_bytes(),
                 stored_at.to_bytes(),
             ],
         );

@@ -49,7 +49,7 @@ final class GetAddressesPublicKeysViewModel: BaseViewModel {
     }
 
     do {
-      result = try sdk.addresses.getPublicKeys(addressesBytesList: addresses)
+      result = try await sdk.addresses.getPublicKeys(addressesBytesList: addresses)
     } catch {
       errorMessage = error.localizedDescription
     }

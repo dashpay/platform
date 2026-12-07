@@ -88,10 +88,10 @@ final class AddressPublicKeysMarshallingTests: XCTestCase {
 
     // MARK: - Through the export, on the FFI mock
 
-    private func failureMessage(_ addresses: [Data]) throws -> String {
+    private func failureMessage(_ addresses: [Data]) async throws -> String {
         let sdk = try SDK(mockVectorsDirectory: nil)
         do {
-            _ = try sdk.addresses.getPublicKeys(addressesBytesList: addresses)
+            _ = try await sdk.addresses.getPublicKeys(addressesBytesList: addresses)
             XCTFail("the FFI mock has no answer to give")
             return ""
         } catch {
@@ -100,15 +100,15 @@ final class AddressPublicKeysMarshallingTests: XCTestCase {
     }
 
     /// Rust refuses bytes that are no address before anything is sent.
-    func testShouldLeaveAMalformedAddressToRustToRefuse() throws {
-        let message = try failureMessage([Data([0x02] + [UInt8](repeating: 0, count: 20))])
+    func testShouldLeaveAMalformedAddressToRustToRefuse() async throws {
+        let message = try await failureMessage([Data([0x02] + [UInt8](repeating: 0, count: 20))])
         XCTAssertTrue(message.contains("Invalid address bytes at index 0"), message)
     }
 
     /// A 33-byte address passes Rust's decoding: whatever stops the call
     /// next on the mock, it is not the address.
-    func testShouldTakeAPostQuantumAddressPastRustsDecoding() throws {
-        let message = try failureMessage([p2pqkh, p2pkh])
+    func testShouldTakeAPostQuantumAddressPastRustsDecoding() async throws {
+        let message = try await failureMessage([p2pqkh, p2pkh])
         XCTAssertFalse(message.contains("Invalid address bytes"), message)
     }
 }

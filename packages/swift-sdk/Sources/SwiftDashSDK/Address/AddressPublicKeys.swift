@@ -36,31 +36,43 @@ extension Addresses {
     /// Fetch the public keys some Platform addresses have stored, verified
     /// against a proof (`dash_sdk_addresses_fetch_public_keys`).
     ///
+    /// The list must not be empty. The request is always proved, and a node
+    /// refuses a proved request without addresses, so an empty list throws
+    /// instead of returning an empty list as `getInfos` does.
+    ///
+    /// The call blocks inside Rust until DAPI answers, so it runs on the
+    /// shared Platform query queue (see ``SDK/performBlockingQuery(_:)``)
+    /// and the caller only awaits.
+    ///
     /// - Parameter addressesBytesList: addresses in storage form, of any type
     ///   (21 or 33 bytes). Rust decodes them and refuses a malformed one.
     /// - Returns: one entry per distinct address, in Rust's order.
-    /// - Throws: `SDKError` for a malformed address or a failed query, among
-    ///   them a network below protocol version 16 and more addresses than a
-    ///   node answers in one request.
-    public func getPublicKeys(addressesBytesList: [Data]) throws -> [AddressPublicKeyEntry] {
-        guard let sdk = sdk, let handle = sdk.handle else {
+    /// - Throws: `SDKError` for an empty list, a malformed address, more
+    ///   addresses than a node answers in one request, a network below
+    ///   protocol version 16, or a failed query.
+    public nonisolated func getPublicKeys(
+        addressesBytesList: [Data]
+    ) async throws -> [AddressPublicKeyEntry] {
+        guard let sdk = sdk else {
             throw SDKError.invalidState("SDK not initialized")
         }
-        var result = AddressPublicKeysMarshalling.withAddressRows(addressesBytesList) { pointers, lengths, count in
-            dash_sdk_addresses_fetch_public_keys(handle, pointers, lengths, count)
+        return try await sdk.performBlockingQuery { handle in
+            var result = AddressPublicKeysMarshalling.withAddressRows(addressesBytesList) { pointers, lengths, count in
+                dash_sdk_addresses_fetch_public_keys(handle, pointers, lengths, count)
+            }
+            if let error = result.error {
+                let sdkError = SDKError.fromDashSDKError(error.pointee)
+                dash_sdk_error_free(error)
+                throw sdkError
+            }
+            guard let data = result.data, result.data_type == DashSDKFFI.AddressPublicKeyMap else {
+                dash_sdk_result_free(&result)
+                throw SDKError.internalError("The address public key query returned an unexpected result")
+            }
+            let map = data.assumingMemoryBound(to: DashSDKAddressPublicKeyMap.self)
+            defer { dash_sdk_address_public_key_map_free(map) }
+            return AddressPublicKeysMarshalling.entries(of: map.pointee)
         }
-        if let error = result.error {
-            let sdkError = SDKError.fromDashSDKError(error.pointee)
-            dash_sdk_error_free(error)
-            throw sdkError
-        }
-        guard let data = result.data, result.data_type == DashSDKFFI.AddressPublicKeyMap else {
-            dash_sdk_result_free(&result)
-            throw SDKError.internalError("The address public key query returned an unexpected result")
-        }
-        let map = data.assumingMemoryBound(to: DashSDKAddressPublicKeyMap.self)
-        defer { dash_sdk_address_public_key_map_free(map) }
-        return AddressPublicKeysMarshalling.entries(of: map.pointee)
     }
 }
 
