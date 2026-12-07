@@ -155,9 +155,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// identity has such a key); for a lone transfer or claim, when no AUTHENTICATION key
     /// qualifies, a CRITICAL TRANSFER key, which consensus also takes for one. No qualifying
     /// key is `NoUsableSigningKey`.
-    /// Callers that pass a `signing_key_id` over FFI are advisory —
-    /// this Rust path is authoritative and Drive validates the chosen
-    /// key matches what the state transition needs.
+    /// The FFI token functions ignore the `signing_key_id` they take and
+    /// call this path: the key chosen here signs, and Drive validates it.
     pub(crate) async fn token_resolve_signing_key(
         &self,
         identity_id: &Identifier,
