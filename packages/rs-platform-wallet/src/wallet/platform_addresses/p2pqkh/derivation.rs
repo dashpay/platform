@@ -1,0 +1,277 @@
+//! How the wallet derives the key and the address of a `P2pqkh` platform address from its seed.
+//!
+//! Pure: no wallet state and no network. The path and the private key come from dpp
+//! (`address_funds::hardened_derivation`), which builds the path with key-wallet's
+//! `HardenedKeyPath::platform_payment`, so every client derives the same addresses from one
+//! mnemonic.
+//!
+//! Every level of that path is hardened, so there is no extended public key to derive an
+//! address from: a key, and the address that is its hash, comes from the BIP39 seed and from
+//! nothing less. The wallet therefore derives addresses while it holds the seed and keeps them
+//! (see [`P2pqkhAddressBook`](super::P2pqkhAddressBook)).
+
+use dpp::address_funds::hardened_derivation::derive_hardened_platform_address_private_key;
+use dpp::address_funds::{AddressPublicKey, PlatformAddress, P2PQKH_HASH_SIZE};
+use dpp::identity::KeyType;
+use key_wallet::account::AccountType;
+use key_wallet::bip32::{ChildIndex, ExtendedPrivKey, ExtendedPubKey};
+use key_wallet::Network;
+use zeroize::Zeroizing;
+
+use crate::error::PlatformWalletError;
+
+/// The key type of the `P2pqkh` addresses the wallet derives for itself when its caller names
+/// none.
+pub const DEFAULT_P2PQKH_KEY_TYPE: KeyType = KeyType::ML_DSA_65;
+
+/// The key class the wallet derives its `P2pqkh` addresses in: DIP-17's default class, the one
+/// its platform payment accounts are tracked in.
+pub const P2PQKH_KEY_CLASS: u32 = 0;
+
+/// The hash of a `P2pqkh` platform address.
+pub type P2pqkhAddressHash = [u8; P2PQKH_HASH_SIZE];
+
+/// One run of `P2pqkh` addresses of a wallet: the addresses of one key type, in one key class
+/// of one platform payment account. The levels of the derivation path above the address index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct P2pqkhAddressBranch {
+    /// The platform payment account, the `account'` level.
+    pub account_index: u32,
+    /// The key class, the `key_class'` level.
+    pub key_class: u32,
+    /// The key type of the addresses, the `key_type'` level.
+    pub key_type: KeyType,
+}
+
+impl P2pqkhAddressBranch {
+    /// The branch of `key_type` in the wallet's key class ([`P2PQKH_KEY_CLASS`]) of
+    /// `account_index`.
+    pub const fn new(account_index: u32, key_type: KeyType) -> Self {
+        Self {
+            account_index,
+            key_class: P2PQKH_KEY_CLASS,
+            key_type,
+        }
+    }
+
+    /// The slot at `address_index` of this branch.
+    pub const fn slot(self, address_index: u32) -> P2pqkhAddressSlot {
+        P2pqkhAddressSlot {
+            branch: self,
+            address_index,
+        }
+    }
+}
+
+/// Where the key of a `P2pqkh` address is derived: its branch and its index in it, the path
+/// `m/9'/coin_type'/17'/account'/key_class'/key_type'/index'`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct P2pqkhAddressSlot {
+    /// The branch the address is in.
+    pub branch: P2pqkhAddressBranch,
+    /// The index of the address in its branch, the `index'` level.
+    pub address_index: u32,
+}
+
+/// The key of a `P2pqkh` address, derived from a wallet's seed.
+pub struct DerivedP2pqkhAddressKey {
+    /// The private key, in the form dpp's witness functions take
+    /// (`AddressWitness::p2pqkh_from_private_key`). Wiped on drop.
+    pub private_key: Zeroizing<Vec<u8>>,
+    /// The public key the address is the hash of.
+    pub public_key: AddressPublicKey,
+}
+
+impl DerivedP2pqkhAddressKey {
+    /// The hash of the address of the key.
+    pub fn address_hash(&self) -> P2pqkhAddressHash {
+        self.public_key.hash()
+    }
+
+    /// The address of the key.
+    pub fn address(&self) -> PlatformAddress {
+        self.public_key.address()
+    }
+}
+
+/// The key of the `P2pqkh` address at `slot` of the wallet whose BIP39 seed is `seed`.
+///
+/// # Errors
+/// [`PlatformWalletError::KeyDerivation`] for a key type an address may not use, or one the
+/// hardened tree does not derive, and for an account, key class or index of 2^31 or more.
+pub fn derive_p2pqkh_address_key_from_seed(
+    seed: &[u8; 64],
+    network: Network,
+    slot: P2pqkhAddressSlot,
+) -> Result<DerivedP2pqkhAddressKey, PlatformWalletError> {
+    let P2pqkhAddressBranch {
+        account_index,
+        key_class,
+        key_type,
+    } = slot.branch;
+    let private_key = derive_hardened_platform_address_private_key(
+        seed,
+        network,
+        account_index,
+        key_class,
+        key_type,
+        slot.address_index,
+    )
+    .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))?;
+    let public_key = AddressPublicKey::from_private_key(key_type, &private_key)
+        .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))?;
+    Ok(DerivedP2pqkhAddressKey {
+        private_key,
+        public_key,
+    })
+}
+
+/// The hash of the `P2pqkh` address at `slot` of the wallet whose BIP39 seed is `seed`. The
+/// private key it is derived through is wiped before this returns.
+///
+/// # Errors
+/// As [`derive_p2pqkh_address_key_from_seed`].
+pub fn derive_p2pqkh_address_from_seed(
+    seed: &[u8; 64],
+    network: Network,
+    slot: P2pqkhAddressSlot,
+) -> Result<P2pqkhAddressHash, PlatformWalletError> {
+    derive_p2pqkh_address_key_from_seed(seed, network, slot).map(|key| key.address_hash())
+}
+
+/// Whether `seed` is the seed of the wallet that holds the platform payment account whose
+/// extended public key is `account_xpub`: the account key derived from the seed, at the
+/// account's own DIP-17 path, is that key.
+///
+/// The check in front of every derivation from a seed the wallet did not hold itself. An
+/// address derived from another wallet's seed would be shown as a receive address of this
+/// one, and what is paid to it could only be spent with the other seed.
+///
+/// # Errors
+/// [`PlatformWalletError::KeyDerivation`] when the account key cannot be derived from the
+/// seed, which says nothing about whose seed it is.
+pub fn seed_derives_platform_payment_account(
+    seed: &[u8; 64],
+    network: Network,
+    account_index: u32,
+    key_class: u32,
+    account_xpub: &ExtendedPubKey,
+) -> Result<bool, PlatformWalletError> {
+    let child = |value: u32, name: &str| {
+        ChildIndex::new(value)
+            .map_err(|e| PlatformWalletError::KeyDerivation(format!("invalid {name} {value}: {e}")))
+    };
+    let path = AccountType::PlatformPayment {
+        account: child(account_index, "account")?,
+        key_class: child(key_class, "key class")?,
+    }
+    .derivation_path(network);
+    let master = ExtendedPrivKey::new_master(network, seed)
+        .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))?;
+    let account_key = master
+        .derive_priv(&path)
+        .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))?;
+    Ok(ExtendedPubKey::from_priv(&account_key) == *account_xpub)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use key_wallet::{Mnemonic, Wallet};
+
+    // key-wallet's `derivation_hardened` test mnemonic
+    const MNEMONIC: &str =
+        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    fn seed() -> Zeroizing<[u8; 64]> {
+        Mnemonic::from_phrase(MNEMONIC)
+            .expect("valid mnemonic")
+            .to_seed("")
+    }
+
+    fn first_slot() -> P2pqkhAddressSlot {
+        P2pqkhAddressBranch::new(0, DEFAULT_P2PQKH_KEY_TYPE).slot(0)
+    }
+
+    /// The address dpp pins for this mnemonic
+    /// (`address_funds::hardened_derivation::tests::should_keep_the_first_address_of_a_mnemonic`).
+    #[test]
+    fn should_derive_the_address_dpp_pins_for_a_mnemonic() {
+        let key = derive_p2pqkh_address_key_from_seed(&seed(), Network::Testnet, first_slot())
+            .expect("derives");
+        assert_eq!(
+            hex::encode(key.address_hash()),
+            "d95bdf5e780ea9607d2ca93bdeb74b348c2dd029117f45ae91e44476db446d45"
+        );
+        assert_eq!(key.address(), PlatformAddress::P2pqkh(key.address_hash()));
+        assert_eq!(
+            derive_p2pqkh_address_from_seed(&seed(), Network::Testnet, first_slot())
+                .expect("derives"),
+            key.address_hash()
+        );
+        // The private key is the one the address is spent with.
+        assert_eq!(
+            AddressPublicKey::from_private_key(DEFAULT_P2PQKH_KEY_TYPE, &key.private_key)
+                .expect("a public key"),
+            key.public_key
+        );
+    }
+
+    #[test]
+    fn should_refuse_a_key_type_an_address_may_not_use() {
+        for key_type in [
+            KeyType::ECDSA_SECP256K1,
+            KeyType::ML_DSA_65_HASH256,
+            KeyType::ML_DSA_65_ECDSA_P384,
+        ] {
+            let slot = P2pqkhAddressBranch::new(0, key_type).slot(0);
+            assert!(
+                matches!(
+                    derive_p2pqkh_address_from_seed(&seed(), Network::Testnet, slot),
+                    Err(PlatformWalletError::KeyDerivation(_))
+                ),
+                "{key_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_tell_the_seed_of_an_account_from_another_seed() {
+        let network = Network::Testnet;
+        let wallet =
+            Wallet::from_seed_bytes(*seed(), network, WalletAccountCreationOptions::Default)
+                .expect("a wallet");
+        let (key, account) = wallet
+            .accounts
+            .platform_payment_accounts
+            .iter()
+            .next()
+            .expect("the default wallet has a platform payment account");
+        let owns = |seed: &[u8; 64]| {
+            seed_derives_platform_payment_account(
+                seed,
+                network,
+                key.account.get(),
+                key.key_class.get(),
+                &account.account_xpub,
+            )
+            .expect("derives the account key")
+        };
+        assert!(owns(&seed()));
+        let mut other = *seed();
+        other[0] ^= 1;
+        assert!(!owns(&other));
+        // The same seed on another network derives another account key.
+        assert!(!seed_derives_platform_payment_account(
+            &seed(),
+            Network::Mainnet,
+            key.account.get(),
+            key.key_class.get(),
+            &account.account_xpub,
+        )
+        .expect("derives the account key"));
+    }
+}

@@ -351,6 +351,10 @@ impl PlatformWalletInfo {
         //    wallet-scoped changeset; we don't double-check
         //    `entry.wallet_id` because `PlatformWalletInfo` doesn't
         //    know its own id.
+        //
+        //    `p2pqkh_addresses` are not replayed here: they belong to the
+        //    wallet's `PlatformAddressWallet`, which is restored from the
+        //    persister's `PlatformAddressSyncStartState`.
         if let Some(addr_cs) = platform_addresses {
             for entry in addr_cs.addresses {
                 // An index of 2^31 or above names no account.

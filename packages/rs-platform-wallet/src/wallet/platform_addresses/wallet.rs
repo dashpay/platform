@@ -1,7 +1,7 @@
 //! Platform address wallet for DIP-17 platform payment addresses.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock as SyncRwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
@@ -18,6 +18,7 @@ use key_wallet_manager::WalletManager;
 
 use crate::wallet::persister::WalletPersister;
 
+use super::p2pqkh::P2pqkhAddressBook;
 use super::provider::PlatformPaymentAddressProvider;
 
 use dash_sdk::query_types::AddressInfos;
@@ -79,6 +80,14 @@ pub struct PlatformAddressWallet {
     pub(crate) asset_locks: Arc<AssetLockManager<SpvBroadcaster>>,
     /// Per-wallet persistence handle for queuing changesets.
     pub(crate) persister: WalletPersister,
+    /// The wallet's `P2pqkh` addresses and their proven states. A lock of
+    /// its own, taken last and never held across an `.await`: read it
+    /// through [`Self::p2pqkh_book`] and write it through
+    /// [`Self::p2pqkh_book_mut`]. The two writers of proven states, a sync
+    /// pass and the post-broadcast reconciliation, hold the `provider`
+    /// write lock around their write, which orders them as it orders their
+    /// `P2pkh` writes.
+    pub(crate) p2pqkh: Arc<SyncRwLock<P2pqkhAddressBook>>,
 }
 
 impl PlatformAddressWallet {
@@ -99,7 +108,21 @@ impl PlatformAddressWallet {
             provider: Arc::new(RwLock::new(None)),
             asset_locks,
             persister,
+            p2pqkh: Arc::new(SyncRwLock::new(P2pqkhAddressBook::default())),
         }
+    }
+
+    /// The wallet's `P2pqkh` address book, for reading. A panic while the
+    /// book was held leaves it as the last completed write made it, so the
+    /// poison flag is not a reason to stop reading it.
+    pub(crate) fn p2pqkh_book(&self) -> RwLockReadGuard<'_, P2pqkhAddressBook> {
+        self.p2pqkh.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The wallet's `P2pqkh` address book, for writing. See
+    /// [`Self::p2pqkh_book`] for the poison flag.
+    pub(crate) fn p2pqkh_book_mut(&self) -> RwLockWriteGuard<'_, P2pqkhAddressBook> {
+        self.p2pqkh.write().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Enumerate the candidate address SET for `account_index`: the union of
@@ -228,6 +251,19 @@ impl PlatformAddressWallet {
                     }
                 }
             }
+        }
+
+        // The stored `P2pqkh` addresses join the ones this wallet derived
+        // while it held its seed, if it did: the same addresses, now with
+        // the states proofs have attested for them.
+        let left_out = self.p2pqkh_book_mut().restore_from(&persisted.p2pqkh);
+        if left_out > 0 {
+            tracing::error!(
+                wallet_id = %hex::encode(self.wallet_id),
+                left_out,
+                "stored P2PQKH addresses disagree with the ones the wallet holds; \
+                 they were left out"
+            );
         }
 
         let mut per_wallet = std::collections::BTreeMap::new();
@@ -390,8 +426,14 @@ impl PlatformAddressWallet {
             &pool_indexes,
             as_of_height,
         );
+        // The wallet's `P2pqkh` addresses among the proof's, under the same
+        // provider lock: a sync pass writes the book under it too, so the
+        // two never interleave.
+        let p2pqkh =
+            self.p2pqkh_book_mut()
+                .apply_address_infos(self.wallet_id, address_infos, as_of_height);
 
-        if outcome.resolved == 0 {
+        if outcome.resolved == 0 && p2pqkh.resolved == 0 {
             tracing::warn!(
                 wallet_id = ?self.wallet_id,
                 context,
@@ -403,17 +445,19 @@ impl PlatformAddressWallet {
             );
             return (crate::PlatformAddressChangeSet::default(), true);
         }
-        if outcome.stale_skipped > 0 || outcome.unchanged_skipped > 0 {
+        let stale_skipped = outcome.stale_skipped + p2pqkh.stale_skipped;
+        let unchanged_skipped = outcome.unchanged_skipped + p2pqkh.unchanged_skipped;
+        if stale_skipped > 0 || unchanged_skipped > 0 {
             tracing::debug!(
                 wallet_id = ?self.wallet_id,
                 context,
-                stale_skipped = outcome.stale_skipped,
-                unchanged_skipped = outcome.unchanged_skipped,
+                stale_skipped,
+                unchanged_skipped,
                 "Address reconciliation dropped entries superseded by (or \
                  identical to) the committed sync seed"
             );
         }
-        if outcome.entries.is_empty() {
+        if outcome.entries.is_empty() && p2pqkh.entries.is_empty() {
             return (crate::PlatformAddressChangeSet::default(), true);
         }
 
@@ -464,6 +508,7 @@ impl PlatformAddressWallet {
         // elsewhere).
         let cs = crate::PlatformAddressChangeSet {
             addresses: outcome.entries,
+            p2pqkh_addresses: p2pqkh.entries,
             ..Default::default()
         };
 
@@ -648,6 +693,9 @@ impl PlatformAddressWallet {
         if let Some(provider) = guard.as_mut() {
             provider.reset_sync_state();
         }
+        // The `P2pqkh` addresses stay, their proven states go: the next
+        // sync scans the address tree for every one of them again.
+        self.p2pqkh_book_mut().clear_funds();
     }
 
     /// Internal accessor for the diagnostic snapshot path on

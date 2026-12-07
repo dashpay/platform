@@ -133,6 +133,10 @@ pub use wallet::provider_key_at_index::{ProviderDerivedKey, ProviderKeyKind};
 pub use wallet::shielded::operations::shield_fee_reserve_credits;
 pub use wallet::PlatformAddressTag;
 pub use wallet::PlatformWallet;
+pub use wallet::{
+    P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhAddressEntry, P2pqkhAddressHash,
+    P2pqkhAddressRecord, P2pqkhAddressSlot, DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_GAP_LIMIT,
+};
 
 // Re-export changeset types for caller-level staging.
 pub use changeset::Merge;

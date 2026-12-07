@@ -2547,6 +2547,7 @@ mod tests {
             "ignored_senders",
             "platform_address_sync",
             "platform_addresses",
+            "platform_p2pqkh_addresses",
             "wallets",
         ];
         // Not rehydrated by `load()`, but read on demand by a production

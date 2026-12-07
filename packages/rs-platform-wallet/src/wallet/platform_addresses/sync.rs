@@ -1,3 +1,4 @@
+use super::p2pqkh::sync::{split_sync_result, P2pqkhSyncSnapshot, UnifiedAddressProvider};
 use crate::changeset::Merge;
 use crate::wallet::{PlatformAddressTag, PlatformAddressWallet};
 use crate::{PlatformAddressBalanceEntry, PlatformAddressChangeSet, PlatformWalletError};
@@ -127,6 +128,17 @@ impl PlatformAddressWallet {
     /// `result.found` after, emit entries whose funds differ (or are
     /// new). `result.found` carries the full `(tag, p2pkh)` identity
     /// the SDK used, so we don't need a second snapshot.
+    ///
+    /// The same scan covers the wallet's `P2pqkh` addresses: what it
+    /// proves for them is written to the wallet's `P2pqkh` address book
+    /// and persisted in the same change-set
+    /// ([`PlatformAddressChangeSet::p2pqkh_addresses`]). Read them with
+    /// [`p2pqkh_addresses`](Self::p2pqkh_addresses): the returned result
+    /// holds the `P2pkh` addresses only, with the pass's heights and
+    /// metrics. A `P2pqkh` address no proof has spoken for yet (one
+    /// derived since the last pass) makes the pass scan the address tree,
+    /// whatever the watermark says: the stream of balance changes an
+    /// incremental pass follows cannot tell what an address held before.
     pub async fn sync_balances(
         &self,
         config: Option<AddressSyncConfig>,
@@ -150,10 +162,26 @@ impl PlatformAddressWallet {
                 .map(|(tag, _p2pkh, funds)| (tag, funds))
                 .collect();
 
-        let result = self
-            .sdk
-            .sync_address_balances(&mut *provider, config, last_sync_timestamp)
-            .await?;
+        // The book is read here and written after the pass; both under
+        // the provider lock, which the reconciliation seam writes it
+        // under too.
+        let p2pqkh_snapshot = P2pqkhSyncSnapshot::of(&self.p2pqkh_book());
+        let last_sync_timestamp = if p2pqkh_snapshot.has_unproven() {
+            None
+        } else {
+            last_sync_timestamp
+        };
+
+        let result = {
+            let mut unified = UnifiedAddressProvider {
+                p2pkh: &mut *provider,
+                p2pqkh: &p2pqkh_snapshot,
+            };
+            self.sdk
+                .sync_address_balances(&mut unified, config, last_sync_timestamp)
+                .await?
+        };
+        let (result, p2pqkh) = split_sync_result(result);
 
         // Found-and-changed entries plus zeroing entries for addresses
         // proven absent this pass that previously carried cached funds.
@@ -165,6 +193,12 @@ impl PlatformAddressWallet {
                 &result.absent,
                 // Absence is only ever proven by the trunk/branch scan,
                 // so its checkpoint height pins the zeroing entries.
+                result.checkpoint_height,
+            ),
+            p2pqkh_addresses: self.p2pqkh_book_mut().apply_sync(
+                self.wallet_id,
+                &p2pqkh.found,
+                &p2pqkh.absent,
                 result.checkpoint_height,
             ),
             ..Default::default()
