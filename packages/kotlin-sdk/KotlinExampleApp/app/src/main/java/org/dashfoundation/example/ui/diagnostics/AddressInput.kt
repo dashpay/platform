@@ -39,14 +39,21 @@ private fun hexToBytes(input: String): ByteArray? {
     return input.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 }
 
-/** The storage bytes of every non-blank line of [text], or the first line's failure. */
+/**
+ * The storage bytes of every non-blank entry of [text], or the first bad entry's failure. An
+ * entry is numbered where it stands in [text], blank entries included, so the failure names
+ * the line as typed ("Line 3"), or the entry ("Entry 3") when [separators] split more than
+ * lines.
+ */
 internal fun addressLinesStorageBytes(text: String, separators: Array<String> = arrayOf("\n")): Result<List<ByteArray>> {
-    val lines = text.split(*separators).map { it.trim() }.filter { it.isNotEmpty() }
-    val addresses = ArrayList<ByteArray>(lines.size)
-    lines.forEachIndexed { index, line ->
-        val bytes = runCatching { addressStorageBytes(line) }.getOrElse { error ->
+    val label = if (separators.contentEquals(arrayOf("\n"))) "Line" else "Entry"
+    val addresses = ArrayList<ByteArray>()
+    text.split(*separators).forEachIndexed { index, entry ->
+        val trimmed = entry.trim()
+        if (trimmed.isEmpty()) return@forEachIndexed
+        val bytes = runCatching { addressStorageBytes(trimmed) }.getOrElse { error ->
             return Result.failure(
-                IllegalArgumentException("Line ${index + 1}: ${error.message ?: "not an address"}", error),
+                IllegalArgumentException("$label ${index + 1}: ${error.message ?: "not an address"}", error),
             )
         }
         addresses.add(bytes)

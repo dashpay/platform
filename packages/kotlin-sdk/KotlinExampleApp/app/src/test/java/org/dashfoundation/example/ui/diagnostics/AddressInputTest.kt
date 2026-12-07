@@ -44,5 +44,14 @@ class AddressInputTest {
         assertEquals(listOf(21, 33), commaSeparated.map { it.size })
     }
 
+    @Test
+    fun shouldNameABadEntryWhereItStandsWithBlankEntriesCounted() {
+        val afterBlankLine = addressLinesStorageBytes("$p2pkhHex\n\nxyz").exceptionOrNull()
+        assertTrue(afterBlankLine?.message.orEmpty(), afterBlankLine?.message.orEmpty().startsWith("Line 3:"))
+
+        val afterBlankEntry = addressLinesStorageBytes("$p2pkhHex,,xyz", arrayOf("\n", ",")).exceptionOrNull()
+        assertTrue(afterBlankEntry?.message.orEmpty(), afterBlankEntry?.message.orEmpty().startsWith("Entry 3:"))
+    }
+
     private fun String.hex(): ByteArray = chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 }
