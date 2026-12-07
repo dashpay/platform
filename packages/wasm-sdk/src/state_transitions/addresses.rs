@@ -11,8 +11,10 @@ use crate::sdk::WasmSdk;
 use crate::settings::PutSettingsInput;
 use dash_sdk::dpp::address_funds::{AddressFundsFeeStrategy, PlatformAddress};
 use dash_sdk::dpp::fee::Credits;
+use dash_sdk::dpp::identity::accessors::IdentityGettersV0;
 use dash_sdk::dpp::identity::core_script::CoreScript;
 use dash_sdk::dpp::prelude::AddressNonce;
+use dash_sdk::platform::identity_keys::check_identity_create_keys_now;
 use dash_sdk::platform::transition::address_credit_withdrawal::WithdrawAddressFunds;
 use dash_sdk::platform::transition::top_up_address::remainder_output_fee_strategy;
 use dash_sdk::platform::transition::top_up_identity_from_addresses::TopUpIdentityFromAddresses;
@@ -530,7 +532,6 @@ impl WasmSdk {
         let outputs_map = outputs_to_btree_map(parsed.outputs)?;
 
         // Get the signing key if a specific key ID was requested
-        use dash_sdk::dpp::identity::accessors::IdentityGettersV0;
         let signing_key = parsed
             .signing_transfer_key_id
             .map(|key_id| {
@@ -929,9 +930,11 @@ impl WasmSdk {
     /// Create an identity funded from Platform addresses.
     ///
     /// This method handles the complete identity creation flow:
-    /// 1. Fetches current nonces for all input addresses
-    /// 2. Builds and signs the identity create from addresses transition
-    /// 3. Broadcasts and waits for confirmation
+    /// 1. Checks the identity's keys at the protocol version the network runs now
+    ///    (`checkIdentityCreateKeys`), refusing keys Platform would refuse before sending
+    /// 2. Fetches current nonces for all input addresses
+    /// 3. Builds and signs the identity create from addresses transition
+    /// 4. Broadcasts and waits for confirmation
     ///
     /// @param options - Creation options including identity, inputs, and signers
     /// @returns Promise resolving to result with created identity and updated address infos
@@ -961,6 +964,9 @@ impl WasmSdk {
 
         // Deserialize simple fields last (consumes options)
         let parsed = deserialize_identity_create_options(&options.into())?;
+
+        // Platform charges a refused key set to the input addresses, so refuse it unsent.
+        check_identity_create_keys_now(self.inner_sdk(), identity.public_keys().values()).await?;
 
         // Convert inputs to map (address -> amount)
         let inputs_map = outputs_to_btree_map(parsed.inputs)?;

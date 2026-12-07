@@ -57,6 +57,7 @@ impl IdentityWallet {
             AssetLockFunding::FromWalletBalance {
                 amount_duffs,
                 account_index,
+                max_fee_duffs: None,
             },
             asset_lock_signer,
             settings,
