@@ -69,7 +69,7 @@ use super::contact_requests::{
 };
 use super::loading::FoldStoreFailure;
 use super::private_documents::PrivateDocumentKeyPaths;
-use super::signing_key::first_available;
+use super::signing_key::{first_available, SigningAttempts};
 use super::{dashpay_contract, DashPayView, IdentityWallet};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::{ContactChangeSet, PrivateContactRequestsPosition};
@@ -1667,20 +1667,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         // The request is signed as a public request's transition is: by the
         // first signing key of the sender the signer holds, of those the SDK
-        // lets sign it (level, type, contract bounds).
+        // lets sign it (level, type, contract bounds). A key the signer reports
+        // unavailable when asked to sign is passed over and the next one signs
+        // (`SigningAttempts`): the signature is detached, and nothing leaves the
+        // wallet before it is sealed below.
         let contract = dashpay_contract()?;
-        let signing_key = first_available(
-            private_contact_request_signing_keys(&contract, &sender_identity)?.into_iter(),
-            signer,
-        )?
-        .cloned()
-        .ok_or_else(|| {
-            PlatformWalletError::InvalidIdentityData(
-                "the sender identity has no enabled AUTHENTICATION key at HIGH or CRITICAL, \
-                 bound to no other contract, to sign a private contact request with"
-                    .to_string(),
-            )
-        })?;
+        let signing_keys = private_contact_request_signing_keys(&contract, &sender_identity)?;
         let signing_data = private_contact_request_signing_data(
             &contract,
             &sender_identity,
@@ -1690,8 +1682,32 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             &request,
             self.sdk.version(),
         )?;
-        let signature =
-            private_contact_request_signature(signer, &signing_key, &signing_data).await?;
+        let attempts = SigningAttempts::new(signer);
+        let (signing_key, signature) = attempts
+            .sign_with_a_usable_key(
+                || async {
+                    first_available(signing_keys.iter().copied(), &attempts)?
+                        .cloned()
+                        .ok_or_else(|| {
+                            PlatformWalletError::InvalidIdentityData(
+                                "the sender identity has no enabled AUTHENTICATION key at HIGH \
+                                 or CRITICAL, bound to no other contract, to sign a private \
+                                 contact request with"
+                                    .to_string(),
+                            )
+                        })
+                },
+                |signing_key| {
+                    let (attempts, signing_data) = (&attempts, &signing_data);
+                    async move {
+                        let signature =
+                            private_contact_request_signature(attempts, &signing_key, signing_data)
+                                .await?;
+                        Ok((signing_key, signature))
+                    }
+                },
+            )
+            .await?;
 
         // Wiped on drop, so a send dropped while the seal is awaited wipes it too.
         let mut esk_seed = Zeroizing::new([0u8; 32]);
@@ -15531,5 +15547,191 @@ mod tests {
             .expect("alice");
         assert_eq!(managed.dashpay().private_contact_requests_position(), 0);
         assert!(!managed.dashpay().private_contact_requests_read());
+    }
+
+    /// The id of the second signing key [`with_a_second_signing_key`] gives an identity.
+    const SECOND_SIGNING_KEY_ID: KeyID = 4;
+
+    /// `identity` holding a second HIGH AUTHENTICATION key, `SECOND_SIGNING_KEY_ID`, the key
+    /// `phrase`'s seed derives at that id, after its signing key `SIGNING_KEY_ID`.
+    fn with_a_second_signing_key(phrase: &str, identity: &Identity) -> Identity {
+        let mut identity = identity.clone();
+        identity.add_public_key(IdentityPublicKey::V0(IdentityPublicKeyV0 {
+            id: SECOND_SIGNING_KEY_ID,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::HIGH,
+            contract_bounds: None,
+            key_type: KeyType::ECDSA_SECP256K1,
+            read_only: false,
+            data: BinaryData::new(
+                PublicKey::from_secret_key(&identity_secret_key(phrase, SECOND_SIGNING_KEY_ID))
+                    .serialize()
+                    .to_vec(),
+            ),
+            disabled_at: None,
+        }));
+        identity
+    }
+
+    /// A host signer holding both signing keys of [`with_a_second_signing_key`] whose stored
+    /// private key for `SIGNING_KEY_ID` is not that key's. Like the hosts, it reports every key
+    /// available, since that check does not read the private key; asked to sign with
+    /// `SIGNING_KEY_ID` it answers with the signer's key-unavailable error, and it signs with
+    /// the other. It records each key it was asked to sign with, in order.
+    #[derive(Debug)]
+    struct FirstSigningKeyUnavailable {
+        inner: simple_signer::signer::SimpleSigner,
+        asked: Mutex<Vec<KeyID>>,
+    }
+
+    impl FirstSigningKeyUnavailable {
+        fn new(phrase: &str, identity: &Identity) -> Self {
+            let mut inner = signer(phrase, identity);
+            inner.add_identity_public_key(
+                identity
+                    .get_public_key_by_id(SECOND_SIGNING_KEY_ID)
+                    .expect("the second signing key")
+                    .clone(),
+                identity_secret_key(phrase, SECOND_SIGNING_KEY_ID).to_secret_bytes(),
+            );
+            Self {
+                inner,
+                asked: Mutex::default(),
+            }
+        }
+
+        fn asked(&self) -> Vec<KeyID> {
+            self.asked.lock().expect("asked").clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Signer<IdentityPublicKey> for FirstSigningKeyUnavailable {
+        async fn sign(
+            &self,
+            key: &IdentityPublicKey,
+            data: &[u8],
+        ) -> Result<BinaryData, ProtocolError> {
+            self.asked.lock().expect("asked").push(key.id());
+            if key.id() == SIGNING_KEY_ID {
+                return Err(ProtocolError::Generic(format!(
+                    "{}the stored private key is not key {}'s",
+                    crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX,
+                    key.id()
+                )));
+            }
+            self.inner.sign(key, data).await
+        }
+        async fn sign_create_witness(
+            &self,
+            _: &IdentityPublicKey,
+            _: &[u8],
+        ) -> Result<AddressWitness, ProtocolError> {
+            panic!("a contact request creates no witness")
+        }
+        fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
+            true
+        }
+    }
+
+    /// A public contact request whose first signing key the host reports unavailable when
+    /// asked to sign is signed with the next eligible key (#6588). The signer is asked for the
+    /// first key, which signs nothing, then for the second: one request is signed, so one is
+    /// sent, the one held as unconfirmed after the mock answered no result, signed with the
+    /// second key.
+    #[tokio::test]
+    async fn should_sign_a_public_request_with_the_next_key_the_signer_holds() {
+        let alice = with_a_second_signing_key(ALICE_PHRASE, &identity(ALICE_PHRASE, ALICE));
+        let bob = identity(BOB_PHRASE, BOB);
+        let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+        let alice_signer = FirstSigningKeyUnavailable::new(ALICE_PHRASE, &alice);
+        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
+
+        let sent = alice_wallet
+            .identity()
+            .dashpay()
+            .send_contact_request_with_external_signer(
+                &alice.id(),
+                &bob.id(),
+                None,
+                AutoAcceptProofSource::None,
+                &alice_signer,
+                &alice_crypto,
+            )
+            .await;
+
+        assert!(
+            matches!(&sent, Err(PlatformWalletError::Sdk(error))
+                if error.is_state_transition_result_unconfirmed()),
+            "{sent:?}"
+        );
+        assert_eq!(
+            alice_signer.asked(),
+            vec![SIGNING_KEY_ID, SECOND_SIGNING_KEY_ID],
+            "one refused signature, then one signature"
+        );
+        let (transition, _) = unconfirmed_to(&alice_wallet, ALICE, &bob)
+            .await
+            .expect("the request is held");
+        assert_eq!(
+            transition.signature_public_key_id(),
+            Some(SECOND_SIGNING_KEY_ID)
+        );
+        assert!(broadcasts_of(&alice_wallet, &transition).await > 0, "sent");
+    }
+
+    /// A private contact request whose first signing key the host reports unavailable when
+    /// asked to sign is signed with the next eligible key (#6588): one entry is sealed and
+    /// paid for, and its recipient reads it, the signature checked against the sender's second
+    /// key.
+    #[tokio::test]
+    async fn should_sign_a_private_request_with_the_next_key_the_signer_holds() {
+        let alice = with_a_second_signing_key(ALICE_PHRASE, &identity(ALICE_PHRASE, ALICE));
+        let bob = identity(BOB_PHRASE, BOB);
+        let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+        let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+        let alice_signer = FirstSigningKeyUnavailable::new(ALICE_PHRASE, &alice);
+        let (_alice_manager, alice_wallet) =
+            wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let kept = Arc::new(Mutex::new(Vec::new()));
+
+        alice_wallet
+            .identity()
+            .dashpay()
+            .send_private_contact_request(
+                &alice.id(),
+                &bob.id(),
+                None,
+                AutoAcceptProofSource::None,
+                &alice_signer,
+                &alice_crypto,
+                append_entry(&alice_wallet, 0, vec![], &kept),
+            )
+            .await
+            .expect("Alice sends with her second signing key");
+
+        assert_eq!(
+            alice_signer.asked(),
+            vec![SIGNING_KEY_ID, SECOND_SIGNING_KEY_ID],
+            "one refused signature, then one signature"
+        );
+        let entries = kept.lock().expect("kept").clone();
+        assert_eq!(entries.len(), 1, "one entry paid for");
+        let (_bob_manager, bob_wallet) =
+            wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![entries[0].to_vec()]).await;
+        bob_wallet
+            .identity()
+            .dashpay()
+            .sync_private_contact_requests(&bob_crypto, 4)
+            .await
+            .expect("Bob reads the store");
+        managed(&bob_wallet, BOB, |managed| {
+            assert!(
+                managed.dashpay().incoming_request(&alice.id()).is_some(),
+                "Bob holds Alice's request: its signature is her second key's"
+            );
+        })
+        .await;
     }
 }
