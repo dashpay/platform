@@ -247,11 +247,10 @@ jobs:
 
       # The shielded-wallet suite (Orchard proving, viewing-key binds, note
       # scans) is excluded by MODULE PATH, not by the word "shield", and runs
-      # in the next step instead. A
-      # `test(~shield)` substring match also swept up ~47 pure-logic tests
-      # across the three crates — input selection, FFI error codes, memo
-      # encoding, SQLite viewing-key rows — that cost a tenth of a second and
-      # have no compensating job anywhere.
+      # in the next step instead. A `test(~shield)` substring match would
+      # also sweep up the crates' pure-logic tests named "shield" — input
+      # selection, FFI error codes, memo encoding, SQLite viewing-key rows —
+      # that cost seconds; the full workspace path runs them by the same rule.
       #
       # `--no-tests fail` is the zero-match guard: a filter that stops
       # selecting anything must fail the step, not pass green. Pinned rather
