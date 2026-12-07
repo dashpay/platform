@@ -624,8 +624,10 @@ impl PlatformAddressWallet {
                 // needs a registered wallet that tracks the outpoint, and
                 // the host may have deleted the stored row with the
                 // wallet. Not marking the lock Consumed is all this call
-                // does; the lock is resumable only by a wallet that is
-                // registered again with that row still stored.
+                // does. A re-registered wallet can track the outpoint
+                // again by loading a saved row or recovering it from Core
+                // history. That allows a Resume attempt; it does not make
+                // an already-consumed lock spendable again.
                 tracing::error!(
                     outpoint = %out_point,
                     "skipping consume_asset_lock: the reconciled balance changeset \
