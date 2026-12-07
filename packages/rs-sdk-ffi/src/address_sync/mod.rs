@@ -70,6 +70,7 @@ pub unsafe extern "C" fn dash_sdk_sync_address_balances(
             max_concurrent_requests: (*config).max_concurrent_requests as usize,
             max_iterations: (*config).max_iterations as usize,
             full_rescan_after_time_s: (*config).full_rescan_after_time_s,
+            force_full_scan: false,
             request_settings: RequestSettings::default(),
         })
     };
@@ -164,6 +165,7 @@ pub unsafe extern "C" fn dash_sdk_sync_address_balances_with_result(
             max_concurrent_requests: (*config).max_concurrent_requests as usize,
             max_iterations: (*config).max_iterations as usize,
             full_rescan_after_time_s: (*config).full_rescan_after_time_s,
+            force_full_scan: false,
             request_settings: RequestSettings::default(),
         })
     };
@@ -279,7 +281,18 @@ impl AddressProvider for BatchAddressProvider {
 /// - `known_balance_count`: Number of known balance entries (0 if none)
 /// - `config`: Optional sync config (NULL for defaults)
 /// - `last_sync_height`: Height from previous sync result (0 if first sync)
-/// - `last_sync_timestamp`: 0 for full scan, or timestamp from previous sync
+/// - `last_sync_timestamp`: 0 for full scan, or timestamp from previous sync.
+///   A result whose scan could not resolve every address has timestamp 0, so
+///   handing it back makes the next call scan again.
+///
+/// The known balances carry no height of their own. They are taken as the
+/// balances of the result `last_sync_height` came from: current up to the
+/// block before that height, with only later balance changes applied on top.
+/// Hand in balances and `last_sync_height` from the same earlier result.
+///
+/// An address that is in neither the found nor the absent list of the result
+/// is one the scan could not resolve and no known balance was handed in for.
+/// It was not proven empty: keep what was shown for it before.
 /// - `last_known_recent_block`: Highest block from previous recent entries (0 if first sync).
 ///   Enables compaction detection via boundary checks on the hot path.
 ///
@@ -518,6 +531,7 @@ pub unsafe extern "C" fn dash_sdk_sync_addresses_batch_with_result(
             max_concurrent_requests: (*config).max_concurrent_requests as usize,
             max_iterations: (*config).max_iterations as usize,
             full_rescan_after_time_s: (*config).full_rescan_after_time_s,
+            force_full_scan: false,
             request_settings: mobile_settings,
         })
     };

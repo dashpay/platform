@@ -22,6 +22,26 @@
 //!   [`AddressSyncConfig::full_rescan_after_time_s`], in which case a full
 //!   scan runs).
 //!
+//! [`AddressSyncConfig::force_full_scan`] asks for a scan whatever the
+//! timestamp says, and [`AddressSyncResult::scanned`] says whether one ran.
+//!
+//! # What a balance stands on
+//!
+//! Every balance a pass hands out stands on a base, with the height it is
+//! current as of ([`AddressFunds::as_of_height`]): what the scan proved at its
+//! checkpoint, or the balance the provider handed in
+//! ([`AddressProvider::current_balances`]). The catch-up starts at the lowest
+//! of those heights and applies to each balance only the changes after its
+//! own, so no change is skipped and none is counted twice.
+//!
+//! A scan can leave an address unresolved: a branch query kept failing, or
+//! the iteration limit was reached. Such an address is reported in
+//! [`AddressSyncResult::unresolved`]. It keeps the balance the provider
+//! handed in for it, brought up to date; without one the pass reports no
+//! balance for it, since a balance change says how a balance moved and not
+//! what it was. The pass then hands back no sync timestamp, so that the next
+//! pass scans again.
+//!
 //! # Example
 //!
 //! ```rust,ignore
@@ -80,6 +100,8 @@ use tracing::{debug, info, trace, warn};
 /// (`pending_unknown`). Cross-checked at the push site below.
 const PENDING_UNKNOWN_WARN_THRESHOLD: usize = 1000;
 
+#[cfg(test)]
+mod coverage_tests;
 #[cfg(all(test, feature = "mocks"))]
 mod signed_trunk_tests;
 
@@ -353,30 +375,11 @@ pub async fn sync_address_balances<P: AddressProvider>(
     }
 
     // Decide whether to do a full tree scan or incremental-only.
-    //
-    // Incremental-only is chosen when ALL of these are true:
-    //   1. last_sync_timestamp is provided
-    //   2. full_rescan_after_time_s > 0
-    //   3. elapsed time since last sync < full_rescan_after_time_s
-    let needs_full_scan = match last_sync_timestamp {
-        Some(last_ts) if config.full_rescan_after_time_s > 0 => {
-            let now_secs = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let elapsed = now_secs.saturating_sub(last_ts);
-            if elapsed >= config.full_rescan_after_time_s {
-                debug!(
-                    "Address sync: full rescan needed (elapsed {}s >= threshold {}s)",
-                    elapsed, config.full_rescan_after_time_s
-                );
-                true
-            } else {
-                false
-            }
-        }
-        _ => true,
-    };
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let needs_full_scan = needs_full_scan(&config, last_sync_timestamp, now_secs);
 
     let catch_up_from = if !needs_full_scan {
         // Incremental-only mode — skip the tree scan, seed result from current_balances
@@ -405,19 +408,29 @@ pub async fn sync_address_balances<P: AddressProvider>(
         .await?;
         // Seed timestamp from the trunk query (may be updated by incremental phase)
         result.new_sync_timestamp = block_time_ms / 1000;
+        record_scan_outcome(&mut result, &key_to_tag);
         scan_height
     };
 
-    // Seed base balances the scan missed (invariant-violating bridge case).
-    // Runs after the authoritative scan inserts, so the scan wins on overlap;
-    // fills gaps so a later `AddToCredits` delta is `existing + X`, not `0 + X`.
+    // Seed base balances the scan missed: those of the addresses it left
+    // unresolved, and those of a bridge provider that breaks the
+    // `current_balances` invariant. Runs after the authoritative scan
+    // inserts, so the scan wins on overlap; fills gaps so a later
+    // `AddToCredits` delta is `existing + X`, not `0 + X`.
     seed_base_balances(&mut result, &key_to_tag, &*provider);
 
-    // Incremental catch-up from catch_up_from to chain tip.
+    // Where the catch-up has to start for every balance this pass stands on.
+    let (catch_up_from, last_known_recent_block) = catch_up_start(
+        &result,
+        catch_up_from,
+        provider.last_known_recent_block_height(),
+    );
+    note_addresses_seen_used(&mut result);
+
+    // Incremental catch-up from there to chain tip.
     // Queries recent first to get a proof, then checks if the boundary height
     // still exists in the recent tree. If it does, compacted is skipped.
     // If not (compaction detected), compacted is fetched first, then recent applied.
-    let last_known_recent_block = provider.last_known_recent_block_height();
     incremental_catch_up(
         sdk,
         &key_to_tag,
@@ -429,12 +442,84 @@ pub async fn sync_address_balances<P: AddressProvider>(
     )
     .await?;
 
+    ask_for_another_scan_after_an_unresolved_one(&mut result);
+
     // Sync completed successfully — give the provider a chance to
     // commit any per-pass scratch state it accumulated in the
     // `on_address_found` / `on_address_absent` callbacks.
     provider.sync_finished().await;
 
     Ok(result)
+}
+
+/// Whether a pass scans the address tree, or only follows the balance changes
+/// since the previous pass.
+///
+/// It only follows the changes when ALL of these are true:
+///   1. `config.force_full_scan` is not set
+///   2. `last_sync_timestamp` is provided
+///   3. `config.full_rescan_after_time_s > 0`
+///   4. less than that time has passed since `last_sync_timestamp`, at
+///      `now_secs` (both Unix seconds)
+fn needs_full_scan(
+    config: &AddressSyncConfig,
+    last_sync_timestamp: Option<u64>,
+    now_secs: u64,
+) -> bool {
+    if config.force_full_scan {
+        debug!("Address sync: full scan asked for");
+        return true;
+    }
+    match last_sync_timestamp {
+        Some(last_ts) if config.full_rescan_after_time_s > 0 => {
+            let elapsed = now_secs.saturating_sub(last_ts);
+            if elapsed >= config.full_rescan_after_time_s {
+                debug!(
+                    "Address sync: full rescan needed (elapsed {}s >= threshold {}s)",
+                    elapsed, config.full_rescan_after_time_s
+                );
+                true
+            } else {
+                false
+            }
+        }
+        _ => true,
+    }
+}
+
+/// Records that the pass scanned, and which of the addresses the scan was
+/// asked for it resolved neither way ([`AddressSyncResult::unresolved`]).
+/// `key_to_tag` holds every address the scan traced, those the provider added
+/// while it ran included; `result` holds what the scan found and proved
+/// absent.
+fn record_scan_outcome<Tag: Copy + Ord, Address: Copy + Ord>(
+    result: &mut AddressSyncResult<Tag, Address>,
+    key_to_tag: &HashMap<Vec<u8>, (Tag, Address)>,
+) {
+    result.scanned = true;
+    result.unresolved = key_to_tag
+        .values()
+        .filter(|key| !result.found.contains_key(*key) && !result.absent.contains(*key))
+        .copied()
+        .collect();
+    if !result.unresolved.is_empty() {
+        warn!(
+            "Address sync: the tree scan left {} address(es) unresolved; the next pass \
+             has to scan again",
+            result.unresolved.len()
+        );
+    }
+}
+
+/// A scan that left an address unresolved has to be made again. The pass
+/// reports no sync timestamp then, so a caller that hands the timestamp of
+/// its last result back scans on its next pass.
+fn ask_for_another_scan_after_an_unresolved_one<Tag, Address>(
+    result: &mut AddressSyncResult<Tag, Address>,
+) {
+    if !result.unresolved.is_empty() {
+        result.new_sync_timestamp = 0;
+    }
 }
 
 /// Seed `result.found` with the provider's known base balances for any
@@ -462,7 +547,10 @@ fn seed_base_balances<P: AddressProvider>(
     key_to_tag: &HashMap<Vec<u8>, (P::Tag, P::Address)>,
     provider: &P,
 ) {
-    for (tag, address, funds) in provider.current_balances() {
+    // A balance handed in without a height pin is current up to the block
+    // before the provider's sync height: see `AddressProvider::current_balances`.
+    let unpinned_as_of = provider.last_sync_height().saturating_sub(1);
+    for (tag, address, mut funds) in provider.current_balances() {
         // Resolve to the key the delta path will use (pending wins).
         let result_key = key_to_tag
             .get(&address.to_bytes())
@@ -472,8 +560,81 @@ fn seed_base_balances<P: AddressProvider>(
         if result.absent.contains(&result_key) {
             continue;
         }
+        if funds.as_of_height == 0 {
+            funds.as_of_height = unpinned_as_of;
+        }
         result.found.entry(result_key).or_insert(funds);
     }
+}
+
+/// Where a pass's catch-up starts: the height, inclusive, and the recent-block
+/// cursor to hand the recent query (0 for none).
+///
+/// Every balance a pass hands out stands on a base: what the scan proved at
+/// its checkpoint, or the balance the provider handed in with the height it
+/// is current as of. The catch-up has to bring each of them to the tip, so it
+/// starts at the lowest of those heights; the height pin of each balance then
+/// drops the changes that balance already includes
+/// ([`AddressFunds::as_of_height`]).
+///
+/// `result` holds what the scan resolved and the provider's base balances.
+/// `base_height` is the pass's own base: the scan's checkpoint, or the
+/// provider's sync height for an incremental-only pass. An address the scan
+/// left unresolved that carries a balance from the provider can lower the
+/// start below it.
+///
+/// The provider's cursor `last_known_recent_block` is kept only when it is
+/// not above the start. A scan's checkpoint lags the chain's tip, so the
+/// cursor of an earlier pass can lie above it; the blocks between the two are
+/// still in the recent tree, and neither a recent query that starts after the
+/// cursor nor the compacted query returns them. Without the cursor the recent
+/// query starts at the start height itself.
+fn catch_up_start<Tag: Ord, Address: Ord>(
+    result: &AddressSyncResult<Tag, Address>,
+    base_height: u64,
+    last_known_recent_block: u64,
+) -> (u64, u64) {
+    let start_height = result
+        .unresolved
+        .iter()
+        .filter_map(|key| result.found.get(key))
+        .map(|carried| carried.as_of_height)
+        .fold(base_height, u64::min);
+    let last_known_recent_block = if last_known_recent_block <= start_height {
+        last_known_recent_block
+    } else {
+        0
+    };
+    (start_height, last_known_recent_block)
+}
+
+/// Whether the scan left `key` unresolved and the pass holds no balance for
+/// it: the provider handed none in. Nothing is known of what such an address
+/// held, and a balance change says how a balance moved, not what it was, so
+/// none is applied to it and it gets no balance from this pass.
+fn is_withheld<Tag: Ord, Address: Ord>(
+    result: &AddressSyncResult<Tag, Address>,
+    key: &(Tag, Address),
+) -> bool {
+    !result.found.contains_key(key) && result.unresolved.contains(key)
+}
+
+/// Whether `funds` shows that the address was used: it holds credits, or it
+/// has spent.
+fn shows_use(funds: &AddressFunds) -> bool {
+    funds.balance > 0 || funds.nonce > 0
+}
+
+/// Records in `result.seen_used` every address `result.found` shows as used.
+fn note_addresses_seen_used<Tag: Copy + Ord, Address: Copy + Ord>(
+    result: &mut AddressSyncResult<Tag, Address>,
+) {
+    let used = result
+        .found
+        .iter()
+        .filter(|(_, funds)| shows_use(funds))
+        .map(|(key, _)| *key);
+    result.seen_used.extend(used);
 }
 
 // ── Incremental catch-up (address-specific) ──────────────────────────
@@ -910,6 +1071,9 @@ fn apply_change<P: AddressProvider>(
     op_height: u64,
 ) -> Option<AddressFunds> {
     let result_key = (tag, address);
+    if is_withheld(result, &result_key) {
+        return None;
+    }
     // INTENTIONAL — accepted risk: incremental RPCs carry no nonce, so a
     // catch-up-discovered address synthesizes nonce=0. It is published and
     // persisted but NON-AUTHORITATIVE — every spend re-fetches the on-chain
@@ -940,6 +1104,9 @@ fn apply_change<P: AddressProvider>(
     // `absent` entry before recording it as found.
     result.absent.remove(&result_key);
     result.found.insert(result_key, funds);
+    if shows_use(&funds) {
+        result.seen_used.insert(result_key);
+    }
     Some(funds)
 }
 
@@ -1906,6 +2073,7 @@ mod tests {
             max_concurrent_requests: 20,
             max_iterations: 100,
             full_rescan_after_time_s: 3 * 24 * 3600, // 3 days
+            force_full_scan: false,
             request_settings: RequestSettings::default(),
         };
         assert_eq!(config.min_privacy_count, 64);

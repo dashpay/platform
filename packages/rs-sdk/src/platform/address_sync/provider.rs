@@ -144,6 +144,22 @@ pub trait AddressProvider: Send {
     /// mode to provide base balances for applying `AddToCredits` delta
     /// operations.
     ///
+    /// # What a balance stands for
+    ///
+    /// Each balance is taken as current as of its
+    /// [`as_of_height`](AddressFunds::as_of_height): the pass applies to it
+    /// only the balance changes after that height. A balance handed in
+    /// without one (`0`) is taken as current up to the block before
+    /// [`last_sync_height`](Self::last_sync_height). So the balances and the
+    /// sync height a provider hands in must come from the same earlier
+    /// result: balances newer than the sync height would have later changes
+    /// counted twice, and older ones would miss the changes in between.
+    ///
+    /// A balance is also what a pass stands on for an address its tree scan
+    /// cannot resolve ([`AddressSyncResult::unresolved`](super::AddressSyncResult::unresolved)):
+    /// with one, the address keeps it, brought up to date; without one, the
+    /// pass reports no balance for the address.
+    ///
     /// Returning an iterator rather than a slice means the provider
     /// does not have to maintain a flat cache in the slice's shape —
     /// it can yield from whatever internal structure it keeps. The
@@ -193,6 +209,10 @@ pub trait AddressProvider: Send {
     /// GroveDB proof. This enables `key_exists_as_boundary` to detect
     /// whether the height has been compacted away, eliminating unnecessary
     /// compacted queries on the hot path.
+    ///
+    /// A pass that scans uses it only when it is not above the height its
+    /// catch-up has to start at (the scan's checkpoint, or lower); above
+    /// that, the recent query starts at that height instead.
     ///
     /// Default returns `0` (no prior recent block; use inclusive `RangeFrom`).
     fn last_known_recent_block_height(&self) -> u64 {
