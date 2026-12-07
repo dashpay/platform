@@ -92,10 +92,12 @@ pub(crate) struct IdentityContractPair {
 /// window for [`RESERVATION_SETTLE_TIME`]. Until then a recent nonce may
 /// belong to a transition still on its way, so the cache keeps counting up,
 /// and Platform refuses those nonces unless it catches up first. When it does
-/// catch up, those nonces become usable, so the minute starts again. A transition
-/// that holds a reused nonce and lands after that time is refused, or the one
-/// that reused its nonce is: whichever Platform sees second. The 20-minute
-/// stale timer provides an additional backstop.
+/// catch up, those nonces become usable, so the minute starts again. Starting
+/// again from Platform's nonce forgets them: a nonce handed out past the window
+/// is protected only until then, since Platform refused it when it was handed
+/// out. A transition that holds a reused nonce and lands after that time is
+/// refused, or the one that reused its nonce is: whichever Platform sees
+/// second. The 20-minute stale timer provides an additional backstop.
 ///
 /// # First-time interactions
 ///

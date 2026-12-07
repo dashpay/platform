@@ -1052,7 +1052,9 @@ impl Sdk {
     /// accepts above its own are reserved and a minute passes with no new one
     /// handed out, the cache presumes the ones Platform has not seen were
     /// abandoned and hands them out again, so a transition signed with one of
-    /// them and sent after that can be refused.
+    /// them and sent after that can be refused. A nonce handed out while all
+    /// 24 are reserved is one Platform refuses at that moment; it is not held,
+    /// so send its transition at once or give it up.
     pub async fn get_identity_nonce(
         &self,
         identity_id: Identifier,
