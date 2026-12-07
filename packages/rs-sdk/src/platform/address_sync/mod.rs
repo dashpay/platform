@@ -629,7 +629,7 @@ fn seed_base_balances<P: AddressProvider>(
             .unwrap_or((tag, address));
         // What the provider holds shows whether the address was used, also
         // when the scan then finds it gone.
-        if shows_use(&funds) {
+        if funds.shows_use() {
             result.seen_used.insert(result_key);
         }
         // Never resurrect a scan-proven-absent address from a cached balance.
@@ -668,12 +668,6 @@ fn recent_cursor_reaching_back_to(start_height: u64, last_known_recent_block: u6
     }
 }
 
-/// Whether `funds` shows that the address was used: it holds credits, or it
-/// has spent.
-fn shows_use(funds: &AddressFunds) -> bool {
-    funds.balance > 0 || funds.nonce > 0
-}
-
 /// Records in `result.seen_used` every address `result.found` shows as used.
 fn note_addresses_seen_used<Tag: Copy + Ord, Address: Copy + Ord>(
     result: &mut AddressSyncResult<Tag, Address>,
@@ -681,7 +675,7 @@ fn note_addresses_seen_used<Tag: Copy + Ord, Address: Copy + Ord>(
     let used = result
         .found
         .iter()
-        .filter(|(_, funds)| shows_use(funds))
+        .filter(|(_, funds)| funds.shows_use())
         .map(|(key, _)| *key);
     result.seen_used.extend(used);
 }
@@ -1159,7 +1153,7 @@ fn apply_change<P: AddressProvider>(
     // `absent` entry before recording it as found.
     result.absent.remove(&result_key);
     result.found.insert(result_key, funds);
-    if shows_use(&funds) {
+    if funds.shows_use() {
         result.seen_used.insert(result_key);
     }
     Some(funds)

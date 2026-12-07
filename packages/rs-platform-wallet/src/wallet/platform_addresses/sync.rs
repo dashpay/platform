@@ -1,5 +1,7 @@
 use crate::changeset::Merge;
 use crate::wallet::{PlatformAddressTag, PlatformAddressWallet};
+
+use super::provider::PlatformPaymentAddressProvider;
 use crate::{PlatformAddressBalanceEntry, PlatformAddressChangeSet, PlatformWalletError};
 use dash_sdk::platform::address_sync::{
     AddressFunds, AddressProvider, AddressSyncConfig, AddressSyncResult,
@@ -47,7 +49,11 @@ pub(crate) struct AcceptedPassBalance {
 /// pass). Such a statement is valid and older, and is dropped:
 ///
 /// 1. **Found.** Taken unless `before` holds the address at a later pin.
-///    `changed` when its funds differ from `before`'s.
+///    At the same pin the higher of the two nonces is kept: a pass can
+///    carry a nonce from its scan's checkpoint under the pin of a later
+///    balance change, so its nonce may be older than one a transition's
+///    proof showed at that block, and a nonce never goes back. `changed`
+///    when the funds taken differ from `before`'s.
 /// 2. **Absent.** Taken, as zero funds pinned at the checkpoint, unless
 ///    `before` holds the address at a pin later than the checkpoint (an
 ///    address funded seconds ago legitimately does not exist yet at an
@@ -89,6 +95,13 @@ pub(crate) fn accept_pass_balances(
         if existing.is_some_and(|existing| existing.as_of_height > funds.as_of_height) {
             continue;
         }
+        let funds = match existing {
+            Some(existing) if existing.as_of_height == funds.as_of_height => AddressFunds {
+                nonce: funds.nonce.max(existing.nonce),
+                ..funds
+            },
+            _ => funds,
+        };
         accepted.push(AcceptedPassBalance {
             entry: entry(tag, p2pkh, funds),
             proven_absent: false,
@@ -145,9 +158,17 @@ impl PlatformAddressWallet {
     /// Nothing of a pass is written while it runs. When it has succeeded,
     /// what it says is compared once with what the wallet held before it
     /// ([`accept_pass_balances`]: a state attested at a later block
-    /// stands), and what is taken goes to the provider's seed, the managed
-    /// accounts' balances and the store together. A pass that fails
-    /// changes no balance.
+    /// stands), and what is taken goes to the store first, and then to the
+    /// provider's seed and the managed accounts' balances together with
+    /// the sync cursor. A pass that fails changes no balance.
+    ///
+    /// # Errors
+    ///
+    /// Besides the pass's own failure: [`PlatformWalletError::PersisterStore`]
+    /// when the store refused the pass's changeset. Nothing of the pass
+    /// was taken then, the cursor included, so the next pass asks for the
+    /// same blocks again and no stored cursor gets ahead of a stored
+    /// balance.
     pub async fn sync_balances(
         &self,
         config: Option<AddressSyncConfig>,
@@ -176,18 +197,48 @@ impl PlatformAddressWallet {
             .sync_address_balances(&mut *provider, config, last_sync_timestamp)
             .await?;
 
-        // What the wallet takes of the pass, decided once. The provider
-        // lock has been held since `before` was read, so `before` is
-        // still what the wallet holds.
+        // The provider lock has been held since `before` was read, so
+        // `before` is still what the wallet holds.
+        self.take_pass(provider, &before, &result).await?;
+        drop(guard);
+
+        Ok(result)
+    }
+
+    /// Takes a pass that has succeeded: decides once what the wallet takes
+    /// of `result` against `before`, the balances `provider` held before
+    /// the pass ([`accept_pass_balances`]), stores it, and only then
+    /// writes it to the provider's seed and the managed accounts and moves
+    /// the sync cursor.
+    ///
+    /// The store takes the pass before the wallet does. A pass whose
+    /// changeset the store refused leaves the seed, the managed accounts
+    /// and the cursor where they were: were the cursor to move without
+    /// the rows, a later pass would store a cursor past a change whose
+    /// balance never reached the store, and a restart would resume beyond
+    /// the change that corrects it.
+    ///
+    /// The caller holds the provider write lock from before `before` was
+    /// read until this returns. The reconciliation seam
+    /// (`reconcile_address_infos`) serializes on that lock and persists
+    /// its proof-attested entries while holding it too, so both writers'
+    /// stores are totally ordered by the lock: whichever commits its seed
+    /// later also lands on disk later, and an older diff can never
+    /// overwrite a fresher row.
+    pub(crate) async fn take_pass(
+        &self,
+        provider: &mut PlatformPaymentAddressProvider,
+        before: &BTreeMap<PlatformAddressTag, AddressFunds>,
+        result: &AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>,
+    ) -> Result<(), PlatformWalletError> {
         let accepted = accept_pass_balances(
-            &before,
+            before,
             &result.found,
             &result.absent,
             // Absence is only ever proven by the trunk/branch scan, so its
             // checkpoint height pins the zeroing entries.
             result.checkpoint_height,
         );
-        provider.commit_pass(&accepted).await;
 
         // Found-and-changed entries plus zeroing entries for addresses
         // proven absent this pass that previously carried cached funds.
@@ -206,22 +257,15 @@ impl PlatformAddressWallet {
             cs.last_known_recent_block = Some(result.last_known_recent_block);
         }
 
-        provider.update_sync_state(&result);
-
-        // Persist BEFORE releasing the provider lock. The reconciliation
-        // seam (`reconcile_address_infos`) serializes on this lock and
-        // persists its proof-attested entries while holding it too, so
-        // both writers' stores are totally ordered by the lock: whichever
-        // commits its seed later also lands on disk later, and an older
-        // diff can never overwrite a fresher row.
         if !cs.is_empty() {
-            if let Err(e) = self.persister.store(cs.into()) {
-                tracing::error!("Failed to persist address sync changeset: {}", e);
-            }
+            self.persister.store(cs.into()).map_err(|error| {
+                tracing::error!("Failed to persist address sync changeset: {}", error);
+                self.persister.classify_store_failure(error)
+            })?;
         }
-        drop(guard);
-
-        Ok(result)
+        provider.commit_pass(&accepted).await;
+        provider.update_sync_state(result);
+        Ok(())
     }
 }
 
@@ -334,6 +378,37 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![1, 5]
         );
+    }
+
+    /// A pass can attest a balance at a block with a nonce from before it:
+    /// the SDK takes the balance and its height from a recent change and
+    /// carries the nonce from the scan's checkpoint. When the wallet holds
+    /// the address at that same block with a higher nonce (a transition's
+    /// proof showed it), the pass's balance is taken and the higher nonce
+    /// kept, so a pass that says nothing new changes nothing and a stored
+    /// nonce never goes back.
+    #[test]
+    fn should_keep_the_higher_nonce_at_the_same_height() {
+        let pinned = |balance, nonce| AddressFunds {
+            balance,
+            nonce,
+            as_of_height: 90,
+        };
+        let before = BTreeMap::from([(tag(0), pinned(40, 4)), (tag(1), pinned(40, 4))]);
+        let found = BTreeMap::from([
+            // The same balance under the checkpoint's older nonce.
+            ((tag(0), p2pkh(10)), pinned(40, 3)),
+            // Another balance at that block, under the older nonce.
+            ((tag(1), p2pkh(11)), pinned(70, 3)),
+        ]);
+
+        let accepted = accept_pass_balances(&before, &found, &BTreeSet::new(), 80);
+
+        assert_eq!(accepted.len(), 2);
+        assert_eq!(accepted[0].entry.funds, pinned(40, 4));
+        assert!(!accepted[0].changed);
+        assert_eq!(accepted[1].entry.funds, pinned(70, 4));
+        assert!(accepted[1].changed);
     }
 
     /// An address that previously carried a cached balance and is proven

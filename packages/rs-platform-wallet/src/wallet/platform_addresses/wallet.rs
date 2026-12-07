@@ -152,9 +152,15 @@ impl PlatformAddressWallet {
     ///
     /// Safe to call multiple times — later invocations re-scan the
     /// current account set from the wallet manager, picking up any
-    /// accounts added since the last call. Sync state (watermark,
-    /// `found`, `known_balances`) is **not** preserved across a
-    /// rebuild; callers that need to preserve it should use
+    /// accounts added since the last call.
+    ///
+    /// The balances the previous provider held for accounts that are
+    /// still there, with their height pins, are kept
+    /// ([`PlatformPaymentAddressProvider::carry_over_balances_from`]): the
+    /// managed accounts and the store keep theirs, and a pass is compared
+    /// with the provider's. The watermark is **not** preserved, so the
+    /// next pass scans from the start and finds the addresses of a new
+    /// account; callers that need to preserve it should use
     /// [`restore_sync_state`] on the fresh provider.
     pub async fn initialize(&self) {
         match PlatformPaymentAddressProvider::from_wallets(
@@ -163,8 +169,11 @@ impl PlatformAddressWallet {
         )
         .await
         {
-            Ok(provider) => {
+            Ok(mut provider) => {
                 let mut guard = self.provider.write().await;
+                if let Some(previous) = guard.as_ref() {
+                    provider.carry_over_balances_from(previous);
+                }
                 *guard = Some(provider);
             }
             Err(e) => {

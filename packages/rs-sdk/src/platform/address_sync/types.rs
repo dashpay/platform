@@ -85,6 +85,17 @@ pub struct AddressFunds {
     /// delta.
     pub as_of_height: u64,
 }
+
+impl AddressFunds {
+    /// Whether these funds show that the address was used: it holds
+    /// credits, or it has spent. An address that was paid and then emptied
+    /// keeps its nonce in Platform's state, so it reads as used although
+    /// its balance is zero.
+    pub fn shows_use(&self) -> bool {
+        self.balance > 0 || self.nonce > 0
+    }
+}
+
 /// Configuration for address synchronization.
 #[derive(Debug, Clone)]
 pub struct AddressSyncConfig {
