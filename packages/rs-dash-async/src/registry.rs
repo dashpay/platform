@@ -1514,35 +1514,70 @@ mod tests {
     /// quiesce takes the prior's cancel must not have its fresh, live handle
     /// parked or reported `Timeout`: the superseded quiesce returns
     /// `NotRunning` and the new generation survives.
+    ///
+    /// The steps are ordered by the registry's state, not by sleeps. With a
+    /// fixed 40 ms sleep before the restart and gen-1 released before it,
+    /// the test failed on a loaded CI runner with `Ok` instead of
+    /// `NotRunning`: quiesce either took the cancel only after the restart
+    /// had been refused, or saw gen-1 finish while the slot was still on
+    /// gen-1. Either way it classified gen-1 before any restart landed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn quiesce_generation_guard_spares_concurrent_restart() {
         let reg = ThreadRegistry::<&str>::new();
-        // gen-1: a worker that ignores cancellation (wedged on a channel),
-        // with a tiny join budget so a non-guarded quiesce would Timeout
-        // quickly.
+        // gen-1: a worker that ignores cancellation (wedged on a channel).
+        // The join budget only has to outlast the steps below; a
+        // non-guarded quiesce would still report Timeout when it runs out.
         let (gen1_release_tx, gen1_release_rx) = mpsc::channel::<()>();
         reg.start_thread(
             "k",
             WorkerConfig {
-                join_budget: Duration::from_millis(150),
+                join_budget: Duration::from_secs(5),
                 ..WorkerConfig::default()
             },
             wedged_body(gen1_release_rx),
         );
+        let gen1 = reg.lock_slots().get("k").expect("slot").generation;
 
-        // Drive quiesce concurrently; it snapshots gen=1, cancels (ignored),
+        // Drive quiesce concurrently; it snapshots gen-1, cancels (ignored),
         // and enters the poll loop with cancel already taken.
         let reg_q = Arc::clone(&reg);
         let q = tokio::spawn(async move { reg_q.quiesce("k").await });
 
-        // Let quiesce pass cancel.take() so a restart can proceed.
-        tokio::time::sleep(Duration::from_millis(40)).await;
+        // Wait until quiesce has taken the cancel token: only then can a
+        // restart proceed.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while reg
+            .lock_slots()
+            .get("k")
+            .is_some_and(|slot| slot.cancel.is_some())
+        {
+            assert!(
+                Instant::now() < deadline,
+                "quiesce never took the cancel token"
+            );
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+
+        // Release gen-1 only once the restart below has moved the slot to a
+        // new generation, so quiesce can never see gen-1 finish while the
+        // slot is still on gen-1. The restart's bounded prior-reap then
+        // joins it.
+        let reg_r = Arc::clone(&reg);
+        let releaser = std::thread::spawn(move || {
+            while reg_r
+                .lock_slots()
+                .get("k")
+                .is_some_and(|slot| slot.generation == gen1)
+            {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            gen1_release_tx.send(()).expect("release gen-1");
+        });
 
         // Restart: cancel is now None, so this proceeds — it takes gen-1's
-        // live handle as its prior (parked) and installs gen-2. Release the
-        // wedge first so the restart's bounded prior-reap can join it.
-        gen1_release_tx.send(()).expect("release gen-1");
+        // live handle as its prior (parked) and installs gen-2.
         start_clean(&reg, "k", WorkerConfig::default());
+        releaser.join().expect("releaser thread");
 
         // The superseded quiesce must NOT park gen-2 / report Timeout.
         let status = q.await.unwrap();
